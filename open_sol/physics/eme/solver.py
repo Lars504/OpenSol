@@ -92,6 +92,8 @@ class EMEBase(PhysicsSolver):
     """Solve flow of both EME physics: sections (_find_sections), cached section mode sets (_solve_section),
     interfaces, cascade, port scalars, field (_reconstruct), monitors; excitation, bends, periodic block, study hooks."""
 
+    counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
+
     name = 'eme'
     tracks_modes = False   # True: _solve_section starts from the previous wavelength's entry (3D shift-invert)
     objective_unit = '1'   # J = port power fractions (the optimization study labels; FDFD objectives are W/m)

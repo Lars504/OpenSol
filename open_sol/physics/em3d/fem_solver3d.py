@@ -66,6 +66,8 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
     add_absorption_region, conservation_records) and a settable omega with step() for the coupled wavelength scan
     (module header)."""
 
+    counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
+
     name = 'em'
     type_label = 'em_fdfd_3d'
 
@@ -79,7 +81,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.xp = domain.xp
         self.boundary_config = boundary_config
         self.pec_masks = []            # run-backend bool (n_elements,) PEC element masks
-        self.dispersive_regions = []   # [(pole, run-backend bool (n_elements,) mask)]
+        self.dispersive_regions = []   # [(pole, None, run-backend bool (n_elements,) mask)]
         self.finalize_warnings = []
         self.runtime_warnings = []     # the study logs entries appended during a run (driven size warnings)
         self.eigen_solve = None
@@ -301,7 +303,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
     def add_dispersive(self, pole, window, mask):
         """Drude / Lorentz pole on a per-element bool mask (window: all elements); the arrays are its background."""
         check_pole(pole)
-        self.dispersive_regions.append((pole, mask))
+        self.dispersive_regions.append((pole, None, mask))
         self.fem.invalidate()
 
     def add_boundary_term(self, term):
@@ -717,7 +719,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
     def _element_materials(self, omega):
         """((m, 3) complex eps, (m,) complex 1 / mu, (m,) bool pec) per element at omega (module header)."""
         cell_eps, _, mu = complex_cell_materials(self.domain.materials, omega,
-                                                 [(pole, Ellipsis, mask) for pole, mask in self.dispersive_regions])
+                                                 [(pole, Ellipsis, mask) for pole, _, mask in self.dispersive_regions])
         eps = np.stack(cell_eps, axis=1)
         pec = np.zeros(self.domain.n_elements, dtype=bool)
         for mask in self.pec_masks:

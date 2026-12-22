@@ -89,9 +89,12 @@ _SILICA_STRENGTH, _SILICA_RESONANCE, _SILICA_CONSTANT = merged_ultraviolet_term(
 # caveats every entry shares (what the solvers do with poles)
 _POLE_TEXT = (' The poles are undamped, so there is no absorption at any wavelength. eps_r / eps_inf is only the '
               'constant part under the poles: do not set eps_r to n^2 on this entry. FDTD usually needs a lower '
-              'courant_factor than its default (the error names the largest stable one). Subpixel averaging acts on '
-              'the constant part only: put the faces of the structure on cell edges. Index couplings (thermo-optic, '
-              'strain-optic, carriers) also shift only the constant part (validation warns and names the scaling).')
+              'courant_factor than its default (the error names the largest stable one). In the frequency-domain '
+              'solvers (em_modes, em_fdfd_*, em_eme, em_eme_3d) the entry acts at each wavelength as a plain material '
+              'of permittivity n^2 there, for subpixel smoothing and for the index couplings (thermo-optic, '
+              'strain-optic, carriers, Pockels). In FDTD both act on the constant part only: put the faces of the '
+              'structure on cell edges, and scale the coupling as validation says; em_fdfd_nonlinear takes only the '
+              'couplings that way (it has no subpixel smoothing).')
 _SUMMARY_END = ('Use it for group index, ring resonances and spectra. The plain entry is simpler and faster for work '
                 'at 1550 nm only.\n\nTime-domain waves need a smaller time step factor with it.')
 

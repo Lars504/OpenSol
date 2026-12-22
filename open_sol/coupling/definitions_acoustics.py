@@ -102,7 +102,7 @@ def _validate_acousto_optic(vctx, coupling_spec, values):
         vctx, path, 'the acousto-optic transfer shifts',
         'a permittivity change too small by about (n(omega) / n0)^4: scale the photoelastic entries by that ratio at '
         'the wavelength of interest',
-        _PHOTOELASTIC_NAMES)
+        _PHOTOELASTIC_NAMES, target_type=physics_type)
     issues += crystal_off_diagonal_issues(vctx, path, 'photoelastic', 'photoelastic response', physics_type)
     shear_text = ('the shear strain also through the xy row into eps_xy (isotropic p66 = (p11 - p12) / 2 or the tensor '
                   'entries photoelastic_p61 / _p62 / _p66)' if has_off_diagonal_slot(physics_type) else

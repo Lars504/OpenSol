@@ -1,8 +1,9 @@
 """E13 additive source slots: SlotSum, the one writer of a (target, slot) that combines its contributor CouplingTerms,
 and the helpers MultiphysicsRunner.add_coupling routes contributors with."""
 from ..core.backend import array_module_of
-from ..physics.em.index_reference import INDEX_SLOTS, index_shift_to_permittivity, record_reference_index, \
-    reference_index
+from ..physics.em.index_reference import (INDEX_SLOTS, OFF_DIAGONAL_SLOT, index_shift_on_background,
+                                          index_shift_to_permittivity, record_dispersive_reference_index,
+                                          record_reference_index, reference_index, undamped_pole_omega)
 from .coupling_term import CONTRIBUTIONS, _lookup
 
 # window-averaged EM loss fields (the runner enables their loss accounting; their readers transfer on phase 0); ez
@@ -12,7 +13,9 @@ LOSS_FIELDS = frozenset({'q_accum', 'q_accum_time'})
 
 class SlotSum:
     """Writer of `target_input` on `target` fed by contributor terms: each transfer refreshes their buffers and injects
-    'sum' = their sum or 'index' = (n0 + sum dn)^2 (n0 of the component recorded right before its first write)."""
+    'sum' = their sum or 'index' = (n0 + sum dn)^2 (n0 of the component recorded right before its first write). On a
+    frequency-domain target with undamped poles n0 holds their chi(omega), the slot gets background + (n0 + sum dn)^2 -
+    n0^2, and a new omega of the target records n0 and transfers again (apply, follow_omega)."""
 
     def __init__(self, target: str, target_input: str, contribution: str):
         if contribution not in CONTRIBUTIONS:
@@ -34,6 +37,8 @@ class SlotSum:
         self._total = None            # combined value buffer (several contributors: their sum; 'index': then eps)
         self._converted_writes = None   # 'index', one contributor: its buffer_writes when its buffer became eps
         self._reference_recorded = False
+        self._reference_omega = None   # omega of the undamped poles counted in n0 (None: none counted)
+        self._background = None        # then: float32 copy of the target's permittivity before the first write
 
     def add(self, term, every, after_source_step):
         """Append a contributor term with the every / after_source_step of the coupling that carried it (a
@@ -73,9 +78,11 @@ class SlotSum:
                                for contributor in self.contributors)
 
     def apply(self, physics_by_name: dict):
-        """Cadenced transfer: refresh the contributors whose source solved / stepped since their last transfer, then
-        inject; nothing when none did."""
-        changed = [term for term in self.contributors if term._source_changed(physics_by_name)]
+        """Cadenced transfer: refresh the contributors whose source solved / stepped since their last transfer (those
+        with data too when the target's omega moved n0), then inject; nothing when none did."""
+        moved = self._reference_moved(physics_by_name)
+        changed = [term for term in self.contributors
+                   if term._source_changed(physics_by_name) or (moved and term.buffer is not None)]
         if changed:
             self._record_reference(physics_by_name)
             for term in changed:
@@ -91,6 +98,16 @@ class SlotSum:
         """End-of-run transfer: every contributor's flush, then inject."""
         self._refresh(physics_by_name, flush=True)
         self._inject(physics_by_name)
+
+    def follow_omega(self, physics_by_name: dict, omega):
+        """Before the target solves at omega [rad/s]: with undamped poles in n0 recorded at another one, record n0 at it
+        and transfer again (the sources stay as they are)."""
+        if self._reference_moved(physics_by_name, omega):
+            self._record_reference(physics_by_name, omega)
+            for term in self.contributors:
+                if term.buffer is not None:
+                    term.apply_now(physics_by_name)
+            self._inject(physics_by_name)
 
     def transfer_value(self, physics_by_name: dict, transform=None):
         """Refresh every contributor and return the combined slot value (transform unused; None while no contributor
@@ -115,13 +132,43 @@ class SlotSum:
         if value is not None:
             self.write(physics_by_name, value)
 
-    def _record_reference(self, physics_by_name):
+    def _pole_omega(self, physics_by_name, omega=None):
+        """omega of the undamped poles this slot's n0 counts: `omega`, else the target's current one; None without them
+        or for a slot no n0 enters."""
+        if self.contribution != 'index' and self.target_input != OFF_DIAGONAL_SLOT:
+            return None
+        current = undamped_pole_omega(_lookup(physics_by_name, self.target, self))
+        return current if current is None or omega is None else float(omega)
+
+    def _reference_moved(self, physics_by_name, omega=None):
+        """True when this slot has transferred with an n0 of undamped poles at another omega than the target's (or the
+        given) one."""
+        return self._reference_recorded and self._pole_omega(physics_by_name, omega) != self._reference_omega
+
+    def _record_reference(self, physics_by_name, omega=None):
         """'index': snapshot n0 of the slot's component once, before this (its only) writer first rewrites it and
-        before the contributors read it."""
-        if self.contribution == 'index' and not self._reference_recorded:
-            materials = _lookup(physics_by_name, self.target, self).domain.materials
-            record_reference_index(materials, (INDEX_SLOTS[self.target_input][0],))
-            self._reference_recorded = True
+        before the contributors read it; with undamped poles again at every new omega (`omega`, else the target's).
+        The off-diagonal 'sum' slot, whose contributors read the n0 its diagonal slots recorded before it, notes the
+        omega only."""
+        pole_omega = self._pole_omega(physics_by_name, omega)
+        if self.contribution == 'index':
+            solver = _lookup(physics_by_name, self.target, self)
+            eps_name = INDEX_SLOTS[self.target_input][0]
+            if not self._reference_recorded:
+                record_reference_index(solver.domain.materials, (eps_name,))
+                if pole_omega is not None:
+                    self._background = getattr(solver.domain.materials, eps_name).copy()
+            if pole_omega != self._reference_omega:
+                record_dispersive_reference_index(solver, eps_name, self._background, pole_omega)
+        self._reference_omega = pole_omega
+        self._reference_recorded = True
+
+    def _to_permittivity(self, physics_by_name, index_shift):
+        """The summed dn buffer rewritten in place (elementwise: exact) as the slot's permittivity."""
+        n0 = reference_index(_lookup(physics_by_name, self.target, self).domain.materials, self.target_input)
+        if self._background is None:
+            return index_shift_to_permittivity(n0, index_shift, index_shift)
+        return index_shift_on_background(self._background, n0, index_shift, index_shift)
 
     def _combine(self, physics_by_name):
         """Combined slot value from the contributor buffers (no allocation after the first call); None without any.
@@ -138,8 +185,7 @@ class SlotSum:
         if self.contribution == 'index' and len(self.contributors) == 1:
             term = self.contributors[0]
             if term.buffer_writes != self._converted_writes:
-                n0 = reference_index(_lookup(physics_by_name, self.target, self).domain.materials, self.target_input)
-                index_shift_to_permittivity(n0, total, total)   # elementwise: in place is exact
+                self._to_permittivity(physics_by_name, total)
                 self._converted_writes = term.buffer_writes
             return total
         if len(buffers) > 1 or self.contribution == 'index':   # 'index': never convert a contributor's own dn
@@ -151,8 +197,7 @@ class SlotSum:
             total = self._total
         if self.contribution == 'sum':
             return total
-        n0 = reference_index(_lookup(physics_by_name, self.target, self).domain.materials, self.target_input)
-        return index_shift_to_permittivity(n0, total, total)
+        return self._to_permittivity(physics_by_name, total)
 
 
 def slot_contributions(coupling):

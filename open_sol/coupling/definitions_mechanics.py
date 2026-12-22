@@ -63,7 +63,7 @@ def _validate_strain_optic(vctx, coupling_spec, values):
         vctx, path, 'the strain-optic transfer changes',
         'a photoelastic change too small by about (n(omega) / n0)^4, a deformation term by its square root: scale '
         'photoelastic_p11 / _p12 by that ratio at the wavelength of interest',
-        _PHOTOELASTIC_NAMES, ('youngs_modulus',) if values['deformation'] else ())
+        _PHOTOELASTIC_NAMES, ('youngs_modulus',) if values['deformation'] else (), target_type=physics_type)
     if values['deformation']:
         issues.append(Issue('info', path, 'deformation on: the stretch image n sqrt(1 + strain_xx + strain_yy) is exact '
                                           'for isotropic in-plane strain only; under uniaxial strain (e_xx != e_yy) '
@@ -99,7 +99,8 @@ def _strain_optic_coupling_type(em_types):
                     'measured dn/dT already contains the free thermal expansion), w = 1 with deformation (void cells: '
                     '0). Isotropic or cubic (axes along x, y, z) p11 / p12; the shear term p44 strain_xy is not '
                     'modelled. An E13 index contributor: with heat_em_thermo_optic / electrostatics_em_pockels on the '
-                    'same physics the slot gets eps = (n0 + sum of dn)^2, all with one every. Plane strain is exact for '
+                    'same physics the slot gets eps = (n0 + sum of dn)^2, all with one every (n0 of '
+                    'dispersive materials: see heat_em_thermo_optic). Plane strain is exact for '
                     'a cross-section (em_modes); an in-plane EM target gets a validation info. Stationary: after the '
                     'solid solve; frequency_domain / mode_analysis: once after the background solve. Source '
                     f'solid_mechanics only ({SOLID_3D_TYPE_NAME}: not modelled).',

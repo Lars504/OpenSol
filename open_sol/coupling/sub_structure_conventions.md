@@ -286,9 +286,16 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   `target_material_arrays=('eps_xx', 'eps_yy')` (Pockels), since em_fdtd_3d allocates them on demand.
 - Pockels: `field_component` picks the field of r / r_ii only; tensor columns always use every component the source
   has. `pockels._pockels_z_index_shift` adds the third column on top, so 2D runs keep their kernels and results.
-- They change the background permittivity only, never a pole: on a dispersive material whose background is small (the
-  `*_dispersive` library entries) the shift is several times too small, so every index coupling, and any coupling that
-  reads eps_r as the permittivity, warns in its validate callback (`definitions.dispersive_background_issues`).
+- They rewrite the background permittivity, never a pole. n0 counts the real chi(omega) of undamped poles (gamma 0, the
+  `*_dispersive` library entries) on targets with `counts_undamped_poles` (frequency domain; same flag on the
+  PhysicsType and the solver class, compared by the builder): the slot then gets background + (n0 + dn)^2 - n0^2. n0
+  belongs to one omega: SlotSum records it again and re-transfers when the target's omega changed (`apply`), and a study
+  loop calling `solve_harmonic` calls `runner.follow_omega` first. The mode solves at omega +- h of a group index and
+  the harmonics of one solve keep that n0.
+- For damped poles, FDTD targets and em_fdfd_nonlinear (several omegas on one eps array) n0 is the background's, several
+  times too small a shift where that is small: every index coupling, and any coupling that reads eps_r as the
+  permittivity, warns in its validate callback (`definitions.dispersive_background_issues`, index couplings pass
+  target_type).
 - Reference index n0 (`physics/em/index_reference.py`): transforms read it through `reference_index` /
   `in_plane_reference_indices` (raise when unrecorded), never compute their own: an 'index' SlotSum records it right
   before its first transfer (the array's only writer, so still unperturbed), heat records every component at prepare /

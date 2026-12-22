@@ -1,12 +1,14 @@
 """Kottke / Farjadpour averaging of one 2D EM physics' current eps on the build's interface locations
 (core.interface_geometry): 1 / eps_d = n_d^2 <1/eps> + (1 - n_d^2) / <eps> over the two materials of the location
 (E_z: <eps>), reapplied in every E-coefficient rebuild (FDTD) / assembly (FDFD) / mode solve (em_modes) and given to
-the mode-port lines."""
+the mode-port lines. Solvers at one frequency count the real chi(omega) of the undamped poles into eps
+(undamped_poles.py)."""
 import numpy as np
 from ...core.backend import array_module_of, cp, to_host
 from ...core.kernels import twin
 
 from ...core.constants import DTYPE, EPS0
+from .undamped_poles import undamped_regions, undamped_susceptibility
 
 # Field component -> (location kind, permittivity array) per polarisation (ez E_z at the cells; hz E_x on the hi-y and
 # E_y on the hi-x faces; 'modes' = the em_modes cross-section: E_x on the hi-x, E_y on the hi-y faces, E_z (eps_r) at
@@ -74,14 +76,18 @@ _SCATTER_SCALED = twin('em.subpixel_scatter_scaled', cp.ElementwiseKernel(
 
 class SubpixelSmoothing:
     """Averaging of one physics ('ez' | 'hz' | 'modes') on an InterfaceGeometry: preallocated float32 buffers per
-    location kind it uses (smoothed eps, face-mean eps / sigma, ca, cb), so a rebuild allocates nothing."""
+    location kind it uses (smoothed eps, face-mean eps / sigma, ca, cb), so a rebuild allocates nothing.
+    dispersive_regions: the live [(pole, box, mask)] list of a solver at one frequency; with an undamped pole in it the
+    deltas need omega and average eps + chi(omega) of those poles, as a plain material of that permittivity (damped
+    poles and sigma_e keep their means). None (time domain): the background eps alone."""
 
-    def __init__(self, geometry, polarization):
+    def __init__(self, geometry, polarization, dispersive_regions=None):
         if polarization not in _KINDS:
             raise ValueError(f"subpixel smoothing needs polarization {', '.join(map(repr, _KINDS))}, got "
                              f"{polarization!r}")
         self.geometry = geometry
         self.polarization = polarization
+        self._dispersive_regions = dispersive_regions
         self._array_kind = {array: kind for kind, array in _KINDS[polarization]}
         self._complement = _COMPLEMENT_NORMAL.get(polarization, frozenset())
         # buffers on the backend of the geometry's location arrays (model.subpixel_geometry builds them on the run's)
@@ -156,18 +162,19 @@ class SubpixelSmoothing:
             ratios.append((kind, ratio))
         return ratios
 
-    def add_deltas(self, kind, target, materials):
+    def add_deltas(self, kind, target, materials, omega=None):
         """target (complex128 full grid: FDFD cell or face eps(omega)) += averaged - standard relative eps at the
-        kind's locations (the background eps only; sigma_e, poles and extra permittivity keep their means)."""
+        kind's locations (delta; sigma_e, damped poles and extra permittivity keep their means)."""
         locations = self.geometry.kind(kind)
         if not locations.size:
             return
         flat = target.ravel()   # a view of the C-contiguous assembly array
-        flat[locations.location] += self.delta(kind, materials)
+        flat[locations.location] += self.delta(kind, materials, omega)
 
-    def delta_transpose(self, kind, location_cotangent, materials):
+    def delta_transpose(self, kind, location_cotangent, materials, omega=None):
         """complex128 cell cotangent (shape of the kind's eps array) of the deltas: per location cotangent c (dJ = 2 Re(c
-        d eps_location), full-grid array indexed by location) c (dS/d eps_a, dS/d eps_b) minus the face-mean shares."""
+        d eps_location), full-grid array indexed by location) c (dS/d eps_a, dS/d eps_b) minus the face-mean shares; S
+        at the eps + chi(omega) that delta averages."""
         # S = 1 / (n^2 I + (1 - n^2) / M), I = f / eps_a + (1 - f) / eps_b, M = f eps_a + (1 - f) eps_b:
         # dS / d eps_a = S^2 f (n^2 / eps_a^2 + (1 - n^2) / M^2), eps_b alike with 1 - f
         eps_cells = materials.device_array(_array_of(self.polarization, kind))   # a parked array uploaded whole
@@ -180,13 +187,13 @@ class SubpixelSmoothing:
         flat_eps = eps_cells.ravel()
         eps_a = flat_eps[locations.cell_a].astype(xp.float64)
         eps_b = flat_eps[locations.cell_b].astype(xp.float64)
-        fill = locations.fill.astype(xp.float64)
-        normal_square = locations.normal_square.astype(xp.float64)
-        if kind in self._complement:
-            normal_square = 1.0 - normal_square
+        totals = self._dispersive_totals(kind, eps_cells, omega)
+        if totals is not None:
+            averaged, total_a, total_b, _ = totals
+            eps_a, eps_b = xp.where(averaged, total_a, eps_a), xp.where(averaged, total_b, eps_b)
+        fill, normal_square = self._weights(kind, xp)
         mean = fill * eps_a + (1.0 - fill) * eps_b
-        smoothed_square = 1.0 / (normal_square * (fill / eps_a + (1.0 - fill) / eps_b)
-                                 + (1.0 - normal_square) / mean) ** 2
+        smoothed_square = _kottke_mean(eps_a, eps_b, fill, normal_square) ** 2
         cotangent = location_cotangent.ravel()[locations.location]
         for cells, share in ((locations.cell_a, smoothed_square * fill * (normal_square / eps_a ** 2
                                                                            + (1.0 - normal_square) / mean ** 2)),
@@ -199,17 +206,54 @@ class SubpixelSmoothing:
             result += 1j * xp.bincount(cells, weights=weighted.imag, minlength=n_cells)
         return result.reshape(eps_cells.shape)
 
-    def delta(self, kind, materials):
-        """float32 buffer of averaged - standard eps at the kind's locations of the current materials (a parked array
-        uploaded whole: MaterialGrid.device_array)."""
+    def delta(self, kind, materials, omega=None):
+        """averaged - standard eps at the kind's locations of the current materials (a parked array uploaded whole:
+        MaterialGrid.device_array): the float32 buffer, or a float64 array when an undamped pole counts (omega)."""
         eps_cells = materials.device_array(_array_of(self.polarization, kind))
         smoothed = self.smoothed(kind, eps_cells)
         standard = self.face_mean(kind, eps_cells, out_index=2)
         standard -= smoothed
         standard *= DTYPE(-1.0)
-        return standard
+        totals = self._dispersive_totals(kind, eps_cells, omega)
+        if totals is None:
+            return standard
+        averaged, total_a, total_b, total_standard = totals
+        xp = array_module_of(standard)
+        total_a, total_b = xp.where(averaged, total_a, 1.0), xp.where(averaged, total_b, 1.0)   # no division by <= 0
+        fill, normal_square = self._weights(kind, xp)
+        return xp.where(averaged, _kottke_mean(total_a, total_b, fill, normal_square) - total_standard, standard)
 
-    def line_delta(self, array_name, materials, axis, line_cell):
+    def _weights(self, kind, xp):
+        """float64 (fill, n_d^2 of the kind's field component) at its locations."""
+        locations = self.geometry.kind(kind)
+        normal_square = locations.normal_square.astype(xp.float64)
+        if kind in self._complement:
+            normal_square = 1.0 - normal_square
+        return locations.fill.astype(xp.float64), normal_square
+
+    def _dispersive_totals(self, kind, eps_cells, omega):
+        """(bool: average the totals here, total eps of cell_a, of cell_b, total standard value) at the kind's
+        locations, float64, total = eps + chi(omega) of the undamped poles; None without such a pole. The totals count
+        where a pole reaches the location and both materials stay positive (an undamped Drude metal below its plasma
+        frequency has no average: background eps there, as a damped metal)."""
+        regions = undamped_regions(self._dispersive_regions)
+        locations = self.geometry.kind(kind)
+        if not regions or not locations.size:
+            return None
+        if omega is None:
+            raise ValueError('subpixel smoothing of a material with undamped poles needs the angular frequency omega')
+        xp = array_module_of(eps_cells)
+        flat_eps, ny = eps_cells.ravel(), int(eps_cells.shape[1])
+        totals, reached = [], xp.zeros(locations.size, dtype=xp.bool_)
+        for cells in (locations.cell_a, locations.cell_b, locations.location, locations.upper_cell):
+            chi = undamped_susceptibility(regions, omega, (cells // ny, cells % ny))
+            reached |= chi != 0.0
+            totals.append(flat_eps[cells].astype(xp.float64) + chi)
+        total_a, total_b, total_lower, total_upper = totals
+        standard = total_lower * locations.lower_share + total_upper * locations.upper_share
+        return reached & (total_a > 0.0) & (total_b > 0.0), total_a, total_b, standard
+
+    def line_delta(self, array_name, materials, axis, line_cell, omega=None):
         """Host float64 (n_along,) averaged - standard eps of `array_name`'s kind along the grid line through
         line_cell (axis 'x': the row j = line_cell, 'y': the column i = line_cell), 0 off the interfaces; one
         device-to-host transfer (mode_ports.PortLine)."""
@@ -221,13 +265,13 @@ class SubpixelSmoothing:
         if not locations.size:
             return row
         location = self._host_locations(kind)
-        values = to_host(self.delta(kind, materials)).astype(np.float64)
+        values = to_host(self.delta(kind, materials, omega)).astype(np.float64)
         i_index, j_index = np.divmod(location, ny)
         on_line = (j_index if axis == 'x' else i_index) == line_cell
         row[(i_index if axis == 'x' else j_index)[on_line]] = values[on_line]
         return row
 
-    def point_deltas(self, materials):
+    def point_deltas(self, materials, omega=None):
         """em_modes ('modes'): host float64 (nx, ny) averaged - standard eps at the E_x hi-x faces, E_y hi-y faces and
         E_z cells (0 off the interfaces): cross_section_modes.CrossSectionMaterials eps_point_deltas; one transfer per
         kind."""
@@ -238,7 +282,7 @@ class SubpixelSmoothing:
         for kind in ('faces_x', 'faces_y', 'cells'):
             values = np.zeros(shape, dtype=np.float64)
             if self.geometry.kind(kind).size:
-                values.ravel()[self._host_locations(kind)] = to_host(self.delta(kind, materials))
+                values.ravel()[self._host_locations(kind)] = to_host(self.delta(kind, materials, omega))
             deltas.append(values)
         return tuple(deltas)
 
@@ -247,6 +291,12 @@ class SubpixelSmoothing:
         if kind not in self._host_location_cache:
             self._host_location_cache[kind] = np.array(to_host(self.geometry.kind(kind).location))
         return self._host_location_cache[kind]
+
+
+def _kottke_mean(eps_a, eps_b, fill, normal_square):
+    """1 / (n^2 <1/eps> + (1 - n^2) / <eps>) of float64 arrays (the formula of _SMOOTHED)."""
+    mean = fill * eps_a + (1.0 - fill) * eps_b
+    return 1.0 / (normal_square * (fill / eps_a + (1.0 - fill) / eps_b) + (1.0 - normal_square) / mean)
 
 
 def _array_of(polarization, kind):

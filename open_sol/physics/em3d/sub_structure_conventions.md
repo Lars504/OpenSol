@@ -83,6 +83,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   the device: the geometry is a host copy (`SubpixelSmoothing3D.geometry`, numpy) uploaded one face kind per refresh
   (estimate: `model.subpixel_geometry._memory_estimate_3d`). Not smoothed: TFSF background, the
   stability check, sigma_e / mu / pole membership. Self-test: em3d part of `subpixel_smoothing_cpu_gpu`.
+- em_fdfd_3d averages eps + chi(omega_t) of the undamped poles (`fdfd3d.smoothing_deltas`, `em.undamped_poles`), the
+  time-domain engine the background only.
 
 ## Conformal PEC (conformal_pec3d, kernels3d conformal_h_3d)
 - Method and stability floor: `conformal_pec3d` header; wiring: `physics3d.add_conformal_pec_region` (staircase

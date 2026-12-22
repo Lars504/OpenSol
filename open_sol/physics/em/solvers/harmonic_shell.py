@@ -24,6 +24,8 @@ class HarmonicEMShell:
     change kept apart), materials_changed, take_absorbed_power, step / solve_harmonic, eps_xy(); the class gives
     _solve() and _mark_system_dirty(ports=True, omega_only=False)."""
 
+    counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
+
     def _init_harmonic_shell(self, wavelength, shape=None, fields=None):
         """omega of the wavelength setting, no eps_xy change yet, and the float32 state arrays (fields: an existing
         {name: array} of harmonic_state_names, else zeros of `shape`)."""

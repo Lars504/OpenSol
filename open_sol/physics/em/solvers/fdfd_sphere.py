@@ -351,6 +351,8 @@ class SpherePhysics(PhysicsSolver):
     """Frequency-domain EM of a spherically symmetric structure (eps(r), mu(r)): per multipole term (family 'er' / 'hr',
     order l) a radial solve on the host, driven (plane wave, dipoles) or for resonances; shown fields = the sphere-RMS
     sum over every solved term and source class."""
+
+    counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
     # Source classes of a driven solve, solved apart (their m sets are orthogonal or, plane wave vs dipoles, refused
     # together): the plane wave (m = +-1), radial dipoles (m = 0, 'er' only), tangential dipoles (m = +-1). One factor
     # per term serves every class. Materials are re-read from the MaterialGrid at every solve (1D: cheap).

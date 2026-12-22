@@ -1406,7 +1406,8 @@ _DESCRIPTION = (
     'A), ARPACK on the squared Cayley map (static gradient solutions sent to 0), on the live E faces only (Bloch phases '
     'in the wrap entries). Materials as em_fdtd_3d, as eps(omega_t) = eps - j sigma_e / (omega_t eps0) + chi(omega_t) '
     '(face means of the two cells; solver_defaults.subpixel_smoothing: the em_fdtd_3d anisotropic average on '
-    'interface faces, so curved surfaces converge smoothly) and mu_r - j sigma_m / (omega_t mu0) of the lower cell '
+    'interface faces, undamped poles included, so curved surfaces converge smoothly) and mu_r - j sigma_m / (omega_t '
+    'mu0) of the lower cell '
     'per H edge. Outputs of the selected resonance (scaled to 1 V/m real at its largest E sample): ex / ey / ez / hx / '
     'hy / hz _re / _im / _abs (H = j curl E / (omega mu0 mu) at the complex omega), e_abs (primary), e_intensity, '
     'h_abs (cell centres), w_e = eps0 / 4 sum eps_c |E_c|^2 and eps_r, shown as cut planes. Memory: host dominates, '
@@ -1468,6 +1469,7 @@ EM_FDFD_3D = PhysicsType(
     coupled_wavelength_grids=(TETRAHEDRON_MESH,),   # FEMResonancePhysics3D: settable omega, step() = the driven solve
     default_study={'type': EIGENFREQUENCY_STUDY, 'settings': {'n_resonances': 6}},
     uses_dispersion=True,
+    counts_undamped_poles=True,
     grids=_GRIDS,
     create=_create,
     domain_requirements=_domain_requirements,

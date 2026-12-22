@@ -5,7 +5,7 @@ from ..model.definition_helpers import evaluates_to, selected_material_data
 from ..model.schema import CouplingType, Issue, Param
 from ..physics.potential.pockels import (APPLIED_FIELDS, POCKELS_ARRAYS, POCKELS_SHEAR_ROW, POCKELS_TENSOR_ROWS,
                                          POCKELS_Z_ROWS, make_pockels_transform, pockels_shear_shift)
-from .definitions import INDEX_SUM_TEXT
+from .definitions import INDEX_SUM_TEXT, uncounted_poles, uncounted_poles_text
 from .definitions_acoustics import crystal_off_diagonal_issues
 from .index_terms import (has_off_diagonal_slot, index_contributor, index_slots, target_type,
                           writes_index_and_off_diagonal_slots)
@@ -30,12 +30,13 @@ def _create_pockels(ctx, coupling_spec, values, every):
 
 
 # ---- validation (CPU only) ----
-def _pockels_material_issues(vctx, slots, path, off_diagonal, field_component, source):
+def _pockels_material_issues(vctx, slots, path, physics_type, field_component, source):
     """Warning when no selected material has a non-zero r or tensor entry of a written slot (the coupling changes
-    nothing); warnings per selected material that is dispersive (only its background index shifts) or sets both r /
-    r_ii and tensor entries (added twice); warning for an index change by the field normal to a mirror plane of
-    the source (no electrode of `source` on it);
-    off_diagonal: the target's eps_xy row counts too; 3D models: the third column too."""
+    nothing); warnings per selected material that is dispersive (definitions.uncounted_poles: only its background index
+    shifts) or sets both r / r_ii and tensor entries (added twice); warning for an index change by the field normal to
+    a mirror plane of the source (no electrode of `source` on it);
+    the eps_xy row counts too when the target physics_type has that slot; 3D models: the third column too."""
+    off_diagonal = has_off_diagonal_slot(physics_type)
     arrays = sorted(POCKELS_ARRAYS[slot] for slot in slots)
     tensor_names = ([name for slot in slots for name in POCKELS_TENSOR_ROWS[slot]]
                     + (list(POCKELS_SHEAR_ROW) if off_diagonal else [])
@@ -56,11 +57,11 @@ def _pockels_material_issues(vctx, slots, path, off_diagonal, field_component, s
         tensor = [name for name in tensor_names if non_zero(properties.get(name))]
         active = active or bool(names) or bool(tensor)
         driving |= ({field_component} if names else set()) | {'xyz'[int(name[-1]) - 1] for name in tensor}
-        if (names or tensor) and poles:
+        if (names or tensor) and uncounted_poles(vctx, physics_type, poles):
             issues.append(Issue('warning', path,
                                 f"material '{material.name}' is dispersive and sets {', '.join(names + tensor)}: the "
                                 'Pockels transfer shifts only its background index (n0 = sqrt of eps_r / eps_inf), '
-                                'never the pole susceptibility'))
+                                f'never {uncounted_poles_text(physics_type)}'))
         if names and tensor:
             issues.append(Issue('warning', path,
                                 f"material '{material.name}' sets both {', '.join(names)} and the tensor entries "
@@ -102,7 +103,7 @@ def _validate_pockels(vctx, coupling_spec, values):
                       f"target physics '{coupling_spec.target}' ({physics_type.name}) has no permittivity slot "
                       f"({', '.join(POCKELS_ARRAYS)}); its source slots: "
                       f"{', '.join(physics_type.source_slots) or 'none'}")]
-    return (_pockels_material_issues(vctx, slots, path, has_off_diagonal_slot(physics_type),
+    return (_pockels_material_issues(vctx, slots, path, physics_type,
                                     values['field_component'], coupling_spec.source)
             + crystal_off_diagonal_issues(vctx, path, 'pockels', 'Pockels response', physics_type))
 
@@ -133,8 +134,8 @@ def pockels_coupling_type(em_types):
         description='Each transfer writes, per permittivity component ii of the EM type (E_z: zz via eps_r_update; '
                     'H_z: xx and yy via eps_xx_update / eps_yy_update; em_modes: all three), dn_ii = -1/2 n0_ii^3 '
                     'r_ii E_k (E = -grad V; r_xx / r_yy / r_zz the material Pockels coefficients of the '
-                    'electrostatics vocabulary, isotropic r sets all three, 0 where unset; dispersive cells: n0 from '
-                    'eps_inf, the poles never change: validation warning). ' + INDEX_SUM_TEXT + ' This is the '
+                    'electrostatics vocabulary, isotropic r sets all three, 0 where unset). '
+                    + INDEX_SUM_TEXT + ' This is the '
                     'Pockels diagonal for one applied direction: x-cut lithium niobate in top view (crystal z along '
                     'model x, electrodes either side of a waveguide along y, field_component x) has r_xx = r33 = '
                     '30.8e-12 (E_x of the H_z types sees n_e) and r_yy = r_zz = r13 = 8.6e-12 (clamped r^S, library '

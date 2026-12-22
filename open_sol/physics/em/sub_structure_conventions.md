@@ -1012,6 +1012,12 @@ type's vocabulary and refusals are in its help texts and validation.
   (model/selftests_subpixel). Not averaged beyond what the help text names: the FDTD sheet / point calibrations, the
   E_z nonlinear n0^2, the q_accum split; the Courant check reads the cells, then the averaged locations
   (`SubpixelSmoothing.courant_ratios`).
+- Undamped poles (`undamped_poles.py`: gamma exactly 0, so chi is real): the frequency-domain solvers pass their live
+  `dispersive_regions` list (appended to, never rebound) and omega, and the deltas average eps + chi(omega) where both
+  materials stay positive: a transparent dispersive entry equals a plain material of eps(omega), port lines and the
+  adjoint included. Damped poles (metals, nk_fit) keep their means, and the time-domain solvers pass no list
+  (background only). A new caller of the deltas passes the omega of its assembly (ValueError without one).
+  `selftests_dispersive_index` compares the entries with plain materials.
 
 ## Definitions and self-tests
 - Analytic FDFD / BOR model cases run on the cpu (`selftests_fdfd.cpu_specs` docstring); the `*_cpu_gpu` parity

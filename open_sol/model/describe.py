@@ -149,10 +149,11 @@ _SPEC_FIELD_HELP = {
         'em_fdtd_ez / _hz, em_fdfd_ez / _hz, em_modes and em_fdtd_3d outside an optimization study (mode ports '
         'included); every other physics ignores it (validation info). em_fdtd_3d: exact for vertical walls of z '
         'prisms, tapers and spheres smoothed per layer (staircased along z), prism tops / bottoms sampled at 16 '
-        'heights per half cell; the face eps cost 2 bytes per cell. Only the background eps is averaged: sigma_e, '
-        'mu_r and Drude / Lorentz poles keep their cell membership, and expression-defined eps jumps inside one '
-        'material stay staircased. Second order on curved E_z interfaces; on slanted H_z interfaces better than '
-        'staircasing, not second order.'),
+        'heights per half cell; the face eps cost 2 bytes per cell. Averaged is the background eps, in the '
+        'frequency-domain types with the chi(omega) of undamped poles (gamma 0: the library *_dispersive entries); '
+        'sigma_e, mu_r and other Drude / Lorentz poles keep their cell membership, and expression-defined eps jumps '
+        'inside one material stay staircased. Second order on curved E_z interfaces; on slanted H_z interfaces '
+        'better than staircasing, not second order.'),
     'SolverDefaultsSpec.conformal_boundaries': (
         'false (default) | true: curved walls at their drawn position instead of staircased (located once at build). '
         'em_fdtd_ez / _hz pec_domain: E_z = 0 at the exact wall distance along each link into a PEC cell; H_z '

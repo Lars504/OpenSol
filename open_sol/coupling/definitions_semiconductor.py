@@ -136,7 +136,7 @@ def _validate_plasma(vctx, coupling_spec, values):
         return dispersive_background_issues(
             vctx, path, 'the plasma-dispersion transfer shifts',
             'an index change too small by about n(omega) / n0: scale electron_coefficient and hole_coefficient by '
-            'that ratio at the wavelength of interest', ('n_intrinsic',))
+            'that ratio at the wavelength of interest', ('n_intrinsic',), target_type=physics_type)
     return [Issue('error', path,
                   f"target physics '{coupling_spec.target}' ({physics_type.name}) has no permittivity slot; its source "
                   f"slots: {', '.join(physics_type.source_slots) or 'none'}")]

@@ -46,6 +46,8 @@ class HostFDFDBase:
     """Mixin of the host-solved harmonic contract; the class sets type_label / permittivity_slots / state_names /
     field_components / component_units and gives _solve(), _mark_assembly_dirty(omega_only=False), _grid_size_issue()
     and _add_monitor(monitor)."""
+
+    counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
     # Driven factor: _factorization (of system's operator itself while _factorization_current, else of an earlier one at
     # the same omega and active set: a GMRES preconditioner, sparse_direct RECYCLE_*); a replaced cuDSS factor is kept
     # as _cudss_previous and refactorised in place by the next factorisation (one plan while the pattern holds). MUMPS /

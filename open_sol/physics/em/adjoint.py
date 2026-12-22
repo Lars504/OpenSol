@@ -286,7 +286,8 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
         cotangent = (-(system.omega / C0) ** 2) * (adjoint * forward)
         gradient = 2.0 * cotangent.real
         if smoothing is not None:   # the interface cells hold the averaged eps of their two materials' cells
-            gradient += 2.0 * smoothing.delta_transpose('cells', cotangent, physics.domain.materials).real
+            gradient += 2.0 * smoothing.delta_transpose('cells', cotangent, physics.domain.materials,
+                                                        system.omega).real
         return {'eps_r': gradient}
     image_signs = physics.domain.xp.zeros(shape, dtype=np.complex128)
     for axis, outer, _, _, sign in wall_rows:
@@ -328,7 +329,7 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
         along_cotangents.append(_face_average_transpose(face_term, axis, periodic, widths))
         if smoothing is not None:   # interface faces: averaged eps_xx / eps_yy of their two materials' cells
             smoothing_parts.append(smoothing.delta_transpose('faces_y' if index == 0 else 'faces_x', face_term,
-                                                             physics.domain.materials))
+                                                             physics.domain.materials, system.omega))
         del face_term
         if coupled:
             residual_pieces.append((adjoint_curl.reshape(shape), curl.reshape(shape)))

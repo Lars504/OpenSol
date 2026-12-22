@@ -479,6 +479,7 @@ EM_EME_3D = PhysicsType(
     supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY),
     default_study={'type': STATIONARY_STUDY},
     uses_dispersion=True,
+    counts_undamped_poles=True,
     create=_create,
     domain_requirements=_domain_requirements,
     shortest_wavelength=shortest_solved_wavelength,

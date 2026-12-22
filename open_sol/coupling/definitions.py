@@ -56,7 +56,11 @@ HEAT_SOURCE_SUM_TEXT = (
 INDEX_SUM_TEXT = (
     'An E13 index contributor: the slot gets eps = (n0 + the sum of dn of every index coupling into it)^2, n0 the '
     'shared reference index recorded before the first transfer, all with one every (validation error otherwise); no '
-    'overwriting field_transfer or state-dependent permittivity property on the slot.')
+    'overwriting field_transfer or state-dependent permittivity property on the slot. n0 = sqrt of the built '
+    'permittivity; in the frequency-domain types (em_modes, em_fdfd_*, em_eme, em_eme_3d; not em_fdfd_nonlinear) it '
+    'includes the real chi(omega) of undamped poles (gamma 0: the library *_dispersive entries) at the solved '
+    'wavelength (set again at each one), so they shift as a plain material of that permittivity. FDTD types and damped '
+    'poles: the background (eps_r / eps_inf) only, with a validation warning.')
 
 
 # ---- E13 contributor helpers (index ones: coupling/index_terms.py) ----
@@ -292,12 +296,29 @@ def _validate_field_transfer(vctx, coupling_spec, values):
     return issues
 
 
-def dispersive_background_issues(vctx, path, transfer, remedy, names, lorentz_names=()):
+def uncounted_poles(vctx, target_type, poles) -> list:
+    """The poles of a material whose chi(omega) an index coupling into `target_type` leaves out of n0: the damped ones
+    for a type that counts_undamped_poles (frequency domain: physics.em.index_reference), else (None too) every one."""
+    if target_type is None or not target_type.counts_undamped_poles:
+        return list(poles or ())
+    return [pole for pole in poles or () if not (isinstance(pole, dict) and evaluates_to(
+        pole.get('gamma'), vctx.parameters, lambda value: value == 0.0))]
+
+
+def uncounted_poles_text(target_type) -> str:
+    """'the pole susceptibility' an index coupling into `target_type` never sees, as warnings name it."""
+    counts = target_type is not None and target_type.counts_undamped_poles
+    return 'the susceptibility of its damped poles' if counts else 'the pole susceptibility'
+
+
+def dispersive_background_issues(vctx, path, transfer, remedy, names, lorentz_names=(), target_type=None):
     """Warning per selected dispersive material with a non-zero value of `names` (with a Lorentz pole also of
     `lorentz_names`): `transfer` (text) sees only its background permittivity, never the pole susceptibility; `remedy`
-    (text) says how far off that is and what to do."""
+    (text) says how far off that is and what to do. target_type: the PhysicsType an index coupling writes, None for a
+    transfer that reads eps_r (uncounted_poles)."""
     issues = []
     for material, properties, poles in selected_material_data(vctx.spec):
+        poles = uncounted_poles(vctx, target_type, poles)
         if not poles:
             continue
         read = tuple(names)
@@ -308,18 +329,19 @@ def dispersive_background_issues(vctx, path, transfer, remedy, names, lorentz_na
         if found:
             issues.append(Issue('warning', path,
                                 f"material '{material.name}' is dispersive and sets {', '.join(found)}: {transfer} "
-                                'only its background permittivity (n0 = sqrt of eps_r / eps_inf), never the pole '
-                                f'susceptibility, so its result is wrong there ({remedy})'))
+                                'only its background permittivity (n0 = sqrt of eps_r / eps_inf), never '
+                                f'{uncounted_poles_text(target_type)}, so its result is wrong there ({remedy})'))
     return issues
 
 
-def _dispersive_thermo_optic_issues(vctx, slots, path):
+def _dispersive_thermo_optic_issues(vctx, slots, path, target_type):
     """Warning per selected dispersive material with a non-zero dndT of a written slot (or alpha, with a Lorentz
-    pole): the transforms shift only the background permittivity, never the pole susceptibility."""
+    pole): the transforms shift only the background permittivity, never the pole susceptibility (uncounted_poles)."""
     parameters = vctx.parameters
     dndT_names = sorted({DNDT_ARRAYS[slot] for slot in slots})
     issues = []
     for material, properties, poles in selected_material_data(vctx.spec):
+        poles = uncounted_poles(vctx, target_type, poles)
         if not poles:
             continue
         names = [name for name in dndT_names
@@ -332,8 +354,8 @@ def _dispersive_thermo_optic_issues(vctx, slots, path):
             issues.append(Issue('warning', path,
                                 f"material '{material.name}' is dispersive and sets {', '.join(names)}: the "
                                 'thermo-optic transfer changes only its background permittivity (n0 = sqrt of eps_r / '
-                                'eps_inf), never the pole susceptibility, so the shift is too small by about '
-                                'n(omega) / n0 (scale dndT by that ratio at the wavelength of interest)'))
+                                f'eps_inf), never {uncounted_poles_text(target_type)}, so the shift is too small by '
+                                'about n(omega) / n0 (scale dndT by that ratio at the wavelength of interest)'))
     return issues
 
 
@@ -346,7 +368,7 @@ def _validate_thermo_optic(vctx, coupling_spec, values):
         return []
     slots = index_slots(target_type)
     if slots:
-        return _dispersive_thermo_optic_issues(vctx, slots, path)
+        return _dispersive_thermo_optic_issues(vctx, slots, path, target_type)
     return [Issue('error', path,
                   f"target physics '{target_spec.name}' ({target_type.name}) has none of the thermo-optic slots "
                   f"{', '.join(THERMO_OPTIC_SLOTS)}; its source slots: "
@@ -448,7 +470,7 @@ def _coupling_types(em_types, absorbing_em_types, has_currents):
         summary='Updates the refractive index of a wave physics from the temperature of the heat physics. It uses '
                 "each material's thermo-optic and thermal expansion coefficients.",
         description='Each transfer rewrites the EM permittivity from the heat temperature: dT = T - T0 (T0 of the '
-                    'heat physics), n0 = sqrt of the built permittivity component (dispersive: of eps_inf). '
+                    'heat physics), n0 = sqrt of the built permittivity component. '
                     + INDEX_SUM_TEXT + ' Alone: E_z types eps_zz = (n0_zz + dndT_zz dT)^2 (1 + alpha_xx dT)(1 + '
                     'alpha_yy dT) (eps_r_update); H_z types eps_xx and eps_yy likewise with n0_xx / dndT_xx and n0_yy '
                     '/ dndT_yy (eps_xx_update / eps_yy_update); em_modes all three, the alpha factor on eps_zz only '
@@ -460,10 +482,10 @@ def _coupling_types(em_types, absorbing_em_types, has_currents):
                     'mu_zz). Per cell it is first order, exact only for alpha uniform over the mode: cells with alpha 0 (cladding, '
                     'air) miss their share, under-counting the expansion shift by the mode energy fraction outside the '
                     'expanding material. An enabled solid_em_strain_optic (deformation on) into the same EM physics '
-                    'drops the alpha factor (the solid strain supplies the deformation). Dispersive materials: the '
-                    'pole susceptibility never changes, so dndT shifts eps by 2 n0 dndT dT instead of 2 n(omega) dndT '
-                    'dT (scale dndT by n(omega) / n0) and alpha scales only the background; validation warns for a '
-                    'dndT on them or an alpha with a Lorentz pole. An isotropic dndT sets dndT_xx, _yy and _zz; no '
+                    'drops the alpha factor (the solid strain supplies the deformation). Poles left out of n0: dndT '
+                    'shifts eps by 2 n0 dndT dT instead of 2 n(omega) dndT dT (scale dndT by n(omega) / n0) and alpha '
+                    'scales only the background; validation warns for a dndT on them or an alpha with a Lorentz pole. '
+                    'An isotropic dndT sets dndT_xx, _yy and _zz; no '
                     'off-diagonal dndT / alpha. time_dependent (every = the heat every): right after each heat step, '
                     "so one heat interval's EM steps see the temperature of the previous interval's power; stationary: "
                     'per fixed-point iteration; frequency_domain: once after the heat solve, before the wavelengths '

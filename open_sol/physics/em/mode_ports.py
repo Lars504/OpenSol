@@ -308,10 +308,11 @@ class PortLine:
         row[along_box] = mask[:, offset] if self.axis == 'x' else mask[offset, :]
         return row
 
-    def _host_rows(self, physics):
+    def _host_rows(self, physics, omega=None):
         """(host float64 material, pole-mask, PEC and subpixel-smoothing rows along the whole grid line, poles,
         has_pec); one device-to-host transfer, plus one per permittivity row under physics.subpixel_smoothing (the
-        averaged - standard eps of the faces / cells the engine gives that component, _smoothing_rows)."""
+        averaged - standard eps of the faces / cells the engine gives that component, _smoothing_rows; omega [rad/s]: a
+        frequency-domain physics averages its undamped poles at it, a stepped one ignores it)."""
         names = _MATERIAL_ROWS[(self.polarization, self.axis)]
         materials = physics.domain.materials
         xp = physics.domain.xp
@@ -328,7 +329,7 @@ class PortLine:
         host_rows = to_host(xp.stack([row.astype(xp.float64) for row in rows]))
         smoothing = getattr(physics, 'subpixel_smoothing', None)
         if smoothing is not None:
-            host_rows = np.vstack([host_rows] + [smoothing.line_delta(name, materials, self.axis, self.line_cell)
+            host_rows = np.vstack([host_rows] + [smoothing.line_delta(name, materials, self.axis, self.line_cell, omega)
                                                  for name in names[:len(names) - _N_NON_PERMITTIVITY_ROWS]])
         return host_rows, poles, has_pec
 
@@ -344,11 +345,12 @@ class PortLine:
         relative = np.divide(change, scale, out=np.zeros_like(change), where=scale > 0.0)
         return float(relative.max())
 
-    def read_materials(self, physics):
+    def read_materials(self, physics, omega=None):
         """Cache host float64 material, pole-mask and PEC rows along the whole grid line (one device-to-host
-        transfer)."""
+        transfer); omega [rad/s] of the slab lines to follow for a frequency-domain physics (its smoothing rows, see
+        _host_rows: ValueError when they need it)."""
         names = _MATERIAL_ROWS[(self.polarization, self.axis)]
-        host_rows, poles, has_pec = self._host_rows(physics)
+        host_rows, poles, has_pec = self._host_rows(physics, omega)
         self._cached_rows = (host_rows, poles)
         n_permittivity = len(names) - _N_NON_PERMITTIVITY_ROWS
         self._permittivity_rows = tuple(host_rows[:n_permittivity])
@@ -392,7 +394,7 @@ class PortLine:
         """(SlabLine, SlabModes) at omega [rad/s] on the current materials (read_materials, slab_line, then
         _mode_count(mode_number) modes with dt / normal_spacing); the last result again when the arguments, host rows
         and poles equal the last solve's (an FDFD reassembly that left the line's materials unchanged)."""
-        self.read_materials(physics)
+        self.read_materials(physics, omega)
         host_rows, poles = self._cached_rows
         key = (float(omega), _mode_count(mode_number), dt, normal_spacing)
         last = self._last_solve

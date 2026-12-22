@@ -824,6 +824,9 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
             solver = physics_type.create(physics_ctx, physics_spec, settings)
             if ctx.study_type in physics_type.supported_studies:
                 check_study_hooks(physics_spec.name, solver, registry.study_type(ctx.study_type))
+            if getattr(solver, 'counts_undamped_poles', False) != physics_type.counts_undamped_poles:
+                raise ValueError(f"physics type '{physics_type.name}' and its solver {type(solver).__name__} differ on "
+                                 'counts_undamped_poles')
             if physics_spec.name in smoothed_physics:
                 solver.set_subpixel_smoothing(smoothing_geometries[physics_ctx.mesh_name])
             if physics_spec.name in conformal_physics:

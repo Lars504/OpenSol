@@ -1142,6 +1142,7 @@ EM_FDFD_BOR = PhysicsType(
     supported_studies=(EIGENFREQUENCY_STUDY, STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, *OPTOMECHANICAL_STUDIES),
     default_study={'type': EIGENFREQUENCY_STUDY},
     uses_dispersion=True,
+    counts_undamped_poles=True,
     # shifted: the factors of the order family A(m) (driven systems, shift-invert operators); Automatic sparse_direct =
     # no device factors (host SuperLU of the linear / eigen roles), line_block = batched device factors
     # eigen mixed factorizations (cuDSS, MUMPS, PARDISO): the Rayleigh-polished complex64 LDL^T (Yee and triangle

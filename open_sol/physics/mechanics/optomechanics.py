@@ -368,16 +368,17 @@ def _host(array):
     return np.asarray(to_host(array))
 
 
-def _unsmoothed_cell_eps(optical, cell_eps):
-    """Host full-grid ez cell eps without the subpixel-smoothing deltas (the build's staircase; sigma / poles keep
-    their values); None when the physics does not smooth (its system eps is the staircase)."""
+def _unsmoothed_cell_eps(optical, cell_eps, omega):
+    """Host full-grid ez cell eps without the subpixel-smoothing deltas of the assembly at omega [rad/s] (the
+    build's staircase; sigma / poles keep their values); None when the physics does not smooth (its system eps is the
+    staircase)."""
     smoothing = getattr(optical, 'subpixel_smoothing', None)
     if smoothing is None:
         return None
     # the system's cell eps is a host array; the deltas (float32, as SubpixelSmoothing.delta) on the materials' backend
     xp = optical.domain.xp
     deltas = xp.zeros(cell_eps.shape, dtype=np.float32)
-    smoothing.add_deltas('cells', deltas, optical.domain.materials)
+    smoothing.add_deltas('cells', deltas, optical.domain.materials, omega)
     return _host(cell_eps) - _host(deltas)
 
 
@@ -435,7 +436,7 @@ def optical_overlap(optical, number, window, backward=False):
                     for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi'))
     system = optical.system
     if optical.polarization == 'ez':
-        staircase = _unsmoothed_cell_eps(optical, system.cell_eps)
+        staircase = _unsmoothed_cell_eps(optical, system.cell_eps, system.omega)
         return in_plane_ez_overlap(np.asarray(resonance.field)[window], _host(system.cell_eps)[window],
                                    cell_widths[0][window[0]], cell_widths[1][window[1]], omega, float(2 ** n_mirrors),
                                    None if staircase is None else staircase[window])

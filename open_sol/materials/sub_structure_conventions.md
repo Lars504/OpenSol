@@ -28,6 +28,8 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   independent reference index in `_INDEX_REFERENCES` there (catches transcription typos). Its `nk_table()` spans
   exactly the validity range, so nk_fit refuses a fit range outside it. Coefficients not checked against the primary
   source say so in the description (AlN, PMMA).
+- An undamped pole must have gamma exactly 0 (not a small one): only then do the frequency-domain solvers count it as
+  permittivity in subpixel smoothing and index couplings (`physics/em/undamped_poles.py`).
 - Dispersive entries (`dispersive.py`: `silicon_dispersive`, `silica_dispersive`, `silicon_nitride_dispersive`) stand
   beside the plain ones, which keep their single 1.55 um index (existing models read it). Their poles are undamped
   (Im eps exactly 0) and follow from the formula coefficients in closed form at import, never from a fit or typed

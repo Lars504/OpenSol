@@ -308,11 +308,12 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         return warnings
 
     def set_subpixel_smoothing(self, geometry):
-        """Average the current background eps on the interface locations of `geometry` (core.interface_geometry) in
-        every assembly and in the port lines, as EMPhysics does; None switches it off."""
+        """Average the current eps (background + undamped poles at the assembly's omega) on the interface locations of
+        `geometry` (core.interface_geometry) in every assembly and in the port lines; None switches it off."""
         if geometry is not None:
             self._require_cartesian('subpixel smoothing')
-        self.subpixel_smoothing = None if geometry is None else SubpixelSmoothing(geometry, self.polarization)
+        self.subpixel_smoothing = None if geometry is None else SubpixelSmoothing(
+            geometry, self.polarization, self.dispersive_regions)
         self._mark_system_dirty()
 
     def renderer(self):
@@ -1343,8 +1344,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         if self.polarization == 'ez':
             cell_eps = cell_permittivity(materials, 'eps_r', self.dispersive_regions, omega, xp=xp)
             self._add_extra_permittivity((cell_eps,))
-            if self.subpixel_smoothing is not None:   # averaged background eps on the interface cells
-                self.subpixel_smoothing.add_deltas('cells', cell_eps, materials)
+            if self.subpixel_smoothing is not None:   # averaged eps on the interface cells
+                self.subpixel_smoothing.add_deltas('cells', cell_eps, materials, omega)
             # W = 1 / mu_face on both face sets, mu_face = the face's lower cell = the cell itself (A3 convention)
             weight_hi_x_faces = 1.0 / cell_mu
             if conformal is not None:   # E_z = 0 at the drawn wall: each link into the metal over t d (conformal_pec)
@@ -1392,9 +1393,9 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         eps_hi_y_faces = face_average(along_x, 1, periodic_y, cell_dy, xp=xp)   # eps_xx at E_x
         eps_hi_x_faces = face_average(along_y, 0, periodic_x, cell_dx, xp=xp)   # eps_yy at E_y
         del along_x, along_y
-        if self.subpixel_smoothing is not None:   # averaged background eps on the interface faces (as the FDTD)
-            self.subpixel_smoothing.add_deltas('faces_y', eps_hi_y_faces, materials)
-            self.subpixel_smoothing.add_deltas('faces_x', eps_hi_x_faces, materials)
+        if self.subpixel_smoothing is not None:   # averaged eps on the interface faces
+            self.subpixel_smoothing.add_deltas('faces_y', eps_hi_y_faces, materials, omega)
+            self.subpixel_smoothing.add_deltas('faces_x', eps_hi_x_faces, materials, omega)
         weight_hi_x_faces = 1.0 / eps_hi_x_faces   # V_x
         weight_hi_y_faces = 1.0 / eps_hi_y_faces   # V_y
         for sheet in self.conducting_sheets:   # tangential face: eps_face - j sigma_s / (omega eps0 w_dual)
@@ -1831,7 +1832,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             cell_eps = np.array(system.cell_eps[window])
             if self.subpixel_smoothing is not None:
                 deltas = xp.zeros(self._field_re.shape, dtype=DTYPE)
-                self.subpixel_smoothing.add_deltas('cells', deltas, self.domain.materials)
+                self.subpixel_smoothing.add_deltas('cells', deltas, self.domain.materials, system.omega)
                 cell_eps -= to_host(deltas[window])
                 del deltas
             fields = {'ez': host_copy(solution[window])}

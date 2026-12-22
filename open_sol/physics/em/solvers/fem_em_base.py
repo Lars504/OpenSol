@@ -23,6 +23,8 @@ from .fdtd_2d_base import add_pec_cells
 class TriangleEMPhysics(PhysicsSolver):
     """Contract members of an EM physics on a fem.domain.TriangleDomain: float32 per-element state (element_fields) and
     permittivity slots (P0 field_dofs), nodal fem_field of the shown solution, moot subpixel / conformal options."""
+
+    counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
     # Subclasses set the class attributes below, call _init_triangle in __init__ and implement _build_layout(pec),
     # _has_shown_field(), _shown_nodal_fields(nodal_dofs) and _last_unknowns(); _system_changed() is their dirty hook.
     # Every solve re-reads the MaterialGrid; the layout is rebuilt only when the PEC elements change.

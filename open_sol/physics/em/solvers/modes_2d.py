@@ -220,6 +220,8 @@ class _ModeStudyMixin:
 class ModePhysics(_ModeStudyMixin, PhysicsSolver):
     """Full-vector cross-section modes at omega: n_modes modes (descending Re beta^2) of the diagonal-anisotropic eps
     and mu, solved by the study hooks solve_modes / solve_harmonic; the selected one feeds the renderer and state."""
+
+    counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
     # Attribute set of FDFDPhysics (domain, polarization, boundary_config, sources, monitors, dispersive_regions,
     # pec_cells, finalize_warnings, permittivity_arrays, enable_q_accum, solved_omega, n_solves), so placement,
     # couplings and the Visualizer treat it alike. Every hook call re-solves (materials are read fresh); step never
@@ -369,7 +371,8 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
     def set_subpixel_smoothing(self, geometry):
         """Average the current eps on the interface geometry (igor 1.5, model.subpixel_geometry) in every solve and in
         point_materials (E_x / E_y faces anisotropic, E_z cells arithmetic); None switches it off."""
-        self.subpixel_smoothing = None if geometry is None else SubpixelSmoothing(geometry, MODE_POLARIZATION)
+        self.subpixel_smoothing = None if geometry is None else SubpixelSmoothing(
+            geometry, MODE_POLARIZATION, self.dispersive_regions)
         self._material_serial += 1
 
     def set_conformal_boundaries(self, locator):
@@ -656,7 +659,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
 
     def _cross_section_materials(self, omega):
         """CrossSectionMaterials at omega: host complex128 eps_xx / eps_yy / eps_zz (sigma_e, poles) and mu (sigma_m)
-        of every cell, host bool PEC cells, the subpixel-smoothing deltas of the background eps when enabled, the
+        of every cell, host bool PEC cells, the subpixel-smoothing deltas at omega when enabled, the
         conformal PEC cuts when any. Computed on the host from float32 copies of the six material arrays and the pole
         masks: no complex128 device temporaries (detached solves and point_materials ran them beside a kept line-block
         batch, which is sized to the free memory) and 24 instead of 64 B per cell moved."""
@@ -666,7 +669,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         eps = {name: cell_permittivity(cells, name, regions, omega, xp=np) for name in MODE_PERMITTIVITY_ARRAYS}
         pec = (np.zeros((self.domain.grid.nx, self.domain.grid.ny), dtype=bool) if self.pec_cells is None
                else to_host(self.pec_cells).copy())
-        deltas = None if self.subpixel_smoothing is None else self.subpixel_smoothing.point_deltas(materials)
+        deltas = None if self.subpixel_smoothing is None else self.subpixel_smoothing.point_deltas(materials, omega)
         return CrossSectionMaterials(eps_xx=eps['eps_xx'], eps_yy=eps['eps_yy'], eps_zz=eps['eps_r'],
                                      mu=cell_permeability(cells, omega, xp=np), pec=pec,
                                      eps_point_deltas=deltas, pec_cuts=self._dual_cuts())

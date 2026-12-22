@@ -922,6 +922,7 @@ EM_EME = PhysicsType(
     supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     uses_dispersion=True,
+    counts_undamped_poles=True,
     create=_create,
     domain_requirements=quasi_static_domain_requirements,
     shortest_wavelength=shortest_solved_wavelength,

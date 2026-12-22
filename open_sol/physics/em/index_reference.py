@@ -1,9 +1,13 @@
 """Shared reference index n0 of the E13 'index' slots: n0 per permittivity component in the MaterialGrid, the slot ->
-(permittivity array, n0 array) map and the eps = (n0 + dn)^2 kernel; cupy + core.constants only."""
+(permittivity array, n0 array) map and the eps = (n0 + dn)^2 kernels. A solver at one frequency (class attribute
+counts_undamped_poles) has n0 = sqrt(eps + chi(omega) of its undamped poles) (undamped_poles.py), others sqrt(eps)."""
+import numpy as np
+
 from ...core.backend import array_module_of, cp
 from ...core.kernels import twin
 
 from ...core.constants import DTYPE
+from .undamped_poles import undamped_chi_grid, undamped_regions
 
 # Permittivity array -> reference-index array (eps_r holds eps_zz for the E_z types and em_modes).
 REFERENCE_INDEX_ARRAYS = {'eps_r': 'n0_zz', 'eps_xx': 'n0_xx', 'eps_yy': 'n0_yy'}
@@ -26,6 +30,38 @@ index_shift_to_permittivity = twin('em.index_shift_to_permittivity', cp.Elementw
     'float32 n0, float32 index_shift', 'float32 eps',
     'const float index = n0 + index_shift; eps = index * index;',
     'em_index_shift_to_permittivity'), _index_shift_to_permittivity_host)
+
+
+def _index_shift_on_background_host(background, n0, index_shift, eps):
+    eps[...] = background + index_shift * (np.float32(2.0) * n0 + index_shift)
+    return eps
+
+
+# The same change (n0 + dn)^2 - n0^2 on a background that holds only part of n0^2 (the poles carry the rest): written as
+# a shift, so the round-off stays that of the background (em_eme_3d merges layers equal to a few of its ulp).
+index_shift_on_background = twin('em.index_shift_on_background', cp.ElementwiseKernel(
+    'float32 background, float32 n0, float32 index_shift', 'float32 eps',
+    'eps = background + index_shift * (2.0f * n0 + index_shift);',
+    'em_index_shift_on_background'), _index_shift_on_background_host)
+
+
+def undamped_pole_omega(solver):
+    """omega [rad/s] at which the solver's undamped poles count into n0; None for a time-domain solver or one without
+    such a pole."""
+    if not getattr(solver, 'counts_undamped_poles', False) or not undamped_regions(solver.dispersive_regions):
+        return None
+    return float(solver.omega)
+
+
+def record_dispersive_reference_index(solver, eps_name, background, omega):
+    """n0 of `eps_name` = sqrt(background + chi(omega) of the solver's undamped poles), background = the array as it was
+    before any coupling; cells where that is not positive (an undamped Drude metal) keep sqrt(max(background, 0))."""
+    materials = solver.domain.materials
+    xp = array_module_of(background)
+    total = undamped_chi_grid(solver.dispersive_regions, omega, background.shape, xp=xp, dtype=DTYPE)
+    total += background
+    getattr(materials, REFERENCE_INDEX_ARRAYS[eps_name])[:] = xp.sqrt(
+        xp.where(total > 0.0, total, xp.maximum(background, DTYPE(0.0))))
 
 
 def record_reference_index(materials, arrays=None):

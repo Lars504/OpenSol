@@ -313,6 +313,10 @@ class PhysicsType:
     supported_studies: tuple = ()      # 'time_dependent', 'stationary', 'frequency_domain', 'mode_analysis'
     default_study: dict = field(default_factory=dict)   # StudySpec fields applied when it is the first physics
     uses_dispersion: bool = False
+    # frequency-domain EM type: index couplings take n0 = sqrt(eps + chi(omega) of the undamped poles) (its solver's
+    # class attribute of the same name, which the builder compares; physics.em.index_reference), so only damped poles
+    # warn in the couplings' validation
+    counts_undamped_poles: bool = False
     create: Callable | None = None               # create(ctx, physics_spec, settings_values) -> solver
     domain_requirements: Callable | None = None  # domain_requirements(settings_values) -> DomainRequirements
     # mesh_edge_sizes(settings_values, physics_spec) -> ((entity or named selection, size [m]), ...): element size along

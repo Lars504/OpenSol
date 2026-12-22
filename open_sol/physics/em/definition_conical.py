@@ -101,7 +101,7 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
 _COMPLEX_EPS = ('Solved with the complex value at the solve wavelength: this - j sigma_e / (omega eps0) + chi(omega) '
                 'of every Drude / Lorentz pole (exp(+j omega t): loss Im < 0).')
 _FACE_VALUE = ('the width-weighted mean of the two cells sharing that face (solver_defaults.subpixel_smoothing '
-               'averages interface faces anisotropically)')
+               'averages interface faces anisotropically, undamped poles included)')
 _MATERIAL_PROPERTIES = tuple(replace(param, label='Relative permittivity, z (out of plane)')
                              if param.name == 'eps_zz' else param for param in em_material_params('modes', {
     'eps_r': ('Isotropic: eps_xx, eps_yy, eps_zz unless the material sets a component (it wins). n^2 of a lossless '
@@ -447,6 +447,7 @@ EM_FDFD_CONICAL = PhysicsType(
     supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, EIGENFREQUENCY_STUDY),
     default_study={'type': STATIONARY_STUDY},
     uses_dispersion=True,
+    counts_undamped_poles=True,
     create=_create,
     domain_requirements=fdfd_domain_requirements,
     shortest_wavelength=shortest_solved_wavelength,

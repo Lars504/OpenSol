@@ -1772,8 +1772,10 @@ def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit,
                              'stopping waits for this solve', 'wavelength'))
         for name, solver in pulsed_solvers.items():
             _select(session, name, solver, _select_harmonic_frequency, index)
-        for solver in solvers.values():
-            solver.solve_harmonic(2.0 * math.pi * C0 / wavelength)
+        for name, solver in solvers.items():
+            omega = 2.0 * math.pi * C0 / wavelength
+            runner.follow_omega(name, omega)
+            solver.solve_harmonic(omega)
         recorder.record(final=index == n_wavelengths - 1, label=label, wavelength=wavelength,
                         selections={name: (_select_harmonic_frequency, index) for name in pulsed_solvers})
         live.update()

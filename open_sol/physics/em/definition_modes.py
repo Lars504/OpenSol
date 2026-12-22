@@ -204,7 +204,7 @@ _BACKGROUND = ('For a dispersive material it is the background eps_inf (an expli
                'eps_inf). A state-dependent value (e.g. of T) is rewritten once after the background solve, before the '
                'mode solve.')
 _FACE_VALUE = ('the width-weighted mean of the two cells sharing that face (solver_defaults.subpixel_smoothing '
-               'averages interface faces anisotropically)')
+               'averages interface faces anisotropically, undamped poles included)')
 _MATERIAL_PROPERTIES = em_material_params('modes', {
     'eps_r': ('Isotropic: eps_xx, eps_yy, eps_zz unless the material sets a component (it wins). n^2 of a lossless '
               'dielectric: silica ~2.085, silicon ~12.1 at 1.55 um. E_z sees the cell value, E_x / E_y on the +x / +y '
@@ -1131,6 +1131,7 @@ EM_MODES = PhysicsType(
     supported_studies=(MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY, THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES),
     default_study={'type': MODE_ANALYSIS_STUDY},
     uses_dispersion=True,
+    counts_undamped_poles=True,
     create=_create,
     domain_requirements=fdfd_domain_requirements,   # bloch faces where bloch_kx / bloch_ky != 0
     shortest_wavelength=shortest_solved_wavelength,
@@ -1158,6 +1159,7 @@ def _selftest_cases():
     """The CPU cross-section then the model-run em_modes SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_carriers import CARRIER_SELFTEST_CASES
     from .selftests_cross_section import CROSS_SECTION_CPU_SELFTESTS
+    from .selftests_dispersive_index import DISPERSIVE_INDEX_SELFTEST_CASES
     from .selftests_em_modes import EM_MODES_SELFTEST_CASES
     from .selftests_modes_backend import MODES_BACKEND_SELFTEST_CASES
     from .selftests_modes_fem import MODES_FEM_SELFTEST_CASES
@@ -1165,7 +1167,7 @@ def _selftest_cases():
     from .selftests_waveguide_outputs import WAVEGUIDE_OUTPUT_SELFTEST_CASES
     return (*CROSS_SECTION_CPU_SELFTESTS, *EM_MODES_SELFTEST_CASES, *CARRIER_SELFTEST_CASES,
             *SHG_OVERLAP_SELFTEST_CASES, *MODES_BACKEND_SELFTEST_CASES, *MODES_FEM_SELFTEST_CASES,
-            *WAVEGUIDE_OUTPUT_SELFTEST_CASES)
+            *WAVEGUIDE_OUTPUT_SELFTEST_CASES, *DISPERSIVE_INDEX_SELFTEST_CASES)
 
 
 def register(registry):

@@ -885,6 +885,7 @@ EM_FDFD_SPHERE = PhysicsType(
     supported_studies=(FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, EIGENFREQUENCY_STUDY),
     default_study={'type': FREQUENCY_DOMAIN_STUDY},
     uses_dispersion=True,
+    counts_undamped_poles=True,
     solver_roles={'linear': DIRECT_LINEAR_ROLE, 'eigen': eigen_role((EIGENFREQUENCY_STUDY,))},
     create=_create,
     shortest_wavelength=shortest_solved_wavelength,

@@ -110,7 +110,7 @@ class _SlabPorts(PortSweep):
         """(bool metal pattern, [complex rows]) a port's mode solve reads on the line cells `layer`: ez eps mu and mu,
         hz eps_t mu, eps_t and eps_l (metal and unread entries 0)."""
         line = PortLine(self.physics, port.axis, layer, port.span_cells, port.label)
-        line.read_materials(self.physics)
+        line.read_materials(self.physics, omega)
         slab = line.slab_line(omega)
         active = np.asarray(slab.active, dtype=bool)
         values = [np.where(active, row, 0.0) for row in (slab.index_term, slab.cell_weight)]

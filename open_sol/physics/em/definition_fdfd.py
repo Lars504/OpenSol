@@ -148,7 +148,8 @@ _EZ_MATERIAL_PROPERTIES = em_material_params('ez', {
 _HZ_MATERIAL_PROPERTIES = em_material_params('hz', {
     'eps_r': 'Isotropic in-plane value: sets eps_xx and eps_yy unless the material sets those (a component wins). '
              f'{_REAL_EPS} E_x / E_y sit on cell faces: {FACE_MEAN} (complex values; '
-             'solver_defaults.subpixel_smoothing averages the real permittivity of interface faces anisotropically). '
+             'solver_defaults.subpixel_smoothing averages the real permittivity, undamped poles included, of interface '
+             'faces anisotropically). '
              f'{_COMPLEX_EPS} {_DISPERSIVE_BACKGROUND} {_TABULATED_EPS}',
     'sigma_e': f'Ohmic loss on E_x and E_y ({FACE_MEAN}): {_SIGMA_E_FDFD}',
     'mu_r': 'H_z sees mu_zz = mu_r - j sigma_m / (omega mu0) of its cell; also sets the local impedance of line '
@@ -999,6 +1000,7 @@ def _fdfd_physics_type(polarization):
         # frequency_domain sweep_method 'reduced': solvers/fdfd_2d start_reduced_wavelengths (tensor meshes only)
         wavelength_sweep_methods=('direct', 'reduced'),
         uses_dispersion=True,
+        counts_undamped_poles=True,
         create=_make_create(polarization, tuple(slot_arrays.values())),
         domain_requirements=fdfd_domain_requirements,
         shortest_wavelength=shortest_solved_wavelength,

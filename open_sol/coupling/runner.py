@@ -58,6 +58,13 @@ class MultiphysicsRunner:
             self._slot_sum(term).add(term, every, after_source_step)
         self._prepared = False
 
+    def follow_omega(self, physics_name, omega):
+        """Before a study solves frequency-domain physics `physics_name` at omega [rad/s]: its slots whose reference
+        index counts undamped poles at another omega transfer again at this one (SlotSum.follow_omega)."""
+        for coupling in self.couplings:
+            if isinstance(coupling, SlotSum) and coupling.target == physics_name:
+                coupling.follow_omega(self.physics, omega)
+
     def _slot_sum(self, term):
         """The SlotSum of a contributor term's (target, slot), appended to couplings when new."""
         slot = (term.target, term.target_input)

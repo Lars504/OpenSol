@@ -7,12 +7,13 @@ cuDSS factor (eigenfrequency.solve_resonances, squared Cayley map) and the selec
 # j sigma_m / (omega mu0) (engine3d rule). Read straight from the MaterialGrid arrays (the float32 values; em_fdtd_3d
 # steps the same values through its uint16 index unless it re-quantises beyond 65534 distinct ones). Subpixel smoothing
 # (set_subpixel_smoothing): on each interface face of the build's InterfaceGeometry3D the background eps of its
-# component is replaced by subpixel_smoothing3d.interface_eps of the two representative cells (sigma_e and poles keep
-# their means; no override when a face or representative cell is PEC), the em_fdtd_3d face override. Operator on the
-# live unknowns: A = -K + k_t^2 diag(eps_face) (K = curl_h diag(1 / mu) curl_e, operators3d.curl_curl_operator; the
-# sign convention of eigenfrequency.py), assembled once per (omega, materials). The gradient null space of K (k = 0)
-# is why the solve uses the squared Cayley map. PML share: energy weights |Re eps| x the E dual volume (half on an
-# antisymmetric plane), window = E faces of window cells and the plane faces.
+# component is replaced by subpixel_smoothing3d.interface_eps of the two representative cells (sigma_e and damped poles
+# keep their means, the real chi(omega_t) of undamped ones counts as eps: em.undamped_poles; no override when a face or
+# representative cell is PEC), the em_fdtd_3d face override. Operator on the live unknowns:
+# A = -K + k_t^2 diag(eps_face) (K = curl_h diag(1 / mu) curl_e, operators3d.curl_curl_operator; the sign convention of
+# eigenfrequency.py), assembled once per (omega, materials). The gradient null space of K (k = 0) is why the solve uses
+# the squared Cayley map. PML share: energy weights |Re eps| x the E dual volume (half on an antisymmetric plane),
+# window = E faces of window cells and the plane faces.
 # Selected resonance: E = the prolongation of its eigenvector (mirror ghost images included), H = j h_keep curl_e E /
 # (omega mu0 mu) at the resonance's complex omega; complex64 full-grid arrays kept on the HOST on either backend: they
 # are computed on the host and read only by renderer_fdfd3d (host math per read window / plane, one float32 upload),
@@ -30,6 +31,7 @@ from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZA
                                             pattern_combination)
 from ...solvers.direct_estimates import vector_3d_size_issue
 from ..em.eigenfrequency import solve_resonances
+from ..em.undamped_poles import undamped_chi_grid
 from ..em.yee_grid import face_partner, face_shares
 from .boundaries3d import AXES, solver_boundary_config_3d
 from .kernels3d import pec_face_values
@@ -83,10 +85,11 @@ def face_permittivities(cell_eps, pec, cell_widths, periodic):
     return np.concatenate(faces)
 
 
-def smoothing_deltas(interface_faces, background_eps, pec, cell_widths, periodic):
+def smoothing_deltas(interface_faces, background_eps, pec, cell_widths, periodic, undamped_chi=None):
     """(3 N,) float64 averaged minus face-mean background eps on the subpixel interface faces (0 elsewhere and where a
     face or representative cell is PEC); interface_faces = per component the host _INTERFACE_ARRAYS of its
-    InterfaceSet3D, background_eps = per component the real (nx, ny, nz) eps it averages."""
+    InterfaceSet3D, background_eps = per component the real (nx, ny, nz) eps it averages, undamped_chi = None or the
+    (nx, ny, nz) chi added to it on the faces whose representative cells both stay positive with it."""
     shape = pec.shape
     n_cells = math.prod(shape)
     flat_pec = pec.ravel()
@@ -101,8 +104,15 @@ def smoothing_deltas(interface_faces, background_eps, pec, cell_widths, periodic
         partner = location + stride   # face_partner: the last face wraps (periodic) or takes its own cell
         partner[last] = location[last] - index[last] * stride if periodic[axis] else location[last]
         lower_share, upper_share = face_shares(cell_widths[axis], periodic[axis], np.float64)
-        mean = lower_share[index] * eps[location] + upper_share[index] * eps[partner]
-        smoothed = interface_eps(eps[cell_a], eps[cell_b], fill.astype(np.float64), normal_square.astype(np.float64))
+        eps_a, eps_b, eps_lower, eps_upper = (eps[cells] for cells in (cell_a, cell_b, location, partner))
+        if undamped_chi is not None:
+            chi = [undamped_chi.ravel()[cells] for cells in (cell_a, cell_b, location, partner)]
+            counted = (eps_a + chi[0] > 0.0) & (eps_b + chi[1] > 0.0)
+            eps_a, eps_b, eps_lower, eps_upper = (
+                values + np.where(counted, shift, 0.0)
+                for values, shift in zip((eps_a, eps_b, eps_lower, eps_upper), chi))
+        mean = lower_share[index] * eps_lower + upper_share[index] * eps_upper
+        smoothed = interface_eps(eps_a, eps_b, fill.astype(np.float64), normal_square.astype(np.float64))
         free = ~(flat_pec[location] | flat_pec[partner] | flat_pec[cell_a] | flat_pec[cell_b])
         deltas[axis * n_cells + location[free]] = (smoothed - mean)[free]
     return deltas
@@ -112,6 +122,8 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
     """3D frequency-domain EM on a Domain3D (BoundaryConfig3D faces cpml / pec / pmc / periodic with Bloch k / mirrors):
     the curl-curl operator at the wavelength setting, solve_eigenfrequencies / select_resonance (eigenfrequency study);
     PEC cells and dispersive poles on cropped masks, permittivity slots for the thermo-optic coupling."""
+
+    counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
 
     name = 'em'
     type_label = 'em_fdfd_3d'
@@ -299,5 +311,7 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
         eps_faces = face_permittivities(cell_eps, pec, self.widths, self.periodic)
         del cell_eps
         if self.interface_faces is not None:
-            eps_faces += smoothing_deltas(self.interface_faces, background_eps, pec, self.widths, self.periodic)
+            undamped_chi = undamped_chi_grid(self.dispersive_regions, omega, self.shape)
+            eps_faces += smoothing_deltas(self.interface_faces, background_eps, pec, self.widths, self.periodic,
+                                          undamped_chi)
         return eps_faces, np.tile((1.0 / mu).ravel(), 3)

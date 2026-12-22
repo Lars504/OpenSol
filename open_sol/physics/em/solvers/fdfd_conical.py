@@ -113,7 +113,8 @@ class ConicalPhysics(HostFDFDBase, PhysicsSolver):
         """Average the current eps on the interface geometry (igor 1.5) in every solve as em_modes does (E_x / E_y faces
         anisotropic, E_z cells arithmetic); None switches it off."""
         self.subpixel_smoothing = (None if geometry is None
-                                   else SubpixelSmoothing(geometry, CONICAL_MATERIAL_SCHEMA_KEY))
+                                   else SubpixelSmoothing(
+                                       geometry, CONICAL_MATERIAL_SCHEMA_KEY, self.dispersive_regions))
         self._mark_assembly_dirty()
 
     def solve_eigenfrequencies(self, n_resonances):
@@ -213,7 +214,7 @@ class ConicalPhysics(HostFDFDBase, PhysicsSolver):
 
     def _conical_materials(self, omega):
         """CrossSectionMaterials at omega: host complex128 eps_xx / eps_yy / eps_zz (sigma_e, poles) and mu (sigma_m) of
-        every cell, host bool PEC cells, the subpixel-smoothing deltas of the background eps when enabled. Computed on
+        every cell, host bool PEC cells, the subpixel-smoothing deltas at omega when enabled. Computed on
         the host from float32 copies of the six material arrays and the cropped pole masks (only the host reads them:
         no complex128 device temporaries, 24 instead of 64 B per cell transferred)."""
         materials = self.domain.materials
@@ -223,7 +224,7 @@ class ConicalPhysics(HostFDFDBase, PhysicsSolver):
         eps = {name: cell_permittivity(cells, name, regions, omega, xp=np) for name in CONICAL_PERMITTIVITY_ARRAYS}
         pec = (np.zeros((self.domain.grid.nx, self.domain.grid.ny), dtype=bool) if self.pec_cells is None
                else np.array(to_host(self.pec_cells), dtype=bool))
-        deltas = None if self.subpixel_smoothing is None else self.subpixel_smoothing.point_deltas(materials)
+        deltas = None if self.subpixel_smoothing is None else self.subpixel_smoothing.point_deltas(materials, omega)
         return CrossSectionMaterials(eps_xx=eps['eps_xx'], eps_yy=eps['eps_yy'], eps_zz=eps['eps_r'],
                                      mu=cell_permeability(cells, omega, xp=np), pec=pec, eps_point_deltas=deltas)
 
