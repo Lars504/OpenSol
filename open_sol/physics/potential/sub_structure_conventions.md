@@ -167,6 +167,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   in a model with an electrolyte (osmotic pressure missing; with model_check 'warning' only for a body touching it:
   `forces._refuse_touching_electrolyte`) and on a moving mesh (the surface is the reference mesh's; ALE has
   its own electrostatic force).
+- electrostatics_bem carries the same feature on its panel charges, without a stress surface (section
+  electrostatics_bem, `forces_bem.py`; self-tests `selftests_bem_forces.py`).
 - Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half) and the magnetic
   `magnet_force_gap`: the shared surface path; the AC and transient electric readers are not separately checked.
 - The force types run in 2D and 3D: `scalar_outputs_dimensions=True` on electrostatics / electric_currents,
@@ -657,6 +659,16 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   Estimators price an elliptic K / E evaluation as a share of a te.BesselFunctions argument
   (`model.definition_bem_exterior.elliptic_parts`, also every axisymmetric bem_exterior's) and count RING_RULE_POINTS
   evaluations per pair.
+- force_calculation (`forces_bem.py`, kernel `fem/bem_forces.py`): force_feature_type's FeatureType with its own apply;
+  F = (eps_m / eps_b) int sigma E_outside dS over the body's panels, sigma the EQUIVALENT charge (`density`, never
+  `free_density`), eps_m the one medium around the body: the Maxwell stress in that medium, as the FEM types. The self
+  force is left out, never summed (sigma^2 at edges converges badly or not at all). A body is every panel with a
+  selected element beside it, so what it holds (coating, enclosed conductor) must be selected with it: touching an
+  unselected conductor, two media or the ground plane is refused at finalize (`body_surface`). Own images in planes
+  the body touches (by nodes, as the mirror factors) are the body: out of `outside_panels`, added by unfold_totals;
+  every other image is an outside body. The `BodySurface`s belong to a panel set: they travel with `_charged` through
+  solution_state. `finalize_warnings` names bodies closer to outside charges than a panel. Totals are evaluated on
+  read, once per density array.
 - ground_plane: image panels with sign -1 in the plane z (2D: y) = ground_position; conductors strictly above it (a
   touching conductor is a short, refused); fields at or below the plane read 0. 3D without it: ground at infinity.
 - Compute is host numpy / scipy on every backend (the H-matrix too: nothing runs on the gpu); the fields (V, E,

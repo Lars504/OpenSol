@@ -732,6 +732,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   weighted by the block's centre distance and unweighted after; the first pivot is a potential row (a field row may
   vanish identically). Planar 2D without images shifts the kernel by -ln R0 inside and takes the shift's sum off (ring
   panels never: their kernel decays). The cluster tree of ring panels is on the (r, z) coordinates.
+- Forces between panel sets (`bem_forces.interaction`; electrostatics_bem's force_calculation): the centroid rule on the
+  body x point_sums (or point_sums_hmatrix), then listed near pairs replaced by their tier's double integral. The value
+  taken off must stay the one point_sums gave (`_listed_point_values`), so a change of the point tiers reaches both.
+  The caller leaves the body's own panels out of the second set (`outside_panels`): no self tier exists here.
 - P1 traces (`galerkin_rows`, `double_layer_rows`, `surface_curls`, `trace_mass`; fem.bem_coupling): normals follow
   the corner order (3D counter-clockwise, 2D the LEFT normal of c0 -> c1); the double layer is set to 0 in a panel's
   own plane (coplanar pairs, the principal value), so own-face and seam-image pairs need no special case.

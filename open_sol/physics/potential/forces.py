@@ -4,7 +4,8 @@ electric_currents_ac (complex peak phasors, D = eps0 Re eps(omega) E with the re
 (eps_dc plus the dispersion): the time-averaged stress of dielectrophoresis; 0 Hz: the DC values) and of
 electric_currents_transient (per step, model.definition_force.ForceSeries: D = eps0 eps_inf E + P of the step), and the
 three FeatureTypes. electric_currents carries no permittivity (no eps_dc, no D): no force feature (its validation
-refuses one, definition._force_refusal)."""
+refuses one, definition._force_refusal). electrostatics_bem has its own runtime behind the same feature (forces_bem:
+the interaction of the panel charges, no stress surface)."""
 from dataclasses import replace
 
 import numpy as np

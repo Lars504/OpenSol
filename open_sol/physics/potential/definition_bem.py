@@ -1,7 +1,7 @@
 """Model-layer definition of the 'electrostatics_bem' physics type (capacitance extraction of conductors in an
 unbounded homogeneous dielectric, optionally with dielectric bodies in it, by boundary elements on the conductor (and
 interface) surfaces of a triangle (planar or axisymmetric (r, z) 2D) or tetrahedron (3D) mesh: settings, conductor /
-mirror plane / capacitance matrix / probe features, validation, estimates)
+mirror plane / capacitance matrix / probe / force features, validation, estimates)
 and its selftest loader; registered by physics/potential/definition.register."""
 import math
 
@@ -18,6 +18,7 @@ from ...fem.bem_hmatrix import (ACA_BATCH_VALUES, CG_MAX_ITERATIONS, CG_TOLERANC
 from ...fem.bem_regions import region_solve_bytes
 from ...fem.bem_laplace import CHUNK_VALUES, FAR_FACTOR, NEAR_FACTOR, RING_RULE_POINTS, RULE_POINTS, TOUCH_FACTOR
 from ...model.definition_bem_exterior import elliptic_parts
+from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, EXPORT_CLASH_NOTE, apply_matrix_marker,
                                          axisymmetric_issues, geometry_param, is_axisymmetric, merged_materials,
                                          mirror_feature_issues, numpy_calls, optional_material_param, plain_number,
@@ -28,6 +29,7 @@ from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, Physic
 from ...solvers.sparse_direct import scipy_available
 from .definition_matrices import matrix_tables, node_subckt_export, subckt_pin_issues
 from .definition_terminals import MATRIX_CONVENTIONS
+from .forces_bem import BEM_FORCE_FEATURE, force_memory_items, force_time_items
 from .solver import POTENTIAL_PROPERTY_ARRAYS
 from .solver_bem import (ACA_TOLERANCE, AUTO_DENSE_PANELS, DIELECTRICS, DRIVES, FAST_FIELD_PAIRS, FIELD_INFOS,
                          FROM_MATERIALS, HOMOGENEOUS, MAX_PANELS, MAX_REFINEMENT, MAX_REGIONS, METHODS,
@@ -562,7 +564,8 @@ def _memory_estimate(settings_values, mesh, context):
     the conductor columns and right-hand sides, the dense-block temporaries; aca: the H-matrix parts (near blocks,
     padded diagonal blocks and their inverses, far factors at the model rank: an upper estimate, the recompressed
     ranks are lower), the CG vectors, an ACA batch's factor arrays and gathers, and with fast field sums
-    (solver_bem.fast_field) their point tree, outputs and ACA batch (panel count bounded, uncalibrated)."""
+    (solver_bem.fast_field) their point tree, outputs and ACA batch; the panels outside a force body with their images
+    (panel count bounded, uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
     panels, conductors, dimensions, method = _counts(settings_values, mesh, context)
@@ -600,7 +603,9 @@ def _memory_estimate(settings_values, mesh, context):
                                                          + _FIELD_ARRAYS * min(CHUNK_VALUES, points * panels)))),)
     return MemoryEstimate.from_items(
         ((f'element state ({len(names)} x float32)', len(names) * FLOAT32_BYTES * int(mesh.n_elements)),),
-        host_items=(('boundary panels (corners, centroids, sizes, owners)', geometry), *solve))
+        host_items=(('boundary panels (corners, centroids, sizes, owners)', geometry), *solve,
+                    *force_memory_items(context.physics_spec, panels, dimensions,
+                                        _image_sets(settings_values, context.spec, context.physics_spec.name))))
 
 
 def _cg_iterations(panels, dimensions, tolerance) -> int:
@@ -694,7 +699,7 @@ def _time_estimate(settings_values, mesh, context):
     (_image_sets); per solve the field at the dielectric element centroids (field_output: elements x panels
     far sums, near pairs not counted; with solver_bem.fast_field the H-matrix point sums, _fast_field_parts);
     axisymmetric: the ring kernel's elliptic integrals of every far entry, listed pair point and field pair (recipe
-    above). Panels bounded, uncalibrated."""
+    above); the field sums of the force features (forces_bem.force_time_items). Panels bounded, uncalibrated."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('electrostatics_bem on a rectangular-cell mesh',))
     panels, conductors, dimensions, method = _counts(settings_values, mesh, context)
@@ -728,7 +733,14 @@ def _time_estimate(settings_values, mesh, context):
             label = 'field at the dielectric element centroids'
         items.append(te.TimeItem(label, 'solve', 1, 'bounded', parts, counter=counters + ('solves',),
                                  seconds_counter=counters + ('field_seconds',)))
-    return te.TimeEstimate(tuple(items), not_estimated=('electrostatics_bem near pairs of the element field',))
+
+    def fast_parts(points, sources):
+        return (_fast_field_parts(1, points, sources, dimensions, settings_values['aca_tolerance'], ring)
+                if fast_field(method, points, sources) else None)
+    forces = force_time_items(context.physics_spec, panels, conductors, n_sets, fast_parts,
+                              elliptic_parts if ring else lambda count: ())
+    return te.TimeEstimate(tuple(items + forces), not_estimated=(
+        'electrostatics_bem near pairs of the element field', *(['near pairs of the body forces'] if forces else [])))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -785,6 +797,7 @@ _FEATURES = (
                 description=('V [V], E components and |E| [V/m] at the point after the last solve, from the panel '
                              'charges (analytic near panels; no mesh interpolation): inside a conductor its potential '
                              'and E = 0, at or below the ground plane 0.')),
+    BEM_FORCE_FEATURE,
     FeatureType(SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
                 validate=_validate_mirror, grids=_GRIDS,
                 summary='Makes the selected domain edges mirror planes, so only half (or a quarter) of a structure '
@@ -847,7 +860,8 @@ ELECTROSTATICS_BEM = PhysicsType(
                 'plane (image '
                 'panels, sign -1); planar 2D without one holds the total charge at 0 (the potential at infinity is '
                 'the free constant; a lone 2D conductor has no capacitance: refused). Outputs: conductor voltages and '
-                'charges, the capacitance matrix, the energy, the surface charge density per conductor element, V and '
+                'charges, the capacitance matrix, the energy, the force and torque on selected bodies '
+                '(force_calculation, from the charges), the surface charge density per conductor element, V and '
                 'E at probes and at the dielectric element centroids. The dielectric (setting eps_r) is unbounded, '
                 "and homogeneous by default: the materials are then not read; dielectrics 'materials' puts bodies of "
                 "the materials' isotropic eps_dc in it by symmetric multi-region boundary elements (fem.bem_regions; "
@@ -873,14 +887,16 @@ ELECTROSTATICS_BEM = PhysicsType(
     backends=('gpu', 'cpu'),   # host numpy / scipy on both; the state fields on the Domain's array module
     grids=_GRIDS,
     mesh_method=_mesh_method,
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALAR_OUTPUTS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs),
+    scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
+    scalar_outputs_help=_SCALAR_OUTPUTS_HELP + force_scalars_help(None),
 )
 
 
 def _selftest_cases():
     from .selftests_bem import BEM_SELFTEST_CASES
-    return BEM_SELFTEST_CASES
+    from .selftests_bem_forces import BEM_FORCE_SELFTEST_CASES
+    return BEM_SELFTEST_CASES + BEM_FORCE_SELFTEST_CASES
 
 
 def register(registry):

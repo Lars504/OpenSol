@@ -404,6 +404,9 @@ templates, describe. Current state, no changelog.
   infinite-element layer are resolved at apply (build errors where geometry decides; validation repeats them on
   bounding boxes / shared objects). A body crossing both cuts of a translation is an overridable refusal: the cut faces
   leave the surface (`_leave_out_cut`), the force is one period's, the torque NaN (`ForceTotal.per_period`).
+- electrostatics_bem has no field beside a body to take a stress from: it uses `force_feature_type` (stress_fields None)
+  for the Params, names and shared validation and replaces apply by its own ScalarFeature (`physics/potential/
+  forces_bem.py`); a change of those rules reaches it, a change of `ForceTotal` / `_apply` does not.
 - Time-stepped force types (`force_feature_type(transient=True)`: magnetic_fields_transient / _3d,
   magnetic_fields_h_transient / _3d, electric_currents_transient): the runtime is a `ForceSeries`, registered at apply through the solver's
   `add_step_recorder` (a new time-stepped type needs that hook: record(solver) after each step whose fields are

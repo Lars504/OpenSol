@@ -4,9 +4,9 @@ conductor surfaces (fem.bem_laplace), a dense (Cholesky) or H-matrix (ACA + bloc
 Galerkin single-layer solve of one column per conductor, or with the bodies of the materials' permittivities in it
 (dielectrics 'materials': fem.bem_regions, dense); model mirror planes and a ground plane by images; the Maxwell
 capacitance matrix, conductor potentials and charges for voltage / floating / charge drives, the panel charge
-density, the stored energy, probes and the field at the dielectric element centroids (display). The mesh only carries
-the conductor (and dielectric) surfaces and the display: its window is no boundary. Host numpy / scipy on every
-backend (the gpu backend too; state fields on the Domain's array module)."""
+density, the stored energy, probes, the field at the dielectric element centroids (display) and the force on selected
+bodies (forces_bem). The mesh only carries the conductor (and dielectric) surfaces and the display: its window is no
+boundary. Host numpy / scipy on every backend (the gpu backend too; state fields on the Domain's array module)."""
 # Unknowns: the surface charge density sigma, constant per panel (every mesh face / edge between a conductor element
 # and a non-conductor element, split 4^level (3D, on the curved P2 face) or 2^level (2D, along the P2 edge) times).
 # Galerkin: int_i (V sigma) dS = int_i phi dS on every panel i, V sigma(x) = int G(x, y) sigma(y) dS_y with
@@ -330,11 +330,13 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         self.owner = np.full(self.mesh.n_elements, -1, dtype=np.int64)   # conductor index per element, -1 dielectric
         self.conductors = []
         self.probes = []
+        self.force_bodies = []        # forces_bem.BodyForce of the force_calculation features (add_force_body)
         self.mirror_signs = {}        # {window face: +1 / -1} of the model mirror planes (set_mirror_faces)
         self.panels = None
         self.images = None            # ((LaplacePanels, sign), ...) of the planes (bem_laplace.plane_images), or None
         self.panel_conductor = None   # conductor index per panel, -1 on a dielectric interface
         self.panel_element = None     # conductor element beside each panel (an interface: one of its elements)
+        self._surfaces = {}           # {force feature name: forces_bem.BodySurface} of the finalized panels
         self._skeleton = None         # dielectrics 'materials': fem.bem_regions.RegionSkeleton
         self._stale = False           # the material permittivities changed since finalize
         self.resolved_method = None   # 'dense' / 'aca' of the finalized panels
@@ -345,6 +347,7 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         self.capacitance = None       # Maxwell matrix (n_conductors, n_conductors) of the drawn part
         self.density = None           # sigma per panel [C/m^2] (dielectrics: the equivalent one)
         self._charged = None          # (panels, images, cluster tree) that `density` belongs to (evaluate)
+        self._charged_surfaces = {}   # the _surfaces that `density` belongs to (body_force_totals)
         self.free_density = None      # free charge per panel [C/m^2]: density, but with dielectrics
         self.potential_at_infinity = 0.0   # planar 2D without a ground plane: the free constant c (module header)
         self.electric_energy = 0.0
@@ -355,9 +358,11 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         self.assembly_seconds = 0.0
         self.factor_seconds = 0.0
         self.field_seconds = 0.0
+        self.force_seconds = 0.0
         self.cg_seconds = 0.0
         self.cg_iterations = 0
         self.hmatrix_counts = {}
+        self.finalize_warnings = []   # bodies of force features nearer to other charges than a panel
         self.field_counts = {}        # the last point_sums_hmatrix statistics (fast field sums)
 
     @property
@@ -370,6 +375,11 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         header)."""
         return (self.dimensions == 2 and not self.ground_plane and not self.axisymmetric
                 and all(sign > 0 for sign in self.mirror_signs.values()))
+
+    @property
+    def with_bodies(self) -> bool:
+        """dielectrics 'materials': the bodies of the materials' eps_dc are solved."""
+        return self.dielectrics == FROM_MATERIALS
 
     @property
     def height_axis(self) -> str:
@@ -425,7 +435,7 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         too) and their plane images; ValueError for a conductor without elements, a conductor face on the mesh's outer
         boundary (an open surface; but the axis x = 0 and a symmetry plane), touching conductors, a conductor on or
         below the ground plane or on an antisymmetry plane, or more than the panel limit / more matrix memory than the
-        host has (aca: the block tree is built here)."""
+        host has (aca: the block tree is built here), or a force body forces_bem.body_surface refuses."""
         if not self.conductors:
             raise ValueError(f'{self._label()}: no conductor: select the conductor domains with conductor features')
         present = np.bincount(self.owner[self.owner >= 0], minlength=len(self.conductors))
@@ -437,13 +447,13 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         planes = self._image_planes()
         skeleton = None
         try:
-            if self.dielectrics == FROM_MATERIALS:
-                skeleton, element = self._dielectric_skeleton(planes)
+            if self.with_bodies:
+                skeleton, element, entity = self._dielectric_skeleton(planes)
                 panels = skeleton.panels
                 conductor_index = -1 - np.minimum(skeleton.front, skeleton.back)   # region: -1 - r, never both < 0
                 conductor_index[conductor_index < 0] = -1
             else:
-                corners, element = (self._surface_3d() if self.dimensions == 3 else self._surface_2d())
+                corners, element, entity = (self._surface_3d() if self.dimensions == 3 else self._surface_2d())
                 self._snap_to_planes(corners)
                 panels = laplace_panels(corners, axisymmetric=self.axisymmetric)
                 conductor_index = self.owner[element]
@@ -478,6 +488,11 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         if self.ground_plane and skeleton is None:   # with dielectrics: _dielectric_skeleton
             extent = float(np.ptp(panels.corners.reshape(-1, self.dimensions), axis=0).max())
             self._check_above_ground(float(panels.corners[:, :, self.dimensions - 1].min()), extent)
+        surfaces, warnings = {}, []
+        if self.force_bodies:
+            from .forces_bem import body_surface, narrow_gap_warnings
+            surfaces = {body.name: body_surface(self, body, planes, entity) for body in self.force_bodies}
+            warnings = narrow_gap_warnings(panels, surfaces)
         self.images = plane_images(panels, planes) if planes else None
         self.panels = panels
         self.panel_element = element
@@ -489,6 +504,7 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         self._columns = self._free_columns = self._infinity = self.capacitance = None
         self._dirty = True
         self.finalize_notes = [self._panel_note(panels, conductor_index, method, blocks, needed)]
+        self._surfaces, self.finalize_warnings = surfaces, warnings
 
     def _panel_note(self, panels, conductor_index, method, blocks, needed) -> str:
         counts = np.bincount(conductor_index[conductor_index >= 0], minlength=len(self.conductors))
@@ -569,23 +585,23 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         return closed
 
     def _surface_3d(self) -> tuple:
-        """(corners (n, 3, 3), conductor element per panel) of every face between a conductor element and a
-        non-conductor element, split 4^panel_refinement times on the (curved) face."""
+        """(corners (n, 3, 3), conductor element and mesh face per panel) of every face between a conductor element
+        and a non-conductor element, split 4^panel_refinement times on the (curved) face."""
         from ...fem.surface_triangles import surface_triangles
         faces, element = self._surface_entities(self.mesh.face_elements, 'faces', self._closed_entities())
         surface = surface_triangles(self.mesh, faces, element, self.panel_refinement)
-        return surface.corners, element[surface.face_row]
+        return surface.corners, element[surface.face_row], faces[surface.face_row]
 
     def _surface_2d(self) -> tuple:
-        """(corners (n, 2, 2), conductor element per panel) of every edge between a conductor element and a
-        non-conductor element (but the outer edges of _closed_entities), cut into 2^panel_refinement chords of the
-        (curved, P2) edge."""
+        """(corners (n, 2, 2), conductor element and mesh edge per panel) of every edge between a conductor element
+        and a non-conductor element (but the outer edges of _closed_entities), cut into 2^panel_refinement chords of
+        the (curved, P2) edge."""
         from ...fem.elements import edge_geometry
         edges, element = self._surface_entities(self.mesh.edge_elements, 'edges', self._closed_entities())
         pieces = 2 ** self.panel_refinement
         points, _, _ = edge_geometry(self.mesh, edges, np.linspace(0.0, 1.0, pieces + 1), 2)   # (k, m + 1, 2)
         corners = np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(-1, 2, 2)
-        return corners, np.repeat(element, pieces)
+        return corners, np.repeat(element, pieces), np.repeat(edges, pieces)
 
     def _axis_edges(self) -> np.ndarray:
         """bool per mesh edge: outer edges with both nodes on the axis x = 0 (within 1e-9 of the window width)."""
@@ -637,8 +653,9 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         return value
 
     def _dielectric_skeleton(self, planes) -> tuple:
-        """(fem.bem_regions.RegionSkeleton, mesh element beside each panel) of the conductors and the bodies of the
-        materials' eps_dc in the background eps_r (module header); elements below the ground plane are left out."""
+        """(fem.bem_regions.RegionSkeleton, mesh element beside each panel, its mesh face / edge) of the conductors and
+        the bodies of the materials' eps_dc in the background eps_r (module header); elements below the ground plane are
+        left out."""
         from ...core.model_check import model_check_of
         from ...fem.bem_regions import BACKGROUND, conductor_side, mesh_skeleton, region_labels
         nodes, pairs, what = self._entity_nodes()
@@ -691,7 +708,7 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
                                       level=self.panel_refinement, tolerance=tolerance,
                                       axisymmetric=self.axisymmetric)
         beside = np.where((front < 0), second[entities], first[entities])   # the conductor element where there is one
-        return skeleton, beside[row]
+        return skeleton, beside[row], entities[row]
 
     def _region_planes(self, planes, nodes, pairs, labels, n_regions, tolerance) -> tuple:
         """Per region the planes it has a mesh face / edge in (fem.bem_regions: it closes on its image there); the
@@ -720,7 +737,7 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
                 'assembly_seconds': self.assembly_seconds, 'factor_seconds': self.factor_seconds,
                 'cg_iterations': self.cg_iterations, 'cg_seconds': self.cg_seconds,
                 'hmatrix': dict(self.hmatrix_counts), 'field_hmatrix': dict(self.field_counts),
-                'field_seconds': self.field_seconds}
+                'field_seconds': self.field_seconds, 'force_seconds': self.force_seconds}
 
     # --- definition API -----------------------------------------------------
     def add_conductor(self, name, mask, drive='voltage', value=0.0) -> Conductor:
@@ -757,6 +774,13 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         probe = FieldProbe(str(name), np.asarray(point, dtype=np.float64).reshape(self.dimensions))
         self.probes.append(probe)
         return probe
+
+    def add_force_body(self, body):
+        """Register a forces_bem.BodyForce (force_calculation): its panels are picked at finalize."""
+        self.force_bodies.append(body)
+        self.panels = None
+        self._dirty = True
+        return body
 
     # --- solve ------------------------------------------------------------------
     def _check_gauge(self, solving) -> None:
@@ -833,6 +857,7 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         self.density = self._columns @ (voltages - self.potential_at_infinity)
         self.free_density = self.density if self._free_columns is None else self._free_columns @ voltages
         self._charged = (self.panels, self.images, None if self._blocks is None else self._blocks.tree)
+        self._charged_surfaces = self._surfaces
         unfolded = np.asarray(charges) * np.asarray(factors)
         for conductor in self.conductors:
             conductor.voltage = float(voltages[conductor.index])
@@ -925,6 +950,18 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
             probe.values = values
         self.field_seconds += time.perf_counter() - started
 
+    def body_force_totals(self, body) -> tuple:
+        """(F, M) (3,) about the origin of a registered BodyForce from the solved charges (forces_bem module comment);
+        the field sums through the H-matrix point sums where `evaluate` would take them (fast_field)."""
+        started = time.perf_counter()
+        panels = self._charged[0]
+
+        def fast_tolerance(points, sources):
+            return self.aca_tolerance if fast_field(self.resolved_method, points, sources) else None
+        totals = self._charged_surfaces[body.name].totals(panels, self.density, self.permittivity, fast_tolerance)
+        self.force_seconds += time.perf_counter() - started
+        return totals
+
     # --- results ----------------------------------------------------------------
     def capacitance_matrix(self) -> tuple:
         """(conductor names, Maxwell matrix [F; 2D F/m]) q = C v (assembled on first use, no field work), its rows the
@@ -945,6 +982,7 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) ---------------
     def solution_state(self, materials=False) -> dict:
         return {'density': None if self.density is None else self.density.copy(), 'charged': self._charged,
+                'charged_surfaces': self._charged_surfaces,
                 'conductors': [(conductor.voltage, conductor.charge) for conductor in self.conductors],
                 'potential_at_infinity': self.potential_at_infinity, 'electric_energy': self.electric_energy,
                 'probes': [dict(probe.values) for probe in self.probes],
@@ -953,6 +991,7 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
     def restore_solution(self, state) -> None:
         self.density = None if state['density'] is None else state['density'].copy()
         self._charged = state['charged']
+        self._charged_surfaces = state['charged_surfaces']
         for conductor, (voltage, charge) in zip(self.conductors, state['conductors']):
             conductor.voltage, conductor.charge = voltage, charge
         self.potential_at_infinity = state['potential_at_infinity']
