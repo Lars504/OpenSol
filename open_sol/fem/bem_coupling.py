@@ -5,7 +5,8 @@ the plane check of an incident (applied uniform field) potential, the coupling o
 elements (edge_flux_matrix), its size guards and estimates; host numpy / scipy (fem.bem_laplace kernels). The
 potential FEM types and magnetostatics_3d add it to their operator (FEMDiffusionSystemCommon.set_exterior_block; the
 bem_exterior features), magnetostatics on triangles (planar A_z; axisymmetric A_phi, the vector-potential form on
-rings) to its Newton system (MagneticFEMSystem.set_bem_exterior),
+rings) to its Newton system (MagneticFEMSystem.set_bem_exterior), magnetic_fields_ac and magnetic_fields_transient the
+same blocks to theirs,
 magnetic_fields_ac_3d as a border of its edge-element operator (physics.magnetic.edge_exterior3d)."""
 # Formulation (n the unit normal out of the FEM domain Omega on Gamma, t = du/dn the exterior normal derivative, G the
 # Laplace kernel 1 / (4 pi r) in 3D, -ln r / (2 pi) in 2D, V / K / K' / W the single, double, adjoint double layer and

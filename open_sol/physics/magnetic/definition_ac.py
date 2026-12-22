@@ -259,9 +259,9 @@ _SLOT_DOCS = ('A/m^2', 'J_z (axisymmetric J_phi; field J_coupled), a real amplit
 _SCALARS_HELP = (
     'Totals of the model unfolded over its mirror planes (a symmetry face: x 2 per plane; coils reaching a plane join '
     'their image). energy: time-averaged magnetic energy (1/4) Re(A^H K A) of the free cells (with a bem_exterior plus '
-    'the energy outside the window, out to return_distance; of the scattered field there beside an external_field); '
-    'exterior_current_re / _im (with a bem_exterior): the net current [A, peak] of the model with all its images, '
-    'which returns at return_distance (0 beside an insulation plane); eddy_loss: '
+    'the energy outside the window, planar out to return_distance; of the scattered field there beside an '
+    'external_field); exterior_current_re / _im (planar with a bem_exterior): the net current [A, peak] of the model '
+    'with all its images, which returns at return_distance (0 beside an insulation plane); eddy_loss: '
     'time-averaged ohmic loss, the integral of q_eddy = sigma_dc |E|^2 / 2 over the conducting cells (stranded coils '
     'excluded); magnetic_loss: (omega / 2) Im(A^H K A), the mu_dc_loss dissipation (the integral of q_magnetic only '
     'approximately at material interfaces); planar per m (J/m, W/m), axisymmetric whole rings (J, W); per enabled '
@@ -280,7 +280,7 @@ _PHYSICS_DESCRIPTION = (
     'as in magnetostatics (setting geometry). B from the complex face fluxes; J_conduction = sigma_dc E, E = -j omega '
     'A (+ v of solid conductors); q_eddy, q_magnetic and w_mag are time averages. Setting displacement_current: '
     'sigma_dc + j omega eps0 eps_dc in the eddy term (J_total includes the displacement current). Outer faces '
-    'default to magnetic insulation; open space beyond them: bem_exterior (planar triangle meshes, no air mesh) or '
+    'default to magnetic insulation; open space beyond them: bem_exterior (triangle meshes, no air mesh) or '
     'infinite_elements (triangle meshes). No remanence (a permanent magnet is static: magnetostatics). Tensor mesh: '
     'one complex host SuperLU factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries '
     'GMRES preconditioned with the old factor. A time-dependent study re-solves only when a material, a source or a '
@@ -1060,10 +1060,10 @@ def displacement_memory_items(settings_values, items, components) -> tuple:
 
 def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current, exterior_current_re / _im with a
-    bem_exterior), then <coil>_<key> per enabled coil, <feature>_loss per enabled thin_layer /
+    planar bem_exterior), then <coil>_<key> per enabled coil, <feature>_loss per enabled thin_layer /
     impedance_boundary feature, <feature>_loss per core_loss."""
     names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values)]
-    if enabled_exterior(physics_spec):
+    if enabled_exterior(physics_spec) and not is_axisymmetric(settings_values):
         names += ['exterior_current_re', 'exterior_current_im']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
@@ -1081,7 +1081,7 @@ _FEATURES = (
     # tensor AC operator (ac_operator) does not read the stretched geometry (MagneticACPhysics.set_infinite_elements)
     *(INFINITE_ELEMENTS_2D_TRIANGLES if name == INFINITE_ELEMENTS_FEATURE else _DC_FEATURES_BY_NAME[name]
       for name in _SHARED_FEATURE_NAMES),
-    BEM_EXTERIOR_AC_2D,   # its own copy: closed at return_distance
+    BEM_EXTERIOR_AC_2D,   # its own copy: planar closed at return_distance
     _DC_FEATURES_BY_NAME[PERIODIC_FEATURE],
     FeatureType('current_source', 'Current density', 'domain_condition', 'domain',
                 params=(Param('density', 'float', 1e6, label='Current density amplitude', unit='A/m^2',

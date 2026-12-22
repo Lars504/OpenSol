@@ -71,8 +71,10 @@ the stiffness (one block-row list with the FEM elements: _blocks_matrix; the key
 to the force (_constitutive), r = A or, beside an external field applied at infinity, the reduced A - g (g = f(t) x the
 lift on the modelled region's dofs: _layer_values); element fields read 0 there, the energies include it.
 
-BEM exterior (set_bem_exterior, planar): open space beyond window faces as the closed exterior of system_fem's header, c
-D' (c = 1 / mu0, A = 0 at the return distance, where the net current, always an outcome here, returns). It carries no
+BEM exterior (set_bem_exterior): open space beyond window faces, planar as the closed exterior of system_fem's header, c
+D' (c = 1 / mu0, A = 0 at the return distance, where the net current, always an outcome here, returns), axisymmetric the
+anchored block D' = D of A_phi on rings (per radian like every integral here: no net current, no return distance, the
+energy of all space; `depth` = 2 pi turns it into whole rings with the other totals). It carries no
 eddy current, so its real, constant, dense block joins the stiffness at every time order: K A + M dA/dt + c D' (A - f(t)
 g) = J + f(t) c <dg/dn, v>, g the potential of an external field applied at infinity (no face is held). It takes the
 places of the infinite-element layer: _layer_matrix the block on the trace dofs, the lift g and the applied load of
@@ -149,7 +151,8 @@ from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
 from .superconductor import SUPERCONDUCTOR_RULE_DEGREE, SuperconductorRegion, SuperconductorTerms
 from .surface_impedance_fit import DEFAULT_POLES, admittance_scale, fit_sqrt_admittance
-from .system_fem import AXISYMMETRIC_EXTERIOR_REFUSAL, closed_exterior, closed_net_current, exterior_incident
+from .system_fem import (check_ring_exterior, closed_exterior, closed_net_current, exterior_incident,
+                         exterior_return_distance)
 from .thin_layers import LAYER_BACKINGS, ThinGap, ThinLayer, interface_edges, window_edge_sides
 from .transient_harmonics import HARMONIC_FIELDS, HarmonicRecorder
 from .transient_homogenization import (DEFAULT_LAMINATION_MODES, DEFAULT_LITZ_F_MAX, DEFAULT_LITZ_F_MIN,
@@ -469,7 +472,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._layer_blocks = self._block_rows = self._layer_matrix = None
         self._lift_unit = self._applied_load = self._layer_lift = self._trial_lift = None
         self._last_layer_energy = 0.0
-        # BEM exterior (set_bem_exterior): its window faces, dof limit and return distance; of the build the closed
+        # BEM exterior (set_bem_exterior): its window faces, dof limit and return distance (planar); of the build the
+        # closed (axisymmetric: anchored)
         # ExteriorBlock (kept while the image planes repeat), the dof of each of its trace nodes and (_local_dofs,
         # FixedPatternCsr of the FEM elements and the block, its constant data); the outer edges with a face condition
         self.bem_faces = frozenset()
@@ -886,9 +890,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         the balance), per laminated core <feature>_loss [W] (sheet eddy currents) and per litz coil
         <coil>_proximity_loss and <coil>_ohmic_loss [W] (R_dc and skin effect: the strand ladder) of the latest step,
         whole model, with homogenized_loss_energy [J] (the cores' and proximity losses summed over time, a term of the
-        balance); with a BEM exterior exterior_current [A] (the net current of the latest step with every image, which
-        returns at the return distance); {} before a step. After a periodic steady-state solve: its period-mean values
-        (periodic_fem.PeriodicSteadyState.scalars)."""
+        balance); with a planar BEM exterior exterior_current [A] (the net current of the latest step with every image,
+        which returns at the return distance); {} before a step. After a periodic steady-state solve: its period-mean
+        values (periodic_fem.PeriodicSteadyState.scalars)."""
         if self._periodic is not None:
             return self._periodic.scalars()
         if self.n_steps == 0:
@@ -934,7 +938,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         for conductor in self.conductors:
             values.update({f'{conductor.name}_current': conductor.terminal_current,
                            f'{conductor.name}_voltage': conductor.voltage})
-        if self.bem_faces:
+        if self.bem_faces and not self.axisymmetric:
             values['exterior_current'] = self.exterior_current
         if self.band is not None:
             values.update({f'{self.band.name}_{quantity}': value for quantity, value in self.band.scalars().items()})
@@ -1248,18 +1252,18 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._linear_dirty = True
         return self.external
 
-    def set_bem_exterior(self, faces, max_boundary_dofs=None, return_distance=1.0) -> None:
-        """Unbounded air beyond the window faces `faces` (planar; module header): the dense block of fem.bem_coupling on
+    def set_bem_exterior(self, faces, max_boundary_dofs=None, return_distance=None) -> None:
+        """Unbounded air beyond the window faces `faces` (module header): the dense block of fem.bem_coupling on
         their nodes (refused above max_boundary_dofs of them, None: bem_coupling.MAX_BOUNDARY_DOFS, or the free host
-        memory), closed at return_distance [m] (system_fem.closed_exterior): a net current of the model returns there,
-        A counts from 0 there. The other window faces are infinite planes by images, one per axis at most: insulation
-        odd, symmetry / perfect magnetic conductor even. An external field applies at infinity. Before the first step,
+        memory), planar closed at return_distance [m] (system_fem.closed_exterior; None:
+        system_fem.DEFAULT_RETURN_DISTANCE): a net current of the model returns there, A counts from 0 there.
+        Axisymmetric: x_hi and any y faces (never the axis x_lo), no return distance (a value raises), A from 0 at
+        infinity. The other window faces are infinite planes by images, one per axis at most: insulation odd, symmetry
+        / perfect magnetic conductor even. An external field applies at infinity. Before the first step,
         one per physics; not with displacement_current; everything else it refuses beside it: _bind_exterior (the
         build, whatever the order of the calls)."""
         from ...fem.bem_coupling import MAX_BOUNDARY_DOFS
         label = self._label()
-        if self.axisymmetric:
-            raise ValueError(f'{label}: {AXISYMMETRIC_EXTERIOR_REFUSAL}')
         if self.n_steps:
             raise ValueError(f'{label}: a BEM exterior must exist before the first step')
         if self.bem_faces:
@@ -1273,6 +1277,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         if unknown or not faces:
             raise ValueError(f"{label}: the BEM exterior needs window faces of {_FACES}, got "
                              f"{', '.join(unknown) or 'none'}")
+        if self.axisymmetric:
+            check_ring_exterior(faces, self.domain.mesh.window, label)
         edges = np.concatenate([self._face_edges[face] for face in faces])
         if self._conditioned[edges].any():
             raise ValueError(f"{label}: a face condition sits on the BEM exterior faces {', '.join(faces)}: open space "
@@ -1280,9 +1286,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         limit = MAX_BOUNDARY_DOFS if max_boundary_dofs is None else int(max_boundary_dofs)
         if limit < 1:
             raise ValueError(f'{label}: max_boundary_dofs must be >= 1, got {max_boundary_dofs!r}')
-        distance = float(return_distance)
-        if not (math.isfinite(distance) and distance > 0.0):
-            raise ValueError(f'{label}: return_distance must be finite and > 0 m, got {return_distance!r}')
+        distance = exterior_return_distance(return_distance, self.axisymmetric, label)
         self.bem_faces, self._exterior_limit, self.return_distance = frozenset(faces), limit, distance
         self._natural[edges] = True   # no held node: the block couples them
         self._linear_dirty = True
@@ -1290,7 +1294,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
     @property
     def exterior_current(self) -> float:
         """Net current [A] of the model with every image at the committed step, which returns at the return distance of
-        the BEM exterior (0 beside an insulation plane: its image returns it)."""
+        the BEM exterior (0 beside an insulation plane, whose image returns it, and in axisymmetric geometry)."""
         block = self._exterior
         if block is None:
             return 0.0
@@ -1302,7 +1306,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         and energies then depend on the return distance. density: J_z per mesh element [A/m^2]; the level it must
         exceed is relative to the largest int |J| dA of the run and to the solve's error of A on the faces."""
         block = self._exterior
-        if self._net_current_warned or block is None or block.equilibrium is None:
+        if self._net_current_warned or block is None or block.equilibrium is None:   # (anchored: none leaves)
             return
         self._current_scale = max(self._current_scale, float(np.abs(density[self.elements]) @ self._measure))
         trace = self._layer_values(self.values)[self._exterior_positions]
@@ -2575,7 +2579,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         natural), the dofs of the elements beyond an infinite-element layer (0: the far field), the axis
         (axisymmetric x_lo, A_phi = 0), the external field's faces (A0 profile; the faces no mirror plane holds;
         beside infinite elements: _bind_infinite_external, a BEM exterior: _bind_exterior, no held face), one pinned
-        dof of an otherwise floating model (_holds_level; the closed exterior fixes the level); the mirror-plane face
+        dof of an otherwise floating model (_holds_level; the BEM exterior fixes the level); the mirror-plane face
         checks; the free list."""
         held = np.ones(self.dofs.n_dofs, dtype=bool)
         held[self._local_dofs.ravel()] = False
@@ -2722,12 +2726,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             self._layer_lift = (self.external.factor(self.time) * lift if self.n_steps else np.zeros(lift.size))
 
     def _bind_exterior(self) -> None:
-        """The BEM exterior of the build (module header): the closed block on the faces' nodes, kept while the image
-        planes (the other window faces: natural +1, insulation -1) repeat, as _layer_matrix; beside an external field
-        its lift on them and the load of its edge flux (no node is held at it). ValueError beside infinite elements,
-        periodic / sector conditions, a mirror plane among its faces, a window face with two kinds of condition, an
-        applied-field face, a one-sided layer / impedance boundary on any outer face, and where a thin layer, an
-        impedance conductor or the moving band's gap reaches an exterior face."""
+        """The BEM exterior of the build (module header): the closed (axisymmetric: anchored A_phi) block on the faces'
+        nodes, kept while the image planes (the other window faces but the axis: natural +1, insulation -1) repeat, as
+        _layer_matrix; beside an external field its lift on them and the load of its edge flux (no node is held at it).
+        ValueError beside infinite elements, periodic / sector conditions, a mirror plane among its faces, a window
+        face with two kinds of condition, an applied-field face, a one-sided layer / impedance boundary on any outer
+        face, and where a thin layer, an impedance conductor or the moving band's gap reaches an exterior face."""
         from ...fem.bem_coupling import exterior_block, exterior_surface   # lazy: only this feature needs it
         label = f'{self._label()} BEM exterior'
         if self._infinite is not None:
@@ -2749,7 +2753,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                              'external_field, applied at infinity)')
         planes = []
         for face in _FACES:
-            if face in self.bem_faces:
+            if face in self.bem_faces or (self.axisymmetric and face == 'x_lo'):   # the axis: no surface, no plane
                 continue
             natural = self._natural[self._face_edges[face]]
             if natural.any() != natural.all():
@@ -2760,7 +2764,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         if self._exterior is None or self._exterior.planes != planes:
             mesh = self.domain.mesh
             sides = {face: self._face_edges[face] for face in _FACES if face in self.bem_faces}
-            surface = exterior_surface(mesh, 1, sides, planes, label=label)
+            surface = exterior_surface(mesh, 1, sides, planes, label=label, axisymmetric=self.axisymmetric,
+                                       vector_potential=self.axisymmetric)
             block = exterior_block(surface, 1.0 / MU0, max_boundary_dofs=self._exterior_limit, label=label)
             self._exterior = closed_exterior(block, mesh.window, self.return_distance, label)
             self._exterior_pattern = None
@@ -2787,7 +2792,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             self._layer_lift = None
             return
         _, incident, load = exterior_incident(block.faces, dict(planes), external.flux, self.dofs, positions,
-                                              self._face_edges.__getitem__, True, label)
+                                              self._face_edges.__getitem__, True, label, self.axisymmetric)
         external.dofs, external.profile = np.zeros(0, dtype=np.int64), np.zeros(0)   # nothing is held at it
         self._applied_load = block.coefficient * load
         lift = np.zeros(self.dofs.n_dofs)

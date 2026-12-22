@@ -238,7 +238,7 @@ _FIXED_POTENTIAL_DESCRIPTION = (
     'One held value excludes all flux (a perfect diamagnet or superconductor); regions held at A_1 and A_2 carry the '
     'flux (A_1 - A_2) per m of depth between them (planar). Triangle mesh: held on the element nodes (axisymmetric as '
     'psi / r). Anchors the solve. With a bem_exterior the held value sets the level of A (else counted from infinity; '
-    'magnetic_fields_ac: from return_distance, always).')
+    'planar magnetic_fields_ac: from return_distance, always).')
 _CURRENT_SOURCE_DESCRIPTION = (
     'Applied current density on the selected cells, added to field J_applied (sources and coils add; the coupled slot '
     'current_density, field J_coupled, is separate): planar J_z (> 0 along +z: B circles counter-clockwise), '

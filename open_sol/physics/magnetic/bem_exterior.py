@@ -1,6 +1,6 @@
 """The 'bem_exterior' features of magnetostatics (triangles, planar or axisymmetric: BEM_EXTERIOR_2D),
-magnetic_fields_ac and magnetic_fields_transient (planar triangles, closed at a return distance: BEM_EXTERIOR_AC_2D,
-BEM_EXTERIOR_TRANSIENT_2D),
+magnetic_fields_ac and magnetic_fields_transient (triangles, planar closed at a return distance, or axisymmetric, which
+needs none: BEM_EXTERIOR_AC_2D, BEM_EXTERIOR_TRANSIENT_2D),
 magnetostatics_3d (tetrahedra: BEM_EXTERIOR_3D), magnetic_fields_ac_3d (tetrahedra: BEM_EXTERIOR_AC_3D) and
 magnetic_fields_transient_3d (tetrahedra: BEM_EXTERIOR_TRANSIENT_3D): open space (air) beyond the selected window faces
 without an air mesh, by the FEM-BEM exterior of fem.bem_coupling (solver side set_bem_exterior of MagneticFEMPhysics /
@@ -65,7 +65,9 @@ def _apply(ctx, solver, feature_spec, values, selection):
     physics_spec = next(physics for physics in ctx.spec.physics
                         if any(feature is feature_spec for feature in physics.features))
     faces, _ = exterior_faces(ctx.spec, physics_spec, feature_spec)
-    closed = {'return_distance': values['return_distance']} if 'return_distance' in values else {}   # AC type
+    closed = {}   # the return distance of the planar AC / transient types (axisymmetric: no net current, unused)
+    if 'return_distance' in values and not is_axisymmetric(physics_spec.settings):
+        closed['return_distance'] = values['return_distance']
     setter(faces, max_boundary_dofs=values['max_boundary_dofs'], **closed)
     return None
 
@@ -127,15 +129,6 @@ def _issues(vctx, physics_spec, feature_spec, values):
 _ONE_SIDED_FEATURES = ('thin_layer', 'impedance_boundary')
 
 
-def _planar_issues(vctx, physics_spec, feature_spec) -> list:
-    """The refusal of an axisymmetric magnetic_fields_ac / magnetic_fields_transient ([] planar and in 3D); its build
-    twins: the solvers' set_bem_exterior."""
-    if not is_axisymmetric(physics_spec.settings):
-        return []
-    from .system_fem import AXISYMMETRIC_EXTERIOR_REFUSAL   # host only (no cupy)
-    return [Issue('error', feature_path(physics_spec, feature_spec), AXISYMMETRIC_EXTERIOR_REFUSAL)]
-
-
 def _harmonic_issues(vctx, physics_spec, feature_spec, values):
     """_issues plus the rules of the time-harmonic and transient types: quasi-static (displacement_current off), no
     one-sided sheet / impedance condition on an outer face."""
@@ -159,12 +152,11 @@ def _harmonic_issues(vctx, physics_spec, feature_spec, values):
 
 
 def _ac_issues(vctx, physics_spec, feature_spec, values):
-    """Planar only; _harmonic_issues plus a return distance outside the circle about the unfolded window (without an
+    """_harmonic_issues plus, planar, a return distance outside the circle about the unfolded window (without an
     insulation plane, whose image returns every current; system_fem.closed_exterior checks it again)."""
-    refused = _planar_issues(vctx, physics_spec, feature_spec)
-    if refused:
-        return refused
     issues = _harmonic_issues(vctx, physics_spec, feature_spec, values)
+    if is_axisymmetric(physics_spec.settings):   # no net current: return_distance is unused
+        return issues
     path = feature_path(physics_spec, feature_spec)
     faces, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
     symmetric = (_faces_of(vctx.spec, physics_spec, 'symmetry')
@@ -208,9 +200,6 @@ def _applied_field_issues(vctx, physics_spec, feature_spec, feature, axes) -> li
 def _transient_issues(vctx, physics_spec, feature_spec, values):
     """_ac_issues plus the applied fields' rules (layers, conductors and a moving band that reach the exterior faces:
     the build, MagneticTransientFEMPhysics._bind_exterior)."""
-    refused = _planar_issues(vctx, physics_spec, feature_spec)
-    if refused:
-        return refused
     issues = _ac_issues(vctx, physics_spec, feature_spec, values)
     for feature in physics_spec.features:
         if feature.enabled:
@@ -320,9 +309,16 @@ _DESCRIPTION_2D = (
     '0 at infinity, and energy, flux linkages and inductances count all space. external_field is axial (B_y only: '
     'A_phi -> B_y r / 2). Fields are shown in the drawn window only. Not with infinite_elements, periodic conditions '
     'or rectangular cells; one per physics.')
+# axisymmetric magnetic_fields_ac / magnetic_fields_transient, the end of both descriptions
+_RING_RULES = (
+    'Axisymmetric (A_phi of ring currents, ring boundary elements with complete elliptic integrals): the exterior '
+    'always contains x_hi, and y_lo / y_hi are open or image planes (insulation: opposite image rings; an even plane: '
+    'equal ones, e.g. half a solenoid); the axis x_lo is neither, and the window must start at r = 0. Every ring '
+    'current closes on itself, so there is no net current: return_distance is unused, there is no exterior_current '
+    'output, A is 0 at infinity, voltages, flux linkages and energy count all space, ')
 _DESCRIPTION_AC_2D = (
-    'FEM-BEM coupling (fem.bem_coupling), triangles and planar geometry only (axisymmetric: magnetostatics alone has '
-    'the open exterior; validation error here): beyond the selected outer faces lies unbounded quasi-static air '
+    'FEM-BEM coupling (fem.bem_coupling), triangles only, planar or axisymmetric (its rules at the end): beyond the '
+    'selected outer faces lies unbounded quasi-static air '
     '(mu_r = 1, no current, no radiation), whose vector potential is solved exactly by boundary elements on those '
     'faces. The block is that of magnetostatics: real, symmetric, the same at every frequency, built once per '
     'geometry (8 n^2 bytes on the face dofs, refused beyond max_boundary_dofs or the free host memory), so a '
@@ -346,10 +342,12 @@ _DESCRIPTION_AC_2D = (
     'fixed_potential region there. Not on the exterior faces: thin_layer ends, impedance_boundary conductors (one '
     'element layer of air between), moving conductors that would run through them. Not with displacement_current, '
     'infinite_elements, periodic conditions, one-sided thin_layer / impedance_boundary on an outer face or '
-    'rectangular cells; one per physics. Fields are shown in the drawn window only.')
+    'rectangular cells; one per physics. Fields are shown in the drawn window only. ' + _RING_RULES
+    + 'and V I* / 2 = losses + 2 j omega energy holds without a return distance; a passive ring conductor is a closed '
+    'turn, an open one a solid coil with current 0. external_field is axial (B_y only: A_phi -> B_y r / 2, phase 0).')
 _DESCRIPTION_TRANSIENT_2D = (
-    'FEM-BEM coupling (fem.bem_coupling), triangles and planar geometry only (axisymmetric: magnetostatics alone has '
-    'the open exterior; validation error here): beyond the selected outer faces lies unbounded quasi-static air '
+    'FEM-BEM coupling (fem.bem_coupling), triangles only, planar or axisymmetric (its rules at the end): beyond the '
+    'selected outer faces lies unbounded quasi-static air '
     '(mu_r = 1, no current, no radiation), whose vector potential is solved exactly by boundary elements on those '
     'faces. The block is that of magnetostatics: real, symmetric, constant in time, built once per geometry (8 n^2 '
     'bytes on the face nodes, refused beyond max_boundary_dofs or the free host memory); it joins the stiffness of '
@@ -375,7 +373,10 @@ _DESCRIPTION_TRANSIENT_2D = (
     'displacement_current, magnetic_field, infinite_elements, periodic conditions (so no linear_moving_band) or a '
     'one-sided thin_layer / impedance_boundary on an outer face; one per physics. Periodic steady state: the block '
     'is the same at every harmonic, external_field acts with the harmonics of its waveform (a ramped start is '
-    'ignored). Fields are shown in the drawn window only.')
+    'ignored). Fields are shown in the drawn window only. ' + _RING_RULES
+    + 'and the bookkeeping stays exact; a passive ring conductor is a closed turn, an open one a solid_conductor of '
+    'current 0. external_field is axial (B_y only: A_phi -> f(t) B_y r / 2). No moving band beside it (moving_band is '
+    'planar, linear_moving_band needs a periodic condition).')
 _DESCRIPTION_3D = (
     'FEM-BEM coupling (fem.bem_coupling), tetrahedra only: beyond the selected outer faces lies unbounded air (mu_r = '
     '1), whose reduced scalar potential is solved exactly by boundary elements on those faces and enters the matrix as '
@@ -454,10 +455,12 @@ RETURN_DISTANCE_PARAM = Param(
     help='Radius R at which a net current of the model returns: A = 0 there, far field -mu0 I ln(r / R) / (2 pi). '
          'Outside the circle about the window with its mirror images (error). Inductances per metre of a net current '
          'grow by 0.2 uH/m x ln(R2 / R1); no effect when the currents add up to zero or beside a magnetic insulation '
-         'plane. A very large R suppresses the net current of voltage-driven and passive conductors.',
+         'plane. A very large R suppresses the net current of voltage-driven and passive conductors. Unused '
+         'axisymmetric (ring currents close on themselves).',
     tip='How far away the current flows back when the drawn currents do not add up to zero.\n\n'
         'It does not matter for a go and return pair of conductors. For a single conductor, set it to the distance of '
-        'the real return path.')
+        'the real return path.\n\nNot used in axisymmetric models, where every current runs around the axis and closes '
+        'on itself.')
 
 
 def _feature_type(mesh_kind, description, summary=_SUMMARY, extra_params=(), validate=_issues,

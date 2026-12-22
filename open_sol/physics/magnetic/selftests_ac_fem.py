@@ -3,8 +3,9 @@ axisymmetric skin annulus against their continuous closed forms (sinh / modified
 against a fine finite-volume reference plus the circuit-row and Poynting identities, the lossy-dielectric slab of
 displacement_current (sinh with the complex propagation constant, P1 and P2) and its strip's complex Poynting identity.
 The magnetic loss of mu_dc_loss: a lossy core in a held uniform field and a conducting slab of complex mu. Open space by
-boundary elements: a voltage-driven bar whose net current returns at return_distance, a bar in an applied field. cpu
-backend, Automatic host SuperLU. Registered by definition_ac."""
+boundary elements: a voltage-driven bar whose net current returns at return_distance, a bar in an applied field;
+axisymmetric a conducting permeable sphere in an axial field at infinity (its complex dipole) and beside a driven ring.
+cpu backend, Automatic host SuperLU. Registered by definition_ac."""
 import math
 
 import numpy as np
@@ -510,6 +511,81 @@ def _check_bem_exterior(results_by_name):
     return checks.result()
 
 
+# ---- open space by boundary elements, axisymmetric ----
+_BALL_RADIUS = 0.25e-3                  # m
+_BALL_WINDOW = 0.35e-3                  # m, r and z size of the window (z = 0 the symmetry plane)
+_BALL_ELEMENT = 5e-5                    # m
+_BALL_MU, _BALL_SIGMA = 5.0, 1e7        # 1, S/m
+_BALL_FREQUENCY = 3e5                   # Hz: skin depth 0.13 mm = half the radius
+_BALL_FIELD = 0.01                      # T, axial, at infinity
+_BALL_POINTS = ((0.1e-3, 0.1e-3), (0.05e-3, 0.15e-3), (0.3e-3, 0.1e-3))   # m (r, z): two inside, one outside
+_BALL_RING = (0.3e-3, 0.0, 0.35e-3, 0.1e-3)   # m: x0, y0, x1, y1 of the driven copper ring, on the face x_hi
+_BALL_VOLTAGE = 0.01                    # V around the ring
+_BALL_TOLERANCE = 1e-2                  # relative: P2 at ~3 elements per skin depth, P1 traces; uncalibrated
+
+
+def _ring_exterior_specs():
+    """The upper half of a conducting, permeable sphere on the axis and the symmetry plane z = 0, open beyond x_hi and
+    y_hi: 'field' in a uniform axial field at infinity, |A| probes; 'ring' beside a voltage-driven solid copper ring on
+    the face x_hi."""
+    title = 'Self-test: axisymmetric BEM exterior on triangles (magnetic_fields_ac)'
+    shared = [FeatureSpec('mirror', 'symmetry', ['y_lo']), FeatureSpec('open', 'bem_exterior', [])]
+    ball = MaterialSpec('metal', properties={'mu_dc': _BALL_MU, 'sigma_dc': _BALL_SIGMA}, selection=['ball'])
+    sphere = GeometrySpec('ball', 'circle', {'cx': 0.0, 'cy': 0.0, 'r': _BALL_RADIUS})
+    points = [GeometrySpec(f'p{index}', 'point', {'x': x, 'y': y}) for index, (x, y) in enumerate(_BALL_POINTS)]
+    layout = {'axisymmetric': True, 'size': (_BALL_WINDOW, _BALL_WINDOW), 'element': _BALL_ELEMENT}
+    return {
+        'field': _ac_fem_model(
+            title, [*shared, FeatureSpec('field', 'external_field', ['all'], {'B_x': 0.0, 'B_y': _BALL_FIELD}),
+                    *(FeatureSpec(f'probe{index}', 'probe', [point.name]) for index, point in enumerate(points))],
+            [ball], [sphere, *points], _BALL_FREQUENCY, _scalar_values(), **layout),
+        'ring': _ac_fem_model(
+            title, [*shared, FeatureSpec('ring', 'coil', ['ring'], {'conductor': 'solid', 'drive': 'voltage',
+                                                                    'voltage': _BALL_VOLTAGE})],
+            [ball, MaterialSpec('copper', properties={'sigma_dc': _COPPER}, selection=['ring'])],
+            [sphere, GeometrySpec('ring', 'rectangle', dict(zip(('x0', 'y0', 'x1', 'y1'), _BALL_RING)))],
+            _BALL_FREQUENCY, _scalar_values(), **layout)}
+
+
+def _ball_solution():
+    """(|A_phi| at _BALL_POINTS, loss of the whole sphere) in B0 at infinity. A_phi = sin(theta) u(R): C j1(k R) inside,
+    k^2 = -j omega sigma mu, B0 R / 2 + D / R^2 outside; u and (1 / mu) d(R u)/dR continuous at a, (x j1)' = sin x -
+    j1. D is the dipole m = 4 pi D / mu0, which takes the power -(omega / 2) B0 Im(m) from the field (low frequency: pi
+    sigma omega^2 B0^2 a^5 / 15 at mu_r = 1)."""
+    omega, a = 2.0 * math.pi * _BALL_FREQUENCY, _BALL_RADIUS
+    k = np.sqrt(-1j * omega * _BALL_SIGMA * MU0 * _BALL_MU)
+
+    def bessel(z):   # j1
+        return np.sin(z) / z ** 2 - np.cos(z) / z
+    edge = bessel(k * a)
+    inside = 1.5 * _BALL_FIELD * a / (edge + (np.sin(k * a) - edge) / _BALL_MU)
+    dipole = a ** 2 * (inside * edge - 0.5 * _BALL_FIELD * a)
+    r, z = np.array(_BALL_POINTS).T
+    distance = np.hypot(r, z)
+    radial = np.where(distance < a, inside * bessel(k * distance),
+                      0.5 * _BALL_FIELD * distance + dipole / distance ** 2)
+    return np.abs(radial * r / distance), -0.5 * omega * _BALL_FIELD * (4.0 * math.pi * dipole / MU0).imag
+
+
+def _check_ring_exterior(results_by_name):
+    """field: |A| at the probes (relative to the largest) and eddy_loss against _ball_solution; ring: V I* / 2 =
+    eddy_loss + 2 j omega energy, whole rings, the energy outside included."""
+    checks = SubChecks()
+    field = results_by_name['field']
+    potential, loss = _ball_solution()
+    measured = _probe_values(field, len(_BALL_POINTS))
+    checks.add_error('A_probes', float(np.max(np.abs(measured - potential)) / np.max(potential)), _BALL_TOLERANCE,
+                     measured=measured.tolist(), expected=potential.tolist())
+    checks.add_relative('eddy_loss', _derived_value(field, 'P'), loss, _BALL_TOLERANCE)
+    ring = results_by_name['ring']
+    row = ring.result(_MAGNETIC, 'ring')
+    power = 0.5 * complex(row['voltage_re'], row['voltage_im']) * complex(row['current_re'], -row['current_im'])
+    checks.add_relative('active_power', _derived_value(ring, 'P'), power.real, 10.0 * _OPEN_ROUND_OFF)
+    checks.add_relative('reactive_power', 4.0 * math.pi * _BALL_FREQUENCY * _derived_value(ring, 'W'), power.imag,
+                        10.0 * _OPEN_ROUND_OFF)
+    return checks.result()
+
+
 # ---- cases ----
 _LAYOUT_TEXT = (f'P2 on uniform {_ELEMENT * 1e6:g} um triangles of a {_LENGTH * 1e3:g} x {_WIDTH * 1e3:g} mm window '
                 '(symmetry y faces: 1D in x / r), copper sigma_dc 5.8e7 S/m, cpu backend, one host SuperLU solve')
@@ -607,4 +683,17 @@ AC_FEM_SELFTEST_CASES = (
                      f"eddy_loss = sigma omega^2 B0^2 s^4 / 24 ({_OPEN_TOLERANCES['induced']:g}) and no net current "
                      'outside. Tolerances uncalibrated.'),
         specs=_bem_exterior_specs, check=_check_bem_exterior),
+    SelfTestCase(
+        name='magnet_ac_fem_bem_exterior_axisymmetric',
+        label='Magnetic fields AC on triangles: open space around a conducting sphere (r, z)',
+        description=(f'Axisymmetric bem_exterior on ~100 P2 triangles per run, f = {_BALL_FREQUENCY:g} Hz, cpu '
+                     f'backend, host SuperLU: the upper half of a sphere (mu_dc {_BALL_MU:g}, sigma_dc {_BALL_SIGMA:g} '
+                     f'S/m, radius {_BALL_RADIUS * 1e3:g} mm = two skin depths) on the symmetry plane, open faces '
+                     f'{(_BALL_WINDOW - _BALL_RADIUS) * 1e3:g} mm away. Field: a uniform axial external_field '
+                     f'{_BALL_FIELD:g} T at infinity: |A_phi| at two points inside and one outside and eddy_loss '
+                     'against the closed form (spherical Bessel function j1 inside, the field and a complex dipole '
+                     f'outside), relative {_BALL_TOLERANCE:g}. Ring: a voltage-driven solid copper ring on the open '
+                     'cylinder x_hi instead: V I* / 2 = eddy_loss + 2 j omega energy with the energy of all space, to '
+                     'round-off (whole rings, mirror image). Tolerances uncalibrated.'),
+        specs=_ring_exterior_specs, check=_check_ring_exterior),
 )

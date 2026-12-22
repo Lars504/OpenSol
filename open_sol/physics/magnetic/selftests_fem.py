@@ -276,8 +276,10 @@ def _ring_exterior_specs():
         return _fem_model(
             'Self-test: axisymmetric BEM exterior on triangles (magnetostatics)', features,
             materials=[MaterialSpec('ball', properties=properties, selection=['ball'])],
-            geometry=[GeometrySpec('ball', 'circle', {'cx': 0.0, 'cy': 0.0, 'r': _BALL_RADIUS})],
-            derived_values=[DerivedValueSpec('B_mean', 'B_y', ['ball'], 'mean'), *derived_values], axisymmetric=True,
+            geometry=[GeometrySpec('ball', 'circle', {'cx': 0.0, 'cy': 0.0, 'r': _BALL_RADIUS}),
+                      GeometrySpec('inside', 'point', {'x': 0.4 * _BALL_RADIUS, 'y': 0.4 * _BALL_RADIUS})],
+            derived_values=[DerivedValueSpec('B_ball', 'B_y', [], 'at', point='inside'), *derived_values],
+            axisymmetric=True,
             size=(_BALL_WINDOW, _BALL_WINDOW), element=_BALL_ELEMENT)
     return {'magnet': model([mirror, opened], {'remanence_y': _REMANENCE}, [_energy_value()]),
             'iron': model([mirror, opened, applied], {'mu_dc': _BALL_PERMEABILITY})}
@@ -487,14 +489,14 @@ def _check_bem_exterior(results_by_name):
 def _check_ring_exterior(results_by_name):
     """magnet: B = 2 B_r / 3 in the ball, int B^2 / (2 mu0) over all space = B_r^2 V / (3 mu0) (two thirds of it
     inside), V the whole sphere (the scalar counts the mirror image); iron: B = 3 mu / (mu + 2) B0."""
-    flux = {name: _derived_value(results, 'B_mean') for name, results in results_by_name.items()}
+    flux = {name: _derived_value(results, 'B_ball') for name, results in results_by_name.items()}
     energy = _derived_value(results_by_name['magnet'], 'W')
     expected = {'magnet': 2.0 * _REMANENCE / 3.0,
                 'iron': 3.0 * _BALL_PERMEABILITY / (_BALL_PERMEABILITY + 2.0) * _APPLIED_FIELD}
     energy_expected = _REMANENCE ** 2 * (4.0 / 3.0 * math.pi * _BALL_RADIUS ** 3) / (3.0 * MU0)
     errors = {f'{name}_flux': abs(flux[name] / expected[name] - 1.0) for name in expected}
     errors['magnet_energy'] = abs(energy / energy_expected - 1.0)
-    return scaled_worst_result(errors, dict.fromkeys(errors, _BALL_TOLERANCE), B_mean=flux, B_expected=expected,
+    return scaled_worst_result(errors, dict.fromkeys(errors, _BALL_TOLERANCE), B_ball=flux, B_expected=expected,
                                W=energy, W_expected=energy_expected)
 
 
@@ -778,9 +780,10 @@ FEM_SELFTEST_CASES = (
     SelfTestCase(
         name='magnet_fem_bem_exterior_axisymmetric', label='Magnetostatics on triangles: open space, spheres (r, z)',
         description=('Axisymmetric bem_exterior on ~100 triangles (P2) per run: the upper half of a sphere on the '
-                     'symmetry plane z = 0, the open faces 0.4 radii away. Uniformly magnetised (mu 1): mean B = 2 B_r '
-                     '/ 3 and the energy of all space B_r^2 V / (3 mu0), a third of it outside the sphere; '
-                     f'mu {_BALL_PERMEABILITY:g} in an axial field B0 at infinity: mean B = 3 mu / (mu + 2) B0. '
+                     'symmetry plane z = 0, the open faces 0.4 radii away. Uniformly magnetised (mu 1): inside B = 2 '
+                     'B_r / 3 and the energy of all space B_r^2 V / (3 mu0), a third of it outside the sphere; '
+                     f'mu {_BALL_PERMEABILITY:g} in an axial field B0 at infinity: inside B = 3 mu / (mu + 2) B0 (B '
+                     'read at one interior point: the nodal display field smears the outline). '
                      f'Relative {_BALL_TOLERANCE:g} (uncalibrated). error = the largest error over its tolerance; '
                      'tolerance 1.'),
         specs=_ring_exterior_specs, check=_check_ring_exterior),

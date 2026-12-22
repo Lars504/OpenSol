@@ -34,7 +34,9 @@ block (set_bem_exterior; planar and axisymmetric). Host float64 numpy, scipy ins
 # x_hi and the exterior y faces (x_lo is the axis, A = 0: it must lie at r = 0); image planes z = const only, A = 0 odd
 # (-1), symmetry even (+1). Every ring current closes on itself: the outside field is a dipole's or weaker, so there is
 # no net current, far level, pin or return distance (refused), and the outside energy c (A - g) . D (A - g) / 2 is that
-# of all space. Applied axial field: g = B_z r / 2, t_g = B_z n_r (only x_hi loads): c (D g + int t_g v r ds).
+# of all space. The AC and transient types take this block as it is (closed_exterior returns it: anchored, no
+# equilibrium, so closed_net_current is 0). Applied axial field: g = B_z r / 2, t_g = B_z n_r (only x_hi loads): c (D g
+# + int t_g v r ds).
 from dataclasses import replace
 
 import numpy as np
@@ -60,17 +62,41 @@ FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 ARMIJO_FRACTION = 1e-4                      # sufficient decrease of W per unit of the predicted R . delta
 MIN_STEP = DampingSettings.min_relaxation   # smallest line-search step before the loop gives up
 ENERGY_ROUNDING = 1e-12                     # relative slack of the energy test (round-off of W near the minimum)
-# validation and build of every type but magnetostatics (AC, transient: their closed exterior is planar)
-AXISYMMETRIC_EXTERIOR_REFUSAL = (
-    'the open exterior of an axisymmetric model is available in magnetostatics only (here it needs planar geometry); '
-    'use infinite_elements or a larger window')
+DEFAULT_RETURN_DISTANCE = 1.0               # [m] of a planar closed exterior (the feature's default)
 
 
-# ---- planar BEM exterior, shared with magnetic_fields_transient (module header) ----
+# ---- BEM exterior, shared with magnetic_fields_transient (module header) ----
+def exterior_return_distance(value, axisymmetric, label):
+    """Return distance [m] of a closed exterior (None: DEFAULT_RETURN_DISTANCE); None in axisymmetric geometry, where
+    no net current exists (module header). ValueError for a value that is not finite and > 0, or any value there."""
+    if axisymmetric:
+        if value is not None:
+            raise ValueError(f'{label}: an axisymmetric BEM exterior has no return distance (every ring current closes '
+                             f'on itself, no net current leaves the model), got {value!r}')
+        return None
+    distance = DEFAULT_RETURN_DISTANCE if value is None else float(value)
+    if not (np.isfinite(distance) and distance > 0.0):
+        raise ValueError(f'{label}: return_distance must be finite and > 0 m, got {value!r}')
+    return distance
+
+
+def check_ring_exterior(faces, window, label) -> None:
+    """ValueError unless the exterior `faces` of an axisymmetric (r, z) window are x_hi and any y faces and the window
+    starts on the axis (module header)."""
+    from ...fem.bem_coupling import on_axis
+    if not on_axis(window):
+        raise ValueError(f'{label}: an axisymmetric BEM exterior needs a window that starts on the axis r = 0, got r = '
+                         f'{float(window[0]):g} m')
+    if 'x_lo' in faces or 'x_hi' not in faces:
+        raise ValueError(f'{label}: the axisymmetric BEM exterior needs the cylinder x_hi (r = const is no mirror '
+                         'plane) and takes y_lo / y_hi, not the axis x_lo; got ' + ', '.join(faces))
+
+
 def closed_exterior(block, window, distance, label):
     """The closed form D + e e^T / rho_R of a neutral ExteriorBlock at return distance `distance` [m]: positive
     definite, `robin` rho_R (R outside the circle about the unfolded window (x0, y0, x1, y1), else ValueError: rho_R >
-    0), equilibrium e kept; a block with an insulation plane is returned as it is."""
+    0), equilibrium e kept; an anchored block (an insulation plane, axisymmetric: distance None) is returned as it
+    is."""
     if not block.neutral:
         return block
     x0, y0, x1, y1 = (float(value) for value in window[:4])
@@ -93,7 +119,7 @@ def closed_exterior(block, window, distance, label):
 
 def closed_net_current(block, trace):
     """Net current [A] of the drawn window that returns at the return distance of a closed_exterior block, from A - g on
-    its trace dofs; 0 with an insulation plane (its image returns it)."""
+    its trace dofs; 0 with an insulation plane (its image returns it) and in axisymmetric geometry."""
     return 0.0 if block.equilibrium is None else (block.equilibrium @ trace) / (MU0 * block.robin)
 
 
@@ -255,14 +281,9 @@ class MagneticFEMSystem:
         odd (-1), symmetry even (+1). An external field applies at infinity. Once per system; not beside infinite
         elements or a periodic / sector condition; the faces take no other condition. return_distance [m]: the closed
         exterior (module header: A = 0 at that distance, the net current an outcome of the solve; magnetic_fields_ac,
-        planar only), None: solve()'s load of the prescribed net current, A counted from 1 m (axisymmetric: no net
-        current, A from 0 at infinity)."""
-        from ...fem.bem_coupling import MAX_BOUNDARY_DOFS, on_axis
-        if self.axisymmetric and return_distance is not None:   # the types that close it (magnetic_fields_ac)
-            raise ValueError(f'{self.label()}: {AXISYMMETRIC_EXTERIOR_REFUSAL}')
-        if self.axisymmetric and not on_axis(self.mesh.window):
-            raise ValueError(f'{self.label()}: an axisymmetric BEM exterior needs a window that starts on the axis r = '
-                             f'0, got r = {float(self.mesh.window[0]):g} m')
+        planar only: refused axisymmetric), None: solve()'s load of the prescribed net current, A counted from 1 m
+        (axisymmetric: no net current, A from 0 at infinity)."""
+        from ...fem.bem_coupling import MAX_BOUNDARY_DOFS
         if self._exterior_setup is not None:
             raise ValueError(f'{self.label()}: one BEM exterior per physics (select all of its faces in one feature)')
         if self.infinite is not None:
@@ -276,9 +297,8 @@ class MagneticFEMSystem:
         if unknown or not faces:
             raise ValueError(f"{self.label()}: the BEM exterior needs window faces of {FACES}, got "
                              f"{', '.join(unknown) or 'none'}")
-        if self.axisymmetric and ('x_lo' in faces or 'x_hi' not in faces):
-            raise ValueError(f"{self.label()}: the axisymmetric BEM exterior needs the cylinder x_hi (r = const is no "
-                             "mirror plane) and takes y_lo / y_hi, not the axis x_lo; got " + ', '.join(faces))
+        if self.axisymmetric:
+            check_ring_exterior(faces, self.mesh.window, self.label())
         taken = [face for face in faces if self.face_kinds[face] != 'dirichlet']
         if taken:
             raise ValueError(f"{self.label()}: the BEM exterior faces {', '.join(taken)} carry a symmetry condition "
@@ -286,9 +306,8 @@ class MagneticFEMSystem:
         limit = MAX_BOUNDARY_DOFS if max_boundary_dofs is None else int(max_boundary_dofs)
         if limit < 1:
             raise ValueError(f'{self.label()}: max_boundary_dofs must be >= 1, got {max_boundary_dofs!r}')
-        if return_distance is not None and not (np.isfinite(return_distance) and return_distance > 0.0):
-            raise ValueError(f'{self.label()}: return_distance must be finite and > 0 m, got {return_distance!r}')
-        self._return_distance = None if return_distance is None else float(return_distance)
+        self._return_distance = (None if return_distance is None else
+                                 exterior_return_distance(return_distance, self.axisymmetric, self.label()))
         self._exterior_setup = (faces, limit)
         for face in faces:
             self.face_kinds[face] = 'exterior'
@@ -596,9 +615,9 @@ class MagneticFEMSystem:
         return self._exterior_positions, None if self._incident is None else self._incident[1]
 
     def closed_exterior_outcome(self, potential) -> tuple:
-        """(c Re (A - g)^H D' (A - g) [J/m], net current [A] of the drawn window (complex; 0 with an insulation plane,
-        whose image returns it)) of window dof values with a closed exterior (module header). Mean outside energy of a
-        peak phasor: a quarter of the first."""
+        """(c Re (A - g)^H D' (A - g) [J/m; per radian axisymmetric], net current [A] of the drawn window (complex; 0
+        with an insulation plane, whose image returns it, and axisymmetric)) of window dof values with a closed or
+        anchored exterior (module header). Mean outside energy of a peak phasor: a quarter of the first."""
         block = self.exterior
         trace = potential[self._exterior_positions]
         if self._incident is not None:

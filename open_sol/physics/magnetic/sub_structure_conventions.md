@@ -339,7 +339,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   boundary elements (a mean H over an iron slab read ~2x): self-tests read such fields at interior points ('at'),
   never region means. Held elements carry B / H / w_mag 0 (`active_elements`: an axisymmetric held psi / r
   interpolates to a spurious B), but the nodal display averages include them.
-- BEM exterior (magnetostatics; planar here, axisymmetric below: `bem_exterior.BEM_EXTERIOR_2D`,
+- BEM exterior (magnetostatics; planar here, axisymmetric (every triangle type) below: `bem_exterior.BEM_EXTERIOR_2D`,
   `MagneticFEMSystem.set_bem_exterior`; derivation in the header comment of `system_fem.py`): fem.bem_coupling's block
   at coefficient 1 / mu0, built in `_constrain` and kept while the plane kinds repeat (A = 0 face -1, symmetry +1).
   Face kind 'exterior' = natural in the FEM, no other condition, no Kelly term. Only the total H_t meets Gamma, so any
@@ -351,7 +351,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   while the coil matrix still counts from 1 m, so `inductance_matrix` and <coil>_inductance differ there with a net
   current. The energy counts the outside to 1 m (W = Lambda I / 2 to round-off), one runtime warning names it
   (NET_CURRENT_TOLERANCE). An applied field is a load (`_exterior_incident`), no face is held.
-- The same exterior in magnetic_fields_ac (`BEM_EXTERIOR_AC_2D`, `set_bem_exterior(return_distance=R)`): there the net
+- The same exterior in planar magnetic_fields_ac (`BEM_EXTERIOR_AC_2D`, `set_bem_exterior(return_distance=R)`): the net
   current is an outcome (induced, voltage, circuit), so nothing may load or pin it. The block is closed instead: A = 0
   at R gives D' = D + e e^T / rho_R (`system_fem.closed_exterior`), real, symmetric, positive definite,
   frequency-independent; net current, energy: `closed_exterior_outcome`. The block joins the kept curl matrix of
@@ -360,7 +360,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   bar with open ends is a solid coil of current 0; the applied field's A is 0 on the window's centre, not its corner.
   Refused: displacement_current, one-sided layers on any outer face, sheets / impedance conductors / moving
   conductors touching an exterior face.
-- The same closed block in magnetic_fields_transient (`BEM_EXTERIOR_TRANSIENT_2D`,
+- The same closed block in planar magnetic_fields_transient (`BEM_EXTERIOR_TRANSIENT_2D`,
   `MagneticTransientFEMPhysics.set_bem_exterior`; header of `solver_transient_fem.py`): it takes the places of an
   infinite-element layer (`_layer_matrix`, the lift g(t) of an external field, `_applied_load`; set in
   `_bind_exterior`), so residual, tangent, line search, energy and balance hold it wherever they hold the layer: a new
@@ -372,11 +372,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   periodic_steady_state takes the block at every order (`_blocks_matrix`) and anchors the dc order by it, an external
   field beside it included (periodic section). Refused besides the AC list: magnetic_field, periodic / sector
   conditions, infinite elements, a thin layer reaching an exterior face.
-- Axisymmetric magnetostatics takes the vector-potential block of fem.bem_coupling (A_phi with (1 / r) d(r A)/dn, per
-  radian; header of `system_fem.py`): x_hi is always exterior, x_lo is neither side nor plane, planes z = const only.
-  No net current, pin, level or return distance exists there (dipole far field): energy and inductances count all
-  space. Applied field: g = B_z r / 2. magnetic_fields_ac and magnetic_fields_transient refuse axisymmetric with one
-  text (`system_fem.AXISYMMETRIC_EXTERIOR_REFUSAL`, validation and build): their block is the closed planar one.
+- Axisymmetric (magnetostatics, magnetic_fields_ac, magnetic_fields_transient with periodic_steady_state): the
+  vector-potential block of fem.bem_coupling (A_phi with (1 / r) d(r A)/dn, per radian: every energy, load and power of
+  it takes the type's 2 pi; header of `system_fem.py`). x_hi is always exterior, x_lo is neither side nor plane, planes
+  z = const only (`check_ring_exterior`). No net current, pin, level or return distance exists there (dipole far
+  field): energy and inductances count all space. So `closed_exterior` returns the block as it is, `equilibrium` is None
+  (code reading it must take that: `closed_net_current` gives 0), `return_distance` is None (a value raises in the
+  solvers, the feature's setting is unused) and the exterior_current scalars are not declared. Applied field: g = B_z r
+  / 2. No moving band beside it: the rotating one is planar, the linear one needs a periodic condition. Against
+  magnetostatics / AC the transient's linear elements agree to ~1e-3 only: curl rules of degree 3 and 4 on the 1 / r
+  terms.
 - cuDSS: Newton = one factor + ONE solve per step on a fixed pattern per constraint set (`_to_csr` and
   `tangent[free][:, free]` keep explicit zeros); plan reuse (`previous=`, keyed on the constraint revision) pays above
   ~2e5 dofs and in sweeps (Amdahl: host law / assembly / line search cap the gain at ~2x). Double only: cond ~ mu_r
@@ -2357,6 +2362,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `magnet_fem_ring_exterior_kernels` (function level: multipole energies of a sphere, both image signs, a loop inside a
   cylinder) and `magnet_fem_bem_exterior_axisymmetric` (half a magnetised / permeable sphere): run the first after any
   change of the ring kernels. Tolerances uncalibrated.
+- `magnet_ac_fem_bem_exterior_axisymmetric` (half a conducting permeable sphere in an axial field at infinity: |A| and
+  loss of the closed form; a voltage-driven ring beside it: V I* / 2 = loss + 2 j omega energy to round-off) and
+  `magnetic_transient_bem_exterior_axisymmetric` (rod in a coil on the open cylinder: settled against magnetostatics,
+  BDF2 by its energy balance): the 2 pi of the outside energy. No case: insulation planes, circuits, thin layers, moving
+  conductors, magnets or saturation beside the ring exterior in these two types. Tolerances uncalibrated.
 - `magnet_ac_fem_bem_exterior` (`selftests_ac_fem.py`): half a voltage-driven solid square bar on a symmetry plane at
   low frequency (R, L from the self GMD to a return_distance that is not 1 m; net current = coil current and V I* / 2 =
   loss + 2 j omega energy to round-off: checks the closed block, rho_R and the outside energy) and a solid bar of
@@ -2531,7 +2541,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   so a load line at every instant (exact on any mesh; the scalar law from `selftests_magnet_materials._Reference`);
   the hysteresis case uses the same layout with a Jiles-Atherton layer against a scalar loop marched to its closure.
   `magnetic_periodic_open_field`: an iron block in a field at infinity beside a BEM exterior and an infinite-element
-  frame against magnetic_fields_ac on the same mesh, and without a conductor, with a dc offset, against magnetostatics.
+  frame (and as an axisymmetric ring beside the exterior) against magnetic_fields_ac on the same mesh, and without a
+  conductor, with a dc offset, against magnetostatics.
 - Case sizes: a 1D layout (symmetry or PMC faces across it) keeps its transverse extent at two element rows (every
   column carries the same discrete solution; totals scale with that extent); a run whose field is exact in its
   elements (a thin feature in air, a homogenized region, a uniform field) or a check that holds on any mesh (sector vs

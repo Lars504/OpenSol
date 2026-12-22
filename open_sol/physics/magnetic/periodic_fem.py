@@ -462,8 +462,9 @@ class PeriodicSteadyState:
     def _check_dc(self, label) -> None:
         """A kept dc order needs the constant of A fixed: a held window dof (insulation, the axis, an external field,
         a pinned tie class, the outer surface of an infinite-element layer), the solver's pin, a BEM exterior (A = 0 at
-        its return distance or insulation plane), antiperiodic ties or an outer thin layer backed by insulation (A = 0
-        behind it; the dc of every other surface term leaves the constant free); ValueError otherwise."""
+        its return distance, its insulation plane or, axisymmetric, infinity), antiperiodic ties or an outer thin layer
+        backed by insulation (A = 0 behind it; the dc of every other surface term leaves the constant free);
+        ValueError otherwise."""
         solver = self.solver
         held = solver._held
         anchored = (solver._holds_level(held) or self.free.size < int((~held).sum())
@@ -1828,8 +1829,8 @@ class PeriodicSteadyState:
         litz coil <coil>_proximity_loss [W] (period means, exact per harmonic) with homogenized_loss_energy [J] (their
         loss per period), per litz coil <coil>_ohmic_loss [W] (period mean of Re(R_dc z(j omega_k)) |I_k|^2 / 2: R_dc
         and the exact strand skin effect); coil / conductor values of the shown sample; core-loss region totals; a
-        BEM exterior's exterior_current [A] of the shown sample; a moving band's _torque (the period mean [N m], whole
-        machine), _angle [deg] at the shown sample, _speed [rpm],
+        planar BEM exterior's exterior_current [A] of the shown sample; a moving band's _torque (the period mean
+        [N m], whole machine), _angle [deg] at the shown sample, _speed [rpm],
         _mechanical_work [J] per period and _mechanical_power [W] (mean torque x omega_m); the harmonic_analysis
         scalars."""
         solver = self.solver
@@ -1861,7 +1862,7 @@ class PeriodicSteadyState:
         for conductor in solver.conductors:
             values.update({f'{conductor.name}_current': conductor.terminal_current,
                            f'{conductor.name}_voltage': conductor.voltage})
-        if solver.bem_faces:
+        if solver.bem_faces and not solver.axisymmetric:
             values['exterior_current'] = solver.exterior_current
         if self.band is not None:
             band = solver.band

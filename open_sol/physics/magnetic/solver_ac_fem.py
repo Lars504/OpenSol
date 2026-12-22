@@ -6,10 +6,11 @@ State per element (D12), display by fem_field. Saturating materials (ac_nonlinea
 ln nu_eff of the J_s / bh_curve elements) or 'small_signal' (the full in-plane differential reluctivity tensor of a
 magnetostatics bias on the same mesh). Moving conductors (add_moving_conductor, motion2d; prescribed speed, Eulerian):
 J = sigma (E + e) with the motional EMF e of v x B, the nonsymmetric C joins the operator (complex LU).
-Open space beyond window faces (set_bem_exterior, planar): it carries no current and no wave, so its boundary-element
-block is the real symmetric one of magnetostatics at every frequency (built once), closed at a return distance R
+Open space beyond window faces (set_bem_exterior): it carries no current and no wave, so its boundary-element block is
+the real symmetric one of magnetostatics at every frequency (built once), planar closed at a return distance R
 (system_fem header, closed exterior): A = 0 at R, where a net current returns. The operator stays complex symmetric and
-the net current, induced, circuit- or voltage-driven, is an outcome of the solve."""
+the net current, induced, circuit- or voltage-driven, is an outcome of the solve. Axisymmetric: the block of A_phi on
+rings (per radian) as it is, ring currents close on themselves (no net current, no R; energy of all space)."""
 import math
 from dataclasses import dataclass, replace
 
@@ -44,7 +45,7 @@ from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .solver import REMEDY_TEXT
 from .solver_fem import DISCRETIZATIONS, NET_CURRENT_TOLERANCE, ElementFields, TriangleMagneticBase, _host
-from .system_fem import CENTROID, MagneticFEMSystem
+from .system_fem import CENTROID, MagneticFEMSystem, exterior_return_distance
 from .thin_layers import (LAYER_BACKINGS, ImpedanceBoundary, ThinGap, ThinLayer, blocks_matrix, extended_constraints,
                           gap_matrix, impedance_blocks, interface_edges, layer_blocks, split_blocks, split_sheet_dofs,
                           surface_heat, surface_loss_and_energy, window_edge_sides)
@@ -210,8 +211,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._motion_parts = []      # motion2d.MotionPart of the last host build ([] without a moving region)
         self._still_parts = []       # motion2d.still_parts of the still moving regions (outputs only)
         self.bem_faces = frozenset()   # window faces of the BEM exterior (set_bem_exterior)
-        self.return_distance = None    # [m], where its net current returns
-        self._exterior_energy = 0.0    # (1/4) c Re (A - g)^H D' (A - g) [J/m] outside the drawn window (last solve)
+        self.return_distance = None    # [m], where its net current returns (axisymmetric: None, there is none)
+        self._exterior_energy = 0.0    # (1/4) c Re (A - g)^H D' (A - g) [J/m; J / rad] outside the window (last solve)
         self._exterior_current = 0j    # net current [A] of the drawn window (last solve)
         self._net_current_warned = False
 
@@ -435,12 +436,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         """energy [J/m, J] (with the energy inside thin layers, gaps and impedance conductors), eddy_loss /
         magnetic_loss [W/m, W] (time averages, volume elements only; displacement_current: electric_energy [J/m, J])
         of the window times window_mirror_factor (its images on the model mirror planes; energy with a BEM
-        exterior: with the field outside, out to return_distance, of the scattered field beside an external field),
-        exterior_current_re / _im [A] with a BEM exterior (the net current that returns at return_distance, all
-        image planes unfolded), per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and per core_loss
-        region <name>_loss [W/m, W]; with moving conductors mechanical_power [W/m, W] (the time average of int
-        v . (J x B) dV over them, x window_mirror_factor; eddy_loss holds their full int |J|^2 / (2 sigma) dV) and per
-        region motion2d.region_scalars; {} before a solve."""
+        exterior: with the field outside, planar out to return_distance, of the scattered field beside an external
+        field), exterior_current_re / _im [A] with a planar BEM exterior (the net current that returns at
+        return_distance, all image planes unfolded), per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and
+        per core_loss region <name>_loss [W/m, W]; with moving conductors mechanical_power [W/m, W] (the time average of
+        int v . (J x B) dV over them, x window_mirror_factor; eddy_loss holds their full int |J|^2 / (2 sigma) dV) and
+        per region motion2d.region_scalars; {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         ring = self._ring() * self.window_mirror_factor
@@ -449,7 +450,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                   'eddy_loss': ring * self._eddy_power, 'magnetic_loss': 0.5 * self.omega * ring * self._power.imag}
         if self.displacement:
             values['electric_energy'] = ring * self._electric_energy
-        if self.bem_faces:
+        if self.bem_faces and not self._axisymmetric:
             current = 2 ** len(self.system.exterior.planes) * self._exterior_current   # 0 beside an odd plane
             values['exterior_current_re'], values['exterior_current_im'] = current.real, current.imag
         for name, (loss, _) in self._surface_values.items():
@@ -494,18 +495,20 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         exterior it applies at infinity and no face is held."""
         self.system.set_external_field(B_x, B_y, self.mirror_faces)
 
-    def set_bem_exterior(self, faces, max_boundary_dofs=None, return_distance=1.0) -> None:
-        """Unbounded air beyond the window faces `faces` (planar), closed at return_distance [m]
-        (MagneticFEMSystem.set_bem_exterior): a net current of the model returns there, A counts from 0 there. After
-        set_mirror_faces; ValueError for a mirror plane among the faces and with displacement_current (its waves would
-        leave the window; the block is quasi-static)."""
+    def set_bem_exterior(self, faces, max_boundary_dofs=None, return_distance=None) -> None:
+        """Unbounded air beyond the window faces `faces` (MagneticFEMSystem.set_bem_exterior), planar closed at
+        return_distance [m] (None: system_fem.DEFAULT_RETURN_DISTANCE): a net current of the model returns there, A
+        counts from 0 there. Axisymmetric: x_hi and any y faces, no return distance (a value raises), A from 0 at
+        infinity. After set_mirror_faces; ValueError for a mirror plane among the faces and with displacement_current
+        (its waves would leave the window; the block is quasi-static)."""
         opened = self._open_faces(faces)
         if self.displacement:
             raise ValueError(f'{self._label()}: a BEM exterior is quasi-static empty space (no displacement current, '
                              'no radiation) and needs displacement_current off')
-        self.system.set_bem_exterior(faces, max_boundary_dofs, float(return_distance))
+        distance = exterior_return_distance(return_distance, self._axisymmetric, self._label())
+        self.system.set_bem_exterior(faces, max_boundary_dofs, distance)
         self.bem_faces = opened
-        self.return_distance = float(return_distance)
+        self.return_distance = distance
         self._kept_curl = None
         self._host_dirty = True
 
@@ -615,8 +618,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
     def impedance_matrix(self) -> tuple:
         """(coil names, complex Z [n, n]) by superposition on the kept factor, as MagneticACPhysics.impedance_matrix
         (fixed dofs at 0, unit current per coil; circuit-driven coils count as current-driven, voltage-driven solid
-        conductors are refused). With a BEM exterior each unit current returns at return_distance: the entries of coils
-        with a net current grow with its logarithm, combinations of zero net current do not depend on it."""
+        conductors are refused). With a planar BEM exterior each unit current returns at return_distance: the entries of
+        coils with a net current grow with its logarithm, combinations of zero net current do not depend on it."""
         if self._n_harmonic_solves == 0 or self._host_dirty or self.system.operator_dirty:
             raise RuntimeError(f'{self._label()}: the impedance matrix needs a solve of the current model first')
         host = self._host
@@ -1452,7 +1455,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def _warn_net_current(self, density) -> None:
         """One warning when the drawn model carries a net current through a BEM exterior (it returns at return_distance,
-        which then sets part of the inductances and the energy). density: host complex J_total per element."""
+        which then sets part of the inductances and the energy; none in axisymmetric geometry). density: host complex
+        J_total per element."""
         net = abs(self._exterior_current)
         if self._net_current_warned or net <= NET_CURRENT_TOLERANCE * float(np.abs(density) @ self._measure):
             return

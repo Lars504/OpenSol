@@ -770,19 +770,23 @@ _OF_OFFSET = 0.5                           # 1, dc part of the lossless run (its
 _OF_ENERGY, _OF_CURRENT = 'W', 'I_exterior'
 # |input - eddy| / eddy_energy: exact in the harmonics of a linear model; the Newton residual (_NEWTON) and round-off
 _OF_BALANCE = 1e-7
-_AC_TWINS = {'exterior': 'exterior_ac', 'layer': 'layer_ac'}
+_AC_TWINS = {'exterior': 'exterior_ac', 'layer': 'layer_ac', 'ring': 'ring_ac'}
+_OF_RING_TOLERANCE = 1e-3                  # axisymmetric: the AC type's rule is degree 3, this one's 4 (1 / r terms)
 
 
 def _open_field_model(run):
-    """An iron block in open space in an oblique field at infinity: 'exterior' (bem_exterior), 'layer'
-    (infinite_elements) and 'still' (the layer, no conductor, a dc offset) under the harmonic balance, sin(w t + 90
-    deg); '<run>_ac' magnetic_fields_ac (phase 0), 'still_dc' magnetostatics; linear elements on one mesh each."""
+    """An iron block in open space in an oblique field at infinity: 'exterior' (bem_exterior), 'ring' (the same block as
+    an axisymmetric ring in the axial component), 'layer' (infinite_elements) and 'still' (the layer, no conductor, a dc
+    offset) under the harmonic balance, sin(w t + 90 deg); '<run>_ac' magnetic_fields_ac (phase 0),
+    'still_dc' magnetostatics; linear elements on one mesh each."""
     boundary, _, reference = run.partition('_')
     size = _OF_WINDOW
     properties = {'mu_dc': _OF_MU} if boundary == 'still' else {'mu_dc': _OF_MU, 'sigma_dc': _OF_SIGMA}
     geometry = [GeometrySpec('iron', 'rectangle', dict(zip(('x0', 'y0', 'x1', 'y1'), _OF_IRON)))]
     if boundary == 'exterior':
         features = [FeatureSpec('open', 'bem_exterior', [], {'return_distance': _OF_RETURN})]
+    elif boundary == 'ring':
+        features = [FeatureSpec('open', 'bem_exterior', [])]
     else:
         low, high = _OF_LAYER, size - _OF_LAYER
         geometry += [GeometrySpec('frame', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': size, 'y1': size}),
@@ -790,7 +794,7 @@ def _open_field_model(run):
                      GeometrySpec('layer', 'difference', {'base': 'frame', 'subtract': ['hole']})]
         features = [FeatureSpec('open', 'infinite_elements', ['layer'],
                                 {'geometry_type': 'cartesian', 'center_x': 0.5 * size, 'center_y': 0.5 * size})]
-    field = {'B_x': _OF_FIELD[0], 'B_y': _OF_FIELD[1]}
+    field = {'B_x': 0.0 if boundary == 'ring' else _OF_FIELD[0], 'B_y': _OF_FIELD[1]}
     derived = [_scalar_value(_OF_ENERGY, 'energy' if reference else 'magnetic_energy')]
     study = StudySpec(type=STATIONARY_STUDY)
     if reference:
@@ -813,6 +817,8 @@ def _open_field_model(run):
                     _scalar_value(_EDDY_ENERGY_VALUE, 'eddy_energy')]
         if boundary == 'exterior':
             derived.append(_scalar_value(_OF_CURRENT, 'exterior_current'))
+    if boundary == 'ring':
+        settings['geometry'] = 'axisymmetric'
     features.append(FeatureSpec('field', 'external_field', ['all'], field))
     return ModelSpec(
         title=f'Periodic steady state: field applied at infinity ({run})', domain=DomainSpec(size_x=size, size_y=size),
@@ -823,15 +829,15 @@ def _open_field_model(run):
 
 
 def _check_open_field(results_by_name):
-    """eddy_loss and mean energy of both boundaries (the scattered field's outside) and the exterior's net current (at
+    """eddy_loss and mean energy of every boundary (the scattered field's outside) and the exterior's net current (at
     t = T the field's phase 0) against magnetic_fields_ac; the energy balance (the work of the applied field); the
     lossless run's mean energy against (offset^2 + 1/2) of magnetostatics'."""
     checks = SubChecks()
     for run, twin in _AC_TWINS.items():
         results, ac = results_by_name[run], results_by_name[twin]
-        checks.add_relative(f'{run}_eddy_loss', _derived(results, _EDDY_VALUE), _derived(ac, _EDDY_VALUE),
-                            _AC_TOLERANCE)
-        checks.add_relative(f'{run}_energy', _derived(results, _OF_ENERGY), _derived(ac, _OF_ENERGY), _AC_TOLERANCE)
+        tolerance = _OF_RING_TOLERANCE if run == 'ring' else _AC_TOLERANCE
+        checks.add_relative(f'{run}_eddy_loss', _derived(results, _EDDY_VALUE), _derived(ac, _EDDY_VALUE), tolerance)
+        checks.add_relative(f'{run}_energy', _derived(results, _OF_ENERGY), _derived(ac, _OF_ENERGY), tolerance)
         checks.add_error(f'{run}_energy_balance', abs(_derived(results, _BALANCE_VALUE))
                          / abs(_derived(results, _EDDY_ENERGY_VALUE)), _OF_BALANCE)
     results, ac = results_by_name['exterior'], results_by_name['exterior_ac']
@@ -990,8 +996,10 @@ PERIODIC_SELFTEST_CASES = (
                      f'{_OF_FREQUENCY:g} Hz applied at infinity, beyond a bem_exterior or a cartesian '
                      "infinite_elements frame, against magnetic_fields_ac ('linear' P1, the same mesh): eddy_loss, "
                      f'the mean energy and with the exterior its net current within {_AC_TOLERANCE:g} (the same '
-                     f'system, host round-off); energy_balance_error below {_OF_BALANCE:g} of eddy_energy (the work of '
-                     f'the applied field). Without a conductor and with a dc offset {_OF_OFFSET:g} beside the frame: '
+                     f'system, host round-off); the block as an axisymmetric ring beside the exterior within '
+                     f'{_OF_RING_TOLERANCE:g} (quadrature of the 1 / r terms); energy_balance_error below '
+                     f'{_OF_BALANCE:g} of eddy_energy (the work of the applied field). Without a conductor and with a '
+                     f'dc offset {_OF_OFFSET:g} beside the frame: '
                      f'the mean energy is (offset^2 + 1/2) of magnetostatics\' within {_AC_TOLERANCE:g}.'),
         specs=lambda: {run: _open_field_model(run) for run in (*_AC_TWINS, *_AC_TWINS.values(), 'still', 'still_dc')},
         check=_check_open_field),

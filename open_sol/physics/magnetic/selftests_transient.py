@@ -8,7 +8,8 @@ torque against the angle), solid conductors (net current or voltage drive agains
 copper slab in an external sine field (the 1D skin-effect phasor through the harmonic analysis, backward Euler and
 BDF2), half and quarter models with symmetry planes against the full model, axisymmetric fields (a uniform axial
 field, an infinite solenoid), saturating curves under a slow ramp (bh_curve, saturation_polarization) and the BEM
-exterior against magnetostatics on the same mesh. Specs built fresh; registered by definition_transient."""
+exterior (planar, axisymmetric) against magnetostatics on the same mesh. Specs built fresh; registered by
+definition_transient."""
 import cmath
 import math
 
@@ -769,6 +770,72 @@ def _check_open(results_by_name):
     return checks.result()
 
 
+# ---- magnetic_transient_bem_exterior_axisymmetric (a rod in a coil in open space, half of it on a symmetry plane) ----
+_OPEN_RING_WINDOW = (4e-3, 4e-3)       # m: r and z size, y_lo the symmetry plane, x_hi and y_hi open
+_OPEN_RING_COIL = (3e-3, 0.0, 4e-3, 1e-3)   # m: x0, y0, x1, y1, on the face x_hi
+_OPEN_RING_ROD = (0.0, 0.0, 1e-3, 2e-3)     # m, on the axis
+_OPEN_RING_SIGMA = 1e7                 # S/m (mu_dc _OPEN_IRON_MU): diffusion time mu sigma R^2 / 5.78 ~ 1e-4 s
+_OPEN_RING_FIELD = 3e-3                # T, axial, at infinity
+# the static type integrates the curl by a degree-3 rule, the transient by degree 4: they differ in the A^2 / r terms
+_OPEN_RING_TOLERANCE = 2e-3            # relative, uncalibrated
+
+
+def _open_ring_spec(run):
+    """Half a conducting iron rod in a ring coil on the open cylinder, in an axial field at infinity: 'static'
+    (magnetostatics, linear elements), 'settled' (constant drives) and 'eddy' (sine drives a quarter period apart,
+    BDF2), as _open_spec."""
+    names = ('x0', 'y0', 'x1', 'y1')
+    geometry = [GeometrySpec('winding', 'rectangle', dict(zip(names, _OPEN_RING_COIL))),
+                GeometrySpec('rod', 'rectangle', dict(zip(names, _OPEN_RING_ROD)))]
+    title = f'Transient magnetics: axisymmetric BEM exterior ({run})'
+    static = run == 'static'
+    step, steps = _OPEN_EDDY[:2] if run == 'eddy' else _OPEN_SETTLED
+    if static:
+        drive = shifted = {}
+    elif run == 'settled':
+        drive = shifted = {'waveform': 'constant'}
+    else:
+        drive = {'waveform': 'sine', 'frequency': _OPEN_EDDY[2]}
+        shifted = dict(drive, phase=90.0)
+    features = [FeatureSpec('mirror', 'symmetry', ['y_lo']), FeatureSpec('open', 'bem_exterior', []),
+                FeatureSpec('field', 'external_field', ['all'], {'B_x': 0.0, 'B_y': _OPEN_RING_FIELD, **shifted}),
+                FeatureSpec('winding', 'coil', ['winding'], {'current': _OPEN_CURRENT, 'turns': _OPEN_TURNS, **drive})]
+    properties = {'mu_dc': _OPEN_IRON_MU} if static else {'mu_dc': _OPEN_IRON_MU, 'sigma_dc': _OPEN_RING_SIGMA}
+    iron = [MaterialSpec('iron', properties=properties, selection=['rod'])]
+    linkage = _scalar_value('linkage', 'winding_flux_linkage')
+    if static:
+        return ModelSpec(
+            title=title, domain=DomainSpec(size_x=_OPEN_RING_WINDOW[0], size_y=_OPEN_RING_WINDOW[1]),
+            geometry=geometry, materials=iron,
+            physics=[PhysicsSpec(_PHYSICS, MAGNETOSTATICS_TYPE_NAME,
+                                 settings={'geometry': 'axisymmetric', 'discretization': 'linear'}, features=features)],
+            meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_OPEN_ELEMENT)],
+            solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+            derived_values=[_scalar_value('W', 'energy'), linkage])
+    return _spec(title, _OPEN_RING_WINDOW, features, _OPEN_ELEMENT, iron, geometry,
+                 {'geometry': 'axisymmetric', 'time_step': step,
+                  'time_scheme': 'backward_euler' if run == 'settled' else 'bdf2'}, steps * step,
+                 derived_values=[_scalar_value('W', 'magnetic_energy'), linkage, *_balance_values()])
+
+
+def _check_open_ring(results_by_name):
+    """settled: magnetic_energy (all space, the scattered field's outside) and the flux linkage of whole rings against
+    magnetostatics; the energy balance of both transient runs, eddy_energy > 0 in 'eddy'."""
+    checks = SubChecks()
+    derived = {run: {name: float(value) for name, value in results.summary()['derived'].items()}
+               for run, results in results_by_name.items()}
+    for name in ('W', 'linkage'):
+        checks.add_relative(f'static_{name}', derived['settled'][name], derived['static'][name], _OPEN_RING_TOLERANCE)
+    for run in ('settled', 'eddy'):
+        checks.add_error(f'{run}_energy_balance',
+                         abs(derived[run][_BALANCE_VALUE]) / abs(derived[run][_INPUT_VALUE]),
+                         _OPEN_BALANCE_TOLERANCE, input_energy=derived[run][_INPUT_VALUE],
+                         eddy_energy=derived[run][_EDDY_ENERGY_VALUE])
+    checks.add('eddy_energy_positive', derived['eddy'][_EDDY_ENERGY_VALUE] > 0.0,
+               derived['eddy'][_EDDY_ENERGY_VALUE])
+    return checks.result()
+
+
 TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_transient_solid_conductor',
@@ -915,4 +982,17 @@ TRANSIENT_SELFTEST_CASES = (
                      f'({_OPEN_CURRENT_TOLERANCE:g}); energy_balance_error below {_OPEN_BALANCE_TOLERANCE:g} of '
                      'input_energy in both runs.'),
         specs=lambda: {run: _open_spec(run) for run in ('static', 'settled', 'eddy')}, check=_check_open),
+    SelfTestCase(
+        name='magnetic_transient_bem_exterior_axisymmetric',
+        label='Magnetic fields transient: open space by boundary elements (r, z)',
+        description=('Axisymmetric magnetic_fields_transient with bem_exterior on x_hi and y_hi of a '
+                     f'{_OPEN_RING_WINDOW[0] * 1e3:g} mm square window ({_OPEN_ELEMENT * 1e3:g} mm triangles, y_lo a '
+                     f'symmetry plane): a ring coil on the open cylinder around a conducting iron rod on the axis '
+                     f'(mu_dc {_OPEN_IRON_MU:g}, sigma_dc {_OPEN_RING_SIGMA:g} S/m) in a uniform axial field at '
+                     'infinity. Settled: constant drives far above the diffusion time: magnetic_energy (whole rings, '
+                     'all space) and the flux linkage against magnetostatics with linear elements on the same mesh '
+                     f'({_OPEN_RING_TOLERANCE:g}: the two types use rules of degree 4 and 3 on the 1 / r terms). Eddy: '
+                     f'sine drives, {_OPEN_EDDY[1]} BDF2 steps; energy_balance_error below {_OPEN_BALANCE_TOLERANCE:g} '
+                     'of input_energy in both runs. Tolerances uncalibrated.'),
+        specs=lambda: {run: _open_ring_spec(run) for run in ('static', 'settled', 'eddy')}, check=_check_open_ring),
 )

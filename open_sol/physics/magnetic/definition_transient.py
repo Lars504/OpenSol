@@ -1412,7 +1412,7 @@ def _steps_in_time(settings_values):
 
 def _scalar_outputs(settings_values, physics_spec):
     """hysteresis_energy, eddy_energy, eddy_loss, the energy bookkeeping (electric_energy with displacement_current),
-    exterior_current with a bem_exterior, then <coil>_current / _voltage / _flux_linkage per enabled coil,
+    exterior_current with a planar bem_exterior, then <coil>_current / _voltage / _flux_linkage per enabled coil,
     <conductor>_current / _voltage per enabled solid_conductor, <band>_torque / _angle / _speed / _mechanical_work /
     _mechanical_power (+ _kinetic_energy / _friction_energy / _load_energy of a dynamic rotor, travel_scalar_names
     with end stops or a spring) of an enabled moving band (linear_moving_band: _force / _position for _torque /
@@ -1421,7 +1421,8 @@ def _scalar_outputs(settings_values, physics_spec):
     names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
              *(('electric_energy',) if settings_values.get(DISPLACEMENT_SETTING) else ()),
              'numerical_dissipation', 'energy_balance_error',
-             *(('exterior_current',) if enabled_exterior(physics_spec) else ())]
+             *(('exterior_current',) if enabled_exterior(physics_spec) and not is_axisymmetric(settings_values)
+               else ())]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in ('current', 'voltage', 'flux_linkage'))
@@ -1543,8 +1544,9 @@ _SCALARS_HELP = (
     'cycles the hysteresis loss); eddy_energy [J]: cumulative ohmic loss int int sigma (g v - dA/dt)^2 dV dt of eddy '
     'currents and solid conductors; eddy_loss [W]: at the latest step; per enabled coil <coil>_current, _voltage, '
     '_flux_linkage and per solid_conductor <conductor>_current, _voltage (terminal values of the joined images); with '
-    'a bem_exterior exterior_current [A]: the net current of the model with all its images at the latest step, which '
-    'returns at return_distance (0 beside an insulation plane; magnetic_energy then includes the field outside); a '
+    'a bem_exterior magnetic_energy includes the field outside, and planar exterior_current [A] is the net current of '
+    'the model with all its images at the latest step, which returns at return_distance (0 beside an insulation '
+    'plane); a '
     'moving band\'s <band>_torque [N m] on the rotor about +z, <band>_angle [deg], <band>_speed [rpm], '
     '<band>_mechanical_work [J] (the field work on the rotor, sum E_band(A_n, theta_n) - E_band(A_n, theta_n+1) at '
     'frozen flux), <band>_mechanical_power [W] (torque x speed of the latest step), a dynamic rotor\'s '
@@ -1685,7 +1687,7 @@ _PHYSICS_DESCRIPTION = (
     'admittance). Homogenized windings and cores in time: laminated_core (sheet eddy currents by exact sheet modes) and '
     "coils with winding 'litz' (proximity and skin effect by auxiliary states). Setting displacement_current: eps0 "
     'eps_dc d2A/dt2 joins the eddy term (lossy dielectrics; the rate dA/dt a state of the scheme). Outer faces default '
-    'to magnetic insulation; open space beyond them: bem_exterior (planar, no air mesh) or infinite_elements.')
+    'to magnetic insulation; open space beyond them: bem_exterior (no air mesh) or infinite_elements.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D, flat or around an axis, with eddy currents, saturation, '
                     'magnetic hysteresis, permanent magnets, rotating and linear machines: B-H loops, losses, '
                     'torque, force, coils driven by waveforms or circuits, harmonics and the periodic steady state.')
