@@ -18,7 +18,15 @@ terms (impedance boundaries, thin layers on outer faces: the tangential face mas
 thin sheets (the first host build doubles the Nedelec dofs on their faces, _split_sheets, and adds the exact two-port
 times the face mass on the two side traces, NedelecMagnetics3D._surface_parts). displacement_current: sigma -> sigma
 + j omega eps0 eps_dc on the element axes with sigma_dc > 0 only (insulators stay quasi-static: eps_dc != 1 there
-raises); a solid conductor keeps its DC terminal potential phi0 and takes the complex coupling and conductance. Litz
+raises); a solid conductor keeps its DC terminal potential phi0 and takes the complex coupling and conductance.
+displacement_region 'everywhere': the wave equation curl(nu curl A) + j omega (sigma + j omega eps0 eps_dc) A = J_s in
+every element of the closed window, E = -j omega A - sum_k V_k grad phi_k. No gauge term: the divergence of the
+equation, div((sigma + j omega eps) E) = 0, fixes the gradient part of A (alpha - omega^2 eps would vanish at one
+frequency, or change its sign between materials: spurious resonances). phi_k is phi0 on conductor
+k and 0 on every node off it, a continuous function, so E_t is continuous and its trace on the n x A = 0 walls is a gap
+one element wide around one terminal (_place_feed); g, c and G_c then reach into the elements beside the conductor,
+where two conductors closer than two elements meet: mutual admittances g_j . M g_k (_mutual) join the border. V I* / 2 =
+losses + 2 j omega (energy - electric_energy) holds exactly. omega^2 eps in double precision: _check_low_frequency. Litz
 windings (homogenization.py): the strand tensor reluctivity per winding element (proximity loss in magnetic_loss /
 q_magnetic) and the skin factor on the coil's R_dc (skin loss in the coil's complex resistance). Moving conductors
 (add_moving_conductor, motion3d; prescribed velocity, Eulerian): J = sigma (E + v x B) there, the real term
@@ -61,7 +69,8 @@ from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_s
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
-from .displacement import absolute_permittivity, permittivity_columns
+from .displacement import (BREAKDOWN_LIMIT, BREAKDOWN_WARNING, CONDUCTORS_ONLY, DISPLACEMENT_REGIONS, EVERYWHERE,
+                           absolute_permittivity, breakdown_error, permittivity_columns)
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .h_common import check_conducting
 from .homogenization import (LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d,
@@ -88,6 +97,10 @@ DEFAULT_GAUGE = 1e-6       # alpha = gauge_regularization x nu0 / L^2 (L the win
 CONDUCTOR_DRIVES = ('voltage', 'current', 'circuit')
 # Extra keys of conductor_results beside COIL_RESULT_KEYS (scalars <conductor>_loss)
 CONDUCTOR_EXTRA_KEYS = ('loss',)
+# displacement_region 'everywhere': the correction of one refinement step above this share of the solution means an
+# operator too close to singular (a lossless resonance, the low-frequency breakdown) for a trustworthy solution
+ILL_POSED_CHANGE = 1e-4
+_CHARGE_RTOL = 1e-8   # net current of the applied-H sheet at a node over its parts: above, it ends there (a charge)
 _CROSS_PAIRS = ((0, 1), (0, 2), (1, 2))   # the off-diagonal (xy, xz, yz) entries of a small-signal tensor
 
 
@@ -231,8 +244,10 @@ class ACSolidConductor3D:
     plane it reaches (images in parallel) / per odd plane holding a terminal (images in series)
     (NedelecMagnetics3D._conductor_mirror_factors). Build data (NedelecMagnetics3D._bind_conductor): elements, phi0,
     g = G phi0, coupling c = M_sigma g, conductance G_c = g . c [S] of the drawn part (displacement_current: complex,
-    M of sigma + j omega eps0 eps_dc on the same phi0) and dc_conductance, the binding's real g . M_sigma g. current /
-    voltage: the DRAWN part's complex values of the last solve (terminal_current / terminal_voltage unfold them)."""
+    M of sigma + j omega eps0 eps_dc on the same phi0) and dc_conductance, the binding's real g . M_sigma g. reached
+    (displacement_region 'everywhere'): host bool (n_elements,) solved elements where grad phi_k != 0 (the conductor
+    and those beside it), None otherwise. current / voltage:
+    the DRAWN part's complex values of the last solve (terminal_current / terminal_voltage unfold them)."""
     name: str
     mask: np.ndarray
     plus_face: str
@@ -247,6 +262,7 @@ class ACSolidConductor3D:
     coupling: np.ndarray = None
     conductance: complex = math.nan
     dc_conductance: float = math.nan
+    reached: np.ndarray | None = None
     circuit_current: complex = 0j
     current: complex = 0j
     voltage: complex = 0j
@@ -274,7 +290,8 @@ class _HostSystem3D:
     the applied-H face load (n_dofs,), per-element complex reluctivities (n, 3; nu_cross: the (xy, xz, yz) entries
     (n, 3) of a small-signal or litz strand tensor, None without one), conductivities (n, 3; eddy: 0 in coil
     windings), the bordered conductors in row order and the absolute permittivity eps0 eps_dc (n, 3) on the eddy axes
-    (sigma_eddy > 0; None with displacement_current off). A BEM exterior appends its rows after the conductors':
+    (sigma_eddy > 0; displacement_region 'everywhere': on every axis; None with displacement_current
+    off). A BEM exterior appends its rows after the conductors':
     exterior_load their right-hand side (empty without one)."""
     free: np.ndarray
     fixed: np.ndarray
@@ -315,10 +332,15 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def __init__(self, domain, frequency: float, discretization: str = 'quadratic',
                  gauge_regularization: float = DEFAULT_GAUGE, host_solver=None, nonlinearity: str = 'none',
                  bias_physics=None, nonlinear_tolerance: float = 1e-6, nonlinear_max_iterations: int = 50,
-                 nonlinear_relaxation: float = 0.5, displacement: bool = False):
+                 nonlinear_relaxation: float = 0.5, displacement: bool = False,
+                 displacement_region: str = CONDUCTORS_ONLY):
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'{self.type_label} needs a finite frequency > 0 Hz, got {frequency}')
-        self.displacement = bool(displacement)   # sigma + j omega eps0 eps_dc where sigma_dc > 0
+        if displacement_region not in DISPLACEMENT_REGIONS:
+            raise ValueError(f"displacement_region must be one of {', '.join(DISPLACEMENT_REGIONS)}, got "
+                             f'{displacement_region!r}')
+        self.displacement = bool(displacement)   # sigma + j omega eps0 eps_dc where sigma_dc > 0 ...
+        self.displaced_everywhere = self.displacement and displacement_region == EVERYWHERE   # ... or in every element
         if discretization not in ORDERS:
             raise ValueError(f"discretization must be one of {', '.join(ORDERS)}, got {discretization!r}")
         if not (math.isfinite(gauge_regularization) and gauge_regularization > 0.0):
@@ -354,6 +376,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self.conductors = []
         self._conductor_of = np.full(self.window.size, -1, dtype=np.int64)   # conductor index per element, -1 none
         self._binding = None         # (coil / conductor ids, sigma_eddy, face kinds) of the bound conductor potentials
+        self._mutual = None   # 'everywhere': (n, n) admittances [S] g_j . M g_k between conductors in reach, diagonal 0
+        self._charge_inputs = None   # 'everywhere': what _check_applied_charges last passed on
+        self._ill_posed_warned = False
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)   # A of the last solve (full numbering)
         self._host = None
         self._parts = None           # _OperatorParts: the frequency-independent operator parts of the last host build
@@ -573,7 +598,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """energy [J] (time average (1/4) Re int B* . nu B, with the open space of a BEM exterior: beside an external
         field only what the model scatters there), eddy_loss [W] (int sigma |E|^2 / 2 over the conducting,
         non-winding elements, solid conductors included), magnetic_loss [W] ((omega / 2) Im int B* . nu B),
-        displacement_current: electric_energy [J] ((1/4) int eps0 eps_dc |E|^2 over the conducting axes), each x
+        displacement_current: electric_energy [J] ((1/4) int eps0 eps_dc |E|^2 over the conducting axes, or the whole
+        window with displacement_region 'everywhere'), each x
         window_mirror_factor (its images on the model mirror planes); with moving conductors mechanical_power [W] (the
         field's work rate on all of them, x window_mirror_factor; < 0 for a drag: Re(V I*) / 2 of the drives =
         eddy_loss + magnetic_loss + mechanical_power without surface terms) and per region motion3d.harmonic_scalars;
@@ -1114,7 +1140,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 rhs[:n_free] = driven.load[host.free]
             else:
                 rhs[rows[id(driven)]] = 1.0 / driven.current_factor
-            solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
+            solution = self._solve_system(rhs)
             values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
             values[host.free] = solution[:n_free]
             for i, device in enumerate(devices):
@@ -1261,7 +1287,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
 
     def circuit_solve(self, rhs) -> np.ndarray:
         """Solution of the eliminated bordered system for an rhs of its size on the current factor."""
-        return self._factor.solve(self._host.matrix, rhs, self._operator_revision)
+        return self._solve_system(rhs)
 
     # --- internals ----------------------------------------------------------------
     def _refuse_duplicate(self, name) -> None:
@@ -1368,7 +1394,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         dofs = self.dofs
         n_local = dofs.n_local
         stiff = nu is not None
-        gauge = np.full((self.window.size, 3), alpha) if stiff else None
+        gauge = np.full((self.window.size, 3), alpha) if stiff and alpha else None   # alpha 0: no gauge term
         nu_mapped, gauge_mapped = self._mapped(nu, gauge)   # infinite-element layer: SplitCoefficients
         supports = [np.any(coefficient != 0.0, axis=1) for coefficient in eddy]
         elements = None if tensors is None else tensors.elements   # sorted window elements
@@ -1393,7 +1419,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                     if tensors.imaginary is not None and tensors.imaginary[start:stop].any():
                         blocks = blocks + 1j * point_blocks(tensors.imaginary, start, stop)
                     curl_blocks[positions[start - low:stop - low]] = blocks
-            return curl_blocks + mass_blocks
+            return curl_blocks if mass_blocks is None else curl_blocks + mass_blocks
 
         def blocks(chunk):
             out = [stiffness_blocks(chunk)] if stiff else []
@@ -1574,6 +1600,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for index, conductor in enumerate(self.conductors):
             self._bind_conductor(index, conductor, sigma_eddy, winding, gradient_matrix, lagrange)
             conductor.dc_conductance = conductor.conductance
+            if self.displaced_everywhere:
+                self._place_feed(conductor, gradient_matrix, lagrange)
         self._binding = (key, sigma_eddy.copy(), self._face_kind.copy())
 
     def _bind_motion(self, sigma_eddy, winding, laminated):
@@ -1679,14 +1707,160 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def _conductor_admittances(self, admittivity) -> None:
         """displacement_current: each solid conductor's coupling c = M g and conductance G_c = g . c (complex) of the
         admittivity sigma + j omega eps0 eps_dc on its DC terminal potential (any phi0 with the terminal values gives
-        the same current: A takes up the difference); the binding's real values otherwise stay."""
+        the same current: A takes up the difference); the binding's real values otherwise stay.
+        displacement_region 'everywhere': over every solved element grad phi_k reaches (conductor.reached)."""
         for conductor in self.conductors:
             elements = conductor.elements
+            if self.displaced_everywhere:
+                touched = (conductor.gradient[self.dofs.element_dofs[self.elements]] != 0.0).any(axis=1)
+                elements = self.elements[touched]
+                conductor.reached = np.zeros(self.window.size, dtype=bool)
+                conductor.reached[elements] = True
             mass = pattern_sum([assemble_nedelec_3d(self.dofs, None, admittivity,
                                                     elements[start:start + CONDUCTOR_CHUNK])[1]
                                 for start in range(0, elements.size, CONDUCTOR_CHUNK)])
             conductor.coupling = mass @ conductor.gradient
             conductor.conductance = complex(conductor.gradient @ conductor.coupling)
+        self._mutual = None
+        if self.displaced_everywhere and len(self.conductors) > 1:
+            mutual = np.array([[complex(one.gradient @ other.coupling) for other in self.conductors]
+                               for one in self.conductors])
+            np.fill_diagonal(mutual, 0.0)
+            if mutual.any():
+                self._mutual = mutual
+
+    def _place_feed(self, conductor, gradient_matrix, lagrange) -> None:
+        """displacement_region 'everywhere': the feed of a solid conductor. Its phi_k (phi0 on its nodes, 0 on every
+        other node) is continuous, and on the n x A = 0 walls E_t = -V grad_t phi_k: only that trace matters (A takes up
+        any other gradient). It must vanish but for a gap one element wide around ONE terminal: the plus one, or the
+        minus one when the plus terminal lies on a model mirror plane (phi_k = phi0 - 1 there: the plane is the
+        equipotential middle of the unfolded conductor, no source sits on it). Overridable refusal: the conductor lies
+        on an insulation wall elsewhere; NotImplementedError: it touches an impedance boundary or thin layer (whose
+        face term knows -j omega A only)."""
+        label = f"{self._label()}: solid conductor '{conductor.name}'"
+        gap = conductor.plus_face
+        if gap in self.mirror_faces:
+            gap = conductor.minus_face
+            nodes = np.unique(lagrange.element_dofs[conductor.elements])
+            conductor.potential = conductor.potential.copy()
+            conductor.potential[nodes] -= 1.0
+            conductor.gradient = gradient_matrix @ conductor.potential
+        raised = np.flatnonzero(conductor.potential)
+        layers = [side.faces for term in self._surface_faces for side in term.sides] if self._surface_terms else []
+        if layers and np.intersect1d(raised, lagrange.face_dofs(np.concatenate(layers))).size:
+            raise NotImplementedError(f"{label} touches an impedance boundary or thin layer: with displacement_region "
+                                      "'everywhere' its terminal voltage would drop along that surface too, which the "
+                                      'surface condition does not hold; keep one element layer between them')
+        conductor_faces = np.unique(self.domain.mesh.element_faces[conductor.elements])
+        terminal = lagrange.face_dofs(self._terminal_faces(conductor, gap, conductor_faces))
+        walls = lagrange.face_dofs(self.outer_faces[self._face_kind == 0])
+        if np.setdiff1d(np.intersect1d(raised, walls), terminal).size:
+            model_check_of(self.domain).refuse(
+                f"{label} lies on a magnetic insulation face (n x A = 0) beside its terminals. With "
+                "displacement_region 'everywhere' that face is a perfectly conducting wall, which would short it: keep "
+                'air (or an insulator) between them, or give the side a perfect magnetic conductor / symmetry face',
+                'its voltage drops along the wall it lies on, as if a perfect, infinitely thin insulation were between '
+                'them: the electric field and the capacitance to that wall are meaningless')
+
+    def _check_everywhere(self) -> None:
+        """What displacement_region 'everywhere' cannot take. NotImplementedError: an infinite-element layer (the
+        stretched space is quasi-static: a real mass there would make it a large resonator, the gauge term one of the
+        other sign), a moving conductor (the motion term holds no convected charge). Overridable: a laminated core (no
+        conductor electrically). A BEM exterior is refused by set_bem_exterior."""
+        label = f"{self._label()}: displacement_region 'everywhere'"
+        if self._infinite is not None:
+            raise NotImplementedError(f'{label} needs a closed window: infinite elements stretch quasi-static space, '
+                                      'in which no displacement current can be mapped. Remove the layer and keep the '
+                                      'outer faces a few structure sizes away')
+        if self.moving:
+            raise NotImplementedError(f'{label} beside a moving conductor is not supported (the charge a moving body '
+                                      "carries along is not in the motion term): use displacement_region 'conductors'")
+        if self.laminations:
+            model_check_of(self.domain).refuse(
+                f"{label}: laminated core '{self.laminations[0].name}' has no conductivity of its own (homogenized "
+                'sheets), so the electric field would pass through the core as through an insulator',
+                'the laminated cores are insulators of eps_dc for the electric field: capacitances to them are too '
+                'small', key=(label, 'laminations'))
+
+    def _check_applied_charges(self, load, sigma_eddy) -> None:
+        """displacement_region 'everywhere' with applied-H faces: their load is the current sheet n x H, and where it
+        ends on an insulator it piles up charge, whose field grows as 1 / omega. Overridable refusal when G^T load (the
+        net sheet current into each node; G: gradients of the nodal functions) is not 0 on a node that no n x A = 0
+        wall, conductor, surface condition or periodic cut lets it leave by. Judged again only when the faces, their
+        field or the conducting elements change."""
+        if not load.any():
+            return
+        conducting = (sigma_eddy[self.elements] > 0.0).any(axis=1)
+        inputs = (self._face_kind.copy(), self._face_field.copy(), conducting)
+        if self._charge_inputs is not None and all(np.array_equal(a, b) for a, b in zip(self._charge_inputs, inputs)):
+            return
+        gradient_matrix = nedelec_gradient_matrix(self.dofs)
+        lagrange = lagrange_dofs_3d(self.domain.mesh, self.order)
+        closed = [self.outer_faces[self._face_kind == 0], self.outer_faces[self._periodic_positions]]
+        if self._surface_terms:
+            closed += [side.faces for term in self._surface_faces for side in term.sides]
+        isolated = np.ones(lagrange.n_dofs, dtype=bool)
+        isolated[lagrange.face_dofs(np.concatenate(closed))] = False
+        isolated[lagrange.element_dofs[self.elements[conducting]].ravel()] = False
+        net = np.abs(gradient_matrix.T @ load)
+        scale = float((abs(gradient_matrix).T @ np.abs(load)).max())
+        ending = isolated & (net > _CHARGE_RTOL * scale)
+        if ending.any():
+            place = lagrange.dof_points()[np.flatnonzero(ending)[0]]
+            model_check_of(self.domain).refuse(
+                f"{self._label()}: the applied H drives a surface current n x H that ends on an insulator (first at "
+                f"({', '.join(f'{value:.4g}' for value in place)}) m). With displacement_region 'everywhere' charge "
+                'collects there: let it run into a magnetic insulation face (a conducting wall) or a conductor, or '
+                'around the window over neighbouring magnetic_field faces',
+                'line charges at the edges of the applied field, whose electric field (~ 1 / frequency) is part of the '
+                'solution', key=(self._label(), 'applied charges'))
+        self._charge_inputs = inputs
+
+    def _check_low_frequency(self, parts) -> None:
+        """displacement_region 'everywhere': breakdown_error of the eliminated operator at this frequency (the surface
+        terms and thin gaps left out); a warning above BREAKDOWN_WARNING, an overridable refusal above
+        BREAKDOWN_LIMIT. The error falls as 1 / f^2 in insulators."""
+        mass = np.zeros(parts.stiffness.shape[0], dtype=np.complex128)
+        for kind, block, _ in parts.masses:
+            mass += (1j * self.omega if kind == 'sigma' else -self.omega * self.omega) * block.diagonal()
+        error = breakdown_error(parts.stiffness.diagonal(), mass)
+        if error <= BREAKDOWN_WARNING:
+            return
+        label = self._label()
+        text = (f"{label}: displacement_region 'everywhere' at {self.frequency:.4g} Hz: the wavelength is so long "
+                'against the smallest elements that double precision keeps the electric field of the charges only to '
+                f'about {error:.1g} (~ 1 / (k h)^2)')
+        advice = "coarsen the smallest elements, raise the frequency or use displacement_region 'conductors'"
+        check = model_check_of(self.domain)
+        if error <= BREAKDOWN_LIMIT:
+            check.warn(text, advice, key=(label, 'low frequency'))
+            return
+        lowest = self.frequency * math.sqrt(error / BREAKDOWN_LIMIT)
+        check.refuse(f'{text}; accepted from about {lowest:.3g} Hz on this mesh: {advice}',
+                     'E, the charges and the currents they feed may be round-off; B of closed currents suffers less',
+                     key=(label, 'low frequency'))
+
+    def _solve_system(self, rhs) -> np.ndarray:
+        """Solution of the bordered system on the factor of the current operator (RecycledFactor). displacement_region
+        'everywhere': always on a factor of this very operator (a GMRES re-solve on the old one stops at a residual that
+        hides the gradient part of A, small in the operator by (k h)^2), with one step of iterative refinement; its
+        correction measures the error of the solve (runtime warning above ILL_POSED_CHANGE)."""
+        matrix, revision = self._host.matrix, self._operator_revision
+        if not self.displaced_everywhere:
+            return self._factor.solve(matrix, rhs, revision)
+        if self._factor.factorization is None or self._factor.revision != revision:
+            self._factor.factorize(matrix, revision)
+        solution = self._factor.solve(matrix, rhs, revision)
+        correction = self._factor.solve(matrix, rhs - matrix @ solution, revision)
+        change, size = float(np.linalg.norm(correction)), float(np.linalg.norm(solution))
+        if not change <= ILL_POSED_CHANGE * size and not self._ill_posed_warned:   # also NaN
+            self._ill_posed_warned = True
+            self.runtime_warnings.append(
+                f"{self._label()}: displacement_region 'everywhere' at {self.frequency:.4g} Hz: one refinement step "
+                f'changed the solution by {change / max(size, 1e-300):.2g} of its size: the operator is nearly '
+                'singular (a resonance of the closed window without loss, or too low a frequency), so the solution is '
+                'doubtful')
+        return solution + correction
 
     def _build_host(self):
         """Complex operator K(nu) + M(alpha + j omega sigma_eddy) (+ the moving conductors' term) on the window elements
@@ -1695,6 +1869,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         resistances."""
         exterior = self._exterior
         planes = () if exterior is None else self._exterior_planes()
+        if self.displaced_everywhere:
+            self._check_everywhere()
         self._check_coil_terminals()
         if self._surface_terms:   # impedance conductors leave the solve: no element blocks, their own dofs held
             self.elements, self._surface_matrices, self._surface_faces = self._surface_layout()
@@ -1720,7 +1896,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             laminated |= region.mask
         sigma_eddy = np.where((winding | laminated)[:, None], 0.0, sigma)
         permittivity = None
-        if self.displacement:   # eps0 eps_dc on the eddy axes (sigma_eddy > 0), vacuum (unset eps_dc = 1) included
+        if self.displaced_everywhere:   # eps0 eps_dc in the whole window: insulators, windings, laminations too
+            eps = self._permittivity(sigma, insulators=True)
+            permittivity = absolute_permittivity(np.where(self.window[:, None], 1.0 if eps is None else eps, 0.0)
+                                                 * np.ones(3))
+        elif self.displacement:   # eps0 eps_dc on the eddy axes (sigma_eddy > 0), vacuum (unset eps_dc = 1) included
             eps = self._permittivity(sigma)
             permittivity = absolute_permittivity(np.where(sigma_eddy > 0.0, 1.0 if eps is None else eps, 0.0))
         admittivity = sigma_eddy if permittivity is None else sigma_eddy + 1j * self.omega * permittivity
@@ -1750,11 +1930,15 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if permittivity is not None:
             self._conductor_admittances(admittivity)
         motion = self._bind_motion(sigma_eddy, winding, laminated)
-        alpha = self.gauge_regularization / (MU0 * self._diagonal ** 2)
+        # 'everywhere': -omega^2 eps fixes the gradients of A, with the opposite sign: no gauge term beside it
+        alpha = 0.0 if self.displaced_everywhere else self.gauge_regularization / (MU0 * self._diagonal ** 2)
         parts = self._operator_parts(nu, tensors, alpha, sigma_eddy, permittivity, motion, free, fixed, fixed_values)
         nu_cross = parts.nu_cross
         matrix, lift = self._combined(parts)
         face_load = self._face_load()
+        if self.displaced_everywhere:
+            self._check_low_frequency(parts)
+            self._check_applied_charges(face_load, sigma_eddy)
         self._layer_curl = None
         if self._infinite is not None:
             self._layer_curl, layer_mass = self._layer_matrices(nu, alpha + 1j * self.omega * admittivity)
@@ -1766,6 +1950,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             columns = scipy.sparse.csr_matrix(np.stack([scale * self._restrict(conductor.coupling[free])
                                                         for conductor in bordered], axis=1))
             diagonal = scipy.sparse.diags([scale * conductor.conductance for conductor in bordered])
+            if self._mutual is not None:
+                rows = [index for index, conductor in enumerate(self.conductors) if conductor in bordered]
+                diagonal = scipy.sparse.csr_matrix(diagonal + scale * self._mutual[np.ix_(rows, rows)])
             matrix = scipy.sparse.bmat([[matrix, columns], [columns.T, diagonal]], format='csr')
             lift = np.concatenate((lift, [scale * complex(conductor.coupling[fixed] @ fixed_values)
                                           for conductor in bordered]))
@@ -1870,9 +2057,13 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         n_free = host.n_field
         border = np.array([conductor.value / conductor.current_factor if conductor.drive == 'current' else 0j
                            for conductor in host.bordered], dtype=np.complex128)
+        if self._mutual is not None:   # currents the voltage-driven conductors send through the elements they share
+            given = np.array([conductor.value / conductor.voltage_factor if conductor.drive == 'voltage' else 0j
+                              for conductor in self.conductors], dtype=np.complex128)
+            border -= (self._mutual @ given)[[conductor.drive != 'voltage' for conductor in self.conductors]]
         rhs = np.concatenate((self._restrict(self._source_load()[host.free]), border, host.exterior_load)) - host.lift
         if self.circuit is None:
-            solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
+            solution = self._solve_system(rhs)
         else:
             solution = self.circuit.solve_harmonic(self, host, rhs)
         values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
@@ -1890,12 +2081,22 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 conductor.voltage = complex(scale * solution[rows[id(conductor)]])
             conductor.current = complex(scale * (conductor.coupling @ values)
                                         + conductor.voltage * conductor.conductance)
+        if self._mutual is not None:
+            for conductor, extra in zip(self.conductors, self._mutual @ [item.voltage for item in self.conductors]):
+                conductor.current += complex(extra)
         self._n_harmonic_solves += 1
 
     def _electric_field(self, potential, chunk, degree, voltages):
         """E (m, q, 3) = -j omega A - V_k grad phi0_k at the tetrahedron_rule(degree) points of chunk (potential: A
-        there)."""
-        return self._subtract_conductor_fields(-1j * self.omega * potential, chunk, degree, voltages)
+        there); displacement_region 'everywhere': of every conductor whose grad phi_k reaches the element."""
+        field = -1j * self.omega * potential
+        if not self.displaced_everywhere:
+            return self._subtract_conductor_fields(field, chunk, degree, voltages)
+        for conductor, voltage in zip(self.conductors, voltages):
+            rows = np.flatnonzero(conductor.reached[chunk])
+            if rows.size:
+                field[rows] -= voltage * rule_values_3d(self.dofs, conductor.gradient, chunk[rows], degree)[0]
+        return field
 
     def _driving_field(self, field, flux, chunk, degree):
         """(E + v x B (m, q, 3), what the conduction current follows (the lab-frame E `field` itself without a moving
@@ -2030,8 +2231,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             else:
                 field = -1j * self.omega * potential[0]
                 owner = self._conductor_of[element]
-                if owner >= 0:
-                    conductor = self.conductors[owner]
+                if self.displaced_everywhere:
+                    fed = [conductor for conductor in self.conductors if conductor.reached[element]]
+                else:
+                    fed = [self.conductors[owner]] if owner >= 0 else []
+                for conductor in fed:
                     gradient, _ = evaluate_nedelec_3d(self.dofs, conductor.gradient, np.array([element]), points)
                     field = field - conductor.voltage * gradient[0]
                 current = coil_density[element] + admittivity[element] * field

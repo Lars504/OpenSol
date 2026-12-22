@@ -354,10 +354,11 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
             raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
         return np.where(self.window[:, None], sigma, 0.0)
 
-    def _permittivity(self, sigma):
+    def _permittivity(self, sigma, insulators=False):
         """displacement_current (AC 3D, transient 3D): (n_elements, 3) eps_dc per axis (1 off the window), None when no
         material set eps_dc (vacuum); ValueError where eps_dc != 1 on a window element axis with sigma_dc = 0 (an
-        insulator: no displacement current there in this A formulation)."""
+        insulator: no displacement current there in this A formulation) unless insulators (AC 3D displacement_region
+        'everywhere': they carry it too)."""
         materials = self.domain.materials
         window = self.window
         values = permittivity_columns(materials, PERMITTIVITY_3D_ARRAYS,
@@ -365,7 +366,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if values is None:
             return None
         insulating = window[:, None] & (sigma == 0.0)
-        if (values[insulating] != 1.0).any():
+        if not insulators and (values[insulating] != 1.0).any():
             raise ValueError(f'{self._label()}: eps_dc != 1 on an insulator (sigma_dc = 0 on that axis): with '
                              'displacement_current the A formulation adds the displacement current only where '
                              'sigma_dc > 0 (in insulators A is fixed only by the gauge regularisation); keep eps_dc '

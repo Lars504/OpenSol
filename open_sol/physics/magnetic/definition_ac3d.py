@@ -11,7 +11,7 @@ import numpy as np
 
 from .definition_homogenization import impedance_matrix_feature, laminated_core_feature, litz_coil_params
 from ...core import time_estimate as te
-from ...core.constants import FACES_3D, TETRAHEDRON_MESH
+from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes,
                                      host_real_lu_bytes)
@@ -20,7 +20,7 @@ from ...core.mirror import mirror_faces
 from ...fem.assembly3d import nedelec_stream_bytes
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          build_refusal_issues, conducts, coupling_target, element_order,
-                                         enabled_feature_entities, face_conflicts,
+                                         enabled_feature_entities, face_conflicts, plain_number,
                                          linear_solver_cudss, material_follows_state, mirror_feature_issues,
                                          optional_material_param, reports_model_checks, selected_material_data,
                                          static_permittivity_param, validate_points_inside)
@@ -52,7 +52,8 @@ from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_winding_capacitance import (WINDING_CAPACITANCE, WINDING_CAPACITANCE_FEATURE,
                                              WINDING_CAPACITANCE_MATRIX, WINDING_CAPACITANCE_MATRIX_FEATURE,
                                              WINDING_CAPACITANCE_SCALARS_HELP, winding_capacitance_scalar_names)
-from .displacement import DISPLACEMENT_SETTING
+from .displacement import (BREAKDOWN_LIMIT, CONDUCTORS_ONLY, DIAGONAL_RATIO, DISPLACEMENT_REGION_SETTING,
+                           DISPLACEMENT_REGIONS, DISPLACEMENT_SETTING, EVERYWHERE, displaced_everywhere)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA, OPTIONAL_CURIE_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, OPTIONAL_PERMITTIVITY_3D_SCHEMA, SATURATION_ARRAY,
                         USE_LIBRARY_CURVE_PROPERTY)
@@ -96,10 +97,43 @@ _GAUGE_PARAM = Param(
          'The coil and face loads are orthogonal to gradients, so the solution is the discretely divergence-free A. '
          'Raise it (1e-4) only when the factorisation reports a singular matrix; lower values cost no accuracy.',
     tip='Small number that makes the vector potential unique in insulators. Keep the default.')
+_DISPLACEMENT_REGION_PARAM = Param(
+    DISPLACEMENT_REGION_SETTING, 'choice', CONDUCTORS_ONLY, label='Displacement current in',
+    choices=DISPLACEMENT_REGIONS, choice_labels=((CONDUCTORS_ONLY, 'Conducting materials only'),
+                                                 (EVERYWHERE, 'Everywhere (capacitance between conductors)')),
+    visible_if=((DISPLACEMENT_SETTING, (True,)),),
+    help="With displacement_current: 'conductors' (default) adds j omega eps0 eps_dc on the element axes with sigma_dc "
+         "> 0 only (insulators quasi-static). 'everywhere': in every element, air and dielectrics (eps_dc) included: "
+         'curl(nu curl A) + j omega (sigma_dc + j omega eps0 eps_dc) A = J_s, the wave equation of the closed window. '
+         'Charges on conductors, the capacitance between them and the self-resonance of open rings, plates joined by a '
+         'loop or parallel bars then come out of the field solve. The gauge term is dropped (gauge_regularization '
+         'unused): -omega^2 eps fixes A instead, so low frequencies break down: the gradient part of A keeps ~ 5e-15 / '
+         '(k h)^2 relative accuracy (k = omega / c, h the smallest elements); the build estimates it from the matrix '
+         'diagonals, warns above 1e-4 and refuses above 1e-2 (overridable). Outer faces: magnetic_insulation is a '
+         'perfect electric conductor wall, perfect_magnetic_conductor / symmetry an open-circuit wall; both reflect, '
+         'nothing radiates. Refused: infinite_elements, bem_exterior (quasi-static space), moving_conductor; '
+         'overridable: laminated_core (electrically an insulator), an applied H whose current sheet ends on an '
+         'insulator, a solid conductor lying on an insulation face beside its terminals. impedance_boundary and '
+         "thin_layer hold (tangential E on the metal). Stranded coils carry the prescribed current uniformly along the "
+         'wire, so no charge: their winding is an insulator of its eps_dc for the electric field, their '
+         'self-capacitance stays the feature winding_capacitance (its field of charges is orthogonal to the induced '
+         'one: nothing is counted twice). A solid conductor is fed at a gap one element wide around its plus terminal '
+         'in the insulation wall (the minus one when the plus terminal lies on a mirror plane): its current includes '
+         'the displacement current into the surroundings, and the stray capacitance of that gap (~ eps0 x the '
+         'terminal perimeter, growing with the logarithm of a finer mesh) lies across the terminals. An '
+         'external_field drives E_t = -j omega A0 on the insulation faces: circular about the window centre, uniform '
+         'B for a window small against the wavelength. Dielectric loss: sigma_dc = omega eps0 eps_dc tan(delta) '
+         '(eps_dc itself is real and not dispersive). V I* / 2 = losses + 2 j omega (energy - electric_energy). Every '
+         'new operator is factorised (no GMRES re-solve on an old factor) and solved with one refinement step.',
+    tip='Where the current of a changing electric field flows.\n\nChoose everywhere to get the capacitance between '
+        'conductors and their self-resonance, for example of a split ring or two plates joined by a loop. The model is '
+        'then a closed box whose walls reflect waves, and it needs a frequency that is not too low for the mesh.')
 _SETTINGS = (FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM, *AC_NONLINEAR_SETTINGS,
              replace(DISPLACEMENT_PARAM, help=DISPLACEMENT_PARAM.help.rstrip() + ' A winding_capacitance feature reads '
                                               'eps_dc whatever this setting; the capacitance between the turns of a '
-                                              'coil is that feature, not this setting.'))
+                                              'coil is that feature, not this setting. The 3D rules above (insulators '
+                                              "carry none) are displacement_region 'conductors'."),
+             _DISPLACEMENT_REGION_PARAM)
 
 
 # ---- material vocabulary (the magnetostatics_3d mu_dc Params, the 2D AC mu_dc_loss, sigma_dc per axis) ----
@@ -110,8 +144,9 @@ def _conductivity(name, label, help_text, tip):
 _EPS_DC_3D_HELP = (
     'Read by a winding_capacitance feature (its electrostatic solve: the bobbin, the potting, core coatings) and with '
     'the setting displacement_current; the latter only on the axes where sigma_dc > 0 (then j omega eps0 eps_dc joins '
-    'sigma_dc in the eddy term): with it, eps_dc must stay unset = 1 elsewhere (validation / run error: em_fdfd_3d '
-    'models dielectric insulators). The electrostatics eps_dc: sets eps_dc_xx, _yy and _zz. ' + EPS_DC_HELP_VALUES)
+    'sigma_dc in the eddy term): with it, eps_dc must stay unset = 1 elsewhere (validation / run error), unless '
+    "displacement_region is 'everywhere' (magnetic_fields_ac_3d), which reads it in every material. The "
+    'electrostatics eps_dc: sets eps_dc_xx, _yy and _zz. ' + EPS_DC_HELP_VALUES)
 _EPS_DC_3D_TIP = ('Relative permittivity of the material, used by a winding capacitance and, in conductors, when '
                   'Displacement current is on; empty means vacuum, 1.\n\nTypical: water 80, ferrites 10000 or more, '
                   'insulation 2 to 5.')
@@ -600,10 +635,12 @@ def conductor_potential_step(conductors, back_end, creates=()) -> MethodStep:
                  ('G', "the conductor's DC conductance (1 / G its DC resistance)")))
 
 
-def ac3d_teaching(frequency, conductors, moving=False) -> dict:
+def ac3d_teaching(frequency, conductors, moving=False, everywhere=False) -> dict:
     """Teaching fields of the magnetic_fields_ac_3d solve method ('method', 'fields'): the eddy-current equation of
     the vector potential on edge elements with the gauge term, the solid conductors' applied field, the motion term of
-    moving conductors (moving), the losses and the Lorentz force density."""
+    moving conductors (moving), the losses and the Lorentz force density; everywhere (displacement_region): the
+    displacement current in place of the gauge term."""
+    last = (r'- \omega^{2} \varepsilon \mathbf{A}' if everywhere else r'+ \alpha \mathbf{A}')
     applied = r' - \sigma V_{k} \nabla \phi_{0, k}' if conductors else ''
     applied += r' + \sigma \mathbf{v} \times \mathbf{B}' if moving else ''
     symbols = ((r'\mathbf{A}', 'complex amplitude of the magnetic vector potential (on the mesh edges)'),
@@ -612,7 +649,9 @@ def ac3d_teaching(frequency, conductors, moving=False) -> dict:
                (r'\sigma', 'electrical conductivity'),
                (r'\omega', f'angular frequency: 2 pi times {frequency:.6g} Hz'),
                (r'\mathrm{j}', 'imaginary unit: the fields are complex amplitudes (peak values) of exp(j omega t)'),
-               (r'\alpha', 'small gauge term that fixes A in insulators (setting gauge_regularization)'),
+               ((r'\varepsilon', 'permittivity: the displacement current, which also fixes A in insulators')
+                if everywhere else
+                (r'\alpha', 'small gauge term that fixes A in insulators (setting gauge_regularization)')),
                (r'\mathbf{J}_{c}', 'current density of the stranded coils'),
                (r'\mathbf{B}', 'magnetic flux density'),
                (r'\delta', 'skin depth: the eddy currents push the field out of a conductor, which it reaches only '
@@ -626,7 +665,7 @@ def ac3d_teaching(frequency, conductors, moving=False) -> dict:
         symbols += ((r'\mathbf{v}', 'set velocity of a moving conductor (0 elsewhere): crossing the field, it feels an '
                                     'extra electric field v x B; the matrix is then no longer symmetric'),)
     method = dict(equation=(r'\nabla \times \left( \nu \nabla \times \mathbf{A} \right) + \mathrm{j} \omega \sigma '
-                            r'\mathbf{A} + \alpha \mathbf{A} &= \mathbf{J}_{c}' + applied + r' \\ \mathbf{B} &= '
+                            r'\mathbf{A} ' + last + r' &= \mathbf{J}_{c}' + applied + r' \\ \mathbf{B} &= '
                             r'\nabla \times \mathbf{A}, \quad \delta = \sqrt{\frac{2}{\omega \mu \sigma}}'),
                   symbols=symbols, diagram=f'eddy_skin:f={frequency:.6g}')
     fields = dict(equation=(r'\mathbf{J}_{e} = -\mathrm{j} \omega \sigma \mathbf{A}' + applied + r', \quad p = '
@@ -694,6 +733,56 @@ def periodic_litz_issues(vctx, physics_spec) -> list:
     return issues
 
 
+# displacement_region 'everywhere' (solver_ac_fem3d._check_everywhere): features refused, and refused overridably
+_NOT_EVERYWHERE = {
+    'infinite_elements': 'it stretches quasi-static space, in which no displacement current can be mapped: remove it '
+                         'and keep the outer faces a few structure sizes away',
+    'moving_conductor': 'the charge a moving body carries along is not in the motion term'}
+_NOT_EVERYWHERE_BY_DEFAULT = {
+    'laminated_core': 'its homogenized sheets have no conductivity of their own, so the electric field would pass '
+                      'through the core as through an insulator'}
+
+
+def _everywhere_issues(vctx, physics_spec, settings_values) -> list:
+    """displacement_region 'everywhere': the features it refuses (the build again), what it means for solid conductors
+    and winding capacitances (info), and a warning when the mean element size already puts the round-off of the charges'
+    field above BREAKDOWN_LIMIT (the build judges the matrix itself: _check_low_frequency)."""
+    issues = []
+    text = f"beside {DISPLACEMENT_REGION_SETTING} '{EVERYWHERE}'"
+    for feature in physics_spec.features:
+        if not feature.enabled:
+            continue
+        path = feature_path(physics_spec, feature)
+        if feature.type in _NOT_EVERYWHERE:
+            issues.append(Issue('error', path, f'{feature.type} {text}: {_NOT_EVERYWHERE[feature.type]}'))
+        elif feature.type in _NOT_EVERYWHERE_BY_DEFAULT:
+            issues.extend(build_refusal_issues(vctx.spec, path, f'{feature.type} {text}: '
+                                                                f'{_NOT_EVERYWHERE_BY_DEFAULT[feature.type]}'))
+        elif feature.type == 'solid_conductor':
+            issues.append(Issue('info', path, f'{text}: fed at a gap one element wide around a terminal in the '
+                                              'conducting wall, whose stray capacitance (~ eps0 x the terminal '
+                                              'perimeter, mesh dependent) lies across the terminals'))
+        elif feature.type == WINDING_CAPACITANCE_FEATURE:
+            issues.append(Issue('info', path, f'{text}: the field solve gives this coil no capacitance of its own (its '
+                                              'current is uniform along the wire), so nothing is counted twice; '
+                                              'conductors beside it are floating equipotentials for this feature'))
+    mesh = vctx.mesh
+    frequency = plain_number(settings_values.get('frequency'), vctx.parameters)
+    if mesh is None or mesh.kind != TETRAHEDRON_MESH or frequency is None or not frequency > 0.0:
+        return issues
+    volume = float(np.prod(np.diff(np.asarray(mesh.extent, dtype=np.float64).reshape(3, 2), axis=1)))
+    edge = (6.0 * math.sqrt(2.0) * volume / max(int(mesh.n_elements), 1)) ** (1.0 / 3.0)   # regular tetrahedra
+    phase = 2.0 * math.pi * frequency / C0 * edge
+    error = float(np.finfo(np.float64).eps) * DIAGONAL_RATIO[element_order(settings_values)] / phase ** 2
+    if error > BREAKDOWN_LIMIT:
+        issues.append(Issue('warning', ('physics', physics_spec.name),
+                            f"{DISPLACEMENT_REGION_SETTING} '{EVERYWHERE}' at {frequency:.4g} Hz: the elements (mean "
+                            f'edge {edge:.3g} m) are so small against the wavelength that round-off reaches about '
+                            f"{error:.1g} of the charges' electric field in air; the build then refuses the model. "
+                            f"Coarsen the mesh, raise the frequency or use '{CONDUCTORS_ONLY}'"))
+    return issues
+
+
 def _validate_ac_3d(vctx, physics_spec, settings_values):
     """Mirror planes (nedelec_mirror_issues), litz windings beside a periodic_condition (periodic_litz_issues), at
     most one external field, face conflicts, scipy, a cusolver_qr node
@@ -701,7 +790,13 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = nedelec_mirror_issues(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME)
     issues.extend(curie_issues(vctx, physics_spec))
-    issues.extend(displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_3D_TYPE_NAME, True))
+    everywhere = displaced_everywhere(settings_values)
+    if not everywhere and settings_values.get(DISPLACEMENT_REGION_SETTING) == EVERYWHERE:
+        issues.append(Issue('warning', path, f"{DISPLACEMENT_REGION_SETTING} '{EVERYWHERE}' does nothing: "
+                                             f'{DISPLACEMENT_SETTING} is off'))
+    issues.extend(displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_3D_TYPE_NAME, True, everywhere))
+    if everywhere:
+        issues.extend(_everywhere_issues(vctx, physics_spec, settings_values))
     issues.extend(periodic_litz_issues(vctx, physics_spec))
     n_external = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'external_field')
     if n_external > 1:
@@ -725,7 +820,7 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
         elif unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
             issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs many GB '
                                                  'and minutes; consider cuDSS on the gpu backend'))
-    if reports_model_checks(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME) and not any(
+    if not everywhere and reports_model_checks(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME) and not any(
             conducts(properties, vctx.parameters, 'sigma_dc') for _, properties, _ in selected_material_data(vctx.spec)):
         issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: the solve is magnetostatics at '
                                           'phase 0 (no eddy currents)'))
@@ -750,7 +845,9 @@ def _create(ctx, physics_spec, values):
     solver = MagneticACFEMPhysics3D(ctx.domain, values['frequency'], discretization=values['discretization'],
                                     gauge_regularization=values['gauge_regularization'],
                                     host_solver=ctx.solvers(physics_spec.name)['linear'],
-                                    displacement=bool(values[DISPLACEMENT_SETTING]), **nonlinear_arguments(values))
+                                    displacement=bool(values[DISPLACEMENT_SETTING]),
+                                    displacement_region=values[DISPLACEMENT_REGION_SETTING],
+                                    **nonlinear_arguments(values))
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     add_effective_curves(ctx, solver, values)   # one add_bh_curve per bh_curve region (effective_curve)
@@ -849,7 +946,7 @@ def _memory_estimate(settings_values, mesh, context):
                                      'solve': cudss.pop('solve'), 'fields': [shown_item[0], fields_item[0]]}, True,
                                     _OPERATOR_PROPERTY_NAMES,
                                     teaching=ac3d_teaching(float(settings_values['frequency']), conductors,
-                                                           moving),
+                                                           moving, displaced_everywhere(settings_values)),
                                     before=before, symmetric=not moving)
     exterior = exterior_solve_text(context.physics_spec)
     if exterior:   # in the set-up box: finalize builds the block
@@ -904,7 +1001,9 @@ def _time_estimate(settings_values, mesh, context):
     scale = lu_factor_scale(context.physics_spec, context, unknowns)   # moving conductors: an LU
     host.update({'factor_scale': scale} if scale != 1.0 else {})
     linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns, value_bytes=16,
-                                 dimensions=3, solves=solves + ports * (solves if rebuilds else 1.0),
+                                 dimensions=3,
+                                 solves=((2.0 if displaced_everywhere(settings_values) else 1.0)   # one refinement step
+                                         * (solves + ports * (solves if rebuilds else 1.0))),
                                  solves_kind=kind, per_step=False,
                                  factorizations=solves if rebuilds else 1.0,
                                  factorizations_kind=kind if rebuilds else 'exact', factorizations_per_step=False,
@@ -1063,7 +1162,8 @@ _SCALARS_HELP = (
     'eddy_loss [W]: time-averaged ohmic loss int sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors '
     '(windings excluded; E + v x B in moving conductors); magnetic_loss [W]: (omega / 2) Im int B* . nu B dV '
     '(mu_dc_loss); with displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 dV over the conducting '
-    'elements (not in energy); each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
+    "elements, or every element with displacement_region 'everywhere' (not in energy); "
+    'each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
     + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
     + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; ' + WINDING_CAPACITANCE_SCALARS_HELP
     + 'per enabled impedance_boundary / thin_layer '
@@ -1081,7 +1181,9 @@ _PHYSICS_DESCRIPTION = (
     'velocity v: J = sigma_dc (E + v x B)). Edge (Nedelec first kind) elements of degree '
     '2 (quadratic) or 1 on affine tetrahedra (setting discretization); in insulators A is fixed by a small '
     'regularisation (setting gauge_regularization). Setting displacement_current: sigma_dc + j omega eps0 eps_dc where '
-    'sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused). The '
+    "sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused), or with "
+    "displacement_region 'everywhere' in every element: the full wave equation of the closed window, with the "
+    'capacitance between conductors and its self-resonance. The '
     'capacitance between the turns of a coil: feature winding_capacitance (a capacitor across its terminals); between '
     'several coils: winding_capacitance_matrix. B, J '
     '(conduction plus displacement current), q_eddy, q_magnetic and w_mag are element means. Iron loss of '
@@ -1282,6 +1384,7 @@ def _selftest_cases():
     """The magnetic_fields_ac_3d SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_ac_fem3d import AC_FEM_3D_SELFTEST_CASES
     from .selftests_ac_nonlinear import AC_NONLINEAR_3D_CASES
+    from .selftests_ac_wave3d import AC_WAVE_3D_CASES
     from .selftests_body_force import BODY_FORCE_AC3D_SELFTEST_CASES
     from .selftests_core_loss import CORE_LOSS_AC_3D_CASES
     from .selftests_infinite import INFINITE_AC_3D_CASES
@@ -1290,7 +1393,7 @@ def _selftest_cases():
     from .selftests_winding_capacitance import WINDING_CAPACITANCE_CASES
     return (AC_FEM_3D_SELFTEST_CASES + CORE_LOSS_AC_3D_CASES + MIRROR_AC_3D_CASES + AC_NONLINEAR_3D_CASES
             + THIN_LAYER_AC_3D_CASES + INFINITE_AC_3D_CASES + BODY_FORCE_AC3D_SELFTEST_CASES
-            + WINDING_CAPACITANCE_CASES)
+            + WINDING_CAPACITANCE_CASES + AC_WAVE_3D_CASES)
 
 
 def register(registry):

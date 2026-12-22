@@ -700,11 +700,23 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   window (reflecting outer faces: box resonances, nothing radiates). None in stranded coils, laminated cores, held
   regions, impedance-excluded conductors and the infinite-element layer (eps_dc != 1 there raises: the layer maps
   quasi-static space). Out-of-plane E: eps_dc_xx must equal eps_dc_yy (NotImplementedError otherwise).
-- 3D (option a): only on element axes with sigma_eddy > 0. In insulators A is fixed only by the gauge alpha M;
+- 3D default (AC 3D `displacement_region` 'conductors'; transient 3D always): only on element axes with sigma_eddy >
+  0. In insulators A is fixed only by the gauge alpha M;
   -omega^2 eps0 M there would turn the operator into the full-wave curl-curl, singular on gradient modes near
   omega^2 eps0 = alpha (low-frequency breakdown). Vacuum displacement in insulators is therefore ignored, and eps_dc
   != 1 on a window axis with raw sigma_dc = 0 raises (validation `definition_ac.displacement_limit_issues` and
   `NedelecMagnetics3D._permittivity`, shared by AC 3D and transient 3D), pointing to em_fdfd_3d.
+- AC 3D `displacement_region` 'everywhere' (`self.displaced_everywhere`): eps on every window element, windings and
+  laminations included, and NO gauge term (alpha - omega^2 eps would vanish or change sign). The gradient part of A
+  then hangs on omega^2 eps alone, ~ (k h)^2 beside the curl-curl: `_check_low_frequency` (matrix diagonals, warning
+  1e-4, refusal 1e-2), and every solve must go through `_solve_system` (a factor of this very operator + one
+  refinement step; a GMRES re-solve would hide the gradient error). A source must not end inside an insulator: coil
+  loads are curls, applied-H sheets are checked (`_check_applied_charges`). Each solid conductor's phi is 0 on every
+  node off it, so its gradient reaches one element layer beyond (`reached`): read E through `_electric_field`, never
+  through `_conductor_of`; conductors in reach of each other couple through `_mutual` (border and currents). Its trace
+  on the insulation walls is the feed gap of `_place_feed` (stray capacitance ~ eps0 x perimeter, mesh dependent).
+  Refused: infinite elements, BEM exterior, moving conductors; overridable: laminated cores, conductors lying on an
+  insulation face beside their terminals.
 - 3D solid conductors keep the DC phi0 of G^T M_sigma G (any phi0 with the terminal values is valid); only c =
   M_admittivity g and G_c (complex) are rebuilt per operator build (`_conductor_admittances`, CONDUCTOR_CHUNK
   chunks). `ACSolidConductor3D.dc_conductance` keeps the real binding value for `dc_resistance`: never derive it from
@@ -2470,6 +2482,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetic_ac_3d_displacement_slab layout stepped (BDF2, 100 steps per period, 5 periods: the ferrite's free modes ring
   down as exp(-sigma t / 2 eps)), its order-1 amplitude against that AC 3D run on the same mesh, the phase against the
   1D phasor.
+- `selftests_ac_wave3d.py` (definition_ac3d; `displacement_region` 'everywhere'): `magnetic_ac_3d_displacement_line`,
+  a short-circuited parallel-plate line near and beyond its quarter-wave resonance against the 1D line, fed by applied
+  H and by solid conductors (feed gap with its stray capacitance, `_mutual`, complex power to round-off). No case:
+  coils, circuits, mirror planes, impedance boundaries, thin gaps, periodic ties, an external field, the refusals.
 - `selftests_winding_capacitance.py` (definition_ac3d): a ring as high as the window around a core, so the outside
   energy against the reference potential is the 2D square-gap capacitor exactly (differences of runs cancel the
   parts without a closed form); the inside part against an independent flux-tube sum; half vs full winding. The matrix

@@ -527,24 +527,27 @@ def _window_diagonal(spec, parameters, three_d):
     return math.sqrt(sum(size * size for size in sizes))
 
 
-def displacement_issues(vctx, physics_spec, settings_values, type_name, three_d) -> list:
+def displacement_issues(vctx, physics_spec, settings_values, type_name, three_d, everywhere=False) -> list:
     """Setting displacement_current on (both AC types; once per physics): displacement_limit_issues at the solve
-    frequency."""
+    frequency (everywhere: magnetic_fields_ac_3d with displacement_region 'everywhere')."""
     if not settings_values.get(DISPLACEMENT_SETTING):
         return []
     frequency = plain_number(settings_values.get('frequency'), vctx.parameters)
     if frequency is None or not frequency > 0.0:
         return []
-    return displacement_limit_issues(vctx, physics_spec, frequency, type_name, three_d, f'at {frequency:.4g} Hz')
+    return displacement_limit_issues(vctx, physics_spec, frequency, type_name, three_d, f'at {frequency:.4g} Hz',
+                                     everywhere)
 
 
-def displacement_limit_issues(vctx, physics_spec, frequency, type_name, three_d, at_text) -> list:
+def displacement_limit_issues(vctx, physics_spec, frequency, type_name, three_d, at_text, everywhere=False) -> list:
     """The displacement_current limits at `frequency` [Hz] (> 0; at_text names it in the messages; the AC types and,
     at the fastest rate of the run, both transient types): 3D refuses eps_dc != 1 on a material with sigma_dc = 0 on
     an axis (error: insulators carry no displacement current there, em_fdfd_3d is the full-wave physics); warns when
     the window diagonal exceeds ELECTRICALLY_SMALL wavelengths in an insulator (vacuum included) and when the term
     changes nothing (omega eps0 eps_dc / sigma_dc of every conductor, 2D also (k L)^2 of the insulators, below
-    NO_EFFECT_RATIO). Materials whose values depend on fields / states are skipped."""
+    NO_EFFECT_RATIO). everywhere: a 3D solve whose insulators carry the displacement current too, judged as the 2D one
+    (their eps_dc is read, their waves are solved). Materials whose values depend on fields / states are skipped."""
+    waves = everywhere or not three_d   # the insulators carry the displacement current
     path = ('physics', physics_spec.name)
     omega = 2.0 * math.pi * frequency
     parameters = vctx.parameters
@@ -552,7 +555,7 @@ def displacement_limit_issues(vctx, physics_spec, frequency, type_name, three_d,
     issues = []
     effect = 0.0
     known = True
-    index = 1.0   # largest eps_dc mu_dc of the insulators (vacuum around everything; 3D: mu_dc only, eps ignored)
+    index = 1.0   # largest eps_dc mu_dc of the insulators (vacuum around everything; not waves: mu_dc only)
     for material, properties, _ in selected_material_data(vctx.spec):
         eps = _material_number(properties, 'eps_dc', None, 1.0, parameters)
         sigmas = [_material_number(properties, 'sigma_dc', axis, 0.0, parameters) for axis in axes]
@@ -565,20 +568,28 @@ def displacement_limit_issues(vctx, physics_spec, frequency, type_name, three_d,
             effect = max(effect, omega * EPS0 * eps / min(positive))
         if len(positive) == len(sigmas):
             continue
-        if three_d and eps != 1.0:
+        if not waves and eps != 1.0:
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}' sets eps_dc = {eps:g} but sigma_dc = 0 on an axis: "
                                 f"{type_name} '{physics_spec.name}' (displacement_current on) adds the displacement "
                                 'current only where sigma_dc > 0 (in insulators the vector potential is fixed only by '
                                 'the gauge regularisation; there the term would make it the full-wave curl-curl): '
-                                'keep eps_dc unset there, or use em_fdfd_3d for a full-wave model'))
-        index = max(index, max(permeabilities) * (1.0 if three_d else eps))
+                                'keep eps_dc unset there, use em_fdfd_3d for a full-wave model or, in '
+                                "magnetic_fields_ac_3d, set displacement_region 'everywhere'"))
+        index = max(index, max(permeabilities) * (eps if waves else 1.0))
     diagonal = _window_diagonal(vctx.spec, parameters, three_d)
     if diagonal is not None:
         wavelength = C0 / (frequency * math.sqrt(index))
-        if not three_d:
+        if waves:
             effect = max(effect, (2.0 * math.pi * diagonal / wavelength) ** 2)
-        if diagonal > ELECTRICALLY_SMALL * wavelength:
+        if diagonal > ELECTRICALLY_SMALL * wavelength and everywhere:
+            issues.append(Issue('warning', path,
+                                f"displacement_region 'everywhere' {at_text}: the window diagonal {diagonal:.3g} m is "
+                                f'{diagonal / wavelength:.2g} wavelengths in the insulators (largest eps_dc mu_dc '
+                                f'{index:.4g}), more than {ELECTRICALLY_SMALL:g}. The solve is the wave equation of '
+                                'the closed window: right for a shielded structure, but its outer faces reflect (box '
+                                'resonances) and nothing radiates; for an open structure use em_fdfd_3d'))
+        elif diagonal > ELECTRICALLY_SMALL * wavelength:
             regime = ('the 2D solve is then the wave equation inside the closed window: its outer faces reflect (box '
                       'resonances), nothing radiates' if not three_d else
                       'the insulators carry no displacement current here, so the model misses the wave there')
@@ -589,7 +600,7 @@ def displacement_limit_issues(vctx, physics_spec, frequency, type_name, three_d,
                                 f'{ELECTRICALLY_SMALL:g}: full-wave regime, where the magnetoquasistatic model is not '
                                 f'valid ({regime}); use a full-wave physics (em_fdfd_ez in 2D, em_fdfd_3d)'))
     if known and effect < NO_EFFECT_RATIO:
-        where = ('omega eps0 eps_dc / sigma_dc of every conductor and (k L)^2 of the insulators' if not three_d else
+        where = ('omega eps0 eps_dc / sigma_dc of every conductor and (k L)^2 of the insulators' if waves else
                  'omega eps0 eps_dc / sigma_dc of every conductor (3D: only conductors carry it)')
         issues.append(Issue('warning', path,
                             f'displacement_current changes nothing visible {at_text}: {where} stay '

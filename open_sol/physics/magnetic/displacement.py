@@ -17,6 +17,17 @@ DISPLACEMENT_SETTING = 'displacement_current'
 NO_EFFECT_RATIO = 1e-6
 # window diagonal over the wavelength in an insulator above this: full-wave regime (validation warning)
 ELECTRICALLY_SMALL = 1.0 / 20.0
+# magnetic_fields_ac_3d: where the displacement current flows (setting displacement_region, with displacement_current)
+DISPLACEMENT_REGION_SETTING = 'displacement_region'
+CONDUCTORS_ONLY = 'conductors'   # element axes with sigma_dc > 0; the insulators stay quasi-static (gauge term)
+EVERYWHERE = 'everywhere'        # every element, insulators included: the full wave equation in the closed window
+DISPLACEMENT_REGIONS = (CONDUCTORS_ONLY, EVERYWHERE)
+# 'everywhere': estimated relative round-off of the electric (gradient) part of A (breakdown_error): warning / refusal
+BREAKDOWN_WARNING = 1e-4
+BREAKDOWN_LIMIT = 1e-2
+# curl-curl over mass diagonal of the degree-1 edge elements of a regular tetrahedron of edge h: 8 / 0.35 = 23 / h^2 (by
+# hand); degree 2 about 4 x (uncalibrated): the validation's guess of breakdown_error from the mean element size
+DIAGONAL_RATIO = {1: 23.0, 2: 92.0}
 
 
 def permittivity_columns(materials, names, read, label):
@@ -42,6 +53,27 @@ def out_of_plane_permittivity(values, label) -> np.ndarray:
                                   'eps_dc_yy (an anisotropic eps_dc has no defined out-of-plane value here): use the '
                                   'isotropic eps_dc')
     return values[:, 0]
+
+
+def displaced_everywhere(settings_values) -> bool:
+    """displacement_current on with displacement_region 'everywhere' (resolved setting values of
+    magnetic_fields_ac_3d)."""
+    return bool(settings_values.get(DISPLACEMENT_SETTING)) and (
+        settings_values.get(DISPLACEMENT_REGION_SETTING) == EVERYWHERE)
+
+
+def breakdown_error(stiffness, mass) -> float:
+    """Low-frequency breakdown of curl nu curl + j omega (sigma + j omega eps): the estimated relative round-off of the
+    gradient part of A (the electric field of the charges). The curl-curl part vanishes on gradients only by
+    cancellation, which leaves about machine epsilon x its entries beside omega^2 eps, the term that fixes them:
+    epsilon x max |K_ii| / |M_ii| over the rows (stiffness: diagonal of K; mass: of the j omega sigma - omega^2 eps
+    part), ~ 5e-15 / (k h)^2 in an insulator of element size h; inf where a row has no mass."""
+    stiffness, mass = np.abs(stiffness), np.abs(mass)
+    if not stiffness.size:
+        return 0.0
+    if not (mass > 0.0).all():
+        return float('inf')
+    return float(np.finfo(np.float64).eps * (stiffness / mass).max())
 
 
 def absolute_permittivity(relative) -> np.ndarray:
