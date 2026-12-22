@@ -43,6 +43,10 @@ TERMINAL_DRIVES = ('voltage', 'current', 'floating', 'circuit')
 TERMINAL_RESULT_KEYS = ('voltage_re', 'voltage_im', 'current_re', 'current_im', 'impedance_re', 'impedance_im',
                         'power')
 TERMINAL_RESULT_UNITS = ('V', 'V', 'A', 'A', 'Ohm', 'Ohm', 'W')
+# Per prescribed current (current_density, current_source): the mean potential over its boundary / volume, the injected
+# current, S = V I* / 2 (real, imaginary part; > 0 / inductive fed into the domain)
+SOURCE_RESULT_KEYS = ('voltage_re', 'voltage_im', 'current_re', 'current_im', 'power', 'reactive_power')
+SOURCE_RESULT_UNITS = ('V', 'V', 'A', 'A', 'W', 'var')
 EXTERIOR_CURRENT_KEYS = ('exterior_current_re', 'exterior_current_im')   # infinite elements: the current to infinity
 PROBE_COMPONENTS = ('V_abs', 'V_phase', 'E_abs', 'J_abs')
 NODAL_FIELDS = ('V_re', 'V_im', 'V_abs')

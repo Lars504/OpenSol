@@ -1,13 +1,13 @@
 """Model-layer definition of the 'electric_currents_transient' physics type (electric currents in the time domain:
 conduction sigma_dc plus displacement eps0 eps_dc d/dt, the potential on triangles (planar / axisymmetric) or
 tetrahedra; grounds, voltage / current / floating / circuit terminals with SPICE waveforms, volume current sources,
-probes, an external circuit, contact layers, infinite elements and periodic conditions (open_boundaries.py); settings,
-validation, estimates, scalars, the terminal series tables) and its selftest loader; registered by definition.register.
-Material Params and arrays are electric_currents_ac's (sigma_dc / eps_dc per axis: one set of MaterialGrid arrays for
-both types; its dielectric dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py, and its
-piezoresistive coefficients) plus electric_currents' seebeck (the thermoelectric couplings) and this type's own
-ferroelectric hysteresis Params and setting (definition_ferroelectric.py; the models: ferroelectric.py,
-ferroelectric_vector.py). Source slots: the
+boundary current densities (definition_boundary_currents), probes, an external circuit, contact layers, infinite
+elements and periodic conditions (open_boundaries.py); settings, validation, estimates, scalars, the terminal series
+tables) and its selftest loader; registered by definition.register. Material Params and arrays are
+electric_currents_ac's (sigma_dc / eps_dc per axis: one set of MaterialGrid arrays for both types; its dielectric
+dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py, and its piezoresistive coefficients) plus
+electric_currents' seebeck (the thermoelectric couplings) and this type's own ferroelectric hysteresis Params and
+setting (definition_ferroelectric.py; the models: ferroelectric.py, ferroelectric_vector.py). Source slots: the
 temperature_gradient of heat_currents_seebeck and the resistivity_change of solid_currents_piezoresistive. The create builds
 PotentialTransientFEMPhysics (solver_transient_fem.py). Imports no cupy at module level."""
 import math
@@ -46,8 +46,10 @@ from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
 from .definition import (MATERIAL_PROPERTIES as DC_MATERIAL_PROPERTIES, PIEZORESISTIVE_HOST_VALUES,
                          PIEZORESISTIVE_TRANSFORM_VALUES, piezoresistive_memory)
-from .definition_ac import (ELECTRIC_CURRENTS_AC, PIEZORESISTIVE_SLOT_TEXT, apply_pole_tables, dispersion_issues,
-                            dispersion_items, mirror_issues, symmetry_feature)
+from .definition_ac import (ELECTRIC_CURRENTS_AC, MIRRORED_SOURCES, PIEZORESISTIVE_SLOT_TEXT, apply_pole_tables,
+                            dispersion_issues, dispersion_items, mirror_issues, symmetry_feature)
+from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, SCALARS_HELP as CURRENT_SCALARS_HELP,
+                                           apply_current_density, current_density_feature, current_scalar_names)
 from .piezoresistive import piezoresistive_coupled
 from .definition_ferroelectric import (FERRO_MATERIAL_PROPERTIES, FERRO_MODEL_PARAM, FERRO_MODEL_SETTING,
                                        ferro_substep_values, ferroelectric_element_count, ferroelectric_issues)
@@ -63,8 +65,9 @@ from .fields_ac import DISPERSION_ARRAYS, OPTIONAL_DISPERSION_SCHEMA
 from .forces import TRANSIENT_FORCE_FEATURE
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS,
                                EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, OPTIONAL_FERRO_SCHEMA,
-                               TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
-                               TRANSIENT_TERMINAL_UNITS, TRANSIENT_TOTALS, transient_field_names)
+                               TRANSIENT_PROBE_COMPONENTS, TRANSIENT_SOURCE_KEYS, TRANSIENT_SOURCE_UNITS,
+                               TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS, TRANSIENT_TERMINAL_UNITS,
+                               TRANSIENT_TOTALS, transient_field_names)
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .piezoresistive import OPTIONAL_PIEZORESISTIVE_SCHEMA, RESISTIVITY_CHANGE_SLOT
 from .pyroelectric import OPTIONAL_PYROELECTRIC_SCHEMA, TEMPERATURE_CHANGE_FEATURE
@@ -86,7 +89,7 @@ _SOURCE_SLOTS = {
     **PYROELECTRIC_TRANSIENT_SLOT_DOC}
 _GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 _BOUNDARY_FEATURES = frozenset({'ground', 'terminal'})
-_WAVEFORM_FEATURES = ('terminal', 'current_source', TEMPERATURE_CHANGE_FEATURE)
+_WAVEFORM_FEATURES = ('terminal', 'current_source', CURRENT_DENSITY_FEATURE, TEMPERATURE_CHANGE_FEATURE)
 _DRIVEN = ('voltage', 'current')   # terminal drives with a value and a waveform
 # The 'linear' job: one real symmetric factor per operator scale c0 / dt (magnetic.circuit.RecycledFactor(real=True):
 # LDL^T, kept in an LRU); Automatic on the gpu backend with nvmath-python a double cuDSS factor, else host SuperLU.
@@ -258,6 +261,15 @@ def _terminal_result(session, solver, terminal, feature_spec, options):
 def _apply_current_source(ctx, solver, feature_spec, values, selection):
     return solver.add_current_source(feature_spec.name, ctx.domain_mask(selection.entities), values['current_density'],
                                      _waveform(values))
+
+
+def _apply_current_density(ctx, solver, feature_spec, values, selection):
+    return apply_current_density(ctx, solver, feature_spec, values, selection, waveform=_waveform(values))
+
+
+def _current_density_result(session, solver, source, feature_spec, options):
+    """The boundary current's series: [time, voltage, current, power] per accepted sub-step."""
+    return _series_table(solver, source.name, TRANSIENT_SOURCE_KEYS, TRANSIENT_SOURCE_UNITS)
 
 
 def _apply_temperature_change(ctx, solver, feature_spec, values, selection):
@@ -634,6 +646,7 @@ def _memory_estimate(settings_values, mesh, context):
                                    factors=factors, circuit_ports=circuit_port_count(physics_spec, ('terminal',)),
                                    n_records=records, n_terminals=_terminal_count(physics_spec, 'terminal'),
                                    n_grounds=_terminal_count(physics_spec, 'ground'),
+                                   n_boundary_currents=_terminal_count(physics_spec, CURRENT_DENSITY_FEATURE),
                                    n_films=len(enabled_contact_layers(physics_spec)),
                                    n_shells=len(enabled_current_shells(physics_spec)),
                                    periodic=bool(enabled_periodic(physics_spec)),
@@ -846,14 +859,15 @@ def _time_estimate(settings_values, mesh, context):
 
 def _scalar_outputs(settings_values, physics_spec):
     """TRANSIENT_TOTALS, <terminal>_<TRANSIENT_TERMINAL_KEYS> per enabled terminal, <ground>_current per ground,
-    <layer>_<key> per enabled contact_layer, <shell>_<key> per enabled current_shell, exterior_current with
-    infinite_elements."""
+    <source>_<TRANSIENT_SOURCE_KEYS> per enabled current_density, <layer>_<key> per enabled contact_layer, <shell>_<key>
+    per enabled current_shell, exterior_current with infinite_elements."""
     names = list(TRANSIENT_TOTALS)
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'terminal':
             names.extend(f'{feature.name}_{key}' for key in TRANSIENT_TERMINAL_KEYS)
         elif feature.enabled and feature.type == 'ground':
             names.append(f'{feature.name}_current')
+    names.extend(current_scalar_names(physics_spec, 'transient'))
     names.extend(contact_layer_scalar_names(physics_spec, 'transient'))
     names.extend(current_shell_scalar_names(physics_spec, 'transient'))
     if has_infinite_elements(physics_spec):
@@ -930,12 +944,14 @@ _PHYSICS_DESCRIPTION = (
     'elements (setting discretization) on triangles (2D planar with an out-of-plane thickness, or axisymmetric) or '
     'straight tetrahedra (3D); boundaries without a feature are insulating (n . J = 0). Grounds hold V = 0; terminals '
     'are voltage- or current-driven by waveforms (SPICE SIN / PWL / PULSE / PWM), floating, or driven by an external '
-    'circuit (SPICE netlist with diodes, switches, transistors). Backward Euler or BDF2, fixed or adaptive steps, '
-    'landing on every waveform / circuit corner. One real symmetric LDL^T per step length through the linear solver '
-    '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU), a few kept. Fields are '
-    'element means; V is nodal in the display. Needs a ground or a voltage terminal (or infinite_elements: open space '
-    'grounded at infinity; or an antiperiodic periodic_condition); periodic_condition ties periodic / antiperiodic / '
-    'sector cuts. Symmetry faces (and mirror planes of other physics) unfold the results to the whole device. Same '
+    'circuit (SPICE netlist with diodes, switches, transistors); current_density prescribes the normal current density '
+    'of a boundary, current_source a current per volume, both with waveforms. Backward Euler or BDF2, fixed or '
+    'adaptive steps, landing on every waveform / circuit corner. One real symmetric LDL^T per step length '
+    'through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU), a '
+    'few kept. Fields are element means; V is nodal in the display. Needs a ground or a voltage terminal (or '
+    'infinite_elements: open space grounded at infinity; or an antiperiodic periodic_condition); periodic_condition '
+    'ties periodic / antiperiodic / sector cuts. Symmetry faces (and mirror planes of other physics) unfold the '
+    'results to the whole device. Same '
     'material properties as electric_currents_ac, its dielectric '
     'dispersion included (Debye relaxation_* with alpha 0 / beta 1, debye_poles, lorentz_poles, drude_tau: auxiliary '
     'polarisation / carrier ODEs stepped with the same scheme, eps_dc the static permittivity; eps_dc_loss and '
@@ -1000,6 +1016,10 @@ _FEATURES = (
                 summary='Creates current inside the selected domains, constant or following a waveform.',
                 description=_SOURCE_DESCRIPTION, apply=_apply_current_source, result=_source_result,
                 validate=_waveform_issues, grids=_GRIDS),
+    current_density_feature('transient', Param('waveform', 'str', '', label='Waveform', help=_WAVEFORM_HELP,
+                                               tip='Time shape of the current in SPICE notation, e.g. PULSE(0 1 0 1u '
+                                                   '1u 1m 2m); empty for a constant value.'),
+                            apply=_apply_current_density, result=_current_density_result, validate=_waveform_issues),
     FeatureType('probe', 'Potential probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'V', label='Quantity', choices=TRANSIENT_PROBE_COMPONENTS,
                               choice_labels=(('V', 'Potential'), ('E_abs', 'Electric field magnitude'),
@@ -1032,7 +1052,7 @@ _FEATURES = (
     infinite_elements_feature('transient'),   # open space, ground at infinity (open_boundaries.py)
     periodic_feature('transient'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
     TRANSIENT_FORCE_FEATURE,   # force_calculation per step (forces.py)
-    symmetry_feature(_SETTINGS, ', volume current sources reaching it x 2 per plane'),   # mirror planes (MirrorHost)
+    symmetry_feature(_SETTINGS, MIRRORED_SOURCES),   # mirror planes (MirrorHost)
 )
 
 ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
@@ -1072,7 +1092,8 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     build_time_estimate=with_shell_build_time(contact_layer_build_time),
     scalar_outputs=with_force_scalars(_scalar_outputs),
     scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
-    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['transient'] + SHELL_SCALARS_HELP['transient']
+    scalar_outputs_help=_SCALARS_HELP + CURRENT_SCALARS_HELP['transient'] + FILM_SCALARS_HELP['transient']
+    + SHELL_SCALARS_HELP['transient']
     + force_scalars_help(None, ' At the latest step (instantaneous); 2D planar here the whole device (x thickness: N, '
                                'N m), not per unit depth.'),
     solver_roles={'linear': CURRENTS_TRANSIENT_LINEAR_ROLE},
@@ -1085,6 +1106,7 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
 
 def _selftest_cases():
     """The electric_currents_transient SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_boundary_currents import BOUNDARY_CURRENT_TRANSIENT_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
     from .selftests_ferroelectric import FERROELECTRIC_MODEL_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES
@@ -1092,7 +1114,7 @@ def _selftest_cases():
     from .selftests_transient import CURRENTS_TRANSIENT_SELFTEST_CASES
     return (CURRENTS_TRANSIENT_SELFTEST_CASES + FERROELECTRIC_MODEL_SELFTEST_CASES
             + OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES + CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
-            + CURRENT_SHELL_TRANSIENT_SELFTEST_CASES)
+            + CURRENT_SHELL_TRANSIENT_SELFTEST_CASES + BOUNDARY_CURRENT_TRANSIENT_SELFTEST_CASES)
 
 
 def register(registry):

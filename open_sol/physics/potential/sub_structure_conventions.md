@@ -394,19 +394,19 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   floating terminal or pair is added; `ReducedSplit` + `reduce` keep slot maps, so a material / frequency rebuild is
   value gathers on one pattern. Grounds and terminals must not share a dof (`_claim` raises at add time, covering
   grounds and voltage terminals too): a shared node would short them silently. Currents are reactions of the full operator x
-  scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminal + ground currents sum to zero exactly
-  (`conservation_records`, 'terminal_current_sum') and the terminal powers equal joule_loss. The transient solver
-  judges the last step's sum against the largest gross current of the accepted steps (`_peak_gross_current`): a quiet
-  last step (after a pulse) holds round-off currents only, whose own gross would read a residual ~1.
+  scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminal + ground + prescribed source currents sum to zero
+  exactly (`conservation_records`, 'terminal_current_sum'), terminal + source powers equal joule_loss. The transient
+  solver judges the last step's sum against the largest gross current of the accepted steps (`_peak_gross_current`): a
+  quiet last step (after a pulse) holds round-off currents only, whose own gross would read a residual ~1.
 - Drive 'floating' is a tied terminal with value 0 that is no circuit port (its reaction current is the solve
   residual, its impedance NaN). Code testing "tied" tests `drive != 'voltage'`, "current-loaded" `== 'current'`, "port"
   `== 'circuit'`.
 - `admittance_matrix()` columns are the operator's own unit responses built directly (lift / unit load, every other
-  input 0; this solver has no sources, so no difference from a base solve is needed) on the kept factor
+  input 0, prescribed currents off, so no difference from a base solve is needed) on the kept factor
   (`_block_solve`: one `solve_host_block` when the factor is the current revision, else recycled GMRES per column with
   the GMRES start restored), on the field factor alone: circuit terminals count as current-driven, the circuit is
-  open. It never touches `values`, the terminal phasors or the solve count. A new source term in `_solve` must stay
-  out of `_hybrid_matrix` (or the columns become differences).
+  open. It never touches `values`, the terminal phasors or the solve count. A source term in `_solve` (`_source_load`)
+  must stay out of `_hybrid_matrix` (or the columns become differences).
 - `admittance_matrix` feature (`definition_matrices.py`): one block of columns per result request, after the run (the
   memory estimate books its host block and, on cuDSS, its own transient phase `MATRIX_SOLVE_PHASE`; the time estimate
   adds one solve per terminal). Z is `principal_pivot` of that Y, never `impedance_matrix()` (a second block solve).
@@ -446,6 +446,19 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   each solve) and solid_currents_piezoresistive (static strain: the admittivity tensor, refactorised per
   transfer); a sigma_dc expression of heat_T closes the loop (no coupling).
 
+## Prescribed currents, AC and transient (`definition_boundary_currents.py`, `boundary_currents.py`)
+- `current_density` on boundaries (both types) and `current_source` in domains (AC; the transient's feature is
+  definition_transient's) are one solver mixin, `CurrentSourceHost`: a frozen `SourceRegion` (unit-density load on its
+  dofs, `drawn` / `total` current per unit density) times the solver's own level (AC phasor, value x waveform).
+  Right-hand side only: a value change sets `_source_dirty` (AC) or nothing (transient), never the host. The density is
+  the TOTAL current; the solvers subtract the load's share from every reaction (electrodes, infinity).
+- They are no reference and no equipotential: `finalize_checks` still asks for a ground / voltage terminal / layer.
+- Facets already claimed (ground, terminal, contact layer, periodic face, another current density) are refused per host
+  build by facet (`_check_sources`), not by dof: touching along an edge is sound. Current shells may share them.
+- Outer faces go in as `solver.outer_facets(faces)`, object outlines as `outlines`: only outlines lose their facets on
+  mirror planes and periodic faces (the object continues there), a named face keeps its load.
+- Reported voltage = the load-weighted mean of V, so current x voltage is the work int V J_n dS exactly.
+
 ## electric_currents_transient (`definition_transient.py`, `solver_transient_fem.py`, `fields_transient.py`)
 - `PotentialTransientFEMPhysics` (triangles planar / axisymmetric, straight tetrahedra): real G (sigma) + c0 / dt C
   (eps0 eps) on electric_currents_ac's material arrays and terminal vocabulary. Terminal ties, the held / free
@@ -482,7 +495,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   create); the loss window indexes it by `_loss_rows` (positions of its elements in `self.elements`).
   J_disp uses the scheme's rate of the last accepted sub-step. Totals are the discrete quadratic forms (joule_loss =
   scale phi.G phi, electric_energy = scale phi.C phi / 2; plus the poles' terms); numerical_dissipation is the
-  remainder of the energy balance (the scheme's loss), not a check. Conservation: terminals + grounds + volume sources sum to 0.
+  remainder of the energy balance (the scheme's loss), not a check. Conservation: terminals + grounds + prescribed
+  sources (one `_source_currents` entry each) sum to 0.
 - initial 'stationary' (DC conduction at t0) needs sigma_dc > 0 in every window element. Beside an external circuit
   `_start` solves on the G operator through `FieldCircuit.start_operating_point` (the operating point at the sources'
   TRANSIENT values at t0, as the field drives' level(t0), never solve_stationary's DC values), which resets the

@@ -2,8 +2,8 @@
 admittivity sigma(omega) + j omega eps0 eps(omega) with the materials' dielectric dispersion (static sigma_dc / eps_dc
 plus the dispersion properties, core.dielectric_dispersion), the potential on triangles (planar / axisymmetric) or
 tetrahedra; grounds,
-voltage / current / floating / circuit terminals, probes, the admittance_matrix feature (definition_matrices),
-validation, estimates, scalars) and its selftest loader; registered by
+voltage / current / floating / circuit terminals, prescribed currents (definition_boundary_currents), probes, the
+admittance_matrix feature (definition_matrices), validation, estimates, scalars) and its selftest loader; registered by
 definition.register (this module imports definition's sigma_dc / eps_dc Params, so the two stay field by field
 equal). The create builds PotentialACFEMPhysics (solver_ac_fem.py). Imports no cupy at module level."""
 from ...core import time_estimate as te
@@ -34,6 +34,9 @@ from ..circuit_feature import external_circuit_feature, frequency_analyses, vali
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, piezoresistive_memory
 from .forces import AC_FORCE_FEATURE
+from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, MIRROR_SOURCE_CONSEQUENCE,
+                                           SCALARS_HELP as CURRENT_SCALARS_HELP, ac_current_source_feature,
+                                           current_density_feature, current_scalar_names)
 from .definition_ferroelectric import ferroelectric_refusal
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
@@ -285,20 +288,23 @@ def _has_reference(vctx, physics_spec) -> bool:
 
 
 def mirror_issues(vctx, physics_spec, boundary_features) -> list:
-    """Model mirror planes of electric_currents_ac / _transient: a ground / terminal on one of the physics' own
-    symmetry faces (error: own_mirror_face_conflicts) or on a mirror plane another physics makes (warning, as the DC
-    types: mirror_face_issues)."""
+    """Model mirror planes of electric_currents_ac / _transient: a ground / terminal (boundary_features) or a
+    current_density on one of the physics' own symmetry faces (error: own_mirror_face_conflicts) or on a mirror plane
+    another physics makes (warning, as the DC types: mirror_face_issues)."""
     own = feature_mirror_faces(vctx.spec, physics_spec)
-    issues = own_mirror_face_conflicts(vctx, physics_spec, boundary_features, own)
-    issues.extend(mirror_face_issues(vctx, physics_spec, boundary_features, ('physics', physics_spec.name),
-                                     _MIRROR_FACE_CONSEQUENCE,
-                                     faces=[face for face in mirror_faces(vctx.spec) if face not in own]))
+    path = ('physics', physics_spec.name)
+    others = [face for face in mirror_faces(vctx.spec) if face not in own]
+    currents = frozenset({CURRENT_DENSITY_FEATURE})
+    issues = own_mirror_face_conflicts(vctx, physics_spec, boundary_features | currents, own)
+    issues.extend(mirror_face_issues(vctx, physics_spec, boundary_features, path, _MIRROR_FACE_CONSEQUENCE,
+                                     faces=others))
+    issues.extend(mirror_face_issues(vctx, physics_spec, currents, path, MIRROR_SOURCE_CONSEQUENCE, faces=others))
     return issues
 
 
 def symmetry_feature(settings, source_text='') -> FeatureType:
     """The 'symmetry' face feature of electric_currents_ac / _transient (settings: the type's settings Params, for the
-    axisymmetric axis rule; source_text: the volume sources' sentence, transient only); no apply: create passes the
+    axisymmetric axis rule; source_text: the prescribed currents' sentence); no apply: create passes the
     model mirror faces to the solver (MirrorHost)."""
     def validate_symmetry(vctx, physics_spec, feature_spec, values):
         return mirror_feature_issues(vctx, physics_spec, feature_spec, settings)
@@ -608,14 +614,15 @@ def _time_estimate(settings_values, mesh, context):
 
 def _scalar_outputs(settings_values, physics_spec):
     """joule_loss, dielectric_loss, electric_energy, <terminal>_<key> per enabled terminal, <ground>_current_re / _im
-    per ground, <layer>_<key> per enabled contact_layer, <shell>_<key> per enabled current_shell, exterior_current_re
-    / _im with infinite_elements."""
+    per ground, <source>_<key> per enabled current_density / current_source, <layer>_<key> per enabled contact_layer,
+    <shell>_<key> per enabled current_shell, exterior_current_re / _im with infinite_elements."""
     names = ['joule_loss', 'dielectric_loss', 'electric_energy']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'terminal':
             names.extend(f'{feature.name}_{key}' for key in TERMINAL_RESULT_KEYS)
         elif feature.enabled and feature.type == 'ground':
             names.extend((f'{feature.name}_current_re', f'{feature.name}_current_im'))
+    names.extend(current_scalar_names(physics_spec, 'ac'))
     names.extend(contact_layer_scalar_names(physics_spec, 'ac'))
     names.extend(current_shell_scalar_names(physics_spec, 'ac'))
     if has_infinite_elements(physics_spec):
@@ -642,7 +649,9 @@ _TERMINAL_DESCRIPTION = (
     'and terminals must not touch (a shared mesh node is a build error). Result \'table\': one row [feature, '
     + ', '.join(TERMINAL_RESULT_KEYS) + '] (also scalars <feature>_<key>): V and I (> 0 into the domain) as '
     'phasors, Z = V / I, power Re(V I*) / 2; whole device (2D planar x thickness, axisymmetric whole ring; reaching '
-    'a symmetry plane: the unfolded terminal, its image in parallel, x 2 per plane, the current drive value too).')
+    'a symmetry plane: the unfolded terminal, its image in parallel, x 2 per plane, the current drive value too). '
+    'Z holds the effect of every other drive and prescribed current acting at once: the '
+    'terminals\' own impedances are admittance_matrix.')
 _SYMMETRY_DESCRIPTION = (
     'Even mirror plane on outer faces (x_lo ... z_hi): the face stays insulated (n . J = 0, as a face without a '
     'feature, so the solve is unchanged) and becomes a model mirror plane (core.mirror): fields unfold V even across '
@@ -653,11 +662,12 @@ _SYMMETRY_DESCRIPTION = (
     "circuit's current are the unfolded terminal's; a terminal off the plane keeps its own value, its image is "
     'another terminal, and mixed factors make the admittance matrix nonsymmetric: no subcircuit), the window totals '
     '(losses, energies, the current to infinity) x 2 per plane, contact layers and current shells reaching it x 2 '
-    'per plane{sources}. Errors: a ground or terminal on the same face, a circuit terminal that misses a mirror plane '
-    '(its image there is an electrode the netlist cannot connect), a current shell lying in the plane, a '
-    'periodic_condition on it or a rotational sector beside it, the x_lo axis and x_hi cylinder of geometry '
+    'per plane{sources}. Errors: a ground, terminal or current_density on the same face, a circuit terminal that '
+    'misses a mirror plane (its image there is an electrode the netlist cannot connect), a current shell lying in the '
+    'plane, a periodic_condition on it or a rotational sector beside it, the x_lo axis and x_hi cylinder of geometry '
     'axisymmetric, polar / spherical domains, another physics with mirror bc settings (EM) that does not set the '
     'face symmetric / antisymmetric, parity_sectors (no odd potential mirror feature).')
+MIRRORED_SOURCES = ', current densities and current sources reaching it x 2 per plane'   # also the transient's
 _PROBE_DESCRIPTION = ('|V|, arg V [deg], |E| or |J| (J = (sigma(omega) + j omega eps0 eps(omega)) E) at the point, '
                       'one sample per solve plus one at the end of the run.')
 _SCALARS_HELP = (
@@ -670,8 +680,8 @@ _SCALARS_HELP = (
     '<ground>_current_re / _im; with infinite_elements exterior_current_re / _im [A]: the current to infinity '
     '(out of the window through the layer, > 0 out). Whole device: 2D planar x thickness, axisymmetric whole rings, '
     'symmetry planes unfolded (totals x 2 per plane, a terminal / ground x 2 per plane it reaches). The terminal '
-    'powers sum to joule_loss (contact layers included; with symmetry planes when every terminal reaches every '
-    'plane: an image off a plane is another terminal of the unfolded device, not reported).')
+    '(and prescribed current) powers sum to joule_loss (contact layers included; with symmetry planes when every '
+    'terminal reaches every plane: an image off a plane is another terminal of the unfolded device, not reported).')
 _PHYSICS_DESCRIPTION = (
     'Frequency-domain electric currents: -div((sigma(omega) + j omega eps0 eps(omega)) grad V) = 0 with phasors '
     'exp(+j omega t) of peak amplitude, conduction and displacement currents in every material (insulators carry '
@@ -684,7 +694,8 @@ _PHYSICS_DESCRIPTION = (
     'Lagrange elements (setting discretization) on '
     'triangles (2D planar with an out-of-plane thickness, or axisymmetric) or straight tetrahedra (3D); boundaries '
     'without a feature are insulating (n . J = 0). Grounds hold V = 0; terminals are voltage-driven, current-driven '
-    'or unconnected (floating) equipotentials or driven by an external circuit; admittance_matrix gives the '
+    'or unconnected (floating) equipotentials or driven by an external circuit; current_density prescribes the normal '
+    'current density of a boundary, current_source a current per volume; admittance_matrix gives the '
     'terminals\' conductance / capacitance (and impedance) matrices and a SPICE subcircuit. Needs a ground or a '
     'voltage terminal (or infinite_elements: open space grounded at infinity; or an antiperiodic periodic_condition); '
     'periodic_condition ties periodic / antiperiodic / sector cuts. Fields are element means; V is nodal in the '
@@ -727,6 +738,8 @@ _FEATURES = (
                         'current, impedance and power.',
                 description=_TERMINAL_DESCRIPTION, apply=_apply_terminal, result=_terminal_result,
                 validate=validate_circuit_drive, grids=_GRIDS),
+    current_density_feature('ac'),   # prescribed normal current density (definition_boundary_currents)
+    ac_current_source_feature(),
     FeatureType('probe', 'Potential probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'V_abs', label='Quantity', choices=PROBE_COMPONENTS,
                               choice_labels=(('V_abs', 'Potential amplitude'), ('V_phase', 'Potential phase'),
@@ -744,7 +757,7 @@ _FEATURES = (
     periodic_feature('ac'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
     contact_layer_feature('ac'),   # thin films / contact resistances (definition_contact_layers)
     current_shell_feature('ac'),   # thin conducting / dielectric shells (definition_shells)
-    symmetry_feature(_SETTINGS),   # model mirror planes (solver_ac_fem.MirrorHost)
+    symmetry_feature(_SETTINGS, MIRRORED_SOURCES),   # model mirror planes (solver_ac_fem.MirrorHost)
 )
 
 ELECTRIC_CURRENTS_AC = PhysicsType(
@@ -780,8 +793,9 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     build_time_estimate=with_shell_build_time(contact_layer_build_time),
     scalar_outputs=with_force_scalars(_scalar_outputs),
     scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
-    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['ac'] + SHELL_SCALARS_HELP['ac'] + force_scalars_help(
-        None, ' Time averages; 2D planar here the whole device (x thickness: N, N m), not per unit depth.'),
+    scalar_outputs_help=(_SCALARS_HELP + CURRENT_SCALARS_HELP['ac'] + FILM_SCALARS_HELP['ac'] + SHELL_SCALARS_HELP['ac']
+                         + force_scalars_help(None, ' Time averages; 2D planar here the whole device (x thickness: N, '
+                                                    'N m), not per unit depth.')),
     solver_roles={'linear': CURRENTS_AC_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled complex system; the float32 element state on the Domain's xp
     grids=_GRIDS,
@@ -793,11 +807,12 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
 def _selftest_cases():
     """The electric_currents_ac SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_ac import CURRENTS_AC_SELFTEST_CASES
+    from .selftests_boundary_currents import BOUNDARY_CURRENT_AC_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_AC_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_AC_SELFTEST_CASES
     from .selftests_shells import CURRENT_SHELL_AC_SELFTEST_CASES
     return (CURRENTS_AC_SELFTEST_CASES + OPEN_BOUNDARY_AC_SELFTEST_CASES + CONTACT_LAYER_AC_SELFTEST_CASES
-            + CURRENT_SHELL_AC_SELFTEST_CASES)
+            + CURRENT_SHELL_AC_SELFTEST_CASES + BOUNDARY_CURRENT_AC_SELFTEST_CASES)
 
 
 def register(registry):

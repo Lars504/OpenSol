@@ -4,16 +4,17 @@ elements, a diagonal admittivity per axis from the sigma_dc / eps_dc arrays (a f
 Delta)^-1 where the resistivity_change slot of solid_currents_piezoresistive sets Delta: a static strain under the AC
 small signal, piezoresistive.strained_conductivity) and, per frequency, the materials' dielectric dispersion (core.dielectric_dispersion: eps_dc is the static permittivity; constant loss, Havriliak-Negami
 relaxation, Debye / Lorentz poles, Drude carriers; the operator is re-assembled per frequency). Grounds (V = 0) and
-terminals sit on boundaries (outer faces or object outlines / interfaces): a voltage terminal holds its dofs at V
-e^(j phase); a current, floating (net current 0) or circuit terminal ties its dofs to one floating unknown (an
-equipotential electrode: a fem.periodic_constraints class, shared with periodic pairs) whose row carries the injected
-current. One complex
-symmetric host factor per operator through the 'linear' sparse_direct role (magnetic.circuit RecycledFactor: LDL^T,
-recycled GMRES after a material change). Terminal and ground currents are the reactions of the full operator (their
-sum is zero to the solve precision: conservation_records); fields are per element (D12: element means), V nodal for
-display. External circuits (circuit drive) use the port protocol circuit_ports / circuit_solve. admittance_matrix: the
-terminals' complex Maxwell admittance matrix (grounds = reference) from unit columns on the kept factor
-(terminal_network). Open boundaries (open_boundaries.py; OpenBoundaryHost, shared with the transient solver):
+terminals sit on boundaries (outer faces or object outlines / interfaces); prescribed currents (add_current_density
+on boundaries, add_current_source in elements: boundary_currents.CurrentSourceHost) join the right-hand side only. A
+voltage terminal holds its dofs at V e^(j phase); a current, floating (net current 0) or circuit terminal ties its dofs
+to one floating unknown (an equipotential electrode: a fem.periodic_constraints class, shared with periodic pairs)
+whose row carries the injected current. One complex symmetric host factor per operator through the 'linear'
+sparse_direct role (magnetic.circuit RecycledFactor: LDL^T, recycled GMRES after a material change). Terminal and
+ground currents are the reactions of the full operator, minus a source's share on their dofs (terminals + grounds +
+sources sum to zero to the solve precision: conservation_records); fields are per element (D12: element means), V
+nodal for display. External circuits (circuit drive) use the port protocol circuit_ports / circuit_solve.
+admittance_matrix: the terminals' complex Maxwell admittance matrix (grounds = reference) from unit columns on the kept
+factor (terminal_network). Open boundaries (open_boundaries.py; OpenBoundaryHost, shared with the transient solver):
 periodic conditions tie dofs in the same classes as the electrodes (add_periodic_condition); an infinite-element
 layer (set_infinite_elements) stretches the admittivity onto the open exterior and holds its outer surface at 0
 (ground at infinity). Contact layers (add_contact_layer,
@@ -53,14 +54,15 @@ from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
+from .boundary_currents import CurrentSourceHost, SourceRegion
 from .contact_layers import (AC_FILM_SCALAR_KEYS, ContactLayerHost, contact_layer_notes, contact_layer_warnings,
                              film_flux, film_jump, film_quadratic)
 from .shells import ShellHost
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS,
                         CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, EXTERIOR_CURRENT_KEYS, NEGATIVE_EPS_INF_CONSEQUENCE,
-                        NODAL_FIELDS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES,
-                        TERMINAL_RESULT_KEYS, element_field_names)
+                        NODAL_FIELDS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, RELAXATION_ARRAYS, SOURCE_RESULT_KEYS,
+                        TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, element_field_names)
 from .solver import ElementMirrorPlanes
 from .terminal_network import maxwell_from_hybrid, principal_pivot
 
@@ -671,6 +673,25 @@ class ACGround:
     mirror_factor: float = 1.0
 
 
+@dataclass(eq=False)
+class ACSource:
+    """A prescribed current: density value [A/m^2] on the facets or [A/m^3] in the elements of `region`
+    (boundary_currents.SourceRegion), total (conduction + displacement), > 0 into the domain; the last solve's area /
+    volume mean of V and the injected current (whole device: value x region.total) as phasors."""
+    region: SourceRegion
+    value: complex
+    voltage: complex = _NAN
+    current: complex = _NAN
+
+    @property
+    def name(self) -> str:
+        return self.region.name
+
+
+def _phasor(amplitude, phase) -> complex:
+    return complex(float(amplitude) * np.exp(1j * math.radians(float(phase))))
+
+
 def _tensor_admittivity(conductivity, diagonal, window) -> np.ndarray:
     """(n_elements, d, d) complex admittivity: the full conductivity tensor (n_elements, d, d) plus the per-axis
     diagonal (n_elements, d) (j omega eps0 eps), 0 off the window."""
@@ -709,8 +730,8 @@ class _HostSystem:
         return self.reduction.n_reduced
 
 
-class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, ShellHost, DispersionHost,
-                            PhysicsSolver):
+class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, ContactLayerHost, ShellHost,
+                            DispersionHost, PhysicsSolver):
     """-div(Y grad V) = 0, Y = sigma + j omega eps0 eps, at one frequency on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (window elements; dofs no window element
     touches are held at 0): host complex factor of the reduced system, GMRES on the old factor after an operator
@@ -742,9 +763,10 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
-        """Register the conductivity / permittivity arrays, build the dof maps (clears grounds, terminals and probes);
-        assembly is deferred."""
+        """Register the conductivity / permittivity arrays, build the dof maps (clears grounds, terminals, sources and
+        probes); assembly is deferred."""
         prepare_window(self, domain)
+        self._init_sources()         # prescribed currents (boundary_currents.CurrentSourceHost): ACSource
         self._field_names = element_field_names(self.dimensions)
         self.probes = []             # (FieldProbe, element, reference)
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
@@ -799,8 +821,8 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
             probe.clear()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
-        """Re-solve only when materials, terminals or the frequency changed (always at the first call); probes sample
-        after a re-solve and at every dt = inf call."""
+        """Re-solve only when materials, terminals, sources or the frequency changed (always at the first call); probes
+        sample after a re-solve and at every dt = inf call."""
         quasi_static_step(t, dt, self._host_dirty or self._source_dirty or self._n_harmonic_solves == 0,
                           self._re_solve, self._record_probes)
 
@@ -858,9 +880,9 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
         """joule_loss [W] (time average int Re(Y) |E|^2 / 2: conduction Re sigma(omega) plus dielectric omega eps0
         (-Im eps(omega))), dielectric_loss [W] (its dielectric part), electric_energy [J] (time average int eps0
         Re eps(omega) |E|^2 / 4), per terminal <terminal>_<TERMINAL_RESULT_KEYS>, per ground <ground>_current_re /
-        _im, with infinite elements exterior_current_re / _im [A] (the current to infinity, > 0 out); whole device (2D
-        planar x thickness, axisymmetric whole ring, the images over the model mirror planes: MirrorHost); {} before a
-        solve."""
+        _im, per prescribed current <source>_<SOURCE_RESULT_KEYS>, with infinite elements exterior_current_re / _im [A]
+        (the current to infinity, > 0 out); whole device (2D planar x thickness, axisymmetric whole ring, the images
+        over the model mirror planes: MirrorHost); {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         values = dict(self._totals)
@@ -870,6 +892,9 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
         for ground in self.grounds:
             values[f'{ground.name}_current_re'] = ground.current.real
             values[f'{ground.name}_current_im'] = ground.current.imag
+        for source in self.sources:
+            result = self.source_results(source)
+            values.update({f'{source.name}_{key}': result[key] for key in SOURCE_RESULT_KEYS})
         for layer in self.contact_layers:
             result = self.contact_layer_results(layer)
             values.update({f'{layer.name}_{key}': result[key] for key in AC_FILM_SCALAR_KEYS})
@@ -917,17 +942,19 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
                 'iterations)')
 
     def conservation_records(self):
-        """ConservationSolver: terminal_current_sum of the last solve, |sum of the terminal and ground currents| /
-        their gross (every other boundary is insulating, so it is the solve's residual), on the drawn window (each
+        """ConservationSolver: terminal_current_sum of the last solve, |sum of the terminal, ground and prescribed
+        currents| / their gross (every other boundary is insulating, so it is the solve's residual; each source counts
+        in the gross by itself, so sources that balance each other keep the scale), on the drawn window (each
         current / its mirror factor: the unfolded sums are that times the window's images); [] before a solve."""
         if self._n_harmonic_solves == 0:
             return []
         currents = [boundary.current / boundary.mirror_factor for boundary in (*self.terminals, *self.grounds)]
+        currents += [source.value * source.region.drawn for source in self.sources]
         if self._infinite is not None:   # the current to infinity (the layer's held outer surface)
             currents.append(self._infinity_current)
         check = 'terminal_current_sum'
         if len(currents) < 2:
-            return [{'check': check, 'skipped': 'fewer than two terminals / grounds'}]
+            return [{'check': check, 'skipped': 'fewer than two terminals / grounds / sources'}]
         gross = float(sum(abs(current) for current in currents))
         if not gross > 0.0:
             return [{'check': check, 'skipped': 'no current flows in the last solve'}]
@@ -959,14 +986,53 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
         if drive not in TERMINAL_DRIVES:
             raise ValueError(f"terminal '{name}': drive must be one of {TERMINAL_DRIVES}, got {drive!r}")
         amplitude = {'voltage': voltage, 'current': current}.get(drive, 0.0)
-        value = float(amplitude) * np.exp(1j * math.radians(float(phase)))
+        value = _phasor(amplitude, phase)
         dofs = self._claim(name, entities)
-        terminal = ACTerminal(name, dofs, drive, complex(value), mirror_factor=self._boundary_mirror_factor(dofs))
+        terminal = ACTerminal(name, dofs, drive, value, mirror_factor=self._boundary_mirror_factor(dofs))
         self.terminals.append(terminal)
         if drive != 'voltage':
             self._constraints = None   # a new electrode class
         self._host_dirty = True
         return terminal
+
+    def add_current_density(self, name: str, facets, value: float, phase: float = 0.0, outlines=()) -> ACSource:
+        """Prescribed normal current density J_n = value e^(j phase deg) [A/m^2] (total: conduction + displacement), > 0
+        into the domain: on mesh boundary entities `facets` (outer faces; triangle edges / tetrahedron faces) and as a
+        sheet source on object `outlines` (their parts on mirror planes and periodic faces left out). Refusals:
+        boundary_currents. The current leaves through a ground, a terminal or infinity (finalize needs one)."""
+        return self._add_source(self._boundary_region(name, facets, outlines), value, phase)
+
+    def add_current_source(self, name: str, mask, value: float, phase: float = 0.0) -> ACSource:
+        """Volume current source q = value e^(j phase deg) [A/m^3] (-div J = q, J total) on the window elements where
+        mask ((n_elements,) bool) is set."""
+        return self._add_source(self._volume_region(name, mask), value, phase)
+
+    def _add_source(self, region, value, phase) -> ACSource:
+        source = ACSource(region, 0j)
+        self.set_source_value(source, value, phase)
+        self.sources.append(source)
+        self._host_dirty = True   # _check_sources runs per host build
+        return source
+
+    def set_source_value(self, source: ACSource, amplitude: float, phase: float = 0.0) -> None:
+        """New density amplitude and phase [deg] of a prescribed current (swept feature values): the right-hand side
+        only."""
+        if not (math.isfinite(amplitude) and math.isfinite(phase)):
+            raise ValueError(f"{self._label()}: {source.region.kind} '{source.name}': amplitude and phase must be "
+                             f'finite, got {amplitude}, {phase}')
+        source.value = _phasor(amplitude, phase)
+        self._source_dirty = True
+
+    def source_results(self, source: ACSource) -> dict:
+        """SOURCE_RESULT_KEYS of the last solve: the area / volume mean of V, the injected current I (whole device) and
+        S = V I* / 2 (0 Hz: V I), exactly int V J_n* / 2 dS as the density is uniform: power Re S (> 0: fed into the
+        domain) and reactive_power Im S [var] (< 0: capacitive)."""
+        if self._n_harmonic_solves == 0:
+            raise RuntimeError(f"{self._label()}: {source.region.kind} '{source.name}' needs a solve first")
+        voltage, current = source.voltage, source.current
+        apparent = self._mean_square() * voltage * np.conj(current)
+        return {'voltage_re': voltage.real, 'voltage_im': voltage.imag, 'current_re': current.real,
+                'current_im': current.imag, 'power': float(apparent.real), 'reactive_power': float(apparent.imag)}
 
     def add_periodic_pairs(self, destination, source, sign) -> None:
         """Tie full-numbering dofs V_destination = sign V_source (+1 periodic, -1 antiperiodic;
@@ -981,12 +1047,13 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
             raise ValueError(f"terminal '{terminal.name}' is driven by an external circuit; its current is solved")
         if terminal.drive == 'floating':
             raise ValueError(f"terminal '{terminal.name}' is floating: its net current is 0 and its potential solved")
-        terminal.value = complex(float(amplitude) * np.exp(1j * math.radians(float(phase))))
+        terminal.value = _phasor(amplitude, phase)
         self._source_dirty = True
 
     def terminal_results(self, terminal: ACTerminal) -> dict:
-        """TERMINAL_RESULT_KEYS of the last solve: voltage and current phasors, Z = V / I, power Re(V I*) / 2 (> 0: the
-        domain absorbs), plus drive. A floating terminal's current is the solve residual (~0) and its impedance NaN."""
+        """TERMINAL_RESULT_KEYS of the last solve: voltage and current phasors, Z = V / I (other drives and prescribed
+        currents included, as they act), power Re(V I*) / 2 (> 0: the domain absorbs), plus drive. A floating terminal's
+        current is the solve residual (~0) and its impedance NaN."""
         if self._n_harmonic_solves == 0:
             raise RuntimeError(f"{self._label()}: terminal '{terminal.name}' needs a solve first")
         voltage, current = terminal.voltage, terminal.current
@@ -1003,10 +1070,11 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
         nonsymmetric, terminal_network) at the operator of the last solve
         (0 Hz: the real conductance matrix in complex dtype). Re Y: conductance [S], Im Y / omega: capacitance [F].
         Built on the kept factor without refactorising: one hybrid column per terminal (a voltage terminal at 1 V, a
-        tied terminal fed 1 A, every other terminal input 0, an external circuit open), all solved as one block, then
+        tied terminal fed 1 A, every other terminal input 0, prescribed currents off, an external circuit open), all
+        solved as one block, then
         terminal_network.maxwell_from_hybrid with the tied terminals flipped on the drawn values, rows scaled by the
-        mirror factors. The columns are the operator's own responses (this solver
-        has no other sources), so the solved fields, terminal phasors and solve count stay as they are. Without a
+        mirror factors. The columns are the operator's own unit responses (the prescribed currents never enter them), so
+        the solved fields, terminal phasors and solve count stay as they are. Without a
         ground the rows sum to 0 (Y singular). RuntimeError before a solve or after an unsolved operator change;
         ValueError without terminals or when a tied terminal couples to nothing."""
         host = self._solved_host('admittance_matrix')
@@ -1054,14 +1122,16 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
     lagrange_field = fem_field   # the tetrahedron renderer's name of the same read
 
     def solution_state(self, materials=False) -> dict:
-        """Host copies of what the display, scalars and results read: V, the element fields and totals, the terminal
-        and ground phasors, the circuit currents; materials: the conductivity / permittivity arrays."""
+        """Host copies of what the display, scalars and results read: V, the element fields and totals, the terminal,
+        ground and source phasors, the circuit currents; materials: the conductivity / permittivity arrays."""
         state = {'values': self.values.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'totals': dict(self._totals),
                  'terminals': [(terminal.voltage, terminal.current, terminal.circuit_current)
                                for terminal in self.terminals],
-                 'grounds': [ground.current for ground in self.grounds], 'infinity': self._infinity_current}
+                 'grounds': [ground.current for ground in self.grounds],
+                 'sources': [(source.voltage, source.current) for source in self.sources],
+                 'infinity': self._infinity_current}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -1074,6 +1144,8 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
             terminal.voltage, terminal.current, terminal.circuit_current = voltage, current, circuit_current
         for ground, current in zip(self.grounds, state['grounds']):
             ground.current = current
+        for source, (voltage, current) in zip(self.sources, state['sources']):
+            source.voltage, source.current = voltage, current
         self._infinity_current = state['infinity']
         xp = self.xp
         for name in self._field_names:
@@ -1112,7 +1184,9 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
     def _claim(self, name, entities) -> np.ndarray:
         """Dofs of a new ground / terminal (claim_boundary); none on a contact layer (it would short the film)."""
         self._refuse_film_entities(name, entities)
-        return claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
+        dofs = claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
+        self._note_electrode(name, entities)
+        return dofs
 
     def _material_arrays(self) -> dict:
         """The conductivity / permittivity arrays of the run's axes and the allocated dispersion arrays."""
@@ -1184,6 +1258,7 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
         element touches; a class with a held member is held: propagate), the free dofs reduced onto their class roots
         (MasterSlaveReduction, pattern-stable P^T K_ff P: one column per floating terminal and periodic class) and the
         free x held coupling of the rhs (ReducedSplit gathers while pattern and held set repeat)."""
+        self._check_sources()
         admittivity = self._admittivity()
         operator = self._stiffness(admittivity, self.window).tocsr()
         films = self._film_matrices()
@@ -1225,12 +1300,26 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
                 values[terminal.dofs] = terminal.value
         return propagated_held(values, host.constraints, host.seed, host.held)
 
+    def _source_load(self):
+        """(n_dofs,) complex load of the prescribed currents (int J_n phi_i dS, int q phi_i dV; per depth / radian),
+        None without sources."""
+        if not self.sources:
+            return None
+        load = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+        for source in self.sources:
+            source.region.add_load(load, source.value)
+        return load
+
     def _solve(self):
         """Solve the reduced system (through the external circuit when one drives terminals), then the terminal and
-        ground phasors from the reactions K V (x scale x mirror_factor: unfolded)."""
+        ground phasors from the reactions K V - the sources' load (x scale x mirror_factor: unfolded) and the sources'
+        mean potentials and currents."""
         host = self._host
         held_values = self._held_values(host)
         rhs = -host.reduction.restrict(host.coupling @ held_values[host.fixed])
+        load = self._source_load()
+        if load is not None:
+            rhs += host.reduction.restrict(load[host.free])
         for terminal, column in zip(host.floating, host.columns.tolist()):
             if terminal.drive == 'current':   # the unfolded terminal's current: its drawn share
                 rhs[column] += terminal.value / self._unfolded_scale(terminal)
@@ -1244,11 +1333,16 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
         values[host.free] = host.reduction.prolong(solution)
         self.values = values
         reactions = host.operator @ values
+        if load is not None:   # the share fed on held / tied dofs is the sources', not the electrodes'
+            reactions -= load
         for terminal in self.terminals:
             terminal.voltage = complex(values[terminal.dofs[0]])
             terminal.current = complex(self._unfolded_scale(terminal) * reactions[terminal.dofs].sum())
         for ground in self.grounds:
             ground.current = complex(self._unfolded_scale(ground) * reactions[ground.dofs].sum())
+        for source in self.sources:
+            source.voltage = complex(source.region.mean_potential(values))
+            source.current = source.value * source.region.total
         if self._infinite is not None:   # drawn (scalars: x window_mirror_factor)
             self._infinity_current = complex(self.scale * reactions[self._infinite_dofs].sum())
         self._n_harmonic_solves += 1
