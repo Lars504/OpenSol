@@ -2146,7 +2146,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   a loose residual alone does not show an error of the curl-free part of h.
 - No linear phasor: saturation, ja_ms, remanence are refused by `nonlinear_materials` (validation and `_create`,
   overridable: linear at mu_dc), array-wise by `_refuse_nonlinear_arrays` for scripts; superconductors and B-H curves
-  raise. No external circuit and no heat coupling (`take_loss_power` None).
+  raise. Heat: magnetic_h_ac_heat_loss copies the state field q_loss (no window: `take_loss_power` None).
+- External circuit (drive 'circuit' conductors, linear netlists): the transient's `_port_columns` / `circuit_ports`,
+  its own `circuit_solve` = the bordered system WITHOUT loads (`_phasor_residual(loads=False)`), held rows read from
+  the matrix-free residual (no `_held_coupling`). A new load of the residual must be added under `loads` only, else the
+  port responses contain it. The coupled solution only starts the solve at the found currents, so results are those of
+  a current-driven run; `_check_ports` compares its voltages with the circuit's. `_assemble` calls `operator_changed()`:
+  a new way to change the operator must pass there.
 
 ## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
 - No NedelecMagnetics3D, no MirrorTotals: it shares `h_common.HTransientBase` with the 2D H solver (step driver,
@@ -2468,7 +2474,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `magnetic_h_hysteresis_loop` (scripted, 8 triangles, H held on every face): B(H), int H dB and the loop area against
   a midpoint integration of the scalar law written in the test, a step repeated after a restore, and the vector law
   alone in a rotating field against the B-driven `vector_hysteresis` (no solver run covers a rotating field).
-- `selftests_h_ac.py` (definition_h_ac), one scripted case: a periodic slab row (cut drive, phase, `set_frequency`), a
+- `selftests_h_ac.py` (definition_h_ac), two scripted cases: `magnetic_h_ac_external_circuit` (a ring with R and L, two
+  coupled bars beside a mirror plane, against current-driven runs on the same mesh; no case: infinite elements beside a
+  circuit) and `magnetic_h_ac_skin_effect`: a periodic slab row (cut drive, phase, `set_frequency`), a
   round wire's resistance, the wire in a rotating field beside an infinite-element layer (lift, complex magnetisation).
 - `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in

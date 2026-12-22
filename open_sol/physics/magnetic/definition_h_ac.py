@@ -6,6 +6,7 @@ import math
 from dataclasses import replace
 
 from ...core import time_estimate as te
+from ...core.circuit import response_cache_bytes
 from ...core.constants import AXISYMMETRIC, MU0, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes)
@@ -20,14 +21,15 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.sparse_direct import scipy_available
+from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .body_force import magnetic_force_feature
 from .definition_ac import FREQUENCY_PARAM, MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_curie import IGNORED_CURIE
 from .definition_h import (_CHOOSE_PARITY, _CONDITIONING_LIMIT, _CSR_COPIES, _DOF_VECTORS, _ELEMENT_VALUES,
                            _FACE_FEATURES, _GRIDS, _LAYER_BYTES_PER_ELEMENT, _PLANAR, _apply_insulation, _apply_pmc,
-                           _apply_probe, _apply_symmetry, _enabled, _entries, _unknowns, h_magnetised, h_saturates,
-                           h_transport_issues)
+                           _apply_probe, _apply_symmetry, _circuit_ports, _enabled, _entries, _unknowns, h_magnetised,
+                           h_saturates, h_transport_issues)
 from .definition_magnetostatics import (MAGNETOSTATICS_MATERIAL_PROPERTIES, USE_LIBRARY_CURVE,
                                          external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, library_curve_note
@@ -113,8 +115,9 @@ def _apply_external_field(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_conductor(ctx, solver, feature_spec, values, selection):
-    return solver.add_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['current'],
-                                values['phase'])
+    current, phase = (0.0, 0.0) if values['drive'] == 'circuit' else (values['current'], values['phase'])
+    return solver.add_conductor(feature_spec.name, ctx.domain_mask(selection.entities), current, phase,
+                                drive=values['drive'])
 
 
 _CONDUCTOR_KEYS = ('current_re', 'current_im', 'voltage_re', 'voltage_im', 'resistance', 'inductance', 'loss')
@@ -259,7 +262,8 @@ CORRECTION_SOLVES_GUESS = 3   # solves per frequency on the residual (h_harmonic
 def _memory_estimate(settings_values, mesh, context):
     """Host: the complex symmetric factor (SuperLU heuristic x FEM_FILL_FACTOR; MUMPS / PARDISO scaled; cuDSS:
     cudss_ldlt_estimate_items), the CSR copies, element and edge arrays, the conductor columns with their complex
-    responses, the element results; device: the float32 fields."""
+    responses, the element results, the external circuit's port responses (one operator); device: the float32
+    fields."""
     dofs, elements, entries = _unknowns(mesh, context.physics_spec), int(mesh.n_elements), _entries(mesh)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
                                           FEM_FILL_FACTOR * host_lu_bytes(dofs), dofs, entries)
@@ -271,6 +275,10 @@ def _memory_estimate(settings_values, mesh, context):
                    ('conductor constraints and responses K^-1 C (host)',
                     conductors * (FLOAT64_BYTES + COMPLEX128_BYTES) * dofs),
                    ('element results and materials (host float64)', _ELEMENT_RESULTS * FLOAT64_BYTES * elements))
+    ports = _circuit_ports(context)
+    if ports:   # core.circuit.FieldCircuit (operator_changed without a key: one operator)
+        built_items += (('external-circuit port responses (host complex128)',
+                         int(response_cache_bytes(dofs, ports, COMPLEX128_BYTES))),)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTIES)
     fields = ((f'element fields ({len(_RESULT_FIELDS)} x float32)',
                len(_RESULT_FIELDS) * FLOAT32_BYTES * elements),)
@@ -287,7 +295,8 @@ _FIELD_BYTES_PER_ELEMENT = 1500                      # means, energies, _RESULT_
 def _time_estimate(settings_values, mesh, context):
     """Per solve event (once off couplings; with a coupling or a state-dependent material per outer iteration or step):
     CORRECTION_SOLVES_GUESS solves with their residuals and the field update, one response per conductor and operator;
-    one complex factorisation (cuDSS: one per operator)."""
+    one complex factorisation (cuDSS: one per operator). An external circuit adds the correction of the closed field
+    per solve event and CORRECTION_SOLVES_GUESS solves per circuit-driven conductor and operator."""
     unknowns, elements = float(_unknowns(mesh, context.physics_spec)), float(mesh.n_elements)
     entries, conductors = float(_entries(mesh)), float(len(_enabled(context, 'conductor')))
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTIES)
@@ -300,12 +309,15 @@ def _time_estimate(settings_values, mesh, context):
     operators = events if rebuilds else 1.0
     operators_per_step = per_step and rebuilds
     on_cudss = linear_solver_cudss(context.solvers)
+    circuit, ports = bool(_enabled(context, EXTERNAL_CIRCUIT_FEATURE)), float(_circuit_ports(context))
+    event_solves = CORRECTION_SOLVES_GUESS + (1.0 if circuit else 0.0)
+    port_solves = CORRECTION_SOLVES_GUESS * ports * (1.0 if operators_per_step or not per_step else 0.0) * operators
     counter = ('solvers', context.name, 'counters', 'solves')
     items = [
         te.TimeItem('operator assembly', 'build', operators, kind if rebuilds else 'exact',
                     (te.HostStream(_OPERATOR_BYTES_PER_ELEMENT * elements + 3.0 * COMPLEX128_CSR_ENTRY_BYTES * entries),
                      numpy_calls(20)), per_step=operators_per_step),
-        te.TimeItem('residuals and corrections', 'solve', events * (CORRECTION_SOLVES_GUESS + 1.0), 'guess',
+        te.TimeItem('residuals and corrections', 'solve', events * (event_solves + 1.0) + port_solves, 'guess',
                     (te.HostStream(_RESIDUAL_BYTES_PER_ELEMENT * elements + _RESIDUAL_BYTES_PER_DOF * unknowns
                                    + COMPLEX128_CSR_ENTRY_BYTES * entries), numpy_calls(30)), per_step=per_step),
         te.TimeItem('field update', 'solve', events, kind,
@@ -318,12 +330,14 @@ def _time_estimate(settings_values, mesh, context):
     refactorised = rebuilds and on_cudss
     responses = conductors * (1.0 if operators_per_step or not per_step else 0.0)
     linear = context.solver_work('linear', unknowns=unknowns, nnz=entries, value_bytes=16, dimensions=2,
-                                 solves=events * CORRECTION_SOLVES_GUESS + responses * operators, solves_kind='guess',
+                                 solves=events * event_solves + responses * operators + port_solves,
+                                 solves_kind='guess',
                                  per_step=per_step, factorizations=operators if refactorised else 1.0,
                                  factorizations_kind=kind if refactorised else 'exact',
                                  factorizations_per_step=refactorised and per_step, factor_scale=FEM_FILL_FACTOR,
                                  solve_scale=FEM_FILL_FACTOR, **({} if on_cudss else {'backend': 'cpu'}))
     missing = ('recycled-factor GMRES iterations after an operator change',) if rebuilds and not on_cudss else ()
+    missing += ('external circuit network solve',) if circuit else ()
     return te.combine((te.TimeEstimate(tuple(items), not_estimated=missing), linear))
 
 
@@ -373,17 +387,22 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'infinite_elements the field is applied at infinity (the layer carries the reduced field). The rules and '
     'overridable refusals are those of magnetic_fields_h_transient.')
 _CONDUCTOR_DESCRIPTION = (
-    'A conductor with a prescribed net current of peak amplitude `current` at `phase` along +z (axisymmetric +phi) '
-    'through the selected domains (in parallel: one voltage; sigma_dc > 0, an error when none has it), held by a '
-    'Lagrange multiplier on the circulation of H around them; current 0: an isolated conductor whose eddy currents sum '
-    'to zero. A conducting region without this feature is short-circuited to the others at infinity (its net current '
+    'A conductor with a net current of peak amplitude `current` at `phase` along +z (axisymmetric +phi), or with that '
+    'of an external_circuit (drive circuit), through the selected domains (in parallel: one voltage; sigma_dc > 0, an '
+    'error when none has it), held by a Lagrange multiplier on the circulation of H around them; '
+    'current 0: an isolated conductor whose eddy currents sum to zero. A conducting region without '
+    'this feature is short-circuited to the others at infinity (its net current '
     'is free). The outer faces hold the line field of the current at its centroid and of its mirror images (exact for '
     'a round conductor, else keep the faces well away), so every outer face that is no mirror plane keeps the default. '
     'Refused: touching the window edge or another conductor, an odd mirror plane, two mirror planes on one axis or a '
     'periodic_condition beside a current that is not 0; planar beside infinite_elements the current phasors must sum '
-    'to zero unless an odd mirror plane gives the return. Result table and scalars: <feature>_current, _voltage (_re / '
-    '_im, peak), _resistance = Re(V / I), _inductance = Im(V / I) / omega (not a number for current 0), _loss (time '
-    'average), _magnetization_x / _y (_re / _im). V is the terminal voltage along the depth against the window edge as '
+    'to zero unless an odd mirror plane gives the return. Drive circuit: the current phasor is that of the X element '
+    'naming this feature in the external_circuit (from n+ into the conductor = along +z; that of the joined '
+    'conductor), solved with the field without iteration (the port impedance matrix of the field at this frequency); '
+    'it counts as a transport current above. Result table and scalars: <feature>_current, _voltage (_re / _im, peak), '
+    '_resistance = Re(V / I), _inductance = Im(V / I) / omega (not a number for current 0; drive circuit: the '
+    'impedance the circuit sees), _loss (time average), _magnetization_x / _y (_re / _im). V is the '
+    'terminal voltage along the depth against the window edge as '
     'the return path (its inductance depends on the window size); with several driven conductors V / I holds the '
     'mutual terms.')
 _PROBE_DESCRIPTION = 'An element value at the point after every solve: a phasor part, an amplitude or a time average.'
@@ -402,10 +421,11 @@ _PHYSICS_DESCRIPTION = (
     'field phasor on lowest-order edge elements of triangles, the out-of-plane current J = curl H constant per '
     'element, j omega mu H + curl(rho J) = 0, solved once per frequency. ' + _CONVENTION +
     'Linear conductors (sigma_dc), a real linear permeability (diagonal mu_dc), air_resistivity in every other '
-    'element. Net currents per conductor feature with their voltage and impedance, a uniform applied field with a '
+    'element. Net currents per conductor feature, prescribed or from an external circuit (linear SPICE-like netlist, '
+    'AC phasors, solved with the field), with their voltage and impedance, a uniform applied field with a '
     'phase per component (elliptical, rotating), model mirror planes, periodic / sector conditions, infinite elements: '
     'the rules of magnetic_fields_h_transient. Beside magnetic_fields_ac (the better default: higher order, coils, '
-    'circuits, complex permeability, mapped surfaces) it adds the applied field along periodic cuts and its phases, '
+    'complex permeability, mapped surfaces) it adds the applied field along periodic cuts and its phases, '
     'the complex magnetisation, and a second formulation that approaches the solution from the other side: the '
     'difference of the two shows the mesh error. Refused, having no linear phasor: superconductors (E-J power law), '
     'saturation curves, Jiles-Atherton hysteresis and permanent magnets (magnetic_fields_h_transient).')
@@ -439,14 +459,23 @@ _FEATURES = (
                 description=_EXTERNAL_FIELD_DESCRIPTION, apply=_apply_external_field,
                 validate=_validate_external_field, grids=_GRIDS),
     FeatureType('conductor', 'Conductor with net current', 'domain_condition', 'domain', result_kind='table',
-                params=(Param('current', 'float', 0.0, label='Current amplitude', unit='A',
+                params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'circuit'),
+                              choice_labels=(('current', 'Given current'), ('circuit', 'External circuit')),
+                              help="'current': the net current phasor below; 'circuit': an external_circuit feature "
+                                   'naming this conductor (X element, current from n+ into it = along +z) sets the '
+                                   'current; its voltage is the conductor voltage of this feature.',
+                              tip='Whether the current is given or set by an external circuit.'),
+                        Param('current', 'float', 0.0, label='Current amplitude', unit='A',
+                              visible_if=(('drive', ('current',)),),
                               help='Peak net current along +z (0: no net current).',
                               tip='Peak net current through the conductor; 0 for an isolated conductor.'),
                         Param('phase', 'float', 0.0, label='Phase', unit='deg', help='Of the current phasor.',
+                              visible_if=(('drive', ('current',)),),
                               tip='Phase shift of this current in degrees; 180 reverses it.')),
                 summary='Imposes the net alternating current through the selected domains and reports their impedance '
                         'and loss.',
-                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result, grids=_GRIDS),
+                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result,
+                validate=validate_circuit_drive, grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=_RESULT_FIELDS,
                               choice_labels=tuple((name, MAGNETIC_H_AC_FIELD_INFOS[name].label)
@@ -455,6 +484,7 @@ _FEATURES = (
                 result_kind='timeseries', summary='Records a magnetic quantity at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
+    external_circuit_feature(('conductor',), _GRIDS, analyses=('harmonic',)),
     INFINITE_ELEMENTS_H_2D,
     replace(_FORCE_FEATURE, apply=_apply_force),
 )

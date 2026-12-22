@@ -1,6 +1,7 @@
 """Self-test of magnetic_fields_h_ac (h_harmonic): the time-harmonic 2D H formulation against the 1D skin effect of a
 slab in a periodic row, the skin-effect resistance of a round wire and the complex magnetisation of a wire in a rotating
-field beside infinite elements. Scripted on the CPU (specs() empty), a few hundred to two thousand edges per solve."""
+field beside infinite elements; conductors in an external circuit against current-driven runs on the same mesh. Scripted
+on the CPU (specs() empty), a few hundred to two thousand edges per solve."""
 import cmath
 import math
 
@@ -27,6 +28,13 @@ _WIRE_CURRENT, _WIRE_PHASE = 10.0, -40.0   # A, deg
 _WIRE_TOLERANCE = 2e-2                 # R: elements of 0.25 skin depths, an inscribed polygon
 _WIRE_FLUX = 0.01                      # T per component, the y component 90 deg behind: a rotating field
 _MOMENT_TOLERANCE = 4e-2               # the dipole field outside: elements of 0.15 to 0.6 radii, one layer row
+# conductors in an external circuit: a square window of square cells (coarse: every reference is on the same mesh)
+_CIRCUIT_WINDOW, _CIRCUIT_CELLS = 10e-3, 10
+_CIRCUIT_SOURCE, _CIRCUIT_PHASE = 1e-2, 30.0   # V (peak), deg
+_RING_RESISTANCE, _RING_INDUCTANCE = 1e-4, 2e-8   # Ohm, H in series with the ring (its own R, omega L: ~1e-4 Ohm)
+_BAR_RESISTANCE, _BAR_THICKNESS = 1e-3, 0.5    # Ohm in series with the bars (their own R: ~1e-3 Ohm), m
+_BAR_FLUX, _BAR_PHASE = 1e-4, 50.0             # T, deg: applied B_y
+_SAME_MESH = 1e-6                              # direct solves; the voltage: round-off x rho_air / |K| over E ~ 1e-8
 
 
 def _conductivity(mu) -> float:
@@ -34,8 +42,9 @@ def _conductivity(mu) -> float:
     return 1.0 / (math.pi * _FREQUENCY * MU0 * mu * _DELTA ** 2)
 
 
-def _solver(mesh, sigma, mu, frequency, model_check=None, polarization=None):
-    """MagneticHACFEMPhysics on a TriangleMesh: sigma / mu arrays per element, optionally a saturation_polarization."""
+def _solver(mesh, sigma, mu, frequency, model_check=None, polarization=None, **options):
+    """MagneticHACFEMPhysics (options: its keywords) on a TriangleMesh: sigma / mu arrays per element, optionally a
+    saturation_polarization."""
     from ...fem.domain import TriangleDomain
     from .h_harmonic import MagneticHACFEMPhysics
     from .materials import SATURATION_ARRAY
@@ -43,7 +52,7 @@ def _solver(mesh, sigma, mu, frequency, model_check=None, polarization=None):
     from .selftests_periodic_symmetry import _assign
     domain = TriangleDomain(mesh, backend='cpu')
     domain.model_check = model_check
-    physics = MagneticHACFEMPhysics(domain, frequency)
+    physics = MagneticHACFEMPhysics(domain, frequency, **options)
     properties = _uniform_properties(mu.astype(np.float32), sigma.astype(np.float32))
     if polarization is not None:
         properties[SATURATION_ARRAY] = polarization.astype(np.float32)
@@ -161,6 +170,84 @@ def _check_h_ac(_):
     return checks.result()
 
 
+def _phasor(scalars, name) -> complex:
+    return complex(scalars[f'{name}_re'], scalars[f'{name}_im'])
+
+
+def _circuit_model(regions, netlist=None, currents=None, mirror=False, **options):
+    """Finalized solver on the coarse window: `regions` {conductor: (x0, x1, y0, y1) in cells} driven by the netlist
+    (None: no external circuit) or by `currents` {conductor: phasor [A]}; mirror: y_lo an even plane, B_y applied."""
+    from ...core.circuit import FieldCircuit
+    from .selftests_periodic_symmetry import _grid, _triangle_mesh
+    mesh = _triangle_mesh(*_grid(0.0, 0.0, _CIRCUIT_WINDOW, _CIRCUIT_WINDOW, _CIRCUIT_CELLS, _CIRCUIT_CELLS))
+    x, y = (mesh.centroids() * _CIRCUIT_CELLS / _CIRCUIT_WINDOW).T
+    masks = {name: (x > x0) & (x < x1) & (y > y0) & (y < y1) for name, (x0, x1, y0, y1) in regions.items()}
+    metal = np.any(list(masks.values()), axis=0)
+    physics = _solver(mesh, np.where(metal, _conductivity(1.0), 0.0), np.ones(mesh.n_elements), _FREQUENCY, **options)
+    if mirror:
+        physics.set_mirror_faces({'y_lo': 1})
+        physics.add_external_field('applied', 0.0, _BAR_FLUX, phase_y=_BAR_PHASE)
+    for name, mask in masks.items():
+        if currents is None:
+            physics.add_conductor(name, mask, drive='circuit')
+        else:
+            physics.add_conductor(name, mask, abs(currents[name]), math.degrees(cmath.phase(currents[name])))
+    if netlist is not None:
+        physics.circuit = FieldCircuit(netlist, 'self-test circuit')
+    physics.finalize()
+    return physics
+
+
+def _check_h_ac_circuit(_):
+    """A ring in series with R and L (two frequencies), two coupled bars beside a mirror plane in an applied field, the
+    refusals."""
+    from .selftests_periodic_symmetry import _raises
+    checks = SubChecks()
+    source = _CIRCUIT_SOURCE * cmath.exp(1j * math.radians(_CIRCUIT_PHASE))
+    drive = f'V1 in 0 AC {_CIRCUIT_SOURCE:g} {_CIRCUIT_PHASE:g}\n'
+    ring = {'ring': (4, 6, 4, 6)}
+    closed = _circuit_model(ring, f'{drive}R1 in m {_RING_RESISTANCE:g}\nL1 m a {_RING_INDUCTANCE:g}\nX1 a 0 ring',
+                            axisymmetric=True)
+    given = _circuit_model(ring, currents={'ring': 1.0}, axisymmetric=True)
+    for factor in _SLAB_FREQUENCIES:   # the second after set_frequency: new port responses
+        for physics in (closed, given):
+            physics.set_frequency(factor * _FREQUENCY)
+            physics.step()
+        scalars, omega = closed.scalars(), 2.0 * math.pi * factor * _FREQUENCY
+        impedance = _phasor(given.scalars(), 'ring_voltage')   # at 1 A
+        current = source / (impedance + _RING_RESISTANCE + 1j * omega * _RING_INDUCTANCE)
+        port = complex(scalars['ring_resistance'], omega * scalars['ring_inductance'])
+        checks.add_error(f'ring_impedance_x{factor:g}', abs(port - impedance) / abs(impedance), _SAME_MESH,
+                         value=[port.real, port.imag])
+        checks.add_error(f'ring_current_x{factor:g}', abs(_phasor(scalars, 'ring_current') - current) / abs(current),
+                         _SAME_MESH)
+        voltage, through = closed.circuit.last['V1']           # current from n+ through the source: minus the loop's
+        checks.add_relative(f'source_power_x{factor:g}', -0.5 * (voltage * through.conjugate()).real,
+                            0.5 * _RING_RESISTANCE * abs(current) ** 2 + scalars['loss_power'], _SAME_MESH)
+        checks.add_error(f'ring_power_balance_x{factor:g}', scalars['power_balance_error'], _BALANCE)
+
+    bars = {'driven': (2, 4, 0, 2), 'shorted': (6, 8, 4, 6)}   # the driven one joined with its image
+    netlist = (f'{drive}R1 in a {_BAR_RESISTANCE:g}\nX1 a 0 driven\nX2 b 0 shorted\nR2 b 0 {_BAR_RESISTANCE:g}')
+    closed = _circuit_model(bars, netlist, mirror=True, thickness=_BAR_THICKNESS)
+    closed.step()
+    scalars = closed.scalars()
+    currents = {name: _phasor(scalars, f'{name}_current') for name in bars}
+    given = _circuit_model(bars, currents=currents, mirror=True, thickness=_BAR_THICKNESS)
+    given.step()
+    reference = given.scalars()
+    terminal = {'driven': source - _BAR_RESISTANCE * currents['driven'],
+                'shorted': -_BAR_RESISTANCE * currents['shorted']}
+    for name, expected in terminal.items():   # the circuit's equation on the voltage of the current-driven field
+        checks.add_error(f'{name}_voltage', abs(_phasor(reference, f'{name}_voltage') - expected) / abs(expected),
+                         _SAME_MESH, value=[expected.real, expected.imag])
+    checks.add_relative('bars_loss', scalars['loss_power'], reference['loss_power'], _SAME_MESH)
+
+    _raises(checks, 'unnamed_conductor_refused', lambda: _circuit_model(ring, axisymmetric=True), 'names them')
+    diode = _circuit_model(ring, f'{drive}D1 in a rectifier\nX1 a 0 ring\n.model rectifier D', axisymmetric=True)
+    _raises(checks, 'diode_refused', diode.step, 'nonlinear elements')
+    return checks.result()
+
+
 H_AC_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_ac_skin_effect',
@@ -178,4 +265,16 @@ H_AC_SELFTEST_CASES = (
                      'A superconductor raises; a saturation_polarization is refused, overridden computed linear with '
                      'one warning. Tolerances estimated from the element sizes, uncalibrated.'),
         specs=lambda: {}, check=_check_h_ac),
+    SelfTestCase(
+        name='magnetic_h_ac_external_circuit',
+        label='Magnetic fields, H formulation (AC): conductors in an external circuit',
+        description=(f'CPU, scripted, {_CIRCUIT_CELLS} x {_CIRCUIT_CELLS} square cells; every reference is a '
+                     'current-driven run on the same mesh. An axisymmetric ring in series with R and L across an AC '
+                     'source at two frequencies (the second after set_frequency): its impedance Z = that of the '
+                     'current-driven ring, its current V / (Z + R + j omega L), source power = R |I|^2 / 2 + field '
+                     'loss. Planar, beside an even mirror plane in an applied field: a bar joined with its image '
+                     'driven through R1 and a second one closed through R2, run again with their currents prescribed: '
+                     'the voltages V1 - R1 I and -R2 I, the same loss. A circuit-driven conductor without a circuit '
+                     f'and a diode raise. Relative {_SAME_MESH:g} (round-off of the voltages, uncalibrated).'),
+        specs=lambda: {}, check=_check_h_ac_circuit),
 )

@@ -184,15 +184,19 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
     def finalize(self) -> None:
         """Materials, regions, held edges, conductor constraints and the operator pattern now (bad inputs fail before
         the first step); a conductor with drive 'circuit' that no external circuit names is an error."""
+        self._refuse_unbound_conductors()
+        check_step_control(self, needs_circuit=False)
+        self._build()
+        if self._start_pending:
+            self._magnet_start()
+
+    def _refuse_unbound_conductors(self) -> None:
+        """ValueError for conductors with drive 'circuit' that no external circuit names (magnetic_fields_h_ac too)."""
         unbound = [conductor.name for conductor in self.conductors
                    if conductor.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(conductor))]
         if unbound:
             raise ValueError(f"{self._label()}: conductor(s) {', '.join(unbound)} have drive 'circuit' but no "
                              'external_circuit feature names them')
-        check_step_control(self, needs_circuit=False)
-        self._build()
-        if self._start_pending:
-            self._magnet_start()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """One step over [t, t + dt] in controller sub-steps (fields, probes and conductor values belong to t + dt); dt

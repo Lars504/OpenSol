@@ -106,7 +106,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   loss (the heat is the dissipation loss_energy counts) but zero an infinite-element layer: window integral = gain of
   loss_energy / window length / window_mirror_factor, less the layer share. Like the A types they have no
   `tetrahedron_transfer` (3D: heat on the same tetrahedra). Pinned by `selftests_acdc_heat.py` (2D wire, 3D bar: DC
-  transport current, I^2 R and loss_energy / duration).
+  transport current, I^2 R and loss_energy / duration). magnetic_h_ac_heat_loss (magnetic_fields_h_ac) copies the
+  period-averaged q_loss as currents_ac_heat_joule copies q_joule (no window, any number of readers).
 - Surface losses of the electric-currents sources (contact_layer films, current_shells) reach the Joule couplings
   only through q_joule and the transient loss window, deposited half in each element beside a facet by the source
   physics (potential sub file "Contact layers"): the Joule couplings copy q_joule and add no surface term of their

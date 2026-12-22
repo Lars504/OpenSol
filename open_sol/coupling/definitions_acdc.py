@@ -4,7 +4,8 @@ solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), currents
 (magnetic_fields_ac_3d q_eddy + q_magnetic + its surface-term loss) and magnetic_transient_heat_loss
 (magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_transient_3d_heat_loss,
 magnetic_h_transient_heat_loss / magnetic_h_transient_3d_heat_loss (the E . J loss of the H-formulation types plus the
-Jiles-Atherton hysteresis loss, averaged over the transfer window), magnetic_heat_core_loss
+Jiles-Atherton hysteresis loss, averaged over the transfer window), magnetic_h_ac_heat_loss (the period-averaged q_loss
+of magnetic_fields_h_ac), magnetic_heat_core_loss
 (q_core of the core_loss features of magnetic_fields_ac / _ac_3d / _transient / _transient_3d); transforms
 physics/magnetic/loss_couplings.py; discovered and registered by definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
@@ -41,6 +42,8 @@ MAGNETIC_H_TYPE_NAME = 'magnetic_fields_h_transient'
 MAGNETIC_H_3D_TYPE_NAME = 'magnetic_fields_h_transient_3d'
 H_LOSS_NAME = 'magnetic_h_transient_heat_loss'
 H_3D_LOSS_NAME = 'magnetic_h_transient_3d_heat_loss'
+MAGNETIC_H_AC_TYPE_NAME = 'magnetic_fields_h_ac'   # = physics.magnetic.definition_h_ac (not imported)
+H_AC_LOSS_NAME = 'magnetic_h_ac_heat_loss'
 
 
 # ---- create callbacks (worker thread, GPU) ----
@@ -74,6 +77,10 @@ def _create_transient_loss(ctx, coupling_spec, values, every):
 def _create_h_loss(ctx, coupling_spec, values, every):
     """The window-averaged E . J loss of an H-formulation type (its take_loss_power port; q_loss gives the shape)."""
     return _term(ctx, coupling_spec, every, 'q_loss', TransientLossHeatSource())
+
+
+def _create_h_ac_loss(ctx, coupling_spec, values, every):
+    return _term(ctx, coupling_spec, every, 'q_loss')
 
 
 def _create_core_loss(ctx, coupling_spec, values, every):
@@ -295,6 +302,26 @@ MAGNETIC_H_TRANSIENT_3D_HEAT_LOSS = CouplingType(
     mesh_transfer='value')
 
 
+MAGNETIC_H_AC_HEAT_LOSS = CouplingType(
+    H_AC_LOSS_NAME, 'Conductor loss (magnetic fields H formulation AC -> heat)', MAGNETIC_H_AC_TYPE_NAME,
+    HEAT_TYPE_NAME,
+    summary='Turns the resistive loss of the alternating H-formulation field into a heat source of the heat physics. '
+            'It adds up with the other heating couplings of that heat physics.',
+    description='q_loss [W/m^3] of the last magnetic_fields_h_ac solve (per element the period average rho |J|^2 / 2 '
+                'of the peak phasors: the conductors and the air_resistivity loss of every other element, small at a '
+                'sound air_resistivity: scalar air_loss_power; 0 in an infinite-element layer and beyond it) becomes '
+                'the heat source. ' + HEAT_SOURCE_SUM_TEXT + ' Its integral over the drawn window (planar times the '
+                'thickness setting, axisymmetric over the rings) is loss_power / the window mirror factor (2 per model '
+                'mirror plane) / the periodic copies, less the share of an infinite-element layer. Transfers right '
+                'after each magnetic solve, which repeats only when a material changed: a sigma_dc expression of '
+                'heat_T closes the loop (each change rebuilds the operator). Stationary study: one fixed point; '
+                'time-dependent: heat steps with the loss of the latest solve.',
+    create=_create_h_ac_loss,
+    validate=_geometry_issues,
+    writes=writes_heat_source,
+    mesh_transfer='value')
+
+
 MAGNETIC_HEAT_CORE_LOSS = CouplingType(
     CORE_LOSS_NAME, 'Core (iron) loss (magnetic fields -> heat)', CORE_LOSS_SOURCE_TYPES, HEAT_TYPE_NAME,
     summary='Turns the iron loss of the core_loss features (Steinmetz, iGSE or Bertotti) into a heat source of the '
@@ -356,8 +383,8 @@ def _h_3d_selftest_cases():
 
 
 def register(registry, physics):
-    """Each coupling (+ its selftest loader; magnetic_heat_core_loss has none) when heat and its source type are
-    registered (physics: definitions.RegisteredPhysics)."""
+    """Each coupling (+ its selftest loader; magnetic_h_ac_heat_loss and magnetic_heat_core_loss have none) when heat
+    and its source type are registered (physics: definitions.RegisteredPhysics)."""
     names = physics.names
     if HEAT_TYPE_NAME not in names:
         return
@@ -382,5 +409,7 @@ def register(registry, physics):
     if MAGNETIC_H_3D_TYPE_NAME in names:
         registry.register_coupling(MAGNETIC_H_TRANSIENT_3D_HEAT_LOSS)
         registry.register_selftests(_h_3d_selftest_cases)
+    if MAGNETIC_H_AC_TYPE_NAME in names:
+        registry.register_coupling(MAGNETIC_H_AC_HEAT_LOSS)
     if any(name in names for name in CORE_LOSS_SOURCE_TYPES):
         registry.register_coupling(MAGNETIC_HEAT_CORE_LOSS)

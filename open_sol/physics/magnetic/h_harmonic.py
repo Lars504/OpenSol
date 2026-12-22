@@ -28,6 +28,19 @@ residual), impedance V_c / I_c = R + j omega L. Input S = (1/2) [-lambda . I* + 
 - j omega L . h* - j omega (M_layer g)* . (h - g) - sum_K w_K rho_K J_K(g)* J_K]: Re S = loss_power, Im S = 2 omega
 magnetic_energy; what is missing over |S| is power_balance_error.
 
+External circuit (solver.circuit = core.circuit.FieldCircuit; conductors of drive 'circuit' are its X elements, linear
+netlists only): the field is affine in the conductor currents, so the harmonic circuit is closed exactly through the
+transient's port layout (h_formulation, circuit_ports). circuit_solve is the bordered system without loads,
+
+    K h + C mu + B nu = a,   C^T h = b,   h_held = d        (B: the held edges, nu their reaction)
+
+solved on the kept factor with the corrections above; port c: [0; e_c; p_c] / joined, V_c = depth (-mu_c - p_c . nu).
+One solve per port and operator gives the impedance matrix Z (symmetric), one with the loads and the prescribed currents
+the open-circuit voltages V0; the network solves V = Z I + V0 with its own elements, I from n+ into the conductor =
+along +z, that of the joined conductor. The field is then corrected at these currents as a current-driven one, so its
+residual, voltages and powers are those of a run with the same prescribed currents; a conductor voltage that misses the
+circuit's by more than PORT_LIMIT raises.
+
 Linear materials only: a saturation curve, Jiles-Atherton hysteresis, a remanence and an E-J power-law superconductor
 have no phasor. add_bh_curve and add_superconductor raise; arrays of such a law that another physics put on the mesh are
 refused at the build (core.model_check; overridden: linear at mu_dc)."""
@@ -37,6 +50,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.constants import DTYPE
 from ...core.mirror import touch_factor
 from ...core.model_check import model_check_of
@@ -44,7 +58,8 @@ from ...core.solver_base import quasi_static_step
 from ...fem.assembly import blocks_csr, scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .circuit import RecycledFactor
-from .h_formulation import DEFAULT_AIR_RESISTIVITY, MagneticHTransientFEMPhysics, TransportConductor
+from .h_formulation import (CONDUCTOR_DRIVES, DEFAULT_AIR_RESISTIVITY, MagneticHTransientFEMPhysics,
+                            TransportConductor)
 from .materials import REMANENCE_ARRAYS, SATURATION_ARRAY
 from .renderer import MAGNETIC_H_AC_FIELD_INFOS
 
@@ -54,6 +69,7 @@ H_AC_FIELD_NAMES = ('B_abs', *(f'{name}_{part}' for name in _VECTORS for part in
 CORRECTION_TOLERANCE = 1e-9   # last correction of a solve / max |h|
 CORRECTION_LIMIT = 1e-6       # ... above which the solve raises after CORRECTION_SOLVES
 CORRECTION_SOLVES = 6         # solves on the residual per frequency (two on a factor of the operator itself)
+PORT_LIMIT = 1e-4             # |V of the field - V of the circuit| / the voltage scale above which a solve raises
 AIR_LOSS_WARNING = 0.01       # share of loss_power in air_resistivity elements beside conductors that is reported
 NO_PHASOR = ('the material is computed linear at its mu_dc: without saturation, harmonics, hysteresis loss or the '
              'static field of a magnet')   # what an overridden refusal of a nonlinear material computes
@@ -80,13 +96,17 @@ class HarmonicExternalField:
 
 @dataclass(eq=False)
 class HarmonicConductor(TransportConductor):
-    """TransportConductor of the peak current amplitude [A] at a phase [rad]; current, multiplier and voltage of the
-    latest solve are complex, loss is the time average [W per depth unit]."""
+    """TransportConductor of the peak current amplitude [A] at a phase [rad] (drive 'circuit': of the external circuit's
+    current phasor); current, multiplier and voltage of the latest solve are complex, loss is the time average [W per
+    depth unit]."""
     phase: float = 0.0
 
     @property
     def phasor(self) -> complex:
-        """Peak current of the drawn part [A] (the joined conductor's / joined)."""
+        """Peak current of the drawn part [A] (the joined conductor's / joined; drive 'circuit': the latest circuit
+        current)."""
+        if self.drive == 'circuit':
+            return complex(self.circuit_current) / self.joined
         return self.amplitude * cmath.exp(1j * self.phase) / self.joined
 
 
@@ -124,7 +144,9 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
         self._dirty = True
 
     def finalize(self) -> None:
-        """Materials, regions, held edges and conductor constraints now: bad inputs fail before the first solve."""
+        """Materials, regions, held edges and conductor constraints now: bad inputs fail before the first solve; so
+        does a conductor with drive 'circuit' that no external circuit names."""
+        self._refuse_unbound_conductors()
         self._build()
 
     def dt_limit(self) -> float:
@@ -175,8 +197,9 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
         state = {'values': self.values.copy(), 'frequency': self.frequency, 'n_steps': self.n_steps,
                  'totals': dict(self._totals), 'element_current': self._element_current.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
-                 'conductors': [(conductor.current, conductor.multiplier, conductor.voltage, conductor.loss)
-                                for conductor in self.conductors]}
+                 'conductors': [(conductor.current, conductor.multiplier, conductor.voltage, conductor.loss,
+                                 conductor.circuit_current) for conductor in self.conductors],
+                 'circuit': None if self.circuit is None else self.circuit.snapshot()}
         if materials:
             state['materials'] = {name: np.array(self.fem_field(name)[1]) for name in self.material_schema}
         return state
@@ -184,13 +207,18 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
     def restore_solution(self, state) -> None:
         if (len(state['conductors']) != len(self.conductors) or state['values'].shape != self.values.shape):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their dofs or conductors')
+        if (state['circuit'] is None) != (self.circuit is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
+        if self.circuit is not None:
+            self.circuit.restore(state['circuit'])
         self.set_frequency(state['frequency'])
         self.values, self.n_steps = state['values'].copy(), state['n_steps']
         self._totals = dict(state['totals'])
         self._element_current = state['element_current'].copy()
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         for conductor, values in zip(self.conductors, state['conductors']):
-            conductor.current, conductor.multiplier, conductor.voltage, conductor.loss = values
+            (conductor.current, conductor.multiplier, conductor.voltage, conductor.loss,
+             conductor.circuit_current) = values
         if 'materials' in state:
             for name, values in state['materials'].items():
                 getattr(self.domain.materials, name)[...] = self.xp.asarray(values, dtype=DTYPE)
@@ -212,15 +240,21 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
         self._built = False
         return self.external
 
-    def add_conductor(self, name, mask, current=0.0, phase=0.0) -> HarmonicConductor:
+    def add_conductor(self, name, mask, current=0.0, phase=0.0, drive='current') -> HarmonicConductor:
         """Net current of peak amplitude `current` [A] at `phase` [deg] along +z (axisymmetric +phi) through the masked
-        elements (sigma_dc > 0, in parallel); 0: an isolated conductor. The rules of the transient add_conductor."""
+        elements (sigma_dc > 0, in parallel); 0: an isolated conductor. drive 'circuit': the current phasor of the X
+        element naming `name` in the external circuit (self.circuit, set before finalize; current and phase unused).
+        The rules of the transient add_conductor."""
         if self.n_steps:
             raise ValueError(f'{self._label()}: conductors are added before the first solve')
+        if drive not in CONDUCTOR_DRIVES:
+            raise ValueError(f"{self._label()}: conductor '{name}' drive must be one of {CONDUCTOR_DRIVES}, got "
+                             f'{drive!r}')
         if not (math.isfinite(float(current)) and math.isfinite(float(phase))):
             raise ValueError(f"{self._label()}: conductor '{name}' needs a finite current and phase, got {current} A, "
                              f'{phase} deg')
-        conductor = HarmonicConductor(name, self._mask(mask, f"conductor '{name}'"), float(current), None,
+        conductor = HarmonicConductor(name, self._mask(mask, f"conductor '{name}'"),
+                                      0.0 if drive == 'circuit' else float(current), None, drive=drive,
                                       phase=math.radians(float(phase)))
         self.conductors.append(conductor)
         self._built = False
@@ -307,6 +341,8 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
         matrix.setdiag(diagonal)
         self._matrix = matrix if self._reduction is None else self._reduction.reduce(matrix)
         self._revision += 1
+        if self.circuit is not None:   # its cached port responses belong to the old operator
+            self.circuit.operator_changed()
 
     def _solve(self, matrix, rhs, revision, reference=0.0) -> np.ndarray:
         """As the transient's; a recycled solve starts from 0: the latest solution belongs to another right-hand side
@@ -314,30 +350,32 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
         self._factor.last_solution = None
         return super()._solve(matrix, rhs, revision, reference=reference)
 
-    def _phasor_residual(self, values) -> tuple:
-        """(r(h) of the module header on every edge, J per element; in an infinite-element layer that of h - g)."""
-        current = self._current(values, self._lift_current)
+    def _phasor_residual(self, values, loads=True) -> tuple:
+        """(r(h) of the module header on every edge, J per element; in an infinite-element layer that of h - g); loads
+        False: the linear part K h (no applied field) and its J."""
+        current = self._current(values, self._lift_current if loads else None)
         residual = 1j * self.omega * (self._mass @ values) + scatter_local(
             self.dofs.n_dofs, self._element_dofs, (self._weight * self._rho * current)[:, None] * self._curl_weights)
-        if self._lift_load is not None:
+        if loads and self._lift_load is not None:
             residual += 1j * self.omega * self._lift_load
-        if self._cut_load is not None:
+        if loads and self._cut_load is not None:
             residual -= 1j * self.omega * self._cut_load
         return residual, current
 
-    def _solve_field(self) -> None:
-        """h and the multipliers at the frequency (module header), then the totals, conductor values and fields."""
-        if not self._built:
-            self._build()
-        if self._matrix is None:
-            self._assemble()
+    def _drawn_phasors(self) -> np.ndarray:
+        """Peak current phasor of each conductor's drawn part [A] (drive 'circuit': its latest circuit current)."""
+        return np.array([conductor.phasor for conductor in self.conductors], dtype=np.complex128)
+
+    def _held_phasors(self, currents) -> np.ndarray:
+        """Held edge values: the applied field and the line-field profiles of the drawn currents."""
+        return self._external_profile + currents @ self._conductor_profiles
+
+    def _corrected_solve(self, values, currents, residual_of) -> np.ndarray:
+        """h with residual_of(h) = -C lambda on the free edges and C^T h = currents, from `values` (its held edges
+        stay), solved on the residual until the last correction is below CORRECTION_TOLERANCE (module header)."""
         columns = self._columns
-        currents = np.array([conductor.phasor for conductor in self.conductors], dtype=np.complex128)
-        self._check_net_phasor(currents)
-        values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
-        values[self._held] = self._external_profile + currents @ self._conductor_profiles
         for index in range(CORRECTION_SOLVES):
-            residual, current = self._phasor_residual(values)
+            residual = residual_of(values)
             rhs = np.where(self._free, -residual, 0.0)
             update = self._solve(self._matrix, rhs, self._revision) if rhs.any() else rhs
             if columns.shape[0]:
@@ -356,10 +394,78 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
                 raise RuntimeError(f'{self._label()}: the field at {self.frequency:.6g} Hz still changes by '
                                    f'{size / peak:.2g} of its peak after {CORRECTION_SOLVES} solves: the operator is '
                                    'badly conditioned (rho_air / (omega mu0 element area)); lower air_resistivity')
+        return values
+
+    def _multipliers(self, residual) -> np.ndarray:
+        """Least-squares multiplier per conductor of a converged residual: residual_free = -C lambda."""
+        if not self._columns.shape[0]:
+            return np.zeros(0)
+        return -(self._columns @ np.where(self._free, residual, 0.0)) / self._counts
+
+    # external circuit (circuit_ports: the transient's, core.circuit protocol)
+    def circuit_solve(self, rhs) -> np.ndarray:
+        """x = [h (n_dofs); mu (conductors); nu (held edges)] of the bordered system of the module header for rhs = [a
+        (n_dofs); b (conductors); d (held edges)] (complex, linear in rhs; nu = a_held - K[held, :] h)."""
+        rhs = np.asarray(rhs, dtype=np.complex128)
+        n_dofs, n_conductors = self.dofs.n_dofs, len(self.conductors)
+        load, currents = rhs[:n_dofs], rhs[n_dofs:n_dofs + n_conductors]
+
+        def residual_of(values):
+            return self._phasor_residual(values, loads=False)[0] - load
+        values = np.zeros(n_dofs, dtype=np.complex128)
+        values[self._held] = rhs[n_dofs + n_conductors:]
+        values = self._corrected_solve(values, currents, residual_of)
+        residual = residual_of(values)
+        return np.concatenate((values, self._multipliers(residual), -residual[self._held]))
+
+    def _close_circuit(self) -> np.ndarray:
+        """h of the field and the external circuit solved together (FieldCircuit.solve_harmonic, which sets the
+        conductors' circuit currents): right-hand side = minus the loads (r at h = 0), the prescribed currents and the
+        held values without the circuit conductors."""
+        loads = self._phasor_residual(np.zeros(self.dofs.n_dofs, dtype=np.complex128))[0]
+        prescribed = np.where(self._circuit_mask, 0.0, self._drawn_phasors())
+        rhs = np.concatenate((-loads, prescribed, self._held_phasors(prescribed)))
+        return np.array(self.circuit.solve_harmonic(self, None, rhs)[:self.dofs.n_dofs])
+
+    def _check_ports(self, voltages, current) -> None:
+        """RuntimeError when the voltage of a circuit-driven conductor in the final field misses the circuit's by more
+        than PORT_LIMIT of its scale: |V| or, larger near a short circuit, the peak of |E| x the path length in the
+        conductor (the depth, axisymmetric 2 pi r)."""
+        last = self.circuit.last
+        closed = {element.device: complex(last[element.name][0]) for element in self.circuit.netlist.devices}
+        for k in self._circuit_rows:
+            conductor, inside = self.conductors[k], self.conductors[k].positions
+            path = self.depth * self._weight[inside] / self._area[inside]
+            field = float((path * np.abs(self._rho[inside] * current[inside])).max())
+            scale = max(abs(voltages[k]), field)
+            error = abs(voltages[k] - closed[conductor.name])
+            if error > PORT_LIMIT * scale:
+                raise RuntimeError(f"{self._label()}: at {self.frequency:.6g} Hz the voltage of conductor "
+                                   f"'{conductor.name}' in the field misses the external circuit's by "
+                                   f'{error / scale:.2g} of its scale: the port impedances lost their accuracy to a '
+                                   'badly conditioned operator (rho_air / (omega mu0 element area)); lower '
+                                   'air_resistivity')
+
+    def _solve_field(self) -> None:
+        """h and the multipliers at the frequency (module header; first closed through the external circuit when there
+        is one), then the totals, conductor values and fields."""
+        if not self._built:
+            self._build()
+        if self._matrix is None:
+            self._assemble()
+        if self.circuit is None:
+            values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+        else:
+            values = self._close_circuit()
+        currents = self._drawn_phasors()
+        self._check_net_phasor(currents)
+        values[self._held] = self._held_phasors(currents)
+        values = self._corrected_solve(values, currents, lambda field: self._phasor_residual(field)[0])
         residual, current = self._phasor_residual(values)
-        free_residual = np.where(self._free, residual, 0.0)
-        multipliers = -(columns @ free_residual) / self._counts if columns.shape[0] else np.zeros(0)
+        multipliers = self._multipliers(residual)
         voltages = self.depth * (self._conductor_profiles @ residual[self._held] - multipliers)
+        if self._circuit_rows.size:
+            self._check_ports(voltages, current)
         density = 0.5 * self._rho * np.abs(current) ** 2                      # W/m^3 per window element
         for conductor, *results in zip(self.conductors, currents, multipliers, voltages):
             conductor.current, conductor.multiplier, conductor.voltage = (complex(value) for value in results)
@@ -372,9 +478,10 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
 
     def _check_net_phasor(self, currents) -> None:
         """ValueError when the drawn transport currents beside the infinite-element layer do not sum to zero (planar,
-        no odd mirror plane: _net_zero)."""
+        no odd mirror plane: _net_zero); circuit currents to the accuracy of the coupled solve."""
         net = abs(complex(currents.sum()))
-        if self._net_zero and net > 1e-12 * float(np.abs(currents).sum()):
+        relative, absolute = (CORRECTION_LIMIT, CIRCUIT_CURRENT_ATOL) if self._circuit_rows.size else (1e-12, 0.0)
+        if self._net_zero and net > relative * float(np.abs(currents).sum()) + absolute:
             raise ValueError(f'{self._label()}: the current phasors beside the infinite-element layer sum to {net:.6g} '
                              'A in the window: a net current in planar 2D has a field decaying as 1 / r and a '
                              'logarithmically divergent inductance (no open-space limit). Give the conductors currents '
@@ -454,7 +561,7 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
         in elements without sigma_dc), input_power [W], reactive_power [var] (Im S = 2 omega magnetic_energy),
         magnetic_energy [J], power_balance_error (|S - loss_power - 2 j omega magnetic_energy| / |S|, 0 without a
         drive); per conductor <name>_current, _voltage (peak phasors _re / _im, the joined conductor's), _resistance
-        [Ohm], _inductance [H] of V / I (NaN for an isolated one), _loss [W], _magnetization_x / _y (_re / _im
+        [Ohm], _inductance [H] of V / I (NaN for a current 0), _loss [W], _magnetization_x / _y (_re / _im
         [A/m]: the transient's region moment); {} before a solve."""
         if self.n_steps == 0:
             return {}
