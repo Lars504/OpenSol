@@ -38,8 +38,8 @@ from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .result_views import count_text
 from .solver_hooks import (BiasedSolver, HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver,
-                           PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SteadyStateStopSolver,
-                           WarmStartSolver, hook_names)
+                           PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver,
+                           SteadyStateStopSolver, WarmStartSolver, hook_names)
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
@@ -1153,6 +1153,7 @@ def _run_time_dependent(session, values, emit, control, service):
     except Cancelled:
         status = 'cancelled'
     runner.flush()
+    _read_sources(runner.physics)
     solver_warnings.check()
     recorder.record(final=True)
     live.update(final=True)
@@ -1266,6 +1267,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
             iteration = max(iteration, 1)   # without a loop the sink sweep is the single solve
             if log_solves:
                 _log_solve_summaries({name: physics[name] for name in sinks}, emit, '')
+            _read_sources(physics)
             fraction = 1.0
             report('Solved')
             live.update()
@@ -2778,6 +2780,13 @@ def _physics_text(session, name):
         if physics_spec.name == name:
             return f'{name} ({session.registry.physics_type(physics_spec.type).label})'
     return name
+
+
+def _read_sources(physics):
+    """read_sources() of every SourceReadingSolver of {name: solver} (solver_hooks), once all of them have solved."""
+    for solver in physics.values():
+        if isinstance(solver, SourceReadingSolver):
+            solver.read_sources()
 
 
 class _SolverWarnings:

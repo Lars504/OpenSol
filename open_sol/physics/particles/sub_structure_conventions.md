@@ -22,8 +22,10 @@ feature texts in definition.py.
   `ChargedParticlePhysics._sources`.
 - The 3D digest is the sampler's `fingerprint()` (computed once per source solve: the source keeps the sampler until
   its next solve / restore), so reads stay cheap; the 2D digests hash the coefficient vectors per read.
-- No study hook: every read (step, fields, scalars, results) digests the source fields and re-traces on a change
-  (`_ensure`), so the trace never depends on the runner order. step() traces only once every source has
+- Every read (step, fields, scalars, results) digests the source fields and re-traces on a change (`_ensure`), so the
+  trace never depends on the solve order (physics without couplings may step before their sources). The study's hook
+  `read_sources` (`solver_hooks.SourceReadingSolver`) traces after the last solve: a warning appended by a later read
+  never reaches the log and summary. step() traces only once every source has
   `n_solves > 0`; results raise before that, fields / scalars stay empty. A source must live on the same domain
   object (same mesh), same geometry (planar / axisymmetric), azimuthal order 0, no moving mesh (checked at the trace).
 - The infinite-element layers of the sources (their `infinite_elements` features, read at create) and the PML ring

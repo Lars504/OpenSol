@@ -2,11 +2,13 @@
 electrostatics / electric_currents physics and the B of a magnetostatics (triangles) / magnetostatics_3d (tetrahedra)
 physics on the same mesh, released at points or from boundaries, stopped or reflected where they leave the free
 elements (window, obstacles, infinite-element layers); MeshParticleFields is the tracer's field / wall provider. One
-trace per changed source field: in step() once the sources are solved, else on read (digest of the source fields).
+trace per changed source field: in step() once the sources are solved, at the end of the study's solve
+(read_sources), else on read (digest of the source fields).
 Host numpy; the display fields per element on the domain's array module."""
-# Source reads: the stationary study steps physics in runner order and has no hook for two sources (BiasedSolver takes
-# one), so every read (fields, scalars, results, step) compares a digest of the source fields with the traced one and
-# re-traces on a change; step() traces only once every source has solved (n_solves > 0).
+# Source reads: a study may step this physics before its sources (without couplings their order is free), so every read
+# (fields, scalars, results, step) compares a digest of the source fields with the traced one and re-traces on a change;
+# step() traces only once every source has solved (n_solves > 0). The studies call read_sources() after the last solve
+# (solver_hooks.SourceReadingSolver), so the trace's warnings reach the log.
 import hashlib
 import math
 import time
@@ -424,6 +426,10 @@ class ChargedParticlePhysics(PhysicsSolver):
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """A trace when every source has solved and its field changed since the last trace (module header)."""
+        self._ensure(required=False)
+
+    def read_sources(self) -> None:
+        """SourceReadingSolver: the trace of the sources' latest solves (module header)."""
         self._ensure(required=False)
 
     def dt_limit(self) -> float:

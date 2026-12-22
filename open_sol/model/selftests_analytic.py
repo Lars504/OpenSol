@@ -1033,8 +1033,9 @@ ANALYTIC_SELFTEST_CASES = (
                     'times hold each edge exactly once; fixed BDF2 steps of T / 12 of an R-L (1 mH, 10 ohm fake field '
                     'port) over 4 periods restart at each of the 8 edges and stay within 1.5 % of the piecewise '
                     'exponential current, for the switch (1 mohm / 10 ohm) and for the 0 / 1 V source with the step '
-                    'ends on the edges and 1e-10 (relative) past and before them, with at most 4 distinct c0 / dt '
-                    '(operator factorisations). '
+                    'ends on the edges and 1e-10 (relative) past and before them. Distinct c0 / dt (operator '
+                    'factorisations): 2 (backward Euler 1 / h, BDF2 1.5 / h); 5 with the ends past the edges, whose '
+                    'first step exceeds max_step = h and is split in halves (2 / h, 3 / h, then (5 / 3) / h). '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_step_end_edges'),

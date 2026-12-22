@@ -792,22 +792,24 @@ def check_circuit_step_end_edges(add):
         add(f'windows_hold_each_{label}_edge_once', count == 2 * periods, count, expected=2 * periods)
 
     # the sub-step loop: a restart at every edge and the exact piecewise-exponential current, with the step ends on
-    # the edges, a hair past them (the end must still read the old level) and a hair before them; the edges must not
-    # vary c0 / dt (backward Euler and BDF2 at one step length, each maybe on two sides of a rounding boundary)
+    # the edges, a hair past them (the end must still read the old level) and a hair before them. The edges must not
+    # vary c0 / dt: 1 / h (backward Euler after an edge) and 1.5 / h (BDF2). Ends a hair past the edges make the
+    # first step longer than max_step = h, so it is split in two halves: 2 / h, 3 / h and, for the ratio 2 after
+    # them, (5 / 3) / h come once each
     periods = 4
     edges = (np.arange(2 * periods) + 0.5) * 0.5 * _EDGE_PERIOD
     on_off = (_EDGE_RESISTANCE + 10.0, _EDGE_RESISTANCE + 1e-3)
-    for label, netlist, offset, voltages, resistances in (
-            ('switch', _SWITCH_EDGES, 0.0, (1.0, 1.0), on_off),
-            ('source', _SOURCE_EDGES, 0.0, (0.0, 1.0), (_EDGE_RESISTANCE,) * 2),
-            ('source_before_end', _SOURCE_EDGES, 1e-10, (0.0, 1.0), (_EDGE_RESISTANCE,) * 2),
-            ('source_after_end', _SOURCE_EDGES, -1e-10, (0.0, 1.0), (_EDGE_RESISTANCE,) * 2)):
+    for label, netlist, offset, operators, voltages, resistances in (
+            ('switch', _SWITCH_EDGES, 0.0, 2, (1.0, 1.0), on_off),
+            ('source', _SOURCE_EDGES, 0.0, 2, (0.0, 1.0), (_EDGE_RESISTANCE,) * 2),
+            ('source_before_end', _SOURCE_EDGES, 1e-10, 5, (0.0, 1.0), (_EDGE_RESISTANCE,) * 2),
+            ('source_after_end', _SOURCE_EDGES, -1e-10, 2, (0.0, 1.0), (_EDGE_RESISTANCE,) * 2)):
         stepper = _edge_stepper(netlist, label)
         for n in range(1, periods * _EDGE_STEPS + 1):
             stepper._run_sub_steps(stepper.controller, n * step * (1.0 + offset))
         restarts = stepper.controller.restarts
         add(f'{label}_restarts', restarts == edges.size, restarts, expected=int(edges.size))
-        add(f'{label}_operators', len(stepper.operators) <= 4, len(stepper.operators), most=4)
+        add(f'{label}_operators', len(stepper.operators) == operators, len(stepper.operators), expected=operators)
         times, current, _ = stepper.circuit.series('I(L1)')
         error = _relative_max(current, _edge_current(np.asarray(times), edges, voltages, resistances))
         add(f'{label}_current', error <= _STEP_END_RTOL, error, tolerance=_STEP_END_RTOL, steps=stepper.n_steps)

@@ -311,8 +311,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   `solver_hooks.PhysicsDriveSolver`, the physics it reads a `DriveOpticsSolver`; magnetic AC small signal:
   `BiasedSolver.bind_bias` after the stationary study solved its `MagneticBiasSource` group first), never in its apply:
   build order is not solve order. Such a read is no coupling (coupling sub file "Not a coupling"). The one exception,
-  charged_particle_tracing, reads its sources lazily on every read and re-traces when their fields' digest changed
-  (particles sub file "Sources"), never in its apply either.
+  charged_particle_tracing, reads its sources lazily on every read and re-traces when their fields' digest changed,
+  at the latest in `solver_hooks.SourceReadingSolver.read_sources` at the end of the study's solve (particles sub file
+  "Sources"), never in its apply either.
 - A type solving on several mesh kinds (one solver class per kind) keeps the rules every kind follows as module
   functions of its tensor `solver.py` that the element solvers call, never a copy (potential / heat sub files).
 - A refusal of a model that could still be computed goes through `core.model_check` (`ModelCheck.refuse`, in
@@ -655,7 +656,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   co-energy, external circuit), magnetic_fields_h_transient_3d (3D H formulation: transport currents of crossing
   conductors, their external circuit through the held boundary, mirror planes, periodic / sector conditions on the
   free set), self-tests.
-- `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (no study hook),
+- `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (on every read and by the hook `read_sources`),
   free space and walls (no thin walls), weights and space charge, estimates.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries, tabulated

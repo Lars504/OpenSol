@@ -241,6 +241,15 @@ class RerunSolver(Protocol):
 
 
 @runtime_checkable
+class SourceReadingSolver(Protocol):
+    """Optional (stationary and time-dependent solves): a physics that reads the solved state of other physics lazily,
+    outside the couplings (charged_particle_tracing). read_sources() brings it up to date with their latest solves,
+    without work when it is; called after the last sweep / step of every physics and before the study's last look at
+    runtime_warnings, since the physics may have stepped before its sources (their order is free)."""
+    def read_sources(self): ...
+
+
+@runtime_checkable
 class ErrorIndicatorSolver(Protocol):
     """Optional (StudySpec.adaptation): the solver's own refinement indicator, eta^2 parts (2, *window) on a tensor
     mesh, (n_elements,) on triangles (the only source there: no interpolation fallback). It wins over
