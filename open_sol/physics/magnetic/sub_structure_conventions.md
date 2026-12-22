@@ -855,7 +855,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   stop's value bitwise: contact is derived from (theta, speed), there is no contact flag). Everything BandTravel holds
   is in the band's coordinates (phase, F / k). theta(T_em) must stay continuous within angle_tolerance: that sets the
   rest rule of small rebounds. `has_travel` (raw spec values) decides alike for the solver keywords and the scalar
-  names. The 3D rotors (RigidRotor) have neither.
+  names. The 3D sliding rotor shares all of it (`RigidRotor.travel`, below); a dynamic moving_conductor has neither.
 - Energy bookkeeping (`_finish_step`, scalars input_energy / magnetic_energy / hysteresis_energy / eddy_energy /
   numerical_dissipation / energy_balance_error, band _mechanical_work): exact up to the solve residual for either
   scheme, because dA . R(A_n+1) = 0 on the free rows. Input = coil, applied-face, conductor (dt v I) and held external
@@ -1296,6 +1296,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     `motion_iterations` counts them. Not adaptive dt (cannot land on step ends, unbounded at standstill). The cache
     holds `period + 1` positions. Kinetic energy is outside the field balance: `<name>_motion_dissipation` =
     `RigidRotor.rest(tie work)`.
+  - End stops / return spring of the dynamic rotor (`RigidRotor.set_travel`, `band_travel.mover_travel`, settings and
+    texts of `definition_band_travel`; whole machine, angles from the drawn position): `motion_after` returns the
+    `commit` arguments (theta, omega, TravelStep or None), with travel from `BandTravel.advance`; without it every path
+    is the backward Euler one. An impact is located inside the step, never by a shorter field step. The search stays on
+    `reachable()` (`positions_between`: within half a pitch of the travel; also the size of the operator cache and of
+    the estimates), starts from the motion under the committed torque and, between neighbours, solves for the share of
+    the interpolated torque (`motion_between`: theta is not linear in the torque at a stop). theta is on the stop
+    bitwise, the field on the nearest position: a stop off the multiples of the pitch only warns. In an interpolated
+    step the reaction belongs to the interpolated torque, `<name>_torque` to the field's position.
   - External circuit (prescribed rotor only): the sub-step loop takes exactly one sub-step per time_step, so every
     coupled solve stands on a mesh position (`locked` in `_attempt` stays the last guard). Circuit corners on step
     ends restart as usual; a corner (`_sub_step_breakpoints`) or voltage-controlled crossing (`_sub_step_event`)

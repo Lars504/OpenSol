@@ -538,7 +538,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._slide_matrix = None
         self._slide_bodies = ()      # Lorentz body indices inside the rotor (their totals turned to the lab)
         self._slide_reaction = None  # tie reaction on the surface dofs at the committed step (the trapezoid work)
-        self._slide_pending = None   # (mesh position, angle [rad], speed [rad/s]) of the step being solved
+        self._slide_pending = None   # (mesh position, angle [rad], speed [rad/s]; dynamic: + TravelStep or None) of
+                                     # the step being solved
         self._slide_per_step = 0     # segments per step of a prescribed rotor
         self._slide_distinct = 0     # rotor positions a run visits (_bind_sliding)
         self._slide_scale = None     # scale_key(c0 / dt) of the steps between restarts (_recurring_operator)
@@ -949,7 +950,9 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 values.update({f'{sliding.name}_kinetic_energy': mechanics.kinetic_energy,
                                f'{sliding.name}_friction_energy': mechanics.friction_energy,
                                f'{sliding.name}_load_energy': mechanics.load_energy,
-                               f'{sliding.name}_motion_dissipation': mechanics.rest(factor * sliding.work)})
+                               f'{sliding.name}_motion_dissipation': mechanics.rest(factor * sliding.work),
+                               **{f'{sliding.name}_{key}': value
+                                  for key, value in mechanics.travel_scalars().items()}})
         for coil in self.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
                            f'{coil.name}_flux_linkage': coil.terminal_flux_linkage})
@@ -1225,7 +1228,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
 
     def add_sliding_interface(self, name, mask, axis='z', centre=(0.0, 0.0, 0.0), segments=24, speed=0.0,
                               initial_angle=0.0, cache_factors=True, motion='prescribed', inertia=None, damping=0.0,
-                              load=None, max_iterations=20) -> SlidingInterface3D:
+                              load=None, max_iterations=20, travel=None) -> SlidingInterface3D:
         """Rotor on the masked window elements turning rigidly about axis 'x' / 'y' / 'z' through centre [m] from
         initial_angle [deg] (sliding3d: the rotor-side copies of the sliding-surface dofs tied per rotor position,
         rotor eddy currents in the rotor frame). The surface (the faces between the rotor and the other solved
@@ -1235,11 +1238,14 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         nearest mesh position (SlidingInterface3D.locked). motion 'dynamic': speed is the initial speed, J d
         omega/dt = T_em - load(t, omega, theta) - damping omega (inertia [kg m^2] > 0, damping [N m s] >= 0, load ->
         [N m], whole machine; moving_band.RigidRotor), the field's rotor on the mesh position nearest the integrated
-        angle (sliding3d header; at most max_iterations trial positions per step). cache_factors: a linear model keeps
-        one factor per distinct rotor position (prescribed: period / gcd(segments per step, period), + 1 for the
-        backward-Euler first step; dynamic: the period + 1; host back ends), else refactorises each step. An external
-        circuit beside a prescribed rotor steps with it over whole time_steps (sliding3d header; refused beside a
-        dynamic one and with adaptive_time_step). One per physics, before the first step; refused at the build:
+        angle (sliding3d header; at most max_iterations trial positions per step). travel (dynamic only): the settings
+        of end stops and a return spring (band_travel.mover_travel: lower_stop / upper_stop [deg], restitution,
+        spring_stiffness [N m/rad], spring_preload [N m]; angles from the drawn position), None: neither.
+        cache_factors: a linear model keeps one factor per distinct rotor position (prescribed: period / gcd(segments
+        per step, period), + 1 for the backward-Euler first step; dynamic: the period, at most the positions between
+        its stops, + 1; host back ends), else refactorises each step. An external circuit beside a prescribed rotor
+        steps with it over whole time_steps (sliding3d header; refused beside a dynamic one and with
+        adaptive_time_step). One per physics, before the first step; refused at the build:
         external fields, thin layers / impedance boundaries, a moving conductor in the rotor, mirror planes not normal
         to the axis, infinite elements touching the rotor, a non-air element at the surface, a coil winding on both
         sides."""
@@ -1261,6 +1267,11 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         if motion == 'dynamic':
             mechanics = RigidRotor(f"{label}: sliding interface '{name}'", inertia, damping, load,
                                    math.radians(float(initial_angle)), float(speed) * 2.0 * math.pi / 60.0)
+            if travel is not None:
+                mechanics.set_travel(initial_angle, **travel)
+        elif travel is not None:
+            raise ValueError(f"{label}: sliding interface '{name}': end stops and a return spring act on motion "
+                             "'dynamic' only")
         sliding = SlidingInterface3D(name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window,
                                      AXES.index(axis), centre, segments, float(speed), float(initial_angle),
                                      bool(cache_factors), motion, mechanics, int(max_iterations))
@@ -2281,8 +2292,11 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             self._slide_coils = set()
             self._dofs_split()
             sliding.bind_torque(self.dofs)
-            distinct = (sliding.period if sliding.dynamic else
-                        sliding.period // math.gcd(self._slide_per_step % sliding.period, sliding.period))
+            if sliding.dynamic:   # end stops: only the positions between them
+                first, last = sliding.reachable()
+                distinct = int(min(sliding.period, last - first + 1))
+            else:
+                distinct = sliding.period // math.gcd(self._slide_per_step % sliding.period, sliding.period)
             self._operator_cache.clear(keep=self._factor)
             self._operator_cache = OperatorCache(max(distinct + 1, OPERATOR_CACHE_SIZE))
             self._slide_distinct = distinct
@@ -2369,11 +2383,15 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         accepted position (a torque too stiff for the pitch) interpolates the torque linearly between them for the
         motion and puts the field on the neighbour nearest the resulting angle. RuntimeError after max_iterations
         trial positions or when r is not decreasing across the tried positions (a step too long for the torque's
-        angle stiffness: reduce time_step)."""
+        angle stiffness: reduce time_step). End stops or a return spring (mechanics.travel): theta(T_em) is the motion
+        flown between impacts (band_travel), the proposals start from it under the committed torque, stay on the
+        positions the stops leave (reachable: r > -1/2 at the first, < 1/2 at the last) and bisect where the secant
+        leaves the bracket (r is kinked at impacts); motion_between interpolates between neighbours."""
         sliding, label = self._sliding, self._label()
         mechanics, pitch = sliding.mechanics, sliding.pitch
+        first, last = sliding.reachable()
         factor = self.window_mirror_factor
-        tried = {}   # position -> (whole-machine torque, omega, r)
+        tried = {}   # position -> (whole-machine torque, motion (theta, omega, TravelStep or None), r)
         attempt, solved = None, None
 
         def evaluate(whole):
@@ -2383,11 +2401,15 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             attempt, solved = self._attempt(time, dt, dt_previous, position=whole), whole
             self._motion_iterations += 1
             torque = factor * sliding.torque_at(self._full(attempt.state))
-            omega = mechanics.speed_after(time, dt, torque)
-            tried[whole] = (torque, omega, (mechanics.theta + dt * omega) / pitch - whole)
+            motion = mechanics.motion_after(time, dt, torque)
+            tried[whole] = (torque, motion, motion[0] / pitch - whole)
             return tried[whole][2]
 
-        whole = int(round((mechanics.theta + dt * mechanics.omega) / pitch))
+        if mechanics.travel is None:
+            whole = int(round((mechanics.theta + dt * mechanics.omega) / pitch))
+        else:
+            whole = int(min(max(round(mechanics.motion_after(time, dt, factor * sliding.torque)[0] / pitch), first),
+                            last))
         lower = upper = previous = chosen = None
         for _ in range(sliding.max_iterations):
             residual = evaluate(whole)
@@ -2413,6 +2435,10 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             proposal = int(round(proposal))
             if proposal == whole:
                 proposal += 1 if residual > 0.0 else -1
+            if mechanics.travel is not None:
+                if lower is not None and upper is not None and not lower < proposal < upper:
+                    proposal = (lower + upper) // 2
+                proposal = int(min(max(proposal, first), last))
             if lower is not None:
                 proposal = max(proposal, lower + 1)
             if upper is not None:
@@ -2423,16 +2449,19 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                                f'{time:.9g} s within {sliding.max_iterations} trial positions ({sorted(tried)}): '
                                'raise motion_max_iterations or reduce time_step')
         if chosen is not None:
-            _, omega, _ = tried[chosen]
+            motion = tried[chosen][1]
         else:   # neighbours lower, lower + 1 bracket the root: the torque between them, linear in the angle
             torque_low, _, residual_low = tried[lower]
             torque_up, _, residual_up = tried[upper]
-            share = residual_low / (residual_low - residual_up)
-            omega = mechanics.speed_after(time, dt, torque_low + share * (torque_up - torque_low))
-            chosen = min(max(int(round((mechanics.theta + dt * omega) / pitch)), lower), upper)
+            if mechanics.travel is None:
+                share = residual_low / (residual_low - residual_up)
+                motion = mechanics.motion_after(time, dt, torque_low + share * (torque_up - torque_low))
+            else:
+                motion = sliding.motion_between(time, dt, lower, (torque_low, residual_low), (torque_up, residual_up))
+            chosen = min(max(int(round(motion[0] / pitch)), lower), upper)
         if chosen != solved:
             evaluate(chosen)
-        self._slide_pending = (chosen, mechanics.theta + dt * omega, omega)
+        self._slide_pending = (chosen, *motion)
         self._accept(attempt)
 
     @property
@@ -3264,7 +3293,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 if position is None:
                     raise RuntimeError(f"{self._label()}: sliding interface '{sliding.name}' is dynamic: its steps "
                                        'go through _turning_step')
-                self._slide_pending = None   # (whole, theta, omega): _turning_step sets the accepted one
+                self._slide_pending = None   # _turning_step sets the accepted one
             else:
                 position = sliding.locked(time, self._label(), model_check_of(self.domain))
                 self._slide_pending = (position, math.radians(sliding.angle(time)),

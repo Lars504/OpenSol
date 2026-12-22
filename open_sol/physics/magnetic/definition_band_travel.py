@@ -1,6 +1,7 @@
 """End stops and return spring of a dynamic moving band in the model layer (moving_band, linear_moving_band of
-magnetic_fields_transient; mechanics: band_travel.py): their Params, validation, solver keywords, scalar names, result
-entries and texts, for the angle of a rotor and the displacement of a linear mover."""
+magnetic_fields_transient, sliding_interface of magnetic_fields_transient_3d; mechanics: band_travel.py): their Params,
+validation, solver keywords, scalar names, result entries and texts, for the angle of a rotor and the displacement of a
+linear mover."""
 from ...model.schema import Issue, Param
 from .band_travel import travel_problems
 
@@ -9,14 +10,18 @@ _KEYS = ('lower_stop', 'upper_stop', 'restitution', 'spring_stiffness', 'spring_
 _NONE = (None, 0, 0.0, '0', '0.0')   # raw values that ask for nothing
 
 
-def travel_params(linear) -> tuple:
-    """The Params of _KEYS: positions [m] and forces of a linear mover, else angles [deg] and torques."""
+def travel_params(linear, about_axis=False) -> tuple:
+    """The Params of _KEYS: positions [m] and forces of a linear mover, else angles [deg] and torques; about_axis: a 3D
+    rotor (its sense of rotation named by its axis, no angle_tolerance Param)."""
     place, unit, force_unit, stiffness_unit = (('position', 'm', 'N', 'N/m') if linear
                                                else ('angle', 'deg', 'N m', 'N m/rad'))
     force, load, coordinate = ('force', 'load_force', 'x') if linear else ('torque', 'load_torque', 'theta')
     what, plus, minus = (('mover', '+direction', '-direction') if linear
                          else ('rotor', 'counter-clockwise', 'clockwise'))
     whole = 'for the same length and thickness as the mass' if linear else 'of the whole rotor'
+    rest = f'the {place}_tolerance'
+    if about_axis:
+        plus, minus, rest = 'positive rotation about +axis', 'negative rotation about +axis', '1e-10 rad'
     return (
         Param('lower_stop', 'float', None, label='Lower end stop', unit=unit, optional=True, visible_if=_VISIBLE,
               help=f'Smallest {place} of the {what} (counted from the meshed place, as the initial {place}): an impact '
@@ -31,8 +36,7 @@ def travel_params(linear) -> tuple:
         Param('restitution', 'float', 0.0, label='Bounce at the stops', unit='1', min=0.0, max=1.0,
               visible_if=_VISIBLE,
               help='Coefficient of restitution e of both stops: speed after an impact = -e x speed before, loss (1 - '
-                   'e^2) x kinetic energy; 0 = no bounce, 1 = elastic. Rebounds smaller than the '
-                   f'{place}_tolerance end in rest.',
+                   f'e^2) x kinetic energy; 0 = no bounce, 1 = elastic. Rebounds smaller than {rest} end in rest.',
               tip='Rebound speed divided by impact speed.\n\n- 0: stays on the stop\n- 1: bounces back without loss'),
         Param('spring_stiffness', 'float', 0.0, label='Return spring stiffness', unit=stiffness_unit, min=0.0,
               visible_if=_VISIBLE,
@@ -59,8 +63,8 @@ def has_travel(feature) -> bool:
 
 
 def travel_keywords(feature, values) -> dict:
-    """{'travel': the solver's keyword (moving_band.MovingBand._set_travel)} of a band with stops or a spring, else
-    {}."""
+    """{'travel': the solver's keyword (the settings of band_travel.mover_travel)} of a band with stops or a spring,
+    else {}."""
     return {'travel': {key: values[key] for key in _KEYS}} if has_travel(feature) else {}
 
 

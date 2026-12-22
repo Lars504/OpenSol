@@ -27,6 +27,10 @@ rotor position).
   period: k_e against the flux linkage of the closed-form field int T . B dV, psi_d against k_e, and with q-axis
   currents (phased from that closed form) torque_dq against (3/2) k_e I and the Maxwell-stress mean torque (less the
   open-circuit mean) against torque_dq.
+- End stops and return spring of a dynamic rotor (coarse half model, linear elements). Without a magnet (zero field,
+  zero torque): the free oscillation about the spring's centre and one rebound from a stop between two mesh positions
+  in closed form, a restored state, the reported scalars. With the magnets: the rotor pulled onto a stop off the mesh
+  positions, held there against the spring by the torque of the whole machine.
 - External circuit: the coil of the machine case fed by a voltage source of a netlist against the same coil with its
   own voltage drive (both a Schur complement on the step operator, one through the circuit's port columns and cached
   responses, one through the solver's), with a salient rotor, so a port response kept from another position shows; three
@@ -42,6 +46,7 @@ import numpy as np
 from ...core.constants import MU0
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks
+from ...model.spec import FeatureSpec
 
 _MM = 1e-3
 _RADII = tuple(value * _MM for value in (0.0, 5.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 25.0))
@@ -67,6 +72,17 @@ _UNSPLIT_TOLERANCE = 1e-7               # re-tied against un-split B: one discre
 _TIE_POSITIONS = (1, 5, 7, 8, 13)       # of 2 x 8: wrapped faces from 1 on, 8 = one whole sector (sign -1)
 _TIE_TOLERANCE = 1e-12                  # x the largest dof: exactly represented fields, rotated coordinates
 _INERTIA = 3e-6                         # kg m^2: the pendulum swings ~3 pitches in _STEPS steps from 45 deg
+# end stops and return spring on the 16 segments of the quadratic half model (pitch 22.5 deg), linear elements
+_TR_INERTIA, _TR_TURN = 1e-5, 0.7       # kg m^2, rad of the free oscillation per step
+_TR_START, _TR_CENTRE = 45.0, 11.25     # deg: start at rest, the spring's equilibrium angle
+_TR_STOPS = (-5.625, 60.0)              # deg: the lower one half an amplitude below the centre: hit at 2 pi / 3 rad
+_TR_RESTITUTION, _TR_STEPS = 0.6, 8     # one impact, the next one 9.7 steps after the start
+_TR_REACHED = (0, 3)                    # mesh positions beside the stops
+_TR_TOLERANCE = 1e-2                    # of the amplitude and of the impact loss: 4e-4 x the 5.6 rad turned
+_TR_ENERGY = 1e-3                       # of the oscillator's energy: 7.4e-7 per 0.1 rad flight, 4e-5
+_TR_LIGHT, _TR_BIAS = 2e-8, -0.03       # kg m^2, N m: the magnet torque (~ -0.1 N m) reaches the stop in one step
+_TR_HOLD = 30.0                         # deg: a third of a pitch above mesh position 1
+_TR_EXACT = 1e-8                        # constant torque: exact motion
 # machine outputs: 24 cells (three coils 8 cells = 120 deg apart, sides 6 cells = 90 deg apart), three segments per step
 _MACHINE_SEGMENTS = 24
 _MACHINE_RADII = tuple(value * _MM for value in (0.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 25.0))   # no stator ring
@@ -121,9 +137,9 @@ def _diagonal(mesh) -> float:
 
 
 def _physics(mesh, properties, half=False, segments=_SEGMENTS, speed=_SPEED, initial_angle=0.0, gauge_window=None,
-             discretization='linear', sliding=True):
+             discretization='linear', sliding=True, **motion):
     """An unfinalised MagneticTransientFEMPhysics3D with the rotor (centroids inside the sliding radius; sliding
-    False: none, the plain mesh).
+    False: none, the plain mesh; motion: further add_sliding_interface keywords).
     gauge_window: a mesh whose window diagonal L sets the gauge mass (alpha ~ gauge / L^2; default this mesh's), so
     the half model's B matches the full one's to round-off."""
     from ...fem.domain3d import TetrahedronDomain
@@ -141,7 +157,8 @@ def _physics(mesh, properties, half=False, segments=_SEGMENTS, speed=_SPEED, ini
             mesh.window))
     if sliding:
         rotor = _polar(mesh.centroids())[0] < _SLIDING
-        physics.add_sliding_interface('rotor', rotor, 'z', (0.0, 0.0, 0.0), segments, speed, initial_angle)
+        physics.add_sliding_interface('rotor', rotor, 'z', (0.0, 0.0, 0.0), segments, speed, initial_angle,
+                                      **motion)
     return physics
 
 
@@ -430,6 +447,92 @@ def _check_dynamic(_):
     return checks.result(angles=list(sliding.angles), speeds=list(sliding.speeds), torque_amplitude=amplitude)
 
 
+def _spring_angle(phase) -> float:
+    """Closed form [rad] of the travel run: released at _TR_START about _TR_CENTRE, amplitude A, to the lower stop at
+    -A / 2 (phase 2 pi / 3, speed -A w sqrt(3) / 2), rebound with e x that speed; before the second impact."""
+    centre, amplitude = math.radians(_TR_CENTRE), math.radians(_TR_START - _TR_CENTRE)
+    impact = 2.0 * math.pi / 3.0
+    if phase <= impact:
+        return centre + amplitude * math.cos(phase)
+    phase -= impact
+    return centre + amplitude * (-0.5 * math.cos(phase) + _TR_RESTITUTION * math.sqrt(0.75) * math.sin(phase))
+
+
+def _check_travel(_):
+    """End stops and return spring: the motion alone (zero field), then held on a stop by the magnets' torque."""
+    from .definition_band_travel import travel_issues
+    from .definition_sliding3d import sliding_scalar_suffixes
+    mesh = _quadratic_half_mesh()
+    rate = _TR_TURN / _STEP   # rad/s
+    stiffness = _TR_INERTIA * rate ** 2
+    travel = {'lower_stop': _TR_STOPS[0], 'upper_stop': _TR_STOPS[1], 'restitution': _TR_RESTITUTION,
+              'spring_stiffness': stiffness, 'spring_preload': -stiffness * math.radians(_TR_CENTRE)}
+    setup = {'half': True, 'segments': _QUADRATIC_SEGMENTS, 'speed': 0.0, 'initial_angle': _TR_START}
+    empty = _properties(mesh, ring=False)
+    empty['remanence_x'] = np.zeros_like(empty['remanence_x'])
+    physics = _physics(mesh, empty, motion='dynamic', inertia=_TR_INERTIA, travel=travel, **setup)
+    physics.finalize()
+    sliding = physics._sliding
+    checks = SubChecks()
+    checks.add('reachable_positions', sliding.reachable() == _TR_REACHED, list(sliding.reachable()))
+    offset, saved = 0.0, None
+    for index in range(_TR_STEPS):
+        if index == 2:   # before the step of the impact
+            saved = physics.solution_state()
+        physics.step(index * _STEP, _STEP)
+        offset = max(offset, abs(sliding.field_angle - sliding.theta) / sliding.pitch)
+    amplitude = math.radians(_TR_START - _TR_CENTRE)
+    exact = [_spring_angle(_TR_TURN * (index + 1)) for index in range(_TR_STEPS)]
+    checks.add_error('oscillation', float(np.abs(np.radians(sliding.angles) - exact).max()) / amplitude,
+                     _TR_TOLERANCE, angles=list(sliding.angles))
+    checks.add_bound('field_within_half_pitch', offset, 0.5 + 1e-9)
+    checks.add('one_solve_per_step', physics.work_counters().get('motion_iterations') == _TR_STEPS,
+               physics.work_counters().get('motion_iterations'))
+    energy = 0.5 * stiffness * amplitude ** 2
+    scalars = physics.scalars()
+    checks.add('impacts', scalars['rotor_impacts'] == 1.0, scalars['rotor_impacts'])
+    checks.add_relative('impact_loss', scalars['rotor_impact_loss'], 0.75 * (1.0 - _TR_RESTITUTION ** 2) * energy,
+                        _TR_TOLERANCE)
+    checks.add_error('motion_balance', abs(scalars['rotor_motion_dissipation']) / energy, _TR_ENERGY)
+    end = sliding.state()
+    physics.restore_solution(saved)
+    for index in range(2, _TR_STEPS):
+        physics.step(index * _STEP, _STEP)
+    checks.add('restored', sliding.state() == end and len(sliding.contacts) == _TR_STEPS, len(sliding.contacts))
+    params = {'motion': 'dynamic', 'initial_angle': _TR_START, **travel}
+    feature = FeatureSpec('rotor', 'sliding_interface', [], params)
+    checks.add('scalar_names', all(f'rotor_{name}' in scalars for name in sliding_scalar_suffixes(feature)))
+    checks.add('validation_sound', not travel_issues('', feature, params, False))
+    checks.add('validation_start_outside', [issue.level for issue in travel_issues(
+        '', feature, {**params, 'initial_angle': 67.5}, False)] == ['error'])
+
+    physics = _physics(mesh, _properties(mesh, ring=True), motion='dynamic', inertia=_TR_LIGHT,
+                       travel={'lower_stop': _TR_HOLD, 'spring_preload': _TR_BIAS}, **setup)
+    physics.finalize()
+    sliding, trials, records = physics._sliding, [], []
+    for index in range(3):
+        physics.step(index * _STEP, _STEP)
+        trials.append(physics.work_counters()['motion_iterations'])
+        records.append(physics.scalars())
+    turned = math.radians(_TR_HOLD - _TR_START)
+    checks.add_error('held_angle', max(abs(values['rotor_angle'] - _TR_HOLD) for values in records), 1e-12)
+    checks.add('held_field_position', sliding.whole == 1, sliding.whole)
+    checks.add('one_solve_per_held_step', trials[2] - trials[0] == 2, trials)
+    checks.add_error('contact_torque', max(abs(values['rotor_contact_torque'] + values['rotor_torque'] - _TR_BIAS)
+                                           for values in records) / abs(_TR_BIAS), _TR_EXACT,
+                     contact=records[-1]['rotor_contact_torque'], torque=records[-1]['rotor_torque'])
+    checks.add('contact_pushes_up', records[-1]['rotor_contact_torque'] > 0.0)
+    checks.add_relative('held_impact_loss', records[-1]['rotor_impact_loss'],
+                        (records[0]['rotor_torque'] - _TR_BIAS) * turned, _TR_EXACT)
+    checks.add_error('held_field_balance', abs(records[-1]['energy_balance_error']) / abs(records[-1]['energy']),
+                     _BALANCE_TOLERANCE)
+    for name, wrong in (('prescribed', {'travel': travel}),
+                        ('start_outside', {'motion': 'dynamic', 'inertia': _TR_INERTIA,
+                                           'travel': {'lower_stop': _TR_START + 1.0}})):
+        checks.add_raises(f'refused_{name}', lambda wrong=wrong: _physics(mesh, empty, **setup, **wrong))
+    return checks.result(elements=int(mesh.n_elements), trials=trials)
+
+
 def _machine_mesh():
     from ...fem.prism_layers import polar_prism_mesh
     return polar_prism_mesh(_MACHINE_RADII, _MACHINE_SEGMENTS, _MACHINE_Z)
@@ -623,6 +726,19 @@ TRANSIENT_3D_SLIDING_CASES = (
             f'change against dt / J x the closed-form torque at the integrated angle ({_TORQUE_TOLERANCE:g} + '
             f'pitch / 2 of the full torque\'s change), the swing back towards 0, the field balance. {_NOTE}'),
         specs=lambda: {}, check=_check_dynamic, max_wall_time=120.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_travel',
+        label='Magnetic fields transient 3D: end stops and return spring of a sliding rotor',
+        description=(
+            f'CPU, scripted: the 180 deg antiperiodic half slab of the quadratic case ({_QUADRATIC_SEGMENTS} segments) '
+            f'on linear elements. Without magnets a rotor on a return spring, released {_TR_START - _TR_CENTRE:g} deg '
+            f'from its equilibrium, {_TR_TURN:g} rad of the oscillation per step: the angle against the closed form '
+            f'through one rebound (restitution {_TR_RESTITUTION:g}) from a stop between two mesh positions '
+            f'({_TR_TOLERANCE:g} of the amplitude), its loss, the energy balance of the motion ({_TR_ENERGY:g}), one '
+            'field solve per step, the same end after a restored state. With the PM rotor and stator ring pulled onto '
+            f'a stop at {_TR_HOLD:g} deg in the first step: the stop\'s reaction = spring - whole-machine field '
+            f'torque, the impact loss = their work ({_TR_EXACT:g}), one field solve per held step. Refusals.'),
+        specs=lambda: {}, check=_check_travel, max_wall_time=60.0),
     SelfTestCase(
         name='magnetic_transient_3d_sliding_machine_outputs',
         label='Magnetic fields transient 3D: machine outputs of a PM rotor with three stator coils',

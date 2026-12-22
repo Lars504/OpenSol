@@ -44,7 +44,16 @@ angle) and the remainder is carried in theta. The solver searches m per step (Ma
 _turning_step: one field solve per trial position, bracketing the root of r(m) = theta(T_em(m)) / pitch - m); where no
 position is consistent (|r| > 1/2 on both neighbours of the root: a stiff torque) the torque is interpolated linearly
 between them. Not chosen: an adapted dt = pitch / omega (each step exactly one segment) cannot land on the runner's
-step ends (fields belong to t + dt) and is unbounded at standstill. Host numpy, scipy inside functions."""
+step ends (fields belong to t + dt) and is unbounded at standstill.
+
+End stops and a return spring of a dynamic rotor (RigidRotor.travel, band_travel): the motion of the step under the
+torque of a trial position is flown between its impacts instead of by backward Euler, so an impact is located inside
+the step and the field is solved at the step end only; r(m) above keeps its form with that theta(T_em(m)), confined to
+the stops. Only the positions within half a pitch of a place between the stops can satisfy it (reachable): the search
+stays there. theta and the reaction on a stop are exact, the field stands on the position nearest it: a stop off the
+mesh positions holds with the torque of a rotor up to half a pitch away. Between two neighbours theta is not linear in
+the torque (it stops, rebounds): the share of the interpolated torque is solved for (motion_between; host arithmetic,
+no field solve). Host numpy, scipy inside functions."""
 import math
 from dataclasses import dataclass, field
 
@@ -57,12 +66,14 @@ from ...fem.elements3d import LOCAL_FACES, REFERENCE_VERTICES_3D
 from ...fem.interface_layers import InterfaceSplit
 from ...fem.periodic_constraints import SymmetryMap, nedelec_face_ties
 from ...fem.quadrature3d import triangle_face_rule
+from .band_travel import bracketed_root, positions_between
 from .moving_band import RigidRotor
 
 STEP_LOCK_TOLERANCE = 1e-6     # |theta / pitch - integer| below which a step end is a mesh position
 CURL_FREE_TOLERANCE = 1e-6     # relative residual of G psi = T on a side's edges (drive_off_side)
 AIR_TOLERANCE = 1e-6           # |mu_r - 1| of the air elements at the sliding surface
 WRAP_FRACTION = 1e-6           # x pitch: an image node this far beyond a sector cut wraps to its start
+SHARE_TOLERANCE = 1e-6         # x pitch: angle misfit of the torque interpolated between two positions (motion_between)
 STRESS_DEGREE = 3              # face rule of the degree-2 torque: lever x B B, each factor linear on a face
 MOTIONS = ('prescribed', 'dynamic')
 OFF_LOCK_CONSEQUENCE = (   # of an overridden step lock (SlidingInterface3D.locked)
@@ -85,7 +96,8 @@ class SlidingInterface3D:
     pattern, bind_torque() the stress elements. State of the latest accepted step: whole (the field's mesh position,
     pitches from the drawn one), theta [rad] (mechanical angle; step-locked: whole x pitch), omega [rad/s]; torque
     [N m], power [W] (the field's work rate on the rotor) and work [J] (cumulative) of the drawn window; the step series
-    times / angles [deg] / speeds [rpm] / torques [N m, drawn window]."""
+    times / angles [deg] / speeds [rpm] / torques [N m, drawn window] / contacts [N m, whole machine: the reaction of
+    the end stop, 0 without]."""
     name: str
     mask: np.ndarray
     axis_index: int
@@ -118,7 +130,7 @@ class SlidingInterface3D:
         if self.dynamic and (self.mechanics is None or int(self.max_iterations) < 1):
             raise ValueError(f"sliding interface '{self.name}': dynamic motion needs its RigidRotor and "
                              'max_iterations >= 1')
-        self.times, self.angles, self.speeds, self.torques = [], [], [], []
+        self.times, self.angles, self.speeds, self.torques, self.contacts = [], [], [], [], []
         self.reset()
 
     @property
@@ -182,6 +194,27 @@ class SlidingInterface3D:
                      'time_step (a period of whole steps), or refine time_step and segments together; a '
                      'voltage-controlled switch cannot be placed ahead: use a time-controlled switch or a diode',
                      CIRCUIT_SNAP_CONSEQUENCE, key=f"{label}: sliding interface '{self.name}': circuit events")
+
+    def reachable(self) -> tuple:
+        """(first, last) mesh position a dynamic rotor can stand on between its end stops (-inf / inf: no stop)."""
+        travel = self.mechanics.travel
+        return (-math.inf, math.inf) if travel is None else positions_between(travel.lower, travel.upper, self.pitch)
+
+    def motion_between(self, time, dt, lower, low, high) -> tuple:
+        """RigidRotor.motion_after of the step to `time` for the torque interpolated linearly in the angle between the
+        neighbouring mesh positions lower and lower + 1, whose (torque [N m, whole machine], residual [pitches] > 0 at
+        lower, < 0 above) are low / high: at the share s where the motion ends at lower + s."""
+        (torque_low, residual_low), (torque_high, residual_high) = low, high
+
+        def evaluate(share):
+            motion = self.mechanics.motion_after(time, dt, torque_low + share * (torque_high - torque_low))
+            return motion, motion[0] / self.pitch - (lower + share)
+        motion = bracketed_root(evaluate, 1.0, residual_low, residual_high, SHARE_TOLERANCE)
+        if motion is None:
+            raise RuntimeError(f"{self.mechanics.label}: no rotor angle between the mesh positions {lower} and "
+                               f'{lower + 1} at t = {time:.9g} s satisfies the motion under the torque interpolated '
+                               'between them: reduce time_step')
+        return motion
 
     def slot_of(self, whole) -> int:
         """The tie pattern's position index of mesh position `whole` (whole segments modulo period)."""
@@ -456,11 +489,11 @@ class SlidingInterface3D:
         moment = np.cross(self._lever, traction)[..., self.axis_index]
         return float((moment @ self._face_weights).sum()) / (2.0 * MU0)
 
-    def commit(self, time, dt, whole, theta, omega) -> None:
+    def commit(self, time, dt, whole, theta, omega, travel=None) -> None:
         """Accept the step ending at `time`: the field's mesh position, the mechanical angle [rad] and speed [rad/s]
-        (dynamic: the equation of motion's friction / load work)."""
+        (dynamic: the equation of motion's friction / load work; travel: its TravelStep with stops or a spring)."""
         if self.dynamic:
-            self.mechanics.commit(time, dt, theta, omega)
+            self.mechanics.commit(time, dt, theta, omega, travel)
         self.whole, self.theta, self.omega = int(whole), float(theta), float(omega)
 
     def record(self, time, work, dt, torque) -> None:
@@ -470,12 +503,13 @@ class SlidingInterface3D:
         self.power = float(work) / float(dt)
         self.torque = float(torque)
         while self.times and self.times[-1] >= float(time) - 1e-12 * abs(float(time)):
-            for series in (self.times, self.angles, self.speeds, self.torques):
+            for series in (self.times, self.angles, self.speeds, self.torques, self.contacts):
                 series.pop()
         self.times.append(float(time))
         self.angles.append(math.degrees(self.theta))
         self.speeds.append(self.speed_rpm)
         self.torques.append(self.torque)
+        self.contacts.append(0.0 if self.mechanics is None else self.mechanics.contact_torque)
 
     def reset(self) -> None:
         """Back to rest at t = 0: the initial position, angle and speed, zero torque / work, no series."""
@@ -485,7 +519,8 @@ class SlidingInterface3D:
         self.omega = self.speed * 2.0 * math.pi / 60.0
         if self.mechanics is not None:
             self.mechanics.clear()
-        for series in (self.times, self.angles, self.speeds, self.torques):
+            self.theta = self.mechanics.theta   # (a start on an end stop: bitwise there)
+        for series in (self.times, self.angles, self.speeds, self.torques, self.contacts):
             series.clear()
 
     def state(self) -> tuple:

@@ -1359,10 +1359,10 @@ def _scalar_outputs(settings_values, physics_spec):
     dynamic: _speed, _angle and the rotor energies ROTOR_ENERGY_SUFFIXES) per enabled moving_conductor, each with its
     Lorentz totals <feature>_force_x .. _torque_z (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis
     <feature>_steady, _steady_time, _change; per enabled sliding_interface <feature>_angle, _speed, _torque, _power
-    (dynamic: + ROTOR_ENERGY_SUFFIXES); per enabled thin_layer / impedance_boundary <feature>_loss, then
-    surface_loss_energy; the laminated-core / litz losses and homogenized_loss_energy (homogenization_scalar_names);
-    <feature>_loss per enabled core_loss; then the outputs of each enabled machine_outputs
-    (definition_machine.machine_scalar_names)."""
+    (dynamic: + ROTOR_ENERGY_SUFFIXES and those of end stops / a return spring); per enabled thin_layer /
+    impedance_boundary <feature>_loss, then surface_loss_energy; the laminated-core / litz losses and
+    homogenized_loss_energy (homogenization_scalar_names); <feature>_loss per enabled core_loss; then the outputs of
+    each enabled machine_outputs (definition_machine.machine_scalar_names)."""
     names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
              'input_energy', *(('electric_energy',) if settings_values.get(DISPLACEMENT_SETTING) else ()),
              'numerical_dissipation', 'energy_balance_error', *(f'lorentz_{suffix}' for suffix in FORCE_SUFFIXES)]
@@ -1491,7 +1491,11 @@ _SCALARS_HELP = (
     'dV over the moving_conductor features at the latest step (the field\'s work rate on them), mechanical_energy [J]: '
     'its cumulative dt sum (with a sliding_interface also the field\'s work on the rotor); per moving_conductor '
     '<feature>_power [W] and, rotating, <feature>_axis_torque [N m]; per sliding_interface <feature>_angle [deg], '
-    '_speed [rpm], _torque [N m] (Maxwell stress about +axis) and _power [W]; per enabled coil <coil>_current, '
+    '_speed [rpm], _torque [N m] (Maxwell stress about +axis) and _power [W], dynamic also _kinetic_energy, '
+    '_friction_energy, _load_energy and _motion_dissipation [J] (the field\'s work on the rotor less the kinetic and '
+    'spring energy changes, friction, load and impact losses), with end stops or a return spring _spring_energy, '
+    '_impact_loss [J], _impacts (count) and _contact_torque [N m] (reaction of the stop the rotor rests on at the '
+    'latest step, 0 off the stops); per enabled coil <coil>_current, '
     '_voltage, _flux_linkage; per solid_conductor '
     '<conductor>_current, _voltage (unfolded devices); energies, losses, powers and Lorentz totals are those of the '
     'unfolded model (x 2 per mirror plane; forces and torques by the mirror images); Lorentz totals at the latest step '
@@ -1538,13 +1542,14 @@ _PHYSICS_DESCRIPTION = (
     'One real symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu '
     'backend with nvmath-python, else host SuperLU; LU with moving conductors). Moving conductors (moving_conductor): '
     'prescribed rigid translation or rotation in the Eulerian form J = sigma (E + v x B), for conductors invariant '
-    'under their motion, below an element Peclet limit. A rotor of any shape turns at a prescribed speed across a '
-    'sliding interface (sliding_interface: step-locked positions of a structured air-gap surface; '
-    'rotor eddy currents in the rotor frame). Homogenized windings and cores in time: laminated_core (sheet eddy '
+    'under their motion, below an element Peclet limit. A rotor of any shape turns at a prescribed speed or by its '
+    'equation of motion (inertia, load, end stops, return spring) across a sliding interface (sliding_interface: '
+    'mesh positions of a structured air-gap surface; rotor eddy currents in the rotor frame). '
+    'Homogenized windings and cores in time: laminated_core (sheet eddy '
     "currents by exact sheet modes on the in-plane axes) and coils with winding 'litz' (proximity effect across and "
     'along the strands and skin effect by auxiliary states). Iron loss as a post-process: feature core_loss '
     '(Steinmetz / iGSE / Bertotti over windows of the element-mean B(t), field q_core). Not here: saturating or hysteretic permanent magnets, a '
-    'speed from the equation of motion, a non-matching (mortar) sliding surface.')
+    'non-matching (mortar) sliding surface.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D with eddy currents, saturating iron, coils and solid '
                     'conductors driven by waveforms or circuits, on tetrahedron meshes.')
 

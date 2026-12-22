@@ -1,9 +1,10 @@
-"""Mechanics of a dynamic moving band with travel stops and a return spring (moving_band.MovingBand.travel; a solenoid
-plunger, a relay armature, a limited-angle rotor):
+"""Mechanics of a dynamic mover with travel stops and a return spring (MovingBand.travel and RigidRotor.travel of
+moving_band: the 2D bands, the 3D sliding rotor; a solenoid plunger, a relay armature, a limited-angle rotor):
     J dw/dt = T_em - T_load(t, w, x) - b w - (P + k x) + R,   dx/dt = w,   lower <= x <= upper,
 R the reaction of a stop, in the band's coordinates (x = theta [rad], N m; a linear band's phase k X).
 BandTravel.advance is one field step: a pure function of the committed (x, w) and the step-end T_em, held over the step,
-so the angle loop of the solver (_solve_motion) calls it per trial and commits the accepted TravelStep.
+so the angle loop of the solver (2D _solve_motion, 3D _turning_step) calls it per trial and commits the accepted
+TravelStep.
 
 The step is flown in flights between events. A flight is one step of the two-stage L-stable SDIRK2 method (gamma = 1 -
 1 / sqrt 2, each stage a moving_band.implicit_speed solve): exact for constant forces (parabolas: free fall, rebound),
@@ -31,6 +32,7 @@ _GAMMA = 1.0 - math.sqrt(0.5)   # stage fraction of the L-stable SDIRK2
 _SPRING_PHASE = 0.1        # rad: largest flight x the spring's angular frequency (period error 4e-4)
 _MAX_FLIGHTS = 50_000      # flights per field step (a rebound takes two)
 _EVENT_ITERATIONS = 200    # false-position iterations of one event (superlinear; bisection's worst case is ~50)
+_HALF_WAY = 1e-9           # of a pitch: a stop half-way between two mesh positions reaches both
 _EVENT_SHARE = 1e-2        # a stop is hit to this fraction of the position tolerance, then the position set to it
 
 
@@ -58,6 +60,53 @@ def travel_problems(start, lower_stop=None, upper_stop=None, restitution=0.0, sp
     return []
 
 
+def mover_travel(label, inertia, damping, load, tolerance, start, unit, scale, force_scale, lower_stop=None,
+                 upper_stop=None, restitution=0.0, spring_stiffness=0.0, spring_preload=0.0):
+    """The BandTravel of a dynamic mover (inertia, damping, load(t, w, x), position tolerance in its own coordinates)
+    from its settings: stops [unit] (None: no stop), restitution, spring_stiffness and spring_preload in the reported
+    units ([N m/rad], [N m]; [N/m], [N]). scale: own coordinate per unit; force_scale: own torque per reported one;
+    start: the initial position [unit]. ValueError naming `label` for unsound settings."""
+    problems = travel_problems(start, lower_stop, upper_stop, restitution, spring_stiffness, spring_preload, unit)
+    if problems:
+        raise ValueError(f'{label}: ' + '; '.join(problems))
+    return BandTravel(label, inertia, damping, load, tolerance,
+                      -math.inf if lower_stop is None else scale * float(lower_stop),
+                      math.inf if upper_stop is None else scale * float(upper_stop), restitution,
+                      force_scale ** 2 * float(spring_stiffness), force_scale * float(spring_preload))
+
+
+def positions_between(lower, upper, pitch) -> tuple:
+    """(first, last) of the whole numbers m with m pitch within half a pitch of a place in lower .. upper (-inf / inf:
+    no stop, the same back): the mesh positions a rotor between its stops can stand on."""
+    first = math.ceil(lower / pitch - 0.5 - _HALF_WAY) if math.isfinite(lower) else lower
+    last = math.floor(upper / pitch + 0.5 + _HALF_WAY) if math.isfinite(upper) else upper
+    return first, last
+
+
+def bracketed_root(evaluate, end, value_start, value_end, tolerance):
+    """The item of evaluate(x) -> (item, value) at a root of value between 0 (value_start) and `end` (value_end, the
+    opposite sign): |value| <= tolerance, or x to round-off (a jump); false position (Illinois). None when
+    _EVENT_ITERATIONS do not find it."""
+    low, high, value_low, value_high = 0.0, end, value_start, value_end
+    kept = 0   # the end the last iterate left in place
+    for _ in range(_EVENT_ITERATIONS):
+        trial = low - value_low * (high - low) / (value_high - value_low)
+        if not low < trial < high:
+            trial = 0.5 * (low + high)
+        item, found = evaluate(trial)
+        if abs(found) <= tolerance or high - low <= 4e-16 * end:
+            return item
+        if (found > 0.0) == (value_high > 0.0):
+            high, value_high = trial, found
+            value_low *= 0.5 if kept == -1 else 1.0
+            kept = -1
+        else:
+            low, value_low = trial, found
+            value_high *= 0.5 if kept == 1 else 1.0
+            kept = 1
+    return None
+
+
 class TravelStep(NamedTuple):
     """One field step of the motion: the end state and the step's own sums [J] (friction b w^2, load T_load w, impact
     loss), the impacts and the stop's reaction on the mover at the step end (0 off the stops)."""
@@ -68,6 +117,15 @@ class TravelStep(NamedTuple):
     impact_loss: float
     impacts: int
     contact: float
+
+    def book(self, mover) -> None:
+        """Accept the step on `mover` (MovingBand, RigidRotor): its cumulative energies [J] and impact count, the
+        stop's reaction."""
+        mover.friction_energy += self.friction
+        mover.load_energy += self.load
+        mover.impact_loss += self.impact_loss
+        mover.impacts += self.impacts
+        mover.contact_torque = self.contact
 
 
 class _Flight(NamedTuple):
@@ -122,26 +180,14 @@ class BandTravel:
         return _Flight(duration, middle + part * end_speed, end_speed, theta + part * stage_speed, stage_speed)
 
     def _event(self, start, theta, speed, torque, flight, value, first, tolerance) -> _Flight:
-        """The shorter flight at whose end value(flight) = 0 (|value| <= tolerance, or the time to round-off): false
-        position (Illinois) between its value `first` at duration 0 and the opposite sign at `flight`."""
-        low, high, value_low, value_high = 0.0, flight.duration, first, value(flight)
-        kept = 0   # the end the last iterate left in place
-        for _ in range(_EVENT_ITERATIONS):
-            trial = low - value_low * (high - low) / (value_high - value_low)
-            if not low < trial < high:
-                trial = 0.5 * (low + high)
-            shorter = self._flight(start, trial, theta, speed, torque)
-            found = value(shorter)
-            if abs(found) <= tolerance or high - low <= 4e-16 * flight.duration:
-                return shorter
-            if (found > 0.0) == (value_high > 0.0):
-                high, value_high = trial, found
-                value_low *= 0.5 if kept == -1 else 1.0
-                kept = -1
-            else:
-                low, value_low = trial, found
-                value_high *= 0.5 if kept == 1 else 1.0
-                kept = 1
+        """The shorter flight at whose end value(flight) = 0 (|value| <= tolerance, or the time to round-off), between
+        its value `first` at duration 0 and the opposite sign at `flight` (bracketed_root)."""
+        def evaluate(duration):
+            shorter = self._flight(start, duration, theta, speed, torque)
+            return shorter, value(shorter)
+        found = bracketed_root(evaluate, flight.duration, first, value(flight), tolerance)
+        if found is not None:
+            return found
         raise RuntimeError(f'{self.label}: the time of an impact or turning point after t = {start:.9g} s was not '
                            'found (a load that jumps with position or speed?): smooth the load or use a smaller '
                            'time_step')

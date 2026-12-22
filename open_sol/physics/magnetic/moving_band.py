@@ -93,6 +93,7 @@ MOVER_SIDES = ('below', 'above')     # the mover's side of the strip: at the low
 _SPEED_ITERATIONS = 50  # secant iterations of the scalar speed equation (one for a load torque affine in omega)
 _SPEED_TOLERANCE = 1e-12   # |residual| of the speed equation relative to its largest term
 _COMPLIANCE_COLUMNS = 64   # right-hand sides per block solve of CondensedBand (bounds its dense block's memory)
+_TRAVEL_TOLERANCE = 1e-10  # rad: position tolerance of a RigidRotor's stops (smaller rebounds end in rest)
 _END_TOLERANCE = 1e-6      # rad: a sector circle node this close to a radial cut lies on it (mesh points on a cut face)
 
 
@@ -180,9 +181,11 @@ class RigidRotor:
     """Equation of motion of a rigid rotor of the 3D transient magnetics (sliding3d dynamic motion, motion3d dynamic
     moving conductors), the planar band's conventions: J d omega/dt = T_em - T_load(t, omega, theta) - b omega,
     d theta/dt = omega, backward Euler (implicit_speed); inertia J [kg m^2] > 0, damping b [N m s] >= 0, load(t,
-    omega, theta) -> T_load [N m] (> 0 opposes positive rotation), all of the whole machine. State: theta [rad],
-    omega [rad/s] of the last accepted step; the cumulative friction b omega^2 dt and load T_load omega dt [J]
-    (right-point, as the step) and the initial kinetic energy (the mechanical side of the energy balance)."""
+    omega, theta) -> T_load [N m] (> 0 opposes positive rotation), all of the whole machine; travel (set_travel): end
+    stops and a return spring, None without. State: theta [rad], omega [rad/s] of the last accepted step; the
+    cumulative friction b omega^2 dt and load T_load omega dt [J] (right-point, as the step; travel: the TravelStep's
+    own sums, with its impact losses [J], impact count and the stop's reaction at the step end [N m]) and the initial
+    kinetic energy (the mechanical side of the energy balance)."""
 
     def __init__(self, label, inertia, damping=0.0, load=None, theta0=0.0, omega0=0.0):
         if inertia is None or not (math.isfinite(float(inertia)) and float(inertia) > 0.0):
@@ -193,12 +196,23 @@ class RigidRotor:
         self.inertia, self.damping = float(inertia), float(damping)
         self._load = load if load is not None else (lambda time, omega, theta: 0.0)
         self.theta0, self.omega0 = float(theta0), float(omega0)
+        self.travel = None   # band_travel.BandTravel (set_travel)
+        self.clear()
+
+    def set_travel(self, initial_angle, **settings) -> None:
+        """End stops and return spring (band_travel.mover_travel's settings: angles [deg] and spring about the drawn
+        position, whole machine) of the rotor starting at initial_angle [deg]; back to rest."""
+        from .band_travel import mover_travel   # lazy: band_travel imports implicit_speed from here
+        self.travel = mover_travel(self.label, self.inertia, self.damping, self.load_torque, _TRAVEL_TOLERANCE,
+                                   float(initial_angle), 'deg', math.radians(1.0), 1.0, **settings)
+        self.theta0 = self.travel.clip(self.theta0)   # a start on a stop: bitwise there
         self.clear()
 
     def clear(self) -> None:
-        """Back to rest at t = 0: the initial angle and speed, zero friction / load work."""
+        """Back to rest at t = 0: the initial angle and speed, zero friction / load work and impact losses."""
         self.theta, self.omega = self.theta0, self.omega0
-        self.friction_energy = self.load_energy = 0.0
+        self.friction_energy = self.load_energy = self.impact_loss = 0.0
+        self.impacts, self.contact_torque = 0, 0.0
 
     def load_torque(self, time, omega, theta) -> float:
         """T_load [N m]; a non-finite value raises."""
@@ -212,10 +226,23 @@ class RigidRotor:
         return implicit_speed(self.inertia, self.damping, self.load_torque, self.omega, self.theta, time, dt, torque,
                               self.label)
 
-    def commit(self, time, dt, theta, omega) -> None:
-        """Accept a step ending at `time`: the state and the right-point friction / load work."""
-        self.friction_energy += self.damping * omega * omega * dt
-        self.load_energy += self.load_torque(time, omega, theta) * omega * dt
+    def motion_after(self, time, dt, torque) -> tuple:
+        """(theta [rad], omega [rad/s], TravelStep or None) at the step end for the whole-machine electromagnetic
+        torque [N m], the arguments of commit: backward Euler, with stops or a spring BandTravel.advance."""
+        if self.travel is None:
+            omega = self.speed_after(time, dt, torque)
+            return self.theta + dt * omega, omega, None
+        step = self.travel.advance(time, dt, self.theta, self.omega, torque)
+        return step.theta, step.speed, step
+
+    def commit(self, time, dt, theta, omega, travel=None) -> None:
+        """Accept a step ending at `time`: the state and the right-point friction / load work (travel: the accepted
+        TravelStep, its own sums)."""
+        if travel is not None:
+            travel.book(self)
+        else:
+            self.friction_energy += self.damping * omega * omega * dt
+            self.load_energy += self.load_torque(time, omega, theta) * omega * dt
         self.theta, self.omega = float(theta), float(omega)
 
     @property
@@ -225,16 +252,30 @@ class RigidRotor:
 
     def rest(self, work) -> float:
         """Mechanical rest [J] of the cumulative field work on the rotor `work` [J, whole machine]: work - (kinetic -
-        initial kinetic) - friction - load (backward Euler's damping of the swing, plus each rotor's own mismatch
+        initial kinetic) - friction - load, with stops or a spring also - (spring - initial spring) - impact losses
+        (the integration error of the motion: backward Euler's damping of the swing, plus each rotor's own mismatch
         between the torque its motion used and the work the field balance books)."""
-        return (float(work) - (self.kinetic_energy - 0.5 * self.inertia * self.omega0 ** 2) - self.friction_energy
+        rest = (float(work) - (self.kinetic_energy - 0.5 * self.inertia * self.omega0 ** 2) - self.friction_energy
                 - self.load_energy)
+        if self.travel is not None:
+            rest -= (self.travel.spring_energy(self.theta) - self.travel.spring_energy(self.theta0)
+                     + self.impact_loss)
+        return rest
+
+    def travel_scalars(self) -> dict:
+        """{quantity: value} of the stops and the spring at the last accepted step ({} without them), whole machine."""
+        if self.travel is None:
+            return {}
+        return {'spring_energy': self.travel.spring_energy(self.theta), 'impact_loss': self.impact_loss,
+                'impacts': float(self.impacts), 'contact_torque': self.contact_torque}
 
     def state(self) -> tuple:
-        return self.theta, self.omega, self.friction_energy, self.load_energy
+        return (self.theta, self.omega, self.friction_energy, self.load_energy, self.impact_loss, self.impacts,
+                self.contact_torque)
 
     def restore(self, state) -> None:
-        self.theta, self.omega, self.friction_energy, self.load_energy = (float(value) for value in state)
+        (self.theta, self.omega, self.friction_energy, self.load_energy, self.impact_loss, self.impacts,
+         self.contact_torque) = state
 
 
 class MovingBand:
@@ -310,23 +351,17 @@ class MovingBand:
         self.times, self.torques, self.angles, self.speeds, self.contacts = [], [], [], [], []
         self.clear()
 
-    def _set_travel(self, label, scale, start, unit, force_scale, lower_stop=None, upper_stop=None, restitution=0.0,
-                    spring_stiffness=0.0, spring_preload=0.0) -> None:
-        """Stops at the angles lower_stop / upper_stop [deg] (a linear band: positions [m]; None: no stop) with the
-        coefficient of restitution (0: no bounce .. 1), and a return spring of torque -(spring_preload [N m] +
-        spring_stiffness [N m/rad] theta) ([N], [N/m]; theta from the meshed position, > 0 pushes towards negative
-        angles), of the whole machine. scale: rad per position unit; force_scale: torque in the band's coordinates per
-        reported one; start: the initial position [unit]."""
-        from .band_travel import BandTravel, travel_problems   # lazy: band_travel imports implicit_speed from here
+    def _set_travel(self, label, scale, start, unit, force_scale, **settings) -> None:
+        """settings (band_travel.mover_travel): stops at the angles lower_stop / upper_stop [deg] (a linear band:
+        positions [m]; None: no stop) with the coefficient of restitution (0: no bounce .. 1), and a return spring of
+        torque -(spring_preload [N m] + spring_stiffness [N m/rad] theta) ([N], [N/m]; theta from the meshed position,
+        > 0 pushes towards negative angles), of the whole machine. scale: rad per position unit; force_scale: torque in
+        the band's coordinates per reported one; start: the initial position [unit]."""
+        from .band_travel import mover_travel   # lazy: band_travel imports implicit_speed from here
         if not self.dynamic:
             raise ValueError(f"{label}: stops and a return spring act on motion 'dynamic' only")
-        problems = travel_problems(start, lower_stop, upper_stop, restitution, spring_stiffness, spring_preload, unit)
-        if problems:
-            raise ValueError(f'{label}: ' + '; '.join(problems))
-        self.travel = BandTravel(label, self.inertia, self.damping, self.load_torque, self.angle_tolerance,
-                                 -math.inf if lower_stop is None else scale * float(lower_stop),
-                                 math.inf if upper_stop is None else scale * float(upper_stop), restitution,
-                                 force_scale ** 2 * float(spring_stiffness), force_scale * float(spring_preload))
+        self.travel = mover_travel(label, self.inertia, self.damping, self.load_torque, self.angle_tolerance, start,
+                                   unit, scale, force_scale, **settings)
         self.theta0 = self.travel.clip(self.theta0)   # a start on a stop: bitwise there
         self.clear()
 
@@ -401,11 +436,7 @@ class MovingBand:
         sums) and the series."""
         if travel is not None:
             theta, speed = travel.theta, travel.speed   # theta: the field's within the tolerance, on a stop exact
-            self.friction_energy += travel.friction
-            self.load_energy += travel.load
-            self.impact_loss += travel.impact_loss
-            self.impacts += travel.impacts
-            self.contact_torque = travel.contact
+            travel.book(self)
         elif self.dynamic:
             self.friction_energy += self.damping * speed * speed * dt
             self.load_energy += self.load_torque(time, speed, theta) * speed * dt
