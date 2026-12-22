@@ -921,7 +921,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   stop's value bitwise: contact is derived from (theta, speed), there is no contact flag). Everything BandTravel holds
   is in the band's coordinates (phase, F / k). theta(T_em) must stay continuous within angle_tolerance: that sets the
   rest rule of small rebounds. `has_travel` (raw spec values) decides alike for the solver keywords and the scalar
-  names. The 3D sliding rotor shares all of it (`RigidRotor.travel`, below); a dynamic moving_conductor has neither.
+  names. The 3D sliding rotors and movers share all of it (`RigidRotor.travel`, below); a dynamic moving_conductor has
+  neither.
 - Energy bookkeeping (`_finish_step`, scalars input_energy / magnetic_energy / hysteresis_energy / eddy_energy /
   numerical_dissipation / energy_balance_error, band _mechanical_work): exact up to the solve residual for either
   scheme, because dA . R(A_n+1) = 0 on the free rows. Input = coil, applied-face, conductor (dt v I) and held external
@@ -1371,8 +1372,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   sigma |v| h / 2 above max_peclet without stabilization; a mirror plane the motion does not map
   onto itself (translation needs v parallel to it, rotation an axis normal to it); a region not invariant (above).
   Outputs `<region>_power` = int v . (J x B) dV, `<region>_axis_torque`, mechanical_power / mechanical_energy (in the
-  balance). Not done: JA or solid conductors in moving material. Non-invariant moving parts: the sliding interface
-  below.
+  balance). Not done: JA or solid conductors in moving material. Non-invariant moving parts: the sliding interfaces
+  (rotating, linear) below.
   - stabilization 'streamline' (`motion3d.streamline_blocks`): not SUPG (the edge-element residual has no strong
     form on one element), an artificial reluctivity N = nu_a (|v|^2 I - v v^T) / |v|_max^2, nu_a = xi(Pe) Pe / (mu0
     mu_r), xi = coth Pe - 1 / Pe: it damps curl A across v only, O(h) first order. Its data `_upwind_data` joins the
@@ -1506,7 +1507,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     histories need no transfer between positions. Sizes: `response_cache_size` positions x 2 with BDF2 (the step's and
     the restart's c0 / dt); the operator cache positions + 1 (at least OPERATOR_CACHE_SIZE), its restart operators
     evicted first (`_recurring_operator`: plain LRU over a full cycle would miss at every position). Validation checks
-    the corners of the first _CORNER_STEPS steps (`_circuit_issues`), the estimates drop the sub-step item
+    the corners of the first _CORNER_STEPS steps (`circuit_issues`), the estimates drop the sub-step item
     (`whole_circuit_steps`).
   - Circuit beside a dynamic rotor: not step-locked, but its field moves by whole pitches, so a shorter sub-step has the
     same pulse: the same whole-step rules and refusals (`whole_steps_reason` holds both reasons). The position loop runs
@@ -1529,11 +1530,35 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     The model polar mesh is closed (no sector): a periodic sector about the axis is scripts only (`polar_prism_mesh(
     cells=)`). Example `pm_rotor_sliding_interface_3d` (torque vs angle, the torque self-test's closed form with an
     iron yoke of mu_r 1e4 in place of the ideal iron cylinder).
+- Linear sliding interface (`linear_sliding3d.LinearSlidingInterface3D`, a subclass of `SlidingInterface3D`;
+  `definition_linear_sliding3d.py`, `add_linear_sliding_interface`): the same code with a travel coordinate, so every
+  rule above holds with theta [rad] -> x [m], omega -> v, torque -> force along the travel (`theta`, `omega`, `torque`,
+  `initial_angle`, `angles` .. keep their names inside). What depends on the kind of motion is a method or class
+  attribute at the top of `SlidingInterface3D` (`prescribed`, `reported`, `_along`, `_turned`, `_share`, `to_lab`,
+  `sector`, `mirror_misfit`, `cut`, the names and units): never test the class in the solver, add a hook. Gotchas:
+  - The mover is a channel of one cross-section from one window face normal to the travel to the other, and one
+    translation condition (periodic or antiperiodic) closes those faces: the "sector" of length L = the window with N =
+    `segments` cells of L / N. No open ends: without the condition, or with a surface face across the travel, refused.
+    A finite mover is a channel with air at its ends (its images one period off). Remeshing a closing gap is not
+    there: A has no transfer that keeps curl A, the gauge and the energy, and dA / dt would divide its error by dt.
+  - Matching meshes: builtin Kuhn boxes with equal cells along the travel, or swept tetrahedra with equal layers and
+    travel z (their split keys repeat from layer to layer). gmsh and travel across a sweep need 'interpolated', which
+    takes one plane or one circular cylinder (whole or a part) only: `_bind_trace` scales x to an angle pi x / L
+    (`trace_scale`; the force is trace_scale x the angle derivative) and passes the arc length as height, with
+    `closed` = the girth for a whole tube. Whitney traces do not see that affine map.
+  - A coil around the channel links it: psi of `drive_off_side` then rises by N I over the period. `cut` lets it: the
+    uniform T = N I / L along the travel stays on the other side (invariant under the shift; antiperiodic: psi centred
+    to -+N I / 2, nothing stays). Only the two travel faces may be reached by the moved T (`cut_faces`).
+  - Mirror planes must be parallel to the travel, other translation conditions normal to it, a sector about an axis
+    parallel to it. The force has no share of the mover's two end faces (equal stresses one period apart).
+  - `sliding_positions`, `circuit_issues`, `sliding_result`, `sliding_scalar_suffixes` (`definition_sliding3d`) serve
+    both features (`SLIDING_FEATURES`); a rule about either belongs there.
 
 ## Machine outputs (`machine_outputs.py` + `definition_machine.py`; both transient types with a rotor)
 - Features `machine_outputs` (table + `<feature>_<quantity>` scalars, a ScalarFeature) and `machine_series`
   (timeseries of one machine's series), registered in both transient definitions; the 2D one needs a moving_band
-  (a linear_moving_band is refused), the 3D one a sliding_interface. Phases text `A: c1 -c2; B: ...`: coils of the
+  (a linear_moving_band is refused), the 3D one a sliding_interface (a
+  linear_sliding_interface is refused). Phases text `A: c1 -c2; B: ...`: coils of the
   physics, each once.
 - Data path: `solver.add_step_recorder(recorder)` -> `recorder.record(solver)` at the end of every accepted
   (sub-)step (`_accept`, after the step's coils / band / energies are committed) and `recorder.clear()` in

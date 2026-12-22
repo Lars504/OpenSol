@@ -3,7 +3,8 @@ unrolled to (angle, height), gives for a copy of itself turned by any angle the 
 tangential trace along the turned edges (a sparse matrix C, its angle derivative); QuadraticCylinderTrace (degree 2) the
 edge and face moments, as rows of the degree-2 dofs; interpolated_reduction puts such rows x_copy = C x_surface on top
 of periodic classes (fem.periodic_constraints) as a master-slave reduction. No structure of the mesh is needed but its
-nodes on the cylinder. Host numpy, scipy inside functions."""
+nodes on the cylinder. The same strip serves a surface that slides along its generators (`closed`: a tube, the period
+along its axis; an open profile: a plane or a part of a tube). Host numpy, scipy inside functions."""
 # Method: the dof of a Whitney edge function is a line integral, which does not see the map from a facet to the unrolled
 # cylinder: both sides are taken as the Whitney 1-forms of straight triangles in the (angle, height) plane, where the
 # turned copy tiles the same strip as the fixed one (in space the two facet surfaces differ by a sagitta, the error the
@@ -90,9 +91,12 @@ class CylinderTrace:
     """The unrolled surface: node angles [rad] from the start of the strip, heights [m], edges (m, 2) as ascending node
     pairs in lexicographic order, faces (k, 3) ascending, period [rad] of the strip (2 pi, or a sector angle) and the
     sign +-1 of the field one period further. snap = (angle [rad], height [m]) within which nodes are put exactly onto
-    the strip's ends. ValueError unless the triangles tile the strip 0 .. period x lowest .. highest node once."""
+    the strip's ends. closed (None: a strip with two ends): the girth [m] of a surface that closes on itself across
+    the motion (a tube moved along its axis: the "angle" its axial coordinate scaled to radians, the "height" the arc
+    length around it), the heights then wrap with sign +1. ValueError unless the triangles tile the strip 0 .. period x
+    lowest .. highest node (closed: x the girth) once."""
 
-    def __init__(self, angles, heights, edges, faces, period, sign, snap, label):
+    def __init__(self, angles, heights, edges, faces, period, sign, snap, label, closed=None):
         from scipy.spatial import cKDTree   # scipy only inside functions
         self.period, self.sign, self.label = float(period), float(sign), label
         self.n_edges = len(edges)
@@ -101,21 +105,34 @@ class CylinderTrace:
         for end in (0.0, self.period):   # (full circle: the node at 2 pi is the one at 0 already)
             angles[np.abs(angles - end) <= snap[0]] = end
         heights = np.array(heights, dtype=np.float64)
-        lowest, highest = float(heights.min()), float(heights.max())
-        for end in (lowest, highest):
-            heights[np.abs(heights - end) <= snap[1]] = end
+        if closed is None:
+            lowest, highest = float(heights.min()), float(heights.max())
+            for end in (lowest, highest):
+                heights[np.abs(heights - end) <= snap[1]] = end
+            width = highest - lowest
+        else:
+            width = float(closed)
+            heights = np.mod(heights + snap[1], width) - snap[1]
+            heights[np.abs(heights) <= snap[1]] = 0.0
 
         def unrolled(nodes):   # (k, m) angles without a jump inside an entity
             values = angles[nodes]
             return values + full * np.round((values[:, :1] - values) / full)
 
+        def raised(nodes):   # (k, m) heights; closed: without a jump inside an entity, its lowest in the girth
+            values = heights[nodes]
+            if closed is None:
+                return values
+            values = values + width * np.round((values[:, :1] - values) / width)
+            return values - (width * np.floor(values.min(axis=1) / width))[:, None]
+
         edges, faces = np.asarray(edges, dtype=np.int64), np.asarray(faces, dtype=np.int64)
-        self._edge_angles, self._edge_heights = unrolled(edges), heights[edges]
-        corners = np.stack([unrolled(faces), heights[faces]], axis=2)   # (k, 3, 2)
+        self._edge_angles, self._edge_heights = unrolled(edges), raised(edges)
+        corners = np.stack([unrolled(faces), raised(faces)], axis=2)   # (k, 3, 2)
         corners[:, :, 0] -= (self.period * np.floor(corners[:, :, 0].min(axis=1) / self.period))[:, None]
         spans = corners[:, 1:] - corners[:, :1]
         area = 0.5 * np.abs(spans[:, 0, 0] * spans[:, 1, 1] - spans[:, 0, 1] * spans[:, 1, 0])
-        strip = self.period * (highest - lowest)
+        strip = self.period * width
         if not (area > 1e-9 * area.mean()).all() or abs(float(area.sum()) - strip) > AREA_TOLERANCE * strip:
             raise ValueError(f'{label}: the surface faces do not cover the cylinder between its two ends once ('
                              f'{float(area.sum()):.9g} of {strip:.9g} rad m, {int((area <= 1e-9 * area.mean()).sum())} '
@@ -128,17 +145,25 @@ class CylinderTrace:
         self._derivative_step = DERIVATIVE_STEP * float(self._scale[0])
         reach = float(extents[:, 0].max())
         # the triangles of the strip and of its neighbours that an edge starting inside it can meet
-        cells, shifts = [], []
-        for shift in (-1, 0, 1):
-            moved = corners[:, :, 0] + shift * self.period
-            near = np.flatnonzero((moved.max(axis=1) >= -self._derivative_step)
-                                  & (moved.min(axis=1) <= self.period + reach + self._derivative_step))
-            cells.append(near)
-            shifts.append(np.full(near.size, shift))
-        self._cells, shifts = np.concatenate(cells), np.concatenate(shifts)
+        rise = float(extents[:, 1].max())
+        cells, shifts, lifts = [], [], []
+        for lift in (0,) if closed is None else (-1, 0, 1):
+            lifted = corners[:, :, 1] + lift * width
+            within = (np.ones(len(corners), dtype=bool) if closed is None
+                      else (lifted.max(axis=1) >= 0.0) & (lifted.min(axis=1) <= width + rise))
+            for shift in (-1, 0, 1):
+                moved = corners[:, :, 0] + shift * self.period
+                near = np.flatnonzero(within & (moved.max(axis=1) >= -self._derivative_step)
+                                      & (moved.min(axis=1) <= self.period + reach + self._derivative_step))
+                cells.append(near)
+                shifts.append(np.full(near.size, shift))
+                lifts.append(np.full(near.size, lift))
+        self._cells, shifts, lifts = np.concatenate(cells), np.concatenate(shifts), np.concatenate(lifts)
         self._cell_sign = np.where(shifts == 0, 1.0, self.sign)
         corners = corners[self._cells]
         corners[:, :, 0] += (shifts * self.period)[:, None]
+        if closed is not None:
+            corners[:, :, 1] += (lifts * width)[:, None]
         corners /= self._scale
         self._centres = corners.mean(axis=1)
         self._radii = np.linalg.norm(corners - self._centres[:, None, :], axis=2).max(axis=1)
@@ -220,9 +245,9 @@ class QuadraticCylinderTrace(CylinderTrace):
     """CylinderTrace of the degree-2 Nedelec dofs, numbered two per edge (2 e + s), then two per face (2 m + 2 f + s) as
     fem.dofs3d does: interpolation is the square CSR C (module header), derivative its angle derivative."""
 
-    def __init__(self, *surface):
+    def __init__(self, *surface, closed=None):
         from scipy.sparse import coo_matrix
-        super().__init__(*surface)
+        super().__init__(*surface, closed=closed)
         self._corners = self._corners / self._scale
         gradients, self._twice_faces = _barycentric_gradients(self._corners)
         self._tests = gradients[:, :2] - gradients[:, 2:]   # (k, 2, 2): the gradients of q_0, q_1

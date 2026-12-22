@@ -107,8 +107,8 @@ def core_loss_feature(grids, time_domain, loss_unit, totals_text, three_d=False)
                'its projections on 57 directions of a half-sphere grid, refined by parabolas along two great circles: '
                'exact along the axes and multiples of 22.5 deg in the coordinate planes, ~1e-4 .. 1e-3 relative '
                'otherwise), |dB/dt| per step. q_core holds the mean density of the latest closed window per element (0 '
-               'before the first). Rotor elements of a sliding_interface see B in the rotor frame; refused on moving '
-               'conductors (their elements see the lab-frame B, not the moving iron\'s), in or beyond the '
+               'before the first). Elements of a rotor or mover of a sliding interface see B in its frame; refused on '
+               'moving conductors (their elements see the lab-frame B, not the moving iron\'s), in or beyond the '
                'infinite-element layer and on impedance-boundary conductors (no field).')
     elif time_domain:
         how = ('From the element B(t) of every accepted step (P1: piecewise linear in time) over consecutive windows '

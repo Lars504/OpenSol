@@ -70,9 +70,14 @@ the stops. Only the positions within half a pitch of a place between the stops c
 stays there. theta and the reaction on a stop are exact, the field stands on the position nearest it: a stop off the
 mesh positions holds with the torque of a rotor up to half a pitch away. Between two neighbours theta is not linear in
 the torque (it stops, rebounds): the share of the interpolated torque is solved for (motion_between; host arithmetic,
-no field solve). Host numpy, scipy inside functions."""
+no field solve).
+
+A mover that slides along a line is the subclass linear_sliding3d.LinearSlidingInterface3D: the same ties, positions,
+torque (then a force) and motion on a travel coordinate [m]; what depends on the kind of motion are the methods it
+overrides and the class attributes at the top of SlidingInterface3D. Host numpy, scipy inside functions."""
 import math
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 import numpy as np
 
@@ -96,9 +101,15 @@ MOTIONS = ('prescribed', 'dynamic')
 COUPLINGS = ('matching', 'interpolated')
 RADIUS_TOLERANCE = 1e-4        # x the radius: nodes of an interpolated surface this near one cylinder
 OFF_LOCK_CONSEQUENCE = (   # of an overridden step lock (SlidingInterface3D.locked)
-    "the field's rotor stands at the mesh position nearest its angle, up to half a segment off, and moves in uneven "
-    'jumps: the torque, induced voltages and mechanical power ripple from step to step (currents fed by a voltage or a '
-    'circuit with them), only their averages over many segments are meaningful')
+    "the field's moving part stands at the mesh position nearest its place, up to half a segment off, and moves in "
+    'uneven jumps: the torque or force, induced voltages and mechanical power ripple from step to step (currents fed '
+    'by a voltage or a circuit with them), only their averages over many segments are meaningful')
+_CUT_TOLERANCE = 1e-7          # x the period: nodes this near a periodic cut lie on it (drive_off_side)
+_NATURAL_TEXT = (
+    'its drive field T reaches the other side of the sliding interface where it meets outer faces with a free '
+    'tangential A (perfect magnetic conductor, symmetry, periodic or bare faces) at different potentials, so it cannot '
+    'be moved off that side without changing the coil load: set magnetic_insulation there or keep the coil hole off '
+    'the other side')
 CIRCUIT_SNAP_CONSEQUENCE = (   # of an overridden circuit corner / switch crossing between positions (between_positions)
     'the circuit takes every source corner and switching at the end of the time step that holds it, up to one '
     'time_step off: pulse widths, duty cycles and their harmonics are rounded to whole steps, and a pulse shorter than '
@@ -147,6 +158,18 @@ class SlidingInterface3D:
     _trace: object = None                        # fem.cylinder_trace.CylinderTrace (interpolated)
     _derivatives: dict = field(default_factory=dict)   # slot -> dC/dtheta [1/rad] (interpolated)
 
+    # what the kind of motion names (no fields; linear_sliding3d overrides them)
+    linear: ClassVar[bool] = False
+    body: ClassVar[str] = 'rotor'                     # texts
+    moving_body: ClassVar[str] = 'turning rotor'
+    place_name: ClassVar[str] = 'angle'               # reported position and load (scalars, result series)
+    load_name: ClassVar[str] = 'torque'
+    contact_name: ClassVar[str] = 'contact_torque'
+    series_units: ClassVar[tuple] = ('deg', 'rpm', 'N m')   # of position, speed, load
+    surface_text: ClassVar[str] = ('the sliding surface must be one closed cylinder of faces: no rotor element may '
+                                   'touch the stator elsewhere, e.g. along a shaft reaching the stator')
+    trace_scale: ClassVar[float] = 1.0                # rad of the unrolled trace per unit of the position
+
     def __post_init__(self):
         if self.motion not in MOTIONS:
             raise ValueError(f"sliding interface '{self.name}': motion must be one of {MOTIONS}, got {self.motion!r}")
@@ -180,10 +203,31 @@ class SlidingInterface3D:
         """Prescribed rotor angle [deg] at `time` (unwrapped)."""
         return self.initial_angle + 6.0 * self.speed * float(time)
 
+    def prescribed(self, time) -> tuple:
+        """(theta [rad], omega [rad/s]) of the prescribed motion at `time`."""
+        return math.radians(self.angle(time)), self.speed * 2.0 * math.pi / 60.0
+
     @property
     def speed_rpm(self) -> float:
         """Speed [rpm] of the latest step (prescribed: the speed)."""
         return self.omega * 60.0 / (2.0 * math.pi)
+
+    def reported(self) -> tuple:
+        """(position, speed) of the latest step in series_units."""
+        return math.degrees(self.theta), self.speed_rpm
+
+    def scalars(self, factor) -> dict:
+        """{quantity: value} of the latest step, whole machine (factor x the drawn window): position, speed, torque /
+        force, power; dynamic also the mechanical side of the field's work on the rotor."""
+        place, speed = self.reported()
+        values = {self.place_name: place, 'speed': speed, self.load_name: factor * self.torque,
+                  'power': factor * self.power}
+        if self.dynamic:
+            mechanics = self.mechanics
+            values.update(kinetic_energy=mechanics.kinetic_energy, friction_energy=mechanics.friction_energy,
+                          load_energy=mechanics.load_energy, motion_dissipation=mechanics.rest(factor * self.work),
+                          **mechanics.travel_scalars())
+        return values
 
     @property
     def field_angle(self) -> float:
@@ -203,20 +247,28 @@ class SlidingInterface3D:
         the ModelCheck `check`, overridden it stands at the nearest one."""
         position, whole = self.position(time), self.nearest(time)
         if abs(position - whole) > STEP_LOCK_TOLERANCE:
-            check.refuse(f"{label}: sliding interface '{self.name}' is not step-locked at t = {time:.9g} s: the "
-                         f'rotor stands {position:.9g} segments of 360 / {self.segments} deg from its zero (an '
-                         'integer is needed). Choose speed x time_step a multiple of 60 / segments rpm s and the '
-                         'initial angle a multiple of the pitch; every step (study duration, output times) must '
+            check.refuse(f"{label}: sliding interface '{self.name}' is not step-locked at t = {time:.9g} s: "
+                         + self._lock_text(position) + '; every step (study duration, output times) must '
                          'be whole time steps', OFF_LOCK_CONSEQUENCE, key=self.lock_key(label))
         return whole
+
+    def _lock_text(self, position) -> str:
+        return (f'the rotor stands {position:.9g} segments of 360 / {self.segments} deg from its zero (an '
+                'integer is needed). Choose speed x time_step a multiple of 60 / segments rpm s and the '
+                'initial angle a multiple of the pitch')
+
+    def step_text(self, per_step) -> str:
+        """Refusal of a prescribed motion of per_step (no whole number of) segments per time_step."""
+        return (f'turns {per_step:.9g} segments per time step: choose speed x time_step a multiple of '
+                f'{60.0 / self.segments:.9g} rpm s (a whole number of 360 / {self.segments} deg segments per step)')
 
     @property
     def whole_steps_reason(self) -> str:
         """Why an external circuit beside the turning rotor takes whole time_steps only (refusal texts)."""
         if self.dynamic:
-            return ('the rotor moves by whole mesh positions, whose flux change in a shorter step is a larger voltage '
-                    'pulse at the coils')
-        return 'a shorter step would end between the mesh positions of the turning rotor'
+            return (f'the {self.body} moves by whole mesh positions, whose flux change in a shorter step is a larger '
+                    'voltage pulse at the coils')
+        return f'a shorter step would end between the mesh positions of the {self.moving_body}'
 
     @property
     def turning(self) -> bool:
@@ -227,9 +279,9 @@ class SlidingInterface3D:
         """Refuse through the ModelCheck `check` an event of the external circuit (`what`) at `time` inside a
         time_step of the turning rotor; overridden, the caller moves it to the step end."""
         check.refuse(f"{label}: sliding interface '{self.name}': {what} at t = {time:.9g} s, inside a time step, but "
-                     f'beside a turning rotor the circuit takes whole time_steps only: {self.whole_steps_reason}. Put '
-                     'the PULSE / PWM / PWL corners, the SIN delay and the output times on multiples of time_step (a '
-                     'period of whole steps), or refine time_step'
+                     f'beside a {self.moving_body} the circuit takes whole time_steps only: {self.whole_steps_reason}. '
+                     'Put the PULSE / PWM / PWL corners, the SIN delay and the output times on multiples of time_step '
+                     '(a period of whole steps), or refine time_step'
                      + ('' if self.dynamic else ' and segments together') + '; a voltage-controlled switch cannot be '
                      'placed ahead: use a time-controlled switch or a diode',
                      CIRCUIT_SNAP_CONSEQUENCE, key=f"{label}: sliding interface '{self.name}': circuit events")
@@ -250,9 +302,9 @@ class SlidingInterface3D:
             return motion, motion[0] / self.pitch - (lower + share)
         motion = bracketed_root(evaluate, 1.0, residual_low, residual_high, SHARE_TOLERANCE)
         if motion is None:
-            raise RuntimeError(f"{self.mechanics.label}: no rotor angle between the mesh positions {lower} and "
-                               f'{lower + 1} at t = {time:.9g} s satisfies the motion under the torque interpolated '
-                               'between them: reduce time_step')
+            raise RuntimeError(f"{self.mechanics.label}: no {self.body} {self.place_name} between the mesh positions "
+                               f'{lower} and {lower + 1} at t = {time:.9g} s satisfies the motion under the '
+                               f'{self.load_name} interpolated between them: reduce time_step')
         return motion
 
     def slot_of(self, whole) -> int:
@@ -275,6 +327,29 @@ class SlidingInterface3D:
         return lab_force, np.cross(self.centre, lab_force) + rotation @ (moment - np.cross(self.centre, force))
 
     # --- binding ------------------------------------------------------------------
+    @property
+    def cut(self):
+        """drive_off_side's `cut`: None (the cuts of a sector are natural faces like any other)."""
+        return None
+
+    @property
+    def cut_faces(self) -> frozenset:
+        """Window faces a coil's moved drive field may reach (checked by drive_off_side with `cut`)."""
+        return frozenset()
+
+    def sector(self, conditions, tolerance, label):
+        """bind's `sector` of the physics' periodic conditions (sector_of)."""
+        return sector_of(conditions, self.axis_index, self.centre, tolerance, label)
+
+    def mirror_misfit(self, faces) -> str:
+        """'' when the motion is its own image in the model mirror planes `faces`, else the refusal."""
+        axis = 'xyz'[self.axis_index]
+        tilted = sorted(face for face in faces if face[0] != axis)
+        if not tilted:
+            return ''
+        return (f"the mirror plane(s) {', '.join(tilted)} contain the rotation axis '{axis}': the turning rotor is no "
+                'mirror image of itself there (only planes normal to the axis are compatible)')
+
     def bind(self, mesh, solved, order, n_dofs, sector, tolerance, label) -> InterfaceSplit:
         """Surface, checks and the rotor-side copies of its dofs (the InterfaceSplit for split_dof_map_3d on the
         unsplit Nedelec map of degree `order` with n_dofs dofs; copies numbered n_dofs + j, degree 2: two per edge, then
@@ -312,8 +387,7 @@ class SlidingInterface3D:
         shared_edges = np.intersect1d(np.unique(mesh.element_edges[rotor_ids]), np.unique(mesh.element_edges[stator]))
         if (rotor_nodes & stator_nodes & ~node_mask).any() or not np.array_equal(shared_edges, edges):
             raise ValueError(f'{own}: rotor and stator elements share mesh nodes or edges off the faces between them '
-                             '(the sliding surface must be one closed cylinder of faces: no rotor element may touch '
-                             'the stator elsewhere, e.g. along a shaft reaching the stator)')
+                             f'({self.surface_text})')
         self.rotor = rotor
         self.touching = node_mask[mesh.tets].any(axis=1)
         self.edges, self.faces = edges, faces
@@ -447,6 +521,10 @@ class SlidingInterface3D:
             np.searchsorted(self._nodes, self._surface_faces), period, self._sign,
             (self._tolerance / radius, self._tolerance), own)
 
+    def _along(self, points) -> np.ndarray:
+        """Angle [rad] of points (..., 3) from the sector's start, [0, 2 pi) with a slack below it (_images)."""
+        return np.mod(self._angles(points) - self._start + WRAP_FRACTION * self.pitch, 2.0 * math.pi)
+
     def _turned(self, points, angle) -> np.ndarray:
         if angle == 0.0:
             return points.copy()
@@ -462,21 +540,26 @@ class SlidingInterface3D:
         sign = np.full(len(nodes), self._sign ** turns)
         images = self._turned(points, steps * self.pitch)
         if self._sector is not None and steps:
-            relative = np.mod(self._angles(images) - self._start + WRAP_FRACTION * self.pitch, 2.0 * math.pi)
+            relative = self._along(images)
             wrap = relative.max(axis=1) > self._sector + 2.0 * WRAP_FRACTION * self.pitch
             images[wrap] = self._turned(points[wrap], steps * self.pitch - self._sector)
             sign[wrap] *= self._sign
         distance, nearest = self._tree.query(images.reshape(-1, 3))
         if (distance > self._tolerance).any():
-            raise ValueError(f"{label}: sliding interface '{self.name}': the sliding surface is not meshed with "
-                             f'{self.segments} equal angular segments: {int((distance > self._tolerance).sum())} '
-                             f'surface-edge ends turned by {steps} x 360 / {self.segments} deg land up to '
-                             f'{float(distance.max()):.3g} m from the nearest surface node (tolerance '
-                             f'{self._tolerance:.3g} m). Mesh both sides of the surface with one face pattern per '
-                             "segment (a model mesh with sweep_axis 'z' and polar_segments, the rotor a z cylinder "
-                             'at one of its ring radii; scripts: fem.prism_layers.polar_prism_mesh), check axis, '
-                             "centre and segments, or use coupling 'interpolated' (any mesh of a cylinder)")
+            raise ValueError(f"{label}: sliding interface '{self.name}': "
+                             + self._unequal(steps, int((distance > self._tolerance).sum()), float(distance.max())))
         return self._nodes[nearest].reshape(nodes.shape), sign
+
+    def _unequal(self, steps, count, distance) -> str:
+        """Refusal of a surface whose nodes do not repeat: count ends moved by `steps` segments miss one by up to
+        distance [m]."""
+        return (f'the sliding surface is not meshed with {self.segments} equal angular segments: {count} '
+                f'surface-edge ends turned by {steps} x 360 / {self.segments} deg land up to '
+                f'{distance:.3g} m from the nearest surface node (tolerance '
+                f'{self._tolerance:.3g} m). Mesh both sides of the surface with one face pattern per '
+                "segment (a model mesh with sweep_axis 'z' and polar_segments, the rotor a z cylinder "
+                'at one of its ring radii; scripts: fem.prism_layers.polar_prism_mesh), check axis, '
+                "centre and segments, or use coupling 'interpolated' (any mesh of a cylinder)")
 
     def pairs(self, slot, label) -> tuple:
         """(copy dofs, stator dofs, sign, second terms) of the ties at position `slot` (0 .. period - 1; kept), the
@@ -518,7 +601,7 @@ class SlidingInterface3D:
         """(free dofs, MasterSlaveReduction) of coupling 'interpolated' at position `slot`: the copies' rows C on the
         base periodic classes, held the dofs held at 0 (fem.cylinder_trace.interpolated_reduction)."""
         from ...fem.cylinder_trace import InterpolatedReduction, ProductReduction, interpolated_reduction
-        matrix = self._trace.interpolation(int(slot) * self.pitch)
+        matrix = self._trace.interpolation(int(slot) * self.pitch * self.trace_scale)
         return interpolated_reduction(base, held, self.copies, self.origins, matrix, self._trace.label,
                                       InterpolatedReduction if self._order == 1 else ProductReduction)
 
@@ -531,11 +614,12 @@ class SlidingInterface3D:
         if derivative is None:
             if not self.cache_factors:
                 self._derivatives.clear()
-            derivative = self._derivatives[slot] = self._trace.derivative(int(slot) * self.pitch)
-        return -float((derivative @ values[self.origins]) @ reaction)
+            derivative = self._derivatives[slot] = self._trace.derivative(
+                int(slot) * self.pitch * self.trace_scale)
+        return -self.trace_scale * float((derivative @ values[self.origins]) @ reaction)
 
     def _misfit(self, slot, label, entities) -> str:
-        return (f"{label}: sliding interface '{self.name}': turned by {int(slot) % self._sector_cells} segments the "
+        return (f"{label}: sliding interface '{self.name}': moved by {int(slot) % self._sector_cells} segments the "
                 f'surface {entities} do not land on surface {entities} one to one (the faces of a segment are '
                 'triangulated differently from its neighbour)')
 
@@ -547,6 +631,10 @@ class SlidingInterface3D:
         self._stress_elements, inverse = np.unique(np.concatenate([self._rotor_side, self._stator_side]),
                                                    return_inverse=True)
         self._rotor_rows, self._stator_rows = np.split(inverse, 2)
+
+    def _share(self, traction) -> np.ndarray:
+        """Torque about the axis of the tractions (faces[, points], 3) at the levers."""
+        return np.cross(self._lever, traction)[..., self.axis_index]
 
     def torque_at(self, values) -> float:
         """Torque [N m] about +axis on the drawn rotor of the dof values (n_dofs,) on the bound map: the vacuum Maxwell
@@ -562,7 +650,7 @@ class SlidingInterface3D:
             flux_side = flux[rows]
             traction += (flux_side * np.einsum('kc,kc->k', flux_side, self._area)[:, None]
                          - 0.5 * np.einsum('kc,kc->k', flux_side, flux_side)[:, None] * self._area)
-        return float(np.cross(self._lever, traction)[:, self.axis_index].sum()) / (2.0 * MU0)
+        return float(self._share(traction).sum()) / (2.0 * MU0)
 
     def _linear_field_torque(self, values) -> float:
         """torque_at of degree-2 elements: B at the face rule points interpolated from its values at the element
@@ -573,8 +661,7 @@ class SlidingInterface3D:
             flux = np.einsum('qi,kic->kqc', self._face_barycentrics, corner_flux[rows[:, None], corners])
             traction += (flux * np.einsum('kqc,kc->kq', flux, self._area)[..., None]
                          - 0.5 * np.einsum('kqc,kqc->kq', flux, flux)[..., None] * self._area[:, None, :])
-        moment = np.cross(self._lever, traction)[..., self.axis_index]
-        return float((moment @ self._face_weights).sum()) / (2.0 * MU0)
+        return float((self._share(traction) @ self._face_weights).sum()) / (2.0 * MU0)
 
     def commit(self, time, dt, whole, theta, omega, travel=None) -> None:
         """Accept the step ending at `time`: the field's mesh position, the mechanical angle [rad] and speed [rad/s]
@@ -593,8 +680,8 @@ class SlidingInterface3D:
             for series in (self.times, self.angles, self.speeds, self.torques, self.contacts):
                 series.pop()
         self.times.append(float(time))
-        self.angles.append(math.degrees(self.theta))
-        self.speeds.append(self.speed_rpm)
+        for series, value in zip((self.angles, self.speeds), self.reported()):
+            series.append(value)
         self.torques.append(self.torque)
         self.contacts.append(0.0 if self.mechanics is None else self.mechanics.contact_torque)
 
@@ -602,8 +689,7 @@ class SlidingInterface3D:
         """Back to rest at t = 0: the initial position, angle and speed, zero torque / work, no series."""
         self.torque = self.power = self.work = 0.0
         self.whole = self.nearest(0.0)
-        self.theta = math.radians(self.initial_angle)
-        self.omega = self.speed * 2.0 * math.pi / 60.0
+        self.theta, self.omega = self.prescribed(0.0)
         if self.mechanics is not None:
             self.mechanics.clear()
             self.theta = self.mechanics.theta   # (a start on an end stop: bitwise there)
@@ -645,7 +731,7 @@ def sector_of(conditions, axis_index, centre, tolerance, label) -> tuple | None:
     return sector
 
 
-def drive_off_side(mesh, values, side, natural, label) -> np.ndarray:
+def drive_off_side(mesh, values, side, natural, label, cut=None) -> np.ndarray:
     """Coil drive field T (Nedelec-1 values per mesh edge) moved off the `side` elements (bool per element): T' = T -
     G psi_ext with T' = 0 on every edge of the side, psi integrated along a breadth-first tree of the side's edges in
     each connected piece where T is not 0 (G psi = T there: T must be curl-free on the side to CURL_FREE_TOLERANCE of
@@ -654,7 +740,12 @@ def drive_off_side(mesh, values, side, natural, label) -> np.ndarray:
     be one value there, ValueError otherwise), psi_ext = psi on those pieces and 0 elsewhere. curl T' = curl T exactly
     (the same current) and int T' . curl W = int T . curl W + the boundary term int psi_ext n . curl W, which vanishes
     for every free W (psi_ext = 0 on the natural faces, W has no trace on the held ones): the same coil load and flux
-    linkage. Returns `values` itself when T is 0 on the side."""
+    linkage. Returns `values` itself when T is 0 on the side.
+    cut (axis index, start [m], length [m], sign): the periodic pair of faces a sliding side runs through
+    (linear_sliding3d). A coil around the side links it, so psi rises by its ampere-turns NI from one cut to the other;
+    psi_ext then only has to be (anti)periodic, as W is, for the two cuts' boundary terms to cancel. sign +1: psi less
+    the ramp NI x / length, and the ramp's gradient NI / length along the axis stays on the side: a uniform T, which a
+    shifted side carries unchanged. sign -1: psi shifted to -+NI / 2 on the cuts, T' = 0 on the side."""
     from scipy.sparse import coo_matrix   # scipy only inside functions
     from scipy.sparse.csgraph import breadth_first_order, connected_components
     values = np.asarray(values, dtype=np.float64)
@@ -668,6 +759,7 @@ def drive_off_side(mesh, values, side, natural, label) -> np.ndarray:
     _, labels = connected_components(graph, directed=False)
     keys = ends[:, 0] * np.int64(n_points) + ends[:, 1]   # ascending (mesh edges are sorted rows)
     psi = np.zeros(n_points)
+    kept = np.zeros(side_edges.size)   # T' on the side: the uniform field of a periodic cut
     scale = float(np.abs(values).max())   # the coil's T: a side holding only round-off of it passes
     for piece in np.unique(labels[ends[side_values != 0.0, 0]]):
         root = int(ends[np.argmax(labels[ends[:, 0]] == piece), 0])
@@ -691,17 +783,32 @@ def drive_off_side(mesh, values, side, natural, label) -> np.ndarray:
                              'sliding interface (its winding, or a current loop through it, lies there): keep each '
                              'coil and its hole on one side')
         on_natural = order[natural[order]]
+        if cut is not None:
+            axis, start, length, sign = cut
+            place = mesh.points[:, axis] - start
+            low, high = (order[np.abs(place[order] - end) <= _CUT_TOLERANCE * length] for end in (0.0, length))
+            if low.size and high.size:
+                slack = CURL_FREE_TOLERANCE * max(float(np.abs(total[order]).max()), scale)
+                if max(float(np.ptp(total[low])), float(np.ptp(total[high]))) > slack:
+                    raise ValueError(f'{label}: its drive field T reaches the periodic cut where it meets the other '
+                                     'side of the sliding interface: keep the coil and its hole off the cuts')
+                rise = float(total[high].mean() - total[low].mean())
+                if sign < 0.0:
+                    total[order] -= 0.5 * float(total[high].mean() + total[low].mean())
+                    beside = np.setdiff1d(on_natural, np.concatenate([low, high]))
+                    if beside.size and float(np.abs(total[beside]).max()) > slack:
+                        raise ValueError(f'{label}: ' + _NATURAL_TEXT)
+                    on_natural = on_natural[:0]
+                elif abs(rise) > slack:
+                    total[order] -= rise / length * place[order]
+                    kept[members] = rise / length * (place[ends[members, 1]] - place[ends[members, 0]])
         if on_natural.size:
             spread = float(np.ptp(total[on_natural]))
             if spread > CURL_FREE_TOLERANCE * max(float(np.abs(total[order]).max()), scale):
-                raise ValueError(f'{label}: its drive field T reaches the other side of the sliding interface where '
-                                 'it meets outer faces with a free tangential A (perfect magnetic conductor, symmetry, '
-                                 'periodic or bare faces) at different potentials, so it cannot be moved off that side '
-                                 'without changing the coil load: set magnetic_insulation there or keep the coil hole '
-                                 'off the other side')
+                raise ValueError(f'{label}: ' + _NATURAL_TEXT)
             total[order] -= float(total[on_natural].mean())
         psi[order] = total[order]
     edges = mesh.edges.astype(np.int64)
     moved = values - (psi[edges[:, 1]] - psi[edges[:, 0]])
-    moved[side_edges] = 0.0
+    moved[side_edges] = kept
     return moved

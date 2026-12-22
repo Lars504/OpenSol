@@ -1,7 +1,7 @@
 """End stops and return spring of a dynamic moving band in the model layer (moving_band, linear_moving_band of
-magnetic_fields_transient, sliding_interface of magnetic_fields_transient_3d; mechanics: band_travel.py): their Params,
-validation, solver keywords, scalar names, result entries and texts, for the angle of a rotor and the displacement of a
-linear mover."""
+magnetic_fields_transient, sliding_interface and linear_sliding_interface of magnetic_fields_transient_3d; mechanics:
+band_travel.py): their Params, validation, solver keywords, scalar names, result entries and texts, for the angle of a
+rotor and the displacement of a linear mover."""
 from ...model.schema import Issue, Param
 from .band_travel import travel_problems
 
@@ -10,9 +10,9 @@ _KEYS = ('lower_stop', 'upper_stop', 'restitution', 'spring_stiffness', 'spring_
 _NONE = (None, 0, 0.0, '0', '0.0')   # raw values that ask for nothing
 
 
-def travel_params(linear, about_axis=False) -> tuple:
-    """The Params of _KEYS: positions [m] and forces of a linear mover, else angles [deg] and torques; about_axis: a 3D
-    rotor (its sense of rotation named by its axis, no angle_tolerance Param)."""
+def travel_params(linear, three_d=False) -> tuple:
+    """The Params of _KEYS: positions [m] and forces of a linear mover, else angles [deg] and torques; three_d: a 3D
+    mover or rotor (its sense of rotation named by its axis; no tolerance Param)."""
     place, unit, force_unit, stiffness_unit = (('position', 'm', 'N', 'N/m') if linear
                                                else ('angle', 'deg', 'N m', 'N m/rad'))
     force, load, coordinate = ('force', 'load_force', 'x') if linear else ('torque', 'load_torque', 'theta')
@@ -20,7 +20,9 @@ def travel_params(linear, about_axis=False) -> tuple:
                          else ('rotor', 'counter-clockwise', 'clockwise'))
     whole = 'for the same length and thickness as the mass' if linear else 'of the whole rotor'
     rest = f'the {place}_tolerance'
-    if about_axis:
+    if three_d and linear:
+        whole, rest = 'of the whole machine, as the mass', '1e-12 m'
+    elif three_d:
         plus, minus, rest = 'positive rotation about +axis', 'negative rotation about +axis', '1e-10 rad'
     return (
         Param('lower_stop', 'float', None, label='Lower end stop', unit=unit, optional=True, visible_if=_VISIBLE,

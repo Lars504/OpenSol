@@ -140,8 +140,9 @@ from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NA
                                SurfaceTerm3D)
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
+from .linear_sliding3d import LinearSlidingInterface3D
 from .moving_band import RigidMover, RigidRotor
-from .sliding3d import AIR_TOLERANCE, OFF_LOCK_CONSEQUENCE, SlidingInterface3D, drive_off_side, sector_of
+from .sliding3d import AIR_TOLERANCE, OFF_LOCK_CONSEQUENCE, SlidingInterface3D, drive_off_side
 from .solver_transient_fem import DEFAULT_TIME_TOLERANCE, FIXED_REMANENCE, BHRecorder
 from .surface_impedance_fit import DEFAULT_POLES, admittance_scale, fit_sqrt_admittance
 from .system_fem import ARMIJO_FRACTION, ENERGY_ROUNDING, MIN_STEP
@@ -579,7 +580,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._surface_group = 0      # pattern group of the first surface term (after the nonlinear chunks)
         self._surface_heated = None  # (unique heated elements, their volumes [m^3]) of the surface heat, None without
         self._surface_excluded = None   # host bool impedance-conductor elements (left out of the solve), None without
-        self._sliding = None         # SlidingInterface3D (sliding3d), None without
+        self._sliding = None         # SlidingInterface3D (sliding3d; linear_sliding3d's movers too), None without
         self._slide_slot = None      # its tie pattern position of the current reduction
         self._slide_reductions = {}  # slot -> MasterSlaveReduction (all kept with cache_factors, else the current one)
         # int64 surface dofs (originals, then their copies) and their rows of K_linear + M_alpha (CSR)
@@ -782,7 +783,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 1.0 - 1e-9):
             raise ValueError(f"{self._label()}: sliding interface '{self._sliding.name}': the transmission lines of "
                              f'the external circuit need steps of at most {circuit.system.step_limit:.4g} s, but '
-                             'beside the turning rotor it takes whole time_steps only: '
+                             f'beside the {self._sliding.moving_body} it takes whole time_steps only: '
                              f'{self._sliding.whole_steps_reason}')
         if not circuit.history and not circuit.system.pending:
             if self._host_dirty:
@@ -994,18 +995,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         values.update(self._motion_scalars())
         sliding = self._sliding
         if sliding is not None:
-            values.update({f'{sliding.name}_angle': math.degrees(sliding.theta),
-                           f'{sliding.name}_speed': sliding.speed_rpm,
-                           f'{sliding.name}_torque': factor * sliding.torque,
-                           f'{sliding.name}_power': factor * sliding.power})
-            if sliding.dynamic:   # the mechanical side of the field's work on the rotor (whole machine)
-                mechanics = sliding.mechanics
-                values.update({f'{sliding.name}_kinetic_energy': mechanics.kinetic_energy,
-                               f'{sliding.name}_friction_energy': mechanics.friction_energy,
-                               f'{sliding.name}_load_energy': mechanics.load_energy,
-                               f'{sliding.name}_motion_dissipation': mechanics.rest(factor * sliding.work),
-                               **{f'{sliding.name}_{key}': value
-                                  for key, value in mechanics.travel_scalars().items()}})
+            values.update({f'{sliding.name}_{key}': value for key, value in sliding.scalars(factor).items()})
         for coil in self.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
                            f'{coil.name}_flux_linkage': coil.terminal_flux_linkage})
@@ -1361,19 +1351,12 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         to the axis, infinite elements touching the rotor, a non-air element at the surface, a coil winding on both
         sides."""
         label = self._label()
-        if self._sliding is not None:
-            raise ValueError(f"{label}: one sliding interface per physics ('{self._sliding.name}' exists)")
-        if self.n_steps or self._split_done:
-            raise RuntimeError(f"{label}: sliding interface '{name}' must be added before the first build / step")
         if axis not in AXES:
             raise ValueError(f"{label}: sliding interface '{name}': axis must be 'x', 'y' or 'z', got {axis!r}")
-        segments = int(segments)
-        if segments < 3:
-            raise ValueError(f"{label}: sliding interface '{name}' needs segments >= 3, got {segments}")
+        segments = self._sliding_segments(name, segments)
         centre = np.asarray(centre, dtype=np.float64).reshape(3)
         if not (np.isfinite(centre).all() and math.isfinite(speed) and math.isfinite(initial_angle)):
             raise ValueError(f"{label}: sliding interface '{name}' needs a finite centre, speed and initial angle")
-        self._refuse_duplicate(name)
         mechanics = None
         if motion == 'dynamic':
             mechanics = RigidRotor(f"{label}: sliding interface '{name}'", inertia, damping, load,
@@ -1383,21 +1366,73 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         elif travel is not None:
             raise ValueError(f"{label}: sliding interface '{name}': end stops and a return spring act on motion "
                              "'dynamic' only")
-        sliding = SlidingInterface3D(name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window,
-                                     AXES.index(axis), centre, segments, float(speed), float(initial_angle),
-                                     bool(cache_factors), motion, mechanics, int(max_iterations), coupling)
+        return self._install_sliding(SlidingInterface3D(
+            name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window, AXES.index(axis), centre, segments,
+            float(speed), float(initial_angle), bool(cache_factors), motion, mechanics, int(max_iterations), coupling))
+
+    def add_linear_sliding_interface(self, name, mask, direction='x', segments=24, speed=0.0, initial_position=0.0,
+                                     cache_factors=True, motion='prescribed', mass=None, damping=0.0, load=None,
+                                     max_iterations=20, travel=None, coupling='matching') -> LinearSlidingInterface3D:
+        """Mover on the masked window elements sliding rigidly along the axis `direction` 'x' / 'y' / 'z' from
+        initial_position [m] (linear_sliding3d: add_sliding_interface's ties, positions, factors, circuit rules and
+        refusals on a travel coordinate). Needs one translational periodic / antiperiodic condition along the direction
+        (the window's extent L there is one period of mover and stator) and a mover that runs through the window from
+        one of its faces to the other; the surface between them may be any prism along the direction (a plane, two
+        planes, a tube, a box channel) meshed alike in `segments` equal lengths L / segments; coupling 'interpolated':
+        any mesh of one plane or of one circular cylinder about the direction (or a part of it), `segments` the mover
+        positions per period. motion 'prescribed': at speed [m/s] (> 0 along +direction), step-locked: speed x
+        time_step a multiple of L / segments; 'dynamic': m dv/dt = F_em - load(t, v, x) - damping v (mass [kg] > 0,
+        damping [N s/m] >= 0, load -> [N], whole machine; moving_band.RigidMover) from initial_position and speed, the
+        field's mover on the mesh position nearest the integrated one. travel: add_sliding_interface's, positions [m],
+        [N/m], [N]. One sliding interface of either kind per physics, before the first step."""
+        label = self._label()
+        if direction not in AXES:
+            raise ValueError(f"{label}: sliding interface '{name}': direction must be 'x', 'y' or 'z', got "
+                             f'{direction!r}')
+        segments = self._sliding_segments(name, segments)
+        if not (math.isfinite(speed) and math.isfinite(initial_position)):
+            raise ValueError(f"{label}: sliding interface '{name}' needs a finite speed and initial position")
+        mechanics = None
+        if motion == 'dynamic':
+            mechanics = RigidMover(f"{label}: sliding interface '{name}'", mass, damping, load,
+                                   float(initial_position), float(speed))
+            if travel is not None:
+                mechanics.set_travel(initial_position, **travel)
+        elif travel is not None:
+            raise ValueError(f"{label}: sliding interface '{name}': end stops and a return spring act on motion "
+                             "'dynamic' only")
+        axis = AXES.index(direction)
+        window = self.domain.mesh.window
+        return self._install_sliding(LinearSlidingInterface3D(
+            name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window, axis, np.zeros(3), segments,
+            float(speed), float(initial_position), bool(cache_factors), motion, mechanics, int(max_iterations),
+            coupling, start=float(window[axis]), length=float(window[3 + axis] - window[axis])))
+
+    def _sliding_segments(self, name, segments) -> int:
+        """`segments` as an int >= 3 of a new sliding interface `name`: the only one, before the first build."""
+        label = self._label()
+        if self._sliding is not None:
+            raise ValueError(f"{label}: one sliding interface per physics ('{self._sliding.name}' exists)")
+        if self.n_steps or self._split_done:
+            raise RuntimeError(f"{label}: sliding interface '{name}' must be added before the first build / step")
+        self._refuse_duplicate(name)
+        if int(segments) < 3:
+            raise ValueError(f"{label}: sliding interface '{name}' needs segments >= 3, got {segments}")
+        return int(segments)
+
+    def _install_sliding(self, sliding):
+        """Take a new sliding interface (either kind): it selects elements and, prescribed, is step-locked."""
+        label, name = self._label(), sliding.name
         if not sliding.mask.any():
             raise ValueError(f"{label}: sliding interface '{name}' selects no window element")
         check = model_check_of(self.domain)
-        sliding.locked(0.0, label, check)   # the initial angle on a mesh position
+        sliding.locked(0.0, label, check)   # the initial angle / position on a mesh position
         self._slide_per_step = 0
         if not sliding.dynamic:
             per_step = sliding.position(self.time_step) - sliding.position(0.0)
             if abs(per_step - round(per_step)) > 1e-6:
-                check.refuse(f"{label}: sliding interface '{name}' turns {per_step:.9g} segments per time step: "
-                             f'choose speed x time_step a multiple of {60.0 / segments:.9g} rpm s (a whole number '
-                             f'of 360 / {segments} deg segments per step)', OFF_LOCK_CONSEQUENCE,
-                             key=sliding.lock_key(label))
+                check.refuse(f"{label}: sliding interface '{name}' {sliding.step_text(per_step)}",
+                             OFF_LOCK_CONSEQUENCE, key=sliding.lock_key(label))
                 per_step = 1.0   # the steps may visit every position (the operator cache's size)
             self._slide_per_step = abs(int(round(per_step)))
         self._sliding = sliding
@@ -2440,28 +2475,25 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             raise ValueError(f'{own} beside thin layers / impedance boundaries (one dof split each; not combined)')
         if self.external_fields:
             raise ValueError(f'{own} beside external fields (their lift holds the outer faces in the lab frame)')
-        mirror = getattr(self, 'mirror_faces', {}) or {}
-        tilted = sorted(face for face in mirror if face[0] != AXES[sliding.axis_index])
-        if tilted:
-            raise ValueError(f"{own}: the mirror plane(s) {', '.join(tilted)} contain the rotation axis "
-                             f"'{AXES[sliding.axis_index]}': the turning rotor is no mirror image of itself there "
-                             '(only planes normal to the axis are compatible)')
+        misfit = sliding.mirror_misfit(getattr(self, 'mirror_faces', {}) or {})
+        if misfit:
+            raise ValueError(f'{own}: {misfit}')
         for region in self.moving:
             if (region.mask & sliding.mask).any():
-                raise ValueError(f"{own}: moving conductor '{region.name}' lies in the rotor (the rotor's own motion "
-                                 'already moves it: drop the moving conductor)')
+                raise ValueError(f"{own}: moving conductor '{region.name}' lies in the {sliding.body} (whose own "
+                                 'motion already moves it: drop the moving conductor)')
         solved = np.zeros(self.window.size, dtype=bool)
         solved[self.elements] = True
         if self._infinite is not None:
             beyond = np.zeros(mesh.n_points, dtype=bool)
             beyond[mesh.tets[self._infinite.layer | self._infinite.outside]] = True
             if beyond[mesh.tets[sliding.mask & self.window]].any():
-                raise ValueError(f'{own}: the rotor touches the infinite-element layer (keep the layer in the stator '
-                                 'region, away from the rotor)')
+                raise ValueError(f'{own}: the {sliding.body} touches the infinite-element layer (keep the layer in the '
+                                 f'stator region, away from the {sliding.body})')
         if sliding.copies is None:
             window = np.asarray(mesh.window, dtype=np.float64)
             tolerance = MATCH_TOLERANCE * float((window[3:] - window[:3]).max())
-            sector = sector_of(self._periodic_conditions, sliding.axis_index, sliding.centre, tolerance, label)
+            sector = sliding.sector(self._periodic_conditions, tolerance, label)
             split = sliding.bind(mesh, solved, self.order, self.dofs.n_dofs, sector, tolerance, label)
             self.dofs = split_dof_map_3d(self.dofs, split)
             self._split_done = True   # the map holds copies now (no second split)
@@ -2496,12 +2528,13 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 natural = np.zeros(mesh.n_points, dtype=bool)
                 natural[mesh.faces[faces]] = True
             other = (solved & ~sliding.rotor) if on_rotor.any() else sliding.rotor
-            moved = drive_off_side(mesh, coil.per_ampere, other, natural, f"{label}: coil '{coil.name}'")
+            moved = drive_off_side(mesh, coil.per_ampere, other, natural, f"{label}: coil '{coil.name}'", sliding.cut)
             if moved is not coil.per_ampere:
-                if self._coil_touched_faces(coil.winding, moved) != self._coil_touched_faces(coil.winding,
-                                                                                              coil.per_ampere):
+                reached = self._coil_touched_faces(coil.winding, moved) ^ self._coil_touched_faces(coil.winding,
+                                                                                                    coil.per_ampere)
+                if reached - sliding.cut_faces:
                     raise ValueError(f"{own}: coil '{coil.name}': its drive field moved off the "
-                                     f"{'stator' if on_rotor.any() else 'rotor'} reaches other mirror / periodic "
+                                     f"{'stator' if on_rotor.any() else sliding.body} reaches other mirror / periodic "
                                      'faces: keep the coil hole off the other side of the sliding surface')
                 coil.per_ampere = moved
             coil.load = self._curl_load(coil.per_ampere)   # on the split map
@@ -2612,10 +2645,11 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             if lower is not None and upper is not None and upper - lower <= 1:
                 if upper < lower:
                     self._discard(attempt)
-                    raise RuntimeError(f"{label}: sliding interface '{sliding.name}' at t = {time:.9g} s: the rotor "
-                                       'angle residual is not decreasing across the tried mesh positions '
-                                       f'{sorted(tried)} '
-                                       "(a step too long for the torque's angle stiffness): reduce time_step")
+                    raise RuntimeError(f"{label}: sliding interface '{sliding.name}' at t = {time:.9g} s: the "
+                                       f'{sliding.body} {sliding.place_name} residual is not decreasing across the '
+                                       f'tried mesh positions {sorted(tried)} '
+                                       f"(a step too long for the {sliding.load_name}'s {sliding.place_name} "
+                                       'stiffness): reduce time_step')
                 break
             if previous is not None and residual != previous[1]:
                 proposal = whole - residual * (whole - previous[0]) / (residual - previous[1])
@@ -2636,8 +2670,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             whole = proposal
         else:
             self._discard(attempt)
-            raise RuntimeError(f"{label}: sliding interface '{sliding.name}' found no rotor mesh position at t = "
-                               f'{time:.9g} s within {sliding.max_iterations} trial positions ({sorted(tried)}): '
+            raise RuntimeError(f"{label}: sliding interface '{sliding.name}' found no {sliding.body} mesh position at "
+                               f't = {time:.9g} s within {sliding.max_iterations} trial positions ({sorted(tried)}): '
                                'raise motion_max_iterations or reduce time_step')
         if chosen is not None:
             motion = tried[chosen][1]
@@ -3620,8 +3654,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 self._slide_pending = None   # _turning_step sets the accepted one
             else:
                 position = sliding.locked(time, self._label(), model_check_of(self.domain))
-                self._slide_pending = (position, math.radians(sliding.angle(time)),
-                                       sliding.speed * 2.0 * math.pi / 60.0)
+                self._slide_pending = (position, *sliding.prescribed(time))
             self._slide_to(position)
         currents = self._committed_currents
         c0, weight, weight_previous = bdf_coefficients(dt, dt_previous, self.time_scheme)

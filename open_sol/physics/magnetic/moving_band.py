@@ -33,7 +33,7 @@ system (CondensedBand). The periodic steady state (periodic_band.PeriodicBand) u
 the per-order coupling coefficients (coupling) and the amplitude-level energy / flux (energy_of_amplitudes,
 flux_of_amplitudes). The backward-Euler speed equation (implicit_speed) and the rigid-rotor state RigidRotor are
 shared with the 3D rotors (sliding3d, motion3d dynamic motion), its translational twin RigidMover (the linear band's
-conventions) with motion3d's translating conductors.
+conventions) with the 3D movers (linear_sliding3d, motion3d's translating conductors).
 
 Linear machines (LinearMovingBand): a straight strip of height h between mover and stator, both one period L of the
 motion direction s (translation-periodic or antiperiodic side faces). Laplace's equation, the Dirichlet energy and a
@@ -95,6 +95,7 @@ _SPEED_ITERATIONS = 50  # secant iterations of the scalar speed equation (one fo
 _SPEED_TOLERANCE = 1e-12   # |residual| of the speed equation relative to its largest term
 _COMPLIANCE_COLUMNS = 64   # right-hand sides per block solve of CondensedBand (bounds its dense block's memory)
 _TRAVEL_TOLERANCE = 1e-10  # rad: position tolerance of a RigidRotor's stops (smaller rebounds end in rest)
+_MOVER_TRAVEL_TOLERANCE = 1e-12   # m: the same of a RigidMover's
 _END_TOLERANCE = 1e-6      # rad: a sector circle node this close to a radial cut lies on it (mesh points on a cut face)
 
 
@@ -190,6 +191,7 @@ class RigidRotor:
 
     inertia_text = 'inertia > 0 kg m^2'   # (messages; RigidMover has its own)
     load_text = 'the load torque is {value} at t = {time:.6g} s, omega = {omega:.6g} rad/s'
+    contact_name = 'contact_torque'       # travel_scalars' name of the stop's reaction
 
     def __init__(self, label, inertia, damping=0.0, load=None, theta0=0.0, omega0=0.0):
         if inertia is None or not (math.isfinite(float(inertia)) and float(inertia) > 0.0):
@@ -272,7 +274,7 @@ class RigidRotor:
         if self.travel is None:
             return {}
         return {'spring_energy': self.travel.spring_energy(self.theta), 'impact_loss': self.impact_loss,
-                'impacts': float(self.impacts), 'contact_torque': self.contact_torque}
+                'impacts': float(self.impacts), self.contact_name: self.contact_torque}
 
     def state(self) -> tuple:
         return (self.theta, self.omega, self.friction_energy, self.load_energy, self.impact_loss, self.impacts,
@@ -284,16 +286,24 @@ class RigidRotor:
 
 
 class RigidMover(RigidRotor):
-    """RigidRotor along a line (motion3d's translating conductors), the linear band's conventions: m dv/dt = F_em -
-    F_load(t, v, x) - b v, dx/dt = v. inertia is the mass m [kg], damping b [N s/m], load(t, v, x) -> F_load [N] (> 0
-    opposes motion along +direction), torque the force F_em [N]; the state theta is the position x [m] (from 0), omega
-    the speed v [m/s]. No stops or return spring."""
+    """RigidRotor along a line (motion3d's translating conductors, linear_sliding3d's movers), the linear band's
+    conventions: m dv/dt = F_em - F_load(t, v, x) - b v, dx/dt = v. inertia is the mass m [kg], damping b [N s/m],
+    load(t, v, x) -> F_load [N] (> 0 opposes motion along +direction), torque the force F_em [N]; the state theta is the
+    position x [m], omega the speed v [m/s], contact_torque the stop's reaction [N]. Stops and a return spring (sliding
+    movers only: motion3d's speed loop does not read them): positions [m], spring [N/m], preload [N]."""
 
     inertia_text = 'mass > 0 kg'
     load_text = 'the load force is {value} at t = {time:.6g} s, v = {omega:.6g} m/s, x = {theta:.6g} m'
 
-    def set_travel(self, initial_angle, **settings) -> None:
-        raise NotImplementedError(f'{self.label}: no end stops or return spring of a translation')
+    contact_name = 'contact_force'
+
+    def set_travel(self, initial_position, **settings) -> None:
+        """RigidRotor.set_travel of a mover starting at initial_position [m]."""
+        from .band_travel import mover_travel   # lazy: band_travel imports implicit_speed from here
+        self.travel = mover_travel(self.label, self.inertia, self.damping, self.load_torque, _MOVER_TRAVEL_TOLERANCE,
+                                   float(initial_position), 'm', 1.0, 1.0, **settings)
+        self.theta0 = self.travel.clip(self.theta0)   # a start on a stop: bitwise there
+        self.clear()
 
 
 class MovingBand:

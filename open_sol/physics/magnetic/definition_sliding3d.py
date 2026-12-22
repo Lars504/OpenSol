@@ -3,7 +3,8 @@ turning at a prescribed speed or by its equation of motion (with end stops and a
 definition_band_travel), tied to the stator per rotor position across a sliding surface (coupling 'matching': meshed in
 equal segments; 'interpolated': any mesh of a cylinder). Params
 (rotor_motion_params: the 3D rotors' equation of motion, also the dynamic moving_conductor's, with mover_motion_params
-those of its translation), apply, 'xy' result, validation and the estimate figures (definition_transient3d adds them).
+those of its translation), apply, 'xy' result, validation and the estimate figures (definition_transient3d adds them),
+shared with the 'linear_sliding_interface' (definition_linear_sliding3d) where the kind of motion makes no difference.
 Imports no cupy at module level."""
 import math
 
@@ -20,8 +21,12 @@ from .band_travel import positions_between
 from .definition_band_travel import (TRAVEL_DESCRIPTION, has_travel, travel_issues, travel_keywords, travel_params,
                                      travel_scalar_names)
 from .definition_transient import _LOAD_FORCE_NAMES, load_torque_function, load_torque_issues
+from .periodic import PERIODIC_FEATURE, spec_window
 
 SLIDING_FEATURE = 'sliding_interface'
+LINEAR_SLIDING_FEATURE = 'linear_sliding_interface'
+SLIDING_FEATURES = (SLIDING_FEATURE, LINEAR_SLIDING_FEATURE)
+LINEAR_SLIDING_SCALAR_SUFFIXES = ('position', 'speed', 'force', 'power')
 SLIDING_RESULT_COLUMNS = ('angle', 'speed', 'torque', 'power')
 SLIDING_SCALAR_SUFFIXES = SLIDING_RESULT_COLUMNS
 # a dynamic rotor's mechanical side (sliding_interface and moving_conductor): kinetic, friction and load work and the
@@ -30,7 +35,7 @@ ROTOR_ENERGY_SUFFIXES = ('kinetic_energy', 'friction_energy', 'load_energy', 'mo
 MOTION_ITERATIONS_GUESS = 2   # field solves per step of a dynamic rotor's position / speed loop (uncalibrated)
 # features the solver refuses beside a sliding interface (their reason in the issue)
 _REFUSED = {'external_field': 'its lift holds the outer faces in the lab frame',
-            'bem_exterior': 'the rotor reaches the window faces at both ends of its axis, which can be neither '
+            'bem_exterior': 'the rotor (mover) reaches the window faces at both ends of its axis, which can be neither '
                             'exterior faces nor two opposite image planes. Use infinite_elements or more air',
             'thin_layer': 'one dof split per model (not combined)',
             'impedance_boundary': 'one dof split per model (not combined)'}
@@ -190,21 +195,23 @@ def _apply_sliding(ctx, solver, feature_spec, values, selection):
                                         coupling=values['coupling'], **motion)
 
 
-def _sliding_result(session, solver, sliding, feature_spec, options):
-    """'xy': x = step times [s], series torque [N m] (whole machine), angle [deg] and speed [rpm], with stops or a
-    spring the stop's reaction contact_torque [N m]; the latest step's scalars of the interface (angle, speed, torque,
-    power; dynamic: the mechanical energies, the travel scalars)."""
+def sliding_result(session, solver, sliding, feature_spec, options):
+    """'xy' of either kind: x = step times [s], series torque [N m] / force [N] (whole machine), angle [deg] / position
+    [m] and speed [rpm] / [m/s], with stops or a spring the stop's reaction contact_torque [N m] / contact_force [N];
+    the latest step's scalars of the interface (sliding_scalar_suffixes)."""
     factor = float(solver.window_mirror_factor)
     scalars = solver.scalars()
     latest = {key: float(scalars.get(f'{sliding.name}_{key}', float('nan')))
               for key in sliding_scalar_suffixes(feature_spec)}
-    result = {'kind': 'xy', 'x': list(sliding.times), 'x_label': 't', 'x_unit': 's', 'y_label': 'torque',
-              'series': {'torque': [factor * value for value in sliding.torques], 'angle': list(sliding.angles),
+    place, load = sliding.place_name, sliding.load_name
+    place_unit, speed_unit, load_unit = sliding.series_units
+    result = {'kind': 'xy', 'x': list(sliding.times), 'x_label': 't', 'x_unit': 's', 'y_label': load,
+              'series': {load: [factor * value for value in sliding.torques], place: list(sliding.angles),
                          'speed': list(sliding.speeds)},
-              'series_units': {'torque': 'N m', 'angle': 'deg', 'speed': 'rpm'}, 'time': solver.time, **latest}
+              'series_units': {load: load_unit, place: place_unit, 'speed': speed_unit}, 'time': solver.time, **latest}
     if sliding.dynamic and sliding.mechanics.travel is not None:
-        result['series']['contact_torque'] = list(sliding.contacts)
-        result['series_units']['contact_torque'] = 'N m'
+        result['series'][sliding.contact_name] = list(sliding.contacts)
+        result['series_units'][sliding.contact_name] = load_unit
     return result
 
 
@@ -218,27 +225,21 @@ def _whole(value) -> bool:
 
 def _validate_sliding(vctx, physics_spec, feature_spec, values):
     """Errors: a second sliding interface, the refused features, an external circuit that cannot step with the rotor
-    (_circuit_issues), a prescribed rotor that is not step-locked (literal values) or an initial angle off the mesh
+    (circuit_issues), a prescribed rotor that is not step-locked (literal values) or an initial angle off the mesh
     positions (both overridable), a dynamic rotor's load_torque, end stops and return spring (travel_issues; a warning
     for a stop off the mesh positions), mirror planes containing the axis, a moving_conductor sharing an object with
     the rotor."""
     path = feature_path(physics_spec, feature_spec)
     settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
     issues = []
-    sliding = [feature for feature in physics_spec.features if feature.enabled and feature.type == SLIDING_FEATURE]
-    if len(sliding) > 1 and sliding[0].name != feature_spec.name:
-        issues.append(Issue('error', path, f"one sliding interface per physics ('{sliding[0].name}' exists)"))
-    for feature in physics_spec.features:
-        if feature.enabled and feature.type in _REFUSED:
-            issues.append(Issue('error', path, f"{feature.type} '{feature.name}' cannot join a sliding interface: "
-                                               f'{_REFUSED[feature.type]}'))
+    issues.extend(partner_issues(physics_spec, feature_spec, path))
     dynamic = values.get('motion') == 'dynamic'
     if dynamic:
         issues.extend(load_torque_issues(vctx, path, values))
         issues.extend(travel_issues(path, feature_spec, values, False))
     segments, speed, angle = (_number(values.get(name)) for name in ('segments', 'speed', 'initial_angle'))
     time_step = _number(settings.get('time_step', 1e-4))
-    issues.extend(_circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step))
+    issues.extend(circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step))
     if segments and segments >= 3:
         if (not dynamic and speed is not None and time_step is not None
                 and not _whole(speed * time_step * segments / 60.0)):
@@ -263,7 +264,26 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, f"the mirror plane(s) {', '.join(tilted)} contain the rotation axis "
                                            f"'{axis}': only mirror planes normal to the axis are compatible with a "
                                            'turning rotor'))
-    mine, moving = set(), []
+    issues.extend(shared_conductor_issues(vctx, physics_spec, feature_spec, path, 'rotor', 'turns'))
+    return issues
+
+
+def partner_issues(physics_spec, feature_spec, path) -> list:
+    """Errors of either kind: a second sliding interface, the features the solver refuses beside one (_REFUSED)."""
+    issues = []
+    sliding = [feature for feature in physics_spec.features if feature.enabled and feature.type in SLIDING_FEATURES]
+    if len(sliding) > 1 and sliding[0].name != feature_spec.name:
+        issues.append(Issue('error', path, f"one sliding interface per physics ('{sliding[0].name}' exists)"))
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type in _REFUSED:
+            issues.append(Issue('error', path, f"{feature.type} '{feature.name}' cannot join a sliding interface: "
+                                               f'{_REFUSED[feature.type]}'))
+    return issues
+
+
+def shared_conductor_issues(vctx, physics_spec, feature_spec, path, body, moves) -> list:
+    """Errors of the moving_conductor features that share an object with the sliding feature's `body`."""
+    issues, mine, moving = [], set(), []
     for feature, entities in enabled_feature_entities(vctx, physics_spec):
         selected = set(entities) - set(FACES_3D)
         if feature.name == feature_spec.name:
@@ -272,25 +292,28 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
             moving.append((feature, selected))
     for feature, selected in moving if mine else ():
         if mine & selected or 'all' in selected or 'all' in mine:
-            issues.append(Issue('error', path, f"moving_conductor '{feature.name}' shares objects with the rotor (it "
-                                               'turns with the rotor already: drop the moving conductor there)'))
+            issues.append(Issue('error', path, f"moving_conductor '{feature.name}' shares objects with the {body} (it "
+                                               f'{moves} with the {body} already: drop the moving conductor there)'))
     return issues
 
 
-def _circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step) -> list:
-    """An enabled external_circuit beside the rotor (whole time_steps, each from one mesh position to another; the
-    solver's refusals: SlidingInterface3D.whole_steps_reason): errors for adaptive steps, transmission lines too
-    short for whole time_steps (their echoes between step ends only the run knows) and (overridable) source /
-    time-controlled switch corners inside a time_step in the study's first _CORNER_STEPS steps; a warning for
-    voltage-controlled switches, whose crossings only the run knows. None for a prescribed rotor at 0 rpm."""
+def circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step, body='rotor',
+                   moving_body='turning rotor') -> list:
+    """An enabled external_circuit beside the rotor (or mover: the texts' body, moving_body; whole time_steps, each
+    from one mesh position to another; the solver's refusals: SlidingInterface3D.whole_steps_reason): errors for
+    adaptive steps, transmission lines too short for whole time_steps (their echoes between step ends only the run
+    knows) and (overridable) source / time-controlled switch corners inside a time_step in the study's first
+    _CORNER_STEPS steps; a warning for voltage-controlled switches, whose crossings only the run knows. None for a
+    prescribed rotor at rest."""
     circuit = next((feature for feature in physics_spec.features
                     if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE), None)
     if circuit is None:
         return []
     if speed == 0.0 and not dynamic:
         return []
-    reason = ('the rotor moves by whole mesh positions, whose flux change in a shorter step is a larger voltage pulse '
-              'at the coils' if dynamic else 'a shorter step ends between the mesh positions of the turning rotor')
+    reason = (f'the {body} moves by whole mesh positions, whose flux change in a shorter step is a larger voltage '
+              'pulse at the coils' if dynamic else
+              f'a shorter step ends between the mesh positions of the {moving_body}')
     issues = []
     if settings.get(ADAPTIVE_TIME_STEP_SETTING):
         issues.append(Issue('error', path, f"adaptive_time_step beside external_circuit '{circuit.name}': "
@@ -305,13 +328,13 @@ def _circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_ste
     if controlled:
         issues.append(Issue('warning', path, f"voltage-controlled switch(es) {', '.join(controlled)} of "
                                              f"'{circuit.name}': a crossing inside a time step stops the run beside "
-                                             "the turning rotor (with model_check 'warning' the switch flips at the "
+                                             f"the {moving_body} (with model_check 'warning' the switch flips at the "
                                              'step end); a time-controlled switch or a diode avoids it'))
     limit = coupled.system.step_limit
     if (time_step is not None and time_step > limit * (1.0 + 1e-9)
             and vctx.study_type != PERIODIC_STEADY_STATE_STUDY):
         issues.append(Issue('error', path, f"'{circuit.name}' has a transmission line whose delay needs steps of at "
-                                           f'most {limit:.4g} s, but beside the turning rotor the circuit takes whole '
+                                           f'most {limit:.4g} s, but beside the {moving_body} the circuit takes whole '
                                            f'time_steps only ({reason}): refine time_step, or replace the line by its '
                                            'lumped L = Z0 TD and C = TD / Z0'))
     duration = _number(study_duration(vctx))
@@ -327,7 +350,7 @@ def _circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_ste
         issues.extend(build_refusal_issues(
             vctx.spec, path, f"external_circuit '{circuit.name}' has {int(inside.sum())} source or switch corner(s) "
                              f'inside time steps (the first at t = {float(corners[inside][0]):.6g} s), but beside the '
-                             f'turning rotor the circuit takes whole time_steps only ({reason}): put the PULSE / PWM / '
+                             f'{moving_body} the circuit takes whole time_steps only ({reason}): put the PULSE / PWM / '
                              'PWL corners and the SIN delay on multiples of time_step, or refine time_step'
                              + ('' if dynamic else ' and segments together')))
     return issues
@@ -371,12 +394,24 @@ def _mesh_issues(vctx, path, values, segments, axis) -> list:
     return issues
 
 
-def sliding_positions(physics_spec) -> tuple:
-    """(enabled sliding feature or None, distinct rotor positions a run visits, cache_factors): the positions of the
-    full model's period N (a sector has fewer: an upper figure) at the literal speed and time_step, N when not
-    literal, off the step lock or for a dynamic rotor (literal end stops: at most the positions between them)."""
+def travel_period(context, params) -> float | None:
+    """Period L [m] of a linear_sliding_interface's literal direction: the domain's size there (context: anything with
+    .spec and .parameters), None when it does not resolve."""
+    window = spec_window(context)
+    axis = 'xyz'.find(str(params.get('direction', 'x')))
+    if window is None or len(window) != 6 or axis < 0:
+        return None
+    length = window[3 + axis] - window[axis]
+    return length if length > 0.0 else None
+
+
+def sliding_positions(physics_spec, context) -> tuple:
+    """(enabled sliding feature of either kind or None, distinct rotor / mover positions a run visits, cache_factors):
+    the positions of the full model's period N (a sector has fewer: an upper figure; a linear one beside an
+    antiperiodic condition 2 N) at the literal speed and time_step, all of them when not literal, off the step lock or
+    for a dynamic rotor (literal end stops: at most the positions between them). context: travel_period's."""
     feature = next((feature for feature in physics_spec.features
-                    if feature.enabled and feature.type == SLIDING_FEATURE), None)
+                    if feature.enabled and feature.type in SLIDING_FEATURES), None)
     if feature is None:
         return None, 0, False
     params = feature.params if isinstance(feature.params, dict) else {}
@@ -384,16 +419,24 @@ def sliding_positions(physics_spec) -> tuple:
     segments = _number(params.get('segments', 24)) or 24
     segments = max(int(segments), 3)
     speed, time_step = _number(params.get('speed', 0.0)), _number(settings.get('time_step', 1e-4))
-    distinct = segments
+    period, turn, rate = segments, 360.0, 60.0   # positions, the extent of N of them [deg; m], speed x time per N
+    if feature.type == LINEAR_SLIDING_FEATURE:
+        turn = rate = travel_period(context, params)
+        if any(item.enabled and item.type == PERIODIC_FEATURE and isinstance(item.params, dict)
+               and item.params.get('periodicity') == 'antiperiodic' for item in physics_spec.features):
+            period = 2 * segments
+        if turn is None:
+            return feature, period, bool(params.get('cache_factors', True))
+    distinct = period
     if speed is not None and time_step is not None and params.get('motion', 'prescribed') != 'dynamic':
-        per_step = speed * time_step * segments / 60.0
+        per_step = speed * time_step * segments / rate
         if _whole(per_step):   # (off the step lock, overridden: any position)
-            distinct = segments // math.gcd(abs(int(round(per_step))) % segments, segments)
+            distinct = period // math.gcd(abs(int(round(per_step))) % period, period)
     elif params.get('motion') == 'dynamic' and has_travel(feature):
         lower, upper = _number(params.get('lower_stop')), _number(params.get('upper_stop'))
         if lower is not None and upper is not None and lower < upper:
-            first, last = positions_between(lower, upper, 360.0 / segments)
-            distinct = min(segments, last - first + 1)
+            first, last = positions_between(lower, upper, turn / segments)
+            distinct = min(period, last - first + 1)
     return feature, distinct, bool(params.get('cache_factors', True))
 
 
@@ -407,13 +450,15 @@ def whole_circuit_steps(feature) -> bool:
 
 
 def sliding_scalar_suffixes(feature) -> tuple:
-    """Scalar suffixes of an enabled sliding_interface feature (+ the rotor energies when dynamic, + those of its end
-    stops and return spring)."""
+    """Scalar suffixes of an enabled sliding feature of either kind (+ the rotor energies when dynamic, + those of its
+    end stops and return spring)."""
     params = feature.params if isinstance(feature.params, dict) else {}
+    linear = feature.type == LINEAR_SLIDING_FEATURE
+    suffixes = LINEAR_SLIDING_SCALAR_SUFFIXES if linear else SLIDING_SCALAR_SUFFIXES
     if params.get('motion') != 'dynamic':
-        return SLIDING_SCALAR_SUFFIXES
-    travel = tuple(name for name in travel_scalar_names(feature, False) if name not in ROTOR_ENERGY_SUFFIXES)
-    return SLIDING_SCALAR_SUFFIXES + ROTOR_ENERGY_SUFFIXES + travel
+        return suffixes
+    travel = tuple(name for name in travel_scalar_names(feature, linear) if name not in ROTOR_ENERGY_SUFFIXES)
+    return suffixes + ROTOR_ENERGY_SUFFIXES + travel
 
 
 SLIDING_FEATURE_TYPE = FeatureType(
@@ -460,7 +505,7 @@ SLIDING_FEATURE_TYPE = FeatureType(
                       'motion).'),
             *rotor_motion_params(_DYNAMIC, 'Trial mesh positions per step (each one field solve) before the run '
                                            'stops (error).'),
-            *travel_params(False, about_axis=True),
+            *travel_params(False, three_d=True),
             Param('initial_angle', 'float', 0.0, label='Initial angle', unit='deg',
                   help='Rotor angle at t = 0 from the drawn position (a multiple of 360 / segments deg).',
                   tip='Starting angle of the rotor.'),
@@ -471,5 +516,5 @@ SLIDING_FEATURE_TYPE = FeatureType(
                   tip='Faster runs over many turns at the cost of memory.')),
     summary='Turns a rotor of any shape at a prescribed speed or by its equation of motion (with end stops and a '
             'return spring) and reports its angle, speed, torque and power.',
-    description=_DESCRIPTION, apply=_apply_sliding, result=_sliding_result, validate=_validate_sliding,
+    description=_DESCRIPTION, apply=_apply_sliding, result=sliding_result, validate=_validate_sliding,
     grids=(TETRAHEDRON_MESH,))

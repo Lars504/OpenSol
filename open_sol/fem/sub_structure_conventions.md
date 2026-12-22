@@ -443,6 +443,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   pair of terms, fine for ~6 entries per row; rows of tens of entries (degree 2) take `ProductReduction` (sparse
   products on a kept pattern: scipy's product alone may drop cancelling entries, which would cost a new symbolic
   factorisation). Two-entry rows of the base classes are carried along; an interpolated row may not end on one.
+  `CylinderTrace(closed=girth)`: a tube that slides along its axis (its "height" is the arc length and wraps, its
+  "angle" the scaled axial coordinate and has the period's sign); without it both height ends are free edges.
 - `prism_layers.polar_prism_mesh` (= `polar_footprint` + `arrow_prism_mesh`) splits prisms by per-prism keys from
   edge arrows (inner -> outer, angle k -> k + 1, box node -> box corner), not by global node order: the global min-key
   rule cannot be invariant under an angular shift on a closed ring (the wrap). The triangles carry their vertices in

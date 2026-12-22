@@ -184,6 +184,9 @@ def _motion_of(solver, label):
         return _BandMotion(band)
     sliding = getattr(solver, '_sliding', None)
     if sliding is not None:
+        if sliding.linear:
+            raise ValueError(f"{label}: '{sliding.name}' is a linear_sliding_interface: the machine outputs are those "
+                             "of a turning rotor; read the interface's force and the coils' own values")
         return _SlidingMotion(sliding)
     raise ValueError(f'{label}: needs a rotor: a moving_band (magnetic_fields_transient) or a sliding_interface '
                      '(magnetic_fields_transient_3d)')

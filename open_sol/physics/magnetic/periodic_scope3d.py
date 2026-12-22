@@ -41,7 +41,8 @@ PERIODIC_3D_REFUSALS = (
             instead='the steady cycle has forgotten its start state: remove it (a magnet: a remanence, with '
                     'magnet_coercivity where it demagnetises), or run the time-dependent study'),
     Refusal('a moving conductor', lambda solver: solver.moving, features=('moving_conductor',)),
-    Refusal('a sliding interface', lambda solver: solver._sliding is not None, features=('sliding_interface',)),
+    Refusal('a sliding interface', lambda solver: solver._sliding is not None,
+            features=('sliding_interface', 'linear_sliding_interface')),
     Refusal('a thin layer or impedance boundary', lambda solver: solver._surface_terms,
             features=('thin_layer', 'impedance_boundary')),
     Refusal('a thin gap', lambda solver: solver.gaps, features=('thin_gap',),

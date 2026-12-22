@@ -72,9 +72,10 @@ from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
                                  machine_time_items)
+from .definition_linear_sliding3d import LINEAR_SLIDING_FEATURE_TYPE
 from .definition_sliding3d import (MOTION_ITERATIONS_GUESS, ROTOR_ENERGY_SUFFIXES, SLIDING_FEATURE,
-                                  SLIDING_FEATURE_TYPE, mover_motion_params, mover_motion_values, rotor_motion_params,
-                                  rotor_motion_values, sliding_positions, sliding_scalar_suffixes,
+                                  SLIDING_FEATURE_TYPE, SLIDING_FEATURES, mover_motion_params, mover_motion_values,
+                                  rotor_motion_params, rotor_motion_values, sliding_positions, sliding_scalar_suffixes,
                                   whole_circuit_steps)
 from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_motion3d import (INVARIANCE_PARAM_3D, MOTION_DESCRIPTION_3D, apply_motion_3d, motion_issues_3d,
@@ -403,7 +404,7 @@ def _dynamic_moving(feature) -> bool:
 
 
 def _dynamic_sliding(feature) -> bool:
-    """A sliding_interface feature (None: none) turned by its equation of motion."""
+    """A sliding feature of either kind (None: none) moved by its equation of motion."""
     params = feature.params if feature is not None and isinstance(feature.params, dict) else {}
     return params.get('motion', 'prescribed') == 'dynamic'
 
@@ -437,7 +438,7 @@ def _validate_moving(vctx, physics_spec, feature_spec, values):
             issues.extend(_line_issues(path, values))
         issues.extend(_cut_issues(vctx, physics_spec, feature_spec, path, values))
         rotors = [feature.name for feature in physics_spec.features if feature.enabled and feature is not feature_spec
-                  and ((feature.type == SLIDING_FEATURE and _dynamic_sliding(feature))
+                  and ((feature.type in SLIDING_FEATURES and _dynamic_sliding(feature))
                        or (feature.type == 'moving_conductor' and _dynamic_moving(feature)))]
         if rotors:
             issues.append(Issue('error', path, f"dynamics 'dynamic' beside the dynamic rotor(s) {', '.join(rotors)}: "
@@ -625,7 +626,7 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
     issues.extend(homogenization_issues(vctx, physics_spec, settings_values, False))
     issues.extend(transient_displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_TRANSIENT_3D_TYPE_NAME,
                                                 True, _DRIVE_FEATURES,
-                                                ('solid_conductor', 'moving_conductor', SLIDING_FEATURE), False))
+                                                ('solid_conductor', 'moving_conductor', *SLIDING_FEATURES), False))
     issues.extend(periodic_litz_issues(vctx, physics_spec))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_3D_TYPE_NAME} assembles on the host with scipy: pip '
@@ -1156,7 +1157,7 @@ def _memory_estimate(settings_values, mesh, context):
     spinning = any(_dynamic_moving(feature) for feature in _enabled(context.physics_spec, 'moving_conductor'))
     operators = (OPERATOR_CACHE_SIZE if ports and not _saturates(context) and not linear_solver_cudss(context.solvers)
                  and not spinning else 1)   # the solver's _caches_operators (a new speed, a new operator: none kept)
-    sliding, positions, cache_positions = sliding_positions(context.physics_spec)
+    sliding, positions, cache_positions = sliding_positions(context.physics_spec, context)
     if sliding is not None and not spinning:   # one operator per distinct rotor position (+ the first step's)
         operators = (positions + 1 if cache_positions and not _saturates(context)
                      and not linear_solver_cudss(context.solvers) else 1)
@@ -1165,7 +1166,7 @@ def _memory_estimate(settings_values, mesh, context):
             operators = max(operators, OPERATOR_CACHE_SIZE)
     if operators > 1:   # the further cached factors and their constant (data, bordered matrix) pairs
         factor_items += ((f'{operators - 1} further cached operators: factors and constant matrices (host float64; '
-                          + ('one per distinct rotor position of the sliding interface, an upper figure for a sector)'
+                          + ('one per distinct position of the sliding interface, an upper figure for a sector)'
                              if sliding is not None else 'the adaptive ladder and landings)'),
                           (operators - 1) * (sum(size for _, size in factor_items) + exterior_fill
                                              + FLOAT64_CSR_ENTRY_BYTES * entries + FLOAT64_BYTES * entries)),)
@@ -1415,7 +1416,7 @@ def _time_estimate(settings_values, mesh, context):
     saturating = _saturates(context)
     moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
     ports = sum(_port_counts(context.physics_spec))
-    sliding, positions, cache_positions = sliding_positions(context.physics_spec)
+    sliding, positions, cache_positions = sliding_positions(context.physics_spec, context)
     turning = _dynamic_sliding(sliding)
     spinning = any(_dynamic_moving(feature) for feature in _enabled(context.physics_spec, 'moving_conductor'))
     # field solves per step: a dynamic rotor's motion loop tries MOTION_ITERATIONS_GUESS positions / speeds, each one
@@ -1580,8 +1581,8 @@ def _scalar_outputs(settings_values, physics_spec):
     dynamic: _speed, _angle, a translation _force, _speed, _position, and the rotor energies ROTOR_ENERGY_SUFFIXES) per
     enabled moving_conductor, each with its Lorentz totals <feature>_force_x .. _torque_z
     (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis <feature>_steady, _steady_time, _change; per
-    enabled sliding_interface <feature>_angle, _speed, _torque, _power (dynamic: + ROTOR_ENERGY_SUFFIXES and those of
-    end stops / a return spring); per enabled thin_layer /
+    enabled sliding_interface <feature>_angle, _speed, _torque, _power, linear_sliding_interface _position, _speed,
+    _force, _power (dynamic: + ROTOR_ENERGY_SUFFIXES and those of end stops / a return spring); per enabled thin_layer /
     impedance_boundary <feature>_loss, then surface_loss_energy; the laminated-core / litz losses and
     homogenized_loss_energy (homogenization_scalar_names); <feature>_loss per enabled core_loss; then the outputs of
     each enabled machine_outputs (definition_machine.machine_scalar_names)."""
@@ -1604,7 +1605,7 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
             continue
-        elif feature.enabled and feature.type == SLIDING_FEATURE:
+        elif feature.enabled and feature.type in SLIDING_FEATURES:
             names.extend(f'{feature.name}_{key}' for key in sliding_scalar_suffixes(feature))
             continue
         else:
@@ -1741,7 +1742,8 @@ _SCALARS_HELP = (
     'minus surface_loss_energy, with laminated cores / litz coils minus homogenized_loss_energy); mechanical_power '
     '[W]: int v . (J x B) '
     'dV over the moving_conductor features at the latest step (the field\'s work rate on them), mechanical_energy [J]: '
-    'its cumulative dt sum (with a sliding_interface also the field\'s work on the rotor); per moving_conductor '
+    'its cumulative dt sum (with a sliding interface also the field\'s work on the rotor or mover); per '
+    'moving_conductor '
     '<feature>_power [W] and, rotating, <feature>_axis_torque [N m], with dynamics dynamic _speed [rpm] and _angle '
     '[deg] (translation: _force [N] along its direction, _speed [m/s], _position [m]), _kinetic_energy, '
     '_friction_energy, _load_energy and _motion_dissipation [J] (beside a periodic_condition all of the whole machine; '
@@ -1750,7 +1752,9 @@ _SCALARS_HELP = (
     '_friction_energy, _load_energy and _motion_dissipation [J] (the field\'s work on the rotor less the kinetic and '
     'spring energy changes, friction, load and impact losses), with end stops or a return spring _spring_energy, '
     '_impact_loss [J], _impacts (count) and _contact_torque [N m] (reaction of the stop the rotor rests on at the '
-    'latest step, 0 off the stops); per enabled coil <coil>_current, '
+    'latest step, 0 off the stops); per linear_sliding_interface <feature>_position [m], _speed [m/s], _force [N] '
+    '(along the travel, on the mover) and _power [W], dynamic the same energies, with stops or a spring _contact_force '
+    '[N] in place of the torque; per enabled coil <coil>_current, '
     '_voltage, _flux_linkage; per solid_conductor '
     '<conductor>_current, _voltage (unfolded devices); energies, losses, powers and Lorentz totals are those of the '
     'unfolded model (x 2 per mirror plane; forces and torques by the mirror images); Lorentz totals at the latest step '
@@ -1813,7 +1817,9 @@ _PHYSICS_DESCRIPTION = (
     'of any shape turns at a prescribed speed or by its '
     'equation of motion (inertia, load, end stops, return spring) across a sliding interface (sliding_interface: '
     'positions of an air-gap surface meshed in equal segments, or any mesh of a cylinder; rotor '
-    'eddy currents in the rotor frame). '
+    'eddy currents in the rotor frame). A mover of any shape slides along an axis the same way '
+    '(linear_sliding_interface: linear motors, tubular machines, plungers; one periodic length of the machine, the '
+    'mover in a straight channel through it). '
     'Homogenized windings and cores in time: laminated_core (sheet eddy '
     "currents by exact sheet modes on the in-plane axes) and coils with winding 'litz' (proximity effect across and "
     'along the strands and skin effect by auxiliary states). Iron loss as a post-process: feature core_loss '
@@ -1999,6 +2005,7 @@ _FEATURES = (
     BEM_EXTERIOR_TRANSIENT_3D,
     periodic_feature_type(three_d=True),
     SLIDING_FEATURE_TYPE,
+    LINEAR_SLIDING_FEATURE_TYPE,
     magnetic_force_feature(3, _GRIDS, transient=True),   # force_calculation per step (body_force)
     machine_feature(_GRIDS, SLIDING_FEATURE, False),
     machine_series_feature(_GRIDS, False),
@@ -2059,6 +2066,7 @@ def _selftest_cases():
     from .selftests_magnet_materials import TRANSIENT_3D_MAGNET_CASES
     from .selftests_transient3d_motion import TRANSIENT_3D_MOTION_CASES
     from .selftests_transient3d_sliding import TRANSIENT_3D_SLIDING_CASES
+    from .selftests_transient3d_linear_sliding import TRANSIENT_3D_LINEAR_SLIDING_CASES
     from .selftests_thin_layers import THIN_LAYER_TRANSIENT_3D_CASES
     from .selftests_transient_homogenization import TRANSIENT_HOMOGENIZATION_3D_CASES
     from .selftests_core_loss import CORE_LOSS_TRANSIENT_3D_CASES
@@ -2066,7 +2074,8 @@ def _selftest_cases():
     from .selftests_body_force import BODY_FORCE_TRANSIENT3D_SELFTEST_CASES
     return (*TRANSIENT_3D_SELFTEST_CASES, *MIRROR_TRANSIENT_3D_CASES, *TRANSIENT_3D_HYSTERESIS_CASES,
             *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES,
-            *THIN_LAYER_TRANSIENT_3D_CASES, *TRANSIENT_3D_SLIDING_CASES, *TRANSIENT_HOMOGENIZATION_3D_CASES,
+            *THIN_LAYER_TRANSIENT_3D_CASES, *TRANSIENT_3D_SLIDING_CASES, *TRANSIENT_3D_LINEAR_SLIDING_CASES,
+            *TRANSIENT_HOMOGENIZATION_3D_CASES,
             *CORE_LOSS_TRANSIENT_3D_CASES, *TRANSIENT_DISPLACEMENT_3D_CASES, *BODY_FORCE_TRANSIENT3D_SELFTEST_CASES,
             *PERIODIC_3D_CASES)
 
