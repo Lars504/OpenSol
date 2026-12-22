@@ -2,7 +2,9 @@
 solver_transient_fem.py): the materials' Debye relaxations (relaxation_* with alpha 0 and beta 1, and debye_poles),
 Lorentz resonances (lorentz_poles) and Drude carriers (drude_tau) of core.dielectric_dispersion as auxiliary states,
 stepped by the field's own BDF scheme and eliminated from the field system (host numpy). A constant loss (eps_dc_loss)
-and fractional Cole-Cole / Havriliak-Negami relaxations have no finite-dimensional time-domain form: ValueError.
+and fractional Cole-Cole / Havriliak-Negami relaxations have no finite-dimensional time-domain form: ValueError, unless
+dispersion_fit.py replaced them by positive sums of Debye relaxations over a frequency band. Those are Debye terms like
+any other; the terms of one fit share their elements, so they share one dof map and one assembled stiffness (scaled).
 
 Representation: every pole term (the relaxation, one table row of a material region, the Drude carriers) keeps a
 potential-like Lagrange field per group of its elements that share the term's time constants (tau, or omega_0 and
@@ -57,7 +59,8 @@ class PoleTerm:
     """One pole term: kind (POLE_KINDS), its mesh elements (sorted int64 (m,)), the stiffness coefficient per element
     and axis (m, d) (eps0 delta, or sigma_dc for Drude), its time constants per element ((m, 1) tau, or (m, 2)
     (omega_0, gamma)), its dof map (the field's map with these elements renumbered into the term's dofs; other rows
-    unused), its slice [start, stop) of the stacked pole dofs and a label."""
+    unused), its slice [start, stop) of the stacked pole dofs, a label and whether it is a relaxation of a fit
+    (dispersion_fit: its time constants are the fit's nodes, so they may not change while its state is alive)."""
     kind: str
     elements: np.ndarray
     weight: np.ndarray
@@ -66,6 +69,7 @@ class PoleTerm:
     start: int
     stop: int
     label: str
+    fitted: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -127,7 +131,9 @@ class TransientPoles:
     """The pole terms of one host assembly (module header): stacked pole dofs (gather onto the field dofs, block
     diagonal stiffness K), the per-step elimination (step_terms, load, advance), reactions / energies (reactions) and
     the element densities of the fields and the heat loss window (element_terms). terms: [(kind, elements (sorted
-    int64, m > 0), weight (m, d), params (m, p), label)]."""
+    int64, m > 0), weight (m, d), params (m, p), label, family)]; family None, or (fit label, strength) of a
+    relaxation of a fit: the terms of one label have the same elements, one time constant each and weights proportional
+    to their strengths."""
 
     def __init__(self, dofs, dimensions, axisymmetric, terms):
         import scipy.sparse
@@ -137,17 +143,27 @@ class TransientPoles:
         self.axisymmetric = bool(axisymmetric)
         self.terms = []
         gathers, matrices, kinds, tables = [], [], [], []
+        shared = {}   # fit label -> (strength, dof map, gather, stiffness) of its first term
         start = 0
-        for kind, elements, weight, params, label in terms:
+        for kind, elements, weight, params, label, family in terms:
             if kind not in POLE_KINDS:
                 raise ValueError(f'dispersion pole kind must be one of {POLE_KINDS}, got {kind!r}')
             elements = np.asarray(elements, dtype=np.int64)
             weight = np.asarray(weight, dtype=np.float64)
             params = np.asarray(params, dtype=np.float64)
-            term_map, gather, dof_params = _term_map(dofs, self.dimensions, elements, params)
-            matrices.append(_term_stiffness(term_map, self.dimensions, self.axisymmetric, elements, weight))
+            if family is not None and family[0] in shared:
+                strength, term_map, gather, matrix = shared[family[0]]
+                matrix = matrix * (family[1] / strength)
+                dof_params = np.broadcast_to(params[:1], (gather.size, params.shape[1]))
+            else:
+                term_map, gather, dof_params = _term_map(dofs, self.dimensions, elements, params)
+                matrix = _term_stiffness(term_map, self.dimensions, self.axisymmetric, elements, weight)
+                if family is not None:
+                    shared[family[0]] = (family[1], term_map, gather, matrix)
+            matrices.append(matrix)
             stop = start + gather.size
-            self.terms.append(PoleTerm(kind, elements, weight, params, term_map, start, stop, label))
+            self.terms.append(PoleTerm(kind, elements, weight, params, term_map, start, stop, label,
+                                       family is not None))
             gathers.append(gather)
             kinds.append(np.full(gather.size, POLE_KINDS.index(kind), dtype=np.int8))
             tables.append(np.column_stack([dof_params, np.zeros((gather.size, 2 - dof_params.shape[1]))]))
@@ -176,14 +192,20 @@ class TransientPoles:
 
     def same_layout(self, other) -> bool:
         """True when `other` (a TransientPoles or None) has the same terms, elements and dof grouping: a committed state
-        of one is a state of the other (only weights / time constants may differ)."""
+        of one is a state of the other (only weights / time constants may differ; the relaxations of a fit keep their
+        time constants too: another fit has other nodes, whose states mean other things)."""
         if other is None or other.size != self.size or len(other.terms) != len(self.terms):
             return False
         if not np.array_equal(other.gather, self.gather):
             return False
-        return all(mine.kind == theirs.kind and np.array_equal(mine.elements, theirs.elements)
-                   and np.array_equal(mine.dof_map.element_dofs, theirs.dof_map.element_dofs)
-                   for mine, theirs in zip(self.terms, other.terms))
+        return (np.array_equal(self.fitted_times(), other.fitted_times())
+                and all(mine.kind == theirs.kind and np.array_equal(mine.elements, theirs.elements)
+                        and np.array_equal(mine.dof_map.element_dofs, theirs.dof_map.element_dofs)
+                        for mine, theirs in zip(self.terms, other.terms)))
+
+    def fitted_times(self) -> np.ndarray:
+        """(n_terms,) tau [s] of the relaxations of fits, 0 for every other term: what a saved state must match."""
+        return np.array([float(term.params[0, 0]) if term.fitted else 0.0 for term in self.terms])
 
     def coefficient(self, scale) -> np.ndarray:
         """(n_elements, d) the terms' part of the operator coefficient at scale s = c0 / dt (0: the DC operator):
@@ -346,18 +368,23 @@ class TransientPoles:
                 yield chunk, -weight * np.einsum('mqc,mq->mc', parts[0][1], weights) / volume[:, None]
 
 
-def transient_poles(dispersion, sigma, dofs, dimensions, axisymmetric, label) -> tuple:
+def transient_poles(dispersion, sigma, dofs, dimensions, axisymmetric, label, fitted=()) -> tuple:
     """(TransientPoles or None, drude (n_elements,) bool) of a core.dielectric_dispersion.ElementDispersion of the
     window and the static conductivity sigma (n_elements, d) (0 off the window): a Debye term of the per-element
     relaxation (debye_relaxation: ValueError for Cole-Cole / Havriliak-Negami), one per Debye / Lorentz row of each
     material region, one Drude term of the elements with drude_tau > 0 and sigma_dc > 0 (their conduction moves into
-    it: drude marks them). ValueError for a constant loss eps_dc_loss (no time-domain form) and for an active medium (a
-    negative strength or Lorentz damping; no override)."""
+    it: drude marks them) and one Debye term per relaxation of the fits `fitted` (dispersion_fit.FittedPoles, whose
+    parts `dispersion` no longer holds). ValueError for a constant loss eps_dc_loss (no time-domain form) and for an
+    active medium (a negative strength or Lorentz damping; no override)."""
     if dispersion.eps_loss is not None and dispersion.eps_loss.any():
         raise ValueError(f'{label}: a frequency-independent dielectric loss (eps_dc_loss) has no time-domain form (no '
-                         'finite set of relaxations gives a constant loss at every frequency): remove it, or fit the '
-                         'loss over the band of interest with debye_poles')
-    delta, tau = dispersion.debye_relaxation()   # ValueError: alpha != 0 or beta != 1
+                         'finite set of relaxations gives a constant loss at every frequency): turn on fit_dispersion '
+                         '(a script: dispersion_fit=) to fit it over a frequency band, or remove it')
+    try:
+        delta, tau = dispersion.debye_relaxation()   # ValueError: alpha != 0 or beta != 1
+    except ValueError as exc:
+        raise ValueError(f'{exc}; turn on fit_dispersion (a script: dispersion_fit=) to fit it over a frequency '
+                         'band') from None
     if (delta < 0.0).any() or any(row[0] < 0.0 or row[-1] < 0.0 for _, poles in dispersion.poles
                                   for row in (*poles.debye, *poles.lorentz)):
         raise ValueError(f'{label}: {ACTIVE_POLE_TEXT}')
@@ -366,24 +393,30 @@ def transient_poles(dispersion, sigma, dofs, dimensions, axisymmetric, label) ->
     relaxing = np.flatnonzero(delta > 0.0)       # delta is 0 off the active (window) elements
     if relaxing.size:
         terms.append(('debye', relaxing, np.repeat(EPS0 * delta[relaxing, None], d, axis=1), tau[relaxing, None],
-                      'relaxation'))
+                      'relaxation', None))
     for elements, poles in dispersion.poles:
         count = elements.size
         for number, (strength, time) in enumerate(poles.debye, 1):
             if strength > 0.0:
                 terms.append(('debye', elements, np.full((count, d), EPS0 * strength), np.full((count, 1), time),
-                              f'{poles.label}: Debye pole {number}'))
+                              f'{poles.label}: Debye pole {number}', None))
         for number, (strength, omega_0, gamma) in enumerate(poles.lorentz, 1):
             if strength > 0.0:
                 terms.append(('lorentz', elements, np.full((count, d), EPS0 * strength),
                               np.tile(np.array([[omega_0, gamma]]), (count, 1)),
-                              f'{poles.label}: Lorentz pole {number}'))
+                              f'{poles.label}: Lorentz pole {number}', None))
     drude = np.zeros(dispersion.n, dtype=bool)
     if dispersion.drude_tau is not None:
         drude = dispersion.active & (dispersion.drude_tau > 0.0) & (sigma > 0.0).any(axis=1)
         carriers = np.flatnonzero(drude)
         if carriers.size:
-            terms.append(('drude', carriers, sigma[carriers], dispersion.drude_tau[carriers, None], 'Drude carriers'))
+            terms.append(('drude', carriers, sigma[carriers], dispersion.drude_tau[carriers, None], 'Drude carriers',
+                          None))
+    for fit in fitted:
+        unit = np.repeat(EPS0 * fit.scale[:, None], d, axis=1)
+        for number, (strength, time) in enumerate(zip(fit.poles.strength, fit.poles.tau), 1):
+            terms.append(('debye', fit.elements, unit * strength, np.broadcast_to(time, (fit.elements.size, 1)),
+                          f'{fit.label}: relaxation {number}', (fit.label, float(strength))))
     if not terms:
         return None, drude
     return TransientPoles(dofs, dimensions, axisymmetric, terms), drude
@@ -393,7 +426,8 @@ def pole_memory_items(pole_dofs, pole_entries, term_rows, history_points, operat
     """Host items of TransientPoles (counted from the code above and the solver's use): per pole dof the history
     states (q and current per kept point) and POLE_WORK_VECTORS float64 + POLE_INDEX_VECTORS int64; the block-diagonal
     K and its per-term pieces while stacking (float64 CSR, pole_entries stored entries); the term dof maps (term_rows =
-    sum over the terms of the dof map's element rows x n_local, int64); per new operator the pole part of the
+    sum over the terms of the dof map's element rows x n_local, int64; the relaxations of a fit share one map, their
+    weights per element and axis count as rows too); per new operator the pole part of the
     coefficient assembled over the window and its reduction (2 float64 CSR of operator_entries)."""
     if not pole_dofs:
         return ()

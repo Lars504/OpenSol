@@ -5,7 +5,8 @@ boundary current densities (definition_boundary_currents), probes, an external c
 elements and periodic conditions (open_boundaries.py); settings, validation, estimates, scalars, the terminal series
 tables) and its selftest loader; registered by definition.register. Material Params and arrays are
 electric_currents_ac's (sigma_dc / eps_dc per axis: one set of MaterialGrid arrays for both types; its dielectric
-dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py, and its piezoresistive coefficients) plus
+dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py, constant losses and fractional relaxations
+fitted by them: definition_dispersion_fit.py, and its piezoresistive coefficients) plus
 electric_currents' seebeck (the thermoelectric couplings) and this type's own ferroelectric hysteresis Params and
 setting (definition_ferroelectric.py; the models: ferroelectric.py, ferroelectric_vector.py). Source slots: the
 temperature_gradient of heat_currents_seebeck and the resistivity_change of solid_currents_piezoresistive. The create builds
@@ -51,6 +52,8 @@ from .definition_ac import (ELECTRIC_CURRENTS_AC, MIRRORED_SOURCES, PIEZORESISTI
 from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, SCALARS_HELP as CURRENT_SCALARS_HELP,
                                            apply_current_density, current_density_feature, current_scalar_names)
 from .piezoresistive import piezoresistive_coupled
+from .definition_dispersion_fit import (DISPERSION_FIT_SETTINGS, FIT_SETTING, dispersion_fit_issues, fit_refusals,
+                                        fitted_pole_count, resolved_fit)
 from .definition_ferroelectric import (FERRO_MATERIAL_PROPERTIES, FERRO_MODEL_PARAM, FERRO_MODEL_SETTING,
                                        ferro_substep_values, ferroelectric_element_count, ferroelectric_issues)
 from .definition_pyroelectric import (PYROELECTRIC_TRANSIENT_SLOT_DOC, pyroelectric_feature, pyroelectric_issues,
@@ -103,7 +106,8 @@ _OPERATOR_PROPERTY_NAMES = ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_
 _FERRO_EVALUATIONS_PER_ITERATION = 1.5
 _FERRO_SUBSTEPS_GUESS = 100
 _CONDUCTIVITY_NAMES = _OPERATOR_PROPERTY_NAMES[:4]
-_PERMITTIVITY_NAMES = (*_OPERATOR_PROPERTY_NAMES[4:8], 'relaxation_delta_eps')   # the capacitance operator's
+# the capacitance operator's (eps_dc_loss: with fit_dispersion it sets the relaxations' share of the permittivity)
+_PERMITTIVITY_NAMES = (*_OPERATOR_PROPERTY_NAMES[4:8], 'relaxation_delta_eps', 'eps_dc_loss')
 
 
 # ---- settings ----
@@ -193,7 +197,7 @@ _NONLINEAR_PARAMS = (
           tip='Most Newton iterations per step before the step is retried shorter.'),
 )
 _SETTINGS = (_GEOMETRY_PARAM, _TIME_STEP_PARAM, _TIME_SCHEME_PARAM, *_step_params(), _INITIAL_PARAM, _THICKNESS_PARAM,
-             DISCRETIZATION_PARAM, *_NONLINEAR_PARAMS, FERRO_MODEL_PARAM)
+             DISCRETIZATION_PARAM, *DISPERSION_FIT_SETTINGS, *_NONLINEAR_PARAMS, FERRO_MODEL_PARAM)
 
 
 # ---- feature callbacks ----
@@ -397,10 +401,15 @@ def _validate_transient(vctx, physics_spec, settings_values):
     circuit with IC= values or without any conducting material (errors), boundary conflicts, scipy, a cusolver_qr
     node (error), the host direct size limits, the materials' dielectric dispersion (definition_ac.dispersion_issues
     with time_domain: eps_dc_loss and Cole-Cole / Havriliak-Negami relaxations are errors, element- / state-varying
-    relaxation_tau / drude_tau warnings), the ferroelectric parameters (definition_ferroelectric.ferroelectric_issues),
+    relaxation_tau / drude_tau warnings; with fit_dispersion definition_dispersion_fit.dispersion_fit_issues: the band,
+    the fits and the drives' frequencies), the ferroelectric parameters (definition_ferroelectric.ferroelectric_issues),
     E_z / P_z probes in 2D (errors) and mirror faces (definition_ac.mirror_issues)."""
     path = ('physics', physics_spec.name)
-    issues = list(dispersion_issues(vctx, time_domain=True))
+    if (settings_values or {}).get(FIT_SETTING):
+        issues = dispersion_fit_issues(vctx, physics_spec, settings_values, _study_duration(
+            vctx.spec, vctx.registry, vctx.parameters), _sources(physics_spec))
+    else:
+        issues = list(dispersion_issues(vctx, time_domain=True))
     issues.extend(ferroelectric_issues(vctx))
     issues.extend(pyroelectric_issues(vctx, physics_spec))
     mesh = vctx.mesh
@@ -491,19 +500,27 @@ def _validate_temperature_change(vctx, physics_spec, feature_spec, values):
 def _create(ctx, physics_spec, values):
     """PotentialTransientFEMPhysics with the build's 'linear' runtime, the model mirror planes (first: every later
     feature reads them), its periodic conditions and contact layers (before the grounds / terminals: the films split
-    the dofs) and the materials' pole tables."""
-    from .solver_transient_fem import PotentialTransientFEMPhysics   # lazy: the solver imports cupy
+    the dofs) and the materials' pole tables; with fit_dispersion the band of the fits."""
+    from .solver_ac_fem import validated_check   # lazy: the solvers import cupy
+    from .solver_transient_fem import PotentialTransientFEMPhysics
+    duration = _study_duration(ctx.spec, ctx.registry, ctx.parameters)
+    fit = resolved_fit(values, duration)
     solver = PotentialTransientFEMPhysics(
         ctx.domain, values['time_step'], discretization=values[DISCRETIZATION_SETTING],
         axisymmetric=is_axisymmetric(values), thickness=values['thickness'], time_scheme=values['time_scheme'],
         adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING], time_tolerance=values[TIME_TOLERANCE_SETTING],
         initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'],
         nonlinear_tolerance=values['nonlinear_tolerance'],
-        nonlinear_max_iterations=values['nonlinear_max_iterations'], ferroelectric_model=values[FERRO_MODEL_SETTING])
+        nonlinear_max_iterations=values['nonlinear_max_iterations'], ferroelectric_model=values[FERRO_MODEL_SETTING],
+        dispersion_fit=fit)
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'transient')
     apply_pole_tables(ctx, solver)
+    if fit is not None and any(fitted_pole_count(fit, region.properties, ctx.parameters) != (0, 0)
+                               for region in ctx.material_regions):
+        for message, consequence in fit_refusals(fit, _sources(physics_spec), duration):   # as the validation
+            validated_check(ctx.domain).refuse(f"physics '{physics_spec.name}': {message}", consequence)
     return solver
 
 
@@ -566,22 +583,40 @@ def _terminal_count(physics_spec, feature_type) -> int:
     return len(_enabled(physics_spec, feature_type))
 
 
-def _pole_counts(spec, parameters, mesh, dofs, entries, local) -> dict:
+def _estimated_fit(settings_values, context):
+    """DispersionFit of the estimates, None without fit_dispersion or where validate refuses its band."""
+    try:
+        return resolved_fit(settings_values, _study_duration(context.spec, context.registry, context.parameters))
+    except ValueError:
+        return None
+
+
+def _pole_counts(spec, parameters, mesh, dofs, entries, local, fit=None) -> dict:
     """Estimated pole terms of the dielectric dispersion (solver: dispersion_transient.transient_poles) of the
     selected materials (library merged): one Debye term per material setting relaxation_delta_eps, one per row of its
     debye_poles / lorentz_poles, one Drude term when it sets drude_tau and sigma_dc; each over the material's painted
     share of the mesh (fem.diffusion.painted_fraction, 1 without the counts): grouped (share x dofs, share x entries)
     when its time constant is a plain number, broken (one dof set per element: share x elements x local dofs, x local
-    entries per dof) when relaxation_tau / drude_tau varies. {'dofs', 'entries', 'rows' (element rows x local of the
-    term dof maps), 'elements' (term elements), 'terms'}."""
+    entries per dof) when relaxation_tau / drude_tau varies; with the DispersionFit `fit` one grouped Debye term per
+    relaxation of a fitted eps_dc_loss or fractional relaxation (fitted_pole_count), which share one term dof map per
+    fit and keep a weight per element and axis each (counted in the rows). {'dofs', 'entries', 'rows' (element rows x
+    local of the term dof maps), 'elements' (term elements), 'terms'}."""
     counts = dict(dofs=0.0, entries=0.0, rows=0.0, elements=0.0, terms=0)
     elements = float(mesh.n_elements)
+    axes = 3 if local in (4, 10) else 2
     for material, properties, _ in spec_merged_materials(spec):
         if properties is None or not material.selection:
             continue
         share = painted_fraction(mesh, [material.name])
+        fitted = (0, 0) if fit is None else fitted_pole_count(fit, properties, parameters)
+        for count in filter(None, fitted):
+            counts['terms'] += count
+            counts['elements'] += count * share * elements
+            counts['rows'] += share * elements * (local + axes * count)
+            counts['dofs'] += count * share * dofs
+            counts['entries'] += count * share * entries
         terms = []   # (count, time constant name or None)
-        if properties.get('relaxation_delta_eps') is not None:
+        if properties.get('relaxation_delta_eps') is not None and not fitted[1]:
             terms.append((1, 'relaxation_tau'))
         for name in ('debye_poles', 'lorentz_poles'):
             rows = properties.get(name)
@@ -639,7 +674,8 @@ def _memory_estimate(settings_values, mesh, context):
     duration = _study_duration(context.spec, context.registry, context.parameters)
     records = 0 if duration is None else (int(math.ceil(duration / float(settings_values['time_step']))) + 1
                                           + _breakpoint_count(physics_spec, duration))
-    poles = _pole_counts(context.spec, context.parameters, mesh, dofs, entries, local)
+    poles = _pole_counts(context.spec, context.parameters, mesh, dofs, entries, local,
+                         _estimated_fit(settings_values, context))
     past = (2 if scheme == 'bdf2' else 1) + int(adaptive)
     pyroelectric_points = pyroelectric_point_count(context, past)
     parts = transient_memory_items(dofs, elements, entries, local, dimensions, time_scheme=scheme, adaptive=adaptive,
@@ -794,7 +830,8 @@ def _time_estimate(settings_values, mesh, context):
                                   PIEZORESISTIVE_TRANSFORM_VALUES + PIEZORESISTIVE_HOST_VALUES)),
                                           numpy_calls(40)), per_step=True),)
     poles = _pole_counts(context.spec, context.parameters, mesh, unknowns, entries,
-                         (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6))
+                         (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6),
+                         _estimated_fit(settings_values, context))
     if poles['terms']:   # _attempt / _finish per step; _publish (per read) and the loss window per term element
         term_points = _POST_POINTS[dimensions] * poles['elements']
         passes = reads + int(joule_window)
@@ -955,8 +992,10 @@ _PHYSICS_DESCRIPTION = (
     'material properties as electric_currents_ac, its dielectric '
     'dispersion included (Debye relaxation_* with alpha 0 / beta 1, debye_poles, lorentz_poles, drude_tau: auxiliary '
     'polarisation / carrier ODEs stepped with the same scheme, eps_dc the static permittivity; eps_dc_loss and '
-    'Cole-Cole / Havriliak-Negami relaxations are refused). Ferroelectric hysteresis (ferro_ps, ferro_a, ferro_k, '
-    'ferro_c, ferro_alpha: an electric Jiles-Atherton model per axis, or the isotropic vector model with setting '
+    'Cole-Cole / Havriliak-Negami relaxations need fit_dispersion: sums of Debye relaxations that match them over a '
+    'frequency band, eps_dc of a constant loss then holding at one frequency). Ferroelectric hysteresis (ferro_ps, '
+    'ferro_a, ferro_k, ferro_c, ferro_alpha: an electric Jiles-Atherton model per axis, or the isotropic vector '
+    'model with setting '
     "ferroelectric_model 'vector', D = eps0 eps_dc E + P(E, history); with sigma_dc "
     '0 the quasi-static charging of a ferroelectric capacitor): each step a Newton iteration (settings '
     'nonlinear_tolerance / nonlinear_max_iterations; each tangent re-solved by CG on the factor of an earlier one when '
@@ -1108,13 +1147,15 @@ def _selftest_cases():
     """The electric_currents_transient SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_boundary_currents import BOUNDARY_CURRENT_TRANSIENT_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
+    from .selftests_dispersion_fit import DISPERSION_FIT_SELFTEST_CASES
     from .selftests_ferroelectric import FERROELECTRIC_MODEL_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES
     from .selftests_shells import CURRENT_SHELL_TRANSIENT_SELFTEST_CASES
     from .selftests_transient import CURRENTS_TRANSIENT_SELFTEST_CASES
     return (CURRENTS_TRANSIENT_SELFTEST_CASES + FERROELECTRIC_MODEL_SELFTEST_CASES
             + OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES + CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
-            + CURRENT_SHELL_TRANSIENT_SELFTEST_CASES + BOUNDARY_CURRENT_TRANSIENT_SELFTEST_CASES)
+            + CURRENT_SHELL_TRANSIENT_SELFTEST_CASES + BOUNDARY_CURRENT_TRANSIENT_SELFTEST_CASES
+            + DISPERSION_FIT_SELFTEST_CASES)
 
 
 def register(registry):

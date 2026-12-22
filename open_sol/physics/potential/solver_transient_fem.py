@@ -71,7 +71,9 @@ scale c0 / dt is the stiffness of sigma + scale eps0 eps_inf + the poles' coeffi
 operator), their history a load. Their currents join the terminal reactions (polarisation: displacement, Drude:
 conduction), the totals add dielectric_loss, the polarisation energy (in electric_energy) and the carriers'
 kinetic_energy, the element fields their current, loss and energy densities. eps_dc_loss and Cole-Cole /
-Havriliak-Negami relaxations are refused (no finite pole form); poles inside the infinite-element layer are refused;
+Havriliak-Negami relaxations have no finite pole form: refused, or with dispersion_fit (dispersion_fit.DispersionFit)
+fitted over its frequency band by positive Debye relaxations, which are pole terms like the others (a constant loss then
+has eps_dc at the fit's reference frequency); poles inside the infinite-element layer are refused;
 a host rebuild during the run that changes the pole grouping raises (the committed states would not map).
 
 Ferroelectric hysteresis (ferroelectric.py: electric Jiles-Atherton, component-wise, or with ferroelectric_model
@@ -158,6 +160,7 @@ from ..magnetic.circuit import RecycledFactor, newton_reuse_tolerance
 from .boundary_currents import CurrentSourceHost, SourceRegion
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
 from .shells import ShellHost
+from .dispersion_fit import fit_dispersion
 from .dispersion_transient import PoleState, pole_memory_items, transient_poles
 from .ferroelectric import (QUADRATIC_ROWS, FerroelectricTerm, FerroSubstepError, ferro_memory_items,
                             ferro_term_params)
@@ -363,7 +366,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                  time_tolerance: float = DEFAULT_TIME_TOLERANCE, initial: str = 'rest', host_solver=None,
                  factor_cache: int = FACTOR_CACHE_SIZE, nonlinear_tolerance: float = DEFAULT_NONLINEAR_TOLERANCE,
                  nonlinear_max_iterations: int = DEFAULT_NONLINEAR_MAX_ITERATIONS,
-                 ferroelectric_model: str = FERRO_MODELS[0]):
+                 ferroelectric_model: str = FERRO_MODELS[0], dispersion_fit=None):
         if not (math.isfinite(time_step) and time_step > 0.0):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
         if discretization not in ORDERS:
@@ -399,6 +402,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self.tolerance = float(nonlinear_tolerance)   # ferroelectric Newton (_ferro_solve)
         self.max_iterations = int(nonlinear_max_iterations)
         self.ferroelectric_model = ferroelectric_model   # FerroelectricTerm's model kind (FERRO_MODELS)
+        # dispersion_fit.DispersionFit: constant losses and fractional relaxations fitted over its band (None: refused)
+        self.dispersion_fit = dispersion_fit
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         # the time_step operators (evicted last): backward Euler and BDF2 at step ratio 1
@@ -406,6 +411,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                              for previous in (None, self.time_step))
         self.circuit = None          # external circuit coupling (core.circuit FieldCircuit), None without one
         self.finalize_warnings = []
+        self.finalize_notes = []     # the dispersion fits (finalize)
         self._loss_enabled = False   # heat port (enable_loss_window): the loss window is accumulated
         self._peltier_enabled = False   # Peltier port (enable_seebeck_flux_window): the S J window is accumulated
         self.step_recorders = []     # objects with record(solver) / clear(): model.definition_force.ForceSeries
@@ -438,6 +444,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._line_search_steps = 0
         self._host = None
         self._host_dirty = True
+        self._fit_notes = ()         # one text per dispersion fit of the last host build
+        self._start_time = None      # t0 of the initial state (the fits' band is judged against the time since)
+        self._fit_band_warned = False
         self._revision = 0
         self._operators = OrderedDict()   # scale -> _Operator (LRU, at most factor_cache)
         self._active = None          # the _Operator of the step being solved (circuit_solve)
@@ -523,11 +532,13 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         """Build the host system early (bad materials, oversized systems fail before the first step). Errors: no
         ground, voltage terminal, infinite-element layer or antiperiodic condition (no reference potential), a circuit
         terminal no external circuit names (finalize_checks), initial 'stationary' beside an external circuit whose
-        netlist sets IC=. A loose time_tolerance of adaptive steps warns (check_step_control)."""
+        netlist sets IC=. A loose time_tolerance of adaptive steps warns (check_step_control). finalize_notes: the
+        dispersion fits (band, relaxations, error)."""
         finalize_checks(self)
         check_step_control(self, needs_circuit=False)
         self._check_initial()
         self._build_host()
+        self.finalize_notes = list(self._fit_notes)
 
     def materials_changed(self, names) -> None:
         # sigma_dc / eps_dc, the dispersion arrays and the ferroelectric ones (a change during the run raises at the
@@ -563,9 +574,23 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
         self._sub_steps(t, t + float(dt))
+        self._check_fit_band()
         self._record_probes(t + dt)
         for recorder in self.step_recorders:   # once per step() call (their reads publish the fields)
             recorder.record(self)
+
+    def _check_fit_band(self) -> None:
+        """A run longer than 1 / omega_low of its dispersion fits warns once (a continued run or a reused sweep build
+        may outlast the band the fit was made for)."""
+        if self._fit_notes and self._start_time is not None and not self._fit_band_warned:
+            elapsed = self.time - self._start_time
+            if elapsed * self.dispersion_fit.low > 1.0 + 1e-9:
+                self._fit_band_warned = True
+                model_check_of(self.domain).warn(
+                    f'{self._label()}: the run lasts longer than 1 / (2 pi fit_frequency_low) = '
+                    f'{1.0 / self.dispersion_fit.low:.3g} s of the dispersion fit',
+                    'the slow part of the fitted dielectric response is missing from then on: set fit_frequency_low '
+                    'below 1 / (2 pi x the whole run)', key='dispersion fit band')
 
     def dt_limit(self) -> float:
         return self.time_step
@@ -956,8 +981,10 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._publish()
         poles = self._pole_state
         ferro = self._ferro_state
+        host_poles = None if self._host is None else self._host.poles
         state = {'started': self._started, 'values': self.values.copy(), 'rate': self._rate.copy(),
                  'poles': None if poles is None else (poles.q.copy(), poles.current.copy()),
+                 'fitted_times': None if host_poles is None else host_poles.fitted_times(),
                  'ferro': None if ferro is None else (ferro.copy(), self._ferro_rate.copy()),
                  'ferro_model': self.ferroelectric_model,
                  'time': self.time, 'n_steps': self.n_steps,
@@ -993,6 +1020,12 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         if poles is not None and host_poles is not None and poles[0].size != host_poles.size:
             raise ValueError(f'{self._label()}: the saved pole state has {poles[0].size} values, this run '
                              f'{host_poles.size} (another dispersion layout)')
+        times = state.get('fitted_times')
+        if (poles is not None and host_poles is not None and times is not None
+                and not np.array_equal(times, host_poles.fitted_times())):
+            raise ValueError(f'{self._label()}: the saved pole state belongs to another dispersion fit (its relaxation '
+                             'times differ: another band or accuracy, by default from the time step and the study '
+                             'duration): set fit_frequency_low, fit_frequency_high and fit_accuracy alike in both runs')
         self._pole_state = None if poles is None else PoleState(poles[0].copy(), poles[1].copy())
         ferro = state.get('ferro')
         host_ferro = None if self._host is None else self._host.ferro
@@ -1113,21 +1146,34 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         pole terms (dispersion_transient.transient_poles, None without dispersion), the strained conductivity tensor
         of G (piezoresistive.strained_conductivity of the resistivity_change slot; None without a change) and the
         Drude elements (None without): eps_inf = eps_dc - the relaxation / pole strengths (> 0), the Drude elements'
-        conduction moved into their pole term (sigma of G 0; a piezoresistive change there raises)."""
+        conduction moved into their pole term (sigma of G 0; a piezoresistive change there raises). With dispersion_fit
+        the constant losses and fractional relaxations are fitted first (dispersion_fit.fit_dispersion)."""
         sigma, eps = window_materials(self)
         window = self.window
         sigma = np.where(window[:, None], sigma, 0.0)
         conduction, poles, drude = sigma, None, None
         dispersion = self._dispersion()
+        self._fit_notes = ()
         if dispersion is not None:
+            fitted = ()
+            if self.dispersion_fit is not None:
+                dispersion, fitted, drop, self._fit_notes = fit_dispersion(dispersion, self.dispersion_fit,
+                                                                           self._label())
+                if fitted:
+                    eps = eps - drop[:, None]
             eps = eps - dispersion.strength()[:, None]
             if not (eps[window] > 0.0).all():
+                if fitted:
+                    raise ValueError(f'{self._label()}: the instantaneous permittivity is {float(eps[window].min()):g} '
+                                     '<= 0 in some window element with the dispersion fit: narrow its band, lower the '
+                                     'strengths, or (a constant loss) raise fit_reference_frequency. '
+                                     + '; '.join(self._fit_notes))
                 raise ValueError(f'{self._label()}: eps_dc is the static (low-frequency) permittivity eps_s = eps_inf '
                                  '+ the relaxation / pole strengths delta_eps, but eps_inf = eps_dc - sum delta_eps is '
                                  f'{float(eps[window].min()):g} <= 0 in some window element: set eps_dc to the static '
                                  'value (not eps_inf) or lower the strengths')
             poles, drude = transient_poles(dispersion, sigma, self.dofs, self.dimensions, self.axisymmetric,
-                                           self._label())
+                                           self._label(), fitted)
             if drude.any():
                 conduction = np.where(drude[:, None], 0.0, sigma)
             else:
@@ -1166,9 +1212,10 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             old = self._host.poles
             if (old is None) != (poles is None) or (poles is not None and not poles.same_layout(old)):
                 raise RuntimeError(f'{self._label()}: a material change during the run changed the dielectric '
-                                   'dispersion pole structure (a pole appeared / vanished, or relaxation_tau / '
-                                   'drude_tau regrouped the elements): the committed polarisation states do not carry '
-                                   'over; keep the time constants constant during the run')
+                                   'dispersion pole structure (a pole appeared / vanished, relaxation_tau / '
+                                   'drude_tau regrouped the elements, or the tau / alpha / beta of a fitted relaxation '
+                                   'changed): the committed polarisation states do not carry over; keep the time '
+                                   'constants constant during the run')
         ferro = self._ferro_term(poles)
         # stretched alike in an infinite-element layer (OpenBoundaryHost._stiffness): C = tau G stays exact there
         conduction = self._stiffness(sigma if tensor is None else tensor, self.window).tocsr()
@@ -1436,6 +1483,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             self._ferro_rate = np.zeros_like(self._ferro_state.P)
         self._started = True
         self.time = float(t0)
+        self._start_time = self.time
         self.values = values
         self._rate = np.zeros(self.dofs.n_dofs)
         self._pyroelectric.begin(self.time)   # screened: only changes of P from here on drive currents

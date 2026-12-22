@@ -155,7 +155,8 @@ _DISPERSION_PROPERTIES = (
         'eps_dc_loss / eps_dc; unset = 0. Dissipates omega eps0 eps_dc_loss |E|^2 / 2 (q_joule, joule_loss, '
         'dielectric_loss); nothing at 0 Hz. Typical near 1 GHz: FR4 0.09 (tan delta 0.02 x 4.4), PTFE 4e-4. A loss '
         'that varies with frequency: the relaxation_* or pole properties (' + _DISPERSION_FORMULA + '). '
-        'electric_currents_transient refuses it (no time-domain form).',
+        'electric_currents_transient needs its setting fit_dispersion for it (a fit over a frequency band, in which '
+        'the permittivity falls by 2 / pi x eps_dc_loss per e-fold of frequency).',
         'Imaginary part of the relative permittivity: how much the insulator heats per cycle. Empty means no '
         'dielectric loss.\n\nIt is the loss tangent times the static relative permittivity.', active=True),
     _dispersion_property(
@@ -179,14 +180,15 @@ _DISPERSION_PROPERTIES = (
     _dispersion_property(
         'relaxation_alpha', 'Relaxation broadening (Cole-Cole)', '1',
         'Cole-Cole broadening of the relaxation_delta_eps term, 0 <= alpha < 1 (1 is refused): a symmetric spread of '
-        'relaxation times; unset = 0 (Debye). electric_currents_transient needs 0 (no finite pole form).',
+        'relaxation times; unset = 0 (Debye). electric_currents_transient needs 0 or its setting fit_dispersion (a '
+        'fit over a frequency band).',
         'Widens the relaxation symmetrically over more frequencies; 0 (empty) is a single relaxation time. Must stay '
         'below 1.', maximum=1.0),
     _dispersion_property(
         'relaxation_beta', 'Relaxation asymmetry (Havriliak-Negami)', '1',
         'Havriliak-Negami asymmetry of the relaxation_delta_eps term, 0 < beta <= 1: a slower fall above the loss '
         'peak; unset = 1 (Debye / Cole-Cole); alpha 0 with beta < 1 is Cole-Davidson. electric_currents_transient '
-        'needs 1.',
+        'needs 1 or its setting fit_dispersion (a fit over a frequency band).',
         'Skews the relaxation towards high frequencies; 1 (empty) is symmetric.', maximum=1.0, min_exclusive=True),
     _dispersion_property(
         'drude_tau', 'Carrier collision time (Drude)', 's',
@@ -429,7 +431,8 @@ def _material_dispersion_issues(spec, material, properties, parameters, axes, ti
 
 
 def _time_domain_issues(path, properties, relaxation, delta, parameters) -> list:
-    """electric_currents_transient (exact pole ODEs only): eps_dc_loss set (error: a constant loss has no time-domain
+    """electric_currents_transient without its setting fit_dispersion (exact pole ODEs only;
+    definition_dispersion_fit.py judges a model with it): eps_dc_loss set (error: a constant loss has no time-domain
     form), a plain relaxation_alpha != 0 or relaxation_beta != 1 with a strength (error: Cole-Cole / Havriliak-Negami
     are fractional), a relaxation_tau / drude_tau that is no plain number (warning: each distinct value is a pole group
     of its own, and a change during the run that regroups the elements stops it)."""
@@ -437,15 +440,16 @@ def _time_domain_issues(path, properties, relaxation, delta, parameters) -> list
     loss = properties.get('eps_dc_loss')
     if loss is not None and plain_number(loss, parameters) != 0.0:
         issues.append(Issue('error', path, 'eps_dc_loss (a frequency-independent dielectric loss) has no time-domain '
-                                           f'form: {_TRANSIENT_NAME} refuses it; remove it or fit the loss over the '
-                                           'band of interest with debye_poles'))
+                                           'form of its own: turn on the setting fit_dispersion of '
+                                           f'{_TRANSIENT_NAME} to fit it over a frequency band (its permittivity then '
+                                           'falls with frequency, as a constant loss requires), or remove it'))
     if delta is None or delta != 0.0:
         alpha, beta = relaxation.get('relaxation_alpha', 0.0), relaxation.get('relaxation_beta', 1.0)
         if (alpha is not None and alpha != 0.0) or (beta is not None and beta != 1.0):
             issues.append(Issue('error', path, 'relaxation_alpha != 0 or relaxation_beta != 1 (Cole-Cole / '
                                                'Havriliak-Negami) is a fractional relaxation without a finite pole '
-                                               f'form: {_TRANSIENT_NAME} steps Debye relaxations only (alpha 0, '
-                                               'beta 1); fit the spectrum with debye_poles'))
+                                               f'form: turn on the setting fit_dispersion of {_TRANSIENT_NAME} to '
+                                               'fit it over a frequency band with Debye relaxations'))
         if properties.get('relaxation_tau') is not None and relaxation.get('relaxation_tau', 0.0) is None:
             issues.append(Issue('warning', path, _VARYING_TIME_TEXT.format(name='relaxation_tau')))
     if properties.get('drude_tau') is not None and plain_number(properties.get('drude_tau'), parameters) is None:

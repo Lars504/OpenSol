@@ -549,10 +549,22 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   weights) and the ferroelectric P (atol FERRO_ERROR_FRACTION x ferro_ps; a P reversal kink shortens the steps
   there). A material change that changes the pole layout (`same_layout`) mid-run raises (the states do not map); poles
   in the infinite-element layer are refused. eps_dc_loss and fractional (alpha != 0 / beta != 1) relaxations have no
-  finite pole form: validation errors and the solver raises. Totals: joule_loss includes the Drude dissipation,
+  finite pole form: validation errors and the solver raises, unless setting `fit_dispersion` is on (next bullet).
+  Totals: joule_loss includes the Drude dissipation,
   dielectric_loss the relaxation / pole losses, electric_energy the polarisation energy, kinetic_energy the Drude
   carriers'; terminal currents include the polarisation (displacement) and Drude (conduction) currents; q_joule and
   the heat loss window include both losses (as the AC q_joule).
+- Dispersion fits (`dispersion_fit.py`, module docstring = the method; settings, validation and counts in
+  `definition_dispersion_fit.py`): with `fit_dispersion` (off by default: a fit changes the permittivity)
+  `_coefficients` replaces eps_dc_loss and fractional relaxations by positive Debye sums over a band [rad/s], which join
+  `transient_poles` as ordinary Debye terms; all else stays exact. eps_dc is the static permittivity of a relaxation but
+  the permittivity at the reference frequency of a constant loss (eps_s > eps_dc > eps_inf there; the AC type keeps
+  eps_dc at every frequency). One fit per distinct (tau, alpha, beta), cached per band; strengths scale per element, so
+  delta_eps and eps_dc_loss may vary over elements and with the state (the charge defects carry it), tau / alpha / beta
+  not during the run: `same_layout` compares the fits' time constants, and a restore compares `fitted_times` (the
+  automatic band follows time_step and the study duration, so another duration is another fit). The terms of one fit
+  share one dof map and one assembled stiffness, but each keeps its states and its scaled CSR block: cost grows with the
+  relaxation count. A drive repeating outside the band is refused (`fit_refusals`, validation and create).
 - Ferroelectric hysteresis (`ferroelectric.py`, module docstring = the model and representation; Params, validation and
   the refusal on the other electric types in `definition_ferroelectric.py`, which imports no definition module): a
   FORWARD electric Jiles-Atherton P(E) (E is the solver's variable), component-wise by default (exact along one axis),
@@ -612,10 +624,12 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   own times (exact, any scheme / landing / circuit) and the closed form (convergence ratios); a current-charged
   insulator (exact ramp) on triangles and tetrahedra; a dispersive slab (relaxation, Debye, Lorentz, Drude) against
   its lumped 6-state network solved per step by the same scheme (exact; BE, BDF2 with pulse landings, adaptive BDF2
-  on tetrahedra); a ferroelectric capacitor under a sine voltage against the scalar model replayed on the run's own
-  steps (exact: uniform field; the replay calls `ferroelectric.ElectricJilesAtherton` itself, the selftest keeps its
-  own copy of the ferro parameter names; one run with ferroelectric_model 'vector'); a lossy capacitor behind a diode
-  and resistor (nonlinear external circuit, PULSE corners on the step grid) against `core.circuit_transient.
+  on tetrahedra); the dispersion fits alone against their closed forms and a constant-loss capacitor (absorption
+  current ~ 1 / t, loss per cycle; `selftests_dispersion_fit.py`); a ferroelectric capacitor under a sine voltage
+  against the scalar model replayed on the run's own steps (exact: uniform field; the replay calls
+  `ferroelectric.ElectricJilesAtherton` itself, the selftest keeps its own copy of the ferro parameter names;
+  one run with ferroelectric_model 'vector'); a lossy capacitor behind a diode and resistor (nonlinear
+  external circuit, PULSE corners on the step grid) against `core.circuit_transient.
   simulate_transient` with the plates as lumped C || G (fixed backward-Euler steps: the two time grids agree only while
   no corner splits a step and neither engine retakes a Newton failure); the same plates in an R-L-C divider started
   from the coupled operating point (initial 'stationary', adaptive BDF2: every row at the divider; V1 holds 5 V over
