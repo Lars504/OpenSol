@@ -18,7 +18,8 @@ connection (vectorised over frequencies, reflections included) to the circuit's 
 # connection algorithm: every reflection and multiple pass is included). cond(1 - G S_II) above _CONDITION_LIMIT at a
 # frequency means an undamped loop (a lossless resonator exactly on resonance with no coupling out): ValueError.
 # Cost O(f n_I^3): fine up to a few hundred internal ports; nest larger circuits (Circuit.component) so each solve
-# stays small.
+# stays small. The waves a_I = (1 - G S_II)^-1 G S_IE a_E on the connections are the solved unknowns: solve_waves
+# returns them.
 # Tabulated data: interpolated per entry onto the solve frequencies, 'polar' (|S| and the unwrapped phase linear in
 # frequency: the default, right for guides whose phase runs over many periods if the table samples it finer than pi per
 # step) or 'linear' (Re / Im linear); a solve frequency outside the table (beyond FREQUENCY_MATCH_RTOL) goes to
@@ -34,6 +35,7 @@ from ..core.sparameters import FREQUENCY_MATCH_RTOL, NORMALIZATIONS, SParameters
 
 INTERPOLATIONS = ('polar', 'linear')
 _CONDITION_LIMIT = 1e12   # cond(1 - G S_II) above this at a frequency: an undamped loop
+_CHUNK_BYTES = 64 * 1024 ** 2   # of the stacked block-diagonal S solved at once
 _GAIN_CONSEQUENCE = ('the component amplifies by a fixed factor, without saturation or noise; in a loop whose gain '
                      'exceeds its loss the solved state is not stable and its S parameters mean nothing')
 
@@ -300,6 +302,17 @@ def ring_add_drop(length, n_eff, center_wavelength, coupling_in, coupling_drop, 
 
 
 # ---- netlist and solve ----
+@dataclass(frozen=True, eq=False)
+class CircuitWaves:
+    """Waves of a solved circuit per unit wave into each external port, at ascending frequency (f,) [Hz]. The wave out
+    of a connected port is the one into its partner."""
+    frequency: np.ndarray
+    external: tuple                      # (instance, port) of the external ports, in expose order
+    connected: tuple                     # (instance, port) of the connected ports: 2 k and 2 k + 1 are connection k
+    s: np.ndarray                        # (f, e, e) out of external port i per wave into external port j
+    incoming: np.ndarray                 # (f, i, e) into connected port i per wave into external port j
+
+
 def _split(reference) -> tuple:
     instance, separator, port = str(reference).partition('.')
     if not separator or not instance or not port:
@@ -393,43 +406,58 @@ class Circuit:
         """Circuit SParameters at frequency (f,) [Hz] (any order: sorted ascending, duplicates refused): every
         instance evaluated there (tabulated data interpolated, never extrapolated), then the connection formula of
         the module header. ValueError for an undamped loop (cond above 1e12) at some frequency."""
-        frequency = np.sort(_frequencies(frequency))
-        if np.any(np.diff(frequency) <= 0.0):
-            raise ValueError('solve frequencies must be distinct')
-        offsets, total, normalization, references = self._layout()
-        big = np.zeros((frequency.size, total, total), dtype=np.complex128)
-        for name, component in self.instances.items():
-            start, count = offsets[name], len(component.ports)
-            big[:, start:start + count, start:start + count] = component.s(frequency)
-        external = np.array([self._index(offsets, port) for _, port in self.external], dtype=np.intp)
-        pairs = [(self._index(offsets, first), self._index(offsets, second)) for first, second in self.connections]
-        internal = np.array([index for pair in pairs for index in pair], dtype=np.intp)
-        s_ee = big[:, external][:, :, external]
-        if internal.size == 0:
-            s = s_ee
-        else:
-            position = {index: k for k, index in enumerate(internal)}
-            gamma = np.zeros((internal.size, internal.size))
-            for first, second in pairs:
-                gamma[position[first], position[second]] = gamma[position[second], position[first]] = 1.0
-            s_ii = big[:, internal][:, :, internal]
-            s_ie = big[:, internal][:, :, external]
-            s_ei = big[:, external][:, :, internal]
-            system = np.eye(internal.size)[None] - gamma[None] @ s_ii
-            condition = np.linalg.cond(system)
-            bad = ~(condition <= _CONDITION_LIMIT)
-            if np.any(bad):
-                raise ValueError(f'circuit {self.name!r}: undamped loop at {frequency[bad][0]:.12g} Hz (cond '
-                                 f'{condition[bad][0]:.3g}): a lossless resonance with no coupling out; add loss or '
-                                 'move the frequency')
-            s = s_ee + s_ei @ np.linalg.solve(system, gamma[None] @ s_ie)
+        frequency, normalization, references, _, s, _ = self._solved(frequency)
         names = tuple(name for name, _ in self.external)
         modes = tuple(self.instances[port[0]].modes[self.instances[port[0]].ports.index(port[1])]
                       for _, port in self.external)
         planes = tuple(f'{self.name} {port[0]}.{port[1]}' for _, port in self.external)
-        return SParameters(frequency, s, names, modes, planes, normalization,
-                           None if references is None else references[external], None,
+        return SParameters(frequency, s, names, modes, planes, normalization, references, None,
                            'phases as the components define them at their ports', f'circuit {self.name}')
+
+    def solve_waves(self, frequency) -> 'CircuitWaves':
+        """As solve, with the waves on every connection. The undamped-loop test takes the 1-norm condition number, an
+        order of magnitude faster than solve's for the thousands of frequencies of a time record."""
+        frequency, _, _, internal, s, incoming = self._solved(frequency, condition_order=1, keep=True)
+        return CircuitWaves(frequency, tuple(port for _, port in self.external), internal, s, incoming)
+
+    def _solved(self, frequency, condition_order=None, keep=False) -> tuple:
+        """(ascending frequency, normalization, references of the external ports or None, connected ports, S (f, e, e),
+        incoming waves (f, i, e) at the connected ports with keep, else None)."""
+        frequency = np.sort(_frequencies(frequency))
+        if np.any(np.diff(frequency) <= 0.0):
+            raise ValueError('solve frequencies must be distinct')
+        offsets, total, normalization, references = self._layout()
+        blocks = [(offsets[name], component.s(frequency)) for name, component in self.instances.items()]
+        external = np.array([self._index(offsets, port) for _, port in self.external], dtype=np.intp)
+        connected = tuple(port for pair in self.connections for port in pair)
+        internal = np.array([self._index(offsets, port) for port in connected], dtype=np.intp)
+        partner = internal[np.arange(internal.size) ^ 1]                     # G: pairs stand next to each other
+        s = np.empty((frequency.size, external.size, external.size), dtype=np.complex128)
+        incoming = np.empty((frequency.size, internal.size, external.size), dtype=np.complex128) if keep else None
+        step = max(1, _CHUNK_BYTES // (16 * total * total))
+        for start in range(0, frequency.size, step):
+            part = slice(start, start + step)
+            big = np.zeros((frequency[part].size, total, total), dtype=np.complex128)
+            for offset, block in blocks:
+                end = offset + block.shape[1]
+                big[:, offset:end, offset:end] = block[part]
+            outer = big[:, external]
+            s[part] = outer[:, :, external]
+            if internal.size == 0:
+                continue
+            returned = big[:, partner]                                       # G S
+            system = np.eye(internal.size)[None] - returned[:, :, internal]
+            condition = np.linalg.cond(system, condition_order)
+            bad = ~(condition <= _CONDITION_LIMIT)
+            if np.any(bad):
+                raise ValueError(f'circuit {self.name!r}: undamped loop at {frequency[part][bad][0]:.12g} Hz (cond '
+                                 f'{condition[bad][0]:.3g}): a lossless resonance with no coupling out; add loss or '
+                                 'move the frequency')
+            waves = np.linalg.solve(system, returned[:, :, external])
+            s[part] += outer[:, :, internal] @ waves
+            if keep:
+                incoming[part] = waves
+        return (frequency, normalization, None if references is None else references[external], connected, s, incoming)
 
     def solve_wavelengths(self, wavelength) -> SParameters:
         """solve at the vacuum wavelengths [m] (f = C0 / lambda; the result is ascending in frequency)."""

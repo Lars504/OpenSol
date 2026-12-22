@@ -10,7 +10,8 @@ equations, methods and what they leave out live in the module headers.
   script package like laser: no PhysicsType, study, GUI node or figure helper; the root `__init__` does not import it.
 - `open_sol.laser` and `open_sol.circuit` are not imported: a laser's OpticalWaveform enters as its `envelope`,
   `time_step` and `reference_frequency`, an S-parameter result as `frequency` and one column of `s`, a circuit
-  Component as a function of the frequency.
+  Component as a function of the frequency. `open_sol.photonic_circuit` builds on this package: light in both directions
+  with `RingModulator.mode_response` (one linear map per direction), `tabulated_transmission`, `fibre_transmission`.
 - The ring's recursion is a `core.kernels.host_twin` kernel with one source for both forms (keep it free of what numba
   cannot type).
 

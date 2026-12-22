@@ -74,6 +74,8 @@ open_sol/
 ├── photonic_link/   # optical links in the time domain on plain arrays: bit patterns, modulators, S-parameter blocks,
 │                    # fibre, noisy receiver, eye diagram and bit error rate, Verilog-A export; scripting API only;
 │                    # core only
+├── photonic_circuit/ # saved photonic circuits (JSON): component catalogue, validation, spectrum over wavelength and
+│                    # data link with light in both directions; on circuit + photonic_link; used through api
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
@@ -131,7 +133,8 @@ first bring the background physics (those without the study's hook) to a station
 `StudyType.coupled_points`); they store one labelled Snapshot per point and leave one solution live. Headless:
 `api.check` (CPU -> check.json), `api.run` (run_study on the calling thread -> Results + run directory),
 `api.selftest` / `api.selftest_examples` (-> selftest reports), `api.run_app` / `api.app_page` (a model's app: one
-run at input values -> app_result.json, or an HTML page over an input grid); the CLI wraps them; file formats in
+run at input values -> app_result.json, or an HTML page over an input grid), `api.run_circuit` (a photonic circuit file,
+no model); the CLI wraps them; file formats in
 `describe('results')`.
 
 ## 2. General gotchas
@@ -702,6 +705,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   of S, Gamma and the spontaneous factor, what raises, self-tests.
 - `open_sol/photonic_link/`: repeating waveforms and `skip`, where each noise enters, inputs from simulations,
   Verilog-A export, what raises, self-tests.
+- `open_sol/photonic_circuit/`: file rules, issues and their paths, adding a component, what lasers and modulators leave
+  out, link solver, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations

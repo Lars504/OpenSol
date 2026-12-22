@@ -12,9 +12,9 @@ from .lugiato_lefever import (SILICA_RAMAN_FRACTION, SILICA_RAMAN_TIMES, Microri
                               kerr_from_nonlinear_index, kerr_from_photon_coefficient, raman_delay, raman_spectrum,
                               soliton_approximation)
 from .network import CircuitNetwork, DelayLine, guide_line, line_from_s21
-from .sparameter_network import (Circuit, Component, directional_coupler, partial_reflector, phase_shifter,
-                                 ring_add_drop, ring_all_pass, tabulated, termination, touchstone_component,
-                                 waveguide, y_splitter)
+from .sparameter_network import (Circuit, CircuitWaves, Component, directional_coupler, partial_reflector,
+                                 phase_shifter, ring_add_drop, ring_all_pass, tabulated, termination,
+                                 touchstone_component, waveguide, y_splitter)
 from .resonators import (GEOMETRIES, KerrResonator, decay_rate, drive_rate_from_force, fit_resonance,
                          fold_scaled_detunings, fold_scaled_powers, force_from_drive_rate, input_rate,
                          kerr_from_coefficient, modal_amplitude, modal_energy, scaled_roots)
@@ -30,6 +30,6 @@ __all__ = [
     'MicroringComb', 'NormalisedLLE', 'fft_mode_numbers', 'integrated_dispersion', 'dispersion_from_resonances',
     'raman_spectrum', 'raman_delay', 'kerr_from_nonlinear_index', 'kerr_from_gamma', 'kerr_from_photon_coefficient',
     'soliton_approximation', 'SILICA_RAMAN_FRACTION', 'SILICA_RAMAN_TIMES',
-    'Circuit', 'Component', 'tabulated', 'touchstone_component', 'waveguide', 'phase_shifter', 'directional_coupler',
-    'y_splitter', 'partial_reflector', 'termination', 'ring_all_pass', 'ring_add_drop',
+    'Circuit', 'CircuitWaves', 'Component', 'tabulated', 'touchstone_component', 'waveguide', 'phase_shifter',
+    'directional_coupler', 'y_splitter', 'partial_reflector', 'termination', 'ring_all_pass', 'ring_add_drop',
 ]

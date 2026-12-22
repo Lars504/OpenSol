@@ -81,7 +81,7 @@ def voltage_table(voltages, values, model_check=SCRIPT_STRICT):
     return law
 
 
-def _evaluate(law, voltage) -> np.ndarray:
+def law_values(law, voltage) -> np.ndarray:
     """Values of a law (module header) at voltage, in its shape."""
     values = law(voltage) if callable(law) else np.polynomial.polynomial.polyval(voltage, np.atleast_1d(law))
     values = np.asarray(values, dtype=np.float64)
@@ -104,11 +104,11 @@ class PhaseSection:
     def transmission(self, voltage) -> np.ndarray:
         """Field factor 10^(-loss_db / 20) exp(-j phase) at the junction voltage."""
         voltage = np.asarray(voltage, dtype=np.float64)
-        loss = _evaluate(self.loss_db, voltage)
+        loss = law_values(self.loss_db, voltage)
         if np.min(loss) < 0.0:
             self.model_check.refuse(f'PhaseSection: the loss falls to {np.min(loss):.4g} dB: the section amplifies',
                                     'the light gains power without saturation or noise')
-        return np.exp(-0.5 * _DECIBEL * loss - 1j * _evaluate(self.phase, voltage))
+        return np.exp(-0.5 * _DECIBEL * loss - 1j * law_values(self.phase, voltage))
 
     def modulate(self, envelope, voltage, time_step) -> np.ndarray:
         """Envelope behind the section under the drive voltage (n,)."""
@@ -168,6 +168,27 @@ class MachZehnder:
 
 
 # ---- microring ----
+@dataclass(frozen=True, eq=False)
+class RingResponse:
+    """The mode of a ring under one period of its drive, a linear map: the amplitude a of da/dt = rate(t) a + source(t)
+    that repeats after the period (module header). From RingModulator.mode_response, for any number of sources."""
+    time_step: float
+    mean_rate: complex                   # of the period [1/s]
+    growth: np.ndarray                   # (n,) factor of a from sample k to k + 1
+    flat: np.ndarray                     # (n,) weights of the source at k and of its change up to k + 1
+    ramp: np.ndarray
+    closing: np.ndarray                  # (n,) what a run from zero lacks, per amplitude at its end
+
+    def stored(self, source) -> np.ndarray:
+        """Amplitude (n,) [sqrt(J)] of a source (n,) [sqrt(W) x sqrt(1/s)]."""
+        from ..core.kernels import host_twin
+        drive = self.time_step * (self.flat * source + self.ramp * (np.roll(source, -1) - source))
+        stored = np.empty(drive.size, dtype=np.complex128)
+        host_twin('photonic_link.ring', _recursion, _recursion_numba)(self.growth, drive, stored)
+        stored += stored[-1] * self.closing            # the start that repeats itself; stored[k] is at sample k + 1
+        return np.roll(stored, 1)
+
+
 def _recursion(decay, drive, out):
     """out[k] = decay[k] out[k - 1] + drive[k], from zero."""
     state = 0.0 + 0.0j
@@ -202,11 +223,11 @@ class RingModulator:
 
     def _rates(self, voltage, frequency):
         """j (ring frequency - light) - kappa / 2 [1/s] at the junction voltage."""
-        internal = _evaluate(self.internal_rate, voltage)
+        internal = law_values(self.internal_rate, voltage)
         if np.min(internal) < 0.0:
             raise ValueError(f'RingModulator: internal_rate falls to {np.min(internal):.4g} 1/s: a ring with gain is '
                              'not modelled')
-        detuning = self.resonance_frequency - frequency + _evaluate(self.shift, voltage)
+        detuning = self.resonance_frequency - frequency + law_values(self.shift, voltage)
         largest = np.max(np.abs(detuning))
         if largest > _SPAN_OF_ONE_RESONANCE * self.free_spectral_range:
             self.model_check.refuse(
@@ -220,14 +241,10 @@ class RingModulator:
         amplitude = -math.sqrt(self.external_rate) / self._rates(np.asarray(voltage, dtype=np.float64), frequency)
         return 1.0 - math.sqrt(self.external_rate) * amplitude, math.sqrt(self.drop_rate) * amplitude
 
-    def outputs(self, envelope, voltage, time_step, reference_frequency):
-        """(through, drop) envelopes under the drive voltage (n,), the light around reference_frequency [Hz]."""
-        from ..core.kernels import host_twin
-        envelope = optical_waveform(envelope)
-        voltage = filtered(voltage, time_step, self.response)
-        if voltage.shape != envelope.shape:
-            raise ValueError(f'voltage {voltage.shape} and envelope {envelope.shape} must have the same samples')
-        rates = self._rates(voltage, reference_frequency)
+    def mode_response(self, voltage, time_step, reference_frequency) -> RingResponse:
+        """The ring's mode under the drive voltage (n,), for light around reference_frequency [Hz]; the same for the
+        light that runs the other way round."""
+        rates = self._rates(filtered(voltage, time_step, self.response), reference_frequency)
         exponent = 0.5 * time_step * (rates + np.roll(rates, -1))                # of the step from sample k to k + 1
         with np.errstate(divide='ignore', invalid='ignore'):
             ramp = np.where(np.abs(exponent) < 1e-2,                                         # (e^z - 1 - z) / z^2
@@ -235,14 +252,17 @@ class RingModulator:
                                 1.0 / 120.0 + exponent / 720.0))),
                             (np.exp(exponent) - 1.0 - exponent) / (exponent * exponent))
         flat = 1.0 + exponent * ramp                                                         # (e^z - 1) / z
-        drive = math.sqrt(self.external_rate) * time_step * (flat * envelope
-                                                             + ramp * (np.roll(envelope, -1) - envelope))
-        stored = np.empty_like(envelope)
-        host_twin('photonic_link.ring', _recursion, _recursion_numba)(1.0 + exponent * flat, drive, stored)
-        # linear: the run from zero plus the start that repeats itself after one period; stored[k] is at sample k + 1
         passed = np.cumsum(exponent)
-        stored += stored[-1] / -np.expm1(passed[-1]) * np.exp(passed)
-        stored = np.roll(stored, 1)
+        return RingResponse(time_step, complex(np.mean(rates)), 1.0 + exponent * flat, flat, ramp,
+                            np.exp(passed) / -np.expm1(passed[-1]))
+
+    def outputs(self, envelope, voltage, time_step, reference_frequency):
+        """(through, drop) envelopes under the drive voltage (n,), the light around reference_frequency [Hz]."""
+        envelope = optical_waveform(envelope)
+        response = self.mode_response(voltage, time_step, reference_frequency)
+        if response.flat.shape != envelope.shape:
+            raise ValueError(f'voltage {response.flat.shape} and envelope {envelope.shape} must have the same samples')
+        stored = response.stored(math.sqrt(self.external_rate) * envelope)
         return envelope - math.sqrt(self.external_rate) * stored, math.sqrt(self.drop_rate) * stored
 
     def modulate(self, envelope, voltage, time_step, reference_frequency) -> np.ndarray:
@@ -259,6 +279,6 @@ def ring_modulator(resonance_frequency, shift, length, group_index, coupling, lo
     if not (0.0 < coupling < 1.0 and 0.0 <= drop_coupling < 1.0):
         raise ValueError(f'ring_modulator: power couplings must lie in (0, 1), got {coupling!r}, {drop_coupling!r}')
     return RingModulator(resonance_frequency, shift,
-                         lambda voltage: _DECIBEL * velocity * _evaluate(loss_db_per_m, voltage),
+                         lambda voltage: _DECIBEL * velocity * law_values(loss_db_per_m, voltage),
                          -velocity / length * math.log1p(-coupling), -velocity / length * math.log1p(-drop_coupling),
                          response, velocity / length, model_check)

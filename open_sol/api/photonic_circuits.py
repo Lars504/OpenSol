@@ -1,0 +1,85 @@
+"""Photonic circuits from a script or a front end (open_sol.photonic_circuit): load_circuit / save_circuit,
+check_circuit, run_circuit, save_circuit_result, photonic_component_catalogue. A circuit is a CircuitSpec, a dict of the
+file format or a file path."""
+from pathlib import Path
+
+from ..io.results_io import write_json
+from ..photonic_circuit import CircuitError, document, run, validation
+from ..photonic_circuit.components import catalogue, port_dict
+
+RESULT_FILE = 'circuit_result.json'
+
+
+def load_circuit(path):
+    """photonic_circuit.CircuitSpec of a circuit file; ValueError for a file that is no circuit. One that cannot run
+    loads: check_circuit says what is wrong with it."""
+    return document.load_circuit(path)
+
+
+def save_circuit(circuit, path):
+    """Write a circuit (CircuitSpec or dict) as a circuit file; returns the Path."""
+    return document.save_circuit(document.as_circuit(circuit), path)
+
+
+def check_circuit(circuit, analysis=None) -> dict:
+    """Every problem of a circuit for an analysis ('spectrum' / 'link', default its own), without running it: {'ok',
+    'analysis', 'issues': [{'level' (error | warning | info), 'path', 'place', 'message'}], 'ports': {instance:
+    [port]}, 'parameters': {name: number}}. path names what to mark: photonic_circuit.validation; ports as in the
+    catalogue, those of a component with an unknown port list missing."""
+    checked = validation.check_circuit(document.as_circuit(circuit), analysis)
+    return {'ok': not checked.errors, 'analysis': checked.analysis,
+            'issues': [validation.issue_dict(issue) for issue in checked.issues],
+            'ports': {name: [port_dict(port) for port in ports.values()] for name, ports in checked.ports.items()},
+            'parameters': checked.parameters}
+
+
+def run_circuit(circuit, analysis=None, light=None):
+    """Run a circuit, blocking, on the CPU: photonic_circuit.SpectrumResult (.sparameters, .transmission(output,
+    source)) or LinkResult (.receivers, .lasers, .leaving, .arriving). Both have .issues (the warnings), .arrays() and
+    .to_dict(), plain values and real numpy arrays for a front end. light: {laser instance: envelope} for the link
+    (photonic_circuit.link.run_link). CircuitError, a ValueError with .issues, when it cannot run."""
+    return run(circuit, analysis, light)
+
+
+def save_circuit_result(result, out_dir) -> list:
+    """Write circuit_result.json (numbers; an array as its shape), circuit_result.npz (result.arrays()) and for a
+    spectrum circuit.sNp (Touchstone; it can be an 's_parameter_file' of another circuit). Returns the Paths."""
+    import numpy as np
+    from ..core.sparameters import write_sparameters
+    from ..core.touchstone import touchstone_extension
+    folder = Path(out_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    paths = [folder / RESULT_FILE, folder / 'circuit_result.npz']
+    paths[0].unlink(missing_ok=True)                       # present only with the arrays it belongs to
+    np.savez(paths[1], **result.arrays())
+    if result.analysis == document.SPECTRUM:
+        paths.append(folder / f'circuit{touchstone_extension(result.sparameters.n_ports)}')
+        write_sparameters(paths[2], result.sparameters)
+    write_json(paths[0], _without_arrays(result.to_dict()))
+    return paths
+
+
+def save_circuit_failure(error, analysis, out_dir):
+    """Write circuit_result.json of a CircuitError: {'analysis', 'failed': true, 'issues'}. Returns its dict."""
+    if not isinstance(error, CircuitError):
+        raise TypeError(f'expected a CircuitError, got {type(error).__name__}')
+    record = {'analysis': analysis, 'failed': True, 'issues': [validation.issue_dict(issue) for issue in error.issues]}
+    write_json(Path(out_dir) / RESULT_FILE, record)
+    return record
+
+
+def _without_arrays(value):
+    """Arrays of up to 16 values stay, longer ones become {'shape': ...}."""
+    if isinstance(value, dict):
+        return {key: _without_arrays(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_arrays(item) for item in value]
+    if hasattr(value, 'shape') and value.size > 16:
+        return {'shape': list(value.shape)}
+    return value
+
+
+def photonic_component_catalogue() -> dict:
+    """Every component type and analysis setting as plain data, enough to build a palette and its forms:
+    {'groups', 'components', 'analyses', 'common_settings'} (photonic_circuit.components.catalogue)."""
+    return catalogue()

@@ -6,7 +6,7 @@ An envelope A(t) around the reference frequency f_r holds the spectral lines A_k
 part multiplies each by its transmission S(f), exp(+j omega t). That is the exact response to the light repeated with
 the period of the record: delay and ringing that leave its end enter at its start. Reflections between parts, and light
 that returns to the laser, are not in a chain of such products: parts that reflect into each other are solved as one
-open_sol.circuit first and enter here as one block.
+open_sol.circuit first and enter here as one block, or the whole link as an open_sol.photonic_circuit.
 
 Tabulated transmission. Outside the table's frequencies the light is dropped, and more than `outside` of the power there
 is refused (the message names the band needed). Inside, the mean delay, a weighted mean of the phase steps between
@@ -26,11 +26,12 @@ import math
 import numpy as np
 
 from ..core.constants import C0
-from ..core.model_check import SCRIPT_STRICT
+from ..core.model_check import SCRIPT_STRICT, reported_elsewhere
 from .modulators import optical_waveform
 from .signals import not_negative, positive
 
-_LEAST_POINTS = 8                        # of a table: the spline through every second one needs 4
+LEAST_POINTS = 8                         # of a table: the spline through every second one needs 4
+_WEAK_ENTRY = 1e-2                       # of the largest transmission: below it a phase slope may be noise
 _SPLINE_ERROR = 3e-3                     # estimated error of the transmission over its largest value
 _NONLINEAR_STEP = 0.05                   # [rad] Kerr phase of a default step
 _DISPERSIVE_STEP = 0.5                   # [rad] beta_2 Omega^2 h over the band of 99 % of the power
@@ -61,9 +62,9 @@ def apply_transmission(envelope, time_step, reference_frequency, transmission, f
         return np.fft.ifft(spectrum * values)
     table = np.asarray(frequencies, dtype=np.float64) - reference_frequency
     values = np.asarray(transmission, dtype=np.complex128)
-    if (table.ndim != 1 or values.shape != table.shape or table.size < _LEAST_POINTS
+    if (table.ndim != 1 or values.shape != table.shape or table.size < LEAST_POINTS
             or not (np.all(np.isfinite(table)) and np.all(np.isfinite(values))) or np.any(np.diff(table) <= 0.0)):
-        raise ValueError(f'apply_transmission: needs at least {_LEAST_POINTS} ascending frequencies and one finite '
+        raise ValueError(f'apply_transmission: needs at least {LEAST_POINTS} ascending frequencies and one finite '
                          f'transmission for each, got shapes {table.shape}, {values.shape}')
     power = spectrum.real ** 2 + spectrum.imag ** 2
     total = np.sum(power)
@@ -79,12 +80,24 @@ def apply_transmission(envelope, time_step, reference_frequency, transmission, f
             f'{table[0] * 1e-9:.6g} .. {table[-1] * 1e-9:.6g} GHz around the reference frequency; this signal needs '
             f'about +- {band * 1e-9:.6g} GHz (slower edges need less)',
             'the light outside the table is dropped, which rounds and rings the edges of the signal')
-    slope, residual = _without_delay(table, values, model_check)
-    spline = _checked_spline(table, residual, band, model_check)
-    output = np.zeros_like(spectrum)
-    output[inside] = (spectrum[inside] * spline(np.clip(offsets[inside], table[0], table[-1]))
-                      * np.exp(1j * slope * offsets[inside]))
-    return np.fft.ifft(output)
+    return np.fft.ifft(spectrum * tabulated_transmission(offsets, inside, table, values, band, np.max(np.abs(values)),
+                                                         model_check))
+
+
+def tabulated_transmission(offsets, inside, table, values, band, largest, model_check=SCRIPT_STRICT,
+                           reflection=False) -> np.ndarray:
+    """Transmission at frequency offsets (n,), 0 where not `inside` the table (module header): complex values (m,) at
+    ascending offsets `table` (m >= 8,). band [Hz]: half width that the check of the frequency step covers; largest: the
+    largest transmission of the part, which its error is measured against. A reflection, and an entry below
+    1e-2 x largest, may have any phase slope: its delay is not checked."""
+    result = np.zeros(offsets.shape, dtype=np.complex128)
+    if not np.any(values):
+        return result
+    judged = not reflection and np.max(np.abs(values)) > _WEAK_ENTRY * largest
+    slope, residual = _without_delay(table, values, model_check if judged else reported_elsewhere())
+    spline = _checked_spline(table, residual, band, largest, model_check)
+    result[inside] = (spline(np.clip(offsets[inside], table[0], table[-1])) * np.exp(1j * slope * offsets[inside]))
+    return result
 
 
 def _without_delay(table, values, model_check):
@@ -103,14 +116,15 @@ def _without_delay(table, values, model_check):
     return slope, values * np.exp(-1j * slope * table)
 
 
-def _checked_spline(table, values, band, model_check):
-    """Cubic spline through (table, values); refuses a table too coarse for its structure within +- band [Hz]."""
+def _checked_spline(table, values, band, largest, model_check):
+    """Cubic spline through (table, values); refuses a table too coarse for its structure within +- band [Hz], its error
+    over `largest`."""
     from scipy.interpolate import CubicSpline
     tested = np.arange(1, 2 * ((table.size + 1) // 2) - 2, 2)            # between points of every second one
     near = tested[(table[tested + 1] >= -band) & (table[tested - 1] <= band)]
     tested = near if near.size else tested
     missed = np.abs(CubicSpline(table[::2], values[::2])(table[tested]) - values[tested])
-    error = np.max(missed) / 16.0 / np.max(np.abs(values))
+    error = np.max(missed) / 16.0 / largest
     if error > _SPLINE_ERROR:
         worst = table[tested[np.argmax(missed)]]
         model_check.refuse(
@@ -121,23 +135,43 @@ def _checked_spline(table, values, band, model_check):
     return CubicSpline(table, values)
 
 
+def _fibre_rate(offsets, reference_frequency, loss_db_per_m, dispersion, dispersion_slope):
+    """(rate [1/m] of the field at frequency offsets [Hz] in the frame of the group velocity, power attenuation alpha
+    [1/m], beta_2 [s^2/m]) of the fibre in the module header."""
+    alpha = not_negative('loss_db_per_m', loss_db_per_m, 'dB/m') * math.log(10.0) / 10.0
+    wavelength = C0 / positive('reference_frequency', reference_frequency, 'Hz')
+    if not (math.isfinite(dispersion) and math.isfinite(dispersion_slope)):
+        raise ValueError('fibre: dispersion and dispersion_slope must be finite')
+    scale = wavelength ** 2 / (2.0 * math.pi * C0)
+    beta2 = -dispersion * scale
+    beta3 = scale ** 2 * (dispersion_slope + 2.0 * dispersion / wavelength)
+    omega = 2.0 * math.pi * offsets
+    return -0.5 * alpha - 1j * omega ** 2 * (0.5 * beta2 + omega * beta3 / 6.0), alpha, beta2
+
+
+def fibre_transmission(frequency, reference_frequency, length, loss_db_per_m=0.0, dispersion=0.0, dispersion_slope=0.0,
+                       group_index=None) -> np.ndarray:
+    """Transmission of the linear fibre of `fibre` at optical frequencies (n,) [Hz]. group_index adds its delay
+    group_index x length / c, with phase 0 at the reference frequency: the optical length of a real fibre is not known
+    to a fraction of a wavelength."""
+    offsets = np.asarray(frequency, dtype=np.float64) - reference_frequency
+    length = positive('length', length, 'm')
+    rate, _, _ = _fibre_rate(offsets, reference_frequency, loss_db_per_m, dispersion, dispersion_slope)
+    delay = 0.0 if group_index is None else positive('group_index', group_index) * length / C0
+    return np.exp(rate * length - 2j * math.pi * delay * offsets)
+
+
 def fibre(envelope, time_step, reference_frequency, length, loss_db_per_m=0.0, dispersion=0.0, dispersion_slope=0.0,
           kerr=0.0, steps=None) -> np.ndarray:
     """Envelope behind a single-mode fibre of length [m] (module header). dispersion D [s/m^2] (17 ps/(nm km) =
     17e-6), dispersion_slope S [s/m^3] (0.06 ps/(nm^2 km) = 60), both at the reference frequency; kerr gamma [1/(W m)]
     (> 0: silica) in `steps` equal steps, default from the Kerr phase and the dispersion within a step."""
     envelope = optical_waveform(envelope)
-    length, loss = positive('length', length, 'm'), not_negative('loss_db_per_m', loss_db_per_m, 'dB/m')
-    alpha = loss * math.log(10.0) / 10.0
-    wavelength = C0 / positive('reference_frequency', reference_frequency, 'Hz')
-    if not all(math.isfinite(value) for value in (dispersion, dispersion_slope, kerr)):
-        raise ValueError('fibre: dispersion, dispersion_slope and kerr must be finite')
-    scale = wavelength ** 2 / (2.0 * math.pi * C0)
-    beta2 = -dispersion * scale
-    beta3 = scale ** 2 * (dispersion_slope + 2.0 * dispersion / wavelength)
+    length = positive('length', length, 'm')
+    if not math.isfinite(kerr):
+        raise ValueError('fibre: kerr must be finite')
     offsets = np.fft.fftfreq(envelope.size, positive('time_step', time_step, 's'))
-    omega = 2.0 * math.pi * offsets
-    rate = -0.5 * alpha - 1j * omega ** 2 * (0.5 * beta2 + omega * beta3 / 6.0)
+    rate, alpha, beta2 = _fibre_rate(offsets, reference_frequency, loss_db_per_m, dispersion, dispersion_slope)
     spectrum = np.fft.fft(envelope)
     if kerr == 0.0:
         return np.fft.ifft(spectrum * np.exp(rate * length))

@@ -21,7 +21,8 @@ the scheme and what the models leave out live in the module headers.
 - Injected light (`TravellingWaveLaser.run(injection=)`) is the same kind of envelope on the laser's own steps; one from
   another laser is first turned to this diode's reference frequency.
 - `open_sol.photonic_link` is the model of modulators, fibre and receiver behind it: one current per sample of its time
-  step gives an envelope it takes as it is, a travelling-wave run goes through its `resample`.
+  step gives an envelope it takes as it is, a travelling-wave run goes through its `resample`. A photonic circuit takes
+  the same envelope (`api.run_circuit(light={instance: envelope})`); light it sends back does not reach the laser model.
 - The reference frequency is where the cold cavity lies at `reference_gain` (lumped: at threshold), not a prediction of
   the emission wavelength: only shifts from it mean something.
 

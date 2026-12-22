@@ -5,7 +5,8 @@ only core.constants, core.model_check and itself at module level (core.kernels a
 
 A script chains functions on plain arrays that hold one period of a repeating pattern: drive voltages [V], light as the
 complex envelope [sqrt(W)] around a reference frequency [Hz], exp(+j omega t) as in open_sol.circuit and open_sol.laser.
-The chain is feed-forward: light reflected back into the laser or between two parts is not in it (module propagation).
+The chain is feed-forward: light reflected back into the laser or between two parts is not in it (module propagation);
+open_sol.photonic_circuit solves the same parts as a circuit with light in both directions.
 
     from open_sol import photonic_link as link
     symbols, samples, rate = link.symbols_from_bits(link.prbs(7)), 32, 25e9
@@ -26,9 +27,9 @@ The chain is feed-forward: light reflected back into the laser or between two pa
 """
 from .eye import (BitErrorCount, BitErrorEstimate, EyeDiagram, EyeLevels, count_errors, estimate_ber, eye_diagram,
                   eye_levels, find_delay, sensitivity)
-from .modulators import (MachZehnder, PhaseSection, RingModulator, continuous_wave, phase_section_from_modes,
-                         ring_modulator, voltage_table)
-from .propagation import apply_transmission, fibre, resample
+from .modulators import (MachZehnder, PhaseSection, RingModulator, RingResponse, continuous_wave,
+                         phase_section_from_modes, ring_modulator, voltage_table)
+from .propagation import apply_transmission, fibre, fibre_transmission, resample
 from .receiver import DetectedSignal, Receiver, resistor_noise
 from .signals import (PRBS_TAPS, bessel_thomson, drive_waveform, filtered, first_order, prbs, second_order,
                       symbols_from_bits)
@@ -37,9 +38,10 @@ from .verilog_a import coupler_verilog_a, phase_section_verilog_a, photodiode_ve
 __all__ = [
     'prbs', 'PRBS_TAPS', 'symbols_from_bits', 'drive_waveform', 'filtered', 'first_order', 'second_order',
     'bessel_thomson',
-    'continuous_wave', 'PhaseSection', 'phase_section_from_modes', 'MachZehnder', 'RingModulator', 'ring_modulator',
+    'continuous_wave', 'PhaseSection', 'phase_section_from_modes', 'MachZehnder', 'RingModulator', 'RingResponse',
+    'ring_modulator',
     'voltage_table',
-    'apply_transmission', 'fibre', 'resample',
+    'apply_transmission', 'fibre', 'fibre_transmission', 'resample',
     'Receiver', 'DetectedSignal', 'resistor_noise',
     'find_delay', 'eye_levels', 'EyeLevels', 'eye_diagram', 'EyeDiagram', 'estimate_ber', 'BitErrorEstimate',
     'count_errors', 'BitErrorCount', 'sensitivity',

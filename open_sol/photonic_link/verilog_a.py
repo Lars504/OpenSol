@@ -40,7 +40,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..core.model_check import SCRIPT_STRICT
-from .modulators import _evaluate
+from .modulators import law_values
 from .signals import not_negative, positive, real_waveform
 
 _HALF_DECIBEL = 0.05 * math.log(10.0)    # field exponent per dB of power loss
@@ -168,8 +168,8 @@ def _written_law(label, law, voltages, points, tolerance, model_check, hold=Fals
     if voltages is None:
         raise ValueError(f'verilog_a: {label} is a function: it needs the voltages at which it is sampled')
     from scipy.interpolate import PchipInterpolator
-    curve = PchipInterpolator(voltages, _evaluate(law, voltages))
-    exact = _evaluate(law, points)
+    curve = PchipInterpolator(voltages, law_values(law, voltages))
+    exact = law_values(law, points)
     error, span = float(np.max(np.abs(curve(points) - exact))), float(np.ptp(exact))
     if error > tolerance * span + 1e-9 * float(np.max(np.abs(exact))):
         model_check.refuse(f'verilog_a: {label} sampled at {voltages.size} voltages is off by {error:.3g} between '
@@ -231,7 +231,7 @@ def _electrical_port(plus, minus, voltages, points, capacitance, series_resistan
                      model_check) -> _Port:
     resistance = not_negative('series_resistance', series_resistance, 'ohm')
     farads = _written_law('capacitance [F]', capacitance, voltages, points, tolerance, model_check, hold=True)
-    if np.min(_evaluate(capacitance, points)) < 0.0:
+    if np.min(law_values(capacitance, points)) < 0.0:
         model_check.refuse('verilog_a: the capacitance is negative at some voltage (the charge must grow with the '
                            'voltage of the port)', 'transients of the circuit can grow without limit')
     laws = {'charge': farads.integral(voltages),
@@ -261,7 +261,7 @@ def _pole(response, capacitance, series_resistance, points, model_check):
             and np.max(np.abs(values * (1.0 + 1j * frequencies / bandwidth) - 1.0)) < 1e-6):
         raise ValueError('verilog_a: only a first-order response (signals.first_order) can be written: give the part '
                          'response=None (dataclasses.replace) and put the filter into the circuit')
-    charging = 2.0 * math.pi * float(series_resistance) * _evaluate(capacitance, points)
+    charging = 2.0 * math.pi * float(series_resistance) * law_values(capacitance, points)
     if (1.0 - _SAME_POLE) * np.min(charging) <= 1.0 / bandwidth <= (1.0 + _SAME_POLE) * np.max(charging):
         model_check.refuse(f'verilog_a: the response of the part ({bandwidth:.4g} Hz) is the bandwidth of the series '
                            'resistance and capacitance: the module would hold this limit twice. Give the part '
@@ -331,7 +331,7 @@ def ring_modulator_verilog_a(name, ring, reference_frequency, voltages=None, cap
                                       check, hold=True)}
     lines, internal, parameters, notes = _voltage_side(port, bandwidth, laws, voltages)
     outer = ring.external_rate + ring.drop_rate
-    lifetime = _number(2.0 / (outer + float(np.mean(_evaluate(ring.internal_rate, points)))))    # scales the equation
+    lifetime = _number(2.0 / (outer + float(np.mean(law_values(ring.internal_rate, points)))))    # scales the equation
     lines = lines + [
         'detuning = 6.283185307179586*(resonance_offset + shift);',
         f'half_width = 0.5*(loss_rate + {_number(outer)});',

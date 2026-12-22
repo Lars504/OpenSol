@@ -980,6 +980,10 @@ _RESULTS_NOTES = (
         'to <out>/<model stem>_<what>.html (_modes.html without --what; a field page carries the model objects, '
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
         'stress,strain | stress | strain | none choosing them); exit 1 when there is nothing to show.',
+        'circuit CIRCUIT.json [--analysis spectrum|link] [--out DIR] [--json]: run a photonic circuit file '
+        '(api.run_circuit; the file: api.photonic_component_catalogue) on the CPU -> circuit_result.json (issues and '
+        'numbers), circuit_result.npz (arrays) and for a spectrum circuit.sNp (Touchstone); default DIR <circuit '
+        'dir>/<circuit stem>_out; exit 1 when the circuit cannot run, with every problem in circuit_result.json.',
         '--set NAME=EXPR (repeatable) replaces the expression of the model parameter NAME for this command only (the '
         'file is not changed; run records it in model.json), e.g. --set P_in=2e3 --set "w=450*nm"; an unknown NAME '
         'is a model error at the parameters node. --backend (check, run, show) overrides the model\'s '
@@ -1627,6 +1631,29 @@ _RESULTS_NOTES = (
         'guide of length L: S21 = exp(-j beta L)). model.layout_cell.port_pairs(sp, conjugate=False) gives '
         '{(port out, port in): complex array} for circuit scripts; conjugate=True for tools in exp(-i omega '
         't). core.sparameters.write_sparameters(path, sp) writes Touchstone.',
+        'load_circuit(path) / save_circuit(circuit, path): a photonic circuit file <-> photonic_circuit.CircuitSpec. '
+        'JSON: {format: open_sol.photonic_circuit, version: 1, title, description, parameters [{name, expression, '
+        'description}], instances [{name, type, parameters {name: value or expression of the parameters}, x, y}], '
+        'connections [{first, second}] (each <instance>.<port>), external_ports [{name, port, x, y}], analysis {type: '
+        'spectrum | link, common {}, spectrum {}, link {}}}; whatever is left out has its default. Units SI, exp(+j '
+        'omega t), one mode and one polarisation per port. ValueError for a file that is no circuit; one that cannot '
+        'run loads. Every function below takes a CircuitSpec, a dict of this form or a path; relative names of '
+        'S-parameter files start at the folder of the circuit file.',
+        'photonic_component_catalogue() -> {groups, components [{name, label, group, summary, ports [{name, label, '
+        'side, kind optical | electrical, direction, tip}], ports_from_file, params [{name, kind, default, label, '
+        'unit, min, max, min_exclusive, optional, tip, choices, columns, visible_if, is_file, instance_type}]}], '
+        'analyses [{name, label, summary, params}], common_settings}: every component type and analysis setting.',
+        'check_circuit(circuit, analysis=None) -> {ok, analysis, issues [{level, path, place, message}], ports '
+        '{instance: [port]}, parameters}: every problem at once, nothing solved. path: [instances, name(, '
+        'parameter)], [connections, index], [external_ports, name], [parameters, name], [analysis(, group, setting)].',
+        'run_circuit(circuit, analysis=None, light=None) -> photonic_circuit.SpectrumResult or LinkResult, on the CPU. '
+        'spectrum: S matrix between the external ports, lasers and receivers with all reflections (.sparameters, '
+        '.transmission(output, source)). link: bit patterns through the circuit, light in both directions, every '
+        'reflection between the parts, one period of a repeating pattern: .receivers[name] (signal, noise, estimate, '
+        'count, eye), .lasers[name] (returned_power, feedback), .leaving / .arriving {instance.port: envelope}. Both: '
+        '.issues, .arrays(), .to_dict() (plain values and real arrays). light: {laser: envelope [sqrt(W)]} instead of '
+        'its steady light. CircuitError (a ValueError, .issues) when the circuit cannot run. '
+        'save_circuit_result(result, out_dir) writes the files of the circuit command.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
         'parameters=None, backend=None, snapshots=True) -> Results: '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '

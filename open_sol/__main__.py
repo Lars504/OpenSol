@@ -1,5 +1,5 @@
-"""Command line python -m open_sol describe | template | check | profile | run | app | show | selftest | mesh-study |
-export | import-layout; every command leaves a file (app --list only prints).
+"""Command line python -m open_sol describe | template | check | profile | run | app | show | circuit | selftest |
+mesh-study | export | import-layout; every command leaves a file (app --list only prints).
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
 import argparse
 import json
@@ -11,6 +11,7 @@ from pathlib import Path
 from . import __version__, api
 from .api.app import APP_RESULT_FILE
 from .api.common import apply_parameters, cells_text
+from .api.photonic_circuits import save_circuit_failure
 from .core import host_memory
 from .io.results_io import json_safe, load_summary, write_json
 from .model.describe import UnknownTopicError, reference_files
@@ -155,6 +156,14 @@ def _build_parser():
     _add_set_argument(show_parser)
     show_parser.add_argument('--json', action='store_true', help='print show.json')
     show_parser.set_defaults(handler=_show)
+
+    circuit_parser = commands.add_parser('circuit', help='run a photonic circuit file: spectrum or data link -> '
+                                                         'circuit_result.json, circuit_result.npz')
+    circuit_parser.add_argument('circuit', help='circuit JSON file')
+    circuit_parser.add_argument('--analysis', choices=('spectrum', 'link'), help="default: the file's own")
+    circuit_parser.add_argument('--out', metavar='DIR', help="default '<circuit dir>/<circuit stem>_out'")
+    circuit_parser.add_argument('--json', action='store_true', help='print the numbers of the result as JSON')
+    circuit_parser.set_defaults(handler=_circuit)
 
     selftest_parser = commands.add_parser('selftest', help='built-in checks and analytic validation cases '
                                                            '-> selftest_report_<subset>.json')
@@ -635,6 +644,46 @@ def _write_figure(name, draw, target, stream):
         print(f'  figure {name} not written: {type(exc).__name__}: {error_message(exc)}', file=stream)
     else:
         print(f'  wrote {target}', file=stream)
+
+
+def _circuit(args):
+    """circuit: run a photonic circuit file; exit 1 when it cannot run, with every problem listed."""
+    path = Path(args.circuit)
+    if not path.is_file():
+        return _usage_error(f'no such circuit file: {path}')
+    out_dir = _default_out(path, args.out)
+    try:
+        circuit = api.load_circuit(path)
+        result = api.run_circuit(circuit, args.analysis)
+    except ValueError as exc:
+        if not hasattr(exc, 'issues'):                                        # no circuit file
+            print(f'open_sol circuit: {exc}', file=sys.stderr)
+            return 1
+        record = save_circuit_failure(exc, args.analysis or circuit.analysis.type, out_dir)
+        if args.json:
+            _print_json(record)
+        print('\n'.join(_issue_lines([{**issue, 'node': issue['place']} for issue in record['issues']])),
+              file=sys.stderr)
+        return 1
+    paths = api.save_circuit_result(result, out_dir)
+    if args.json:
+        print(paths[0].read_text(encoding='utf-8'))
+        return 0
+    data = result.to_dict()
+    for line in _issue_lines([{**issue, 'node': issue['place']} for issue in data['issues']]):
+        print(line)
+    for laser in data.get('lasers', ()):
+        back = 'no light' if laser['feedback'] is None else f"{laser['feedback']:.1f} dB"
+        print(f"{laser['name']}: {laser['emitted_power']:.4g} W sent, {back} comes back")
+    for port in data.get('external_ports', ()):
+        print(f"{port['name']}: {port['mean_power']:.4g} W")
+    for receiver in data.get('receivers', ()):
+        rate = '' if receiver['log10_ber'] is None else f", bit error rate 10^{receiver['log10_ber']:.2f}"
+        print(f"{receiver['name']}: {receiver['mean_power']:.4g} W{rate}")
+    if 'ports' in data:
+        print(f"S matrix between {', '.join(data['ports'])} at {data['wavelength'].size} wavelengths")
+    print('written: ' + ', '.join(str(item) for item in paths))
+    return 0
 
 
 def _selftest(args):

@@ -242,9 +242,9 @@ CONTRACTS = (
              'selftests_module_level)', importers=tree('circuit'),
              scope='module', only=('core.constants', 'core.sparameters', 'core.model_check') + tree('circuit'),
              skip=SELFTEST_MODULES),
-    Contract('circuit_importers', 'open_sol.circuit is imported by no package module but selftests modules (a seam '
-             'that feeds it solved results becomes its one caller here)', importers=('*',), never=tree('circuit'),
-             skip=tree('circuit') + SELFTEST_MODULES),
+    Contract('circuit_importers', 'open_sol.circuit is imported by no package module but photonic_circuit and '
+             'selftests modules', importers=('*',), never=tree('circuit'),
+             skip=tree('circuit', 'photonic_circuit') + SELFTEST_MODULES),
     Contract('rcwa_pure', 'open_sol.rcwa (the Fourier modal method on plain numbers) imports only itself, core and '
              'open_sol.materials (library media): never physics, model, api, gui or io', importers=tree('rcwa'),
              only=tree('rcwa', 'core', 'materials'), skip=SELFTEST_MODULES),
@@ -297,8 +297,18 @@ CONTRACTS = (
              '(standard library only) and itself at module level (core.kernels, which imports the backend, and scipy '
              'inside functions)', importers=tree('photonic_link'), scope='module',
              only=('core.constants', 'core.model_check') + tree('photonic_link'), skip=SELFTEST_MODULES),
-    Contract('photonic_link_importers', 'open_sol.photonic_link is imported by no package module but selftests modules',
-             importers=('*',), never=tree('photonic_link'), skip=tree('photonic_link') + SELFTEST_MODULES),
+    Contract('photonic_link_importers', 'open_sol.photonic_link is imported by no package module but photonic_circuit '
+             'and selftests modules', importers=('*',), never=tree('photonic_link'),
+             skip=tree('photonic_link', 'photonic_circuit') + SELFTEST_MODULES),
+    Contract('photonic_circuit_pure', 'open_sol.photonic_circuit (saved circuits, their spectrum and data link) '
+             'imports only itself, circuit, photonic_link, light core modules and the descriptor, expression and '
+             'parameter classes of model: never physics, api, gui or io', importers=tree('photonic_circuit'),
+             only=('core.constants', 'core.model_check', 'core.sparameters', 'core.host_memory', 'model.schema',
+                   'model.expressions', 'model.spec') + tree('photonic_circuit', 'circuit', 'photonic_link'),
+             skip=SELFTEST_MODULES),
+    Contract('photonic_circuit_importers', 'open_sol.photonic_circuit is imported only by api and selftests modules '
+             '(front ends call api)', importers=('*',), never=tree('photonic_circuit'),
+             skip=tree('photonic_circuit', 'api') + SELFTEST_MODULES),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',

@@ -8,7 +8,8 @@ circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run
 the quantum wells (quantum_well_*, run from quantum_well.selftests), of the dispersive library materials
 (library_dispersive_materials, run from materials.selftests), of the laser package (laser_*, run from
 laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests and
-selftests_verilog_a) and of the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
+selftests_verilog_a), of the photonic circuits (photonic_circuit_*, run from photonic_circuit.selftests) and of the
+electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
 import copy
 import math
 
@@ -396,6 +397,17 @@ def _photonic_link_check(name, module='selftests'):
         import importlib
         checks = SubChecks()
         getattr(importlib.import_module(f'..photonic_link.{module}', __package__), name)(checks)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _photonic_circuit_check(name):
+    """Case check running photonic_circuit.selftests.<name> on a SubChecks."""
+    def check(results_by_name):
+        import importlib
+        checks = SubChecks()
+        getattr(importlib.import_module('..photonic_circuit.selftests', __package__), name)(checks)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -1085,6 +1097,45 @@ ANALYTIC_SELFTEST_CASES = (
                     '(1e-3), a far resonance refused. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_photonic_link_check('check_link_verilog_a_ring', 'selftests_verilog_a'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_circuit_file',
+        label='Photonic circuits: file, problems and their places',
+        description='CPU checks of photonic_circuit (no model run): a saved circuit loads unchanged, relative '
+                    'S-parameter files and expressions resolve, a file part equals the guide it was written from '
+                    '(1e-6), renaming keeps every reference, a wrong format, version, key or type is refused, and a '
+                    'circuit with ten mistakes reports each at its place. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_file'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_circuit_spectrum',
+        label='Photonic circuits: Fabry-Perot and ring spectrum',
+        description='CPU checks of photonic_circuit.spectrum (no model run): transmission and reflection of two '
+                    'reflectors around a lossy guide, t1 t2 g / (1 - r1 r2 g^2), and the ring |(t - a) / (1 - t a)|^2 '
+                    'between a laser and a receiver (1e-8). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_spectrum'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_circuit_reflections',
+        label='Photonic circuits: light in both directions',
+        description='CPU checks of photonic_circuit.link (no model run): constant light between two reflectors against '
+                    'the Airy formula, a driven phase modulator and a driven ring modulator between reflectors against '
+                    'the sum over 40 round trips, all as complex fields (1e-8); light returned through an isolator and '
+                    'its warning. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_reflections'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_circuit_one_way',
+        label='Photonic circuits: without reflections the one-way link',
+        description='CPU checks of photonic_circuit.link (no model run): laser, Mach-Zehnder, fibre and receiver equal '
+                    'the chain of photonic_link in field, signal and noise (1e-8) and error rate, in one iteration; a '
+                    'ring modulator with drop port lit from either side of its bus. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_one_way'),
         max_wall_time=30.0),
     SelfTestCase(
         name='circuit_lle_steady',
