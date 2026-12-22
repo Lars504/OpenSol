@@ -8,17 +8,20 @@ from dataclasses import replace
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.harmonic_probe import harmonic_probe_result
-from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES, INT64_BYTES,
-                                     MemoryEstimate, host_lu_bytes)
+from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
-from ...model.definition_helpers import (DISCRETIZATION_PARAM, DISCRETIZATION_SETTING, element_order, face_conflicts,
-                                         linear_solver_cudss, mirror_feature_issues, validate_points_inside)
+from ...model.definition_helpers import (DISCRETIZATION_PARAM, DISCRETIZATION_SETTING, element_order,
+                                         enabled_feature_entities, face_conflicts, linear_solver_cudss,
+                                         mirror_feature_issues, validate_points_inside)
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue,
                              Param, PhysicsType, feature_path)
+from ...solvers.arpack_shift_invert import LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from ..mechanics.definition_beam import resonance_table_feature
 from .coils_general3d import coil_path, coil_path_params
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, MAGNETIC_AC_3D_LINEAR_ROLE, NEDELEC_FACE_FEATURES,
@@ -28,7 +31,7 @@ from .definition_curie import IGNORED_CURIE
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_vibration import (_MATERIAL_PROPERTIES as _MATERIAL_PROPERTIES_2D, _PHASE_PARAM,
                                    _SETTINGS as _SETTINGS_2D, COIL_DRIVE_PARAMS, _coil_result, _small_signal_params,
-                                   ignored_curve_issues)
+                                   ignored_curve_issues, open_coil_issues)
 from .materials import SATURATION_ARRAY
 from .vibration_common import MAGNETOSTRICTION_ARRAYS
 from .vibration_fields3d import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_UNITS, TYPE_NAME
@@ -57,7 +60,8 @@ _SETTINGS = (
                'gradients and the material law sees curl A only, so B, u and the impedances do not depend on the '
                'gauge. Raise it (1e-4) only when the factorisation reports a singular matrix.',
           tip='Small number that makes the vector potential unique in insulators. Keep the default.'),
-    _SHARED_SETTINGS['frequency'], _SHARED_SETTINGS['rayleigh_alpha'], _SHARED_SETTINGS['rayleigh_beta'],
+    _SHARED_SETTINGS['frequency'], _SHARED_SETTINGS['target_frequency'], _SHARED_SETTINGS['rayleigh_alpha'],
+    _SHARED_SETTINGS['rayleigh_beta'],
     replace(_SHARED_SETTINGS['nonlinear_tolerance'], default=1e-8,
             help='Bias Newton loop: converged when the steps of the displacement and of the flux density (int |curl '
                  'A|^2) are each <= this x their state, or the diagonally scaled residual <= this x its first value.'),
@@ -84,6 +88,11 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
                            values['current_bias'], values['current'], values['phase'], drive=values['drive'],
                            voltage=values['voltage'], resistance=values['resistance'], path=coil_path(values))
+
+
+def _validate_coil(vctx, physics_spec, feature_spec, values):
+    return [*nedelec_coil_terminal_issues(vctx, physics_spec, feature_spec, values),
+            *open_coil_issues(vctx, physics_spec, feature_spec, values)]
 
 
 def _face_setter(kind):
@@ -183,7 +192,7 @@ _FEATURES = (
                             'mirror_factor, turns and the given drive. Impedances are NaN for a coil whose own drive '
                             'is 0.',
                 apply=_apply_coil, result=_coil_result, memory_estimate=coil_memory_3d,
-                validate=nedelec_coil_terminal_issues, grids=_GRIDS),
+                validate=_validate_coil, grids=_GRIDS),
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Makes the magnetic field run along the selected domain faces, as on a far boundary. Every '
                         'face without another condition has it.',
@@ -259,23 +268,33 @@ _FEATURES = (
                 description="Result 'table' [quantity, value, unit] of u_x, u_y, u_z (NaN off the solid), B_x, B_y, "
                             'B_z of the bias (extras by name).',
                 apply=_apply_bias_probe, result=_bias_probe_result, validate=validate_points_inside, grids=_GRIDS),
+    resonance_table_feature(_GRIDS),
 )
 
 
 # ---- validation ----
+def _unheld_axes(vctx, physics_spec) -> list:
+    """Axes along which no enabled mechanical hold stops the solid (fixed: all three; the others: the face normal)."""
+    held = set()
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, _MECHANICAL_HOLDS):
+        held.update(_AXES if feature.type == 'fixed' else (face[0] for face in FACES_3D if face in entities))
+    return [axis for axis in _AXES if axis not in held]
+
+
 def _validate(vctx, physics_spec, settings_values):
-    """Supports, the eigenfrequency study, mirror planes, one external field, face conflicts, ignored B-H tables, the
-    solver node and the size on a host factor."""
+    """Supports (every axis in an eigenfrequency study), mirror planes, one external field, face conflicts,
+    ignored B-H tables, the solver node and the size on a host factor."""
     path = ('physics', physics_spec.name)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = nedelec_mirror_issues(vctx, physics_spec, TYPE_NAME)
     if not any(feature.type in _MECHANICAL_HOLDS for feature in enabled):
         issues.append(Issue('error', path, 'no fixed, roller, symmetry or antisymmetry feature: the solid can move as '
                                            'a rigid body (a singular stiffness)'))
-    if vctx.study_type == EIGENFREQUENCY_STUDY:   # unsupported studies are the core's error; as a background: allowed
-        issues.append(Issue('warning', path, f'{TYPE_NAME} computes no eigenfrequencies: at most its static bias runs, '
-                                             f'as a background. Coupled modes exist in 2D ({_TYPE_2D}); in 3D sweep a '
-                                             'frequency_response over the resonance'))
+    elif vctx.study_type == EIGENFREQUENCY_STUDY and (unheld := _unheld_axes(vctx, physics_spec)):
+        issues.append(Issue('error', path, f"nothing holds the solid along {', '.join(unheld)}: it slides as a rigid "
+                                           'body, a mode at 0 Hz about a bias that is not unique. Add a fixed face, or '
+                                           'rollers / mirror planes on outer faces normal to every axis (a free part '
+                                           'is solved from its mirror planes)'))
     external = [feature for feature in enabled if feature.type == 'external_field']
     if len(external) > 1:
         issues.append(Issue('error', feature_path(physics_spec, external[1]),
@@ -302,7 +321,8 @@ def _create(ctx, physics_spec, values):
     from .solver_vibration3d import MagnetostrictiveVibrationPhysics3D   # lazy: no solver code at definition import
     solver = MagnetostrictiveVibrationPhysics3D(
         ctx.domain, discretization=values[DISCRETIZATION_SETTING], gauge_regularization=values['gauge_regularization'],
-        frequency=values['frequency'], rayleigh_alpha=values['rayleigh_alpha'], rayleigh_beta=values['rayleigh_beta'],
+        frequency=values['frequency'], target_frequency=values['target_frequency'],
+        rayleigh_alpha=values['rayleigh_alpha'], rayleigh_beta=values['rayleigh_beta'],
         nonlinear_tolerance=values['nonlinear_tolerance'],
         nonlinear_max_iterations=values['nonlinear_max_iterations'], blocked_impedance=values['blocked_impedance'],
         linear_solver=ctx.solvers(physics_spec.name)['linear'])
@@ -326,14 +346,22 @@ def _voltage_driven_coils(context) -> int:
                and feature.params.get('drive') == 'voltage' for feature in context.physics_spec.features)
 
 
+def _eigen_basis(unknowns, context) -> tuple:
+    """(modes, Lanczos vectors) of an eigenfrequency study."""
+    modes = int(context.count('eigenpairs', 1) or 1)
+    return modes, arnoldi_basis_size(modes, unknowns)
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Host: the six operator parts on the full and on the free pattern with the summed operator, one assembly chunk,
-    the dof maps, the complex factor (a second one with blocked_impedance); cuDSS: its device groups (uncalibrated)."""
+    the dof maps, the complex factor (a second one with blocked_impedance; eigenfrequency: one real factor, the inertia
+    and the Lanczos and mode vectors); cuDSS: its device groups (uncalibrated)."""
     order = element_order(settings_values)
     unknowns = _unknowns(settings_values, mesh)
     entries = int(_ROW_ENTRIES[order] * unknowns)
-    factors = 2 if settings_values.get('blocked_impedance', True) else 1
-    columns = _voltage_driven_coils(context)
+    eigen = context.study.type == EIGENFREQUENCY_STUDY
+    factors = 2 if settings_values.get('blocked_impedance', True) and not eigen else 1
+    columns = 0 if eigen else _voltage_driven_coils(context)   # every coil is open in the modes
     local = _LOCAL_DOFS[order]
     built = (('magnetostrictive_vibration_3d: operator parts, pattern and complex sums (host CSR)',
               (2 * 6 * FLOAT64_BYTES + 4 * INT64_BYTES + 2 * COMPLEX128_CSR_ENTRY_BYTES) * entries),
@@ -344,23 +372,38 @@ def _memory_estimate(settings_values, mesh, context):
     if columns:   # block, its solver copy, solutions
         built += (('magnetostrictive_vibration_3d: voltage-driven coil solves (host)',
                    3 * (1 + columns) * COMPLEX128_BYTES * unknowns),)
+    if eigen:
+        modes, basis = _eigen_basis(unknowns, context)
+        built += (('magnetostrictive_vibration_3d: eigen solve (inertia, Lanczos basis and mode vectors, host)',
+                   FLOAT64_CSR_ENTRY_BYTES * entries + FLOAT64_BYTES * (basis + 2 * modes) * unknowns),)
+    value_bytes, value_text = (FLOAT64_BYTES, 'float64') if eigen else (COMPLEX128_BYTES, 'complex128')
+    factor_bytes = factors * host_lu_bytes(unknowns, dimensions=3)
+    if eigen:
+        factor_bytes = factor_bytes * FLOAT64_CSR_ENTRY_BYTES // COMPLEX128_CSR_ENTRY_BYTES
     factor_items = host_ldlt_factor_items(
-        context, 'magnetostrictive_vibration_3d: LU factors (complex128, 3D curl-curl heuristic, uncalibrated)',
-        factors * host_lu_bytes(unknowns, dimensions=3), unknowns, entries)
+        context, f'magnetostrictive_vibration_3d: LU factors ({value_text}, 3D curl-curl heuristic, uncalibrated)',
+        factor_bytes, unknowns, entries, value_bytes=value_bytes)
     return MemoryEstimate.from_items(host_items=built + tuple(factor_items), **cudss_ldlt_estimate_items(
-        context, unknowns, entries, _OPERATOR_PROPERTY_NAMES, dimensions=3))
+        context, unknowns, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=value_bytes, dimensions=3))
 
 
 def _time_estimate(settings_values, mesh, context):
     """Assembly of the bias iterations (host numpy over the element chunks) and the factors and solves of the bias and
-    of every frequency (with blocked_impedance two each); post-processing is not estimated."""
+    of every frequency (with blocked_impedance two each) or of the eigen solve (one real factor);
+    post-processing is not estimated."""
     order = element_order(settings_values)
     unknowns = float(_unknowns(settings_values, mesh))
+    eigen = context.study.type == EIGENFREQUENCY_STUDY
     if context.study.type == FREQUENCY_RESPONSE_STUDY:
         frequencies = float(context.count('harmonic_points', 1) or 1)
     else:
         frequencies = 1.0 if settings_values.get('frequency', 0.0) else 0.0
     factors = _NEWTON_GUESS + frequencies * (2.0 if settings_values.get('blocked_impedance', True) else 1.0)
+    solves, columns = factors, _voltage_driven_coils(context)
+    if eigen:
+        modes, basis = _eigen_basis(int(unknowns), context)
+        factors, columns = _NEWTON_GUESS + 1.0, 0
+        solves = _NEWTON_GUESS + LANCZOS_APPLICATIONS_PER_BASIS * basis + modes
     local = _LOCAL_DOFS[order]
     points = 14 if order == 2 else 4
     # K = S^T (C S) over 9 strain / flux rows per rule point: about local x 9 x points x local reads per element
@@ -370,9 +413,10 @@ def _time_estimate(settings_values, mesh, context):
         'guess', (te.HostStream(stream), te.PythonCalls(100 * np.ceil(int(mesh.n_elements) / _CHUNK_ELEMENTS)))),),
         not_estimated=('element fields and law means of the shown state',))
     on_host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
-    linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns, value_bytes=16,
-                                 dimensions=3, solves=factors, solves_kind='guess', factorizations=factors,
-                                 factorizations_kind='guess', rhs=1.0 + _voltage_driven_coils(context), **on_host)
+    linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns,
+                                 value_bytes=FLOAT64_BYTES if eigen else COMPLEX128_BYTES, dimensions=3,
+                                 solves=solves, solves_kind='guess', factorizations=factors,
+                                 factorizations_kind='guess', rhs=1.0 + columns, **on_host)
     return te.combine((assembly, linear))
 
 
@@ -385,8 +429,8 @@ MAGNETOSTRICTIVE_VIBRATION_3D = PhysicsType(
     label='Magnetostrictive vibration (3D)',
     default_instance_name='magnetostrictive',
     group='electrical',
-    summary='Small vibrations of a magnetostrictive part about a DC magnetic bias in 3D: frequency response and coil '
-            'impedance with its motional part.',
+    summary='Small vibrations of a magnetostrictive part about a DC magnetic bias in 3D: frequency response, coil '
+            'impedance with its motional part and bias-dependent resonances (Delta-E effect).',
     description='One monolithic system of the displacement u (P1 / P2) and the magnetic vector potential A (edge '
                 'elements, degree 1 / 2) on tetrahedra, coupled through the magneto-elastic energy of '
                 f'{_TYPE_2D} (magnetoelastic_law.py: isotropic or cubic magnetostriction along the model axes with '
@@ -395,10 +439,14 @@ MAGNETOSTRICTIVE_VIBRATION_3D = PhysicsType(
                 'coil currents, applied fields, tractions), then (frequency > 0) the linearised response at frequency '
                 'with eddy currents j omega sigma A, inertia, the mechanical loss factor and Rayleigh damping. '
                 'frequency_response: one coupled solve per frequency (coil impedance, blocked and motional impedance, '
-                'probes). Outer faces are magnetic insulation unless a feature sets them. Only in the 2D type '
-                f'({_TYPE_2D}): eigenfrequencies and two-tone mixing. Not here either: infinite elements, a boundary '
-                'element exterior, periodic or sector conditions, solid conductors, geometric nonlinearity, Maxwell '
-                'stress in air, magnetic hysteresis.',
+                'probes). eigenfrequency: the undamped coupled modes nearest target_frequency about the bias, with the '
+                'magnetic dofs condensed exactly: no eddy currents, no loss factor or Rayleigh damping, every drive 0 '
+                'and every coil open, also a voltage-driven one (run a frequency_response for damped or closed-coil '
+                'resonances). With mirror planes only the modes that mirror there (u_n = 0) are found; every axis '
+                'needs a hold. Shown modes have peak |u| = 1 m. Outer faces are magnetic insulation unless a feature '
+                f'sets them. Only in the 2D type ({_TYPE_2D}): two-tone mixing. Not here either: infinite elements, a '
+                'boundary element exterior, periodic or sector conditions, solid conductors, geometric nonlinearity, '
+                'Maxwell stress in air, magnetic hysteresis.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
@@ -406,7 +454,7 @@ MAGNETOSTRICTIVE_VIBRATION_3D = PhysicsType(
     material_schema=dict(MATERIAL_SCHEMA),
     optional_material_schema={name: (0.0, (name,)) for name in (SATURATION_ARRAY, *MAGNETOSTRICTION_ARRAYS)},
     output_fields=tuple(FIELD_INFOS.values()),
-    supported_studies=(STATIONARY_STUDY, FREQUENCY_RESPONSE_STUDY),
+    supported_studies=(STATIONARY_STUDY, FREQUENCY_RESPONSE_STUDY, EIGENFREQUENCY_STUDY),
     default_study={'type': STATIONARY_STUDY},
     create=_create,
     validate=_validate,

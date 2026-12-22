@@ -179,8 +179,8 @@ def _is_voltage_driven(feature_spec) -> bool:
             and feature_spec.params.get('drive') == 'voltage')
 
 
-def _validate_coil(vctx, physics_spec, feature_spec, values):
-    """The eigenfrequency study leaves the loop of a voltage-driven coil open (warning)."""
+def open_coil_issues(vctx, physics_spec, feature_spec, values):
+    """Both types: the eigenfrequency study leaves the loop of a voltage-driven coil open (warning)."""
     if vctx.study_type != EIGENFREQUENCY_STUDY or not _is_voltage_driven(feature_spec):
         return []
     return [Issue('warning', feature_path(physics_spec, feature_spec),
@@ -316,7 +316,7 @@ _FEATURES = (
                             'planar per thickness included], mirror_factor, turns and the given drive: current_abs, '
                             'current_phase or voltage_abs, voltage_phase, resistance. Impedances are NaN for a coil '
                             'whose own drive is 0.',
-                apply=_apply_coil, result=_coil_result, validate=_validate_coil, grids=(TRIANGLE_MESH,)),
+                apply=_apply_coil, result=_coil_result, validate=open_coil_issues, grids=(TRIANGLE_MESH,)),
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary',
                 summary='Holds A = 0 (no flux crosses the boundary).',
                 description='A = 0 on the selected edges (bias and small signal).',

@@ -3,21 +3,19 @@ magnetostrictive structure about a static magnetic bias. One monolithic (u, A) s
 on the coupled static problem (the bias: coil currents, applied fields and potentials, tractions; magnetostriction both
 ways through the material law), then the linearised operator about that state at frequency f with eddy currents j
 omega sigma A, inertia -omega^2 rho, the mechanical loss factor and Rayleigh damping, its coils driven by a current or
-by a voltage through a series resistance; bias-dependent eigenfrequencies of the coupled pencil (magnetic dofs condensed
-by the solve, shift-invert ARPACK); two-tone mixing (the second-order source of the law's third derivatives solved at
-f1 + f2, |f1 - f2|, 2 f1, 2 f2 and DC). Studies: stationary (bias, the first-order response at the frequency setting,
-mixing), frequency_response (one solve per frequency), eigenfrequency.
-Host numpy / scipy, factors through the 'linear' sparse_direct role."""
+by a voltage through a series resistance; bias-dependent eigenfrequencies of the coupled pencil; two-tone mixing (the
+second-order source of the law's third derivatives solved at f1 + f2, |f1 - f2|, 2 f1, 2 f2 and DC). Studies:
+stationary (bias, the first-order response at the frequency setting, mixing), frequency_response (one solve per
+frequency), eigenfrequency. Host numpy / scipy, factors through the 'linear' sparse_direct role."""
 # Phasors: exp(+j omega t), physical = Re(X e^{j omega t}). Second order of R(x0 + dx) = K dx + 1/2 R''[dx, dx] with
 # dx = Re(x1 e^{j w1 t}) + Re(x2 e^{j w2 t}): source phasors 1/2 R''[x1, x2] at w1 + w2, 1/2 R''[x1, x2*] at w1 - w2,
 # 1/4 R''[x1, x1] at 2 w1 and the static 1/4 (R''[x1, x1*] + R''[x2, x2*]); each product solves K(w_s) x_s = -source
 # with every drive and held value at 0: a current-driven coil carries no product current (its product voltage is open
 # circuit), a voltage-driven one is a loop closed through its resistance and does. Included: the law's material
 # nonlinearity only (no geometric nonlinearity, no Maxwell stress of the field in air, no eddy-current or inertia
-# nonlinearity: those terms are linear in this model). The study code (bias, harmonic solves, voltage-driven coils) is
-# vibration_common.VibrationStudies, shared with the 3D type.
+# nonlinearity: those terms are linear in this model). The study code (bias, harmonic solves, voltage-driven coils,
+# eigenfrequencies) is vibration_common.VibrationStudies, shared with the 3D type.
 import math
-import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,7 +27,7 @@ from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
 from ...fem.diffusion import window_face_edges
 from ...fem.renderer import FEMFieldRenderer
-from .vibration_common import DISCRETIZATIONS, VibrationCoil, VibrationStudies, _combine
+from .vibration_common import DISCRETIZATIONS, VibrationCoil, VibrationStudies
 from .vibration_system import VibrationSystem
 
 TYPE_NAME = 'magnetostrictive_vibration'
@@ -107,29 +105,6 @@ class TwoToneMixing:
     rows: list = None
 
 
-@dataclass(frozen=True, eq=False)
-class VibrationResonance:
-    """One undamped coupled mode: frequency [Hz], angular frequency, full system vector (peak |u| = 1 m)."""
-    frequency: float
-    omega: float
-    vector: np.ndarray
-
-    def text(self) -> str:
-        return f'f = {self.frequency:.6g} Hz'
-
-
-@dataclass(frozen=True, eq=False)
-class VibrationEigenSolve:
-    resonances: list
-    info: dict
-
-    def summary(self) -> str:
-        info = self.info
-        return (f"{len(self.resonances)} of {info['n_requested']} coupled magneto-elastic modes nearest "
-                f"{info['target_frequency']:.6g} Hz: {info['n_free']:,} free unknowns ({info['n_mechanical']:,} "
-                f"mechanical), shift-invert ARPACK on the magnetically condensed pencil, {info['eigen_seconds']:.3g} s")
-
-
 class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
     """Coupled magnetostrictive small-signal solver (module header) on the window elements of a TriangleDomain."""
 
@@ -180,10 +155,9 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
         self.mixings = []
         self.mirror_faces = {}           # model mirror planes {face: sign} (set_mirror_faces)
         self._symmetry_faces = set()     # outer faces of this physics' symmetry features
-        self.eigen_solve = None
         self._full_map = None
         self._element_map = None
-        self.n_eigen_solves = self.n_mixing_solves = 0
+        self.n_mixing_solves = 0
 
     def finalize(self) -> None:
         """Material laws per element group, the axis rule (axisymmetric), the void-solid and gauge holds, coil
@@ -238,16 +212,10 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
         self._finalized = True
 
     def renderer(self):
-        return FEMFieldRenderer(self, self.name, FIELD_INFOS, self._time_label)
-
-    def _time_label(self):
-        if self.selected_resonance is not None:
-            return (f'resonance {self.selected_resonance}: '
-                    f'{self.eigen_solve.resonances[self.selected_resonance - 1].text()}')
-        return self._shown_label
+        return FEMFieldRenderer(self, self.name, FIELD_INFOS, lambda: self._shown_label)
 
     def work_counters(self) -> dict:
-        return {**super().work_counters(), 'eigen_solves': self.n_eigen_solves, 'mixing_solves': self.n_mixing_solves}
+        return {**super().work_counters(), 'mixing_solves': self.n_mixing_solves}
 
     # --- features --------------------------------------------------------------
     def _hold(self, indices, bias, ac=0.0, tone='all'):
@@ -463,80 +431,6 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
                 columns += [f'current_{coil.name}_re', f'current_{coil.name}_im']
                 units += ['A', 'A']
         return columns, units
-
-    # --- eigenfrequencies ------------------------------------------------------------
-    def solve_eigenfrequencies(self, n_resonances):
-        """Undamped coupled modes nearest target_frequency: (K - omega^2 M) x = 0 about the bias without eddy currents
-        and losses, every coil open (also a voltage-driven one); ARPACK shift-invert on the mechanical unknowns, each
-        operator application one solve of the full (u, A) pencil K - sigma M with the A rows' right-hand side 0 (the
-        magnetic dofs condensed exactly). Mode 1 shown."""
-        import scipy.sparse
-        import scipy.sparse.linalg
-
-        self._ensure_bias()
-        started = time.perf_counter()
-        free = self._operator[0]
-        stiffness = _combine(self._operator[2], (1.0, 0.0, 1.0, 1.0, 0.0, 0.0))
-        inertia = self._operator[2][4]
-        mechanical = np.flatnonzero(free < 2 * self.system.n_scalar)
-        count = int(n_resonances)
-        if not 1 <= count < mechanical.size - 1:
-            raise ValueError(f'{self._label()}: n_resonances must lie in [1, {mechanical.size - 2}], got '
-                             f'{n_resonances!r}')
-        mass = inertia[mechanical][:, mechanical].tocsc()
-        if not np.all(mass.diagonal() > 0.0):
-            raise ValueError(f'{self._label()}: an eigenfrequency solve needs rho > 0 on every solid element')
-        shift = (2.0 * math.pi * self.target_frequency) ** 2
-        pencil = _combine((stiffness, inertia), (1.0, -shift))
-        diagonal = np.abs(_combine((stiffness, inertia), (1.0, shift)).diagonal())
-        factor = self.linear_solver.factorize_host(pencil, real=True, symmetric=True,
-                                                   row_scale=1.0 / np.sqrt(diagonal), scale_superlu=True)
-
-        def solve_full(vector):
-            rhs = np.zeros(free.size)
-            rhs[mechanical] = vector
-            return np.real(factor.solve_host(rhs))
-
-        operator_inverse = scipy.sparse.linalg.LinearOperator((mechanical.size, mechanical.size), dtype=np.float64,
-                                                              matvec=lambda vector: solve_full(vector)[mechanical])
-
-        def unused(vector):
-            raise RuntimeError('shift-invert eigsh applied A (only OPinv and M are used in that mode)')
-        placeholder = scipy.sparse.linalg.LinearOperator((mechanical.size, mechanical.size), dtype=np.float64,
-                                                         matvec=unused)
-        values, vectors = scipy.sparse.linalg.eigsh(placeholder, k=count, M=mass, sigma=shift, which='LM',
-                                                    OPinv=operator_inverse)
-        if np.any(values <= 0.0):
-            raise ValueError(f'{self._label()}: non-positive omega^2 {values}: a rigid motion the supports leave')
-        order = np.argsort(np.abs(values - shift), kind='stable')
-        resonances = []
-        for index in order:
-            omega2 = float(values[index])
-            full = np.zeros(self.system.n_unknowns)
-            response = solve_full(mass @ vectors[:, index])   # = x / (omega^2 - sigma): its A part completes the mode
-            full[free] = (omega2 - shift) * response
-            u = full[:2 * self.system.n_scalar]
-            peak = int(np.argmax(np.abs(u)))
-            full /= u[peak]
-            omega = math.sqrt(omega2)
-            resonances.append(VibrationResonance(omega / (2.0 * math.pi), omega, full))
-        release = getattr(factor, 'release', None)
-        if release is not None:
-            release()
-        self.eigen_solve = VibrationEigenSolve(resonances, {
-            'n_requested': count, 'n_free': int(free.size), 'n_mechanical': int(mechanical.size),
-            'target_frequency': self.target_frequency, 'eigen_seconds': time.perf_counter() - started,
-            'warnings': []})
-        self.n_eigen_solves += 1
-        self.select_resonance(1)
-        return self.eigen_solve
-
-    def select_resonance(self, number):
-        if self.eigen_solve is None or not 1 <= int(number) <= len(self.eigen_solve.resonances):
-            raise ValueError(f'{self._label()}: no resonance {number}')
-        self.selected_resonance = int(number)
-        resonance = self.eigen_solve.resonances[number - 1]
-        self._show(resonance.vector.astype(np.complex128), resonance.omega, None)
 
     # --- outputs -----------------------------------------------------------------------
     def _ensure_outputs(self) -> dict:

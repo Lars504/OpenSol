@@ -1335,9 +1335,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## magnetostrictive_vibration (MagnetostrictiveVibrationPhysics, `solver_vibration.py` + `vibration_system.py`)
 - Shared with the 3D type: `vibration_common.VibrationStudies` (bias Newton, K(omega), coil elimination, impedances,
-  study hooks; written on x = [u (n_vector); A (n_potential)] of `self.system`, dimension-specific parts as hooks) and
-  `vibration_system.MagnetoelasticFields` / `tangent_blocks` (law evaluation and integrals over `block_states(x)`).
-  Mixing, eigenfrequencies and TONES live in `solver_vibration.py` only; a change to a hook needs both solvers.
+  eigenfrequencies, study hooks; written on x = [u (n_vector); A (n_potential)] of `self.system`, dimension-specific
+  parts as hooks) and `vibration_system.MagnetoelasticFields` / `tangent_blocks` (law evaluation and integrals over
+  `block_states(x)`).
+  Mixing and TONES live in `solver_vibration.py` only; a change to a hook needs both solvers.
 - One self-contained monolithic (u, A) system on the window triangles (unknowns: u interleaved 2 n, then A n on one
   Lagrange map), not a coupling of the magnetic and solid types: the bias Newton, the harmonic operator and the
   mixing source all differentiate the SAME energy (magnetoelastic_law), so the bias tangent is the small-signal
@@ -1396,10 +1397,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`vibration_fields3d._MECHANICAL_PLANES`); a new one must too.
 - `vibration_fields3d.py` holds names, probe units and fields free of solver imports (nedelec_common3d loads cupy
   through core.monitors): the definition imports it, never the solver, at module level.
-- Not built: eigenfrequency and two_tone_mixing (2D type), infinite elements, bem_exterior, periodic conditions, solid
-  conductors (validation: unknown feature type or study); curved elements (refused at build).
-- Self-test: the 2D driven rod turned along z (`selftests_vibration._tip_theory`), 48 quadratic tetrahedra; the
-  constant-H run has no insulation face, so the gauge term alone fixes A there.
+- Eigenfrequencies (`vibration_common`, section above): the inertia is 0 on A, which puts the gradients of A (held by
+  the gauge term alone) at infinity; any mass term on A would turn them into spurious modes near 0. Mirror planes give
+  the modes with u_n = 0 there only. Every connected solid part must be held against all six rigid motions
+  (`_check_eigen_model`).
+- Not built: two_tone_mixing (2D type), infinite elements, bem_exterior, periodic conditions, solid conductors
+  (validation: unknown feature type or study); curved elements (refused at build).
+- Self-tests: the 2D rod turned along z, driven and its modes (`selftests_vibration` theory), 48 quadratic tetrahedra;
+  the constant-H run has no insulation face, so the gauge term alone fixes A there.
 
 ## Infinite elements (`infinite_elements.py` feature, `fem/infinite_elements.py` map)
 - `infinite_elements.py` holds the magnetic texts, the external-field centring rule (every layer kind centred on the

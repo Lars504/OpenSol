@@ -2,15 +2,17 @@
 magnetostrictive structure about a static magnetic bias, the 3D counterpart of solver_vibration. One monolithic (u, A)
 system (vibration_system3d: Lagrange P1 / P2 displacement, Nedelec degree 1 / 2 vector potential); the studies (bias by
 Newton, linearised response with eddy currents, inertia and losses, current- and voltage-driven coils, blocked
-impedance) are vibration_common.VibrationStudies, the edge-element space, outer faces, coil load and mirror planes
-nedelec_common3d.NedelecMagnetics3D. Studies: stationary (bias, then the response at the frequency setting) and
-frequency_response. Host numpy / scipy, factors through the 'linear' sparse_direct role."""
+impedance, undamped eigenfrequencies) are vibration_common.VibrationStudies, the edge-element space, outer faces, coil
+load and mirror planes nedelec_common3d.NedelecMagnetics3D. Studies: stationary (bias, then the response at the
+frequency setting), frequency_response and eigenfrequency. Host numpy / scipy, factors through the 'linear'
+sparse_direct role."""
 # Outer faces are magnetic insulation (n x A = 0) unless a feature says otherwise, as in every 3D A type (the 2D
 # vibration type leaves them natural). Coil windings carry no eddy current (stranded). Held unknowns: u where no solid
 # element touches (E = 0 everywhere around) and on the supports, A on the insulation faces (0, or A0 = B x (r - c) / 2
 # of an external field: bias and small signal) and off the window.
 # Mirror planes: symmetry holds u_n = 0 and n x H = 0 (A_t even), antisymmetry u_n = 0 and n x A = 0 (A_t odd). The
-# strain is even in (B_bias, b) taken together, so u mirrors alike on both.
+# strain is even in (B_bias, b) taken together, so u mirrors alike on both. Eigenfrequencies: only the modes with that
+# parity, u_n = 0 on every plane.
 import math
 from dataclasses import dataclass
 
@@ -33,6 +35,7 @@ from .vibration_fields3d import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_UNITS, STRES
 from .vibration_system3d import VibrationSystem3D
 
 _PLANE_KIND = {1: 'perfect_magnetic_conductor', -1: 'insulation'}   # face kind of a mirror plane by the sign of A_t
+_EIGEN_START_SEED = 6       # Lanczos start vector: degenerate pairs (square and round sections) come out alike each run
 _SUPPORT_TOLERANCE = 1e-9   # basis values below this do not reach a located point
 
 
@@ -62,10 +65,11 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
     material_schema = dict(MATERIAL_SCHEMA)
     value_dtype = np.complex128
     permeability_names = PERMEABILITY_NAMES
+    eigen_start_seed = _EIGEN_START_SEED
 
     def __init__(self, domain, *, discretization='quadratic', gauge_regularization=1e-6, frequency=0.0,
-                 rayleigh_alpha=0.0, rayleigh_beta=0.0, nonlinear_tolerance=1e-8, nonlinear_max_iterations=30,
-                 blocked_impedance=True, linear_solver=None):
+                 target_frequency=0.0, rayleigh_alpha=0.0, rayleigh_beta=0.0, nonlinear_tolerance=1e-8,
+                 nonlinear_max_iterations=30, blocked_impedance=True, linear_solver=None):
         if domain.grid_kind != TETRAHEDRON_MESH:
             raise ValueError(f'{TYPE_NAME} needs a tetrahedron mesh, got {domain.grid_kind} (triangles: '
                              'magnetostrictive_vibration)')
@@ -74,13 +78,14 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
                              f'{discretization!r}')
         self._check_settings((('gauge_regularization', gauge_regularization),
                               ('nonlinear_tolerance', nonlinear_tolerance)),
-                             (('frequency', frequency), ('rayleigh_alpha', rayleigh_alpha),
-                              ('rayleigh_beta', rayleigh_beta)))
+                             (('frequency', frequency), ('target_frequency', target_frequency),
+                              ('rayleigh_alpha', rayleigh_alpha), ('rayleigh_beta', rayleigh_beta)))
         if linear_solver is None:
             raise ValueError(f"{TYPE_NAME}: the 'linear' solver role runtime is required (the build hands it over)")
         self.discretization = discretization
         self.gauge_regularization = float(gauge_regularization)
         self.frequency = float(frequency)
+        self.target_frequency = float(target_frequency)
         self.rayleigh_alpha = float(rayleigh_alpha)
         self.rayleigh_beta = float(rayleigh_beta)
         self.nonlinear_tolerance = float(nonlinear_tolerance)
@@ -378,6 +383,31 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
             return complex(self._flux_at(x, probe)[AXES.index(axis)])
         value = self._displacement_at(x, probe)[AXES.index(axis)]
         return complex(1j * omega * value if kind == 'velocity' else value)
+
+    def _check_eigen_model(self) -> None:
+        """ValueError for a solid element without density or a connected part of the solid whose held displacements
+        leave a rigid motion free (a mode at 0 Hz about a static bias that is not unique), naming the motion."""
+        from ..mechanics.plate_shell_dynamics import check_rigid_motions
+
+        massless = self._solid & ~(self._material_values('rho') > 0.0)
+        if massless.any():
+            raise ValueError(f'{self._label()}: an eigenfrequency solve needs rho > 0 on every solid element '
+                             f'(youngs_modulus > 0); {int(massless.sum())} have none')
+
+        def rows(relative, component):   # u_a = t_a + omega . (x cross e_a)
+            directions = np.eye(3)[component]
+            return np.concatenate([directions, np.cross(relative, directions)], axis=1)
+        lagrange = self.system.lagrange
+        check_rigid_motions(self._label(), lagrange.dof_points(), lagrange.element_dofs[self._solid],
+                            self._held[:self.system.n_vector].reshape(-1, 3), rows, np.eye(6),
+                            'a fixed face, or rollers / mirror planes on outer faces normal to x, y and z; a free '
+                            'part is solved from its mirror planes')
+
+    def _mode_peak(self, u) -> float:
+        """Peak |u| over the dofs, signed as the largest component there."""
+        vectors = u.reshape(-1, 3)
+        peak = vectors[int(np.argmax(np.einsum('nc,nc->n', vectors, vectors)))]
+        return float(np.copysign(np.linalg.norm(peak), peak[int(np.argmax(np.abs(peak)))]))
 
     # --- point values --------------------------------------------------------------
     def _on_solid(self, probe) -> bool:

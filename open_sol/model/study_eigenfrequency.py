@@ -1,6 +1,6 @@
 """The 'eigenfrequency' StudyType (A6): background physics to a stationary fixed point, then the source-free resonances
 of every solver with solve_eigenfrequencies (em_fdfd_ez / _hz / _bor, solid_mechanics(_3d), membrane, beam, frame,
-plate, shell), one labelled snapshot per resonance number."""
+plate, shell, magnetostrictive_vibration(_3d)), one labelled snapshot per resonance number."""
 import math
 import time
 
@@ -260,7 +260,9 @@ _DESCRIPTION = (
     "of its double 'linear' solver, accuracy by the CG tolerance); tetrahedra nearest target_frequency (> 0 also for a "
     'free body, its 0 Hz modes dropped). membrane: -div(T (1 + j eta) grad w) = rho_s omega^2 w nearest '
     'target_frequency (complex with loss_factor / PML), labels "resonance k: f = <Hz> Hz[, Q = ...]", scaled to 1 m '
-    'real at the peak; clamps held at 0, loads ignored. em_fdfd_sphere (1D spherical): shift-invert per multipole '
+    'real at the peak; clamps held at 0, loads ignored. magnetostrictive_vibration(_3d): undamped coupled modes '
+    'about the static magnetic bias nearest target_frequency, every coil open, scaled to 1 m. '
+    'em_fdfd_sphere (1D spherical): shift-invert per multipole '
     'term (each listed order, er before hr) on its radial operator with the outgoing-wave term frozen at the target, '
     'then every resonance refined with the exact outgoing condition at its own complex omega (no PML; materials at '
     'the target), labels "resonance k: l = <l> <family>, lambda = ...", fields scaled to a peak sphere-RMS |E| of 1 '

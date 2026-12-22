@@ -1,13 +1,20 @@
 """VibrationStudies: the studies both magnetostrictive vibration solvers share (magnetostrictive_vibration on triangles,
 magnetostrictive_vibration_3d on tetrahedra), written on the system vector x = [u (n_vector); A (n_potential)] of a
 vibration_system / vibration_system3d system: one material law per distinct material tuple, the Newton loop of the
-static bias, the linearised operator K(omega) about it, voltage-driven coils, coil impedances, the frequency_response
-and stationary hooks and the shown state; the coil / probe records and choices. Host numpy / scipy."""
+static bias, the linearised operator K(omega) about it, voltage-driven coils, coil impedances, the undamped
+eigenfrequencies about the bias, the frequency_response, eigenfrequency and stationary hooks and the shown state; the
+coil records, resonances and choices. Host numpy / scipy."""
 # Voltage-driven coils: V = R I + j omega m (l . A) of the unfolded coil (m mirror_factor, l linkage), I unknown and
 # entering the A rows as I l. The currents are eliminated (_solve_harmonic): K [x0, Y] = [load, l_k] in one block solve
 # on the factor K has anyway, then the small dense S I = V - j omega m l . A0, S = diag(R) + j omega m l^T Y. A bordered
 # system would add rows dense over each coil, break the one CSR pattern its parts and refreshed factors share, and carry
 # a zero diagonal at R = 0 that the 1 / sqrt|diag| row scaling cannot take.
+# Eigenfrequencies: K x = omega^2 M x with K = elastic + coupling + magnetic at the bias and M = rho on u, 0 on A: M is
+# only semi-definite on [u; A], so Lanczos runs on the free u alone, where M_uu > 0 gives the inner product. One
+# application of (S - sigma M_uu)^-1, S = K_uu - K_uA K_AA^-1 K_Au, is one solve of the full symmetric K - sigma M with
+# 0 on the A rows: exact condensation without forming S (dense over the solid). A has no inertia, so its own modes lie
+# at infinity: neither its gradients (3D: only the small gauge term holds them; K_Au u has no gradient part to excite
+# them and K_uA sees curl A only) nor any other A can appear as an eigenvalue near 0.
 import math
 import time
 from dataclasses import dataclass
@@ -24,6 +31,7 @@ DISCRETIZATIONS = {'linear': 1, 'quadratic': 2}
 COIL_DRIVES = ('current', 'voltage')     # small-signal drive of a coil (its DC bias is always a current)
 SINGULAR_COILS = 1e-12          # the equilibrated coil equations are singular below this smallest singular value
 LINE_SEARCH_HALVINGS = 10       # Newton step halvings before the bias solve gives up
+EIGEN_CHECK_TOLERANCE = 1e-4    # a mode whose Rayleigh quotient is off its omega^2 by more (relative) is warned about
 # magnetostriction material values: any non-zero entry makes an element group magnetostrictive (law of Phase 2)
 MAGNETOSTRICTION_ARRAYS = ('magnetostriction', 'lambda_100', 'lambda_111')
 OPTIONAL_ARRAYS = ('saturation_polarization',) + MAGNETOSTRICTION_ARRAYS
@@ -59,17 +67,43 @@ class VibrationCoil:
         return (self.voltage if self.drive == 'voltage' else self.current) != 0.0
 
 
+@dataclass(frozen=True, eq=False)
+class VibrationResonance:
+    """One undamped coupled mode: frequency [Hz], angular frequency, full system vector (_mode_peak(u) = 1 m)."""
+    frequency: float
+    omega: float
+    vector: np.ndarray
+
+    def text(self) -> str:
+        return f'f = {self.frequency:.6g} Hz'
+
+
+@dataclass(frozen=True, eq=False)
+class VibrationEigenSolve:
+    """Resonances of one eigenfrequency solve, nearest the target first, and its counts, times and warnings."""
+    resonances: list
+    info: dict
+
+    def summary(self) -> str:
+        info = self.info
+        return (f"{len(self.resonances)} of {info['n_requested']} coupled magneto-elastic modes nearest "
+                f"{info['target_frequency']:.6g} Hz: {info['n_free']:,} free unknowns ({info['n_mechanical']:,} "
+                f"mechanical), shift-invert ARPACK on the magnetically condensed pencil, {info['eigen_seconds']:.3g} s")
+
+
 class VibrationStudies:
     """Mixin of both vibration solvers (module header). The class gives type_label / _label(), material_schema, domain,
     `system` (n_vector, n_potential, n_unknowns, elements, set_laws, residual, energy), linear_solver, the study
-    settings (frequency, rayleigh_alpha, rayleigh_beta, nonlinear_tolerance, nonlinear_max_iterations,
-    blocked_impedance), `tones` and permeability_names; `_reset_studies` at prepare; at finalize the held indices and
-    values, the loads (bias, per tone), `_set_laws()` and the coil linkages; and the hooks _newton_system,
-    _linearised_operator, _state_norms, _window_mirror_factor, _probe_value, _stationary_extras."""
+    settings (frequency, target_frequency, rayleigh_alpha, rayleigh_beta, nonlinear_tolerance,
+    nonlinear_max_iterations, blocked_impedance), `tones` and permeability_names; `_reset_studies` at prepare; at
+    finalize the held indices and values, the loads (bias, per tone), `_set_laws()` and the coil linkages; and the hooks
+    _newton_system, _linearised_operator, _state_norms, _window_mirror_factor, _probe_value, _stationary_extras,
+    _check_eigen_model, _mode_peak."""
 
     axisymmetric = False
     tones = ('all',)
     permeability_names = ('mu_dc_xx', 'mu_dc_yy')
+    eigen_start_seed = None     # seed of the Lanczos start vector (None: ARPACK's own)
 
     # --- set-up ----------------------------------------------------------------
     def _check_settings(self, positive=(), non_negative=()) -> None:
@@ -93,7 +127,8 @@ class VibrationStudies:
         self._voltage_coils = []         # the coils of drive 'voltage' (VibrationCoil.loop indexes them)
         self.probes = []
         self.bias_probes = []
-        self.selected_resonance = None
+        self.eigen_solve = None          # VibrationEigenSolve of the last solve_eigenfrequencies
+        self.selected_resonance = None   # 1-based resonance shown
         self._bias = None                # converged bias system vector (host float64)
         self._stationary_solved = False
         self._operator = None            # (free, held, K_ff parts, K_fh parts) of _linearised_operator, with the bias
@@ -104,7 +139,7 @@ class VibrationStudies:
         self._shown_label = None
         self._outputs = None
         self._finalized = False
-        self.n_bias_solves = self.n_newton_iterations = self.n_harmonic_solves = 0
+        self.n_bias_solves = self.n_newton_iterations = self.n_harmonic_solves = self.n_eigen_solves = 0
         self.runtime_warnings = []
 
     @property
@@ -181,6 +216,13 @@ class VibrationStudies:
     def _stationary_extras(self) -> None:
         """What a stationary solve computes after the response (2D: the mixing products)."""
 
+    def _check_eigen_model(self) -> None:
+        """ValueError for a model without vibration modes beyond the checks of solve_eigenfrequencies."""
+
+    def _mode_peak(self, u) -> float:
+        """The signed displacement [m] of a mode u (n_vector,) that its normalisation makes 1 m."""
+        return u[int(np.argmax(np.abs(u)))]
+
     # --- materials and records -----------------------------------------------------
     def materials_changed(self, names) -> None:
         if set(names) & (set(self.material_schema) | set(OPTIONAL_ARRAYS)):
@@ -190,7 +232,7 @@ class VibrationStudies:
 
     def work_counters(self) -> dict:
         return {'bias_solves': self.n_bias_solves, 'newton_iterations': self.n_newton_iterations,
-                'harmonic_solves': self.n_harmonic_solves}
+                'harmonic_solves': self.n_harmonic_solves, 'eigen_solves': self.n_eigen_solves}
 
     def scalars(self) -> dict:
         """bias_energy [J] (the free energy int psi dV of the bias, x the mirror images; planar per thickness)."""
@@ -199,13 +241,14 @@ class VibrationStudies:
         return {'bias_energy': self._bias_energy()}
 
     def solution_state(self, materials=False) -> dict:
-        """SolutionStateSolver: the shown phasor (the bias stays live)."""
-        return {'shown': self._shown.copy(), 'omega': self._shown_omega, 'label': self._shown_label}
+        """SolutionStateSolver: the shown phasor and the resonance it is (the bias and the modes stay live)."""
+        return {'shown': self._shown.copy(), 'omega': self._shown_omega, 'label': self._shown_label,
+                'resonance': self.selected_resonance}
 
     def restore_solution(self, state) -> None:
         if not state:
             return
-        self.selected_resonance = None
+        self.selected_resonance = state['resonance']
         self._show(state['shown'], state['omega'], state['label'])
 
     def _material_values(self, name) -> np.ndarray:
@@ -498,6 +541,88 @@ class VibrationStudies:
 
     def solve_frequency_response(self, frequency):
         self.solve_response(frequency)
+
+    # --- EigenfrequencySolver ------------------------------------------------------
+    def solve_eigenfrequencies(self, n_resonances) -> VibrationEigenSolve:
+        """Undamped coupled modes nearest target_frequency: (K - omega^2 M) x = 0 about the bias without eddy currents
+        and losses, every drive and held value at 0, every coil open (also a voltage-driven one); ARPACK shift-invert
+        on the free displacements with the magnetic unknowns condensed by the solve (module header). The A part of a
+        mode is that of one more application to its u. Mode 1 shown."""
+        import scipy.sparse.linalg
+
+        self._ensure_bias()
+        self._check_eigen_model()
+        started = time.perf_counter()
+        free = self._operator[0]
+        stiffness = _combine(self._operator[2], (1.0, 0.0, 1.0, 1.0, 0.0, 0.0))
+        inertia = self._operator[2][4]
+        mechanical = np.flatnonzero(free < self.system.n_vector)
+        count = int(n_resonances)
+        if not 1 <= count < mechanical.size - 1:
+            raise ValueError(f'{self._label()}: n_resonances must lie in [1, {mechanical.size - 2}], got '
+                             f'{n_resonances!r}')
+        mass = inertia[mechanical][:, mechanical].tocsc()
+        mass.eliminate_zeros()   # a copy: the pattern of K couples the components, the inertia does not
+        if not np.all(mass.diagonal() > 0.0):
+            raise ValueError(f'{self._label()}: an eigenfrequency solve needs rho > 0 on every solid element')
+        shift = (2.0 * math.pi * self.target_frequency) ** 2
+        pencil = _combine((stiffness, inertia), (1.0, -shift))
+        diagonal = np.abs(_combine((stiffness, inertia), (1.0, shift)).diagonal())
+        factor = self.linear_solver.factorize_host(pencil, real=True, symmetric=True,
+                                                   row_scale=1.0 / np.sqrt(diagonal), scale_superlu=True)
+
+        def solve_full(vector):
+            rhs = np.zeros(free.size)
+            rhs[mechanical] = vector
+            return np.real(factor.solve_host(rhs))
+
+        def unused(vector):
+            raise RuntimeError('shift-invert eigsh applied A (only OPinv and M are used in that mode)')
+        shape = (mechanical.size, mechanical.size)
+        operator_inverse = scipy.sparse.linalg.LinearOperator(
+            shape, dtype=np.float64, matvec=lambda vector: solve_full(vector)[mechanical])
+        placeholder = scipy.sparse.linalg.LinearOperator(shape, dtype=np.float64, matvec=unused)
+        start_vector = (None if self.eigen_start_seed is None
+                        else np.random.default_rng(self.eigen_start_seed).standard_normal(mechanical.size))
+        try:
+            values, vectors = scipy.sparse.linalg.eigsh(placeholder, k=count, M=mass, sigma=shift, which='LM',
+                                                        OPinv=operator_inverse, v0=start_vector)
+            if np.any(values <= 0.0):
+                raise ValueError(f'{self._label()}: non-positive omega^2 {values}: a rigid motion the supports leave, '
+                                 'or a bias that is not stable')
+            resonances, warnings = [], []
+            for index in np.argsort(np.abs(values - shift), kind='stable'):
+                omega2 = float(values[index])
+                omega = math.sqrt(omega2)
+                # = x / (omega^2 - sigma) of the whole mode x = [u; A]: its A part completes the eigenvector
+                x = (omega2 - shift) * solve_full(mass @ vectors[:, index])
+                quotient = float(x @ (stiffness @ x)) / float(x @ (inertia @ x))
+                if not abs(quotient - omega2) <= EIGEN_CHECK_TOLERANCE * omega2:
+                    warnings.append(f'the mode at {omega / (2.0 * math.pi):.6g} Hz is inaccurate: its Rayleigh '
+                                    f'quotient differs from omega^2 by {abs(quotient - omega2) / omega2:.2g} '
+                                    '(relative)')
+                full = np.zeros(self.system.n_unknowns)
+                full[free] = x
+                full /= self._mode_peak(full[:self.system.n_vector])
+                resonances.append(VibrationResonance(omega / (2.0 * math.pi), omega, full))
+        finally:
+            release = getattr(factor, 'release', None)
+            if release is not None:
+                release()
+        self.eigen_solve = VibrationEigenSolve(resonances, {
+            'n_requested': count, 'n_free': int(free.size), 'n_mechanical': int(mechanical.size),
+            'target_frequency': self.target_frequency, 'eigen_seconds': time.perf_counter() - started,
+            'warnings': warnings})
+        self.n_eigen_solves += 1
+        self.select_resonance(1)
+        return self.eigen_solve
+
+    def select_resonance(self, number):
+        if self.eigen_solve is None or not 1 <= int(number) <= len(self.eigen_solve.resonances):
+            raise ValueError(f'{self._label()}: no resonance {number}')
+        self.selected_resonance = int(number)
+        resonance = self.eigen_solve.resonances[self.selected_resonance - 1]
+        self._show(resonance.vector, resonance.omega, f'resonance {self.selected_resonance}: {resonance.text()}')
 
     # --- stationary ----------------------------------------------------------------
     def _stationary_solve(self) -> None:
