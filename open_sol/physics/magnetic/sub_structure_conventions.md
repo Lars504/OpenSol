@@ -399,7 +399,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Refused: an external field (a uniform field is no antiperiodic image and is held on the cut faces), the moving band
   beside a translation (it needs the one rotational sector condition: "Sector band" below; the linear_moving_band
   is the opposite: exactly one translation along its motion, "Linear band"), axisymmetric models
-  except a z translation, a PML ring on a cut face, Nedelec degree 2 in the AC 3D type (transient 3D ties it, below).
+  except a z translation, a PML ring on a cut face.
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
   periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D, transient 2D, H 2D, H 3D;
   transient 3D allows it: `periodic_layers`, below) or beside thin layers / gaps /
@@ -453,9 +453,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   operator through `_reduced` (P^T K P of the pattern's free block, before the border; cached c0 / dt operators hold
   the reduced matrix, and a build drops them), states back through `_prolong`; sizes are `_n_unknowns`, never
   `self._free.size`. A conductor on a cut is refused (before the conductors), external fields both orders.
-  Degree 2 (`_tie_classes`, the one builder of its classes): `_periodic_pairs` / `_periodic_conditions` hold mesh
-  EDGES at either degree (the base method runs on the degree-1 map), never dof ids: ids of the solve map come from
-  `self._periodic` only. Interior thin layers beside a cut need degree 1 (`_split_sheets` re-ties by edge ids).
+  Both 3D A types: `NedelecMagnetics3D._tie_classes` is the one builder of the classes, called again after every dof
+  split (`_split_sheets`, `_bind_sliding`). `_periodic_pairs` / `_periodic_conditions` hold mesh EDGES at either
+  degree, never dof ids: ids of the solve map come from `self._periodic` only. At degree 2 some rows of P hold two
+  entries: go through `_restrict` / `_prolong` / `reduction.reduce` (AC 3D: `_eliminate`), never `column` / `sign`.
+  An interior thin layer may sit beside a cut but not reach it (`_split_sheets` raises). A litz winding beside a
+  condition and a lamination whose normal a sector rotation turns are overridable refusals of both types
+  (`_check_periodic_homogenization`; validation of the litz one: `definition_ac3d.periodic_litz_issues`).
   `periodic_layers = True`: an infinite-element layer may sit beside the cut if its stretch commutes with the
   symmetry (`InfiniteElementMap.check_symmetry` at the tied edges' midpoints, `_check_layer_periodic`, both add
   orders: a cartesian layer not stretching the cut faces, a radial one about the rotation axis). A moving region

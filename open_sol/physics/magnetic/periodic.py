@@ -20,8 +20,6 @@ __all__ = ('PERIODIC_FEATURE', 'PERIODICITIES', 'PeriodicCondition', 'apply_peri
            'h_periodic_feature_type', 'periodic_condition', 'periodic_faces', 'periodic_feature_type',
            'periodic_mesh_axes', 'spec_window', 'validation_conditions')
 
-_LINEAR_ONLY_TYPES = ('magnetic_fields_ac_3d',)   # Nedelec types whose ties are degree 1 only (transient 3D: 1 and 2)
-
 _DESCRIPTION = (
     'Periodic or antiperiodic continuation across a pair of outer faces: the potential on the selected (destination) '
     'face equals +- its value at the image point on the source face (dof elimination, no extra unknowns). '
@@ -39,16 +37,6 @@ _DESCRIPTION = (
     'power are those of the drawn window.')
 _SUMMARY = ('Repeats the field of one domain edge on another, unchanged or reversed: model one cell of a row or one '
             'sector of a machine; totals count every copy.')
-
-
-def _condition_issues(vctx, physics_spec, condition, path):
-    """magnetic_fields_ac_3d ties Nedelec edge dofs by +-1 at degree 1 only."""
-    settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
-    if physics_spec.type in _LINEAR_ONLY_TYPES and settings.get('discretization', 'quadratic') != 'linear':
-        return [Issue('error', path, f"a periodic condition in {physics_spec.type} needs discretization 'linear': "
-                                     'its ties are +-1 edge identifications (degree-2 face dofs of a rotated side map '
-                                     'by 2 x 2 blocks)')]
-    return []
 
 
 def _feature_issue(vctx, physics_spec, feature, path):
@@ -72,7 +60,7 @@ def periodic_feature_type(three_d=False):
                         'from one magnet pole to the next.',
         cells_help='Copies of the window the totals count (energy, losses, linkage of a coil on the cut).',
         cells_tip='How many cells the full device has; energy and losses are reported for all of them.',
-        condition_issues=_condition_issues, feature_issue=_feature_issue)
+        feature_issue=_feature_issue)
 
 
 # ---- magnetic_fields_h_transient (Whitney edge circulations of H) ----

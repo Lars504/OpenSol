@@ -22,7 +22,7 @@ from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
-                                         build_refusal_issues, conducts, element_order, enabled_feature_entities,
+                                         conducts, element_order, enabled_feature_entities,
                                          evaluates_to, face_conflicts,
                                          linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
                                          reports_model_checks, selected_material_data, static_permittivity_param,
@@ -41,12 +41,14 @@ from .core_loss import CORE_LOSS_CLOSE_CALLS, CORE_LOSS_STEP_CALLS, window_bytes
 from .definition_core_loss import (CORE_LOSS_FEATURE, CORE_LOSS_SCALARS_HELP, core_loss_feature,
                                    core_loss_scalar_names)
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
-from .definition_ac3d import (_FEATURES as _AC_3D_FEATURES, _SHEET_TRACE_DOFS, MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,
+from .definition_ac3d import (_FEATURES as _AC_3D_FEATURES, _SHEET_TRACE_DOFS, _TIE_INDEX_ARRAYS,
+                              MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,
                               NEDELEC_FACE_FEATURES, _apply_thin_layer, _build_time_estimate, _interior_sheets,
                               _outer_faces, _validate_thin_layer, bordered_conductor_rows, coil_memory_3d,
                               conductor_memory_3d, conductor_potential_step, free_unknowns, mirror_feature_types,
-                              nedelec_coil_terminal_issues, nedelec_mirror_issues, sheet_copy_dofs, sheet_faces_guess,
-                              thin_gap_feature_3d, validate_external_field_3d, validate_solid_conductor)
+                              nedelec_coil_terminal_issues, nedelec_mirror_issues, periodic_litz_issues,
+                              sheet_copy_dofs, sheet_faces_guess, thin_gap_feature_3d,
+                              validate_external_field_3d, validate_solid_conductor)
 from .definition_ac import EPS_DC_TIP
 from .definition_transient import (TRANSIENT_DISPLACEMENT_PARAM, TRANSIENT_EPS_DC_VALUES, _ja_increments, _sets_ja,
                                    jiles_atherton_ops, load_torque_issues, transient_displacement_issues,
@@ -554,13 +556,7 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
     issues.extend(transient_displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_TRANSIENT_3D_TYPE_NAME,
                                                 True, _DRIVE_FEATURES,
                                                 ('solid_conductor', 'moving_conductor', SLIDING_FEATURE), False))
-    if _enabled(physics_spec, PERIODIC_FEATURE):   # (the build refuses it too: _bind_dispersive)
-        for feature in _enabled(physics_spec, 'coil'):
-            if feature.params.get('winding', 'uniform') == 'litz':
-                issues.extend(build_refusal_issues(
-                    vctx.spec, feature_path(physics_spec, feature),
-                    'a litz winding beside a periodic_condition: its strand directions need not repeat under the '
-                    "periodic map; use winding 'uniform' or model the full geometry"))
+    issues.extend(periodic_litz_issues(vctx, physics_spec))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_3D_TYPE_NAME} assembles on the host with scipy: pip '
                                            'install scipy'))
@@ -628,17 +624,9 @@ def _surface_conflicts(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_thin_layer_3d(vctx, physics_spec, feature_spec, values):
-    """definition_ac3d's interior-sheet conflicts plus _surface_conflicts; an interior sheet (selected objects) beside a
-    periodic_condition on quadratic elements (the build refuses it: its dof split keeps no degree-2 ties)."""
-    issues = (_validate_thin_layer(vctx, physics_spec, feature_spec, values)
-              + _surface_conflicts(vctx, physics_spec, feature_spec, values))
-    settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
-    if (settings.get('discretization', 'quadratic') != 'linear' and _enabled(physics_spec, PERIODIC_FEATURE)
-            and any(name not in FACES_3D for name in (feature_spec.selection or ()))):
-        issues.append(Issue('error', feature_path(physics_spec, feature_spec),
-                            'an interior thin layer beside a periodic_condition needs linear elements '
-                            "(discretization 'linear')"))
-    return issues
+    """definition_ac3d's interior-sheet conflicts plus _surface_conflicts."""
+    return (_validate_thin_layer(vctx, physics_spec, feature_spec, values)
+            + _surface_conflicts(vctx, physics_spec, feature_spec, values))
 
 
 _THIN_LAYER_DESCRIPTION = (
@@ -825,7 +813,6 @@ _JA_ARRAYS = 50        # float64 (rows, 3) arrays per JA row: state, trial piece
                        # (uncalibrated)
 _JA_VECTOR_ARRAYS = 40   # float64 (rows, 3, 3) arrays per vector-JA row on top: slopes, Jacobians, solves, eigh of the
                          # tangent floor (uncalibrated)
-_TIE_INDEX_ARRAYS = 5    # int64 per dof of the periodic ties: union-find parents, roots, root slots, P indices / rows
 # displacement_current (solver_transient_fem3d._bind_permittivity, the rate state): float64 per element (eps0 eps_dc
 # per axis), per dof (rate one step back, the rate history, load, acceleration, M_eps products; external fields: M_eps
 # lift per field), the pattern data and its full CSR; per accepted step 3 M_eps products (load, the electric energies,

@@ -26,7 +26,12 @@ q_magnetic) and the skin factor on the coil's R_dc (skin loss in the coil's comp
 operator is then not symmetric and its factor an LU. Winding capacitances (add_winding_capacitance,
 winding_capacitance.py): a capacitor across a coil's terminals from an electrostatic solve on the same tetrahedra, or
 the capacitance matrix of several coils' terminals (add_winding_capacitance_matrix); they change the terminal
-quantities only (or join the external circuit as elements), never the field operator."""
+quantities only (or join the external circuit as elements), never the field operator. Periodic / sector conditions
+(NedelecMagnetics3D.add_periodic_condition, _tie_classes): the solve's unknowns are the tie classes' roots, x_free = P y
+with a real P (degree 2: up to two entries per row): every operator part, lift, load, border and circuit column goes
+through P^T .. P (_eliminate, _restrict), the solution through _prolong, so A always holds every dof; host.free stays
+the full free set (sizes of the solve: host.matrix). Beside one: no external field, infinite elements, winding
+capacitance or impedance matrix; solid conductors stay off the cuts."""
 import math
 from dataclasses import dataclass, replace
 
@@ -1237,6 +1242,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         nu = 1.0 / (MU0 * (mu - 1j * loss[:, None]))
         special = [self._effective.items] if self._effective is not None else []
         special += [self._bias[2]] if self._bias is not None else []
+        self._check_periodic_homogenization()
         if self.laminations:
             nu, self._laminated = laminated_reluctivities_3d(nu, self._conductivities(), self.omega,
                                                              self.laminations, self._label())

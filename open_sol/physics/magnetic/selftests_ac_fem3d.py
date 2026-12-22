@@ -4,7 +4,8 @@ displacement_current), a coil around a permeable core (no conductor): the energy
 model cut by its midplane (also in magnetostatics_3d), the inductance against magnetostatics_3d and the cpu vs gpu
 backends, the coil in an external circuit, a solid-conductor busbar (DC resistance, drives, skin-effect impedance, the
 Poynting identity, a circuit) and the proximity loss of a litz ring in a uniform field.
-The skin slab also with sigma_dc_xx / _yy / _zz all different, driven along x and along y. Specs built fresh;
+The skin slab also with sigma_dc_xx / _yy / _zz all different, driven along x and along y; a scripted quarter model
+(periodic_condition, quadratic elements, an interior thin layer) against its full box. Specs built fresh;
 registered by definition_ac3d (the busbar and coil builders are reused by selftests_mirror3d and
 selftests_transient3d)."""
 import cmath
@@ -519,6 +520,102 @@ def _check_belt(results_by_name):
     return checks.result(peclet=float(table['peclet']))
 
 
+# ---- magnetic_ac_3d_periodic_quarter ----
+# a quarter [0, L]^2 x [0, H] of a Kuhn box tied by the 90 deg turn about its z edge, on nodes renumbered at random
+# (tied faces then meet in every node order, so that the degree-2 face ties hold 2 x 2 blocks), vs its four copies
+_QUARTER_CELL, _QUARTER_CELLS = 4e-3, (3, 2)   # m; cubes along x / y and along z
+_QUARTER_SIGMA, _QUARTER_FREQUENCY = 5.8e7, 500.0   # S/m, Hz: skin depth 3 mm
+_QUARTER_MU = 20.0                       # of an iron cube off the axis
+_QUARTER_FIELD = 1e3                     # A/m, H_z on the outer side faces
+_QUARTER_SHEET = 0.2e-3                  # m, copper sheet between the two layers of cubes
+_QUARTER_GAUGE = 1e-6                    # gauge_regularization of the full box
+_QUARTER_TOLERANCE = 1e-7   # relative: two direct solves of one discrete problem (gauge conditioning; uncalibrated)
+
+
+def _quarter_model(mesh, copies, condition, gauge):
+    """The solved box (copies 4, no condition) or its quarter (1, tied by `condition`), quadratic elements."""
+    import numpy as np
+    from ...fem.domain3d import TetrahedronDomain
+    from .selftests_periodic_symmetry import _assign
+    from .solver_ac_fem3d import MagneticACFEMPhysics3D
+    cell = _QUARTER_CELL
+    # every region is symmetric under the quarter turns or a cube repeated by them: read in the first quarter's frame
+    x, y, z = mesh.centroids().reshape(copies, -1, 3)[0].T
+    conductor = (x < 2 * cell) & (y < 2 * cell) & (z < cell)
+    iron = (x > 2 * cell) & (y > cell) & (y < 2 * cell) & (z < cell)
+    arrays = {f'mu_dc_{axis}{axis}': np.where(iron, _QUARTER_MU, 1.0) for axis in 'xyz'}
+    arrays.update({f'sigma_dc_{axis}{axis}': np.where(conductor, _QUARTER_SIGMA, 0.0) for axis in 'xyz'})
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    physics = MagneticACFEMPhysics3D(domain, _QUARTER_FREQUENCY, gauge_regularization=gauge)
+    _assign(domain, {name: np.tile(values, copies).astype(np.float32) for name, values in arrays.items()})
+    sides = ('x_hi', 'y_hi')
+    if condition is not None:
+        physics.add_periodic_condition(condition)
+    else:
+        sides = ('x_lo', 'y_lo', *sides)
+    for side in sides:
+        physics.set_boundary(physics._side_faces[side], 'magnetic_field', (0.0, 0.0, _QUARTER_FIELD))
+    physics.set_boundary(physics._side_faces['z_hi'], 'perfect_magnetic_conductor')
+    corners = mesh.points[mesh.faces]                          # the sheet: z = cell, cell < |x|, |y| < 2 cell
+    centre = np.abs(corners.mean(axis=1))
+    sheet = ((np.abs(corners[..., 2] - cell) < 1e-6 * cell).all(axis=1)
+             & (centre[:, :2] > cell).all(axis=1) & (centre[:, :2] < 2 * cell).all(axis=1))
+    physics.add_thin_layer('sheet', (), _QUARTER_SHEET, _QUARTER_SIGMA, interior_faces=np.flatnonzero(sheet))
+    physics.finalize()
+    physics.step()
+    return physics
+
+
+def _check_periodic_quarter(_):
+    """Quadratic elements: the tied quarter against the full box, B and J phasors per element turned by the copy's map,
+    energy, eddy loss and sheet loss (x 4)."""
+    import numpy as np
+    from ...fem.mesh3d import build_tetrahedron_mesh, structured_box_mesh
+    from ...fem.periodic_constraints import SymmetryMap
+    from ...fem.selftests_periodic_constraints import renumbered_mesh
+    from .periodic import periodic_condition
+    from .selftests_periodic_symmetry import _error, _merged
+    count, layers = _QUARTER_CELLS
+    side, height = count * _QUARTER_CELL, layers * _QUARTER_CELL
+    edges = np.linspace(0.0, side, count + 1)
+    drawn = structured_box_mesh(edges, edges, np.linspace(0.0, height, layers + 1))
+    turn = SymmetryMap('rotation', angle=0.5 * math.pi, centre=(0.0, 0.0, 0.0), axis=2)
+    maps = [None] + [turn.power(index) for index in range(1, 4)]
+    points, tets = _merged(drawn.points, drawn.tets.astype(np.int64), maps, _QUARTER_CELL)
+    full_mesh = renumbered_mesh(build_tetrahedron_mesh(points, tets, window=(-side, -side, 0.0, side, side, height)), 3)
+    mesh = renumbered_mesh(drawn, 7)
+    condition = periodic_condition('quarter', ['x_lo'], {
+        'source_face': 'y_lo', 'periodicity': 'periodic', 'transform': 'rotation', 'sector_angle': 90.0, 'axis': 'z'},
+        mesh.window)
+    # the gauge term is gauge nu0 / (window diagonal)^2: scaled, so that both hold the same one
+    gauge = _QUARTER_GAUGE * (2.0 * side ** 2 + height ** 2) / (8.0 * side ** 2 + height ** 2)
+    quarter = _quarter_model(mesh, 1, condition, gauge)
+    full = _quarter_model(full_mesh, 4, None, _QUARTER_GAUGE)
+
+    def phasors(physics, field):
+        values = physics._element_values
+        return np.stack([values[f'{field}_{axis}_re'] + 1j * values[f'{field}_{axis}_im'] for axis in 'xyz'], axis=1)
+
+    def turned(vectors, symmetry):   # SymmetryMap.vectors is real
+        return vectors if symmetry is None else symmetry.vectors(vectors.real) + 1j * symmetry.vectors(vectors.imag)
+
+    checks = SubChecks()
+    checks.add('sector_factor', quarter.window_mirror_factor == 4.0, quarter.window_mirror_factor)
+    second = quarter._reduction.second
+    pairs = 0 if second is None else int(second[0].size)
+    checks.add('two_term_ties', pairs > 0, pairs)
+    copies = quarter._sheet_split.n_copies
+    checks.add('sheet_split', copies > 0 and full._sheet_split.n_copies == 4 * copies, copies)
+    for field in 'BJ':
+        expected = np.concatenate([turned(phasors(quarter, field), symmetry) for symmetry in maps])
+        checks.add_error(f'{field}_elements', _error(phasors(full, field), expected), _QUARTER_TOLERANCE)
+    quarter_scalars, full_scalars = quarter.scalars(), full.scalars()
+    for name in ('energy', 'eddy_loss', 'sheet_loss'):
+        checks.add_relative(name, quarter_scalars[name], full_scalars[name], _QUARTER_TOLERANCE)
+        checks.add(f'{name}_positive', full_scalars[name] > 0.0, full_scalars[name])
+    return checks.result(elements=[int(mesh.n_elements), int(full_mesh.n_elements)])
+
+
 AC_FEM_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_ac_3d_coil_circuit',
@@ -631,4 +728,16 @@ AC_FEM_3D_SELFTEST_CASES = (
                      '- v x force), force_x (mu0 H0^2 / 4 x the cross-section), power (v x force) and the |J| probe '
                      f'at the centre (sigma |-j omega A - v B|); relative tolerance {_BELT_TOLERANCE:g}.'),
         specs=_belt_spec, check=_check_belt),
+    SelfTestCase(
+        name='magnetic_ac_3d_periodic_quarter',
+        label='Magnetic fields AC 3D: quadratic elements on a sector vs the full box',
+        description=(f'CPU, scripted: a quarter ({_QUARTER_CELLS[0]} x {_QUARTER_CELLS[0]} x {_QUARTER_CELLS[1]} Kuhn '
+                     f'cubes of {_QUARTER_CELL * 1e3:g} mm, nodes numbered at random, quadratic edge elements) with '
+                     'periodic_condition 90 deg about z against the full box of its four copies: a conducting block '
+                     f'across the cuts (sigma_dc {_QUARTER_SIGMA:g} S/m), an iron cube and a thin_layer inside the '
+                     f'window off the cuts, H_z on the outer sides at {_QUARTER_FREQUENCY:g} Hz. The B and J phasors '
+                     'per element (turned), energy, eddy_loss and the sheet loss (x 4) agree within '
+                     f'{_QUARTER_TOLERANCE:g} (one discrete problem, two direct solves); some face ties hold two '
+                     'terms.'),
+        specs=lambda: {}, check=_check_periodic_quarter, max_wall_time=120.0),
 )

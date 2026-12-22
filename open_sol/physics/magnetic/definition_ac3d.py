@@ -13,16 +13,19 @@ from .definition_homogenization import impedance_matrix_feature, laminated_core_
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes,
+                                     host_real_lu_bytes)
 from ...core.solve_method import MethodStep
 from ...core.mirror import mirror_faces
 from ...fem.assembly3d import nedelec_stream_bytes
-from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
-                                         coupling_target, element_order, enabled_feature_entities, face_conflicts,
+from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
+                                         build_refusal_issues, conducts, coupling_target, element_order,
+                                         enabled_feature_entities, face_conflicts,
                                          linear_solver_cudss, material_follows_state, mirror_feature_issues,
                                          optional_material_param, reports_model_checks, selected_material_data,
                                          static_permittivity_param, validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.definition_periodic import enabled_periodic
 from ...model.geometry import SHEET_KIND
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
@@ -671,13 +674,30 @@ def bordered_conductor_rows(physics_spec) -> int:
                and feature.params.get('drive') in ('current', 'circuit'))
 
 
+def periodic_litz_issues(vctx, physics_spec) -> list:
+    """Litz windings beside a periodic_condition, both 3D vector-potential types: the build's overridable refusal
+    (NedelecMagnetics3D._check_periodic_homogenization)."""
+    if not enabled_periodic(physics_spec):
+        return []
+    issues = []
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == 'coil' and feature.params.get('winding', 'uniform') == 'litz':
+            issues.extend(build_refusal_issues(
+                vctx.spec, feature_path(physics_spec, feature),
+                'a litz winding beside a periodic_condition: its strand directions need not repeat under the '
+                "periodic map; use winding 'uniform' or model the full geometry"))
+    return issues
+
+
 def _validate_ac_3d(vctx, physics_spec, settings_values):
-    """Mirror planes (nedelec_mirror_issues), at most one external field, face conflicts, scipy, a cusolver_qr node
+    """Mirror planes (nedelec_mirror_issues), litz windings beside a periodic_condition (periodic_litz_issues), at
+    most one external field, face conflicts, scipy, a cusolver_qr node
     (error), the host direct size limits; once per model an info without conductors."""
     path = ('physics', physics_spec.name)
     issues = nedelec_mirror_issues(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME)
     issues.extend(curie_issues(vctx, physics_spec))
     issues.extend(displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_3D_TYPE_NAME, True))
+    issues.extend(periodic_litz_issues(vctx, physics_spec))
     n_external = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'external_field')
     if n_external > 1:
         issues.append(Issue('error', path, f'{n_external} external_field features: at most one per physics'))
@@ -741,6 +761,7 @@ _CSR_COPIES = 5      # complex host CSR copies (solver_ac_fem3d._OperatorParts):
 #                      M(sigma), one's free rows while it is eliminated, the kept free blocks of S and M(sigma) and
 #                      the per-frequency sum (the full ones are freed as they are eliminated: an upper figure)
 _DISPLACEMENT_CSR_COPIES = 1   # displacement_current: M(eps0 eps_dc) and its kept free block (real; upper figure)
+_TIE_INDEX_ARRAYS = 5    # int64 per dof of the periodic ties: union-find parents, roots, root slots, P indices / rows
 _TANGENT_POINTS = 14   # rule points of a small-signal tangent block (upper figure, degree 4): (q, 3, 3) D and P^T D P
 
 
@@ -787,6 +808,11 @@ def _memory_estimate(settings_values, mesh, context):
                   point_values * 3 * 11 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
     fields_item = (f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements)
     built_items += nonlinear_memory_items(settings_values, context, elements, 3)
+    if enabled_periodic(context.physics_spec):
+        # (the reduced blocks: among the CSR copies; quadratic: the second entries of P in cut-face rows not counted)
+        built_items += (('periodic tie map: classes, P and the slot map of P^T K P (host)',
+                         _TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
+                         + (INT64_BYTES + FLOAT64_BYTES) * entries),)
     built_items += displacement_memory_items(settings_values, elements, 3)
     built_items += moving_memory_items_3d(context.physics_spec, elements, entries, order, local)
     if _interior_sheets(context.physics_spec):   # _split_sheets: the split map's own element dofs (one per physics)
@@ -879,6 +905,8 @@ def _time_estimate(settings_values, mesh, context):
         if conductors and settings_values.get(DISPLACEMENT_SETTING) else ()) + (
         ("infinite-element layer: its blocks at a rule 2 degrees higher, once more for the layer's own matrices",)
         if has_infinite_elements(context.physics_spec) else ()) + (
+        ('periodic / sector reduction P^T K P (per operator part and build)',)
+        if enabled_periodic(context.physics_spec) else ()) + (
         ('litz windings: the strand directions (one curl T pass at the coil) and their tensor curl blocks (two '
          'tangent-block calls per winding element and build, beside the assembly)',)
         if any(feature.enabled and feature.type == 'coil' and feature.params.get('winding') == 'litz'
@@ -1044,13 +1072,15 @@ _PHYSICS_DESCRIPTION = (
     'laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the B ellipse per rule point, '
     'field q_core). Outer faces default to magnetic insulation; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
     'faces are model mirror planes (totals, coils and conductors unfolded; parity sectors are refused), and so are '
-    "other physics' mirror planes, with the parity of this physics' face kind there. One complex symmetric LDL^T per "
-    'operator (an LU with a moving conductor), bordered by one row per current- or circuit-driven solid conductor, '
-    'through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); a '
-    'material change recycles the old factor by GMRES. Saturating materials (setting ac_nonlinearity): linear at '
-    'mu_dc by default; effective_curve gives each one the effective permeability of its curve at the local peak |B| '
-    '(fixed point; no harmonics); small_signal linearises about the static field of a magnetostatics_3d physics on '
-    'the same tetrahedra, solved first in the same stationary study (full differential permeability tensor).')
+    "other physics' mirror planes, with the parity of this physics' face kind there. Periodic / antiperiodic "
+    'conditions (periodic_condition) tie opposite faces or sector cuts; totals count every copy. One complex symmetric '
+    'LDL^T per operator (an LU with a moving conductor), bordered by one row per current- or circuit-driven solid '
+    'conductor, through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host '
+    'SuperLU); a material change recycles the old factor by GMRES. Saturating materials (setting ac_nonlinearity): '
+    'linear at mu_dc by default; effective_curve gives each one the effective permeability of its curve at the local '
+    'peak |B| (fixed point; no harmonics); small_signal linearises about the static field of a magnetostatics_3d '
+    'physics on the same tetrahedra, solved first in the same stationary study (full differential permeability '
+    'tensor).')
 _PHYSICS_SUMMARY = ('Alternating magnetic fields with eddy currents in 3D: skin effect, induction losses, coil and '
                     'busbar impedances on tetrahedron meshes.')
 

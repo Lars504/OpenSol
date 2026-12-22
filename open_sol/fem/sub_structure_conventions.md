@@ -424,8 +424,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   boxes: a quarter turn about z with equal x / y cells or a translation pair; a half turn of a face onto itself does
   not, its diagonals flip). Degree-2 pairs are derived from the degree-1 ones (`nedelec_degree_2_ties`: edge ties
   for the constructor, face ties for `attached`; of a half turn of a boundary onto itself one face of each pair); a
-  face that is its own image (it straddles the axis) raises. Its callers: the transient 3D A type; the others refuse
-  degree 2.
+  face that is its own image (it straddles the axis) raises. Its caller: `NedelecMagnetics3D._tie_classes`
+  (both 3D A types).
   `nedelec_edge_pairs` takes
   triangle meshes too (2D Whitney edges); a uniform field held beside tied faces is judged by `uniform_image_misfit`
   (sign R v = v), the one rule of its callers.
