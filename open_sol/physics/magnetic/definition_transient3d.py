@@ -1114,6 +1114,8 @@ def _memory_estimate(settings_values, mesh, context):
                          _TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
                          + (FLOAT64_CSR_ENTRY_BYTES + INT64_BYTES) * entries),)
     if sliding is not None:   # per kept position: P (column, sign per dof) and the P^T K P slot map; the surface split
+        # (quadratic: a second entry of P only for faces whose node order the turn changes, the few at the numbering's
+        # wrap on a polar mesh: not counted)
         kept = positions if cache_positions else 1
         built_items += (('sliding interface: the tie reduction per kept rotor position (P and its P^T K P slot map, '
                          'host) and the surface copies (an upper figure)',
@@ -1316,7 +1318,8 @@ def _time_estimate(settings_values, mesh, context):
                           'model) and the P^T / P vector maps per solve',)
     if sliding is not None:
         not_estimated += ('sliding interface: the tie pattern per new rotor position (a KD-tree match of the surface '
-                          'edges and P^T K P), the surface split and the coil drive-field gradients at the build'
+                          'edges, quadratic also faces, and P^T K P), the surface split and the coil drive-field '
+                          'gradients at the build'
                           + ('; the Maxwell torque per trial position of the dynamic rotor' if turning else ''),)
     if spinning:
         not_estimated += ('dynamic moving conductors: the motion term (and its streamline term) reassembled and its '
@@ -1539,7 +1542,7 @@ _PHYSICS_DESCRIPTION = (
     'backend with nvmath-python, else host SuperLU; LU with moving conductors). Moving conductors (moving_conductor): '
     'prescribed rigid translation or rotation in the Eulerian form J = sigma (E + v x B), for conductors invariant '
     'under their motion, below an element Peclet limit. A rotor of any shape turns at a prescribed speed across a '
-    'sliding interface (sliding_interface: step-locked positions of a structured air-gap surface, linear elements; '
+    'sliding interface (sliding_interface: step-locked positions of a structured air-gap surface; '
     'rotor eddy currents in the rotor frame). Homogenized windings and cores in time: laminated_core (sheet eddy '
     "currents by exact sheet modes on the in-plane axes) and coils with winding 'litz' (proximity effect across and "
     'along the strands and skin effect by auxiliary states). Iron loss as a post-process: feature core_loss '

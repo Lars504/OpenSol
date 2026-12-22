@@ -240,7 +240,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if reduction is None:
             return vector
         if absolute:
-            return np.bincount(reduction.column, np.abs(vector), minlength=reduction.n_reduced)
+            return reduction.restrict_absolute(vector)
         return reduction.restrict(vector)
 
     def _prolong(self, reduced):

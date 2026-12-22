@@ -1207,11 +1207,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (theta / pitch an integer at every step end: speed x time_step a multiple of 60 / N rpm s, initial_angle a multiple of
   the pitch, the study's steps whole time_steps; else an overridable refusal at add / the step: `locked` then takes
   the nearest position, theta stays the true angle, never derive one from the other). Gotchas:
-  - The first build splits the dofs once (every surface edge gets a rotor-side copy, numbered after the edges); the
+  - The first build splits the dofs once (every surface edge gets a rotor-side copy, degree 2: its two dofs and the
+    two of every surface face, numbered after the unsplit dofs: `copies[j]` of dof `origins[j]`); the
     base periodic classes are rebuilt on the split map and each position's ties come from
     `PeriodicConstraints.attached` (copy -> the stator edge under its turned image, orientation sign, the sector's
     wrap sign and its sign per whole sector turned). The free set and the reduced unknown count are the same at every
     position (checked): P changes only the copies' columns, so start values and the BDF history carry over.
+  - Degree-2 ties: a reversed edge image swaps the edge's two dofs (L_lo W, L_hi W) with sign -1; a face's two dofs
+    map by the 2 x 2 matrix of its node permutation (`fem.periodic_constraints.nedelec_face_ties`), whose rows with
+    two entries are the `second` terms of `attached`. On a polar mesh the node order changes only where the turn
+    crosses the angular numbering's wrap. Sectors stay linear (add_periodic_condition refuses degree 2). The torque
+    integrates the linear B on the surface faces (STRESS_DEGREE).
   - Operators are keyed (c0 / dt, position): a linear model with cache_factors keeps one factor per distinct position
     (period / gcd(segments per step, period), + 1 for the restart steps; period N, N_s or 2 N_s) and the position's
     reduction (P plus its
@@ -1223,7 +1229,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   - Mechanical work = the tie reaction R on the surface dofs (rows of K_linear + M_alpha, minus the loads there),
     trapezoid -dA . (R_n + R_n+1) / 2 (exact energy change of a lossless static step); the right-point -dA . R_n+1
     is what closes the step equation, so their difference goes to numerical_dissipation. `<name>_torque` is the
-    Maxwell stress on the surface faces (the mean of both sides' constant element B), `<name>_power` the trapezoid
+    Maxwell stress on the surface faces (the mean of both sides' element B), `<name>_power` the trapezoid
     work / dt: they agree only to the discretisation error.
   - Coils: a drive field T reaching the other side is moved off it by a discrete gradient (`drive_off_side`: T - G
     psi, psi 0 on nodes of natural outer faces): same current and load; refused when T is not curl-free there, psi is
@@ -1255,7 +1261,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     evicted first (`_recurring_operator`: plain LRU over a full cycle would miss at every position). Validation checks
     the corners of the first _CORNER_STEPS steps (`_circuit_issues`), the estimates drop the sub-step item
     (`whole_circuit_steps`).
-  - Refused: quadratic elements, a circuit beside a dynamic rotor (its position loop re-solves the step), external
+  - Refused: a circuit beside a dynamic rotor (its position loop re-solves the step), external
     fields, thin layers / impedance boundaries (one dof split), a moving_conductor in the rotor, mirror planes not
     normal to the axis (a plane
     containing the axis would mirror the spin), a periodic sector about another axis or a

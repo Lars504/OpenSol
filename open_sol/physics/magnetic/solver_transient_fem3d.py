@@ -533,7 +533,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._sliding = None         # SlidingInterface3D (sliding3d), None without
         self._slide_slot = None      # its tie pattern position of the current reduction
         self._slide_reductions = {}  # slot -> MasterSlaveReduction (all kept with cache_factors, else the current one)
-        self._slide_rows = None      # int64 surface dofs (edges and copies) and their rows of K_linear + M_alpha (CSR)
+        # int64 surface dofs (originals, then their copies) and their rows of K_linear + M_alpha (CSR)
+        self._slide_rows = None
         self._slide_matrix = None
         self._slide_bodies = ()      # Lorentz body indices inside the rotor (their totals turned to the lab)
         self._slide_reaction = None  # tie reaction on the surface dofs at the committed step (the trapezoid work)
@@ -1226,7 +1227,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                               initial_angle=0.0, cache_factors=True, motion='prescribed', inertia=None, damping=0.0,
                               load=None, max_iterations=20) -> SlidingInterface3D:
         """Rotor on the masked window elements turning rigidly about axis 'x' / 'y' / 'z' through centre [m] from
-        initial_angle [deg] (sliding3d: the rotor-side copies of the sliding-surface edges tied per rotor position,
+        initial_angle [deg] (sliding3d: the rotor-side copies of the sliding-surface dofs tied per rotor position,
         rotor eddy currents in the rotor frame). The surface (the faces between the rotor and the other solved
         elements) must be meshed with `segments` equal angular segments, initial_angle a multiple of 360 / segments
         deg. motion 'prescribed': at speed [rpm] (right-handed about +axis), step-locked: speed x time_step a multiple
@@ -1238,14 +1239,11 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         one factor per distinct rotor position (prescribed: period / gcd(segments per step, period), + 1 for the
         backward-Euler first step; dynamic: the period + 1; host back ends), else refactorises each step. An external
         circuit beside a prescribed rotor steps with it over whole time_steps (sliding3d header; refused beside a
-        dynamic one and with adaptive_time_step). Linear elements only, one per physics, before the first step; refused
-        at the build: external fields, thin layers / impedance boundaries, a moving conductor in the rotor, mirror
-        planes not normal to the axis, infinite elements touching the rotor, a non-air element at the surface, a coil
-        winding on both sides."""
+        dynamic one and with adaptive_time_step). One per physics, before the first step; refused at the build:
+        external fields, thin layers / impedance boundaries, a moving conductor in the rotor, mirror planes not normal
+        to the axis, infinite elements touching the rotor, a non-air element at the surface, a coil winding on both
+        sides."""
         label = self._label()
-        if self.order != 1:
-            raise ValueError(f"{label}: sliding interface '{name}' needs discretization 'linear' (Nedelec degree 1: "
-                             'its ties are +-1 edge identifications)')
         if self._sliding is not None:
             raise ValueError(f"{label}: one sliding interface per physics ('{self._sliding.name}' exists)")
         if self.n_steps or self._split_done:
@@ -2255,7 +2253,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     # --- sliding interface (sliding3d) -------------------------------------------------
     def _bind_sliding(self) -> None:
         """Every build: the refusals that need no materials; once (the first build): the sliding surface and the
-        rotor-side copies of its edges (self.dofs split: originals keep their numbers), the base periodic classes on
+        rotor-side copies of its dofs (self.dofs split: originals keep their numbers), the base periodic classes on
         the split map, the position pattern and an operator cache of one entry per distinct position (+ one for the
         backward-Euler steps after a start or circuit corner, _recurring_operator); each coil once: its drive field
         moved off the other side (drive_off_side) and its load on the split map."""
@@ -2289,7 +2287,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             window = np.asarray(mesh.window, dtype=np.float64)
             tolerance = MATCH_TOLERANCE * float((window[3:] - window[:3]).max())
             sector = sector_of(self._periodic_conditions, sliding.axis_index, sliding.centre, tolerance, label)
-            split = sliding.bind(mesh, solved, self.dofs.n_dofs, sector, tolerance, label)
+            split = sliding.bind(mesh, solved, self.order, self.dofs.n_dofs, sector, tolerance, label)
             self.dofs = split_dof_map_3d(self.dofs, split)
             self._split_done = True   # the map holds copies now (no second split)
             pairs = ([np.concatenate(parts) for parts in zip(*self._periodic_pairs)] if self._periodic_pairs
@@ -2549,7 +2547,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                                      'surface')
                 bodies.append(len(self.coils) + index)
         self._slide_bodies = tuple(bodies)
-        self._slide_rows = np.concatenate([sliding.edges, sliding.copies])
+        self._slide_rows = np.concatenate([sliding.origins, sliding.copies])
         self._slide_matrix = self._pattern.full(self._curl_data + self._gauge_data)[self._slide_rows]
 
     def _slide_work(self, values, time) -> tuple:

@@ -1,12 +1,16 @@
-"""Rotating sliding interface of magnetic_fields_transient_3d (Nedelec degree 1 on tetrahedra): a rotor (the window
+"""Rotating sliding interface of magnetic_fields_transient_3d (Nedelec degree 1 / 2 on tetrahedra): a rotor (the window
 elements of a domain selection) turned rigidly about an axis at a prescribed speed, joined to the stator across the
 mesh faces between them (the sliding surface). Both sides of the surface are meshed with N equal angular segments, so
-its face pattern repeats under a turn by the pitch 2 pi / N. Every surface edge gets one rotor-side copy (a one-time
-dof split, fem.interface_layers.InterfaceSplit); at rotor position theta = m 2 pi / N (step-locked: theta / pitch is an
-integer at every step end, else refused; core.model_check overridden: m = the nearest one, SlidingInterface3D.locked)
+its face pattern repeats under a turn by the pitch 2 pi / N. Every surface edge (degree 2: its two dofs, and the two of
+every surface face) gets one rotor-side copy (a one-time dof split, fem.interface_layers.InterfaceSplit); at rotor
+position theta = m 2 pi / N (step-locked: theta / pitch is an integer at every step end, else refused;
+core.model_check overridden: m = the nearest one, SlidingInterface3D.locked)
 each copy is tied with its orientation sign to the stator edge it lies on, x_copy = s x_edge
 (fem.periodic_constraints.PeriodicConstraints.attached on the base periodic classes): a per-position permutation P_m
-and the step operator P_m^T K P_m on the fixed assembled pattern (the rotor stiffness is assembled once). A periodic /
+and the step operator P_m^T K P_m on the fixed assembled pattern (the rotor stiffness is assembled once). Degree 2: an
+edge image running from the higher to the lower node swaps the edge's two dofs (L_lo W, L_hi W), x -1; a face's two
+dofs are the image face's through the 2 x 2 matrix of its node order (fem.periodic_constraints.nedelec_face_ties:
+entries 0 / +-1, the identity where the turn keeps the node order), so P_m has rows with two entries. A periodic /
 antiperiodic sector about the axis wraps the copies turned beyond the cut onto its start with the condition's sign, and
 each whole sector the rotor has turned multiplies by that sign: the position pattern repeats after N (full model), N_s
 (periodic sector of N_s segments) or 2 N_s (antiperiodic) segments.
@@ -45,16 +49,19 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ...core.constants import MU0
-from ...fem.assembly3d import rule_values_3d
+from ...fem.assembly3d import point_values_3d, rule_values_3d
 from ...fem.dofs3d import _face_edges
+from ...fem.elements3d import LOCAL_FACES, REFERENCE_VERTICES_3D
 from ...fem.interface_layers import InterfaceSplit
-from ...fem.periodic_constraints import SymmetryMap
+from ...fem.periodic_constraints import SymmetryMap, nedelec_face_ties
+from ...fem.quadrature3d import triangle_face_rule
 from .moving_band import RigidRotor
 
 STEP_LOCK_TOLERANCE = 1e-6     # |theta / pitch - integer| below which a step end is a mesh position
 CURL_FREE_TOLERANCE = 1e-6     # relative residual of G psi = T on a side's edges (drive_off_side)
 AIR_TOLERANCE = 1e-6           # |mu_r - 1| of the air elements at the sliding surface
 WRAP_FRACTION = 1e-6           # x pitch: an image node this far beyond a sector cut wraps to its start
+STRESS_DEGREE = 3              # face rule of the degree-2 torque: lever x B B, each factor linear on a face
 MOTIONS = ('prescribed', 'dynamic')
 OFF_LOCK_CONSEQUENCE = (   # of an overridden step lock (SlidingInterface3D.locked)
     "the field's rotor stands at the mesh position nearest its angle, up to half a segment off, and moves in uneven "
@@ -89,8 +96,10 @@ class SlidingInterface3D:
     mechanics: RigidRotor = None    # the equation of motion (dynamic), None for a prescribed speed
     max_iterations: int = 20
     period: int = 0                 # positions before the tie pattern repeats (bind)
-    copies: np.ndarray = None       # int64 rotor-side copy dofs, copy j of surface edge edges[j]
-    edges: np.ndarray = None        # int64 sorted surface edges (stator-side dofs)
+    copies: np.ndarray = None       # int64 rotor-side copy dofs, copy j of dof origins[j]
+    origins: np.ndarray = None      # int64 stator-side surface dofs (degree 1: the edges; 2: two per edge, per face)
+    edges: np.ndarray = None        # int64 sorted surface edges
+    faces: np.ndarray = None        # int64 sorted surface faces
     touching: np.ndarray = None     # bool per element: has a surface node (must be air)
     rotor: np.ndarray = None        # bool per element: the solved rotor elements
     torque: float = 0.0
@@ -99,7 +108,7 @@ class SlidingInterface3D:
     whole: int = 0
     theta: float = 0.0
     omega: float = 0.0
-    _pairs: dict = field(default_factory=dict)   # slot -> (destination, source, sign)
+    _pairs: dict = field(default_factory=dict)   # slot -> (destination, source, sign, second terms)
 
     def __post_init__(self):
         if self.motion not in MOTIONS:
@@ -192,9 +201,10 @@ class SlidingInterface3D:
         return lab_force, np.cross(self.centre, lab_force) + rotation @ (moment - np.cross(self.centre, force))
 
     # --- binding ------------------------------------------------------------------
-    def bind(self, mesh, solved, n_edges, sector, tolerance, label) -> InterfaceSplit:
-        """Surface, checks and the rotor-side copies of its edges (the InterfaceSplit for split_dof_map_3d; copies
-        numbered n_edges + j): the faces between solved rotor and stator elements, refusing a rotor beside unsolved
+    def bind(self, mesh, solved, order, n_dofs, sector, tolerance, label) -> InterfaceSplit:
+        """Surface, checks and the rotor-side copies of its dofs (the InterfaceSplit for split_dof_map_3d on the
+        unsplit Nedelec map of degree `order` with n_dofs dofs; copies numbered n_dofs + j, degree 2: two per edge, then
+        two per face): the faces between solved rotor and stator elements, refusing a rotor beside unsolved
         elements, rotor and stator touching off the surface, a surface node on the axis; sector: (angle [rad], sign)
         of a periodic sector about the axis (sector_of) or None. Checks the structure (the copies' images under one
         pitch land on surface edges within tolerance [m]). label: the physics label."""
@@ -231,13 +241,22 @@ class SlidingInterface3D:
                              'the stator elsewhere, e.g. along a shaft reaching the stator)')
         self.rotor = rotor
         self.touching = node_mask[mesh.tets].any(axis=1)
-        self.edges = edges
-        self.copies = n_edges + np.arange(edges.size, dtype=np.int64)
+        self.edges, self.faces = edges, faces
+        self._order, self._n_edges = int(order), int(mesh.n_edges)
+        pair = np.arange(2, dtype=np.int64)[None, :]
+        self.origins = edges if order == 1 else np.concatenate(
+            [(2 * edges[:, None] + pair).ravel(), (2 * self._n_edges + 2 * faces[:, None] + pair).ravel()])
+        self.copies = int(n_dofs) + np.arange(self.origins.size, dtype=np.int64)
         self._points = mesh.points
         self._n_points = np.int64(mesh.n_points)
         self._nodes = nodes
         self._edge_nodes = mesh.edges[edges].astype(np.int64)
         self._edge_keys = self._edge_nodes[:, 0] * self._n_points + self._edge_nodes[:, 1]   # ascending
+        if order == 2:
+            self._face_nodes = mesh.faces[faces].astype(np.int64)   # (k, 3) ascending
+            face_keys = self._face_keys(self._face_nodes)
+            self._face_order = np.argsort(face_keys)
+            self._sorted_face_keys = face_keys[self._face_order]
         self._tolerance = float(tolerance)
         from scipy.spatial import cKDTree   # scipy only inside functions
         self._tree = cKDTree(mesh.points[nodes])
@@ -253,12 +272,37 @@ class SlidingInterface3D:
         inward = np.einsum('kc,kc->k', area, middle - mesh.points[mesh.tets[self._rotor_side]].mean(axis=1)) < 0.0
         area[inward] *= -1.0
         self._area, self._lever = area, middle - self.centre
+        # per face the element corners (local nodes) of its nodes (ascending) on both sides
+        local_faces = [np.argmax(mesh.element_faces[side] == faces[:, None], axis=1).astype(np.int64)
+                       for side in (self._rotor_side, self._stator_side)]
+        self._rotor_corners, self._stator_corners = (np.array(LOCAL_FACES)[local] for local in local_faces)
+        if order == 2:   # the levers at the face rule's points
+            self._face_barycentrics, self._face_weights = triangle_face_rule(STRESS_DEGREE)
+            self._lever = np.einsum('qi,kic->kqc', self._face_barycentrics, corners) - self.centre
         position = np.minimum(np.searchsorted(edges, mesh.element_edges[rotor_ids]), edges.size - 1)
         rows, slots = np.nonzero(edges[position] == mesh.element_edges[rotor_ids])
-        return InterfaceSplit(facets=faces, elements=rotor.copy(), order=1, n_entities=int(n_edges),
-                              incidence_elements=rotor_ids[rows].astype(np.int64),
-                              incidence_slots=slots.astype(np.int64),
-                              incidence_copies=position[rows, slots].astype(np.int64), origin=edges, family='nedelec')
+        elements, slots = rotor_ids[rows].astype(np.int64), slots.astype(np.int64)
+        copies = position[rows, slots].astype(np.int64)
+        if order == 2:   # element-local slots: edge e 2 e + s, face f 12 + 2 f + s (fem.elements3d)
+            face_rows = np.arange(faces.size, dtype=np.int64)
+            elements = np.repeat(np.concatenate([elements, self._rotor_side]), 2)
+            slots = (2 * np.concatenate([slots, 6 + local_faces[0]])[:, None] + pair).ravel()
+            copies = (2 * np.concatenate([copies, edges.size + face_rows])[:, None] + pair).ravel()
+        return InterfaceSplit(facets=faces, elements=rotor.copy(), order=int(order), n_entities=int(n_dofs),
+                              incidence_elements=elements, incidence_slots=slots, incidence_copies=copies,
+                              origin=self.origins, family='nedelec')
+
+    def _surface_edges(self, nodes) -> tuple:
+        """(position in edges, bool found) of the edges between node pairs (k, 2), lower node first."""
+        wanted = nodes[:, 0] * self._n_points + nodes[:, 1]
+        found = np.minimum(np.searchsorted(self._edge_keys, wanted), self.edges.size - 1)
+        return found, self._edge_keys[found] == wanted
+
+    def _face_keys(self, nodes) -> np.ndarray:
+        """int64 key of faces by ascending nodes (k, 3) = (surface edge of the first two, third node); -1 without that
+        surface edge."""
+        found, exists = self._surface_edges(nodes[:, :2])
+        return np.where(exists, found * self._n_points + nodes[:, 2], -1)
 
     def _angles(self, points) -> np.ndarray:
         """Angle [rad] in [0, 2 pi) of points (..., 3) about the axis."""
@@ -307,17 +351,13 @@ class SlidingInterface3D:
         return SymmetryMap('rotation', angle=angle, centre=tuple(self.centre), axis=self.axis_index).points(
             points.reshape(-1, 3)).reshape(points.shape)
 
-    def pairs(self, slot, label) -> tuple:
-        """(copy dofs, stator edge dofs, sign) int64 / int64 / float64 of the ties at position `slot` (0 .. period - 1;
-        kept): each copy's edge turned by its whole segments (beyond a sector cut: turned back by the sector angle,
-        x the sector sign; x the sign per whole sector turned) onto the surface edge between its node images, x -1
-        where that image runs from the higher to the lower node. ValueError when an image misses the surface."""
-        kept = self._pairs.get(slot)
-        if kept is not None:
-            return kept
+    def _images(self, nodes, slot, label) -> tuple:
+        """(surface nodes (k, m) under the nodes of surface edges / faces (k, m) turned to position `slot`, sign (k,)):
+        an entity turned beyond a sector cut is turned back by the sector angle, x the sector sign; x the sign per
+        whole sector turned. ValueError when an image misses the surface."""
         steps, turns = divmod(int(slot), self._sector_cells)[::-1]
-        points = self._points[self._edge_nodes]   # (k, 2, 3)
-        sign = np.full(self.edges.size, self._sign ** turns)
+        points = self._points[nodes]   # (k, m, 3)
+        sign = np.full(len(nodes), self._sign ** turns)
         images = self._turned(points, steps * self.pitch)
         if self._sector is not None and steps:
             relative = np.mod(self._angles(images) - self._start + WRAP_FRACTION * self.pitch, 2.0 * math.pi)
@@ -334,21 +374,52 @@ class SlidingInterface3D:
                              "segment (a model mesh with sweep_axis 'z' and polar_segments, the rotor a z cylinder "
                              'at one of its ring radii; scripts: fem.prism_layers.polar_prism_mesh), or check axis, '
                              'centre and segments')
-        ends = self._nodes[nearest].reshape(-1, 2)
-        wanted = np.minimum(ends[:, 0], ends[:, 1]) * self._n_points + np.maximum(ends[:, 0], ends[:, 1])
-        found = np.minimum(np.searchsorted(self._edge_keys, wanted), self.edges.size - 1)
+        return self._nodes[nearest].reshape(nodes.shape), sign
+
+    def pairs(self, slot, label) -> tuple:
+        """(copy dofs, stator dofs, sign, second terms) of the ties at position `slot` (0 .. period - 1; kept), the
+        arguments of PeriodicConstraints.attached: each copy's edge turned by its whole segments (_images) onto the
+        surface edge between its node images, x -1 where that image runs from the higher to the lower node (degree 2:
+        also with the edge's two dofs swapped, L_lo W_lo,hi -> -L_hi W_lo,hi); degree 2: each face onto the face of
+        its node images by nedelec_face_ties (second terms: its rows with two entries; None at degree 1). ValueError
+        when an image misses the surface or its edges / faces."""
+        kept = self._pairs.get(slot)
+        if kept is not None:
+            return kept
+        ends, sign = self._images(self._edge_nodes, slot, label)
+        found, exists = self._surface_edges(np.sort(ends, axis=1))
         distinct = found[~self._end_cut]   # an end-cut edge shares its image with its start-cut copy
-        if (self._edge_keys[found] != wanted).any() or np.unique(distinct).size != distinct.size:
-            raise ValueError(f"{label}: sliding interface '{self.name}': turned by {steps} segments the surface "
-                             'edges do not land on surface edges one to one (the faces of a segment are '
-                             'triangulated differently from its neighbour)')
-        orientation = np.where(ends[:, 0] < ends[:, 1], 1.0, -1.0)
-        kept = self._pairs[slot] = (self.copies, self.edges[found], sign * orientation)
+        if not exists.all() or np.unique(distinct).size != distinct.size:
+            raise ValueError(self._misfit(slot, label, 'edges'))
+        forward = ends[:, 0] < ends[:, 1]
+        sign = sign * np.where(forward, 1.0, -1.0)
+        if self._order == 1:
+            kept = self._pairs[slot] = (self.copies, self.edges[found], sign, None)
+            return kept
+        own = np.where(forward[:, None], [[0, 1]], [[1, 0]])   # the image edge's dof under each of the copy's two
+        sources, signs = (2 * self.edges[found][:, None] + own).ravel(), np.repeat(sign, 2)
+        corners, sign = self._images(self._face_nodes, slot, label)
+        keys = self._face_keys(np.sort(corners, axis=1))
+        place = np.minimum(np.searchsorted(self._sorted_face_keys, keys), self.faces.size - 1)
+        if (self._sorted_face_keys[place] != keys).any() or np.unique(place).size != place.size:
+            raise ValueError(self._misfit(slot, label, 'faces'))
+        base = 2 * self._n_edges + 2 * self.faces[self._face_order[place]][:, None]   # first dof of the image face
+        own, own_sign, two, other, other_sign = nedelec_face_ties(corners)
+        sign = sign[:, None]
+        face_copies = self.copies[2 * self.edges.size:].reshape(-1, 2)
+        second = (face_copies[two], (base + other)[two], (sign * other_sign)[two])
+        kept = self._pairs[slot] = (self.copies, np.concatenate([sources, (base + own).ravel()]),
+                                    np.concatenate([signs, (sign * own_sign).ravel()]), second)
         return kept
+
+    def _misfit(self, slot, label, entities) -> str:
+        return (f"{label}: sliding interface '{self.name}': turned by {int(slot) % self._sector_cells} segments the "
+                f'surface {entities} do not land on surface {entities} one to one (the faces of a segment are '
+                'triangulated differently from its neighbour)')
 
     # --- results ---------------------------------------------------------------------
     def bind_torque(self, dofs) -> None:
-        """The stress elements (both sides of the surface faces) on the split Nedelec-1 dof map: torque_at reads B
+        """The stress elements (both sides of the surface faces) on the split Nedelec dof map: torque_at reads B
         there."""
         self._dofs = dofs
         self._stress_elements, inverse = np.unique(np.concatenate([self._rotor_side, self._stator_side]),
@@ -358,7 +429,10 @@ class SlidingInterface3D:
     def torque_at(self, values) -> float:
         """Torque [N m] about +axis on the drawn rotor of the dof values (n_dofs,) on the bound map: the vacuum Maxwell
         stress (B (B . S) - |B|^2 S / 2) / mu0 on the surface faces (S out of the rotor), the mean of the rotor-side
-        (rotor frame) and stator-side elements' constant B."""
+        (rotor frame) and stator-side elements' B (constant per element; degree 2: linear, integrated exactly by the
+        face rule of STRESS_DEGREE)."""
+        if self._order == 2:
+            return self._linear_field_torque(values)
         _, curls, _ = rule_values_3d(self._dofs, values, self._stress_elements, 1)
         flux = curls[:, 0, :]
         traction = np.zeros_like(self._area)
@@ -367,6 +441,18 @@ class SlidingInterface3D:
             traction += (flux_side * np.einsum('kc,kc->k', flux_side, self._area)[:, None]
                          - 0.5 * np.einsum('kc,kc->k', flux_side, flux_side)[:, None] * self._area)
         return float(np.cross(self._lever, traction)[:, self.axis_index].sum()) / (2.0 * MU0)
+
+    def _linear_field_torque(self, values) -> float:
+        """torque_at of degree-2 elements: B at the face rule points interpolated from its values at the element
+        corners (curls of affine degree-2 elements are linear)."""
+        _, corner_flux = point_values_3d(self._dofs, values, self._stress_elements, REFERENCE_VERTICES_3D)  # (m, 4, 3)
+        traction = np.zeros_like(self._lever)   # (k, q, 3)
+        for rows, corners in ((self._rotor_rows, self._rotor_corners), (self._stator_rows, self._stator_corners)):
+            flux = np.einsum('qi,kic->kqc', self._face_barycentrics, corner_flux[rows[:, None], corners])
+            traction += (flux * np.einsum('kqc,kc->kq', flux, self._area)[..., None]
+                         - 0.5 * np.einsum('kqc,kqc->kq', flux, flux)[..., None] * self._area[:, None, :])
+        moment = np.cross(self._lever, traction)[..., self.axis_index]
+        return float((moment @ self._face_weights).sum()) / (2.0 * MU0)
 
     def commit(self, time, dt, whole, theta, omega) -> None:
         """Accept the step ending at `time`: the field's mesh position, the mechanical angle [rad] and speed [rad/s]

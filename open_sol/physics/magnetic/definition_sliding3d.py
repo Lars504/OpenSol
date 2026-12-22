@@ -66,8 +66,9 @@ _DESCRIPTION = (
     'of 360 / segments deg; every step a whole time_step); otherwise refused, or with the solver setting model_check '
     "'warning' the field takes the mesh position nearest the angle at each step end (torque and induced voltage then "
     "ripple with that rounding). At each position the rotor-side surface edges are tied to "
-    'the stator edges they lie on (a permutation of the edge dofs with orientation signs; a periodic / antiperiodic '
-    'sector about the same axis wraps them with its sign): the rotor stiffness is assembled once, a linear model keeps '
+    'the stator edges they lie on (a permutation of the edge dofs with orientation signs; quadratic elements: also the '
+    'surface faces, by a 2 x 2 map of their two dofs; linear elements in a periodic / antiperiodic '
+    'sector about the same axis: wrapped with its sign): the rotor stiffness is assembled once, a linear model keeps '
     'one factorisation per distinct position (cache_factors; period / gcd(segments per step, period) positions, the '
     'period N, N_s or 2 N_s for a full model, a periodic or an antiperiodic sector of N_s segments), a saturating one '
     'refactorises per Newton iteration as without. Rotor eddy currents are computed in the rotor frame (Lagrangian: J '
@@ -85,7 +86,7 @@ _DESCRIPTION = (
     'voltage-controlled switch may not cross its threshold inside a step (refused; with model_check '
     "'warning' each takes effect at the step end, up to one time_step off); adaptive_time_step is refused, and a step "
     'whose Newton iteration fails stops the run (it cannot be shortened); at 0 rpm none of this applies. Refused: '
-    'discretization quadratic, a second sliding interface, external fields, thin layers / impedance boundaries, a '
+    'a second sliding interface, external fields, thin layers / impedance boundaries, a '
     'moving_conductor in the rotor, mirror planes containing the axis (only planes normal to it), infinite elements '
     'touching the rotor. Motion '
     "'dynamic': J d omega/dt = T_em - T_load(t, omega, theta) - b omega (backward Euler, the planar moving_band's "
@@ -138,16 +139,13 @@ def _whole(value) -> bool:
 
 
 def _validate_sliding(vctx, physics_spec, feature_spec, values):
-    """Errors: quadratic elements, a second sliding interface, the refused features, an external circuit that cannot
-    step with the rotor (_circuit_issues), a prescribed rotor that is not step-locked (literal values) or an initial
-    angle off the mesh positions (both overridable), a dynamic rotor's load_torque, mirror planes containing the axis,
-    a moving_conductor sharing an object with the rotor."""
+    """Errors: a second sliding interface, the refused features, an external circuit that cannot step with the rotor
+    (_circuit_issues), a prescribed rotor that is not step-locked (literal values) or an initial angle off the mesh
+    positions (both overridable), a dynamic rotor's load_torque, mirror planes containing the axis, a moving_conductor
+    sharing an object with the rotor."""
     path = feature_path(physics_spec, feature_spec)
     settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
     issues = []
-    if settings.get('discretization', 'quadratic') != 'linear':
-        issues.append(Issue('error', path, "a sliding interface needs discretization 'linear' (Nedelec degree 1: its "
-                                           'ties identify edge dofs by +-1)'))
     sliding = [feature for feature in physics_spec.features if feature.enabled and feature.type == SLIDING_FEATURE]
     if len(sliding) > 1 and sliding[0].name != feature_spec.name:
         issues.append(Issue('error', path, f"one sliding interface per physics ('{sliding[0].name}' exists)"))

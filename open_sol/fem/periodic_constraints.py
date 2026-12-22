@@ -4,12 +4,15 @@ boundaries (Lagrange dof points; Nedelec-1 edges of tetrahedra / triangles with 
 master-slave elimination x = P x_r: PeriodicConstraints ties every dof to +-1 x its class root (x_dst = sign x_src per
 pair: periodic +1, antiperiodic -1; a class forced to x = -x is zero), propagates fixed values through the classes,
 restricts them to a subset numbering (an assembly's active dofs) and gives the MasterSlaveReduction of a free set
-(pattern-stable P^T K P, P^T r, P y, the column of a dof); electrode_pairs: +1 ties of equipotential electrodes
-(floating conductors); uniform_image_misfit: whether a uniform field is its own image. Host numpy, scipy inside
-functions."""
+(pattern-stable P^T K P, P^T r, P y, the column of a dof); nedelec_face_ties: the 2 x 2 tie of a face's two degree-2
+Nedelec dofs under a map, whose rows with two entries go to `attached` as second terms; electrode_pairs: +1 ties of
+equipotential electrodes (floating conductors); uniform_image_misfit: whether a uniform field is its own image. Host
+numpy, scipy inside functions."""
 # P has one entry +-1 per row (every free dof stands for its class root), so P^T K P is a scatter of K's entries onto
 # the root pairs with the signs s_i s_j: no sparse products, symmetric for symmetric K, explicit zeros kept (the slot
 # map is kept per input pattern, so a re-assembly on one pattern gives one reduced pattern: cuDSS plan reuse).
+# Rows with a second term (degree-2 Nedelec face dofs, `attached`) add their entries in a short second scatter over the
+# matrix entries they touch; without them nothing changes.
 import math
 from dataclasses import dataclass
 
@@ -179,11 +182,28 @@ def nedelec_edge_pairs(mesh, source_edges, destination_edges, symmetry, toleranc
     return found.astype(np.int64), source_edges, orientation
 
 
+def nedelec_face_ties(images) -> tuple:
+    """Tie of the two degree-2 Nedelec dofs of a face onto its image face under a rigid map: images (k, 3) the image
+    nodes of each face's ascending nodes (a, b, c), the image face's own dofs (fem.elements3d: L_a W_bc, L_b W_ca) named
+    by its ascending nodes. Returns int64 / float64 / bool (k, 2) arrays, row slot i of the source face: (slot, sign,
+    two, second_slot, second_sign): x_i = sign x'_slot (+ second_sign x'_second_slot where `two`)."""
+    # F_i = L_i W_(i+1)(i+2) cyclic over the three nodes, F_0 + F_1 + F_2 = 0. The map carries F_i to e F'_r(i), r(i)
+    # the rank of node i's image among the image nodes and e = +-1 the parity of r (an odd r reverses W). With
+    # F'_2 = -F'_0 - F'_1 the traces agree when x_i = e ([r(i) = j] - [r(2) = j]) x'_j summed over j = 0, 1.
+    rank = np.argsort(np.argsort(np.asarray(images, dtype=np.int64), axis=1), axis=1)
+    parity = np.sign((rank[:, 1] - rank[:, 0]) * (rank[:, 2] - rank[:, 0]) * (rank[:, 2] - rank[:, 1]))
+    parity = np.broadcast_to(parity[:, None].astype(np.float64), (len(rank), 2))
+    own, last = rank[:, :2], np.broadcast_to(rank[:, 2:], (len(rank), 2))
+    direct = own < 2
+    return np.where(direct, own, last), np.where(direct, parity, -parity), direct & (last < 2), last, -parity
+
+
 class PeriodicConstraints:
     """Classes of dofs tied by pairs x_dst = sign x_src (union-find with parities, built once per pair set): every tied
     dof = sign_of x its class root; a class whose pairs force x = -x (an antiperiodic dof on a rotation axis, a corner
     of two antiperiodic pairs) is zero. propagate() fixes whole classes from their fixed members, reduction(free) gives
-    the master-slave elimination of the remaining free dofs."""
+    the master-slave elimination of the remaining free dofs. Dofs attached with a second term (attached) are +-1 x
+    their class root + weight x a second free root."""
 
     def __init__(self, n_dofs, destination, source, sign, label=lambda: 'periodic constraints'):
         self.n_dofs = int(n_dofs)
@@ -234,6 +254,7 @@ class PeriodicConstraints:
         self._root_full[tied] = roots
         self._sign_full = np.ones(self.n_dofs)
         self._sign_full[tied] = signs
+        self._second = None      # (destination, source, weight) second terms of attached dofs, None without
         self._reduction = None   # (free, MasterSlaveReduction) of the last reduction() call
 
     @property
@@ -283,6 +304,9 @@ class PeriodicConstraints:
         the active-element map of an assembly): each class keeps its members in the subset, tied to the lowest of them
         with their relative sign (so a class stays tied through members outside the subset), a zero class stays
         zero."""
+        if self._second is not None:
+            raise ValueError(f'{self.label()}: constraints with second terms (degree-2 Nedelec face ties) have no '
+                             'subset numbering')
         ids = np.asarray(ids, dtype=np.int64)
         if ids.ndim != 1 or (ids.size > 1 and not (np.diff(ids) > 0).all()):
             raise ValueError(f'{self.label()}: restricted needs sorted unique subset ids')
@@ -301,11 +325,13 @@ class PeriodicConstraints:
         sign = np.concatenate([signs[members] * signs[head[members]], -np.ones(zero_heads.size)])
         return PeriodicConstraints(ids.size, destination, source, sign, label=self.label)
 
-    def attached(self, destination, source, sign) -> 'PeriodicConstraints':
+    def attached(self, destination, source, sign, second=None) -> 'PeriodicConstraints':
         """New constraints: these classes plus dofs x_dst = sign x_src joined to the class of each src, vectorised (no
         union-find pass: a per-position re-tie, e.g. the rotor-side copies of a sliding interface onto stator edges,
         physics/magnetic/sliding3d). Each destination must be untied here, given once and no source; the new object
-        starts without a kept reduction."""
+        starts without a kept reduction. second: (dst, src, weight) of further terms x_dst += weight x_src, at most one
+        per destination (nedelec_face_ties); those dofs and their sources must stay free (reduction raises
+        otherwise)."""
         destination = np.asarray(destination, dtype=np.int64).ravel()
         source = np.asarray(source, dtype=np.int64).ravel()
         sign = np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)
@@ -319,6 +345,17 @@ class PeriodicConstraints:
         if (np.unique(destination).size != destination.size or np.isin(destination, self.tied).any()
                 or np.isin(destination, source).any()):
             raise ValueError(f'{self.label()}: attached destinations must be distinct, untied and no source')
+        if self._second is not None:
+            raise ValueError(f'{self.label()}: attach to the base constraints, not to ones with second terms')
+        if second is not None:
+            rows, others, weight = (np.asarray(part).ravel() for part in second)
+            if not rows.size == others.size == weight.size:
+                raise ValueError(f'{self.label()}: second terms need one source and weight per destination')
+            if (np.unique(rows).size != rows.size or not np.isin(rows, destination).all()
+                    or np.isin(others, destination).any()):
+                raise ValueError(f'{self.label()}: second terms need distinct attached destinations and sources that '
+                                 'are not attached')
+            second = (rows.astype(np.int64), others.astype(np.int64), weight.astype(np.float64)) if rows.size else None
         root_full, sign_full = self._root_full.copy(), self._sign_full.copy()
         zero_full = np.zeros(self.n_dofs, dtype=bool)
         zero_full[self.tied[self.zero_of]] = True
@@ -332,6 +369,7 @@ class PeriodicConstraints:
         constraints.sign_of = sign_full[constraints.tied]
         constraints.zero_of = zero_full[constraints.tied]
         constraints._root_full, constraints._sign_full = root_full, sign_full
+        constraints._second = second
         constraints._reduction = None
         return constraints
 
@@ -353,7 +391,18 @@ class PeriodicConstraints:
         if zero_free.any():
             raise ValueError(f'{self.label()}: {int(zero_free.sum())} dofs of a zero (antiperiodic) class are free: '
                              'propagate the fixed values first')
-        reduction = MasterSlaveReduction(free, column.astype(np.int64), self._sign_full[free], position, self.label)
+        second = None
+        if self._second is not None:
+            destination, source, weight = self._second
+            roots = self._root_full[source]
+            rows = np.minimum(np.searchsorted(free, destination), max(free.size - 1, 0))
+            columns = np.minimum(np.searchsorted(masters, roots), max(masters.size - 1, 0))
+            if not free.size or (free[rows] != destination).any() or (masters[columns] != roots).any():
+                raise ValueError(f'{self.label()}: a dof tied to two others (a degree-2 Nedelec face dof), or one of '
+                                 'those, is not free (fixed or inactive)')
+            second = (rows, columns, weight * self._sign_full[source])
+        reduction = MasterSlaveReduction(free, column.astype(np.int64), self._sign_full[free], position, self.label,
+                                         second)
         self._reduction = (free.copy(), reduction)
         return reduction
 
@@ -361,9 +410,10 @@ class PeriodicConstraints:
 class MasterSlaveReduction:
     """x_free = P y on a free set: each free dof = sign x its column (class root) y[column]; master[c] the position in
     the free set of column c's root. reduce(K_ff) = P^T K_ff P (pattern kept per input pattern), restrict(r) = P^T r,
-    prolong(y) = P y, masters(x) = the root values of a free vector."""
+    prolong(y) = P y, masters(x) = the root values of a free vector. second: (rows, columns, weights) of a second entry
+    in some rows of P (at most one per row; PeriodicConstraints.attached), None: one entry per row."""
 
-    def __init__(self, free, column, sign, master, label):
+    def __init__(self, free, column, sign, master, label, second=None):
         self.free = free
         self.column = column
         self.sign = np.asarray(sign, dtype=np.float64)
@@ -371,14 +421,38 @@ class MasterSlaveReduction:
         self.label = label
         self.n_free = int(free.size)
         self.n_reduced = int(self.master.size)
-        self._pattern = None   # (indptr, indices of the input, slot per entry, weights, reduced indptr / indices)
+        self.second = second
+        # (indptr, indices of the input, slot per entry, weights, reduced indptr / indices, the second terms' (slot,
+        # input entry, weight) or None)
+        self._pattern = None
 
     @property
     def prolongation(self):
-        """Host CSR P (n_free, n_reduced) of +-1 entries."""
+        """Host CSR P (n_free, n_reduced) of +-1 entries (and the second terms' weights)."""
         import scipy.sparse
-        return scipy.sparse.csr_matrix((self.sign, (np.arange(self.n_free), self.column)),
-                                       shape=(self.n_free, self.n_reduced))
+        values, rows, columns = self.sign, np.arange(self.n_free), self.column
+        if self.second is not None:
+            values = np.concatenate([values, self.second[2]])
+            rows, columns = np.concatenate([rows, self.second[0]]), np.concatenate([columns, self.second[1]])
+        return scipy.sparse.csr_matrix((values, (rows, columns)), shape=(self.n_free, self.n_reduced))
+
+    def _second_entries(self, rows, columns) -> tuple:
+        """(keys, input entries, weights) of the P^T K P contributions with a second term on the row, on the column and
+        on both sides, for the input entries (rows, columns); key = reduced row x n_reduced + reduced column."""
+        second_rows, second_columns, second_weights = self.second
+        term = np.full(self.n_free, -1, dtype=np.int64)
+        term[second_rows] = np.arange(second_rows.size)
+        left, right = term[rows], term[columns]
+        on_row, on_column = np.flatnonzero(left >= 0), np.flatnonzero(right >= 0)
+        both = on_row[right[on_row] >= 0]
+        n_reduced = np.int64(self.n_reduced)
+        keys = np.concatenate([second_columns[left[on_row]] * n_reduced + self.column[columns[on_row]],
+                               self.column[rows[on_column]] * n_reduced + second_columns[right[on_column]],
+                               second_columns[left[both]] * n_reduced + second_columns[right[both]]])
+        weights = np.concatenate([second_weights[left[on_row]] * self.sign[columns[on_row]],
+                                  self.sign[rows[on_column]] * second_weights[right[on_column]],
+                                  second_weights[left[both]] * second_weights[right[both]]])
+        return keys, np.concatenate([on_row, on_column, both]), weights
 
     def reduce(self, matrix):
         """Canonical CSR P^T K P (n_reduced square) of a host CSR K on the free set (real or complex): entries
@@ -394,19 +468,28 @@ class MasterSlaveReduction:
             columns = matrix.indices.astype(np.int64)
             n_reduced = np.int64(self.n_reduced)
             keys = self.column[rows] * n_reduced + self.column[columns]
+            if self.second is not None:
+                further_keys, entries, further_weights = self._second_entries(rows, columns)
+                keys = np.concatenate([keys, further_keys])
             unique, slot = np.unique(keys, return_inverse=True)
+            slot = slot.ravel()
             indptr = np.zeros(self.n_reduced + 1, dtype=np.int64)
             np.cumsum(np.bincount(unique // n_reduced, minlength=self.n_reduced), out=indptr[1:])
-            kept = self._pattern = (matrix.indptr, matrix.indices, slot.ravel(),
-                                    self.sign[rows] * self.sign[columns], indptr, (unique % n_reduced).astype(np.int64))
-        _, _, slot, weights, indptr, indices = kept
+            further = None if self.second is None else (slot[rows.size:], entries, further_weights)
+            kept = self._pattern = (matrix.indptr, matrix.indices, slot[:rows.size],
+                                    self.sign[rows] * self.sign[columns], indptr, (unique % n_reduced).astype(np.int64),
+                                    further)
+        _, _, slot, weights, indptr, indices, further = kept
         count = indices.size
+
+        def gathered(part):
+            values = np.bincount(slot, weights * part, minlength=count)
+            if further is not None:
+                values += np.bincount(further[0], further[2] * part[further[1]], minlength=count)
+            return values
+
         data = matrix.data
-        if np.iscomplexobj(data):
-            values = (np.bincount(slot, weights * data.real, minlength=count)
-                      + 1j * np.bincount(slot, weights * data.imag, minlength=count))
-        else:
-            values = np.bincount(slot, weights * data, minlength=count)
+        values = gathered(data.real) + 1j * gathered(data.imag) if np.iscomplexobj(data) else gathered(data)
         return csr_matrix((values, indices.copy(), indptr.copy()), shape=(self.n_reduced, self.n_reduced))
 
     def reduce_rows(self, matrix):
@@ -418,17 +501,36 @@ class MasterSlaveReduction:
         vector = np.asarray(vector)
         weighted = self.sign * vector
         if np.iscomplexobj(weighted):
-            return (np.bincount(self.column, weighted.real, minlength=self.n_reduced)
-                    + 1j * np.bincount(self.column, weighted.imag, minlength=self.n_reduced))
-        return np.bincount(self.column, weighted, minlength=self.n_reduced)
+            result = (np.bincount(self.column, weighted.real, minlength=self.n_reduced)
+                      + 1j * np.bincount(self.column, weighted.imag, minlength=self.n_reduced))
+        else:
+            result = np.bincount(self.column, weighted, minlength=self.n_reduced)
+        if self.second is not None:
+            rows, columns, weights = self.second
+            np.add.at(result, columns, weights * vector[rows])
+        return result
+
+    def restrict_absolute(self, vector) -> np.ndarray:
+        """|P|^T |r|: per column the sum of its members' magnitudes (a bound of |P^T r|)."""
+        magnitude = np.abs(vector)
+        result = np.bincount(self.column, magnitude, minlength=self.n_reduced)
+        if self.second is not None:
+            rows, columns, weights = self.second
+            np.add.at(result, columns, np.abs(weights) * magnitude[rows])
+        return result
 
     def any_rows(self, mask) -> np.ndarray:
         """Bool (n_reduced,): a column with a True member of a free-set mask (anchored rows of the reduced system)."""
-        return np.bincount(self.column, np.asarray(mask, dtype=np.float64), minlength=self.n_reduced) > 0.0
+        return self.restrict_absolute(np.asarray(mask, dtype=np.float64)) > 0.0
 
     def prolong(self, reduced) -> np.ndarray:
         """P y: the free-set vector of reduced values (real or complex)."""
-        return self.sign * np.asarray(reduced)[self.column]
+        reduced = np.asarray(reduced)
+        values = self.sign * reduced[self.column]
+        if self.second is not None:
+            rows, columns, weights = self.second
+            values[rows] += weights * reduced[columns]   # (one second term per row)
+        return values
 
     def masters(self, vector) -> np.ndarray:
         """The reduced vector of a free-set vector's root values (a start value of an iterative solve)."""
@@ -448,6 +550,8 @@ class MasterSlaveReduction:
         if missing:
             raise ValueError(f'{self.label()}: column_of needs free dofs; {missing} of the {dofs.size} given dofs are '
                              'fixed, inactive or out of range')
+        if self.second is not None and np.isin(position, self.second[0]).any():
+            raise ValueError(f'{self.label()}: column_of a dof tied to two others (it has no single column)')
         return self.column[position]
 
 

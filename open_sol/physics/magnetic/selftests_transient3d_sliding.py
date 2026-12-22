@@ -1,7 +1,8 @@
 """Self-tests of the rotating sliding interface of magnetic_fields_transient_3d (sliding3d, add_sliding_interface):
 a structured polar slab (fem.prism_layers.polar_prism_mesh, one z layer, insulation on z_lo / z_hi so A = A_z z: a
 2D field) inside an ideal-iron cylinder (the bare outer faces: n x H = 0), the rotor the elements inside the sliding
-radius, linear elements with backward Euler (no conductor: every step is the static field of its rotor position).
+radius, linear elements (one quadratic case) with backward Euler (no conductor: every step is the static field of its
+rotor position).
 - A uniformly magnetised PM rotor (remanence along x, mu_r 1): A_z = (B_r a^2 / 2)(r / R^2 + 1 / r) sin(phi - theta)
   outside the magnet; the stator field at step m is the first step's turned by (m - 1) pitches (the mesh is invariant:
   round-off), the rotor's (rotor axes) is unchanged, the stator field matches the closed form, the energy stays, the
@@ -10,6 +11,10 @@ radius, linear elements with backward Euler (no conductor: every step is the sta
   its signs).
 - Rotor magnet plus a stator magnet ring [R1, R2] along x: the uniform B_s = B_rs (R2^2 - R1^2) / (2 R^2) in the bore
   turns the rotor by T = -pi a^2 L (B_rr / mu0) B_s sin theta: the Maxwell-stress torque and the tie work against it.
+- Quadratic elements on a coarser slab (16 cells): the same rotor and ring after two steps against one solve of the
+  un-split mesh (no sliding interface) with the magnetisation turned by the rotor angle: the stator B and the rotor B
+  turned to the lab agree to round-off only if every edge and face dof tie is right (across the angular numbering's
+  wrap the turn reverses edges and permutes face nodes); torque, tie work and balance as above.
 - The same rotor and ring with motion 'dynamic' (a pendulum J theta'' = -A sin theta from 45 deg at rest): the field's
   mesh position within half a pitch of the integrated angle, each step's speed change against the closed-form torque
   near the integrated angle, the swing towards 0 and the field balance.
@@ -51,6 +56,10 @@ _TORQUE_TOLERANCE = 0.1                 # x the torque amplitude: the face stres
 _WORK_TOLERANCE = 0.1                   # tie work against the closed-form integral of the torque
 _BALANCE_TOLERANCE = 1e-7               # |energy_balance_error| / energy
 _STATIC_WORK = 1e-6                     # |mechanical_energy| / energy of the lone rotor (gauge energy share)
+# quadratic elements: 16 cells, 45 deg + two segments = 90 deg (a float32 remanence turned exactly)
+_QUADRATIC_RADII = tuple(value * _MM for value in (0.0, 10.0, 14.0, 18.0, 22.0, 25.0))
+_QUADRATIC_SEGMENTS = 16
+_UNSPLIT_TOLERANCE = 1e-7               # re-tied against un-split B: one discrete problem, two direct solves
 _INERTIA = 3e-6                         # kg m^2: the pendulum swings ~3 pitches in _STEPS steps from 45 deg
 # machine outputs: 24 cells (three coils 8 cells = 120 deg apart, sides 6 cells = 90 deg apart), three segments per step
 _MACHINE_SEGMENTS = 24
@@ -105,8 +114,10 @@ def _diagonal(mesh) -> float:
     return float(np.linalg.norm(window[3:] - window[:3]))
 
 
-def _physics(mesh, properties, half=False, segments=_SEGMENTS, speed=_SPEED, initial_angle=0.0, gauge_window=None):
-    """An unfinalised MagneticTransientFEMPhysics3D with the rotor (centroids inside the sliding radius).
+def _physics(mesh, properties, half=False, segments=_SEGMENTS, speed=_SPEED, initial_angle=0.0, gauge_window=None,
+             discretization='linear', sliding=True):
+    """An unfinalised MagneticTransientFEMPhysics3D with the rotor (centroids inside the sliding radius; sliding
+    False: none, the plain mesh).
     gauge_window: a mesh whose window diagonal L sets the gauge mass (alpha ~ gauge / L^2; default this mesh's), so
     the half model's B matches the full one's to round-off."""
     from ...fem.domain3d import TetrahedronDomain
@@ -114,16 +125,17 @@ def _physics(mesh, properties, half=False, segments=_SEGMENTS, speed=_SPEED, ini
     from .solver_transient_fem3d import DEFAULT_GAUGE, MagneticTransientFEMPhysics3D
     domain = TetrahedronDomain(mesh, backend='cpu')
     gauge = DEFAULT_GAUGE * (1.0 if gauge_window is None else (_diagonal(mesh) / _diagonal(gauge_window)) ** 2)
-    physics = MagneticTransientFEMPhysics3D(domain, _STEP, discretization='linear', time_scheme='backward_euler',
-                                            gauge_regularization=gauge)
+    physics = MagneticTransientFEMPhysics3D(domain, _STEP, discretization=discretization,
+                                            time_scheme='backward_euler', gauge_regularization=gauge)
     _assign(domain, properties)
     if half:
         physics.add_periodic_condition(periodic_condition(
             'half', ['y_lo'], {'source_face': 'y_lo', 'periodicity': 'antiperiodic', 'transform': 'rotation',
                                'sector_angle': 180.0, 'axis': 'z', 'centre_x': 0.0, 'centre_y': 0.0, 'centre_z': 0.0},
             mesh.window))
-    rotor = _polar(mesh.centroids())[0] < _SLIDING
-    physics.add_sliding_interface('rotor', rotor, 'z', (0.0, 0.0, 0.0), segments, speed, initial_angle)
+    if sliding:
+        rotor = _polar(mesh.centroids())[0] < _SLIDING
+        physics.add_sliding_interface('rotor', rotor, 'z', (0.0, 0.0, 0.0), segments, speed, initial_angle)
     return physics
 
 
@@ -230,6 +242,44 @@ def _check_torque(_):
     energy = records[-1][1]['energy']
     checks.add_error('balance', abs(records[-1][1]['energy_balance_error']) / abs(energy), _BALANCE_TOLERANCE)
     return checks.result(torque_amplitude=amplitude, torques=[scalars['rotor_torque'] for _, scalars in records])
+
+
+def _check_quadratic(_):
+    """Case C on quadratic elements: the turned rotor against the un-split mesh with the turned magnetisation."""
+    from ...fem.prism_layers import polar_prism_mesh
+    mesh = polar_prism_mesh(_QUADRATIC_RADII, _QUADRATIC_SEGMENTS, (0.0, _HEIGHT))
+    properties = _properties(mesh, ring=True)
+    pitch = 2.0 * math.pi / _QUADRATIC_SEGMENTS
+    records = _run(_physics(mesh, properties, segments=_QUADRATIC_SEGMENTS, initial_angle=45.0,
+                            speed=60.0 / (_QUADRATIC_SEGMENTS * _STEP), discretization='quadratic'), steps=2)
+    centroids = mesh.centroids()
+    radius = _polar(centroids)[0]
+    magnet, rotor = radius < _MAGNET, radius < _SLIDING
+    turned = dict(properties, remanence_x=np.where(magnet, 0.0, properties['remanence_x']).astype(np.float32),
+                  remanence_y=np.where(magnet, _REMANENCE, 0.0).astype(np.float32))   # the rotor at 90 deg
+    [(reference, _)] = _run(_physics(mesh, turned, discretization='quadratic', sliding=False), steps=1)
+    angles = [0.25 * math.pi + step * pitch for step in (1, 2)]
+    flux, scalars = records[-1]
+    scale = float(np.abs(reference).max())
+    image = _match(_turned(centroids[rotor], angles[1]), centroids)
+    checks = SubChecks()
+    checks.add_error('stator_field_unsplit', float(np.abs(flux[~rotor] - reference[~rotor]).max()) / scale,
+                     _UNSPLIT_TOLERANCE)
+    checks.add_error('rotor_field_unsplit', float(np.abs(_turned(flux[rotor], angles[1]) - reference[image]).max())
+                     / scale, _UNSPLIT_TOLERANCE)
+    # case C's closed form with the magnet's polygon area (the ring's and the outer cylinder's shares cancel in B_s)
+    area = 0.5 * _QUADRATIC_SEGMENTS * _MAGNET ** 2 * math.sin(pitch)
+    bore = _RING_REMANENCE * (_RING[1] ** 2 - _RING[0] ** 2) / (2.0 * _OUTER ** 2)
+    amplitude = area * _HEIGHT * _REMANENCE / MU0 * bore   # T = -amplitude sin theta
+    worst = max(abs(values['rotor_torque'] + amplitude * math.sin(theta)) / amplitude
+                for (_, values), theta in zip(records, angles))
+    checks.add_error('maxwell_torque', worst, _TORQUE_TOLERANCE)
+    work = scalars['mechanical_energy'] - records[0][1]['mechanical_energy']
+    expected = amplitude * (math.cos(angles[1]) - math.cos(angles[0]))   # int T dtheta
+    checks.add_error('tie_work', abs(work - expected) / abs(expected), _WORK_TOLERANCE, work=work, expected=expected)
+    checks.add_error('balance', abs(scalars['energy_balance_error']) / abs(scalars['energy']), _BALANCE_TOLERANCE)
+    return checks.result(torque_amplitude=amplitude, torques=[values['rotor_torque'] for _, values in records],
+                         elements=int(mesh.n_elements))
 
 
 def _check_drive_and_refusals(_):
@@ -480,6 +530,19 @@ TRANSIENT_3D_SLIDING_CASES = (
             f'B_rs (R2^2 - R1^2) / (2 R^2); the Maxwell-stress torque per step ({_TORQUE_TOLERANCE:g} of its '
             f'amplitude), the tie work of steps 2-3 against int T dtheta ({_WORK_TOLERANCE:g}), the balance. {_NOTE}'),
         specs=lambda: {}, check=_check_torque, max_wall_time=120.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_quadratic',
+        label='Magnetic fields transient 3D: sliding interface on quadratic elements against the un-split mesh',
+        description=(
+            f'CPU, scripted: the PM rotor and stator ring of the torque case on quadratic elements ('
+            f'{_QUADRATIC_SEGMENTS} angular cells, radii ' + ', '.join(f'{value / _MM:g}' for value in _QUADRATIC_RADII)
+            + f' mm, one {_HEIGHT / _MM:g} mm layer) after two segments from 45 deg: the stator B and the rotor B '
+            f'turned to the lab equal one solve without a sliding interface, its magnet magnetised at the rotor angle '
+            f'({_UNSPLIT_TOLERANCE:g} of max |B|: every edge and face dof tie, also where the turn permutes the '
+            f'nodes); the Maxwell-stress torque per step and the tie work of step 2 against the closed form with the '
+            f'magnet\'s polygon area ({_TORQUE_TOLERANCE:g}, {_WORK_TOLERANCE:g}), the balance '
+            f'({_BALANCE_TOLERANCE:g}). Backward Euler, insulation on z, the outer cylinder an ideal iron boundary.'),
+        specs=lambda: {}, check=_check_quadratic, max_wall_time=60.0),
     SelfTestCase(
         name='magnetic_transient_3d_sliding_dynamic',
         label='Magnetic fields transient 3D: dynamic sliding rotor swinging in a stator magnet field',
