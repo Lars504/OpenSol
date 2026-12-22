@@ -1360,6 +1360,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             if coil.name in self._conductor_drives:
                 drive[coil.elements] = self._conductor_drives[coil.name]
         flux = quadrature_flux_density(blocks, self._potential)
+        if system.infinite is not None and system.external_field is not None:
+            # the layer's unknown is total next to the inner surface: its field (energy only) is that of A - g
+            scattered = self._potential - system.background_lift()
+            flux = [quadrature_flux_density([block], scattered)[0] if system.infinite.layer[block.elements].all()
+                    else values for block, values in zip(blocks, flux)]
         point_potential = quadrature_values(blocks, self._potential)
         applied = self._point_values(drive, int(self._axisymmetric))
         field_E = [field - 1j * self.omega * value for field, value in zip(applied, point_potential)]

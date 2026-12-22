@@ -823,19 +823,18 @@ def _open_field_model(run):
 
 
 def _check_open_field(results_by_name):
-    """eddy_loss of both boundaries, the mean energy and the exterior's net current (at t = T the field's phase 0)
-    against magnetic_fields_ac; the energy balance (the work of the applied field); the lossless run's mean energy
-    against (offset^2 + 1/2) of magnetostatics'. The mean energy beside the layer is not compared with
-    magnetic_fields_ac, which sums the layer with the total instead of the scattered potential."""
+    """eddy_loss and mean energy of both boundaries (the scattered field's outside) and the exterior's net current (at
+    t = T the field's phase 0) against magnetic_fields_ac; the energy balance (the work of the applied field); the
+    lossless run's mean energy against (offset^2 + 1/2) of magnetostatics'."""
     checks = SubChecks()
     for run, twin in _AC_TWINS.items():
         results, ac = results_by_name[run], results_by_name[twin]
         checks.add_relative(f'{run}_eddy_loss', _derived(results, _EDDY_VALUE), _derived(ac, _EDDY_VALUE),
                             _AC_TOLERANCE)
+        checks.add_relative(f'{run}_energy', _derived(results, _OF_ENERGY), _derived(ac, _OF_ENERGY), _AC_TOLERANCE)
         checks.add_error(f'{run}_energy_balance', abs(_derived(results, _BALANCE_VALUE))
                          / abs(_derived(results, _EDDY_ENERGY_VALUE)), _OF_BALANCE)
     results, ac = results_by_name['exterior'], results_by_name['exterior_ac']
-    checks.add_relative('exterior_energy', _derived(results, _OF_ENERGY), _derived(ac, _OF_ENERGY), _AC_TOLERANCE)
     current = complex(_derived(ac, f'{_OF_CURRENT}_re'), _derived(ac, f'{_OF_CURRENT}_im'))
     checks.add_error('exterior_current', abs(_derived(results, _OF_CURRENT) - current.real) / abs(current),
                      _AC_TOLERANCE, value=_derived(results, _OF_CURRENT), expected=current.real)
@@ -990,7 +989,7 @@ PERIODIC_SELFTEST_CASES = (
                      f'window ({_OF_ELEMENT * 1e3:g} mm triangles) in an oblique external_field at '
                      f'{_OF_FREQUENCY:g} Hz applied at infinity, beyond a bem_exterior or a cartesian '
                      "infinite_elements frame, against magnetic_fields_ac ('linear' P1, the same mesh): eddy_loss, "
-                     f'with the exterior also the mean energy and its net current within {_AC_TOLERANCE:g} (the same '
+                     f'the mean energy and with the exterior its net current within {_AC_TOLERANCE:g} (the same '
                      f'system, host round-off); energy_balance_error below {_OF_BALANCE:g} of eddy_energy (the work of '
                      f'the applied field). Without a conductor and with a dc offset {_OF_OFFSET:g} beside the frame: '
                      f'the mean energy is (offset^2 + 1/2) of magnetostatics\' within {_AC_TOLERANCE:g}.'),
