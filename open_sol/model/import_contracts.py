@@ -265,6 +265,16 @@ CONTRACTS = (
     Contract('thin_film_importers', 'open_sol.thin_film is imported by no package module but selftests modules (an '
              'analytic reference of EM self-tests; a model seam feeding it would become its one caller here)',
              importers=('*',), never=tree('thin_film'), skip=tree('thin_film') + SELFTEST_MODULES),
+    Contract('quantum_well_pure', 'open_sol.quantum_well (subbands and gain on plain numbers) imports only itself, '
+             'core and materials: never physics, model, api, gui or io', importers=tree('quantum_well'),
+             only=tree('quantum_well', 'core', 'materials'), skip=SELFTEST_MODULES),
+    Contract('quantum_well_module_level', 'open_sol.quantum_well imports only core.constants, core.model_check '
+             '(standard library only) and itself at module level (open_sol.materials inside functions: it imports '
+             'physics.em)', importers=tree('quantum_well'), scope='module',
+             only=('core.constants', 'core.model_check') + tree('quantum_well'), skip=SELFTEST_MODULES),
+    Contract('quantum_well_importers', 'open_sol.quantum_well is imported by no package module but selftests modules (a '
+             'model seam feeding it would become its one caller here)', importers=('*',), never=tree('quantum_well'),
+             skip=tree('quantum_well') + SELFTEST_MODULES),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',

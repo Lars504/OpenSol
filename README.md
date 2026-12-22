@@ -16,6 +16,8 @@ scripts can also call on hand-entered numbers (`examples/multiphysics/quantum_lu
 Thin films: `open_sol.thin_film` is a transfer-matrix solver of planar multilayer stacks (coatings, Bragg mirrors,
 thick substrates as incoherent layers) for scripts: reflection, transmission and absorption per layer at any angle and
 polarisation, field profiles, ellipsometric psi / Delta and group delay, with library-material indices.
+Quantum wells: `open_sol.quantum_well` computes the subbands and the TE / TM gain, spontaneous emission and
+linewidth-enhancement factor of strained InGaAsP / InGaAs / InP wells from a layer stack, for scripts.
 Electrical circuits: an `external_circuit` feature couples a SPICE-like netlist (R L C K V I E F G H, diodes,
 switches, MOSFETs, BJTs, JFETs with `.model` cards, ideal transmission lines, `.param`, `.subckt`, `IC=`, DC / AC /
 SIN / PWL / PULSE / PWM sources) to the coils and terminals of the magnetic and electric-current physics: AC phasors,

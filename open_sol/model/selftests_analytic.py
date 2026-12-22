@@ -4,8 +4,9 @@ plus derived values of operation 'expression' over earlier ones (a 1D heat slab 
 intermediates and complex Bessel functions of model.expressions (expressions_complex), and the closed-form checks of
 the quantum package (quantum_*, run from quantum.selftests), of the circuit package (circuit_*, run from
 circuit.selftests and circuit.selftests_lle; sparameter_format and circuit_sparameter_network from
-circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run from thin_film.selftests) and of
-the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
+circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run from thin_film.selftests), of
+the quantum wells (quantum_well_*, run from quantum_well.selftests) and of the electrical circuit engine of core
+(mna_*, run from core.selftests_circuit)."""
 import copy
 import math
 
@@ -346,6 +347,17 @@ def _thin_film_check(name):
     """Case check running thin_film.selftests.<name> (the checks live in thin_film, which imports no model)."""
     def check(results_by_name):
         from ..thin_film import selftests
+        checks = SubChecks()
+        getattr(selftests, name)(checks.add)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _quantum_well_check(name):
+    """Case check running quantum_well.selftests.<name> (the checks live in quantum_well, which imports no model)."""
+    def check(results_by_name):
+        from ..quantum_well import selftests
         checks = SubChecks()
         getattr(selftests, name)(checks.add)
         return checks.result()
@@ -834,6 +846,40 @@ ANALYTIC_SELFTEST_CASES = (
         specs=lambda: {},
         check=_thin_film_check('check_thin_film_incoherent'),
         max_wall_time=10.0),
+    SelfTestCase(
+        name='quantum_well_bands',
+        label='Quantum wells: subbands, in-plane hole mass, valence mixing, strain, Stark shift',
+        description='CPU checks of quantum_well.solve_bands (no model run): hard-wall electron levels n^2, also with '
+                    'the energy-dependent mass, E (1 + a E) = E_n (1e-4); every bound electron, heavy- and light-hole '
+                    'level at k = 0 of a finite well with other masses in the barrier against the '
+                    'transcendental equation with masses 1 / (g1 -+ 2 g2) (1e-4); the heavy-hole '
+                    'in-plane mass of the hard-wall well against second-order perturbation theory, g1 + g2 - (192 '
+                    'g3^2 / pi^2) sum (1e-3); both 2x2 hole blocks at k = 0.8 1/nm against the 4x4 Hamiltonian '
+                    'projected from X, Y, Z functions with the same operator ordering, for a symmetric stack and an '
+                    'asymmetric one in a field (1e-8 eV); strained band edges and gap shift; Stark shift of the '
+                    'hard-wall well, -(15 - pi^2) / (24 pi^4) m (e F)^2 L^4 / hbar^2 at two fields (1e-2); InGaAs '
+                    'parameters 11.01 / 4.18 / 4.84, 0.043, the 1.3 um quaternary, the 39 % conduction band share; '
+                    'refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_quantum_well_check('check_quantum_well_bands'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='quantum_well_gain',
+        label='Quantum wells: quasi-Fermi levels, absorption steps, transparency, emission, InGaAs / InP range',
+        description='CPU checks of quantum_well.GainModel (no model run) on a hard-wall well with uncoupled parabolic '
+                    'holes: quasi-Fermi levels from the 2D density of states (1e-6), absorption of the empty well '
+                    'above the heavy- and light-hole steps against e^2 s m_r / (2 n eps0 c hbar L E) with the '
+                    'strengths 1/2 + 1/6 (TE) and 0 + 2/3 (TM) of E_P (1e-4), gain zero at the quasi-Fermi separation '
+                    'with the right signs around it, r_sp against gain / (1 - exp((E - dF) / k T)) with the photon '
+                    'mode density (1e-6), its integral against the k sum of the rate (5e-3); the index change of a '
+                    'Lorentz oscillator by the Kramers-Kronig sum (1e-3). A 7 nm In(0.53)Ga(0.47)As / InP well at 3e24 '
+                    '1/m^3 as a range check only: peak TE gain 5e4-6e5 1/m between 1.45 and 1.62 um, transparency '
+                    'density 0.5-2.5e24 1/m^3, R_sp / N^2 2e-17-5e-16 m^3/s, linewidth-enhancement factor 0.5-10, TM '
+                    'below TE; the differential gain against neighbouring densities (15 %); a uniform-mode '
+                    'confinement factor; refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_quantum_well_check('check_quantum_well_gain'),
+        max_wall_time=30.0),
     SelfTestCase(
         name='circuit_lle_steady',
         label='Kerr frequency combs: Lugiato-Lefever homogeneous states, instability and soliton steady states',
