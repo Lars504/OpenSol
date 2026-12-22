@@ -34,7 +34,7 @@ from .coils_general3d import coil_path, coil_path_params
 from .circuit import COIL_RESULT_KEYS
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, computed_coil_terminal_issues
 from .ac_nonlinear import NO_NONLINEARITY, SMALL_SIGNAL
-from .definition_ac import (AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM, EPS_DC_HELP_VALUES, EPS_DC_TIP, FREQUENCY_PARAM,
+from .definition_ac import (AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM, EPS_DC_HELP_VALUES, FREQUENCY_PARAM,
                             MAGNETIC_AC_MATERIAL_PROPERTIES, add_effective_curves, displacement_issues,
                             displacement_memory_items, displacement_scalar_names, nonlinear_arguments,
                             nonlinear_material_issues, nonlinear_memory_items, nonlinear_setting_issues,
@@ -46,6 +46,8 @@ from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .definition_curie import CURIE_PARAMS, curie_issues
+from .definition_winding_capacitance import (WINDING_CAPACITANCE, WINDING_CAPACITANCE_FEATURE,
+                                             WINDING_CAPACITANCE_SCALARS_HELP, winding_capacitance_scalar_names)
 from .displacement import DISPLACEMENT_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA, OPTIONAL_CURIE_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, OPTIONAL_PERMITTIVITY_3D_SCHEMA, SATURATION_ARRAY,
@@ -88,7 +90,10 @@ _GAUGE_PARAM = Param(
          'The coil and face loads are orthogonal to gradients, so the solution is the discretely divergence-free A. '
          'Raise it (1e-4) only when the factorisation reports a singular matrix; lower values cost no accuracy.',
     tip='Small number that makes the vector potential unique in insulators. Keep the default.')
-_SETTINGS = (FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM, *AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM)
+_SETTINGS = (FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM, *AC_NONLINEAR_SETTINGS,
+             replace(DISPLACEMENT_PARAM, help=DISPLACEMENT_PARAM.help.rstrip() + ' A winding_capacitance feature reads '
+                                              'eps_dc whatever this setting; the capacitance between the turns of a '
+                                              'coil is that feature, not this setting.'))
 
 
 # ---- material vocabulary (the magnetostatics_3d mu_dc Params, the 2D AC mu_dc_loss, sigma_dc per axis) ----
@@ -97,9 +102,13 @@ def _conductivity(name, label, help_text, tip):
 
 
 _EPS_DC_3D_HELP = (
-    'Read only with the setting displacement_current, and only on the axes where sigma_dc > 0 (then j omega eps0 '
-    'eps_dc joins sigma_dc in the eddy term); elsewhere it must stay unset = 1 (validation / run error: em_fdfd_3d '
+    'Read by a winding_capacitance feature (its electrostatic solve: the bobbin, the potting, core coatings) and with '
+    'the setting displacement_current; the latter only on the axes where sigma_dc > 0 (then j omega eps0 eps_dc joins '
+    'sigma_dc in the eddy term): with it, eps_dc must stay unset = 1 elsewhere (validation / run error: em_fdfd_3d '
     'models dielectric insulators). The electrostatics eps_dc: sets eps_dc_xx, _yy and _zz. ' + EPS_DC_HELP_VALUES)
+_EPS_DC_3D_TIP = ('Relative permittivity of the material, used by a winding capacitance and, in conductors, when '
+                  'Displacement current is on; empty means vacuum, 1.\n\nTypical: water 80, ferrites 10000 or more, '
+                  'insulation 2 to 5.')
 _STATIC_BY_NAME = {param.name: param for param in MAGNETOSTATICS_3D_MATERIAL_PROPERTIES}
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_3D_MATERIAL_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz
@@ -118,7 +127,7 @@ _MATERIAL_PROPERTIES = (
                     f"Static conductivity along {axis}; replaces 'Static conductivity' there.") for axis in 'xyz'),
     # 3D: only where sigma_dc > 0 on that axis
     static_permittivity_param('eps_dc', 'Static relative permittivity', MAGNETIC_AC_3D_PROPERTY_ARRAYS['eps_dc'],
-                              _EPS_DC_3D_HELP, EPS_DC_TIP),
+                              _EPS_DC_3D_HELP, _EPS_DC_3D_TIP),
     *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
@@ -875,7 +884,11 @@ def _time_estimate(settings_values, mesh, context):
                for feature in context.physics_spec.features) else ()) + (
         ("moving conductors: the motion term's blocks (one curl and one vector basis per moving element, beside the "
          'assembly) and the force and power totals of every solve',)
-        if moving_features(context.physics_spec) else ()) + lu_not_estimated(context.physics_spec, context)
+        if moving_features(context.physics_spec) else ()) + (
+        ('winding capacitances: one real electrostatic factorisation each on the Lagrange nodes (two with a mirror '
+         'plane normal to the coil axis), at the first solve',)
+        if any(feature.enabled and feature.type == WINDING_CAPACITANCE_FEATURE
+               for feature in context.physics_spec.features) else ()) + lu_not_estimated(context.physics_spec, context)
     nonlinear = nonlinear_time_estimate(settings_values, context, unknowns, _ROW_ENTRIES[order] * unknowns, 3, solves,
                                         kind)
     return te.combine((te.TimeEstimate(not_estimated=not_estimated), linear, nonlinear))
@@ -885,7 +898,7 @@ def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current), then <coil>_<key> per enabled coil
     feature, <conductor>_<key> and
     <conductor>_loss per enabled solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss, the
-    moving conductors' (moving_scalar_names_3d)."""
+    winding capacitances' and the moving conductors' (moving_scalar_names_3d)."""
     names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values)]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
@@ -894,7 +907,8 @@ def _scalar_outputs(settings_values, physics_spec):
             names.extend(f'{feature.name}_{key}' for key in _CONDUCTOR_COLUMNS)
         elif feature.enabled and feature.type in ('impedance_boundary', 'thin_layer'):
             names.append(f'{feature.name}_loss')
-    return tuple(names + core_loss_scalar_names(physics_spec) + moving_scalar_names_3d(physics_spec))
+    return tuple(names + winding_capacitance_scalar_names(physics_spec) + core_loss_scalar_names(physics_spec)
+                 + moving_scalar_names_3d(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1006,7 +1020,8 @@ _SCALARS_HELP = (
     '(mu_dc_loss); with displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 dV over the conducting '
     'elements (not in energy); each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
     + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
-    + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; per enabled impedance_boundary / thin_layer '
+    + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; ' + WINDING_CAPACITANCE_SCALARS_HELP
+    + 'per enabled impedance_boundary / thin_layer '
     '<feature>_loss [W] (not in eddy_loss, but in the heat of magnetic_3d_heat_induction; its energy is in energy); '
     'with moving_conductor features mechanical_power [W]: the time average of int v . (J x B) dV over them (the '
     "field's work rate on them: negative for a drag), and per feature <feature>_power, _loss, _force_x .. _torque_z "
@@ -1021,7 +1036,8 @@ _PHYSICS_DESCRIPTION = (
     'velocity v: J = sigma_dc (E + v x B)). Edge (Nedelec first kind) elements of degree '
     '2 (quadratic) or 1 on affine tetrahedra (setting discretization); in insulators A is fixed by a small '
     'regularisation (setting gauge_regularization). Setting displacement_current: sigma_dc + j omega eps0 eps_dc where '
-    'sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused). B, J '
+    'sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused). The '
+    'capacitance between the turns of a coil: feature winding_capacitance (a capacitor across its terminals). B, J '
     '(conduction plus displacement current), q_eddy, q_magnetic and w_mag are element means. Iron loss of '
     'laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the B ellipse per rule point, '
     'field q_core). Outer faces default to magnetic insulation; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
@@ -1165,6 +1181,7 @@ _FEATURES = (
     external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('harmonic',)),
     core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
     impedance_matrix_feature(_GRIDS, False),
+    WINDING_CAPACITANCE,
     laminated_core_feature(_GRIDS, three_d=True),
     periodic_feature_type(three_d=True),
     INFINITE_ELEMENTS_AC_3D,
@@ -1219,8 +1236,10 @@ def _selftest_cases():
     from .selftests_infinite import INFINITE_AC_3D_CASES
     from .selftests_mirror3d import MIRROR_AC_3D_CASES
     from .selftests_thin_layers import THIN_LAYER_AC_3D_CASES
+    from .selftests_winding_capacitance import WINDING_CAPACITANCE_CASES
     return (AC_FEM_3D_SELFTEST_CASES + CORE_LOSS_AC_3D_CASES + MIRROR_AC_3D_CASES + AC_NONLINEAR_3D_CASES
-            + THIN_LAYER_AC_3D_CASES + INFINITE_AC_3D_CASES + BODY_FORCE_AC3D_SELFTEST_CASES)
+            + THIN_LAYER_AC_3D_CASES + INFINITE_AC_3D_CASES + BODY_FORCE_AC3D_SELFTEST_CASES
+            + WINDING_CAPACITANCE_CASES)
 
 
 def register(registry):

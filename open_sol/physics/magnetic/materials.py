@@ -142,7 +142,7 @@ PERMEABILITY_3D_ARRAYS = frozenset(MAGNETIC_3D_SCHEMA)
 
 # magnetic_fields_ac_3d: mu_dc and the electric_currents conductivity arrays per axis (a sigma_dc(heat_T) update
 # reaches both), the imaginary permeability mu_dc_loss allocated only when set, the permittivity per axis (setting
-# displacement_current) allocated only when a material sets eps_dc.
+# displacement_current, feature winding_capacitance) allocated only when a material sets eps_dc.
 CONDUCTIVITY_3D_ARRAYS = frozenset({'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'})
 PERMITTIVITY_3D_ARRAYS = (*PERMITTIVITY_ARRAYS, 'eps_dc_zz')
 MAGNETIC_AC_3D_SCHEMA = {**MAGNETIC_3D_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0, 'sigma_dc_zz': 0.0}

@@ -23,14 +23,16 @@ windings (homogenization.py): the strand tensor reluctivity per winding element 
 q_magnetic) and the skin factor on the coil's R_dc (skin loss in the coil's complex resistance). Moving conductors
 (add_moving_conductor, motion3d; prescribed velocity, Eulerian): J = sigma (E + v x B) there, the real term
 -C + streamline of motion3d joins the operator as one more frequency-independent part (_OperatorParts.motion); the
-operator is then not symmetric and its factor an LU."""
+operator is then not symmetric and its factor an LU. Winding capacitances (add_winding_capacitance,
+winding_capacitance.py): a capacitor across a coil's terminals from an electrostatic solve on the same tetrahedra; it
+changes the terminal quantities only (or joins the external circuit as an element), never the field operator."""
 import math
 from dataclasses import dataclass, replace
 
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE, FACES_3D, MU0
+from ...core.constants import DTYPE, EPS0, FACES_3D, MU0
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.model_check import model_check_of
 from ...core.solver_base import quasi_static_step
@@ -50,7 +52,7 @@ from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_s
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
-from .displacement import absolute_permittivity
+from .displacement import absolute_permittivity, permittivity_columns
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .h_common import check_conducting
 from .homogenization import (LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d,
@@ -68,6 +70,9 @@ from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, CONDUCTOR_CHUNK, FACE_K
                                POST_CHUNK, NedelecMagnetics3D, SurfaceTerm3D)
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
 from .thin_layers import backed_admittance, layer_admittances, surface_admittance, surface_loss_and_energy
+from .winding_capacitance import (CAPACITANCE_RESULT_KEYS, EQUIPOTENTIAL_RATIO, WindingCapacitance, WindingLayout,
+                                  inside_capacitance, medium_permittivity, outside_capacitance, place_capacitor,
+                                  terminal_values, winding_geometry)
 
 DEFAULT_GAUGE = 1e-6       # alpha = gauge_regularization x nu0 / L^2 (L the window diagonal)
 CONDUCTOR_DRIVES = ('voltage', 'current', 'circuit')
@@ -361,6 +366,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._layer_curl = None      # infinite-element layer: its mapped curl matrix (CSR) of the last host build
         self._gap_matrix = None      # thin gaps: their face stiffness (real CSR, full map) of the last host build
         self._infinite_lift = None   # its applied-field lift g (n_dofs,) complex of that build, None without a field
+        self.winding_capacitances = []   # winding_capacitance.WindingCapacitance (add_winding_capacitance)
+        self._capacitance_inputs = None  # (bool conducting elements, their largest sigma_dc, eps_dc) of them
+        self._capacitance_stale = True
+        self._equipotential_warned = False
 
     def finalize(self) -> None:
         """Build the host system early: a non-positive permeability, a bad terminal, a wrong face kind on a mirror
@@ -378,6 +387,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._check_mirror_face_kinds()
         self._refresh_nonlinear()
         self._build_host()   # small_signal: still without the bias (bound later by the stationary study)
+        self._update_winding_capacitances()
         self.finalize_warnings = sliver_warnings(self.domain.mesh)
 
     def materials_changed(self, names) -> None:
@@ -388,6 +398,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             self._host_dirty = True
         if names & (PERMEABILITY_3D_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
+        if self.winding_capacitances and names & (frozenset(PERMITTIVITY_3D_ARRAYS) | CONDUCTIVITY_3D_ARRAYS):
+            self._capacitance_stale = True
+            self._source_dirty = True   # no new operator, but the terminal quantities / the circuit
 
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated B-H curve [(H [A/m], B [T]), ...] (saturation.bh_curve rules) on the masked window elements of an
@@ -448,6 +461,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         published fields; small_signal raises unless the current bias is bound."""
         if self.nonlinearity == SMALL_SIGNAL:
             self._check_bias()
+        self._update_winding_capacitances()   # before the solve: a circuit holds them
         self._refresh_nonlinear()
         if self._effective is not None:
             self._solve_effective()
@@ -457,6 +471,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             self._solve()
         self._publish()
         self._source_dirty = False
+        if self.winding_capacitances:
+            self._warn_capacitance_limits()
 
     def _check_bias(self) -> None:
         """RuntimeError unless bind_bias ran after the bias physics' latest solve."""
@@ -542,7 +558,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         window_mirror_factor (its images on the model mirror planes); with moving conductors mechanical_power [W] (the
         field's work rate on all of them, x window_mirror_factor; < 0 for a drag: Re(V I*) / 2 of the drives =
         eddy_loss + magnetic_loss + mechanical_power without surface terms) and per region motion3d.harmonic_scalars;
-        per coil and solid conductor COIL_RESULT_KEYS (unfolded), per conductor <name>_loss; per core_loss region and
+        per coil and solid conductor COIL_RESULT_KEYS (unfolded), per conductor <name>_loss; per winding_capacitance
+        CAPACITANCE_RESULT_KEYS; per core_loss region and
         per impedance_boundary / thin_layer <name>_loss (the surface energies and the thin gaps' (1/4) Re a^H K a join
         energy); {} before a solve."""
         if self._n_harmonic_solves == 0:
@@ -563,6 +580,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             result = self.conductor_results(conductor)
             values.update({f'{conductor.name}_{key}': result[key] for key in (*COIL_RESULT_KEYS,
                                                                               *CONDUCTOR_EXTRA_KEYS)})
+        for item in self.winding_capacitances:
+            result = self.winding_capacitance_results(item)
+            values.update({f'{item.name}_{key}': result[key] for key in CAPACITANCE_RESULT_KEYS})
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         return values
 
@@ -653,6 +673,17 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._host_dirty = True   # the winding loses its eddy currents
         self._source_dirty = True
         return coil
+
+    def add_winding_capacitance(self, name: str, coil_name: str, layout: WindingLayout) -> WindingCapacitance:
+        """Winding capacitance across the terminals of the coil of that name (winding_capacitance.py), one per coil; the
+        coil may be added later (finalize resolves it and solves the electrostatics)."""
+        layout.check(f"winding capacitance '{name}'")
+        if any(item.coil_name == coil_name for item in self.winding_capacitances):
+            raise ValueError(f"winding capacitance '{name}': coil '{coil_name}' already has one")
+        item = WindingCapacitance(name, coil_name, layout)
+        self.winding_capacitances.append(item)
+        self._capacitance_stale = True
+        return item
 
     def add_lamination(self, name: str, mask, normal: str, stacking_factor: float,
                        thickness: float) -> LaminationRegion:
@@ -853,6 +884,88 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return {**coil_result_values(current, voltage, self.omega, 'stranded', coil.drive),
                 'flux_linkage_re': linkage.real, 'flux_linkage_im': linkage.imag,
                 'mirror_factor': coil.mirror_factor}
+
+    def winding_capacitance_results(self, item: WindingCapacitance) -> dict:
+        """CAPACITANCE_RESULT_KEYS of a winding capacitance at the last solve (terminal_values on the coil's
+        coil_results: its current is the winding's), plus inside_capacitance / outside_capacitance [F]."""
+        coil = self.coil_results(item.coil)
+        values = terminal_values(item.capacitance, complex(coil['current_re'], coil['current_im']),
+                                 complex(coil['voltage_re'], coil['voltage_im']), coil['inductance'], self.omega)
+        return {**values, 'inside_capacitance': item.inside, 'outside_capacitance': item.outside}
+
+    def _update_winding_capacitances(self) -> None:
+        """Solve the winding capacitances' electrostatics (winding_capacitance.py) when the conducting elements or
+        eps_dc changed (never for a new frequency), and put them into the external circuit of a circuit-driven coil."""
+        if not self.winding_capacitances or not self._capacitance_stale:
+            return
+        self._capacitance_stale = False
+        if self.periodic_faces:
+            raise NotImplementedError(f'{self._label()}: a winding capacitance is not available beside a periodic / '
+                                      'sector condition (the voltages of the repeated windings are not known)')
+        sigma = self._conductivities().max(axis=1)
+        conducting = sigma > 0.0
+        for coil in self.coils:
+            conducting |= coil.winding
+        for term in self._surface_terms:
+            if term.excluded is None:
+                raise NotImplementedError(f"{self._label()}: a winding capacitance is not available beside "
+                                          f"'{term.name}' (a thin layer, or an impedance boundary on outer faces: a "
+                                          'conductor without mesh elements); draw that conductor as an object')
+            conducting |= term.excluded
+        permittivity = permittivity_columns(
+            self.domain.materials, PERMITTIVITY_3D_ARRAYS,
+            lambda name: np.where(self.window, self._host_material(name), 1.0), self._label())
+        kept = self._capacitance_inputs
+        if (kept is not None and np.array_equal(kept[0], conducting) and (kept[2] is None) == (permittivity is None)
+                and (permittivity is None or np.array_equal(kept[2], permittivity))):
+            self._capacitance_inputs = (conducting, sigma, permittivity)
+            return
+        self._capacitance_inputs = (conducting, sigma, permittivity)
+        mesh = self.domain.mesh
+        region = self.window if self._infinite is None else self.window & self._infinite.inner
+        for item in self.winding_capacitances:
+            label = f"{self._label()}: winding capacitance '{item.name}'"
+            coil = next((coil for coil in self.coils if coil.name == item.coil_name), None)
+            if coil is None:
+                raise ValueError(f"{label}: no coil named '{item.coil_name}' "
+                                 f"(coils: {', '.join(coil.name for coil in self.coils) or 'none'})")
+            if item.geometry is None:
+                item.coil = coil
+                item.geometry = winding_geometry(mesh, coil.winding, coil.axis_index, coil.turns, self.mirror_faces,
+                                                 label)
+            item.inside = inside_capacitance(item.layout, item.geometry,
+                                             medium_permittivity(permittivity, coil.winding, label), label,
+                                             model_check_of(self.domain))
+            item.outside = outside_capacitance(mesh, self.order, region, coil.winding, conducting & ~coil.winding,
+                                               permittivity, item.layout, item.geometry, self.host_solver, label)
+            if not (math.isfinite(item.capacitance) and item.capacitance > 0.0):
+                raise ValueError(f'{label}: the electrostatic energy gives no positive capacitance (inside the winding '
+                                 f'{item.inside:.6g} F, outside {item.outside:.6g} F)')
+            if coil.drive == 'circuit':
+                place_capacitor(self.circuit, item)
+
+    def _warn_capacitance_limits(self) -> None:
+        """Runtime warnings, once each: a solve above a coil's self-resonance (the voltage no longer falls uniformly
+        along the winding), and a conductor whose conduction current hardly beats its displacement current (treated as
+        an equipotential)."""
+        for item in self.winding_capacitances:
+            resonance = self.winding_capacitance_results(item)['self_resonance']
+            if not item.warned and self.frequency > resonance:
+                item.warned = True
+                self.runtime_warnings.append(
+                    f"{self._label()}: winding capacitance '{item.name}': {self.frequency:.4g} Hz is above the "
+                    f"self-resonance of coil '{item.coil_name}' ({resonance:.4g} Hz), where the voltage no longer "
+                    'falls uniformly along the winding: the terminal impedance is a rough estimate there')
+        conducting, sigma, _ = self._capacitance_inputs
+        if self._equipotential_warned:
+            return
+        weakest = sigma[conducting & (sigma > 0.0)]
+        if weakest.size and weakest.min() < EQUIPOTENTIAL_RATIO * self.omega * EPS0:
+            self._equipotential_warned = True
+            self.runtime_warnings.append(
+                f'{self._label()}: winding capacitance: sigma_dc = {weakest.min():.4g} S/m is treated as a perfect '
+                f'equipotential, but at {self.frequency:.4g} Hz it conducts hardly better than an insulator: leave '
+                'sigma_dc unset there and give its eps_dc instead')
 
     def impedance_matrix(self) -> tuple:
         """(device names, complex Z [n, n] in Ohm) of the coils, then the current- / circuit-driven solid conductors,

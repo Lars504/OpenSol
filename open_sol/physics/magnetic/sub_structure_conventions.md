@@ -618,7 +618,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## Displacement current (setting `displacement_current`; magnetic_fields_ac both meshes, magnetic_fields_ac_3d, both transient types)
 - `displacement.py` (numpy + constants only: definitions import it) holds the setting name, the warning thresholds
-  and the eps_dc readers. Off by default: with it off nothing reads eps_dc and every operator is the old one.
+  and the eps_dc readers. Off by default: with it off no field operator reads eps_dc (AC 3D: winding_capacitance
+  reads it whatever the setting; with the setting on, eps_dc on insulators is still refused).
 - The admittivity sigma_eddy + j omega eps0 eps_dc replaces sigma_eddy in EVERY eddy term: the mass, solid-conductor
   coupling and conductance (complex then), and J. Read it through the host's `admittivity(omega)`
   (`permittivity` is None when off); losses stay on the real sigma_eddy (real eps is lossless), the displacement
@@ -1691,6 +1692,28 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `loss_rate`. Arrays: branch axis LAST (`surface_impedance_fit.branch_update` keeps its branch-first layout for
   transient_surfaces).
 
+## Winding capacitance (`winding_capacitance.py` + `definition_winding_capacitance.py`; magnetic_fields_ac_3d)
+- Feature `winding_capacitance` (selection-free, names a coil; one per coil): C = 2 W / V^2 of a voltage falling
+  uniformly along the wire, as a capacitor across the coil's terminals. The field operator, the coil's results, the
+  totals and impedance_matrix never see it: the coil 'current' stays the winding current, only the feature's results
+  (`terminal_values`) and the external circuit hold C. A circuit-driven coil gets it as an element C_<coil> on the
+  nodes of its X element (`place_capacitor` replaces the FieldCircuit's netlist and system; no unknown is added; a
+  netlist element of that name raises).
+- W inside (round-wire flux tubes, turn to turn and layer to layer) is closed form; W outside one real Lagrange solve
+  with the turn potential as Dirichlet data on the winding surface. Equipotentials (floating: one merged unknown per
+  piece connected through shared dofs; grounded: 0) are every element with sigma_dc > 0, the other windings and the
+  impedance conductors; a new feature that makes elements conduct must join `_update_winding_capacitances`, one whose
+  conductor has no elements (thin layers) is refused there.
+- Turn potential: a function of (rho, zeta) of the unfolded winding, start = innermost layer at the low end of the
+  axis. `winding_geometry` reads rho from the two lateral patches of the winding's surface, so a winding must be a
+  ring of constant height; it raises otherwise. Never read the layer from the drawing coordinates.
+- Mirror planes: the winding must reach every plane (an image is otherwise a second winding of unknown voltage). Plane
+  along the axis: odd in A, even in the electric potential (natural), W x 2. Plane normal to the axis: even in A, the
+  middle of a winding of twice the drawn turns; the turn potential is split into its even part (natural there) and odd
+  part (0 there), two solves whose energies add, x 2.
+- Solved in finalize and again only when the conducting elements or eps_dc change (`_capacitance_inputs`), never for a
+  new frequency. Validity ends about the self-resonance (runtime warning above it).
+
 ## Nonlinear magnets, initial JA magnetisation, superconductors (magnet_law.py, superconductor.py)
 - Shared vocabulary in `definition_magnets.py` (one Param object per name for magnetostatics, both transient types;
   the arrays are `materials.py` optional schemas, appended there by `.update`). An element is a nonlinear magnet where
@@ -2074,6 +2097,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetic_ac_3d_displacement_slab layout stepped (BDF2, 100 steps per period, 5 periods: the ferrite's free modes ring
   down as exp(-sigma t / 2 eps)), its order-1 amplitude against that AC 3D run on the same mesh, the phase against the
   1D phasor.
+- `selftests_winding_capacitance.py` (definition_ac3d): a ring as high as the window around a core, so the outside
+  energy against the reference potential is the 2D square-gap capacitor exactly (differences of runs cancel the
+  parts without a closed form); the inside part against an independent flux-tube sum; half vs full winding.
 - `magnet_fem_bem_exterior` (`selftests_fem.py`): half a square wire with a net current on a symmetry plane (L from
   the square's self GMD to 1 m: checks the net-current load, rho and the outside energy; coil matrix and W = L I^2 / 2
   to round-off), a quarter bar magnet filling its window (both plane signs: mean B = B_r / 2, energy of all space) and
