@@ -28,6 +28,8 @@ then q = (c + H_q / dt) / s (Debye, Lorentz; r = c) or u = c. Eliminating c, the
 sigma (0 on Drude elements) + s eps0 eps_inf + sum (eps0 delta or sigma_dc) beta per element (coefficient(scale)): it
 depends on dt only through s = c0 / dt, one operator per scale as without dispersion; the history S^T K alpha goes to
 the right-hand side (load). At s = 0 (the DC start) beta is 0 (Debye, Lorentz) or 1 (Drude).
+A strength delta that changes during the run keeps q: P = -eps0 delta grad q follows it at once (the solver's charge
+defects carry the change of S^T K q into the displacement current), q relaxes with tau as before.
 
 Energies and losses (quadratic forms of K per term dof group): Debye stored q.K q / 2, loss tau c.K c; Lorentz stored
 (q.K q + r.K r / w0^2) / 2, loss gamma r.K r / w0^2; Drude dissipation u.K u (a Joule loss), kinetic energy
@@ -250,6 +252,12 @@ class TransientPoles:
     def load(self, vector) -> np.ndarray:
         """S^T K vector (n_dofs,): the field-equation load of pole-dof currents `vector` (per unit depth / radian)."""
         return np.bincount(self.gather, weights=self.stiffness @ vector, minlength=self.n_dofs)
+
+    def charge(self, state) -> np.ndarray:
+        """S^T K q (n_dofs,) of the Debye / Lorentz terms: their polarisation charge, which with C phi makes the charge
+        vector of a state (per unit depth / radian)."""
+        product = self.stiffness @ state.q
+        return np.bincount(self._gather_polar, weights=product[self._polar], minlength=self.n_dofs)
 
     def advance(self, values, scale, dt, beta, alpha, history) -> PoleState:
         """The state at the step end from the solved potential `values` (n_dofs,) (step_terms' beta, alpha and the

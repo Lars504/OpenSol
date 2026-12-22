@@ -2,15 +2,16 @@
 ionisation integral and the streamer-inception voltage of a parallel-plate gap on a tensor mesh (Paschen's closed form),
 of a coaxial gap with attachment on curved P2 triangles (closed-form K of alpha = A p exp(-B p r ln(b / a) / V) up to
 the radius where alpha = eta) and of concentric spheres with attachment on curved axisymmetric P2 triangles (alpha =
-A p exp(-c r^2) of E = V a b / ((b - a) r^2): an erf closed form); specs built fresh, no physics imports. Registered by
-definition.register."""
+A p exp(-c r^2) of E = V a b / ((b - a) r^2): an erf closed form); the plates driven by a cw waveform, read at half its
+amplitude (the static inception voltage), and the plates with a dielectric barrier (tensor, triangles: the gas in front
+of the barrier only); specs built fresh, no physics imports. Registered by definition.register."""
 import math
 
-from ...core.constants import TRIANGLE_MESH
-from ...model.schema import STATIONARY_STUDY, SelfTestCase
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result, with_exact_cg
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           SolverDefaultsSpec, StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
 
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'   # = definition.ELECTROSTATICS_TYPE_NAME (definition imports this module)
 _TORR = 101325.0 / 760.0
@@ -52,31 +53,60 @@ _SPHERE_WINDOW = 3.2 * _MM       # side of the (r, z) window
 _SPHERE_ELEMENT = _SPHERE_INNER / 10.0
 _SPHERE_VOLTAGE = 2000.0
 _SPHERE_TOLERANCES = {'k_max': 2.5e-2, 'margin': 1e-2, 'inception_voltage': 1e-2}
-_RUNS = ('plates', 'coax', 'spheres')
-_TOLERANCES = {'plates': {name: _PLATE_TOLERANCE for name in _OUTPUTS}, 'coax': _COAX_TOLERANCES,
-               'spheres': _SPHERE_TOLERANCES}
+# plates_driven: the top plate at _PLATE_VOLTAGE s(t), s the cw waveform (1 - exp(-t f / 3)) sin(2 pi f t), read at the
+# end t = 2.25 / f of a time_dependent run: s = 1 - exp(-0.75) = 0.528 at a crest of the sine (ds / dt ~ 0). The
+# inception voltage is the static one, the margin inception / (_PLATE_VOLTAGE s): multiplying the margin by the
+# amplitude would give 1 / s = 1.9 x it. A quiet transient heat physics is the clock (electrostatics
+# alone has no time step)
+_DRIVE_FREQUENCY = 1e3           # Hz
+_DRIVE_PERIODS = 2.25
+_DRIVE_FACTOR = (1.0 - math.exp(-_DRIVE_PERIODS / 3.0)) * math.sin(2.0 * math.pi * _DRIVE_PERIODS)
+_DRIVE_STEPS = 3
+# barrier: a dielectric plate (eps_r, y 5..7 mm) in the gap of the plates: the gas field is V / (d - t + t / eps_r), the
+# lines from the top plate end on the barrier, so K = A p g exp(-B p / E) with g = 5 mm (y 7..12 mm). Following them
+# on would add the 3 mm gap below: 1.6 x K. E is uniform per layer: exact on tensor cells and P2 triangles
+_BARRIER = (5.0 * _MM, 7.0 * _MM)
+_BARRIER_EPS = 4.0
+_TOLERANCES = {**{run: {name: _PLATE_TOLERANCE for name in _OUTPUTS}
+                  for run in ('plates', 'plates_driven', 'barrier_tensor', 'barrier_triangles')},
+               'coax': _COAX_TOLERANCES, 'spheres': _SPHERE_TOLERANCES}
 
 
 def _derived():
     return [DerivedValueSpec(name, f'electrostatics_gap_{name}', [], 'expression') for name in _OUTPUTS]
 
 
-def _plates_spec():
+def _plates_spec(grid=TENSOR_MESH, barrier=False, driven=False):
+    """The plates on 1 mm cells / triangles; barrier: with the dielectric plate; driven: the top plate's voltage times
+    the cw waveform in a time_dependent run ending at s = _DRIVE_FACTOR."""
     height = 2.0 * _PLATE + _GAP
-    return with_exact_cg(ModelSpec(
-        title='Self-test: breakdown integral of a parallel-plate gap (tensor)',
-        domain=DomainSpec(size_x=_PLATE_WIDTH, size_y=height),
-        geometry=[GeometrySpec('bottom', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _PLATE_WIDTH, 'y1': _PLATE}),
-                  GeometrySpec('top', 'rectangle', {'x0': 0.0, 'y0': height - _PLATE, 'x1': _PLATE_WIDTH,
-                                                    'y1': height})],
+    geometry = [GeometrySpec('bottom', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _PLATE_WIDTH, 'y1': _PLATE}),
+                GeometrySpec('top', 'rectangle', {'x0': 0.0, 'y0': height - _PLATE, 'x1': _PLATE_WIDTH, 'y1': height})]
+    top, materials, study, clock = {'voltage': _PLATE_VOLTAGE}, [], StudySpec(type=STATIONARY_STUDY), []
+    if barrier:
+        geometry.append(GeometrySpec('barrier', 'rectangle', {'x0': 0.0, 'y0': _BARRIER[0], 'x1': _PLATE_WIDTH,
+                                                              'y1': _BARRIER[1]}))
+        materials.append(MaterialSpec('dielectric', properties={'eps_dc': _BARRIER_EPS}, selection=['barrier']))
+    if driven:
+        top.update(waveform='cw', frequency=_DRIVE_FREQUENCY)
+        duration = _DRIVE_PERIODS / _DRIVE_FREQUENCY
+        study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration})
+        materials.append(MaterialSpec('gas', properties={'eps_dc': 1.0, 'k': 1.0, 'rho': 1000.0, 'cp': 1000.0},
+                                      selection=['all']))
+        clock.append(PhysicsSpec('heat', 'heat', settings={'time_mode': 'transient',
+                                                           'time_step': duration / _DRIVE_STEPS}))
+    mesh = (MeshSpec(mode='uniform', dx=_PLATE_CELL) if grid == TENSOR_MESH
+            else MeshSpec(name='triangles', kind=grid, mode='uniform', dx=_PLATE_CELL))
+    spec = ModelSpec(
+        title='Self-test: breakdown integral of a parallel-plate gap'
+              + (' with a dielectric barrier' if barrier else '') + (', cw voltage' if driven else '') + f' ({grid})',
+        domain=DomainSpec(size_x=_PLATE_WIDTH, size_y=height), geometry=geometry, materials=materials,
         physics=[PhysicsSpec('electrostatics', ELECTROSTATICS_TYPE_NAME, features=[
             FeatureSpec('bottom', 'terminal', ['bottom'], {'voltage': 0.0}),
-            FeatureSpec('top', 'terminal', ['top'], {'voltage': _PLATE_VOLTAGE}),
-            FeatureSpec('gap', 'breakdown_integral', ['top'], {'n_lines': 4, 'pressure': _PLATE_PRESSURE})])],
-        meshes=[MeshSpec(mode='uniform', dx=_PLATE_CELL)],
-        solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=_derived()))
+            FeatureSpec('top', 'terminal', ['top'], top),
+            FeatureSpec('gap', 'breakdown_integral', ['top'], {'n_lines': 4, 'pressure': _PLATE_PRESSURE})]), *clock],
+        meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study, derived_values=_derived())
+    return with_exact_cg(spec) if grid == TENSOR_MESH else spec
 
 
 def _coax_spec():
@@ -132,11 +162,15 @@ def _inception(k_of_voltage, k_critical):
 def _expected(run):
     """{k_max, margin, inception_voltage} of the closed forms (module comments)."""
     from ...core.field_lines import AIR_TOWNSEND_A, AIR_TOWNSEND_B, MEEK_CRITICAL_K
-    if run == 'plates':
-        p, d, applied = _PLATE_PRESSURE, _GAP, _PLATE_VOLTAGE
+    if run in ('plates', 'plates_driven') or run.startswith('barrier'):
+        p, applied = _PLATE_PRESSURE, _PLATE_VOLTAGE * (_DRIVE_FACTOR if run == 'plates_driven' else 1.0)
+        path = gap = _GAP   # gas path of a line; the gas gap of the same field per volt
+        if run.startswith('barrier'):
+            thickness = _BARRIER[1] - _BARRIER[0]
+            path, gap = _PLATE + _GAP - _BARRIER[1], _GAP - thickness + thickness / _BARRIER_EPS
 
         def k_of(voltage):
-            return AIR_TOWNSEND_A * p * d * math.exp(-AIR_TOWNSEND_B * p * d / voltage)
+            return AIR_TOWNSEND_A * p * path * math.exp(-AIR_TOWNSEND_B * p * gap / voltage)
     elif run == 'coax':
         p, applied = _COAX_PRESSURE, _COAX_VOLTAGE
         log_ratio = math.log(_OUTER / _INNER)
@@ -165,8 +199,8 @@ def _expected(run):
 def _check(results_by_name):
     """Each output against its closed form; error = the worst relative deviation over its tolerance (tolerance 1)."""
     errors, tolerances, details = {}, {}, {}
-    for run in _RUNS:
-        derived = results_by_name[run].summary()['derived']
+    for run, results in results_by_name.items():
+        derived = results.summary()['derived']
         expected = _expected(run)
         for name in _OUTPUTS:
             measured = float(derived[name])
@@ -201,4 +235,27 @@ BREAKDOWN_SELFTEST_CASES = (
                      f'{_SPHERE_TOLERANCES["margin"]:g}. error = the worst relative deviation over its tolerance.'),
         specs=lambda: {'plates': _plates_spec(), 'coax': _coax_spec(), 'spheres': _spheres_spec()},
         check=_check),
+    SelfTestCase(
+        name='electrostatics_breakdown_waveform', label='Electrostatics: inception voltage of a driven electrode',
+        description=('breakdown_integral of the parallel-plate gap (10 mm of air at 10 Torr, 1 mm tensor cells, cpu) '
+                     f'with the top plate at {_PLATE_VOLTAGE:g} V times the cw waveform of {_DRIVE_FREQUENCY:g} Hz, '
+                     f'read at the end t = {_DRIVE_PERIODS:g} / f of a time_dependent run, where the waveform is '
+                     f'{_DRIVE_FACTOR:.4f} (a crest inside its ramp; a quiet transient heat physics gives the time '
+                     'step). reference_voltage 0 is the voltage of that instant, so the inception voltage is the '
+                     'static B p d / ln(A p d / K_crit) (1740 V), the margin that over the instantaneous voltage and '
+                     f'K = A p d exp(-B p d / V(t)); tolerance {_PLATE_TOLERANCE:g} relative. error = the worst '
+                     'relative deviation over its tolerance.'),
+        specs=lambda: {'plates_driven': _plates_spec(driven=True)}, check=_check),
+    SelfTestCase(
+        name='electrostatics_breakdown_barrier', label='Electrostatics: ionisation in the gas beside a barrier',
+        description=('breakdown_integral of the parallel-plate gap (10 mm, air at 10 Torr, '
+                     f'{_PLATE_VOLTAGE:g} V, 1 mm tensor cells and P2 triangles, cpu) with a dielectric plate (eps_dc '
+                     f'{_BARRIER_EPS:g}, 2 mm thick) 5 mm below the top plate: the gas field is E = V / (8 mm + 2 mm / '
+                     'eps_dc), the lines from the top plate end on the barrier, K = A p g exp(-B p / E) over the '
+                     'g = 5 mm of gas in front of it, inception voltage B p (8 mm + 2 mm / eps_dc) / ln(A p g / '
+                     f'K_crit) (2.21 kV); tolerance {_PLATE_TOLERANCE:g} relative. error = the worst relative '
+                     'deviation over its '
+                     'tolerance.'),
+        specs=lambda: {'barrier_tensor': _plates_spec(barrier=True),
+                       'barrier_triangles': _plates_spec(TRIANGLE_MESH, barrier=True)}, check=_check),
 )

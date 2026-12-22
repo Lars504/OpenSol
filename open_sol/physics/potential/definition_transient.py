@@ -94,6 +94,7 @@ _OPERATOR_PROPERTY_NAMES = ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_
 _FERRO_EVALUATIONS_PER_ITERATION = 1.5
 _FERRO_SUBSTEPS_GUESS = 100
 _CONDUCTIVITY_NAMES = _OPERATOR_PROPERTY_NAMES[:4]
+_PERMITTIVITY_NAMES = (*_OPERATOR_PROPERTY_NAMES[4:8], 'relaxation_delta_eps')   # the capacitance operator's
 
 
 # ---- settings ----
@@ -611,7 +612,8 @@ def _memory_estimate(settings_values, mesh, context):
                                    pole_term_rows=poles['rows'], ferro_elements=ferro_elements,
                                    ferro_vector=settings_values[FERRO_MODEL_SETTING] == 'vector', seebeck=seebeck,
                                    peltier_window=_peltier_coupled(context.spec, physics_spec), strained=strained,
-                                   axisymmetric=is_axisymmetric(settings_values))
+                                   axisymmetric=is_axisymmetric(settings_values),
+                                   changing_permittivity=material_follows_state(context, _PERMITTIVITY_NAMES))
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
@@ -850,7 +852,8 @@ _SOURCE_DESCRIPTION = (
     "their currents, so terminals + grounds + sources sum to zero. Result 'table': its whole-device current [A] at the "
     'latest step (x 2 per symmetry plane its elements reach).')
 _PROBE_DESCRIPTION = ('V (point value), |E|, |J|, |J_cond|, |J_disp|, E per axis or the ferroelectric polarisation P '
-                      '(|P|, per axis) (element means; J = J_cond + J_disp, J_disp = eps0 eps dE/dt of the time scheme '
+                      '(|P|, per axis) (element means; J = J_cond + J_disp, J_disp = d(eps0 eps E)/dt of the time '
+                      'scheme '
                       '+ dP/dt) at the point at the end of every study step.')
 _SCALARS_HELP = (
     'joule_loss [W]: int sigma_dc |E|^2 at the latest step (int J_cond . E with a Seebeck current; with drude_tau '
@@ -860,7 +863,8 @@ _SCALARS_HELP = (
     'polarisations); kinetic_energy [J]: the Drude carriers\' tau |J|^2 / (2 sigma_dc) (0 without); '
     'dissipated_energy [J]: int (joule_loss + dielectric_loss) dt; input_energy [J]: int (sum of terminal V I + '
     'source power) dt; numerical_dissipation [J]: input - dissipated - change of electric + kinetic energy (the time '
-    'scheme\'s own loss, >= 0 for backward Euler; with ferroelectrics also minus hysteresis_energy); '
+    'scheme\'s own loss, >= 0 for backward Euler; with ferroelectrics also minus hysteresis_energy; with a '
+    'changing permittivity plus the work int E^2 d(eps0 eps) / 2 dV it takes up); '
     'hysteresis_energy [J]: the polarisation work int int E . dP dV of ferroelectric materials since the start '
     '(trapezoid per step; after whole cycles the hysteresis loss, the loop area x volume; 0 without); per enabled '
     'terminal <terminal>_'
@@ -871,9 +875,11 @@ _SCALARS_HELP = (
     'the images of terminals off a plane too, so the energy balance holds). Terminal and ground currents are into the '
     'domain.')
 _PHYSICS_DESCRIPTION = (
-    'Electric currents in the time domain: -div(sigma_dc grad V) - div(eps0 eps_dc d/dt grad V) = q, conduction and '
+    'Electric currents in the time domain: -div(sigma_dc grad V) - d/dt div(eps0 eps_dc grad V) = q, conduction and '
     'displacement currents in every material (insulators carry displacement current only; charge relaxation, '
-    'Maxwell-Wagner interface charging, capacitive switching transients), diagonal tensors per axis (sigma a full '
+    'Maxwell-Wagner interface charging, capacitive switching transients; with eps_dc an expression of t or another '
+    'physics\' field the charge is conserved: an isolated electrode keeps Q = C V, a held one draws V dC/dt), diagonal '
+    'tensors per axis (sigma a full '
     'tensor where solid_currents_piezoresistive strains it). Lagrange '
     'elements (setting discretization) on triangles (2D planar with an out-of-plane thickness, or axisymmetric) or '
     'straight tetrahedra (3D); boundaries without a feature are insulating (n . J = 0). Grounds hold V = 0; terminals '

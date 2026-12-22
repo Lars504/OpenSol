@@ -200,7 +200,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 
 ## Breakdown integral (`breakdown.py`, over core.field_lines)
 - electrostatics only (every mesh kind, Cartesian 2D / tetrahedra); a ScalarFeature evaluated on read, kept per digest
-  of the host field (tensor: E window + held mask; element meshes: the nodal V), so repeated scalar reads and the
+  of the host field and stop mask (tensor: E window; element meshes: the nodal V), so repeated scalar reads and the
   table result trace once per changed field. definition.py only wires it (feature tuple, `with_breakdown_scalars`,
   `with_breakdown_time`): rules and texts stay in breakdown.py.
 - Start points on curved element boundaries lie on the P2 geometry (`element_surface`: midside node / face point),
@@ -209,10 +209,13 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   diagonal outward.
 - Tensor lines stop in held cells (`system.fixed_user`) and interpolate around them; element-mesh lines read the FE
   gradient per element and stop by the weak field inside conductors (voltage outlines hold only the outline, the
-  interior is solved field-free), in the PML ring and infinite-element layers.
+  interior is solved field-free), in the PML ring and infinite-element layers. Both stop at cells / elements whose
+  eps_dc of the last assembly exceeds gas_permittivity_max (solids, liquids): ionisation counts in the gas only, and a
+  gap behind a barrier needs start points of its own.
 - The inception scale multiplies every source of the linear problem (held voltages, surface / space charges);
-  reference_voltage 0 = the spread of the held voltages. Electrolytes are not refused (E is E) but make the problem
-  nonlinear in the nonlinear model, where the scale is no longer exact.
+  reference_voltage 0 = the spread of the held voltages at the time of the field (`solver.voltage`, never
+  `region.voltage`, the amplitude of a waveform; an error at a zero crossing). Electrolytes are not refused (E is E)
+  but make the problem nonlinear in the nonlinear model, where the scale is no longer exact.
 
 ## Element meshes
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
@@ -436,6 +439,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   Adaptive steps run on the dt ladder (time_step / 2^k, core sub file "Time stepping"), so their few c0 / dt recur;
   without it every adaptive step would refactorise.
   A material change rebuilds G / C and drops every kept factor (circuit operator_changed()).
+- The history of a step is the charge, not the potential: when eps_dc / relaxation_delta_eps change during the run
+  `_carry_charge` keeps each `_past` point's charge defect against the new host (None while they are constant), which
+  `_attempt`, `_finish` and `_publish` take into the right-hand side, the reactions and J_disp. Anything new that joins
+  C (or replaces the host) must leave `_charge_state` complete, or an isolated electrode loses charge.
 - Fields are published lazily (`_fields_dirty`, set per accepted sub-step): the first read after it (state(),
   fem_field / lagrange_field, displacement_fields, an element-valued probe, solution_state) runs `_publish`; step()
   itself never does. A new reader of `_element_values` / `_state` must call `_publish()` first, or it reads a stale
@@ -642,8 +649,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   electrostatics, AC, transient) and on builtin Kuhn tetrahedra (an eighth sphere on three symmetry planes in a
   cartesian layer: loose C, tight far field and Gauss); periodic cells on planar triangles (electrostatics, transient,
   and an AC strip cell whose second current path exists only through the cut); on rectangular cells two square
-  terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated). Breakdown (`selftests_breakdown.py`):
-  plates (tensor), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
+  terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated).
+  Breakdown (`selftests_breakdown.py`): plates (tensor; also under a cw voltage, and with a dielectric barrier on
+  tensor and P2), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
 - Reciprocity (`potential_matrix_reciprocity`): the matrix features build every column by their own solve and never
   symmetrise, but the matrix's own symmetry cannot catch a transposed or relabelled matrix, so the reference is
   runs driving one conductor at a time through plain voltage features (another code path: the ordinary solve and its

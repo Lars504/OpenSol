@@ -8,14 +8,17 @@ traced polylines; evaluated on read from the latest solution, kept while the fie
 # Rules: Cartesian 2D (planar or axisymmetric (r, z): lines in the drawn plane) and 3D tetrahedra; refused on 1D models,
 # polar / spherical grids, azimuthal orders m != 0 and a moving mesh. The field is copied to the host once per
 # evaluation (gpu backend too); tensor lines stop in held cells (E = 0 there, left out of the interpolation),
-# element-mesh lines stop at the weak field inside conductors, in the PML ring and in infinite-element layers.
+# element-mesh lines stop at the weak field inside conductors, in the PML ring and in infinite-element layers. Lines
+# run in the gas only: a cell / element of the last assembly with a relative permittivity (any diagonal component)
+# above gas_permittivity_max is a solid or liquid, where they stop. The voltages are those of the traced field: a
+# driven electrode counts with its waveform at that time.
 import hashlib
 import math
 import numpy as np
 
 from ...core import time_estimate as te
 from ...core.backend import to_host
-from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.constants import EPS0, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.field_lines import (AIR_TOWNSEND_A, AIR_TOWNSEND_B, MEEK_CRITICAL_K, STATUS_NAMES, GridSampler,
                                  IonizationPaths, TownsendIonization, trace_bytes, trace_field_lines)
 from ...core.maxwell_stress import grid_surface
@@ -30,6 +33,10 @@ from ...model.schema import FeatureType, Issue, Param, feature_path, resolve_val
 BREAKDOWN_FEATURE = 'breakdown_integral'
 BREAKDOWN_SUFFIXES = ('k_max', 'inception_voltage', 'margin')
 SEED_OFFSET = 1e-6          # x the window diagonal: start points moved this far off the body surface (into the field)
+GAS_PERMITTIVITY_MAX = 1.1  # default gas_permittivity_max: above gases (SF6 at 10 bar ~1.02), below solids, liquids
+_PERMITTIVITY_RTOL = 1e-6   # float32 coefficients: a permittivity equal to the limit still counts as gas
+_ZERO_CROSSING = 1e-6       # a driven spread below this x the voltage amplitudes is a zero crossing (inception_scales
+#                             searches factors up to 1e6)
 _SEED_MODES = ('surface', 'segment')
 _SEED_CHOICES = ('spread', 'strongest')
 _GASES = ('air', 'townsend', 'expression')
@@ -120,7 +127,7 @@ class BreakdownIntegral:
         self.values = dict(values)
         self.model = model
         self.length_scale = float(length_scale)
-        self.stop = stop               # element meshes: host bool per element where lines end, or None
+        self.stop = stop               # element meshes: host bool per element where lines end (beside solids), or None
         self._digest = None
         self._report = None
 
@@ -129,32 +136,53 @@ class BreakdownIntegral:
         return f"{BREAKDOWN_FEATURE} '{self.name}'"
 
     def _sampler(self, solver) -> tuple:
-        """(FieldSampler of E on the host, digest of the host field)."""
+        """(FieldSampler of E on the host, stopped outside the gas; digest of the host field and that stop mask)."""
         if getattr(solver, 'mesh_displacement', None) is not None:
             raise ValueError(f'{self.label}: the physics lives on a moving mesh; field lines follow the reference mesh')
         digest = hashlib.blake2b(digest_size=16)
+        limit = EPS0 * float(self.values['gas_permittivity_max']) * (1.0 + _PERMITTIVITY_RTOL)
         if self.grid_kind == TENSOR_MESH:
             window = solver.window
             components = [np.asarray(to_host(solver.fields.E_x[window]), dtype=np.float64),
                           np.asarray(to_host(solver.fields.E_y[window]), dtype=np.float64)]
-            held = np.asarray(to_host(solver.system.fixed_user), dtype=bool)
-            for array in (*components, held):
+            system = solver.system
+            if system.assembled_c_xx is None:
+                raise ValueError(f'{self.label}: needs a solve first')
+            stop = np.asarray(to_host(system.fixed_user | (system.assembled_c_xx > limit)
+                                      | (system.assembled_c_yy > limit)), dtype=bool)
+            for array in (*components, stop):
                 digest.update(np.ascontiguousarray(array).tobytes())
             centres = [self.domain.cell_centers()[axis][window[axis]] for axis in range(2)]
             edges = [self.domain.cell_edges()[axis][window[axis].start:window[axis].stop + 1] for axis in range(2)]
-            return GridSampler(centres, edges, components, held), digest.digest()
+            return GridSampler(centres, edges, components, stop), digest.digest()
         dofs, coefficients = solver.nodal_field()
-        digest.update(np.ascontiguousarray(coefficients).tobytes())
-        return LagrangeGradientSampler(self.domain, dofs, coefficients, -1.0, self.stop), digest.digest()
+        tensor = solver.operator_tensor()
+        if tensor is None:
+            raise ValueError(f'{self.label}: needs a solve first')
+        stop = self.stop | (np.einsum('mcc->mc', tensor) > limit).any(axis=1)
+        for array in (coefficients, stop):
+            digest.update(np.ascontiguousarray(array).tobytes())
+        return LagrangeGradientSampler(self.domain, dofs, coefficients, -1.0, stop), digest.digest()
 
     def _reference_voltage(self, solver) -> float:
+        """reference_voltage, or (0) the spread of the set voltages at the time of the traced field (solver.voltage:
+        x the waveform of a driven region). ValueError without a spread, also where driven voltages pass through 0:
+        the inception scale of a vanished field has no voltage to multiply."""
         given = float(self.values['reference_voltage'])
         if given > 0.0:
             return given
         # set voltages only: a floating / charge / current-driven region's voltage field is a 0 placeholder
-        voltages = [float(region.voltage) for region in getattr(solver, 'held_regions', ())
-                    if getattr(region, 'drive', 'voltage') == 'voltage']
+        regions = [region for region in getattr(solver, 'held_regions', ())
+                   if getattr(region, 'drive', 'voltage') == 'voltage']
+        voltages = [float(solver.voltage(region)) for region in regions]
         spread = (max(voltages) - min(voltages)) if len(voltages) > 1 else (abs(voltages[0]) if voltages else 0.0)
+        if any(getattr(region, 'waveform', None) is not None for region in regions):
+            amplitude = max(abs(float(region.voltage)) for region in regions)
+            if not spread > _ZERO_CROSSING * amplitude:
+                raise ValueError(f'{self.label}: the driven electrode voltages differ by {spread:.3g} V at the time of '
+                                 f'this field (amplitudes up to {amplitude:.3g} V): a waveform at a zero crossing has '
+                                 'no inception voltage; read the feature at a time when the voltage is applied (e.g. '
+                                 'another duration)')
         if not spread > 0.0:
             raise ValueError(f'{self.label}: no voltage difference between the held electrodes ({voltages or "none"}); '
                              'set reference_voltage to the voltage the inception scale multiplies')
@@ -170,13 +198,15 @@ class BreakdownIntegral:
 
     def _evaluate(self, sampler, solver) -> BreakdownReport:
         values = self.values
+        reference_voltage = self._reference_voltage(solver)   # first: a zero crossing of the waveforms names itself
         field, valid = sampler(self.candidates)
         magnitude = np.sqrt(np.einsum('nd,nd->n', field, field))
         usable = np.flatnonzero(valid & np.isfinite(magnitude) & (magnitude > 0.0))
         if not usable.size:
             where = 'on the surface of the selection' if self.normals is not None else 'on the start segment'
-            raise ValueError(f'{self.label}: no start point {where} lies in a nonzero field (inside the window, '
-                             'outside held electrodes)')
+            raise ValueError(f'{self.label}: no start point {where} lies in the gas in a nonzero field (inside the '
+                             'window, outside held electrodes and outside materials with eps_dc > gas_permittivity_max '
+                             f"= {float(values['gas_permittivity_max']):g}; on a coated electrode select the coating)")
         floor = float(values['field_floor']) * float(magnitude[usable].max())
         count = int(values['n_lines'])
         if self.normals is not None:
@@ -197,7 +227,7 @@ class BreakdownIntegral:
         paths = IonizationPaths(lines, path_of_line, len(seeds))
         k = paths.integrals(self.model)
         scales = paths.inception_scales(self.model, float(values['k_critical']))
-        return BreakdownReport(lines, path_of_line, seeds, k, scales, self._reference_voltage(solver))
+        return BreakdownReport(lines, path_of_line, seeds, k, scales, reference_voltage)
 
     def feature_scalars(self, solver) -> dict:
         """{<feature>_k_max, _inception_voltage, _margin}; {} before the first solve."""
@@ -434,7 +464,8 @@ BREAKDOWN_SCALARS_HELP = (
     ' Per enabled breakdown_integral: <feature>_k_max [1] (the largest ionisation integral over its field lines), '
     '<feature>_margin [1] (the factor on every applied voltage and charge at which the first line reaches '
     'k_critical: < 1 means streamer inception at the present voltages; inf when not within 1e6 x) and '
-    '<feature>_inception_voltage [V] (margin x reference_voltage). Example {"name": "V_inception", "expression": '
+    '<feature>_inception_voltage [V] (margin x reference_voltage; driven voltages at the time of the field; no value '
+    'at their zero crossing). Example {"name": "V_inception", "expression": '
     '"electrostatics_gap_inception_voltage"}.')
 
 
@@ -534,6 +565,16 @@ BREAKDOWN_PARAMS = (
                "1 atm) and eta = attachment x p; 'townsend': the same form with townsend_a / townsend_b; "
                "'expression': alpha and eta as expressions of E (|E| in V/m), p (pressure in Pa) and parameters.",
           tip='The gas filling the gap: air, another gas given by its two Townsend constants, or your own formulas.'),
+    Param('gas_permittivity_max', 'float', GAS_PERMITTIVITY_MAX, min=1.0, label='Largest permittivity of the gas',
+          unit='1',
+          help='Cells / elements with eps_dc (any diagonal component) above this are solids or liquids: field lines '
+               'end on their surface and nothing is ionised inside, so behind a barrier or coating a gap needs start '
+               'points of its own (the barrier as the selected body, or a segment). Start points inside them are '
+               'skipped: for a coated electrode select the coating. Every other region counts as gas, also a drawn '
+               'solid without eps_dc (1). Lower it for a foam below 1.1, raise it (e.g. 1e9) to follow lines '
+               'through dielectrics.',
+          tip='Materials with a larger relative permittivity than this are treated as solid insulators, which stop the '
+              'discharge; all gases are close to 1.'),
     Param('pressure', 'float', 101325.0, min=0.0, min_exclusive=True, label='Gas pressure', unit='Pa',
           help='Gas pressure p (at the temperature the constants refer to, ~293 K); alpha / p and eta / p are '
                'functions of E / p.',
@@ -567,7 +608,10 @@ BREAKDOWN_PARAMS = (
               'streamer criterion.'),
     Param('reference_voltage', 'float', 0.0, min=0.0, label='Reference voltage', unit='V',
           help='Voltage the inception scale multiplies (inception_voltage = margin x reference_voltage); 0 = the '
-               'spread max - min of the held voltages of the physics (one held region: its |voltage|).',
+               'spread max - min of the held voltages of the physics (one held region: its |voltage|). A voltage '
+               'with a waveform counts with its value at the time of the evaluated field, so the inception voltage is '
+               'an instantaneous one; an error where the driven voltages pass through zero. A value given here is '
+               'that of the same instant, not the amplitude.',
           tip='Voltage whose value at discharge onset is reported; zero uses the largest voltage difference '
               'between the electrodes.'),
     Param('max_steps', 'int', 2000, min=10, max=10 ** 7, label='Steps per line at most',
@@ -592,11 +636,13 @@ _DESCRIPTION = (
     'away from it) or along a segment (traced both ways), are followed by an adaptive Dormand-Prince 5(4) '
     'integration in arc length (all lines at once, host numpy; the field is copied to the host once per evaluation), '
     'and end at the window edge, a held electrode (tensor meshes: held cells, left out of the interpolation of the '
-    'cell-centre E), a weak field (inside conductors on element meshes: the finite-element gradient), the PML ring '
-    'or an infinite-element layer. Along each line K = int (alpha(E) - eta(E))^+ ds, the ionisation integral over '
-    'the part where alpha > eta. Electrostatics is linear, so K of every voltage and charge scaled by s is K of the '
-    'scaled field: margin = the smallest s with K = k_critical over the lines (no re-solve), inception_voltage = '
-    'margin x reference_voltage (with an electrolyte the response is not linear: then an estimate). Cartesian 2D '
+    'cell-centre E), a solid or liquid dielectric (eps_dc > gas_permittivity_max: ionisation is counted in the gas '
+    'only, an avalanche ends on the surface), a weak field (inside conductors on element meshes: the finite-element '
+    'gradient), the PML ring or an infinite-element layer. Along each line K = int (alpha(E) - eta(E))^+ ds, the '
+    'ionisation integral over the part where alpha > eta. Electrostatics is linear, so K of every voltage and charge '
+    'scaled by s is K of the scaled field: margin = the smallest s with K = k_critical over the lines (no re-solve), '
+    'inception_voltage = margin x reference_voltage, the voltages those of the evaluated time (with an electrolyte '
+    'the response is not linear: then an estimate). Cartesian 2D '
     '(planar or axisymmetric (r, z)) and 3D tetrahedra. Result: a table per line (k_max_line, inception_line) with '
     'the traced polylines; scalars <feature>_k_max / _inception_voltage / _margin (scalar outputs); evaluated on read '
     'from the latest solution.')

@@ -5,9 +5,11 @@ the lumped two-layer network on the run's own step times (exact: the potential i
 solution is the lumped one) and against the closed-form relaxation (tau = eps0 (eps1 d2 + eps2 d1) / (sigma1 d2 +
 sigma2 d1)) with the first- and second-order convergence of the two schemes; an insulating capacitor charged by a
 current terminal (dV/dt = I / C, exact in both schemes) on quadratic triangles (BDF2, a probe; also on the gpu
-backend) and on Kuhn tetrahedra (backward Euler: its numerical dissipation in closed form); a dispersive dielectric
-(Debye relaxation, a Debye and a Lorentz pole, Drude carriers) charged by a current against its lumped network stepped
-by the same scheme (exact: uniform field), on linear and quadratic triangles and on Kuhn tetrahedra with adaptive BDF2;
+backend) and on Kuhn tetrahedra (backward Euler: its numerical dissipation in closed form); the same plates with a
+permittivity that changes during the run (isolated: the charge stays; held: the current V dC/dt); a dispersive
+dielectric (Debye relaxation, a Debye and a Lorentz pole, Drude carriers) charged by a current against its lumped
+network stepped by the same scheme (exact: uniform field), on linear and quadratic triangles and on Kuhn tetrahedra with
+adaptive BDF2;
 a lossy capacitor behind an R-L divider of an external circuit started from the coupled DC operating point (initial
 'stationary': flat at the divider values); a ferroelectric capacitor (electric Jiles-Atherton hysteresis, component-wise
 and vector model) driven by a sine voltage against the scalar model replayed on the run's own steps (exact: uniform
@@ -743,6 +745,91 @@ def _check_ferro(results_by_name):
     return checks.result(amplitude=amplitude)
 
 
+# ---- currents_transient_changing_permittivity ----
+# the charging capacitor's plates with eps_dc rewritten during the run (an expression of t, read at each step's start)
+_EPS_CHARGE_STEPS, _EPS_JUMP_STEPS, _EPS_STEPS = 3.5, 6.5, 10   # x _CAP_STEP: current pulse, the doubling, the run
+_EPS_SIZE = (_CAP_LENGTH, 0.5e-3)                 # m
+# opposed run: +-V across two layers, the left eps_dc x (1 + change, below time_tolerance) at the study step that starts
+# one sub-step after a waveform corner; the interface, at 0 V before, jumps to V change / (2 + change)
+_EPS_OPPOSED = (500.0, 5e-4, 2.95, 5)             # V, change, corner (x _CAP_STEP), steps of the run
+_EPS_RAMP_STEPS = 8                               # held run: eps_dc = _CAP_EPS (1 + t / (8 steps)), run of 8 steps
+
+
+def _eps_capacitance():
+    return EPS0 * float32_value(_CAP_EPS) * _EPS_SIZE[1] * _CAP_THICKNESS / _CAP_LENGTH
+
+
+def _eps_specs():
+    """isolated: a current pulse charges the plates to 1 V, then the electrode is open and eps_dc doubles (adaptive
+    BDF2, quadratic triangles); held: 1 V across a linearly rising eps_dc (fixed BDF2, linear triangles), |J_disp|
+    probed; opposed: a small change beside a restart (adaptive BDF2, linear triangles)."""
+    charge, jump = _EPS_CHARGE_STEPS * _CAP_STEP, _EPS_JUMP_STEPS * _CAP_STEP
+    runs = {
+        'isolated': ({'drive': 'current', 'current': _eps_capacitance() / charge,
+                      'waveform': f'PULSE(1 0 {charge:.17g} 0 0 1 2)'},
+                     f'where(t < {jump:.17g}, {_CAP_EPS:g}, {2.0 * _CAP_EPS:g})', 'quadratic', True, _EPS_STEPS),
+        'held': ({'drive': 'voltage', 'voltage': 1.0}, f'{_CAP_EPS:g}*(1 + t/{_EPS_RAMP_STEPS * _CAP_STEP:.17g})',
+                 'linear', False, _EPS_RAMP_STEPS)}
+    specs = {run: _spec(f'Transient currents: capacitor with a changing permittivity ({run})', _EPS_SIZE,
+                        [FeatureSpec('drive', 'terminal', ['x_lo'], drive), FeatureSpec('ground', 'ground', ['x_hi']),
+                         FeatureSpec('density', 'probe', ['middle'], {'component': 'J_disp_abs'})],
+                        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL),
+                        [MaterialSpec('insulator', properties={'eps_dc': eps}, selection=['all'])],
+                        [GeometrySpec('middle', 'point', {'x': 0.5 * _CAP_LENGTH, 'y': 0.5 * _EPS_SIZE[1]})],
+                        {'time_step': _CAP_STEP, 'time_scheme': 'bdf2', 'discretization': order,
+                         'thickness': _CAP_THICKNESS, 'adaptive_time_step': adaptive}, steps * _CAP_STEP)
+             for run, (drive, eps, order, adaptive, steps) in runs.items()}
+    voltage, change, corner, steps = _EPS_OPPOSED
+    waveform = f'PWL(0 1 {corner * _CAP_STEP:.17g} 1 1 2)'   # a corner to land on; 1 V / V per s after it
+    middle = 0.5 * _CAP_LENGTH
+    specs['opposed'] = _spec(
+        'Transient currents: capacitor with a changing permittivity (opposed)', _EPS_SIZE,
+        [FeatureSpec(name, 'terminal', [side], {'drive': 'voltage', 'voltage': level, 'waveform': waveform})
+         for name, side, level in (('plus', 'x_lo', voltage), ('minus', 'x_hi', -voltage))]
+        + [FeatureSpec('interface', 'probe', ['middle'], {'component': 'V'})],
+        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL),
+        [MaterialSpec('left_material', selection=['left'], properties={
+             'eps_dc': f'where(t < {(math.ceil(corner) - 0.5) * _CAP_STEP:.17g}, {_CAP_EPS:g}, '
+                       f'{_CAP_EPS * (1.0 + change):.17g})'}),
+         MaterialSpec('right_material', selection=['right'], properties={'eps_dc': _CAP_EPS})],
+        [GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': 0.0, 'x1': x1, 'y1': _EPS_SIZE[1]})
+         for name, x0, x1 in (('left', 0.0, middle), ('right', middle, _CAP_LENGTH))]
+        + [GeometrySpec('middle', 'point', {'x': middle, 'y': 0.5 * _EPS_SIZE[1]})],
+        {'time_step': _CAP_STEP, 'time_scheme': 'bdf2', 'discretization': 'linear', 'thickness': _CAP_THICKNESS,
+         'adaptive_time_step': True}, steps * _CAP_STEP)
+    return specs
+
+
+def _check_eps(results_by_name):
+    """isolated: Q = I t_pulse kept: 1 V before the doubling, 0.5 V after it, energy Q V / 2; held: every step after the
+    first draws V (C_n+1 - C_n) / dt = V C_0 / (8 steps) as displacement current, the terminal's and the probe's;
+    opposed: the run ends, the interface at V (C_left - C_right) / (C_left + C_right)."""
+    capacitance = _eps_capacitance()
+    checks = SubChecks()
+    times, table = _table(results_by_name['isolated'], 'drive')
+    charged = [value for time, value in zip(times, table['voltage'])
+               if (_EPS_CHARGE_STEPS + 0.1) * _CAP_STEP < time < (_EPS_JUMP_STEPS + 0.4) * _CAP_STEP]
+    checks.add('isolated_charged_steps', len(charged) >= 1, value=len(charged))
+    checks.add_error('isolated_voltage_before', max((abs(value - 1.0) for value in charged), default=math.inf), _EXACT)
+    checks.add_relative('isolated_voltage_after', table['voltage'][-1], 0.5, _EXACT)
+    checks.add_relative('isolated_electric_energy', _derived(results_by_name['isolated'], 'electric_energy'),
+                        0.25 * capacitance, _EXACT)
+    _, table = _table(results_by_name['held'], 'drive')
+    expected = capacitance / (_EPS_RAMP_STEPS * _CAP_STEP)
+    checks.add('held_steps', len(table['current']) == _EPS_RAMP_STEPS + 1, value=len(table['current']))
+    checks.add_error('held_displacement_current', max(abs(value - expected) for value in
+                                                      table['displacement_current'][2:]) / expected, _EXACT)
+    density = expected / (_EPS_SIZE[1] * _CAP_THICKNESS)
+    checks.add_relative('held_displacement_density', last_value(results_by_name['held'], _PHYSICS, 'density'), density,
+                        _PROBE_EXACT)
+    voltage, change, corner, steps = _EPS_OPPOSED
+    left, right = float32_value(_CAP_EPS * (1.0 + change)), float32_value(_CAP_EPS)
+    level = 1.0 + (steps - corner) * _CAP_STEP / (1.0 - corner * _CAP_STEP)   # the waveform at the end
+    checks.add_relative('opposed_interface', last_value(results_by_name['opposed'], _PHYSICS, 'interface'),
+                        voltage * level * (left - right) / (left + right), _PROBE_EXACT)
+    return checks.result(capacitance=capacitance, expected_current=expected)
+
+
 CURRENTS_TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='currents_transient_maxwell_wagner',
@@ -782,6 +869,22 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             'Euler runs the numerical_dissipation I^2 / C (sum dt_n t_n - T^2 / 2); tolerance '
             f'{_EXACT:g} (the float32 probe {_PROBE_EXACT:g}).'),
         specs=lambda: {run: _cap_spec(run) for run in _CAP_RUNS}, check=_check_cap, backends=('cpu', 'gpu')),
+    SelfTestCase(
+        name='currents_transient_changing_permittivity',
+        label='Electric currents in time: capacitor whose permittivity changes',
+        description=(
+            f'electric_currents_transient on planar triangles: a {_CAP_LENGTH * 1e3:g} mm insulator with eps_dc an '
+            'expression of t between a terminal (x_lo) and a ground (x_hi). Run isolated (adaptive BDF2, quadratic '
+            f'elements): a current pulse of {_EPS_CHARGE_STEPS:g} time_step charges it to 1 V, then no current flows '
+            f'and eps_dc doubles from {_CAP_EPS:g} to {2.0 * _CAP_EPS:g}: the charge stays, so V falls to 0.5 V and '
+            'electric_energy = Q V / 2. Run held (fixed BDF2, linear elements): 1 V held while eps_dc rises linearly '
+            f'from {_CAP_EPS:g} at a rate that doubles it in {_EPS_RAMP_STEPS} steps: the displacement current V dC/dt '
+            'of the terminal at every step after the first, and the |J_disp| probe = that current / area. Run opposed '
+            f'(adaptive BDF2): two equal layers between +-{_EPS_OPPOSED[0]:g} V, the left eps_dc x '
+            f'{1.0 + _EPS_OPPOSED[1]:g} one sub-step after a waveform corner: the interface moves from 0 V to V (C_l - '
+            'C_r) / (C_l + C_r) without the steps shrinking below min_step. Tolerance '
+            f'{_EXACT:g} (uniform field: exact; the float32 probe {_PROBE_EXACT:g}).'),
+        specs=_eps_specs, check=_check_eps),
     SelfTestCase(
         name='currents_transient_dispersion',
         label='Electric currents in time: dispersive dielectric (Debye, Lorentz, Drude) charged by a current',
