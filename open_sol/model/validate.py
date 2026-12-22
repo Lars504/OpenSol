@@ -1242,6 +1242,25 @@ class _Validator:
                            'all or set the same value)')
             for coupling, _ in writers:
                 self.error(('coupling', coupling.name), message)
+        self._check_shared_index(slot_writers)
+
+    def _check_shared_index(self, slot_writers):
+        """Error where index couplings write one permittivity for two physics on one mesh: they share its arrays, so the
+        second would take the shifted index as its n0 and shift it again."""
+        shared = {}   # (mesh, slot) -> [(target, coupling name)]
+        for (target, slot), writers in slot_writers.items():
+            mesh = self._physics_mesh(self.physics_by_name[target], self._registered_type(self.physics_by_name[target]))
+            shared.setdefault((mesh, slot), []).extend(
+                (target, coupling.name) for coupling, contribution in writers if contribution == 'index')
+        for (mesh, slot), writers in shared.items():
+            targets = sorted({target for target, _ in writers})
+            if mesh is None or len(targets) < 2:   # None: reported at the physics
+                continue
+            for _, name in writers:
+                self.error(('coupling', name),
+                           f"{_name_list(targets)} share the material values of mesh '{mesh}', so the index change "
+                           f"written to '{slot}' of each would be counted twice: give each wave physics its own mesh "
+                           '(physics mesh)')
 
     def _physics_choices(self, role, coupling_type):
         """'valid <role> physics [of type ...]: names' over the model's physics the coupling type accepts in role."""

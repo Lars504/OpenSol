@@ -224,6 +224,11 @@ def _check_rules(results_by_name):
                 if issue.level == 'error' and issue.path[:len(path)] == path and text in issue.message]
 
     checks.add('z_refused_in_2d', bool(errors(_flat_spec(), ('coupling', 'pockels'), '3D model')))
+    shared = _flat_spec()
+    shared.physics.append(PhysicsSpec('second', 'em_fdfd_hz'))
+    shared.couplings = [CouplingSpec(name, _COUPLING, _ELECTROSTATICS, target, params={'field_component': 'x'})
+                        for name, target in (('pockels', _EM), ('again', 'second'))]
+    checks.add('shared_index_refused', bool(errors(shared, ('coupling', 'again'), 'counted twice')))
     for path in (('coupling', 'pockels'), ('physics', _ELECTROSTATICS), ('material', 'crystal')):
         found = errors(_fdtd_spec(), path)
         checks.add(f'fdtd_{path[0]}_accepted', not found, value=found)
@@ -263,7 +268,8 @@ POCKELS_3D_CASES = (
             "CPU check (validation only): field_component 'z' in a 2D model is an error; 3D electrostatics on the box "
             'grid of em_fdtd_3d with a Pockels coupling has no error at the coupling, the electrostatics or the '
             'crystal, but one at the material for a non-zero eps_dc_yz; a mirror plane normal to the driving field '
-            'warns unless an electrode lies on it; an em_fdtd_3d target gets the eps_xx and '
+            'warns unless an electrode lies on it; two wave physics on one mesh, each with the coupling, are an error; '
+            'an em_fdtd_3d target gets the eps_xx and '
             'eps_yy arrays with the coupling and none without it (isotropic materials).'),
         specs=no_runs, check=_check_rules),
     SelfTestCase(

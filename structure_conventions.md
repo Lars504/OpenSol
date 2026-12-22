@@ -335,7 +335,8 @@ no model); the CLI wraps them; file formats in
   Param: `min` / `max` where nothing can be computed beyond, `soft_min` / `soft_max` + `soft_consequence` where it can.
 - Source slot writers: every CouplingType declares `writes(vctx, spec)` (schema comment); validate allows one
   overwriting writer per (target, slot) or several contributors of one kind and one every, summed by one SlotSum per
-  slot. A new coupling into an existing slot is a contributor (API: coupling sub file "Additive source slots"). A
+  slot. A new coupling into an existing slot is a contributor (API: coupling sub file "Additive source slots"). Index
+  couplings to two EM physics on one mesh are refused (shared permittivity arrays: the change would count twice). A
   coupling create (also in a physics definition) takes `after_source_step` from `index_terms.after_source_step(ctx,
   spec, every)`, never a stride test of its own.
 - A coupling that writes material arrays instead of a slot (a coupling-protocol object, not a CouplingTerm) is a

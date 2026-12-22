@@ -73,8 +73,24 @@ class MultiphysicsRunner:
                 return coupling
         self._check_slot_writers({slot}, term, sums=False)
         slot_sum = SlotSum(term.target, term.target_input, term.contribution)
+        if term.contribution == 'index':
+            self._check_shared_index(term)
         self.couplings.append(slot_sum)
         return slot_sum
+
+    def _check_shared_index(self, term):
+        """ValueError when an 'index' SlotSum of another target already writes this permittivity of the same materials:
+        n0 would be taken from the shifted index."""
+        def materials(name):
+            return getattr(getattr(self.physics.get(name), 'domain', None), 'materials', None)
+
+        own = materials(term.target)
+        for other in self.couplings:
+            if (isinstance(other, SlotSum) and other.contribution == 'index' and other.target != term.target
+                    and other.target_input == term.target_input and own is not None
+                    and materials(other.target) is own):
+                raise ValueError(f"'{other.target}' and '{term.target}' share one mesh, so the index change written to "
+                                 f"'{term.target_input}' of each would be counted twice: give each its own mesh")
 
     def _check_slot_writers(self, slots, coupling, sums):
         """ValueError when an attached SlotSum (sums) or overwriting coupling (not sums) also writes one of slots."""
