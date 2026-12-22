@@ -265,6 +265,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   public, unknown slots raise. Quasi-static solvers (steady heat, potential, FDFD) have dt_limit inf, solve in
   `step(t, inf)` and record probes with `replace_same_time=t > 0.0` (a re-solve at the same time replaces the sample):
   a new one writes its step as `core.solver_base.quasi_static_step` (magnetic, potential, mechanics do), never a copy.
+- A time-stepping solver declares `long_step` (`core.solver_base`): ONE_LONG_STEP (one implicit step over any dt: the
+  runner warns above dt_limit), SUB_STEPS (sub-steps inside: silent), None (explicit: the runner refuses).
 - Studies reach solvers only through the runtime-checkable Protocols of `model/solver_hooks.py` (`isinstance`, never
   `hasattr`). The builder raises right after create when a solver satisfies none of the `StudyType.solver_protocols`
   of a study its type lists, so a new solver variant of a type needs the hooks of every study the type lists (unless
@@ -298,8 +300,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   field (`ez`, `hz`), never TE / TM. Same-named material properties of several types (rho, k, cp, ...) are one
   property: `register_physics` raises unless kind, unit, bounds and flags agree. A type that runs without a property
   another type reads and that changes the physics (magnet_coercivity: the magnet law) lists it in
-  `PhysicsType.ignored_material_properties`, so validate refuses a user-set value (warns when another present type
-  reads it) and warns for a library-merged one
+  `PhysicsType.ignored_material_properties`, so validate warns what the type computes instead
   (model sub file, bullet "Validation never raises"), never silently.
 - A new EM type sets `family='em'` (coupling/definitions builds heat_em_thermo_optic / em_heat_joule from the
   registered family-'em' types), keeps `state()['q_accum']` (None allowed) and the EM loss protocol when it absorbs
@@ -317,6 +318,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - A refusal of a model that could still be computed goes through `core.model_check` (`ModelCheck.refuse`, in
   validation `schema.refusal_issue`) and so has an override: its message says what the overridden run computes and what
   is unreliable in it. A plain exception only where nothing can be computed (model sub file "Overridable refusals").
+  A run that is merely approximate warns (`ModelCheck.warn`, a 'warning' Issue), whatever the override. Limits of a
+  Param: `min` / `max` where nothing can be computed beyond, `soft_min` / `soft_max` + `soft_consequence` where it can.
 - Source slot writers: every CouplingType declares `writes(vctx, spec)` (schema comment); validate allows one
   overwriting writer per (target, slot) or several contributors of one kind and one every, summed by one SlotSum per
   slot. A new coupling into an existing slot is a contributor (API: coupling sub file "Additive source slots"). A

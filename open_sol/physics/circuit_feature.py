@@ -29,6 +29,7 @@ HARMONIC_ANALYSES = ('harmonic',)      # analyses that need a linear netlist (no
 ADAPTIVE_TIME_STEP_SETTING = 'adaptive_time_step'
 TIME_TOLERANCE_SETTING = 'time_tolerance'
 DEFAULT_TIME_TOLERANCE = 1e-3
+MAX_TIME_TOLERANCE = 0.5   # the solvers' limit; above 0.1 they warn (errors of the size of the solution itself)
 # run-time estimates of a transient physics with an external circuit (circuit_substep_item; stated guesses, not fitted):
 # a source / time-controlled switch corner inside a step splits it (the landing step, then a backward-Euler restart):
 # one more step per corner; an adaptive run takes this many steps per time_step step (edges refined, rejected steps
@@ -300,10 +301,11 @@ def circuit_step_params() -> tuple:
               tip='Let the solver choose shorter steps where the circuit or field changes fast (switching edges) '
                   'and longer ones elsewhere, up to the time step.'),
         Param(TIME_TOLERANCE_SETTING, 'float', DEFAULT_TIME_TOLERANCE, label='Time tolerance', unit='1', min=0.0,
-              min_exclusive=True, max=0.1, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
+              min_exclusive=True, max=MAX_TIME_TOLERANCE, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
               help=f'Relative local-error tolerance of an adaptive step (absolute floors {ERROR_VOLTAGE_ATOL:g} V, '
                    f'{ERROR_CURRENT_ATOL:g} A and {FLUX_ATOL:g} Wb per coil): a step whose error norm exceeds 1 is '
-                   'retaken shorter. Unused with a fixed step.',
+                   'retaken shorter. Above 0.1 the run warns: the steps are hardly controlled then. Unused with a '
+                   'fixed step.',
               tip='Accuracy of each adaptive time step; smaller means more, shorter steps.'),
     )
 

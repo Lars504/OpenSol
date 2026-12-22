@@ -423,7 +423,7 @@ def _solve_feedback_cooling(run, records):
         series = {'occupation': numbers['occupation'], 'occupation_rotating_wave': numbers['occupation_rotating_wave'],
                   'realised_damping': rad_to_hz(numbers['realised_damping']),
                   'conditional_occupation': np.full(numbers['dampings'].size, conditional)}
-        notes = []
+        notes = list(numbers['warnings'])
         if numbers['optimum_at_edge']:
             notes.append('the optimum lies at an end of the feedback damping range: widen it')
         if not math.isfinite(numbers['minimum_occupation_rotating_wave']):

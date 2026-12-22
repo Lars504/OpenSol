@@ -5,7 +5,8 @@ Bloch wave vector set per frequency), outgoing power waves, and the amplitude an
 metasurfaces); FloquetOrders and the grating-equation helpers."""
 # Cell: x and y faces periodic (Bloch: F(x + L) = F(x) e^{-j k L}, fem3d header; L = the node extent), the port on the
 # outer z_lo / z_hi face of type pmc (natural: the port condition replaces it), in a homogeneous, isotropic, lossless
-# medium (eps_r, mu_r of the owner elements of the port triangles: one value, refused otherwise). xi = -n is the
+# medium (eps_r, mu_r of the owner elements of the port triangles: one value, refused otherwise; a loss up to
+# SMALL_LOSS warns and the port waves take the real parts). xi = -n is the
 # inward normal (z_lo: +z, z_hi: -z), the incident wave travels along xi, outgoing waves along n.
 # Harmonics (orders (m, n)): k_t = (kx0 + 2 pi m / Lx, ky0 + 2 pi n / Ly) with (kx0, ky0) the Bloch wave vector of the
 # periodic axes, k = k0 sqrt(eps_r mu_r), kz = sqrt(k^2 - |k_t|^2) (Re >= 0, Im <= 0: propagating for k^2 > |k_t|^2,
@@ -55,7 +56,8 @@ PERIODIC_AXES = ('x', 'y')     # both pairs of faces must be periodic
 POLARIZATIONS = ('s', 'p')
 RULE_DEGREE = 6                # face rule of the harmonic loads (the largest triangle_face_rule: exp(-j k_t . r))
 MEDIUM_RTOL = 1e-9             # port-face eps / mu: one value (and isotropic) within this share
-LOSSLESS_RTOL = 1e-12          # |Im| / |Re| of the port medium's eps and mu above which it counts lossy (refused)
+LOSSLESS_RTOL = 1e-12          # |Im| / |Re| of the port medium's eps and mu above which it counts lossy
+SMALL_LOSS = 1e-3              # ... up to which a lossy port medium warns (the port uses the real parts); refused above
 AREA_RTOL = 1e-9               # port face area vs Lx Ly of the node extent
 GRAZING_RTOL = 1e-6            # |kz| / k below which an order grazes the port (Rayleigh anomaly: refused)
 NORMAL_RTOL = 1e-12            # |k_t| / k below which an order's plane of incidence is the incidence azimuth
@@ -215,6 +217,7 @@ class FloquetPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
         self.records = {}             # omega -> OrderRecord
         self.warnings = []
         self._pending_warnings = []
+        self._loss_reported = False   # the lossy-medium warning is given once, not per frequency
 
     @property
     def n_excitations(self) -> int:
@@ -272,8 +275,8 @@ class FloquetPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
         self._periods, self._area = periods, area
 
     def _medium(self, fem, omega) -> tuple:
-        """(eps_r, mu_r) real of the port medium at omega; ValueError for a PEC, non-uniform, anisotropic or lossy
-        one."""
+        """(eps_r, mu_r) real of the port medium at omega; ValueError for a PEC, non-uniform or anisotropic one
+        and for a loss above SMALL_LOSS (below it the real parts, with one warning)."""
         eps, inverse_mu, pec = fem.element_materials(omega)
         owners = self.faces.elements
         if np.asarray(pec, dtype=bool)[owners].any():
@@ -288,10 +291,18 @@ class FloquetPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
                              'permeability (or are anisotropic); the port needs one homogeneous isotropic medium on the '
                              'whole face')
         mu = 1.0 / inverse
-        if (abs(value.imag) > LOSSLESS_RTOL * abs(value.real) or abs(mu.imag) > LOSSLESS_RTOL * abs(mu.real)
-                or not (value.real > 0.0 and mu.real > 0.0)):
+        loss = (max(abs(value.imag) / value.real, abs(mu.imag) / mu.real) if value.real > 0.0 and mu.real > 0.0
+                else math.inf)
+        if not loss <= SMALL_LOSS:
             raise ValueError(f"periodic port '{self.label}': the port medium (eps_r {value:.6g}, mu_r {mu:.6g}) must be "
-                             'lossless with positive eps_r and mu_r (diffraction orders need a real wavenumber)')
+                             f'lossless (|Im| / Re up to {SMALL_LOSS:g} is accepted) with positive eps_r and mu_r '
+                             '(diffraction orders need a real wavenumber)')
+        if loss > LOSSLESS_RTOL and not self._loss_reported:
+            self._loss_reported = True
+            self._warn(f"periodic port '{self.label}': the port medium is slightly lossy (eps_r {value:.6g}, mu_r "
+                       f'{mu:.6g}); the port waves use the real parts, so the order amplitudes are off by about the '
+                       'loss ratio |Im| / Re, and the absorption between the structure and the port counts in the '
+                       'reported loss')
         return value.real, mu.real
 
     # ---- incidence ----

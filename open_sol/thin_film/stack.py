@@ -6,6 +6,7 @@ Index convention: the package's exp(+j omega t) time dependence, so an absorbing
 (Im N <= 0, Im eps <= 0); `nk(n, k)` builds it. A positive imaginary part (gain, or an index typed in the exp(-i omega
 t) convention n + i k) raises. Lengths and vacuum wavelengths are in metres, angles in radians."""
 import math
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -14,6 +15,7 @@ from ..core.constants import C0, EPS0
 
 INDEX_SOURCES = ('auto', 'table', 'model')   # library_index sources (library_index docstring)
 _POLE_MODELS = ('drude', 'lorentz')
+SMALL_AMBIENT_LOSS = 1e-3   # k / n of the ambient up to which its real index is used with a warning; above: error
 
 
 def nk(n, k=0.0):
@@ -245,12 +247,22 @@ class Stack:
         return float(self.interfaces[-1])
 
     def indices(self, wavelengths):
-        """complex128 (n_media, n_wavelengths) index n - j k of every medium (medium_index); ValueError for an
-        absorbing ambient (the incident power is undefined there)."""
+        """complex128 (n_media, n_wavelengths) index n - j k of every medium (medium_index). An absorbing ambient (the
+        incident power is undefined there): its real index with a RuntimeWarning for k / n <= SMALL_AMBIENT_LOSS,
+        ValueError above."""
         values = np.stack([medium_index(material, wavelengths) for material in self.media])
-        if np.any(values[0].imag != 0.0):
-            raise ValueError('the ambient (incidence medium) must be lossless (real index): the incident power is '
-                             'undefined in an absorbing medium; pass its real part or add a thin absorbing layer')
+        ambient = values[0]
+        if np.any(ambient.imag != 0.0):
+            if np.any(-ambient.imag > SMALL_AMBIENT_LOSS * ambient.real):   # also Re <= 0
+                raise ValueError('the ambient (incidence medium) must be lossless (real index; k / n up to '
+                                 f'{SMALL_AMBIENT_LOSS:g} runs with a warning): the incident power is undefined in an '
+                                 'absorbing medium; pass its real part or add a thin absorbing layer')
+            loss = float(np.max(-ambient.imag / ambient.real))
+            warnings.warn(f'the ambient absorbs slightly (k / n up to {loss:.3g}): '
+                          'its real index is used, so R, T and the layer absorption are those of a lossless ambient '
+                          '(amplitude errors of the order of k / n), without the absorption along the way to the stack',
+                          RuntimeWarning, stacklevel=4)
+            values[0] = ambient.real
         return values
 
 

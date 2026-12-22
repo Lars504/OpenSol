@@ -78,11 +78,13 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - `symmetry` (`definition_common.SYMMETRY_FEATURE`) = the Roller apply / result whose faces are model mirror planes
   (s = +1). It is in `SUPPORT_FEATURES` and `ROLLER_FEATURES`: code testing `feature.type == 'roller'` for the normal
   hold tests ROLLER_FEATURES instead.
-- Validation (`definition_common.symmetry_issues` + `pml_crossing_issues`, a PML on a face of another axis crosses the
-  plane): errors for piezoelectric, materials failing `mirror_violation`, uniform shear initial stress with a normal
-  index; 2D generalized plane strain bending terms across the plane, a 3D optomechanical_coupling with em_fdfd_bor
-  optics (ring sampling: em_fdfd_3d optics take half / quarter models) and a squeeze film gap side on the plane. Physics level: `own_mirror_face_conflicts`, `model_mirror_issues` (warning per model mirror plane
-  no Roller / Symmetry / Fixed holds).
+- Validation (`definition_common.symmetry_issues`): errors for piezoelectric, materials failing
+  `mirror_violation`, uniform shear initial stress with a normal index; 2D generalized plane strain bending terms
+  across the plane, a 3D optomechanical_coupling with em_fdfd_bor optics (ring sampling: em_fdfd_3d optics take half /
+  quarter models) and a squeeze film gap side on the plane. Physics level: `own_mirror_face_conflicts`,
+  `model_mirror_issues` (warning per model mirror plane no Roller / Symmetry / Fixed holds).
+- A PML on a face of another axis crosses the plane (`pml_crossing_issues`, a warning): `hold_face` covers the window
+  face only, so the ring / shell's own edge on the plane is traction free, for a Symmetry as for a Roller.
 - Results the solid reports itself stay those of the drawn part (support / harmonic reaction tables, squeeze-film c /
   k); the optomechanics m_eff and the brillouin_scattering psd are the unfolded body's (a solid symmetry face forces
   the optics to mirror it; em_fdfd_bor / em_fdfd_3d optics: `OptomechanicalCoupling.mirror_factor` from
@@ -834,8 +836,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   ranked by |omega - omega_target| from the solid's target_frequency, so mode 1 may be a mode the light does not
   couple to (g0 ~ 0: no cooling, a readout that carries nothing). Templates and examples pick the coupled mode from
   the g0 table (target_frequency on it, or mechanical_mode) and say so.
-- feedback_cooling through a cavity readout needs a bad cavity: the readout phase atan(2 Omega_m / kappa) above 60
-  degrees is refused at run time (quantum sub file "Feedback"), so a resolved-sideband cooling model and a feedback
+- feedback_cooling through a cavity readout needs a bad cavity: at a readout phase atan(2 Omega_m / kappa) above 60
+  degrees little of the feedback damps (a run warning with the share; only zero transduction is refused: quantum sub
+  file "Feedback"), so a resolved-sideband cooling model and a feedback
   model use different linewidths (examples `multiphysics/analytic_quantum_noise_disk_*`).
 
 ## Duffing models of the modes (`duffing.py`, features duffing_coefficients / duffing_response; definition_common)
@@ -859,6 +862,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   read it, never a local copy.
 - Results are cached in the runtime per `eigen_solve` identity (`DuffingCoefficients.current_fits`): a re-solve or
   another study reads as stale and raises. duffing_response reads the coefficients runtime by name at result time.
+- Above MAX_BACKBONE_SHIFT (peak shift 0.5) `driven_response` evaluates the same equation and `DuffingResponse.result`
+  warns once per build (`ModelCheck.warn`); a softening shift <= -1 has no peak above 0 Hz: peak_frequency None.
 - Estimates: the Newton time item counts `1 + duffing_static_solves(context, load_steps)` (the one-step Duffing
   solves in units of load_steps-step static solves; no separate time label); memory is a host item under the
   feature (`_duffing_memory`, memory_estimate_context for the P1 / P2 dof count), the tangent / factor are the

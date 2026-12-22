@@ -33,7 +33,7 @@ from .fields import AC_FIELD_NAMES
 from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
                              litz_resistance_factor, litz_winding)
 from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
-                        PERMITTIVITY_ARRAYS, SATURATION_ARRAY)
+                        PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_vacuum_layer)
 from .motion2d import bind_region, motion_terms, moving_conductor_2d, record_outputs, region_scalars, still_parts
 from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
@@ -1059,7 +1059,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                                           'reluctivity has an off-diagonal term there: keep them off the biased '
                                           'region or use a linear model')
             nu_xx, nu_yy, laminated = homogenized_reluctivities(nu_xx, nu_yy, sigma, self.omega, self.laminations,
-                                                                litz, self._label())
+                                                                litz, self._label(), model_check_of(self.domain))
         eddy = system.window_elements & ~(held | stranded | excluded | laminated)   # eddy (and displacement) current
         sigma_eddy = np.where(eddy, sigma, 0.0)
         eps = self._permittivity() if self.displacement else None
@@ -1070,11 +1070,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                 raise ValueError(f'{self._label()}: sigma_dc is non-zero in the infinite-element layer or beyond it: '
                                  'the layer represents empty space; keep conductors inside it')
             layer = infinite.layer & system.window_elements
-            air = 1.0 / MU0
-            if not (np.allclose(nu_xx[layer], air, rtol=1e-9, atol=0.0)
-                    and np.allclose(nu_yy[layer], air, rtol=1e-9, atol=0.0)):
-                raise ValueError(f'{self._label()}: the infinite-element layer must be vacuum / air (mu_dc = 1, no '
-                                 'mu_dc_loss): put magnetic materials inside it')
+            check_vacuum_layer(1.0 / (MU0 * np.stack((nu_xx[layer], nu_yy[layer]))), self._label(),
+                               model_check_of(self.domain))
             if self._core_losses.regions and beyond[self._core_losses.items].any():
                 raise ValueError(f'{self._label()}: a core_loss region reaches the infinite-element layer or beyond '
                                  'it: keep lossy cores inside the layer')

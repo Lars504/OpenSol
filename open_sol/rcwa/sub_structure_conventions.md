@@ -41,7 +41,8 @@ stack: geometry, angles, batching; results: axes, s / p basis, amplitude referen
   and evanescent orders underflow to 0 harmlessly; nothing divides by a propagation factor (keep it so).
 - A patterned layer whose raster is exactly uniform at a wavelength is solved analytically; a 1D grating at k_y = 0
   splits into TE / TM eigenproblems (`planar`). Repeated Layer objects share their modes within an angle batch.
-- The superstrate must be lossless (the incident flux is defined there); a lossy substrate is fine (efficiencies are
+- The superstrate must be lossless (the incident flux is defined there; a loss tangent up to SMALL_SUPERSTRATE_LOSS:
+  its real permittivity with a RuntimeWarning, an error above); a lossy substrate is fine (efficiencies are
   z-fluxes of the tangential fields just below the stack).
 
 ## Self-tests

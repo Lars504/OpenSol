@@ -29,6 +29,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.model_check import model_check_of
 from ...core.solver_base import quasi_static_step
 from ...fem.assembly import pattern_sum
 from ...fem.assembly3d import (assemble_nedelec_3d, assemble_nedelec_parts_3d, element_blocks_csr, nedelec_blocks_3d,
@@ -52,7 +53,7 @@ from .homogenization import (LAMINATION_NORMALS_3D, LaminationRegion, laminated_
                              litz_axial_permeability, litz_conductivity, litz_proximity_permeability,
                              litz_strand_resistivity, litz_winding)
 from .materials import (CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY,
-                        PERMEABILITY_3D_ARRAYS, PERMITTIVITY_3D_ARRAYS, SATURATION_ARRAY)
+                        PERMEABILITY_3D_ARRAYS, PERMITTIVITY_3D_ARRAYS, SATURATION_ARRAY, check_vacuum_winding)
 from .saturation import bh_curve
 from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, CONDUCTOR_CHUNK, FACE_KINDS, ORDERS, PERMEABILITY_NAMES,
                                POST_CHUNK, NedelecMagnetics3D, SurfaceTerm3D)
@@ -1015,8 +1016,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         litz coil's impedance_factor set: per winding element nu_t (I - d d^T) + nu_a d d^T, d the strand direction
         (coil.directions; d = 0: isotropic nu_t), nu_t = 1 / (mu0 litz_proximity_permeability) across the strands (2D
         Maxwell Garnett), nu_a = 1 / (mu0 litz_axial_permeability) along them. The winding must be non-magnetic and
-        lossless (mu_dc = 1, no mu_dc_loss), of one sigma_dc, outside every laminated core, effective_curve /
-        small_signal element and other litz winding."""
+        lossless (check_vacuum_winding: computed as vacuum, a warning up to NEAR_VACUUM), of one sigma_dc, outside
+        every laminated core, effective_curve / small_signal element and other litz winding."""
         coils = [coil for coil in self.coils if coil.winding_model == 'litz']
         if not coils:
             return None
@@ -1031,9 +1032,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             if taken[elements].any():
                 raise NotImplementedError(f'{label}: the winding overlaps a laminated core, an effective_curve / '
                                           'small_signal element or another litz winding')
-            if np.any(np.abs(MU0 * nu[elements] - 1.0) > 1e-6):
-                raise ValueError(f'{label}: the winding must be non-magnetic (mu_dc = 1, no mu_dc_loss): the strands '
-                                 'sit in vacuum in the proximity model')
+            check_vacuum_winding(1.0 / (MU0 * nu[elements]), label, model_check_of(self.domain))
             taken[elements] = True
             conductivity = litz_conductivity(sigma[elements], label)
             arguments = (self.omega, conductivity, coil.strand_radius, coil.fill_factor)
@@ -1343,16 +1342,17 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
 
     # --- infinite elements -----------------------------------------------------------------------------------------
     def _check_infinite_ac(self, nu, sigma) -> None:
-        """NedelecMagnetics3D._check_infinite_layer, then: nu = 1 / mu0 in the layer (no mu_dc_loss, laminated core,
-        effective curve or small-signal bias there), no core_loss region and no impedance boundary / thin layer on or
-        beyond it; beside an external field every natural window face of the layer is crossed normally by it (n x H0
-        = 0: the layer's natural condition holds the reduced field)."""
+        """NedelecMagnetics3D._check_infinite_layer, then: nu = 1 / (mu0 mu_dc) in the layer (no mu_dc_loss, laminated
+        core, effective curve or small-signal bias there), no core_loss region and no impedance boundary / thin
+        layer on or beyond it; beside an external field every natural window face of the layer is crossed normally by it
+        (n x H0 = 0: the layer's natural condition holds the reduced field)."""
         mapping = self._infinite
         label = self._label()
-        self._check_infinite_layer(self._permeabilities(), sigma)
+        permeability = self._permeabilities()
+        self._check_infinite_layer(permeability, sigma)
         layer = mapping.layer & self.window
         beyond = (mapping.layer | mapping.outside) & self.window
-        if not np.allclose(nu[layer], 1.0 / MU0, rtol=1e-9, atol=0.0):
+        if not np.allclose(nu[layer], 1.0 / (MU0 * permeability[layer]), rtol=1e-9, atol=0.0):
             raise ValueError(f'{label}: the infinite-element layer must be lossless air: no mu_dc_loss, laminated core, '
                              'effective_curve or small_signal (saturating) material there')
         if (self._core_losses.region_of[beyond] >= 0).any():

@@ -13,7 +13,7 @@ from ..core.backend import array_module_of, cp, to_host
 from ..core.box_values import BoxValues
 from ..core.constants import DTYPE
 from ..core.kernels import axis_first_reduce
-from ..core.model_check import ModelCheck
+from ..core.model_check import ModelCheck, model_check_of
 from ..coupling.coupling_term import TransferredPhysics, state_revisions
 from ..coupling.material_update import DynamicMaterialUpdate, TimeDependentUpdate
 from ..materials import effective_material_data
@@ -30,8 +30,8 @@ from .meshing import make_domain, mesh_material_types, optional_material_arrays,
 from .mesh_transfer import make_transfer, transfer_kind, transform_side
 from .boundary_locator import geometry_locator
 from .schema import (Issue, ResolvedSolver, conformal_boundaries_physics, effective_coupling_every, get_registry,
-                     model_check_level, node_label, resolve_values, resolved_solvers, solver_backend, state_field_names,
-                     subpixel_smoothing_physics)
+                     model_check_level, node_label, resolve_values, resolved_solvers, soft_bound_problem,
+                     solver_backend, state_field_names, subpixel_smoothing_physics)
 from .session import Session
 from .solver_hooks import RerunSolver, check_study_hooks
 from .subpixel_geometry import interface_geometry
@@ -257,7 +257,8 @@ class BuildContext:
         """Float, or a fresh cupy float32 array when the expression uses x, y (clamped cell centres): full-grid in 2D,
         (nx, ny, 1) in 3D (broadcast along z, no full-grid float temporary); 3D with z: a BoxValues on the mask's
         bounding box. ExpressionError on unknown names, non-finite values or values outside bounds_param's min / max
-        (under mask; 3D x, y values: cells it covers in any z)."""
+        (under mask; 3D x, y values: cells it covers in any z), the overridable refusal outside its soft range (values
+        of parameters only: validation judged those)."""
         if value is None:
             raise ValueError('eval_field: missing value (None)')
         if not isinstance(value, (str, Expression)):
@@ -280,7 +281,7 @@ class BuildContext:
         result = expression.evaluate(namespace, xp=xp)
         if not isinstance(result, xp.ndarray):
             scalar = evaluate_scalar(result, {})
-            _check_range(text, bounds_param, scalar, scalar)
+            _check_range(text, bounds_param, scalar, scalar, model_check=model_check_of(self.domain))
             return scalar
         grid_shape = self.domain.materials.shape
         grid = xp.empty(grid_shape[:2] + (1,) if three_d else grid_shape, dtype=DTYPE)
@@ -288,7 +289,8 @@ class BuildContext:
         if three_d and mask is not None and mask.ndim == 3:
             mask = mask.any(axis=2, keepdims=True)
         lowest, highest = to_host(xp.stack(_masked_extremes(grid, mask)))   # the one host sync
-        _check_range(text, bounds_param, float(lowest), float(highest), '' if mask is None else ' inside its region')
+        _check_range(text, bounds_param, float(lowest), float(highest), '' if mask is None else ' inside its region',
+                     model_check=model_check_of(self.domain))
         return grid
 
     def _eval_box_planes(self, expression, mask, bounds_param):
@@ -302,7 +304,7 @@ class BuildContext:
             plane_mask = None if mask is None else mask[box[0], box[1], box[2].start + offset]
             _accumulate_extremes(running_extremes, plane, plane_mask)
         _check_running_range(repr(expression.text), bounds_param, running_extremes,
-                             '' if mask is None else ' inside its region')
+                             '' if mask is None else ' inside its region', model_check_of(self.domain))
         return BoxValues(box, values)
 
     def follow_time(self, value, setter, solver, label, bounds_param=None):
@@ -310,19 +312,21 @@ class BuildContext:
         set at the runner time (0 at the build) and again before every step of `solver` (its runner stride) by a
         TimeDependentUpdate attached after the features; setter runs only when the value changed (setters are
         incremental, so a repeat is a no-op: ramps that level off, steps). ExpressionError for a value outside
-        bounds_param's range."""
+        bounds_param's range, the overridable refusal outside its soft range."""
         if not uses_time(value):
             setter(self.eval_scalar(value) if isinstance(value, (str, Expression)) else value)
             return
         runner = self.sim.runner
         namespace = dict(self.parameters)
         text = repr(value.text)
+        model_check = model_check_of(self.domain)
 
         def value_at(time):
             namespace['t'] = time
             number = evaluate_scalar(value, namespace)   # finite or ExpressionError
             if bounds_param is not None:
-                _check_range(f'{label}: {text} at t = {time:g} s', bounds_param, number, number)
+                _check_range(f'{label}: {text} at t = {time:g} s', bounds_param, number, number,
+                             model_check=model_check, key=(label, bounds_param.name))
             return number
 
         last_set = [None]   # the value setter last received
@@ -353,9 +357,34 @@ class BuildContext:
         if all(entry is None for entry in followed):
             return False
         keys = [(id(raw_params), name) for name, entry in zip(names, followed) if entry is not None]
-        self.parameter_followers.append(ParameterFollower(label, followed, [values[name] for name in names], setter,
-                                                          self.parameters, keys))
+        self.parameter_followers.append(ParameterFollower(
+            label, followed, [values[name] for name in names],
+            self._soft_checked(setter, raw_params, names, followed, label), self.parameters, keys))
         return True
+
+    def _soft_checked(self, setter, raw_params, names, followed, label):
+        """setter preceded by the range check of the followed values with a soft range (validation judges the base
+        parameter values only); setter itself without one."""
+        params = {}
+        for physics in self.spec.physics:
+            physics_type = self.registry.physics_type(physics.type)
+            if physics.settings is raw_params:
+                params = {param.name: param for param in physics_type.settings}
+            for feature in physics.features:
+                if feature.params is raw_params:
+                    params = {param.name: param for param in physics_type.feature_type(feature.type).params}
+        judged = [(position, params[name]) for position, (name, entry) in enumerate(zip(names, followed))
+                  if entry is not None and name in params and params[name].has_soft_range]
+        if not judged:
+            return setter
+        model_check = model_check_of(self.domain)
+
+        def checked(*new_values):
+            for position, param in judged:
+                value = new_values[position]
+                _check_range(f'{label} {followed[position]!r}', param, value, value, model_check=model_check)
+            setter(*new_values)
+        return checked
 
     # ---- selections and masks ----
     def selection(self, entities, kind=None) -> ResolvedSelection:
@@ -533,8 +562,9 @@ class BuildContext:
         n_evaluations = [0]
         checked_solve_counts = [None]   # source n_solves at the last host check
         text = f'{label} = {expression.text!r}'
+        model_check = model_check_of(domain)
         self._shared.range_checks.append(
-            lambda: _check_running_range(text, bounds_param, running_extremes, ' inside its region'))
+            lambda: _check_running_range(text, bounds_param, running_extremes, ' inside its region', model_check))
 
         def evaluate(physics_by_name):
             namespace = dict(base)
@@ -557,7 +587,7 @@ class BuildContext:
             _accumulate_extremes(running_extremes, value, mask)
             n_evaluations[0] += 1
             _check_dynamic_range(running_extremes, n_evaluations[0], checked_solve_counts, physics_by_name,
-                                 source_physics, text, bounds_param)
+                                 source_physics, text, bounds_param, model_check)
             return value
 
         return evaluate
@@ -636,6 +666,13 @@ def _build(spec, registry, log, live_parameters):
     if check_message:
         log('warning', check_message)
         session.warnings.append(check_message)
+    for name, message in session.sim.runner.long_step_warnings.items():
+        # a type's validation may have said it (heat: '... every = N advances ... its time_step ...'); a wording this
+        # does not find gives the warning twice, never none
+        if not any(issue.path == ('physics', name) and 'every = ' in issue.message and 'time_step' in issue.message
+                   for issue in issues):
+            log('warning', message)
+            session.warnings.append(message)
     session.time_estimate = _time_estimate(estimates, log)
     return session
 
@@ -898,9 +935,10 @@ def _follow_material(ctx, region, name, param, owned_arrays, raw_value):
         return
     materials, domain, shared, mask = ctx.domain.materials, ctx.domain, ctx._shared, region.mask
     changed = frozenset(owned_arrays)
+    model_check = model_check_of(domain)
 
     def repaint(value):
-        _check_range(f"material '{region.name}' {name} {raw_value!r}", param, value, value)
+        _check_range(f"material '{region.name}' {name} {raw_value!r}", param, value, value, model_check=model_check)
         for array in owned_arrays:
             materials.assign(array, mask, value)
         sim = shared.sim
@@ -1012,7 +1050,8 @@ def _xy_values_3d(ctx, expression, window, region_mask, bounds_param):
     values = xp.empty(region_mask.shape[:2], dtype=DTYPE)
     values[...] = result
     lowest, highest = to_host(xp.stack(_masked_extremes(values, region_mask.any(axis=2))))
-    _check_range(repr(expression.text), bounds_param, float(lowest), float(highest), ' inside its region')
+    _check_range(repr(expression.text), bounds_param, float(lowest), float(highest), ' inside its region',
+                 model_check=model_check_of(ctx.domain))
     return values[:, :, None]
 
 
@@ -1027,7 +1066,8 @@ def _write_z_planes_3d(ctx, expression, window, region_mask, bounds_param, array
         _accumulate_extremes(running_extremes, plane, plane_mask[:, :, 0])
         for array in arrays:
             materials.assign_window(array, (window[0], window[1], slice(k, k + 1)), plane_mask, plane[:, :, None])
-    _check_running_range(repr(expression.text), bounds_param, running_extremes, ' inside its region')
+    _check_running_range(repr(expression.text), bounds_param, running_extremes, ' inside its region',
+                         model_check_of(ctx.domain))
 
 
 def _z_planes(ctx, expression, box):
@@ -1144,15 +1184,16 @@ def _accumulate_extremes(running_extremes, values, mask):
     xp.minimum(running_extremes, xp.stack((lowest, -highest)), out=running_extremes)
 
 
-def _check_running_range(text, bounds_param, running_extremes, where):
+def _check_running_range(text, bounds_param, running_extremes, where, model_check):
     """_check_range of a device (lowest, -highest) accumulator (one host sync)."""
     lowest, negative_highest = to_host(running_extremes)
-    _check_range(text, bounds_param, float(lowest), -float(negative_highest), where)
+    _check_range(text, bounds_param, float(lowest), -float(negative_highest), where, model_check)
 
 
-def _check_range(text, bounds_param, lowest, highest, where=''):
+def _check_range(text, bounds_param, lowest, highest, where='', model_check=None, key=None):
     """ExpressionError unless [lowest, highest] is finite and inside bounds_param's min / max (None: finiteness
-    only); lowest > highest means no cells."""
+    only); lowest > highest means no cells. model_check: values validation could not judge, so bounds_param's soft
+    range holds too (its overridable refusal, reported once per key, default the text)."""
     if lowest > highest:
         return
     requirement = ''
@@ -1168,12 +1209,17 @@ def _check_range(text, bounds_param, lowest, highest, where=''):
         found = f'{highest:g}' if lowest == highest else f'values up to {highest:g}'
         requirement = f' (must be <= {bounds_param.max:g})'
     else:
+        problem = None if model_check is None else soft_bound_problem(bounds_param, lowest, highest)
+        if problem is not None:
+            bound, value = problem
+            model_check.refuse(f'{bounds_param.name}: {text} gives {value:g}{where} (should be {bound})',
+                               bounds_param.soft_consequence, key=(bounds_param.name, text) if key is None else key)
         return
     raise ExpressionError(f'{text} gives {found}{where}{requirement}')
 
 
 def _check_dynamic_range(running_extremes, n_evaluations, checked_solve_counts, physics_by_name, source_physics,
-                         text, bounds_param):
+                         text, bounds_param, model_check):
     """Host check of a dynamic update's running (lowest, -highest): when every source physics is a non-transient solver
     (n_solves) and one re-solved since the last check, else at power-of-two evaluations (short runs) and every
     _DEFERRED_RANGE_CHECK_CALLS."""
@@ -1183,7 +1229,7 @@ def _check_dynamic_range(running_extremes, n_evaluations, checked_solve_counts, 
     power_of_two = (n_evaluations & (n_evaluations - 1)) == 0   # 1, 2, 4, ...: few updates still get checked
     if power_of_two or solved or n_evaluations % _DEFERRED_RANGE_CHECK_CALLS == 0:
         checked_solve_counts[0] = solve_counts
-        _check_running_range(text, bounds_param, running_extremes, ' inside its region')
+        _check_running_range(text, bounds_param, running_extremes, ' inside its region', model_check)
 
 
 def _transfer_key(kind, source_mesh, target_mesh, axisymmetric):

@@ -3,6 +3,7 @@ values of 1D results (windows, fits, far field), analytic and derived curves (ca
 import math
 import numbers
 import re
+import warnings
 
 import numpy as np
 
@@ -202,10 +203,15 @@ def is_curve_source(source):
     return isinstance(source, str) and '.' not in source
 
 
-def result_value(result, derived, parameters):
+def _warn(text) -> None:
+    warnings.warn(text, RuntimeWarning, stacklevel=3)
+
+
+def result_value(result, derived, parameters, warn=_warn):
     """Derived value (DerivedValueSpec with a source) of a 1D result: its expression of the sample names (they shadow
     parameters) per sample, reduced by its operation over the finite samples inside its window (reduce_samples), last
-    (result order) or at (linear interpolation; far_field angles wrap around)."""
+    (result order) or at (linear interpolation; far_field angles wrap around). warn(text): a value of doubtful
+    meaning (richardson_fit)."""
     wavelength = None if derived.wavelength is None else evaluate_scalar(derived.wavelength, parameters)
     abscissa_name, abscissa, samples = result_samples(result, wavelength)
     if abscissa.size == 0:
@@ -234,7 +240,7 @@ def result_value(result, derived, parameters):
         if window is not None:
             raise ValueError(f'no finite sample inside the window {abscissa_name} = [{window[0]:g}, {window[1]:g}]')
         return math.nan
-    value = reduce_samples(x, y, derived.operation, derived.fit, derived.degree)
+    value = reduce_samples(x, y, derived.operation, derived.fit, derived.degree, warn)
     if period is not None and window is None and derived.operation == 'argmax':
         value %= period   # reported in [0, 2 pi) like the result's angles
     return value
@@ -310,7 +316,7 @@ def _reduction_samples(x, y, window, period, operation):
     return x[inside], y[inside]
 
 
-def reduce_samples(x, y, operation, fit='', degree=1):
+def reduce_samples(x, y, operation, fit='', degree=1, warn=_warn):
     """One number of finite samples y(x), x sorted: mean / max / min, integral (trapezoid), argmax (abscissa of the
     maximum, 3-point parabola), fwhm (full width at half the maximum), or the fitted quantity fit of polyfit (degree),
     exp_fit (y = amplitude exp(rate x)), lorentz_fit (y = offset + amplitude / (1 + (2 (x - center) / fwhm)^2)),
@@ -341,7 +347,7 @@ def reduce_samples(x, y, operation, fit='', degree=1):
         if operation == 'two_wave_fit':
             return two_wave_fit(x, y)[fit]
         if operation == 'richardson':
-            return richardson_fit(x, y)[fit]
+            return richardson_fit(x, y, warn)[fit]
         if operation == 'multi_lorentz_fit':
             return multi_lorentz_fit(x, y, int(degree))[fit]
         if operation == 'pole_fit':
@@ -621,9 +627,10 @@ def two_wave_fit(x, y):
             'r_squared': _r_squared(cost, y, 'two_wave_fit')}
 
 
-def richardson_fit(x, y):
+def richardson_fit(x, y, warn=_warn):
     """{extrapolated, order, coefficient, error_estimate, relative_error_estimate} of y = extrapolated + coefficient
-    x^order, x > 0 (least squares; error_estimate = |y - extrapolated| of the sample nearest the limit)."""
+    x^order, x > 0 (least squares; error_estimate = |y - extrapolated| of the sample nearest the limit). warn(text) when
+    y is not monotonic in x (scatter around the power law); ValueError when no order fits."""
     x, y = _fit_samples(x, y, 'richardson', 3)
     if np.any(x <= 0.0):
         raise ValueError('richardson needs abscissae > 0 (a step size, or a cell / point count)')
@@ -632,8 +639,9 @@ def richardson_fit(x, y):
         return {'extrapolated': float(y[-1]), 'order': math.nan, 'coefficient': 0.0, 'error_estimate': 0.0,
                 'relative_error_estimate': 0.0}
     if not (np.all(changes > 0.0) or np.all(changes < 0.0)):
-        raise ValueError('richardson needs values changing monotonically with x (the asymptotic range): the changes '
-                         'between neighbouring samples alternate in sign or vanish')
+        warn('richardson: the values do not change monotonically with x (not the asymptotic range, or scatter from the '
+             'mesher or solver tolerance): the limit and order are a least-squares fit through the scatter, and '
+             'error_estimate does not contain it')
     reference = math.exp(float(np.mean(np.log(x))))
     scaled = x / reference   # about 1: the order scan does not overflow
 

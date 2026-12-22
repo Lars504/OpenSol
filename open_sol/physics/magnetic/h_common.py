@@ -4,7 +4,8 @@ core.sub_steps.SubStepLoop, held values and drawn currents, the drive of an appl
 J_c lag, the saturable terms, probes, counters) and NewtonExits, the one convergence rule of both Newton loops
 (h_formulation module docstring: max-norm and energy-norm exits; a coupled step ends only on the settled
 circuit test) with its iteration-log stream. A subclass keeps its own discretisation, Newton loop body, operator and
-fields."""
+fields. The checks of approximate models at the top (check_time_tolerance .. check_conducting: warnings through
+core.model_check) also serve the A-formulation transients solver_transient_fem and solver_transient_fem3d."""
 import math
 
 import numpy as np
@@ -22,6 +23,45 @@ from .saturation import bh_curve
 CONVERGED = 'converged'   # NewtonExits: the step's Newton loop ends
 RETRY = 'retry'           # NewtonExits: a coupled step takes another iteration (only the circuit test may end it)
 SPAN_TOLERANCE = 1e-6     # x the longest held-edge extent [m]: a held edge shorter along an axis is normal to it
+
+MAX_TIME_TOLERANCE = 0.5     # = physics.circuit_feature.MAX_TIME_TOLERANCE
+LOOSE_TIME_TOLERANCE = 0.1   # adaptive steps with a larger time_tolerance warn (check_step_control)
+
+
+def check_time_tolerance(label, time_tolerance) -> float:
+    """time_tolerance, in (0, MAX_TIME_TOLERANCE] (else ValueError)."""
+    if not 0.0 < time_tolerance <= MAX_TIME_TOLERANCE:
+        raise ValueError(f'{label}: time_tolerance must be in (0, {MAX_TIME_TOLERANCE:g}], got {time_tolerance}')
+    return float(time_tolerance)
+
+
+def check_step_control(solver, needs_circuit) -> None:
+    """Warnings of adaptive_time_step: needs_circuit (the solver measures the step error on the external circuit only)
+    without a circuit: every step is time_step; else a time_tolerance above LOOSE_TIME_TOLERANCE."""
+    if not solver.adaptive_time_step:
+        return
+    label = solver._label()
+    warn = model_check_of(solver.domain).warn
+    if needs_circuit and solver.circuit is None:
+        warn(f'{label}: adaptive_time_step has no effect without an external circuit (the step error is measured on '
+             "the circuit and its coils' flux linkages)", 'every step is time_step and its error is not checked: '
+             'choose time_step small enough for the drives and eddy currents')
+    elif solver.time_tolerance > LOOSE_TIME_TOLERANCE:
+        warn(f'{label}: time_tolerance {solver.time_tolerance:g} is above {LOOSE_TIME_TOLERANCE:g}', 'the adaptive '
+             'steps may leave local errors of that relative size in each step, so the result can be far off; compare '
+             'with a smaller tolerance')
+
+
+def check_conducting(solver, what, conducting, condition, consequence) -> None:
+    """The conducting (bool per element) share of a conductor: ValueError when no element conducts, a warning
+    (consequence) when only some do; condition: what makes an element conduct."""
+    if conducting.all():
+        return
+    if not conducting.any():
+        raise ValueError(f'{what} has no element with {condition}: nothing there can carry its current')
+    model_check_of(solver.domain).warn(
+        f'{what}: {int(conducting.size - conducting.sum())} of its {conducting.size} elements are without {condition}',
+        consequence, key=(what, 'conducting'))
 
 
 def row_labels(keys) -> tuple:
@@ -118,6 +158,7 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         if unbound:
             raise ValueError(f"{self._label()}: conductor(s) {', '.join(unbound)} have drive 'circuit' but no "
                              'external_circuit feature names them')
+        check_step_control(self, needs_circuit=False)
         self._build()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:

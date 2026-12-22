@@ -134,7 +134,8 @@ def inductance_matrix_feature(grids, planar=False, memory_estimate=None) -> Feat
                 '(and nonlinear magnets: their differential recoil permeability) assemble and factorise the frozen '
                 'operator once. The unscaled matrix is checked for reciprocity: result key asymmetry = max |L_ij - '
                 'L_ji| / max |L| before the mirror factors; above the linear solver\'s round-off (1e-6 double, 1e-3 '
-                'single precision, at least 100 x an iterative tolerance) the result fails.')
+                'single precision, at least 100 x an iterative tolerance) the run warns: the entries carry solver '
+                'errors of that size.')
     else:
         text = ' L_ij = flux linkage of coil i per ampere in coil j [H]. Tetrahedra only.'
     return FeatureType(
@@ -223,7 +224,8 @@ def litz_coil_params() -> tuple:
                    'frequency (homogenization.py): proximity loss through a complex permeability of the winding '
                    'cells (Maxwell Garnett of the strands), skin effect and the strands\' local field in a complex '
                    'resistance; the fill factor follows turns x strands x pi d^2 / 4 / area (leave fill_factor at '
-                   '1). Needs mu_dc = 1 and one sigma_dc (the strand metal) on the winding.',
+                   '1). Needs mu_dc = 1 (up to 1e-3 off it, as copper: computed as 1, with a warning) and one '
+                   'sigma_dc (the strand metal) on the winding.',
               tip='How the winding wire is modelled: as a uniform copper share or as many thin round strands (litz '
                   'wire).'),
         Param('strands', 'int', 1, label='Strands per turn', unit='1', min=1, visible_if=stranded,

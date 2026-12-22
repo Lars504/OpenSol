@@ -616,7 +616,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   step_error (adaptive; the first step from rest is accepted unjudged and restarts) -> `_accept` (flips restart).
   Limits core.sub_steps MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES (not hysteresis' MAX_SUBSTEPS). History rows (circuit records, B-H
   loops, harmonics, core-loss windows, the heat window) grow per sub-step; probes sample at the runner's step ends.
-  adaptive_time_step without a circuit is a validation error and a finalize raise (no field error estimate).
+  adaptive_time_step without a circuit warns and runs with fixed steps (no field error estimate).
 - Operator key and cache (as transient 3D, `operator_cache.py`): `_operator_key` = (scale_key(c0 / dt), theta) and
   `_fem_operator` carries the scale KEY, so a landing dt ulps off its rung reuses the assembled K + s M. A linear model
   without a moving band beside a circuit on a host back end (`_caches_operators`) keeps OPERATOR_CACHE_SIZE
@@ -668,9 +668,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`SolidConductor`): J = sigma (-dA/dt + g v), g = 1 planar / 1 / r axisymmetric, v = V / depth. Voltage drive:
   load coupling v(t) (coupling = int sigma g phi); current drive borders the free block with one symmetric row per
   conductor (`_with_border`, unknown w = v / scale, conductance G = int sigma g^2), so every solve, factor and Newton
-  update sees the augmented size. Each needs sigma_dc > 0 on all its elements, must miss coils, other conductors and
-  the band, and (axisymmetric) the axis (build raise). Not circuit-drivable. q_eddy / eddy_loss: exact mean of sigma
-  (g v - dA/dt)^2.
+  update sees the augmented size. Each needs an element with sigma_dc > 0 (the others carry no current: a warning,
+  `h_common.check_conducting`, shared with the 3D moving and the H-formulation conductors), must miss coils,
+  other conductors and the band, and (axisymmetric) the axis (build raise). Not circuit-drivable. q_eddy / eddy_loss:
+  exact mean of sigma (g v - dA/dt)^2.
 - Model mirror planes (`set_mirror_faces(mirror_faces(spec, name))` before coils and conductors: their factors read
   the touched faces). Even (symmetry feature, sign +1) needs every plane edge natural; odd (-1) needs insulation:
   `_bind_held` raises otherwise. magnetic_field on a plane is refused (no image of either parity), so is the moving
@@ -703,7 +704,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   annulus couples the circle dofs: a dense block whose
   rotor-stator part turns with exp(-i n theta); the rotor is never re-meshed, so rotor fields, probes, loops and B / H
   are in the rotor frame. Both circles must be mesh lines and no element may straddle them (build check); no held dof
-  on the circles. Harmonics stay <= half the nodes of the coarser circle. Torque = exact -dE_band/dtheta of the
+  on the circles. More harmonics than half the segments of the coarser circle warn (`bind(check=)`: the P1 traces are
+  integrated exactly for every order, the extra ones only resolve the mesh kinks). Torque = exact -dE_band/dtheta of the
   discrete system. `bind` fixes the pattern, the other blocks and the field basis at the band centroids. A nonlinear
   model re-adds `band.matrix(theta)` to each new tangent. The matrices of all angles share index arrays: never sort or
   edit them in place. The band block is linear in A and cancels from the Newton right-hand side. Band energies come
@@ -1052,8 +1054,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   snapshot of a non-invariant body (the square-bar self-test and examples: the drawn instant's answer; a square's
   low-Rm drag depends only on its second moment of area across B, the same at every angle, so the spin-down example
   holds for the whole run). Build
-  refusals: overlap with a coil, solid conductor, JA element or another moving region; an element without sigma_dc;
-  element Peclet mu sigma |v| h / 2 above max_peclet without stabilization; a mirror plane the motion does not map
+  refusals: overlap with a coil, solid conductor, JA element or another moving region; no element with sigma_dc (only
+  some without: a warning, they are left out of `region.elements` and of the invariance check); element Peclet mu
+  sigma |v| h / 2 above max_peclet without stabilization; a mirror plane the motion does not map
   onto itself (translation needs v parallel to it, rotation an axis normal to it); a region not invariant (above).
   Outputs `<region>_power` = int v . (J x B) dV, `<region>_axis_torque`, mechanical_power / mechanical_energy (in the
   balance). Not done: JA or solid conductors in moving material. Non-invariant moving parts: the sliding interface
@@ -1148,6 +1151,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   -dlambda/dt; phase k axis at 2 pi k / m electrical, amplitude-invariant space vector, x_d + j x_q = x_s
   exp(-j (p theta_m + offset)); torque_dq = (m / 2) p (psi_d i_q - psi_q i_d); alignment 'flux' puts d on the
   window-mean flux space vector (the magnet axis only at open circuit). dq / line outputs need m >= 3.
+- pole_pairs that is no order of the band sector (`allowed_pole_pairs`) only warns: `_no_fundamental` leaves everything
+  that reads the fundamental NaN (dq, electrical angle / offset, phase fundamentals, k_e, k_t; scalars and series); a
+  new output that uses p must do the same. Validation puts it in the log, the result's `warnings` repeat it.
 - Window: period 0 = one electrical period 2 pi / (p |omega_m|) of the prescribed speed (refused for a dynamic rotor or
   standstill: set period; the 3D angle sampled is the field's mesh position `field_angle`, not the integrated one); the
   latest window ending at the last record, resampled by linear interpolation onto N uniform points (N = records inside
@@ -1255,7 +1261,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   bookkeeping's input adds f applied . dA - dg . K_layer (A - g)_{n+1} (the K_layer g part of the load is booked by
   the layer's right-point work). Anything new reading the layer's A must take `_layer_values`.
 - The layer is source-free air (mu_dc = 1, no remanence / curve / coil / current / sigma / core_loss / held
-  region): every solver refuses anything else at build, never silently. Elements beyond a radial layer's outer
+  region): every solver refuses anything else at build, never silently; mu_dc up to `materials.NEAR_VACUUM` off 1 only
+  warns (`materials.check_vacuum_layer`, the same rule as `check_vacuum_winding` of a litz winding, which is computed as
+  vacuum). Elements beyond a radial layer's outer
   surface (window corners) are held at 0 (`InfiniteElementMap.outside`).
 - External field: unknown = total potential in the inner region (connected component of non-layer elements nearest
   the centre), reduced (total - applied, relative to the layer centre) in the layer. Loads = the inner-region
@@ -1440,7 +1448,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnets: the frozen-permeability operator of 3D's definition (`constitutive(frozen=True)`: curves their secant
   nu(|B|) I, magnets their tangent = recoil), assembled at the CURRENT values (a restored snapshot too) and factorised
   once, replacing Newton's factor (the next Newton step refactorises; a linear model's kept factor is never touched).
-  G is checked for reciprocity before scaling (`inductance_asymmetry`, ValueError above `_reciprocity_limit`: 1e-6
+  G is checked for reciprocity before scaling (`inductance_asymmetry`, a warning above `_reciprocity_limit`: 1e-6
   double / 1e-3 single, at least 100 x an iterative tolerance); the scaled L is not symmetric with different mirror
   factors (export_note, as in 3D). Estimates: `definition_magnetostatics.inductance_matrix_solves` (also the 3D
   tetrahedra's n + 1 solves) per inductance_matrix feature per result, + one factorisation when saturating (2D); the
@@ -1610,7 +1618,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Transport currents: one Lagrange multiplier per `conductor` feature on C_c (the curl signs summed over its elements:
   only its boundary edges stay, +-1), solved by the Schur complement on the SPD tangent (held rows = identity x the
   mean free diagonal), K^-1 C cached per operator revision. A conductor may not touch the window edge (but the axis and even
-  mirror planes), share an edge with another conductor, or hold air elements (raises at the build). With a nonzero current every outer face must
+  mirror planes), or share an edge with another conductor (raises at the build), elements that do not conduct only warn
+  (none conducting: a raise). With a nonzero current every outer face must
   stay at the default: the held profile adds I_c d_theta / 2 pi per edge about the conductor centroid, so the window
   edge circles sum I_c exactly (a face feature on a face that is no mirror plane is a validation error, the build
   raises too; the circle check runs only when every outer edge is held). Superconducting
@@ -1713,7 +1722,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   holding the side faces at a closed profile while constraining the conductor would force the return current into
   the air. Do not add one unless the rims become free (e.g. an all-insulation enclosure: the PEC-box return path).
   The patch interiors are free (natural); a new face rule must keep them out of `_held` and out of the closure check
-  (`_patch_face`). The voltage is the profile's reaction p_c . R_held (input_energy already holds V I: never add a
+  (`_patch_face`). Elements that do not conduct only warn while a face-connected conducting path joins the patches
+  (`_joins_patches`). The voltage is the profile's reaction p_c . R_held (input_energy already holds V I: never add a
   separate transport term). The profile and all checks are per unit drawn current (prescribed = amplitude / joined).
 - External circuit (drive 'circuit', the 2D type's bullet "External circuit" mirrored; `_advance`, `_attempt` /
   `_newton`, `_coupled_step`, `_discard`, `_accept` returning the flipped switches follow h_formulation: keep them in
@@ -1805,7 +1815,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   1D flux-tight slot (A = 0 on both x faces) with a band between them, against the layered-slot closed form in the
   permeance coordinate R(x) = int mu dx (exact for P2); linear (kept factor: linkages, energy, the subcircuit read back
   by parse_netlist with the feature's length) and saturating (frozen operator: the band's uniform |B| fixes the secant
-  mu_s, and the differential mu_d's matrix must miss by far, so a tangent operator fails); the reciprocity refusal on a
+  mu_s, and the differential mu_d's matrix must miss by far, so a tangent operator fails); the reciprocity warning on a
   SimpleNamespace stand-in calling `MagneticFEMPhysics.inductance_matrix` unbound (a member it reads must be added to
   `_fake_physics`). Uncalibrated tolerances.
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on

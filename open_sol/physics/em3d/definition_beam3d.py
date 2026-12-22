@@ -12,7 +12,7 @@ from ...solvers.sparse_direct import scipy_available
 from ..em.definition_common import object_result, source_time_kwargs
 from .boundaries3d import AXES
 from .definition_sources3d import _FLOAT32_FIELDS, domain_sizes, face_types, plane_cells, window_axes
-from .gaussian_beam3d import (HOST_BYTES_PER_POINT, MAX_RAY_ANGLE_DEG, RIM_ERROR_LEVEL, RIM_WARN_LEVEL,
+from .gaussian_beam3d import (HOST_BYTES_PER_POINT, MAX_RAY_ANGLE_DEG, RIM_WARN_LEVEL,
                               beam_frame, beam_profile, beam_source_result_3d, estimated_rim_level, mirror_issue,
                               paraxial_issue, ray_angle_issue)
 from .mode_ports3d import port_axes
@@ -121,9 +121,10 @@ _COMMON_TEXT = ('Injected as a one-sided total-field / scattered-field plane acr
                 'meshes too): total field from that layer downstream, nothing upstream at the source wavelength. The '
                 'focus (waist centre) and the tilted axis are free; the profile is evaluated once before the first '
                 'step in the medium where its axis crosses the plane (isotropic, lossless: errors / warnings), scaled '
-                'to power by the discrete flux it carries, and must fit the window: field on the window rim above '
-                f'{RIM_WARN_LEVEL:g} of its peak on the plane warns, above {RIM_ERROR_LEVEL:g} is refused (validation '
-                'checks a vacuum estimate). Periodic axes are refused; a transverse mirror face needs the beam axis '
+                'to power by the discrete flux it carries, and should fit the window: field on the window rim above '
+                f'{RIM_WARN_LEVEL:g} of its peak on the plane warns (the cut beam carries the full power, but its edge '
+                'diffracts; validation checks a vacuum estimate). Periodic axes are refused; a transverse mirror face '
+                'needs the beam axis '
                 'in its plane with E along its normal (antisymmetric) or in it (symmetric). Result table (one row): '
                 'plane_index, plane_impedance [Ohm], wavelength_in_medium [m], rayleigh_range [m] (NaN focused), '
                 'spread_angle [deg], rim_level, focus_field [V/m] (peak |E| at the focus of the homogeneous beam at '
@@ -266,11 +267,9 @@ def _beam_issues(vctx, physics_spec, feature_spec, values, profile):
                                                  'grid_samples': _FOCUSED_GRID_SAMPLES}
     level = estimated_rim_level(beam, axis, plane, bounds, open_sides, **samples)
     if level > RIM_WARN_LEVEL:
-        refused = level > RIM_ERROR_LEVEL
         issues.append(Issue('warning', path, f'in vacuum at the plane the beam field on the window rim is ~{level:.2g} '
-                                             f'of its peak on the source plane (build: warns above '
-                                             f'{RIM_WARN_LEVEL:g}, refuses above {RIM_ERROR_LEVEL:g}'
-                                             f'{", likely refused" if refused else ""}; a denser plane medium usually '
+                                             f'of its peak on the source plane (above {RIM_WARN_LEVEL:g} the cut edge '
+                                             'diffracts by about that share of the field; a denser plane medium usually '
                                              'lowers it): widen the domain across the beam, move the plane toward the '
                                              'focus or narrow the beam'))
     return issues

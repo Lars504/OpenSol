@@ -9,6 +9,7 @@ import numpy as np
 from ...core.backend import array_module, sparse_module, to_host
 from ...core.constants import MU0
 from ...core.damped_iteration import DampingSettings
+from ...core.model_check import STRICT
 from ...fem.assembly import assemble_load, nodal_average, pattern_sum
 from ...fem.diffusion import floating_region_count, ring_dof_locations, window_face_edges
 from ...fem.dofs import lagrange_dofs
@@ -20,6 +21,7 @@ from ...fem.magnetostatics import (assemble_curl_tangent, curl_quadrature, curl_
                                    quadrature_values)
 from ...fem.mesher import window_inset
 from ...fem.sampling import evaluate
+from .materials import check_vacuum_layer
 
 FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 ARMIJO_FRACTION = 1e-4                      # sufficient decrease of W per unit of the predicted R . delta
@@ -34,7 +36,8 @@ class MagneticFEMSystem:
     then solve(current density per element). Integrals are per radian when axisymmetric."""
 
     def __init__(self, mesh, order, axisymmetric, label, linear_solver=None, backend='cpu',
-                 anchor_text='magnetic insulation face, held potential or external field', remedy_text=''):
+                 anchor_text='magnetic insulation face, held potential or external field', remedy_text='',
+                 model_check=lambda: STRICT):
         from ...solvers.diffusion_direct import DiffusionDirectSolver
         from ...solvers.sparse_direct import SparseDirectSolver
         if order not in (1, 2):
@@ -54,6 +57,7 @@ class MagneticFEMSystem:
         self.axisymmetric = bool(axisymmetric)
         self.backend = backend
         self.label = label
+        self._model_check = model_check   # () -> the ModelCheck of the solver's domain
         self.anchor_text = anchor_text
         self.remedy_text = remedy_text
         self.full = lagrange_dofs(mesh, self.order, geometry_order=self.geometry_order)
@@ -437,12 +441,10 @@ class MagneticFEMSystem:
                              'inside it')
 
     def _check_layer_materials(self) -> None:
-        """The layer is air: nu = 1 / mu0 on both axes, no remanence, no saturating curve (ValueError otherwise)."""
+        """The layer is air: nu = 1 / mu0 on both axes, no remanence, no saturating curve (ValueError otherwise;
+        check_vacuum_layer: a warning up to NEAR_VACUUM)."""
         layer = self.infinite.layer & self.window_elements
-        air = 1.0 / MU0
-        if not np.allclose(self.reluctivity[layer], air, rtol=1e-9, atol=0.0):
-            raise ValueError(f'{self.label()}: the infinite-element layer must be vacuum / air (mu_dc = 1): it '
-                             'represents the unbounded exterior; put magnetic materials inside it')
+        check_vacuum_layer(1.0 / (MU0 * self.reluctivity[layer]), self.label(), self._model_check())
         if self.remanence is not None and self.remanence[layer].any():
             raise ValueError(f'{self.label()}: a remanence reaches the infinite-element layer: keep magnets inside it')
         if (self.curve_index[layer] >= 0).any():

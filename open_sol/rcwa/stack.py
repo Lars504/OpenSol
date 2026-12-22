@@ -12,6 +12,7 @@ Speed: per wavelength each distinct layer's convolution matrices are built once 
 are solved in batches (stacked numpy eig / solve, batch size from `BATCH_BYTES`); a Layer object appended several
 times (`Stack.append`) is eigensolved once per batch; uniform layers and the half spaces need no eigensolve."""
 import math
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -27,7 +28,8 @@ _MATRICES_PER_ANGLE = 24
 DEFAULT_RESOLUTION_1D = 1024      # raster cells of a shape-built 1D layer
 DEFAULT_RESOLUTION_2D = (256, 256)
 DEFAULT_SUPERSAMPLE = 8           # sub-points per cell and axis for circles, polygons and rotated rectangles
-_LOSSLESS_TOLERANCE = 1e-12       # |Im eps| / |eps| of the superstrate
+_LOSSLESS_TOLERANCE = 1e-12       # |Im eps| / Re eps of the superstrate: round-off
+SMALL_SUPERSTRATE_LOSS = 1e-3     # -Im eps / Re eps up to which its real part is used with a warning; above: error
 _NORMAL_ORDER = 1e-12             # |k_par| / k0 below which an order's s vector is the incident one
 
 
@@ -167,6 +169,7 @@ class Stack:
         kz_r_all, kz_t_all = np.empty((nw, na, nh), dtype=np.complex128), np.empty((nw, na, nh), dtype=np.complex128)
         incident_flux = np.empty((nw, na, 2))
         eps_superstrate, eps_substrate = np.empty(nw), np.empty(nw, dtype=np.complex128)
+        self._report_superstrate_loss(wavelengths)
         batch = max(1, int(BATCH_BYTES // (_MATRICES_PER_ANGLE * 16 * (2 * nh) ** 2)))
         for iw, wavelength in enumerate(wavelengths):
             media = self._media(wavelength, harm, factorization)
@@ -234,16 +237,34 @@ class Stack:
         harm = fourier.make_harmonics(self.dimensions, self.periods, harmonics, truncation)
         if factorization not in fourier.FACTORIZATIONS:
             raise ValueError(f'factorization must be one of {fourier.FACTORIZATIONS}, got {factorization!r}')
+        self._report_superstrate_loss((wavelength,))
         media = self._media(wavelength, harm, factorization)
         return _solve_batch(self, media, harm, wavelength, theta, phi, keep_regions=True)
+
+    def _superstrate_eps(self, wavelength):
+        """(real eps, loss tangent -Im / Re) of the superstrate; ValueError for eps <= 0, gain or a loss tangent above
+        SMALL_SUPERSTRATE_LOSS (the incident power is undefined there)."""
+        eps = complex(self.superstrate.permittivity(wavelength))
+        loss = -eps.imag / eps.real if eps.real > 0.0 else math.nan
+        if not -_LOSSLESS_TOLERANCE <= loss <= SMALL_SUPERSTRATE_LOSS:
+            raise ValueError(f"superstrate '{self.superstrate.name}' must be lossless with eps > 0 (the incident wave "
+                             f'is defined there; a loss tangent up to {SMALL_SUPERSTRATE_LOSS:g} runs with a warning), '
+                             f'got {eps:g} at {wavelength:g} m')
+        return eps.real, loss
+
+    def _report_superstrate_loss(self, wavelengths):
+        """One RuntimeWarning per call for a slightly absorbing superstrate at any of the wavelengths [m]."""
+        loss = max(self._superstrate_eps(wavelength)[1] for wavelength in wavelengths)
+        if loss > _LOSSLESS_TOLERANCE:
+            warnings.warn(f"superstrate '{self.superstrate.name}' absorbs slightly (loss tangent up to {loss:.3g}): "
+                          'the real part of its permittivity is used, so amplitudes and efficiencies are those of a '
+                          'lossless superstrate (amplitude errors of the order of the loss tangent), without the '
+                          'absorption along the way to the stack', RuntimeWarning, stacklevel=3)
 
     def _media(self, wavelength, harm, factorization):
         """Per-wavelength media: superstrate eps (real), substrate eps and per distinct layer ('uniform', eps) or
         ('patterned', Convolution), all in the solver convention."""
-        eps_sup = self.superstrate.permittivity(wavelength)
-        if not (eps_sup.real > 0.0 and abs(eps_sup.imag) <= _LOSSLESS_TOLERANCE * abs(eps_sup)):
-            raise ValueError(f"superstrate '{self.superstrate.name}' must be lossless with eps > 0 (the incident "
-                             f'wave is defined there), got {eps_sup:g} at {wavelength:g} m')
+        eps_sup, _ = self._superstrate_eps(wavelength)
         eps_sub = complex(internal_permittivity(self.substrate.permittivity(wavelength),
                                                 f"substrate '{self.substrate.name}'"))
         layers = {}
@@ -261,7 +282,7 @@ class Stack:
                 layers[id(layer)] = ('uniform', complex(raster.flat[0]))
             else:
                 layers[id(layer)] = ('patterned', fourier.convolution(raster, harm, factorization))
-        return _Media(eps_superstrate=float(eps_sup.real), eps_substrate=eps_sub, layers=layers)
+        return _Media(eps_superstrate=eps_sup, eps_substrate=eps_sub, layers=layers)
 
 
 @dataclass(frozen=True, eq=False)

@@ -211,6 +211,7 @@ class MembraneFEMPhysics(MembraneBase):
         self._edge_conditions = []  # (mesh edges, HarmonicCondition), in apply order
         self._slope_edge_sets = []  # clamped and symmetry outline edges (slope held with bending)
         self._symmetry_edge_sets = []   # symmetry outline edges (a squeeze film is sealed there)
+        self.beam_spots = []        # beam_spot.BeamSpotCoupling, checked against the film at finalize
         self.squeeze_films = []     # squeeze_film.MembraneSqueezeFilm, evaluated after every eigen solve
         self._point_forces = []     # ((x, y), complex force [N])
         # port dicts: name, face, section ((start, end) [m] along the face or None = the whole face), mode_count,
@@ -712,6 +713,18 @@ class MembraneFEMPhysics(MembraneBase):
             min_region_fraction=filters.get('min_region_fraction', 0.0),
             energy_weights=np.asarray(abs(reduced_mass).sum(axis=1), dtype=np.float64).ravel(),
             field_of=lambda vector: eigen.spread(reduce @ vector))
+
+    # --- beam spots (beam_spot.py) ---------------------------------------------------------
+    def add_beam_spot(self, spot):
+        """Register a beam_spot.BeamSpotCoupling (its film_warnings go into finalize_warnings); returns it."""
+        self.beam_spots.append(spot)
+        return spot
+
+    def finalize(self) -> None:
+        """MembraneBase.finalize, then the warnings of beam spots that mostly miss the film (the coefficients and holes
+        are known now)."""
+        super().finalize()
+        self.finalize_warnings = [text for spot in self.beam_spots for text in spot.film_warnings(self)]
 
     # --- squeeze films (squeeze_film.py) -------------------------------------------------
     def add_squeeze_film(self, film):

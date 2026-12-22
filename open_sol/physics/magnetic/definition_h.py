@@ -24,8 +24,9 @@ from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, EXTERNAL_CIRCUIT_FEATURE,
-                               TIME_TOLERANCE_SETTING, circuit_port_count, circuit_probe_feature, circuit_substep_item,
-                               external_circuit_feature, validate_circuit_drive)
+                               MAX_TIME_TOLERANCE, TIME_TOLERANCE_SETTING, circuit_port_count,
+                               circuit_probe_feature, circuit_substep_item, external_circuit_feature,
+                               validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
@@ -94,8 +95,9 @@ _SETTINGS = (
                'each).',
           tip='Let the step length follow the accuracy of the solution.'),
     Param(TIME_TOLERANCE_SETTING, 'float', DEFAULT_TIME_TOLERANCE, label='Time tolerance', unit='1', min=0.0,
-          min_exclusive=True, max=0.1, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
-          help='Relative local error per step of the adaptive steps (absolute part: this x the peak |h|).',
+          min_exclusive=True, max=MAX_TIME_TOLERANCE, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
+          help='Relative local error per step of the adaptive steps (absolute part: this x the peak |h|). Above '
+               '0.1 the run warns: the steps are hardly controlled then.',
           tip='Accuracy of each adaptive step.'),
     Param('thickness', 'float', 1.0, label='Thickness', unit='m', min=0.0, min_exclusive=True, visible_if=_PLANAR,
           help='Out-of-plane length of the planar model: losses, energies and transport voltages are for this length '
@@ -691,7 +693,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
 _CONDUCTOR_DESCRIPTION = (
     'A conductor carrying a prescribed net current I(t) = current x the waveform along +z (axisymmetric along +phi: '
     'the ring current through the drawn (r, z) section) through the selected domains (in parallel: one voltage; '
-    'superconducting or sigma_dc > 0 elements only, away from the window edge and other conductors; it may touch the '
+    'elements that are neither superconducting nor of sigma_dc > 0 carry almost no current: a warning, an error when '
+    'none conducts; away from the window edge and other conductors; it may touch the '
     'axisymmetric axis and even mirror planes), held by a Lagrange multiplier on the circulation of H around them; '
     'current 0: an isolated conductor whose eddy currents sum to zero. The outer faces hold, besides any external '
     'field, the field of the current at its area centroid and of its mirror images (planar a line current: exact for '

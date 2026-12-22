@@ -40,8 +40,9 @@ mirror-parity and truncation rules, and BeamSource3D, the one-sided TFSF plane t
 #   E_u += cb sigma H_v / w,  E_v -= cb sigma H_u / w   (from the incident H at t + dt / 2)
 # Only the physical window's transverse cells are injected (nothing in the CPML), and the ghost cell of a lo mirror
 # face: its edge samples lie on the mirror plane (the engine's mirror rows overwrite the rest of it; the samples on a
-# hi mirror plane belong to the last window cell). The beam must have decayed at the window rim (rim level = largest tangential |E| on the rim over its peak on the plane; RIM_WARN_LEVEL warns,
-# RIM_ERROR_LEVEL refuses; rims on mirror faces do not count). The plane medium (eps, mu of the cell where the beam
+# hi mirror plane belong to the last window cell). The beam should have decayed at the window rim (rim level = largest
+# tangential |E| on the rim over its peak on the plane; above RIM_WARN_LEVEL it warns: the cut beam still carries
+# `power`, but its edge diffracts; rims on mirror faces do not count). The plane medium (eps, mu of the cell where the beam
 # axis crosses layer c) must be isotropic and lossless (losses warn) and uniform over the beam (warns otherwise).
 #
 # Power: the flux a PlaneFlux3D at the interface would read from the incident field, i.e. the mean of the E of the two
@@ -64,7 +65,7 @@ from .mode_ports3d import _mode_port_pair_3d, _plane, plane_coefficients, plane_
 
 BEAM_PROFILES = ('gaussian', 'focused')
 RIM_WARN_LEVEL = 1e-2       # tangential |E| on the window rim / its peak on the plane: warn above
-RIM_ERROR_LEVEL = 1e-1      # ... refuse above (the truncation diffracts ~ this fraction of the field)
+#                             (the truncation diffracts ~ the rim level's fraction of the field)
 MAX_RAY_ANGLE_DEG = 80.0    # largest angle between the source normal and the beam's plane waves (tilt + spread)
 PARAXIAL_SPREAD = 2.0       # gaussian spread angle = this x the far-field half-angle atan(lambda / (pi n w0))
 SIGNIFICANT_LEVEL = 1e-3    # |E_t| / peak above which a plane cell counts as lit (uniform-medium check)
@@ -460,13 +461,12 @@ class BeamSource3D:
                              'it travels the other way)')
         open_sides = {side for side in self.mirrors}
         level = rim_level(np.maximum(np.abs(e_u), np.abs(e_v)), open_sides)
-        if level > RIM_ERROR_LEVEL:
-            raise ValueError(f'{self.label}: the beam is truncated by the window: its field on the window rim of the '
-                             f'source plane is {level:.3g} of its peak there (limit {RIM_ERROR_LEVEL:g}); widen the '
-                             'domain across the beam, move the source plane toward the focus or narrow the beam')
         if level > RIM_WARN_LEVEL:
-            warnings.append(f'{self.label}: the field on the window rim of the source plane is {level:.3g} of its peak '
-                            f'(above {RIM_WARN_LEVEL:g}): the cut-off edge diffracts; widen the domain across the beam')
+            warnings.append(f'{self.label}: the window cuts the beam: its field on the window rim of the source plane '
+                            f'is {level:.3g} of its peak (above {RIM_WARN_LEVEL:g}). The cut beam is scaled to the '
+                            'full power and its edge diffracts by about that share of the field, so the focus and the '
+                            'field around it differ from those of the whole beam; widen the domain across the beam, '
+                            'move the source plane toward the focus or narrow the beam')
         warnings += self._uniformity_warnings(engine, np.maximum(np.abs(e_u), np.abs(e_v)))
         amplitude = math.sqrt(self.power / unit_power)
         inverse_h = 1.0 / (0.5 * float(widths[d][self.h_layer] + widths[d][self.h_layer + 1]))

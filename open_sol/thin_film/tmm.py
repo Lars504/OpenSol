@@ -310,8 +310,9 @@ class ThinFilmResult:
 def solve(stack, wavelengths, angles=0.0):
     """Reflectance, transmittance, absorption per layer (and, for a coherent stack, the complex amplitudes) of a Stack
     for every vacuum wavelength [m] x incidence angle [rad] in the ambient (scalars or 1D arrays; outputs always
-    (n_wavelengths, n_angles)); s and p are both solved (unpolarised = their mean). Raises for an absorbing ambient,
-    gain (Im N > 0), angles outside [0, pi / 2) and non-finite responses."""
+    (n_wavelengths, n_angles)); s and p are both solved (unpolarised = their mean). Raises for an absorbing ambient
+    (k / n <= stack.SMALL_AMBIENT_LOSS: its real index with a RuntimeWarning), gain (Im N > 0), angles outside
+    [0, pi / 2) and non-finite responses."""
     wavelengths = _wavelength_array(wavelengths)
     angles = _angle_array(angles)
     solution = _solve(stack, wavelengths, angles)

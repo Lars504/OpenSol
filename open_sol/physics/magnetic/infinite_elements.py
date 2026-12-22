@@ -41,11 +41,13 @@ _DESCRIPTION = (
     'sphere about the centre (checked at build). Elements beyond the outer surface (the corners of a ring inscribed in '
     'the window) are held at the far-field value 0. Weak forms: the mapped Jacobian F enters the element assembly '
     "(2D: B' = F B / det F, dV' = det F dV, axisymmetric the A / r term at the mapped radius; 3D: mu det F F^-1 F^-T) at "
-    'a rule 2 degrees higher; the layer must be air (mu_dc = 1, no remanence, saturation, current, conductor, ideal '
-    'iron or held potential there: build error). With external_field the field is applied at infinity: the unknown is '
-    'the total potential in the modelled region and the reduced one (total minus the applied A = B_x (y - c_y) - B_y '
-    '(x - c_x) / axisymmetric B_y r / 2 / 3D phi_m = -B . (x - c) / mu0, c = the centre) in the layer, coupled by a '
-    'load on the dofs next to the inner surface; a magnetic insulation face the layer does not reach then holds the '
+    'a rule 2 degrees higher; the layer must be air (mu_dc = 1, up to 1e-3 off it a warning, no remanence, saturation, '
+    'current, conductor, ideal iron or held potential there: build error). With external_field the field is applied at '
+    'infinity: the unknown is the total potential in the modelled region and the reduced one (total minus the '
+    'applied A = B_x (y - c_y) - B_y (x - c_x) / axisymmetric B_y r / 2 / 3D phi_m = -B . (x - c) / mu0, c = the '
+    'centre) in the '
+    'layer, coupled by a load on the dofs next to the inner surface; a magnetic insulation face the layer does not '
+    'reach then holds the '
     'total applied potential, and a symmetry face (2D) or insulation face (3D) the layer does not reach must be crossed '
     'normally / passed tangentially by the applied field (build error; with this feature external_field may be combined '
     'with mirror planes). Totals: energy and losses include the layer (the exterior energy; with external_field the '
@@ -120,11 +122,12 @@ _NEDELEC_MAP = (
     "dx'/dx; tangential traces, so the edge dofs, unchanged), the curl-curl term takes F^T nu F / det F and the mass "
     'terms (the gauge regularisation) det F F^-1 m F^-T, at a rule 2 degrees higher; the tangential dofs of the outer '
     'surface are held at 0 (the far field) and the elements beyond it (the corners of a shell inscribed in the window) '
-    'leave the solve. The layer is source-free lossless linear air: mu_dc = 1, no sigma_dc, coil (winding or its '
-    'opening), solid or moving conductor, saturating, hysteretic or magnet material there or beyond it, no applied-'
-    'field face on it (build errors; features sharing domain objects with the layer: validation errors), and window '
-    'faces on its outer surface stay magnetic insulation. Totals: the energy includes the layer (the exterior field '
-    "energy, from the layer's mapped curl matrix). Element fields: B in the layer is the pulled-back curl A = det F "
+    'leave the solve. The layer is source-free lossless linear air: mu_dc = 1 (up to 1e-3 off it a '
+    'warning), no sigma_dc, coil (winding or its opening), solid or moving conductor, saturating, '
+    'hysteretic or magnet material there or beyond it, no applied-field face on it (build errors; features '
+    'sharing domain objects with the layer: validation errors), and window faces on its outer surface stay magnetic '
+    "insulation. Totals: the energy includes the layer (the exterior field energy, from the layer's mapped curl "
+    "matrix). Element fields: B in the layer is the pulled-back curl A = det F "
     "F^-1 B' (equal to the field at the inner surface, not the physical field deeper in), w_mag and H read 0 there; "
     'probes placed in the layer read the pulled-back B. One per physics.')
 _AC_3D_DESCRIPTION = (

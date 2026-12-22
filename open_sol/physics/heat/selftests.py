@@ -1,6 +1,6 @@
 """Analytic heat validation cases (the heated slab by mixed-precision CG, a uniform k_xy box on a graded mesh, the
-graded k_xy convergence order and flux / dissipation post-processing (CPU), Robin strips along x and y), the point
-source under convection spec / check (run by selftests_backend) and the 'heated_slab' template spec, registered by
+graded k_xy convergence order and flux / dissipation post-processing (CPU), Robin strips along x and y, a 1D fin), the
+point source under convection spec / check (run by selftests_backend) and the 'heated_slab' template spec, registered by
 definition.register; the spec factories return fresh objects on every call."""
 import math
 
@@ -9,7 +9,7 @@ import numpy as np
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, max_relative_error, solver_role, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           PhysicsSpec, RefinementSpec, SolverSpec, StudySpec)
+                           PhysicsSpec, RefinementSpec, SolverDefaultsSpec, SolverSpec, StudySpec)
 
 HEAT_TYPE_NAME = 'heat'            # = definition.PHYSICS_TYPE_NAME (definition imports this module)
 PHYSICS_NAME = 'heat'
@@ -68,6 +68,35 @@ ROBIN_H = 2000.0                   # W/(m^2*K): 1 / h = 5e-4 m^2 K/W, comparable
 RESERVOIR_LENGTH = 1e-4            # m, held block of run 'along_x' (a cell edge)
 GRADED_FINE_CELL = 5e-6            # m, refinement cell of run 'along_y' (20 cells across)
 GRADED_BAND = (4.5e-4, 5.5e-4)     # m, y extent of the refinement band
+# heat_line_fin: 1D slab with out_of_plane_convection h_v = h sides / d on every cell, x_lo held, x_hi insulated. The
+# three-point rows are solved exactly by cosh with 2 cosh(mu) - 2 = h_v dx^2 / k (the fin's m dx as dx -> 0)
+FIN_CELLS = 40
+FIN_CELL = 5e-5                    # m: length 2 mm
+FIN_H, FIN_SIDES, FIN_THICKNESS = 100.0, 2, 1e-4   # W/(m^2 K), 1, m: m = sqrt(h_v / k) = 1000 / m, m L = 2
+
+
+def _fin_runs():
+    return {RUN_NAME: ModelSpec(
+        title='Self-test: 1D fin', domain=DomainSpec(size_x=FIN_CELLS * FIN_CELL, size_y=None),
+        materials=[MaterialSpec('metal', properties={'k': THERMAL_CONDUCTIVITY}, selection=['all'])],
+        physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, settings={'T0': COLD_TEMPERATURE}, features=[
+            FeatureSpec('base', 'temperature', ['x_lo'], {'temperature': HOT_TEMPERATURE}),
+            FeatureSpec('air', 'out_of_plane_convection', ['all'],
+                        {'h': FIN_H, 'T_ext': COLD_TEMPERATURE, 'thickness': FIN_THICKNESS, 'sides': FIN_SIDES})])],
+        mesh=MeshSpec(mode='uniform', dx=FIN_CELL), solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY))}
+
+
+def _check_fin(results_by_name):
+    rise = np.asarray(results_by_name[RUN_NAME].field(TEMPERATURE_FIELD).values, dtype=np.float64)[:, 0]
+    rise = rise - COLD_TEMPERATURE
+    loss = FIN_H * FIN_SIDES / FIN_THICKNESS
+    mu = math.acosh(1.0 + 0.5 * loss * FIN_CELL ** 2 / THERMAL_CONDUCTIVITY)
+    from_tip = FIN_CELLS - np.arange(FIN_CELLS) - 0.5   # cells
+    expected = TEMPERATURE_SPAN * np.cosh(mu * from_tip) / (math.cosh(mu * FIN_CELLS) * math.cosh(0.5 * mu))
+    error = float(np.max(np.abs(rise - expected))) / TEMPERATURE_SPAN if rise.shape == expected.shape else math.inf
+    return {'measured': float(rise[-1]), 'expected': float(expected[-1]), 'error': error,
+            'tolerance': EXACT_IDENTITY_TOLERANCE, 'details': {'mu': mu}}
 
 
 def _robin_strip_flux(free_length):
@@ -374,6 +403,16 @@ def _check_point_source_convection(results_by_name):
 
 
 SELFTEST_CASES = (
+    SelfTestCase(
+        name='heat_line_fin', label='Heat: 1D fin (out-of-plane convection)',
+        description=(f'Stationary 1D slab ({FIN_CELLS} cells of {FIN_CELL * 1e6:g} um, k = {THERMAL_CONDUCTIVITY:g} '
+                     f'W/(m*K)), x_lo at {HOT_TEMPERATURE:g} K, x_hi insulated, out_of_plane_convection h = {FIN_H:g} '
+                     f'W/(m^2*K) on {FIN_SIDES} sides of a {FIN_THICKNESS * 1e3:g} mm layer to {COLD_TEMPERATURE:g} K, '
+                     'cpu backend: the fin equation k T\'\' = h sides / d (T - T_ext). Exact discrete solution at the '
+                     'cell centres i: rise = dT cosh(mu (N - i - 1/2)) / (cosh(mu N) cosh(mu / 2)), 2 cosh(mu) - 2 = h '
+                     'sides dx^2 / (d k). error = max deviation / dT, tolerance '
+                     f'{EXACT_IDENTITY_TOLERANCE:g} (float32 T).'),
+        specs=_fin_runs, check=_check_fin),
     SelfTestCase(
         name='heat_uniform_source_slab_mixed', label='Heat: uniformly heated slab, mixed-precision CG',
         description=(f'The heated_slab template ({SLAB_LENGTH * 1e3:g} mm slab, k = {THERMAL_CONDUCTIVITY:g} W/(m*K), '

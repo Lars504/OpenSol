@@ -5,6 +5,8 @@ Rules:
 - Every such refusal goes through ModelCheck.refuse (numerics, builds) or model.schema.refusal_issue (validation), so
   its text names the override and an overridden one is never silent. Nothing to continue with (arrays of the wrong
   shape, no solve yet, non-finite constants) stays a plain exception.
+- A model whose result is only approximate, however strict the level, goes through ModelCheck.warn (validation: a
+  'warning' Issue): it never raises, and the text says what is approximated and what that does to the result.
 - The consequence says what the overridden run computes instead and what is unreliable in it.
 - The builder hangs one ModelCheck per build on every mesh's domain (domain.model_check): each text once per build, in
   the build / run log and summary()['warnings']. model_check_of(domain) is STRICT without a build; a script sets
@@ -31,13 +33,14 @@ def _warn(text) -> None:
 
 class ModelCheck:
     """The override policy of one build: level of MODEL_CHECKS and where overridden refusals are reported (report(text);
-    default a RuntimeWarning)."""
+    default a RuntimeWarning); remember False: every report is made (a ModelCheck shared by builds: STRICT)."""
 
-    def __init__(self, level=ERROR, report=_warn):
+    def __init__(self, level=ERROR, report=_warn, remember=True):
         if level not in MODEL_CHECKS:
             raise ValueError(f"model_check must be one of {', '.join(MODEL_CHECKS)}, got {level!r}")
         self.level = level
         self._report = report
+        self._remember = remember
         self._reported = set()
 
     def refuse(self, message, consequence, key=None) -> None:
@@ -47,13 +50,24 @@ class ModelCheck:
         text = refusal_text(self.level, message, consequence)
         if self.level == ERROR:
             raise ValueError(text)
+        self._report_once(text, key)
+
+    def warn(self, message, consequence='', key=None) -> None:
+        """Report message (and consequence: what it does to the result) once per key (default: the text) at every level;
+        never raises."""
+        text = f"{message.rstrip('. ')}: {consequence}" if consequence else message
+        self._report_once(text, key)
+
+    def _report_once(self, text, key) -> None:
         key = text if key is None else key
-        if key not in self._reported:
+        if key in self._reported:
+            return
+        if self._remember:
             self._reported.add(key)
-            self._report(text)
+        self._report(text)
 
 
-STRICT = ModelCheck()
+STRICT = ModelCheck(remember=False)
 
 
 def reported_elsewhere() -> ModelCheck:

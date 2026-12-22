@@ -925,9 +925,10 @@ _COIL_DESCRIPTION = (
     'factor sigma rho_litz(omega) (resistance and voltage; the skin loss is Re(R) |I|^2 / 2 within power). '
     'Approximated: the strands follow curl T exactly (no twist or pitch: a twisted bundle\'s strands lean off the '
     'current direction and mix the two permeabilities), one mean fill and ideal transposition (equal strand '
-    'currents); elements with curl T = 0 take nu_t on every axis. Needs mu_dc = 1, no mu_dc_loss and one sigma_dc '
-    '(the strand metal) on the winding, not inside a laminated core, effective_curve / small_signal element or another '
-    'litz winding; straight-sided (affine) elements only.')
+    'currents); elements with curl T = 0 take nu_t on every axis. Needs mu_dc = 1 (up to 1e-3 off it: computed '
+    'as 1, with a warning), no mu_dc_loss and one sigma_dc (the strand metal) on the winding, not inside a '
+    'laminated core, effective_curve / small_signal element or another litz winding; straight-sided (affine) '
+    'elements only.')
 _LITZ = (('winding', ('litz',)),)
 _LITZ_PARAMS = tuple(replace(param, visible_if=() if param.name == 'winding' else _LITZ,
                              help=('\'uniform\': R_dc from fill_factor; \'litz\': round strands homogenized at the '

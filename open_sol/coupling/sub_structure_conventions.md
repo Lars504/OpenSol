@@ -37,6 +37,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   transient potential solver starts lazily in its first step) and the target takes a slot before it starts; a
   contributor term refuses the flag (raise).
 - `prepare`'s stride-cost `prepare_warnings` are warned only by `Simulation.run` (the model path validates strides).
+  every * dt_sync above a solver's `dt_limit` follows its `long_step` (root "Solver contract"): the warnings of the
+  implicit ones (`long_step_warnings`) reach the build log and summary, except where validation gave them (heat).
   The runner never calls `solver.prepare` / `finalize` (`Simulation.finalize` does: builder, first `run`).
 - `flush()` (end of every time-dependent run, also after a cancel): the other couplings, the trailing solvers' partial
   window (em_heat_joule hands a transient target that window's power alone, a steady one the merged windows), the

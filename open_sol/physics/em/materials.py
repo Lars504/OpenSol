@@ -7,6 +7,7 @@ import numpy as np
 from ...core.backend import host_copy, write_host_into
 
 from ...core.constants import DTYPE, EPS0
+from ...core.model_check import reported_elsewhere
 
 
 # Gyration vector of a magneto-optic material (eps_ij += j e_ijk g_k, model axes; model.schema GYRATION_PROPERTY_NAMES):
@@ -23,6 +24,29 @@ EM_MATERIAL_SCHEMAS = {
     'hz': {'eps_xx': 1.0, 'eps_yy': 1.0, 'mu_r': 1.0, 'sigma_e': 0.0, 'sigma_m': 0.0},
     'modes': {'eps_r': 1.0, 'eps_xx': 1.0, 'eps_yy': 1.0, 'mu_r': 1.0, 'sigma_e': 0.0, 'sigma_m': 0.0},
 }
+
+
+# loss tangent -Im / Re of an outer (incidence, exterior, surrounding) medium: up to the first it is round-off, up to
+# the second a formula for a lossless medium takes the real part with a warning, above it refuses
+LOSSLESS_TANGENT = 1e-9
+SMALL_LOSS_TANGENT = 1e-3
+
+
+def outer_medium_value(name, value, what, effect='', model_check=None) -> float:
+    """Real part of eps or mu (`name`) of the outer medium of a formula for a lossless one; model_check.warn(what is
+    approximated, effect: what it does to the result) once per `what` and `name` for a loss tangent in
+    (LOSSLESS_TANGENT, SMALL_LOSS_TANGENT] (None: reported by another call); ValueError for a larger loss, gain or a
+    real part <= 0."""
+    value = complex(value)
+    loss = -value.imag / value.real if value.real > 0.0 else math.nan
+    if not -LOSSLESS_TANGENT <= loss <= SMALL_LOSS_TANGENT:
+        raise ValueError(f'{what} must be lossless with positive {name} (a loss tangent up to {SMALL_LOSS_TANGENT:g} '
+                         f'runs with a warning), got {name} = {value:.6g}')
+    if loss > LOSSLESS_TANGENT:
+        check = reported_elsewhere() if model_check is None else model_check
+        check.warn(f'{what} absorbs slightly ({name} = {value:.6g}, loss tangent {loss:.3g}); the formula for a '
+                   'lossless medium takes the real part', effect, key=('outer medium', what, name))
+    return value.real
 
 
 class LazyState(Mapping):

@@ -11,11 +11,12 @@ from ...core.constants import DTYPE, FACES, MU0
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem, FieldSnapshots, ScalarBoundaryConfig,
                                   edge_extension_views)
+from ...core.model_check import model_check_of
 from ...core.solver_base import quasi_static_step
 from .fields import MagneticFields2D
 from .kept_preconditioner import KeptPreconditionerSolver, kept_preconditioner_solver
 from .materials import (MAGNETIC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS,
-                        SATURATION_ARRAY)
+                        SATURATION_ARRAY, check_vacuum_layer)
 from .mirror_totals import MirrorTotals, tensor_touched_faces
 from .renderer import MagneticRenderer
 from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, curve_energy_density, nonlinear_set,
@@ -360,16 +361,16 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         return layer.stretch
 
     def _check_infinite_layer(self):
-        """ValueError when the infinite-element layer holds anything but source-free linear air: mu_dc != 1,
-        remanence, saturation_polarization, a B-H curve, a current (applied or coupled) or a held cell (one host
-        read)."""
+        """ValueError when the infinite-element layer holds anything but source-free linear air: mu_dc off 1
+        (check_vacuum_layer: a warning up to NEAR_VACUUM), remanence, saturation_polarization, a B-H curve, a current
+        (applied or coupled) or a held cell (one host read)."""
         layer = self._infinite.mask
         xp = self.xp
         materials = self.domain.materials
         names = materials.property_names()
         window = self.system.window
-        checks = {'mu_dc != 1': (materials.mu_dc_xx[window] != 1) | (materials.mu_dc_yy[window] != 1),
-                  'a current (coil, current source or coupled current)':
+        deviation = xp.maximum(xp.abs(materials.mu_dc_xx[window] - 1), xp.abs(materials.mu_dc_yy[window] - 1))
+        checks = {'a current (coil, current source or coupled current)':
                       (self._applied_source_window != 0) | (self._source_window != 0),
                   'a held potential (fixed_potential)': self.system.fixed_user}
         for name in REMANENCE_ARRAYS:
@@ -379,8 +380,10 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
             checks['saturation_polarization'] = materials.saturation_polarization[window] > 0
         for index, (mask, _) in enumerate(self._bh_curves):
             checks[f'B-H curve {index + 1}'] = mask
-        found = to_host(xp.stack([xp.any(layer & value) for value in checks.values()]))
-        bad = [name for name, hit in zip(checks, found) if hit]
+        found = to_host(xp.stack([xp.max(xp.where(layer, deviation, 0))]
+                                 + [xp.any(layer & value).astype(deviation.dtype) for value in checks.values()]))
+        check_vacuum_layer(1.0 + float(found[0]), f"{self.type_label} '{self.name}'", model_check_of(self.domain))
+        bad = [name for name, hit in zip(checks, found[1:]) if hit]
         if bad:
             raise ValueError(f"{self.type_label} '{self.name}': the infinite-element layer must be source-free linear "
                              f"air, but it holds {', '.join(bad)}: keep materials, coils and held regions inside the "

@@ -149,6 +149,7 @@ from ...core.backend import to_host
 from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.constants import DTYPE, MU0, TRIANGLE_MESH
 from ...core.mirror import touch_factor
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.sub_steps import FieldNotConverged
 from ...core.time_stepping import BDF_SCHEMES, bdf_coefficients
@@ -160,9 +161,10 @@ from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
-from .h_common import CONVERGED, RETRY, HTransientBase, NewtonExits, row_labels
+from .h_common import (CONVERGED, RETRY, HTransientBase, NewtonExits, check_conducting, check_time_tolerance,
+                       row_labels)
 from .h_saturation import SaturableMass, saturating_elements
-from .materials import MAGNETIC_AC_SCHEMA, SATURATION_ARRAY
+from .materials import MAGNETIC_AC_SCHEMA, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
 from .renderer import MAGNETIC_H_FIELD_INFOS
 from .superconductor import SuperconductorRegion, cycle_energy
@@ -299,8 +301,6 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             raise ValueError(f'{self.type_label}: needs nonlinear_tolerance > 0 and nonlinear_max_iterations >= 1')
         if time_scheme not in H_TIME_SCHEMES:
             raise ValueError(f'{self.type_label}: time_scheme must be one of {H_TIME_SCHEMES}, got {time_scheme!r}')
-        if not 0.0 < time_tolerance <= 0.1:
-            raise ValueError(f'{self.type_label}: time_tolerance must be in (0, 0.1], got {time_tolerance}')
         self.time_step = float(time_step)
         self.thickness = float(thickness)
         self.air_resistivity = float(air_resistivity)
@@ -308,7 +308,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self.max_iterations = int(nonlinear_max_iterations)
         self.time_scheme = time_scheme
         self.adaptive_time_step = bool(adaptive_time_step)
-        self.time_tolerance = float(time_tolerance)
+        self.time_tolerance = check_time_tolerance(self.type_label, time_tolerance)
         self.axisymmetric = bool(axisymmetric)   # Session ring-weights the derived values reading its fields
         self.depth = 2.0 * math.pi if self.axisymmetric else self.thickness   # totals per depth unit x depth
         self._curl_sign = -1.0 if self.axisymmetric else 1.0   # J_phi = -curl_z H in (x, y) = (r, z)
@@ -870,6 +870,9 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             self._mass_blocks[self._beyond_positions] = 0.0
         self._saturable = self._bind_saturable(mu_xx, mu_yy)
         if self._saturable is not None:   # their magnetic term is the quadrature one: M holds the linear elements only
+            if self._infinite is not None and np.isin(self._saturable.positions, self._layer_positions).any():
+                raise ValueError(f'{self._label()}: the infinite-element layer overlaps a saturating material: the '
+                                 'layer is linear air; keep it inside')
             self._mass_blocks[self._saturable.positions] = 0.0
         self._mass = blocks_csr(self.dofs, self._rows, self._mass_blocks).tocsr()
         superconducting = np.zeros(self.elements.size, dtype=bool)
@@ -905,20 +908,18 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             self._noticed_revision = None
 
     def _bind_infinite(self, mu_xx, mu_yy, sigma) -> None:
-        """Refuses (ValueError) anything but air in the infinite-element layer (mu_dc 1) and in it or beyond it
-        (sigma_dc, a superconductor, a conductor, a bh_curve material, a probe: no element field there); sets
-        _net_zero: planar transport currents beside the layer must sum to zero (a 2D net current's field decays as 1 /
-        r, its inductance diverges logarithmically; checked per accepted step in _accept) unless an odd mirror plane
-        gives each its opposite image; axisymmetric ring currents have a dipole far field (no condition)."""
+        """Refuses (ValueError) anything but air in the infinite-element layer (mu_dc 1; up to NEAR_VACUUM off it a
+        warning, taken as 1; saturating elements: refused in _build) and in it or beyond it (sigma_dc, a
+        superconductor, a conductor, a bh_curve material, a probe: no element field there); sets _net_zero: planar
+        transport currents beside the layer must sum to zero (a 2D net current's field decays as 1 / r, its inductance
+        diverges logarithmically; checked per accepted step in _accept) unless an odd mirror plane gives each its
+        opposite image; axisymmetric ring currents have a dipole far field (no condition)."""
         self._net_zero = False
         if self._infinite is None:
             return
         label = f'{self._label()}: the infinite-element layer'
         layer = self._layer_positions
-        if not (np.allclose(mu_xx[layer], 1.0, rtol=0.0, atol=1e-9)
-                and np.allclose(mu_yy[layer], 1.0, rtol=0.0, atol=1e-9)):
-            raise ValueError(f'{label} must be vacuum / air (mu_dc = 1): it represents the unbounded exterior; put '
-                             'magnetic materials inside it')
+        check_vacuum_layer((mu_xx[layer], mu_yy[layer]), self._label(), model_check_of(self.domain))
         hidden = self._hidden_positions
         if (sigma[hidden] != 0.0).any():
             raise ValueError(f'{label} or the elements beyond it have sigma_dc != 0: it represents empty space (only '
@@ -1235,11 +1236,10 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             positions = np.flatnonzero(conductor.mask[self.elements])
             if taken[positions].any():
                 raise ValueError(f"{self._label()}: conductor '{conductor.name}' overlaps another conductor")
-            passive = ~(superconducting[positions] | (sigma[positions] > 0.0))
-            if passive.any():
-                raise ValueError(f"{self._label()}: conductor '{conductor.name}' has {int(passive.sum())} elements "
-                                 'that are neither superconducting nor of sigma_dc > 0 (the current would flow through '
-                                 'the air resistivity)')
+            conducting = superconducting[positions] | (sigma[positions] > 0.0)
+            check_conducting(self, f"{self._label()}: conductor '{conductor.name}'", conducting,
+                             'a superconductor or sigma_dc > 0', 'they keep the air_resistivity and carry almost no '
+                             'current; the current flows in the others')
             taken[positions] = True
             column = self._curl_sign * scatter_local(self.dofs.n_dofs, self._element_dofs[positions],
                                                      self._signs[positions])
@@ -1267,7 +1267,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
                 raise ValueError(f"{self._label()}: conductor '{conductor.name}' shares an edge with another conductor "
                                  '(join them in one feature: its domains are in parallel)')
             support[edges] = True
-            area = self._area[positions]
+            area = self._area[positions] * conducting   # the held field circles the conducting elements' centroid
             centre = (area @ self._centroids[positions]) / area.sum()
             conductor.positions, conductor.column, conductor.centre = positions, column, (float(centre[0]),
                                                                                          float(centre[1]))

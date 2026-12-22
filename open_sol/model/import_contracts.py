@@ -303,9 +303,9 @@ CONTRACTS = (
              allowed=(('model.selftest_helpers', 'solvers.cudss_factor', 'function'),
                       ('model.selftest_helpers', 'solvers.arpack_shift_invert', 'function'),
                       ('model.selftest_helpers', 'solvers.host_direct', 'function'))),
-    Contract('coupling_runtime', 'coupling runtime modules import only coupling, core.constants and core.backend (and '
-             'the listed E13 helpers)', importers=tree('coupling'),
-             only=tree('coupling') + ('core.constants', 'core.backend'),
+    Contract('coupling_runtime', 'coupling runtime modules import only coupling, core.constants, core.backend and '
+             'core.solver_base (and the listed E13 helpers)', importers=tree('coupling'),
+             only=tree('coupling') + ('core.constants', 'core.backend', 'core.solver_base'),
              skip=('coupling.definitions', 'coupling.definitions_*', *SELFTEST_MODULES),
              allowed=(('coupling.standard', 'physics.heat.coupling'),
                       ('coupling.slot_sum', 'physics.em.index_reference'),

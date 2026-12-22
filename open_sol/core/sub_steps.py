@@ -19,6 +19,7 @@ recur. Host floats only."""
 import numpy as np
 
 from .circuit import TIME_MATCH, CircuitNotConverged
+from .solver_base import ONE_LONG_STEP, SUB_STEPS
 from .time_stepping import LAND_FRACTION, StepController
 
 MAX_STEP_ATTEMPTS = 100_000   # step attempts per call of _run_sub_steps
@@ -72,6 +73,12 @@ class SubStepLoop:
     other hooks have defaults."""
 
     RESTART_AFTER_FIRST = True   # an unjudged adaptive step is followed by a restart
+
+    @property
+    def long_step(self) -> str:
+        """PhysicsSolver.long_step of a solver that runs the loop only with a circuit; one that always does overrides it
+        with SUB_STEPS."""
+        return ONE_LONG_STEP if self.circuit is None else SUB_STEPS
 
     def _sub_step_breakpoints(self, start, t_end):
         """Times in (start, t_end] the steps land on (restart after each): the circuit's. The loop passes a t_end

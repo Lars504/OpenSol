@@ -358,11 +358,17 @@ _SC_ROW_TOLERANCE = 1e-9               # the bordered row holds the net current 
 
 
 def _sc_spec(drive):
+    """The bar under a drive; run voltage: the conductor also selects the air beside the bar (x1 .. 2 x1 - x0), which
+    carries no current (a warning)."""
     x0, y0, x1, y1 = _SC_BAR
     geometry = [GeometrySpec('bar', 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})]
+    selection = ['bar']
+    if drive == 'voltage':
+        geometry.append(GeometrySpec('beside', 'rectangle', {'x0': x1, 'y0': y0, 'x1': 2.0 * x1 - x0, 'y1': y1}))
+        selection.append('beside')
     params = {'drive': drive, 'current': _SC_CURRENT, 'voltage': _SC_VOLTAGE, 'waveform': 'constant'}
     return _spec(f'Transient magnetics: solid conductor, {drive} drive', _SC_SIZE,
-                 [FeatureSpec('bar', 'solid_conductor', ['bar'], params)], 0.5e-3,
+                 [FeatureSpec('bar', 'solid_conductor', selection, params)], 0.5e-3,
                  [MaterialSpec('copper', properties={'sigma_dc': _SC_SIGMA}, selection=['bar'])], geometry,
                  {'time_step': _SC_STEP, 'thickness': _SC_THICKNESS}, _SC_STEPS * _SC_STEP,
                  derived_values=[_scalar_value(_EDDY_LOSS_VALUE, 'eddy_loss')])
@@ -692,8 +698,9 @@ TRANSIENT_SELFTEST_CASES = (
                      f'{_SC_STEPS} backward-Euler steps of {_SC_STEP:g} s (the eddy currents decay as (tau / dt)^n, '
                      'tau ~ 1e-4 s). Run current (10 A): the net current held by the bordered row at the last step '
                      f'({_SC_ROW_TOLERANCE:g}), voltage I R and eddy_loss I^2 R with R = thickness / (sigma W H) '
-                     f'({_SC_TOLERANCE:g}). Run voltage (1 mV): the current V / R and eddy_loss V^2 / R; both runs '
-                     'the resistance result against R.'),
+                     f'({_SC_TOLERANCE:g}). Run voltage (1 mV; the conductor also selects the '
+                     'air beside the bar, which carries no current): the current V / R and eddy_loss V^2 / R; both '
+                     'runs the resistance result against R.'),
         specs=lambda: {'current': _sc_spec('current'), 'voltage': _sc_spec('voltage')}, check=_check_sc),
     SelfTestCase(
         name='magnetic_transient_permanent_magnet',

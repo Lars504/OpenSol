@@ -3,10 +3,13 @@ duffing_response): the pure functions against closed forms and a time integratio
 beam on triangles and on tetrahedra against the single-mode Galerkin cubic coefficient (model runs, eigenfrequency
 study), and the validation refusals. definition / definition3d register them."""
 import math
+from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.model_check import ModelCheck
 from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -23,7 +26,9 @@ _SOLID_TYPE = 'solid_mechanics'   # = selftests.SOLID_TYPE_NAME
 # RK4 free oscillation (omega / omega0 - 1 over the half peak-to-peak amplitude squared: hardening and softening with
 # beta, a = 0.02, the next-order terms ~ 1e-3 of kappa); scaled_response_roots solve their cubic, show three roots
 # nowhere at 0.97 g_c and somewhere at 1.03 g_c (g_c = 8 / (3 sqrt 3)), and driven_response turns bistable between 0.97
-# and 1.03 x critical_drive_force with its peak F Q / k at f0 (1 + kappa a_p^2); kappa = 0 gives the exact linear
+# and 1.03 x critical_drive_force with its peak F Q / k at f0 (1 + kappa a_p^2), also at a shift of 2; a softening drive
+# whose peak would lie below 0 Hz ends on the backbone at 0 Hz (a^2 |kappa| = 1) with no peak frequency; a
+# DuffingResponse read twice there warns once; kappa = 0 gives the exact linear
 # response within 3 / Q (the near-resonance approximation, Q = 1e4).
 _FIT_TOLERANCE = 1e-8               # exact polynomial samples, 4 scaled columns
 _SAMPLE_TOLERANCE = 1e-7            # samples converged to 1e-14 relative
@@ -32,6 +37,8 @@ _KAPPA_TOLERANCE = 1e-2             # RK4 period vs the second-order backbone
 _ROOT_TOLERANCE = 1e-10             # residual of the polished roots / g
 _LINEAR_RESPONSE_TOLERANCE = 1e-3   # near-resonance first-order model vs the exact linear response (~3 / Q)
 _PEAK_TOLERANCE = 1e-9
+_EXTRAPOLATED_TOLERANCE = 1e-6      # peak past the one-mode range (nearly double cubic root, ~1e-9)
+_ZERO_FREQUENCY_TOLERANCE = 1e-2    # amplitude at the first frequency above 0 Hz (grid step f0 / 400: ~1e-3)
 _CRITICAL_MARGIN = 0.03             # g / g_c (drive^2) = 1 -+ this around the onset of bistability
 
 
@@ -174,8 +181,34 @@ def _response_errors(errors, tolerances, details):
     tolerances['linear limit'] = _LINEAR_RESPONSE_TOLERANCE
     single = np.all(curve['lower'] == curve['upper']) and not np.any(np.isfinite(curve['unstable']))
     errors['linear single-valued'], tolerances['linear single-valued'] = (0.0 if single else math.inf), 1.0
+    _extrapolated_errors(errors, tolerances, hardening, quality)
     details['response'] = {'kappa': kappa, 'critical_drive_force': force_c, 'three_root_counts': counts,
                            'bistable': bistable, 'peak': peak}
+
+
+def _extrapolated_errors(errors, tolerances, hardening, quality):
+    """Drives past MAX_BACKBONE_SHIFT: the peak at a shift of 2, a softening drive past 0 Hz, one warning per build."""
+    from .duffing import DuffingCoefficients, DuffingResponse, driven_response
+    kappa, stiffness, frequency = hardening.backbone, hardening.stiffness, hardening.frequency
+    peak = math.sqrt(2.0 / kappa)
+    response = driven_response(hardening, quality, peak * stiffness / quality, 401)
+    at_peak = int(np.nanargmax(response['upper']))
+    errors['extrapolated peak'] = max(abs(response['upper'][at_peak] / peak - 1.0),
+                                      abs(response['frequency'][at_peak] / (3.0 * frequency) - 1.0))
+    tolerances['extrapolated peak'] = _EXTRAPOLATED_TOLERANCE
+    softening = replace(hardening, cubic=-hardening.cubic)
+    messages = []
+    coefficients = DuffingCoefficients('duffing', [1], 0.1, 6, quality)
+    solver = SimpleNamespace(name=_SOLID, eigen_solve=object(), duffing_features=[coefficients],
+                             domain=SimpleNamespace(model_check=ModelCheck(report=messages.append)))
+    coefficients.store(solver.eigen_solve, (softening,), False)
+    reader = DuffingResponse('response', '', 1, math.sqrt(1.5 / kappa) * stiffness / quality, 401)
+    reader.result(solver)
+    result = reader.result(solver)
+    errors['softening to 0 Hz'] = abs(result['series']['response_upper'][0] * math.sqrt(kappa) - 1.0)
+    tolerances['softening to 0 Hz'] = _ZERO_FREQUENCY_TOLERANCE
+    single = len(messages) == 1 and result['peak_frequency'] is None and bool(np.all(result['x'] > 0.0))
+    errors['one warning'], tolerances['one warning'] = (0.0 if single else math.inf), 1.0
 
 
 def _check_unit(_):
@@ -442,9 +475,11 @@ DUFFING_CASES = (
                      f'their equation within {_ROOT_TOLERANCE:g}, three roots appear between {1 - _CRITICAL_MARGIN:g} '
                      f'and {1 + _CRITICAL_MARGIN:g} g_c and driven_response turns bistable between the same multiples '
                      'of critical_drive_force; its peak is F Q / k at f0 (1 + kappa a_p^2) and critical_amplitude = 2 / '
-                     f'sqrt(3 sqrt 3 Q kappa) within {_PEAK_TOLERANCE:g}; kappa = 0 gives the exact linear response '
-                     f'within {_LINEAR_RESPONSE_TOLERANCE:g} (the near-resonance model, Q = 1e4). measured = error in '
-                     'tolerance units, tolerance 1.'),
+                     f'sqrt(3 sqrt 3 Q kappa) within {_PEAK_TOLERANCE:g}; at a peak shift of 2 the peak stays F Q / k '
+                     f'at 3 f0 within {_EXTRAPOLATED_TOLERANCE:g}, a softening drive past 0 Hz starts at a^2 |kappa| '
+                     f'= 1 within {_ZERO_FREQUENCY_TOLERANCE:g} without a peak frequency and warns once; kappa = 0 '
+                     f'gives the exact linear response within {_LINEAR_RESPONSE_TOLERANCE:g} (the near-resonance '
+                     'model, Q = 1e4). measured = error in tolerance units, tolerance 1.'),
         specs=dict, check=_check_unit),
     SelfTestCase(
         name='solid_fem_duffing_beam',

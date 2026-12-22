@@ -20,6 +20,7 @@ record achieves), and the rotating-wave closed forms used as references."""
 # period, V = v I): 4 eta Gamma_ba v^2 + Gamma_m v - (Gamma_m (n_th + 1/2) + Gamma_ba) = 0, n = v - 1/2 -> (1 /
 # sqrt(eta) - 1) / 2 again.
 import math
+import warnings
 
 import numpy as np
 
@@ -27,7 +28,8 @@ from .gaussian import GaussianSystem, efficiency_value, nonnegative, positive
 from .measures import occupation
 
 DEFAULT_FILTER_FACTOR = 30.0    # filter bandwidth / Omega_m when none is given
-MAX_READOUT_PHASE = math.pi / 3.0   # |phase| of the transduction (folded to +-pi/2) above which cold damping refuses
+MAX_READOUT_PHASE = math.pi / 3.0   # |phase| of the transduction (folded to +-pi/2) above which cold damping warns
+_BLIND_RTOL = 1e-12   # |h| / |h of the orthogonal quadrature| up to which a quadrature carries no motion (round-off)
 _TRANSDUCTION_OFFSET = 1e-6   # h is read at Omega_m (1 + this): finite for an undamped open-loop mode (h is smooth)
 
 
@@ -82,9 +84,12 @@ def cold_damping(model, mode, channel, feedback_damping, angle=0.0, efficiency=1
                  oscillator_frequency=None):
     """Closed-loop cold damping of `mode` from the homodyne current of `channel` (angle [rad], efficiency) with feedback
     damping Gamma_fb [rad/s]: {'model' (closed loop), 'covariance', 'occupation', 'damping' (closed-loop -2 Re of the
-    mode eigenvalue) and 'frequency' (its Im) [rad/s], 'transduction' (complex h), 'filter_bandwidth' [rad/s]}.
+    mode eigenvalue) and 'frequency' (its Im) [rad/s], 'transduction' (complex h), 'filter_bandwidth' [rad/s],
+    'warnings' (texts, also issued as RuntimeWarning)}.
     oscillator_frequency [rad/s] None = Im of the open-loop mode eigenvalue; filter_bandwidth None = 30 Omega_m.
-    ValueError when the current carries the motion more than 60 degrees out of phase (choose another angle)."""
+    A current that carries the motion more than 60 degrees out of phase warns: the loop damps little and mostly shifts
+    the frequency (or amplifies: UnstableSystemError once it outweighs the other damping). ValueError when the
+    quadrature carries no motion at all."""
     model = _model_of(model)
     if oscillator_frequency is None:
         oscillator_frequency = model.mode_eigenvalue(mode).imag
@@ -95,10 +100,19 @@ def cold_damping(model, mode, channel, feedback_damping, angle=0.0, efficiency=1
     h = transduction(model, mode, measurement, omega)
     signed = abs(h) if h.real >= 0.0 else -abs(h)
     phase = math.atan2(h.imag, h.real) if h.real >= 0.0 else math.atan2(-h.imag, -h.real)
-    if abs(phase) > MAX_READOUT_PHASE or abs(h) == 0.0:
-        raise ValueError(f'the current of {channel!r} at angle {angle!r} rad carries the motion of {mode!r} with phase '
-                         f'{phase!r} rad (|h| = {abs(h)!r}): a real filter cannot turn it into damping; choose the '
-                         'quadrature that carries the position')
+    orthogonal = transduction(model, mode, (channel, angle + 0.5 * math.pi, measurement[2]), omega)
+    if abs(h) <= _BLIND_RTOL * abs(orthogonal):   # both 0 included: the channel never sees the mode
+        raise ValueError(f'the current of {channel!r} at angle {angle!r} rad does not carry the motion of {mode!r} '
+                         f'(|h| = {abs(h)!r}): there is nothing to feed back; choose the quadrature that carries the '
+                         'position')
+    notes = []
+    if abs(phase) > MAX_READOUT_PHASE:
+        share = math.cos(phase) - omega / bandwidth * math.sin(phase)
+        notes.append(f'the current of {channel!r} at angle {angle:.6g} rad carries the motion of {mode!r} '
+                     f'{math.degrees(phase):.4g} deg out of phase (above {math.degrees(MAX_READOUT_PHASE):.3g}): only '
+                     f'{share:.3g} of the feedback damping acts as damping{" (it amplifies)" if share < 0.0 else ""}, '
+                     'the rest shifts the frequency; read the realised damping, not the requested one')
+        warnings.warn(notes[0], RuntimeWarning, stacklevel=2)
     _, p_slot = model.mode_slots(mode)
     actuator = np.zeros(model.dimension)
     actuator[p_slot] = 1.0
@@ -108,7 +122,7 @@ def cold_damping(model, mode, channel, feedback_damping, angle=0.0, efficiency=1
     eigenvalue = closed.mode_eigenvalue(mode)
     return {'model': closed, 'covariance': covariance, 'occupation': _mode_occupation(closed, covariance, mode),
             'damping': -2.0 * eigenvalue.real, 'frequency': eigenvalue.imag, 'transduction': h,
-            'filter_bandwidth': bandwidth}
+            'filter_bandwidth': bandwidth, 'warnings': tuple(notes)}
 
 
 def conditional_state(model, mode, measurements):

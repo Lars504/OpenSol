@@ -215,9 +215,11 @@ _FEEDBACK_DESCRIPTION = (
     'between the smallest and largest damping), optimum_at_edge (true: widen the range), optimal_damping_rotating_wave '
     '[Hz], minimum_occupation_rotating_wave, conditional_occupation and its rotating-wave value, measurement_limit '
     '(1 / sqrt(eta_eff) - 1) / 2, efficiency eta_eff, backaction_rate A_+ [1/s], filter_bandwidth [Hz], '
-    'readout, mechanical_mode, uncertainty_margin, notes. The run fails when the readout quadrature carries the motion '
-    'more than 60 degrees out of phase (choose the quadrature that carries the position, 90 deg = phase at zero '
-    'detuning) or a feedback damping makes the loop unstable.')
+    'readout, mechanical_mode, uncertainty_margin, notes. A readout quadrature that carries the motion more than 60 '
+    'degrees out of phase runs with a warning stating the share of the feedback damping that still damps (the rest '
+    'shifts the frequency; read realised_damping; 90 deg = phase at zero detuning is the quadrature that carries the '
+    'position). The run fails when the quadrature does not carry the motion at all (zero transduction) or a feedback '
+    'damping makes the loop unstable.')
 
 
 def feedback_cooling_feature(grids):

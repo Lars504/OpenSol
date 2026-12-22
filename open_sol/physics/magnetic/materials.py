@@ -4,6 +4,8 @@ conductivity shared
 with electric_currents and the magnetic loss mu_dc_loss (magnetic_fields_ac, allocated only when set); the
 magnetostatics_3d vocabulary (mu_dc per axis incl. zz, three remanence components, J_s); magnetic_fields_transient's
 (mu_dc, sigma_dc and the optional Jiles-Atherton arrays)."""
+import numpy as np
+
 from .hysteresis import JA_PARAMETERS
 from .magnet_law import MAGNET_ARRAYS
 
@@ -44,6 +46,50 @@ MAGNETIC_PROPERTY_ARRAYS = {
 }
 
 PERMEABILITY_ARRAYS = frozenset(MAGNETIC_SCHEMA)
+
+# Regions the models take as vacuum (the infinite-element layer, a litz winding): |mu_dc - 1| up to NEAR_VACUUM (1e-3
+# with room for the float32 rounding of a stored 1.001; copper, aluminium, air) runs with a warning, more is refused.
+NEAR_VACUUM = 1.0001e-3
+_LAYER_VACUUM = 1e-9     # |mu_r - 1| (and mu_dc_loss) taken as exact vacuum: infinite-element layer
+_WINDING_VACUUM = 1e-6   # and litz winding
+
+
+def _vacuum_deviation(mu_r, exact):
+    """Largest |Re mu_r - 1| (0.0 within `exact`) of real or complex relative permeabilities; None beyond NEAR_VACUUM,
+    with a loss part above `exact` or non-finite."""
+    mu_r = np.asarray(mu_r)
+    deviation = float(np.abs(mu_r.real - 1.0).max(initial=0.0))
+    if not deviation <= NEAR_VACUUM or not float(np.abs(mu_r.imag).max(initial=0.0)) <= exact:
+        return None
+    return deviation if deviation > exact else 0.0
+
+
+def check_vacuum_layer(mu_r, label, check) -> None:
+    """The infinite-element layer's relative permeabilities (complex: with mu_dc_loss) are vacuum's: ValueError beyond
+    NEAR_VACUUM or with a loss, a warning (check: core.model_check.ModelCheck) up to it."""
+    deviation = _vacuum_deviation(mu_r, _LAYER_VACUUM)
+    if deviation is None:
+        loss = ', no mu_dc_loss' if np.iscomplexobj(mu_r) else ''
+        raise ValueError(f'{label}: the infinite-element layer must be vacuum / air (mu_dc = 1 within 1e-3{loss}): it '
+                         'represents the unbounded exterior; put magnetic materials inside it')
+    if deviation:
+        check.warn(f'{label}: mu_dc of the infinite-element layer is up to {deviation:.2g} off 1',
+                   'the layer represents the unbounded exterior (vacuum), whose field and energy are then off by about '
+                   'that relative amount', key=f'{label}: mu_dc of the infinite-element layer')
+
+
+def check_vacuum_winding(mu_r, label, check) -> None:
+    """check_vacuum_layer's rule for the relative permeabilities of a litz winding: up to NEAR_VACUUM the winding is
+    computed as vacuum (its reluctivity is replaced by the proximity model's), with a warning."""
+    deviation = _vacuum_deviation(mu_r, _WINDING_VACUUM)
+    if deviation is None:
+        loss = ', no mu_dc_loss' if np.iscomplexobj(mu_r) else ''
+        raise ValueError(f'{label}: the winding must be non-magnetic (mu_dc = 1 within 1e-3{loss}): the strands sit in '
+                         'vacuum in the proximity model')
+    if deviation:
+        check.warn(f'{label}: mu_dc of the winding is up to {deviation:.2g} off 1',
+                   'the proximity model has the strands in vacuum, so the deviation is ignored: the field in the '
+                   'winding is off by about that relative amount', key=f'{label}: mu_dc of the winding')
 
 # magnetostatics_3d: c = mu_dc per axis (no xx / yy swap: the scalar-potential flux is B itself), the three remanence
 # components and J_s (optional, allocated only when a material sets one); isotropic mu_dc also writes mu_dc_zz there.

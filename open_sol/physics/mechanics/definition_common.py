@@ -600,11 +600,12 @@ SYMMETRY_HELP = (   # the part of the symmetry help both solid types share (afte
     'the plane, its component normal to the plane cancels){own_results}; ratios (eigenfrequencies, thermoelastic Q) '
     'are those of the unfolded structure. Errors: another face feature of this solid on the same face, piezoelectric '
     'on, a material whose stiffness tensor changes sign under the reflection (its image would be another crystal cut, '
-    'e.g. a monoclinic c16), a uniform shear initial stress with an index along the normal, an elastic PML on a face '
-    'meeting the plane (its absorbing layer crosses the plane, where the hold covers the window face only), a '
+    'e.g. a monoclinic c16), a uniform shear initial stress with an index along the normal, a '
     'periodic face, a polar domain, another physics with mirror bc settings (EM) that does not set the face '
-    'symmetric / antisymmetric, parity_sectors (the solid has no odd mirror feature){own_errors}. Warning: a uniform '
-    'body force normal to the plane (its image points the other way).')
+    'symmetric / antisymmetric, parity_sectors (the solid has no odd mirror feature){own_errors}. Warnings: a uniform '
+    'body force normal to the plane (its image points the other way); an elastic PML on a face meeting the plane (its '
+    'absorbing layer crosses the plane, where the hold covers the window face only: the edge of the layer on the '
+    'plane is traction free, so waves running into the layer along the plane are partly reflected or converted).')
 
 
 def symmetry_issues(vctx, physics_spec, feature_spec, settings_params, faces_all, tensor_names) -> list:
@@ -687,16 +688,19 @@ def model_mirror_issues(vctx, physics_spec, path, faces_all, axis_held=False, re
 
 
 def pml_crossing_issues(path, faces, pml_faces) -> list:
-    """Error per symmetry face (faces) that an elastic PML on a face of another axis meets: its ring / shell crosses
-    the plane, where the hold covers the window face only, so the absorber is no mirror image there."""
+    """Warning per symmetry face (faces) that an elastic PML on a face of another axis meets: its ring / shell crosses
+    the plane, where the hold covers the window face only (as a Roller's), so the absorber's edge on the plane is free
+    and no mirror image."""
     issues = []
     for face in faces:
         crossing = [pml for pml in pml_faces if pml[0] != face[0]]
         if crossing:
-            issues.append(Issue('error', path, f"the elastic PML on {', '.join(crossing)} crosses the symmetry plane "
-                                               f'{face} (its absorbing layer continues beyond the window face, which '
-                                               'is all the symmetry feature holds): model the full width across '
-                                               f'{face}, or use a Roller there (a support, no mirror plane)'))
+            issues.append(Issue('warning', path,
+                                f"the elastic PML on {', '.join(crossing)} crosses the symmetry plane {face}: the "
+                                'plane is held on the window face only, so the edge of the absorbing layer on it is '
+                                'traction free instead of a mirror image. Waves running into the layer along the plane '
+                                'are partly reflected or converted there, which shifts radiation losses (Q) and driven '
+                                f'amplitudes; model the full width across {face} to check'))
     return issues
 
 
@@ -1182,8 +1186,8 @@ _DUFFING_RESPONSE_PARAMS = (
                'N per m of depth, N '
                'with thickness set; axisymmetric and 3D: N). Empty: the backbone alone. Needs the quality_factor of '
                'the coefficients feature. The peak amplitude is F Q / k; above critical_drive_force = k a_c / Q the '
-               'response has three branches. Refused at read when |kappa| (F Q / k)^2 > 0.5 (outside the one-mode '
-               'model).',
+               'response has three branches. |kappa| (F Q / k)^2 > 0.5 (outside the one-mode model) gives a warning: '
+               'the curves are then only indicative.',
           tip='Amplitude of the harmonic force driving the mode, projected on its shape. Empty draws only the backbone '
               '(how the frequency changes with amplitude).'),
     Param('n_frequencies', 'int', 401, label='Frequency points', min=11, max=100000,
@@ -1380,9 +1384,10 @@ def duffing_features(grids, where_text) -> tuple:
             'backbone on its own frequencies (series_x), response_lower / response_upper the smallest / largest '
             'root (equal where single-valued), response_unstable the middle root (unstable; NaN elsewhere). Extras '
             'resonance_number, frequency, backbone_coefficient, modal_mass, modal_stiffness, quality_factor, '
-            'drive_force, force_unit, peak_amplitude = F Q / k, peak_frequency = f0 (1 + kappa peak_amplitude^2), '
-            'critical_amplitude, critical_drive_force = k critical_amplitude / Q, bistable, amplitude_max (the '
-            'largest sampled |q|: beyond it the curves extrapolate the fit). No drive_force: the backbone alone over '
+            'drive_force, force_unit, peak_amplitude = F Q / k, peak_frequency = f0 (1 + kappa peak_amplitude^2) '
+            '(empty when a softening peak would lie at or below 0 Hz), critical_amplitude, critical_drive_force = '
+            'k critical_amplitude / Q, bistable, amplitude_max (the largest '
+            'sampled |q|: beyond it the curves extrapolate the fit). No drive_force: the backbone alone over '
             '0..amplitude_max.'),
         apply=_apply_duffing_response, result=_duffing_response_result, validate=_validate_duffing_response,
         grids=grids)

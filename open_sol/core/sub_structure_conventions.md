@@ -599,7 +599,8 @@ A new accepted sync joins this list.
   BDF2-ratio-capped step.
 - `sub_steps.SubStepLoop` is the one sub-step loop of the implicit field solvers (electric_currents_transient, the 2D /
   3D A and H magnetic transients; `FieldNotConverged`, MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES live there):
-  a solver supplies hooks (`_attempt`, `_discard`, `_accept`, `_sub_step_*`), never a copy of the loop, and a change
+  a solver supplies hooks (`_attempt`, `_discard`, `_accept`, `_sub_step_*`), never a copy of the loop (one that runs it
+  without a circuit too sets `long_step = SUB_STEPS`), and a change
   of the attempt order goes into the loop for all of them. `start_controller` builds every adaptive controller on the
   dt ladder (time_step / 2^k), which the solvers' c0 / dt factor caches rely on. A step to t_end with a corner within
   rounding of it keeps its length to t_end and only evaluates its drives on the corner: never move the step end by a

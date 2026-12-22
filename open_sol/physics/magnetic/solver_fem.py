@@ -11,6 +11,7 @@ import numpy as np
 from ...core.backend import to_host, write_host_into
 from ...core.constants import DTYPE, FACES, MU0, TRIANGLE_MESH
 from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
@@ -280,7 +281,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self.xp = domain.xp
         domain.materials.add_properties(self.material_schema)
         self.system = MagneticFEMSystem(domain.mesh, self.order, self._axisymmetric, self._label, self.linear_solver,
-                                        backend=domain.backend.name, remedy_text=REMEDY_TEXT)
+                                        backend=domain.backend.name, remedy_text=REMEDY_TEXT,
+                                        model_check=lambda: model_check_of(domain))
         self.fields = ElementFields(ELEMENT_FIELDS, domain.mesh.n_elements, self.xp)
         self.coils = []
         self.probes = []             # (FieldProbe, node)
@@ -494,7 +496,7 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         the kept factor, saturating: the frozen secant operator at the last solve's B, nonlinear magnets their
         tangent), L_ij = mirror_factor_i (x 2 pi axisymmetric) x b_i . a_j, b_i the load of coil i at 1 A (coil_results'
         turns / area x int A dA). The unscaled G = b_i . a_j is symmetric (reciprocity): its max |G - G^T| / max |G| is
-        kept in inductance_asymmetry; above the linear solver's round-off / tolerance (_reciprocity_limit) ValueError.
+        kept in inductance_asymmetry; above the linear solver's round-off / tolerance (_reciprocity_limit) a warning.
         The solution, fields and n_solves stay."""
         if self.system.n_solves == 0 or self.system.operator_dirty or self._materials_dirty or self._source_dirty:
             raise RuntimeError(f'{self._label()}: the inductance matrix needs a solve of the current model first')
@@ -508,10 +510,12 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self.inductance_asymmetry = float(np.abs(compliance - compliance.T).max()) / scale
         limit = self._reciprocity_limit()
         if self.inductance_asymmetry > limit:
-            raise ValueError(f'{self._label()}: the inductance matrix breaks reciprocity: max |L_ij - L_ji| / max |L| '
-                             f'= {self.inductance_asymmetry:.3g} of the unscaled matrix, above the linear solver\'s '
-                             f'limit {limit:.1g} (a solver tolerance too loose or a broken factor); use a direct '
-                             'double-precision linear solver or tighten its tolerance')
+            model_check_of(self.domain).warn(
+                f'{self._label()}: the inductance matrix breaks reciprocity: max |L_ij - L_ji| / max |L| = '
+                f'{self.inductance_asymmetry:.3g} of the unscaled matrix, above the linear solver\'s limit {limit:.1g}',
+                'its entries carry linear solver errors of at least that size (a tolerance too loose or a broken '
+                'factor); use a direct double-precision linear solver or tighten the tolerance',
+                key=f'{self._label()}: inductance matrix reciprocity')
         factors = np.array([coil.mirror_factor for coil in self.coils])
         ring = self.ring_angle if self._axisymmetric else 1.0
         return tuple(coil.name for coil in self.coils), ring * factors[:, None] * compliance

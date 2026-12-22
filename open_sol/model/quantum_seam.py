@@ -489,8 +489,9 @@ def feedback(optical, mechanical, drive, readout, mode_index, dampings, filter_b
     Gamma_fb between the smallest and largest damping, or the best scan point), 'optimum_at_edge' (bool),
     'optimal_damping_rotating_wave', 'minimum_occupation_rotating_wave', 'measurement_limit' ((1 / sqrt(eta_eff) - 1) /
     2), 'efficiency' (eta_eff), 'backaction_rate' A_+ [1/s], 'filter_bandwidth' [rad/s], 'uncertainty_margin' (over
-    every closed loop and the conditional state). ValueError for a readout carrying the motion more than 60 degrees
-    out of phase or an unstable closed loop (naming the damping)."""
+    every closed loop and the conditional state). 'warnings' (texts: a readout carrying the motion more than 60
+    degrees out of phase, the same for every damping). ValueError for a readout without any motion or an unstable
+    closed loop (naming the damping)."""
     from scipy.optimize import minimize_scalar
     modes, channels = _mechanical_modes(mechanical), _channels(optical)
     _require(0 <= int(mode_index) < len(modes), f'feedback mode_index {mode_index!r} outside the {len(modes)} coupled '
@@ -545,7 +546,7 @@ def feedback(optical, mechanical, drive, readout, mode_index, dampings, filter_b
               'minimum_occupation': minimum, 'optimum_at_edge': bool(at_edge),
               'measurement_limit': quantum.minimum_occupation(effective), 'efficiency': effective,
               'backaction_rate': backaction, 'filter_bandwidth': float(loops[0]['filter_bandwidth']),
-              'uncertainty_margin': margin, 'occupation_rotating_wave': nan_scan,
+              'warnings': loops[0]['warnings'], 'uncertainty_margin': margin, 'occupation_rotating_wave': nan_scan,
               'conditional_occupation_rotating_wave': math.nan, 'optimal_damping_rotating_wave': math.nan,
               'minimum_occupation_rotating_wave': math.nan}
     if backaction > 0.0 and damping > 0.0:   # no reference without light on the mode or without net damping

@@ -23,10 +23,13 @@ by real GMRES; the nonlinear sources back-propagated through the exact transpose
 # the n0 factors are held fixed (the derivative where G > 0, as the Newton tangent).
 # Backend-neutral: arrays on the store's module (nl.store.xp, cupy or numpy); on the cpu it runs once the em adjoint
 # pieces imported below (objective_cotangents, adjoint_source, permittivity_gradients, sensitivity_density) take numpy.
+import math
+
 import numpy as np
 
 from ...core.backend import array_module_of
 from ...core.constants import EPS0, HBAR, MU0
+from ...core.model_check import model_check_of
 from ..em.adjoint import (EpsSensitivity, _summed_face_currents, adjoint_source, objective_cotangents,
                           permittivity_gradients, sensitivity_density)
 from ..em.harmonic import face_mean_at_centres
@@ -37,7 +40,7 @@ from .sheets import sheet_cotangents
 from .sources import centres_to_faces, collocation_weights
 
 ADJOINT_MAX_PRODUCTS = 200       # transposed sweeps (N adjoint solves each) of the pump-depleted adjoint GMRES
-ADJOINT_FAIL_RESIDUAL = 1e-4     # relative GMRES residual above which the pump-depleted gradient is refused
+ADJOINT_WARNING_RESIDUAL = 1e-4  # relative GMRES residual above which the pump-depleted gradient is a warning
 _UNIT_WEIGHTS = (0.5, 1.0, 1.0)   # collocation_weights of unit widths, as scalars (C^T: no array upload)
 
 
@@ -301,7 +304,8 @@ def _pack(store, parts_by_index):
 def depleted_cotangents(nl, objectives, media):
     """{index: store-layout parts} nu of the pump-depleted fixed point x = G_J(x): (I - T) nu = T(c_obj), T the
     transposed block-Jacobi sweep (real GMRES, blocks weighted by ||x_k||; nl.adjoint_record) -> received cotangents of
-    the final gradient sweep. RuntimeError when GMRES stays above ADJOINT_FAIL_RESIDUAL."""
+    the final gradient sweep. A GMRES residual above ADJOINT_WARNING_RESIDUAL is a warning (again per decade it
+    grows), a non-finite one a RuntimeError."""
     store = nl.store
     blocks = store.blocks
     rhs = _pack(store, _transposed_sweep(nl, objectives, {}, media))
@@ -323,8 +327,14 @@ def depleted_cotangents(nl, objectives, media):
                                             max_iterations=ADJOINT_MAX_PRODUCTS)
     nl.adjoint_record = {'gmres_products': products, 'relative_residual': relative, 'tolerance': tolerance,
                          'converged': relative <= tolerance}
-    if not relative <= ADJOINT_FAIL_RESIDUAL:
-        raise RuntimeError(f'em_fdfd_nonlinear pump-depleted adjoint: GMRES reached only {relative:.2e} after '
-                           f'{products} products (the forward fixed point is likely not converged or near a '
-                           'bifurcation)')
+    if not math.isfinite(relative):
+        raise RuntimeError('em_fdfd_nonlinear pump-depleted adjoint: non-finite GMRES residual after '
+                           f'{products} products')
+    if relative > ADJOINT_WARNING_RESIDUAL:
+        model_check_of(nl.domain).warn(
+            f'em_fdfd_nonlinear pump-depleted adjoint: GMRES reached only a relative residual of {relative:.2e} after '
+            f'{products} products (the forward fixed point is likely not converged or near a bifurcation)',
+            'the gradient (eps_sensitivity, the optimization updates) carries an error of about that size or larger, '
+            'so the line search may stop early; tighten the forward iteration or lower the input power',
+            key=('pump-depleted adjoint', math.ceil(math.log10(relative))))
     return unpack(_scale_blocks(scaled, blocks, inverse))

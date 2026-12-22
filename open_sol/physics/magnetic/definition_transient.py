@@ -27,9 +27,9 @@ from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, 
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
-from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
-                               circuit_probe_feature, circuit_step_params, circuit_substep_item,
-                               external_circuit_feature, validate_circuit_drive)
+from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, TIME_TOLERANCE_SETTING, circuit_probe_feature,
+                               circuit_step_params, circuit_substep_item, external_circuit_feature,
+                               validate_circuit_drive)
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import EPS_DC_TIP, MAGNETIC_AC_MATERIAL_PROPERTIES, displacement_limit_issues
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
@@ -150,7 +150,7 @@ _SETTINGS = (
                'holds the algorithmic part).',
           tip='How the time steps are taken. Backward Euler is robust; the second-order scheme is more accurate for '
               'the same step.'),
-    *circuit_step_params(),   # adaptive_time_step (only beside an external_circuit: validation error), time_tolerance
+    *circuit_step_params(),   # adaptive_time_step (without an external_circuit: fixed steps, warning), time_tolerance
     Param('thickness', 'float', 1.0, label='Thickness', unit='m', min=0.0, min_exclusive=True, visible_if=_PLANAR,
           help='Out-of-plane length of the planar model: coil flux linkages, voltages and resistances, energies and '
                'losses are for this length (1 m: per metre). Unused axisymmetric.',
@@ -671,10 +671,10 @@ _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfe
 
 def _validate_transient(vctx, physics_spec, settings_values):
     """Face conflicts, the mirror planes (mirror_plane_issues: no magnetic_field on any plane), a moving band beside a
-    plane or axisymmetric, the axisymmetric axis rules, adaptive_time_step without an external circuit, one external
-    field and no natural face condition on the faces it holds (not beside infinite elements: the field is applied at
-    infinity, the build checks those faces), the material rules (once per model), displacement_current
-    (transient_displacement_issues), scipy, a cusolver_qr node (error), the host direct size limits."""
+    plane or axisymmetric, the axisymmetric axis rules, one external field and no natural face condition on the faces
+    it holds (not beside infinite elements: the field is applied at infinity, the build checks those faces), the
+    material rules (once per model), displacement_current (transient_displacement_issues), scipy, a cusolver_qr node
+    (error), the host direct size limits."""
     path = ('physics', physics_spec.name)
     axisymmetric = is_axisymmetric(settings_values)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
@@ -695,11 +695,6 @@ def _validate_transient(vctx, physics_spec, settings_values):
         if bands:
             issues.append(Issue('error', path, f"moving band '{bands[0]}' needs geometry 'planar': a rotor turning "
                                                'about z is no body of revolution about the axis'))
-    if (settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING) and not any(feature.type == EXTERNAL_CIRCUIT_FEATURE
-                                                                           for feature in enabled):
-        issues.append(Issue('error', path, f'{ADAPTIVE_TIME_STEP_SETTING} needs an external_circuit (the step error '
-                                           "is measured on the circuit and its coils' flux linkages): turn it off "
-                                           'or add the circuit'))
     externals = [feature.name for feature in enabled if feature.type == 'external_field']
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
@@ -1039,7 +1034,7 @@ def _band_counts(band, mesh, context) -> tuple:
     annulus = math.pi * (radii[1] ** 2 - radii[0] ** 2) / copies
     elements = max(annulus / (math.sqrt(3.0) / 4.0 * gap_edge ** 2), sum(nodes))   # at least one layer of triangles
     resolved = max(min(nodes) // 2, 1.0)
-    return (*nodes, elements, min(number('harmonics', 0) or resolved, resolved))
+    return (*nodes, elements, number('harmonics', 0) or resolved)   # more than resolved run too (MovingBand.bind warns)
 
 
 def _band_amplitudes(harmonics, context) -> float:
@@ -1386,8 +1381,9 @@ _COIL_DESCRIPTION = (
     'sigma_dc) with L the thickness (axisymmetric the mean turn length 2 pi <r>; 0 where sigma_dc is unset). A coil '
     'reaching model mirror planes joins its images in series: voltage, flux linkage and resistance x 2 per plane.')
 _CONDUCTOR_DESCRIPTION = (
-    'Solid conductor on the selected domains (sigma_dc > 0 in every element; not on a coil, another conductor or the '
-    'moving band): J = sigma_dc (-dA/dt + g v) with its own drive v uniform over the conductor (planar g = 1, v = V / '
+    'Solid conductor on the selected domains (elements without sigma_dc carry no current: a warning, an error when '
+    'none has it; not on a coil, another conductor or the moving band): J = sigma_dc (-dA/dt + g v) with its own '
+    'drive v uniform over the conductor (planar g = 1, v = V / '
     'thickness; axisymmetric J_phi = sigma_dc (-dA/dt + V / (2 pi r)), v = V / (2 pi), the ring may not touch the '
     'axis). Drive current: v is an unknown (one bordered row) holding the net current int J dA at the waveform '
     '(amplitude 0: an isolated conductor whose eddy currents sum to zero, unlike plain sigma_dc material, whose '
@@ -1707,7 +1703,8 @@ _FEATURES = (
                               tip='Starting angle of the rotor.'),
                         Param('harmonics', 'int', 0, label='Harmonics', unit='1', min=0,
                               help='Fourier harmonics of the gap field; 0 = half the nodes of the coarser circle '
-                                   '(the most the P1 traces resolve). A sector model: the number of orders the '
+                                   '(the most the P1 traces resolve; more run with a warning: extra work, no '
+                                   'accuracy). A sector model: the number of orders the '
                                    'symmetry allows (k p_s periodic, (2k+1) p_s / 2 antiperiodic) kept per sector, '
                                    '0 = half the arc segments of the coarser circle.',
                               tip='Number of air-gap harmonics; 0 picks the most the mesh resolves.')),

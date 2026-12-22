@@ -28,6 +28,7 @@ from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression
 
 PARAM_KINDS = ('float', 'int', 'bool', 'choice', 'str', 'expression', 'ref', 'float_list', 'points', 'names',
                'table')
+_BOUNDED_KINDS = ('float', 'int', 'float_list', 'points', 'table')   # kinds whose numbers min / max bound
 REF_KINDS = ('material', 'geometry', 'physics', 'parameter')
 FEATURE_CATEGORIES = ('source', 'probe', 'monitor', 'boundary_condition', 'domain_condition')
 SELECTION_KINDS = ('domain', 'boundary', 'point', 'line', 'interface')
@@ -102,13 +103,17 @@ def _check_params(params, owner):
             continue
         try:
             _convert(param, param.default, {}, None)
+            problem = soft_range_problem(param, param.default, {})
+            if problem is not None:
+                raise ValueError(f'outside its soft range: {problem}')
         except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
             raise ValueError(f"{owner}: param '{param.name}' default {short_repr(param.default)} is invalid: "
                              f'{exc}') from exc
 
 
-_SHARED_MATERIAL_PROPERTY_FIELDS = ('kind', 'unit', 'min', 'max', 'min_exclusive', 'optional', 'field_dependent',
-                                    'state_dependent', 'time_dependent', 'columns', 'increasing')
+_SHARED_MATERIAL_PROPERTY_FIELDS = ('kind', 'unit', 'min', 'max', 'min_exclusive', 'soft_min', 'soft_max',
+                                    'soft_consequence', 'optional', 'field_dependent', 'state_dependent',
+                                    'time_dependent', 'columns', 'increasing')
 
 
 def _require_matching_material_properties(registered_type, new_type):
@@ -163,6 +168,16 @@ class Param:
     # ((space, unit), ...): the unit in those SPACES of the physics (e.g. a point source W/m planar, W axisymmetric /
     # 3d); unit holds in every other space. `param_in_space` resolves it (GUI forms).
     space_units: tuple = ()
+    # soft range inside min / max (bounds included, the default in it): a value between the soft and the hard bound
+    # runs only with solver_defaults.model_check 'warning' (core.model_check; judged by validation, the builder for
+    # field / state / time expressions); soft_consequence: what such a run computes and what is unreliable in it
+    soft_min: float | None = None
+    soft_max: float | None = None
+    soft_consequence: str = ''
+
+    @property
+    def has_soft_range(self) -> bool:
+        return self.soft_min is not None or self.soft_max is not None
 
     def __post_init__(self):
         if not is_identifier(self.name):
@@ -197,6 +212,14 @@ class Param:
             if not (isinstance(entry, tuple) and len(entry) == 2 and entry[0] in SPACES and isinstance(entry[1], str)):
                 raise ValueError(f"Param '{self.name}': space_units entries must be (space, unit) with a space of "
                                  f"{', '.join(SPACES)}")
+        if self.has_soft_range != bool(self.soft_consequence):
+            raise ValueError(f"Param '{self.name}': soft_min / soft_max and soft_consequence go together")
+        if self.has_soft_range:
+            if self.kind not in _BOUNDED_KINDS:
+                raise ValueError(f"Param '{self.name}': a soft range applies to kinds {', '.join(_BOUNDED_KINDS)}")
+            bounds = [bound for bound in (self.min, self.soft_min, self.soft_max, self.max) if bound is not None]
+            if bounds != sorted(bounds):
+                raise ValueError(f"Param '{self.name}': the soft range must lie inside min / max")
 
 
 @dataclass(frozen=True)
@@ -342,9 +365,9 @@ class PhysicsType:
     optional_material_schema: dict = field(default_factory=dict)
     # material property name another (earlier registered) type reads -> what a material carrying it does in this type
     # instead (one clause, e.g. 'no magnet law here: the magnet stays linear'): a numeric property whose 0 / unset is
-    # the opt-out. Validation (check_materials) refuses a user-set non-zero value on a selected material while this
-    # type is present (error) and warns for one merged from the material's library entry, naming it and the opt-out
-    # (set it 0 on the material); register_physics checks the names (magnetic types without the magnet law)
+    # the opt-out. Validation (check_materials) warns for a non-zero value on a selected material while this type is
+    # present, user-set or merged from the material's library entry (naming the entry and the opt-out: set it 0 on
+    # the material); register_physics checks the names (magnetic types without the magnet law)
     ignored_material_properties: dict = field(default_factory=dict)
     group: str = ''                    # PHYSICS_GROUPS key (GUI Add physics submenu); '' = 'Other'
     # SPACES_2D the type runs in (used when 2 in dimensions), and space -> {setting: value} putting an instance into
@@ -1976,6 +1999,37 @@ def check_value(param, raw_value, parameters, allowed_names=frozenset(), functio
         _convert(param, raw_value, parameters, frozenset(allowed_names), functions)
     except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError, MemoryError) as exc:
         return str(exc)
+    return None
+
+
+def soft_bound_problem(param, lowest, highest):
+    """(violated bound text, e.g. '>= 1', offending value) of a value range [lowest, highest] that leaves param's soft
+    range, or None (also without one)."""
+    if param.soft_min is not None and lowest < param.soft_min:
+        return f'>= {param.soft_min:g}', lowest
+    if param.soft_max is not None and highest > param.soft_max:
+        return f'<= {param.soft_max:g}', highest
+    return None
+
+
+def soft_range_problem(param, raw_value, parameters):
+    """Message for a raw value (one check_value accepts) outside param's soft range, or None. Expressions of x, y,
+    state fields or t have no number here: the builder judges their values."""
+    if not param.has_soft_range or raw_value is None:
+        return None
+    pending = [raw_value]
+    while pending:
+        item = pending.pop(0)
+        if isinstance(item, (list, tuple)):
+            pending = [*item, *pending]
+            continue
+        try:
+            value = evaluate_scalar(item, parameters)
+        except ValueError:
+            continue
+        problem = soft_bound_problem(param, value, value)
+        if problem is not None:
+            return f'should be {problem[0]}, got {value:g}'
     return None
 
 

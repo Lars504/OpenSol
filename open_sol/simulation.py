@@ -12,6 +12,7 @@ import numpy as np
 from .core import gpu_memory
 from .core.backend import array_module_of
 from .core.domain import Domain
+from .core.model_check import model_check_of
 from .core.monitors import PROBE_PARK_ROWS, park_probe_rows
 from .physics.em import EMPhysics, BoundaryConfig
 from .coupling.runner import MultiphysicsRunner
@@ -190,7 +191,7 @@ class Simulation:
 
         written_arrays = []
         for name, param, owned_arrays in owned_property_writes(merged, property_params, array_names):
-            _check_material_value(name, param, merged[name])
+            _check_material_value(name, param, merged[name], model_check_of(domain))
             for array in owned_arrays:
                 materials.assign(array, mask, merged[name])
                 written_arrays.append(array)
@@ -419,9 +420,10 @@ class Simulation:
         print(f"  Grid dt = {float(grid.dt):.4e} s")
 
 
-def _check_material_value(name, param, value) -> None:
-    """ValueError unless a script material value (number or full-grid array) is finite and inside its Param's bounds
-    (the ModelSpec rule); one host sync per array."""
+def _check_material_value(name, param, value, model_check) -> None:
+    """ValueError unless a script material value (number or full-grid array) is finite and inside its Param's bounds,
+    model_check's refusal outside its soft range (the ModelSpec rules); one host sync per array."""
+    from .model.schema import soft_bound_problem
     if getattr(value, 'ndim', 0):
         xp = array_module_of(value)
         if not bool(xp.isfinite(value).all()):
@@ -440,6 +442,9 @@ def _check_material_value(name, param, value) -> None:
                          f'{param.min:g}')
     if param.max is not None and high > param.max:
         raise ValueError(f'material property {name}: {high:g} is above its maximum {param.max:g}')
+    problem = soft_bound_problem(param, low, high)
+    if problem is not None:
+        model_check.refuse(f'material property {name}: {problem[1]:g} (should be {problem[0]})', param.soft_consequence)
 
 
 def _pole_cells_overlap(box, cropped_mask, mask) -> bool:

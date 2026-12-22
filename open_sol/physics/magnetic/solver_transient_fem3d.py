@@ -88,6 +88,7 @@ from ...core.body_totals import reached_planes, totals_scalars, unfold_totals
 from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.iteration_log import IterationStream, active_log
+from ...core.model_check import model_check_of
 from ...core.sub_steps import FieldNotConverged, SubStepLoop, controller_at, start_controller
 from ...core.time_stepping import BDF_SCHEMES, StepController, bdf_coefficients
 from ...fem.assembly3d import nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d, rule_values_3d
@@ -106,6 +107,7 @@ from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
 from .displacement import absolute_permittivity, acceleration, displacement_load, electric_energy, rate_history
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
+from .h_common import check_conducting, check_step_control, check_time_tolerance
 from .harmonic_analysis import PeriodicSteadyState, RunningHarmonics
 from .foster_series import FIT_TOLERANCE, check_band
 from .homogenization import WINDINGS, litz_conductivity, litz_winding
@@ -115,7 +117,7 @@ from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MA
 from .lorentz3d import rule_positions
 from .materials import (CONDUCTIVITY_3D_ARRAYS, JA_INITIAL_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA,
                         MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_3D_ARRAYS, PERMITTIVITY_3D_ARRAYS, REMANENCE_3D_ARRAYS,
-                        SATURATION_ARRAY)
+                        SATURATION_ARRAY, check_vacuum_winding)
 from .motion3d import (RPM, element_peclet, lorentz_axis_torque, moving_conductor, refuse_mirror_misfit,
                        refuse_variant_region, streamline_blocks, velocity_blocks)
 from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
@@ -420,8 +422,6 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
         # displacement_current: eps d2A/dt2 beside sigma dA/dt on the eddy axes (_bind_permittivity)
         self.displacement = bool(displacement)
-        if not 0.0 < time_tolerance <= 0.1:
-            raise ValueError(f'{self.type_label}: time_tolerance must be in (0, 0.1], got {time_tolerance}')
         if hysteresis_model not in HYSTERESIS_MODELS:
             raise ValueError(f"hysteresis_model must be one of {', '.join(HYSTERESIS_MODELS)}, got "
                              f'{hysteresis_model!r}')
@@ -438,7 +438,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self.time_step = float(time_step)
         self.time_scheme = time_scheme
         self.adaptive_time_step = bool(adaptive_time_step)   # error-controlled sub-steps (with a circuit only)
-        self.time_tolerance = float(time_tolerance)
+        self.time_tolerance = check_time_tolerance(self.type_label, time_tolerance)
         self.gauge_regularization = float(gauge_regularization)
         self.tolerance = float(nonlinear_tolerance)
         self.max_iterations = int(nonlinear_max_iterations)
@@ -559,16 +559,14 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
 
     def finalize(self) -> None:
         """Validate the drives against the circuit, build the operator data (bad inputs fail before the first step);
-        warns on slivers and on litz proximity models whose error over their band exceeds FIT_TOLERANCE."""
+        warns on slivers, on litz proximity models whose error over their band exceeds FIT_TOLERANCE and on adaptive
+        steps without an external circuit (fixed steps then, check_step_control)."""
         unbound = [item.name for item in (*self.coils, *self.conductors)
                    if item.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(item))]
         if unbound:
             raise ValueError(f"{self._label()}: {', '.join(unbound)} have drive 'circuit' but no external_circuit "
                              'feature names them')
-        if self.adaptive_time_step and self.circuit is None:
-            raise ValueError(f'{self._label()}: adaptive_time_step needs an external circuit (the step error is '
-                             "measured on the circuit and its coils' flux linkages); without one every step is "
-                             'time_step')
+        check_step_control(self, needs_circuit=True)
         self._check_mirror_face_kinds()
         if self._sliding is not None and self.circuit is not None:
             raise ValueError(f"{self._label()}: sliding interface '{self._sliding.name}' beside an external circuit: "
@@ -977,12 +975,14 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     def _body_touched(self, name) -> set:
         """Window sides an element of body `name` (a coil, a conductor, a moving region, 'lorentz' = the window) has a
         face on."""
-        mesh = self.domain.mesh
         if name == 'lorentz':
-            mask = self.window
-        else:
-            item = next(item for item in (*self.coils, *self.conductors, *self.moving) if item.name == name)
-            mask = item.winding if isinstance(item, TransientCoil3D) else item.mask
+            return self._touched_sides(self.window)
+        item = next(item for item in (*self.coils, *self.conductors, *self.moving) if item.name == name)
+        return self._touched_sides(item.winding if isinstance(item, TransientCoil3D) else item.mask)
+
+    def _touched_sides(self, mask) -> set:
+        """Window sides an element of a bool window mask has a face on."""
+        mesh = self.domain.mesh
         touched = set()
         for side in FACES_3D:
             owners = mesh.face_elements[self._side_faces[side], 0]
@@ -1365,13 +1365,14 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     def _bind_dispersive(self, permeability, sigma, curve_index, winding) -> None:
         """The laminated cores and litz windings (transient_homogenization header 4; curve index DISPERSIVE): their
         series from the elements' linear isotropic mu_dc and sigma_dc (laminations: sigma_dc > 0, the normal axis
-        static mu_n; litz: mu_dc 1, uniform sigma_dc > 0, the proximity series across the strands and the axial series
-        along them), the TensorDispersiveRegions (a rebuild keeps their branch states: adopt) and the litz skin
-        ladders. Refuses (ValueError) elements with another law (saturation, bh_curve, ja_ms, magnet_coercivity),
-        anisotropic mu_dc / sigma_dc, elements outside the solve (an impedance conductor), in or beyond an
-        infinite-element layer, on a moving conductor or a solid conductor, laminations on a coil winding or another
-        lamination, a litz winding beside a periodic / sector condition (its strand directions need not repeat) and a
-        lamination whose normal a sector rotation turns. A sliding surface refuses them through its air check."""
+        static mu_n; litz: taken as mu_dc 1, a warning up to NEAR_VACUUM off it, uniform sigma_dc > 0, the
+        proximity series across the strands and the axial series along them), the TensorDispersiveRegions (a rebuild
+        keeps their branch states: adopt) and the litz skin ladders. Refuses (ValueError) elements with another law
+        (saturation, bh_curve, ja_ms, magnet_coercivity), anisotropic mu_dc / sigma_dc, elements outside the solve (an
+        impedance conductor), in or beyond an infinite-element layer, on a moving conductor or a solid conductor,
+        laminations on a coil winding or another lamination, a litz winding beside a periodic / sector condition (its
+        strand directions need not repeat) and a lamination whose normal a sector rotation turns. A sliding surface
+        refuses them through its air check."""
         previous = {(region.label, region.name): region for region in self._dispersive}
         self._dispersive = []
         self._laminated = np.zeros(self.window.size, dtype=bool)
@@ -1437,9 +1438,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             if (coil.winding & self._laminated).any():
                 raise ValueError(f'{label}: {what} overlaps a laminated core')
             elements = checked(coil.winding, what)
-            if (np.abs(permeability[elements] - 1.0) > 1e-6).any():
-                raise ValueError(f'{label}: {what}: the winding must be non-magnetic (mu_dc = 1): the strands sit in '
-                                 'vacuum in the proximity model')
+            check_vacuum_winding(permeability[elements], f'{label}: {what}', model_check_of(self.domain))
             conductivity = litz_conductivity(sigma[elements], f'{label}: {what}')
             coil.strand_conductivity = conductivity
             radius, fill = coil.strand_radius, coil.fill_factor
@@ -2814,7 +2813,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._harmonic_values = {name: array.copy() for name, array in values.items()}
 
     def _bind_motion(self, sigma_eddy, winding, curve_index, initial, permeability) -> None:
-        """Elements, refusals (overlaps, an element without sigma_dc, the Peclet limit without stabilization, a
+        """Elements (those with sigma_dc > 0 on some axis: a warning when the region holds others, which are left
+        standing still), refusals (overlaps, no conducting element, the Peclet limit without stabilization, a
         mirror-plane misfit, a region not invariant under its motion; a dynamic region beside a periodic condition,
         external fields or a dynamic sliding interface) and the motion term C (motion3d.velocity_blocks, on the
         post-processing rule) of the moving regions: per region its C data (a dynamic region's at 1 rad/s, scaled by
@@ -2839,9 +2839,13 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 raise ValueError(f"{self._label()}: moving conductor '{region.name}' overlaps a coil winding, a solid "
                                  'conductor, a Jiles-Atherton material or nonlinear magnet (its state would have to '
                                  'move with it) or another moving conductor')
-            if not sigma_eddy[elements].any(axis=1).all():
-                raise ValueError(f"{self._label()}: moving conductor '{region.name}' has elements without sigma_dc > "
-                                 '0: select only the conductor')
+            conducting = sigma_eddy[elements].any(axis=1)
+            check_conducting(self, f"{self._label()}: moving conductor '{region.name}'", conducting,
+                             'sigma_dc > 0', 'they stand still and carry no motional current; the shape that must '
+                             'repeat under the motion is that of the conducting elements')
+            elements = elements[conducting]
+            moving = np.zeros(self.window.size, dtype=bool)
+            moving[elements] = True
             region.elements, region.sigma = elements, sigma_eddy[elements]
             if region.mechanics is not None:
                 if self._periodic_conditions or self.external_fields or (self._sliding is not None
@@ -2856,7 +2860,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 refuse_mirror_misfit(region, touched & set(mirror), self._label())
             self._check_periodic_motion(region, elements, touched)
             if region.check_invariance:
-                refuse_variant_region(self.domain, region, elements, self.outer_faces, touched, sigma_eddy[elements],
+                refuse_variant_region(self.domain, replace(region, mask=moving), elements, self.outer_faces,
+                                      self._touched_sides(moving), sigma_eddy[elements],
                                       permeability[elements[curve_index[elements] < 0]], self._label())
             self._moving_of[elements] = index
             self._body_of[elements] = len(self.coils) + len(self.conductors) + index

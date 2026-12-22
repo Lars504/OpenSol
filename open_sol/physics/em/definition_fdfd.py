@@ -18,7 +18,7 @@ from ...model.definition_helpers import (FDFD_LINEAR_ROLE, coupling_target, eige
                                          validate_points_inside)
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, coupling_writes, feature_path, known_physics,
-                             solver_backend)
+                             refusal_issue, solver_backend)
 from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY,
                                 EZ_GAUSSIAN_BEAM_DESCRIPTION, EZ_LINE_SOURCE_DESCRIPTION, PLANE_WAVE_SPAN,
                                 EM_FAMILY, EZ_CURRENT_TIP, EZ_PROBE_COMPONENT_TIP, FACE_MEAN, FOCUSED_BEAM_APERTURE_TEXT,
@@ -772,18 +772,21 @@ def _line_block_solver_issues(vctx, physics_spec, settings_values, path):
 
 
 def _time_dependent_issues(vctx, physics_spec, path):
-    """time_dependent study only: error beside a time-stepped EM physics (FDTD: its femtosecond step would set the
-    shared step of the whole run); info on the stroboscopic re-solves."""
+    """time_dependent study only: refusal (model_check) beside a time-stepped EM physics (FDTD: its femtosecond step
+    sets the shared step of the whole run: very slow); info on the stroboscopic re-solves."""
     if vctx.study_type != TIME_DEPENDENT_STUDY:
         return []
     issues = []
     for other, other_type in known_physics(vctx.spec, vctx.registry):   # unknown types: reported at that physics
         if other_type.family == EM_FAMILY and other_type.steps_in_time is not None:
-            issues.append(Issue('error', path,
-                                f"a time_dependent study with '{physics_spec.name}' (frequency domain) cannot also step "
-                                f"the time-domain EM physics '{other.name}' ({other_type.name}): its femtosecond step "
-                                'would set the step of the whole run (e.g. ~1e5 times the acoustic one); use one EM '
-                                'formulation'))
+            issues.append(refusal_issue(
+                vctx.spec, path,
+                f"a time_dependent study with '{physics_spec.name}' (frequency domain) beside the time-domain EM "
+                f"physics '{other.name}' ({other_type.name}) is very slow: the femtosecond step of the latter sets the "
+                'step of the whole run (e.g. ~1e5 times as many steps as an acoustic model needs); use one EM '
+                'formulation',
+                f"every physics advances with the femtosecond step of '{other.name}', so reaching the times of the "
+                'other physics is very slow; the results are those of the two EM solvers side by side'))
     issues.append(Issue('info', path,
                         f"time_dependent study: '{physics_spec.name}' re-solves at its wavelength setting on the frozen "
                         f'state of the time-stepped physics every {physics_spec.every} step(s) of the run (its every), '

@@ -171,18 +171,20 @@ def _check_matrix(results_by_name):
     return checks.result(**details)
 
 
-def _fake_physics(compliance, precision='double', tolerance=0.0):
+def _fake_physics(compliance, precision='double', tolerance=0.0, report=None):
     """A stand-in carrying the members MagneticFEMPhysics.inductance_matrix / _reciprocity_limit read: a solved
     system returning the given compliance, its linear solver (precision, tolerance), two planar coils of mirror
-    factors 2 and 1."""
+    factors 2 and 1, its domain's ModelCheck reporting to report(text)."""
     from types import SimpleNamespace
+    from ...core.model_check import ModelCheck
     from .solver_fem import MagneticFEMPhysics
     system = SimpleNamespace(n_solves=1, operator_dirty=False,
                              linear_solver=SimpleNamespace(precision=precision, tolerance=tolerance),
                              compliance_matrix=lambda densities: np.array(compliance, dtype=np.float64))
     coils = [SimpleNamespace(name='a', elements=np.array([True, False]), turns=1.0, area=1.0, mirror_factor=2.0),
              SimpleNamespace(name='b', elements=np.array([False, True]), turns=1.0, area=1.0, mirror_factor=1.0)]
-    physics = SimpleNamespace(system=system, coils=coils, _materials_dirty=False, _source_dirty=False,
+    domain = SimpleNamespace(model_check=ModelCheck(report=report))
+    physics = SimpleNamespace(system=system, coils=coils, domain=domain, _materials_dirty=False, _source_dirty=False,
                               _axisymmetric=False, ring_angle=2.0 * math.pi, inductance_asymmetry=None,
                               _label=lambda: 'reciprocity self-test')
     physics._reciprocity_limit = lambda: MagneticFEMPhysics._reciprocity_limit(physics)
@@ -192,8 +194,8 @@ def _fake_physics(compliance, precision='double', tolerance=0.0):
 def _check_reciprocity(results_by_name):
     """MagneticFEMPhysics.inductance_matrix on a stand-in (no run): G = [[2, 1], [1 + s, 3]] with the relative
     asymmetry s / 3 at half and twice the limit of a direct double solve (RECIPROCITY_ROUNDOFF), an iterative one
-    (100 x its tolerance 1e-4: 1e-2) and a single-precision one (RECIPROCITY_SINGLE): below it returns (names, the
-    rows scaled by the mirror factors) and keeps inductance_asymmetry, above it raises ValueError."""
+    (100 x its tolerance 1e-4: 1e-2) and a single-precision one (RECIPROCITY_SINGLE): it returns (names, the rows
+    scaled by the mirror factors) and keeps inductance_asymmetry, without a warning below the limit, with one above."""
     from .solver_fem import RECIPROCITY_ROUNDOFF, RECIPROCITY_SINGLE
     solvers = {'direct': ('double', 0.0, RECIPROCITY_ROUNDOFF), 'iterative': ('double', 1e-4, 1e-2),
                'single': ('single', 0.0, RECIPROCITY_SINGLE)}
@@ -203,22 +205,17 @@ def _check_reciprocity(results_by_name):
         precision, tolerance, limit = solvers[solver]
         asymmetry = (0.5 if side == 'below' else 2.0) * limit
         compliance = [[2.0, 1.0], [1.0 + 3.0 * asymmetry, 3.0]]
-        physics, method = _fake_physics(compliance, precision, tolerance)
-        if side == 'above':
-            try:
-                method(physics)
-            except ValueError as exc:
-                checks.add(case, 'breaks reciprocity' in str(exc), value=str(exc))
-            else:
-                checks.add(case, False, value='nothing raised')
-            continue
+        reports = []
+        physics, method = _fake_physics(compliance, precision, tolerance, reports.append)
         names, matrix = method(physics)
+        warned = len(reports) == 1 and 'breaks reciprocity' in reports[0]
         expected = np.array([2.0, 1.0])[:, None] * np.array(compliance)
         error = float(np.abs(matrix - expected).max() / np.abs(expected).max())
         # the asymmetry is a difference of 1 and 1 + 3 s: relative round-off eps / 3 s ~ 1e-10 at the direct limit
         asymmetry_error = abs(physics.inductance_asymmetry - asymmetry) / asymmetry
-        checks.add(case, list(names) == ['a', 'b'] and error <= 1e-12 and asymmetry_error <= 1e-9, value=error,
-                   asymmetry_error=asymmetry_error, names=list(names))
+        checks.add(case, list(names) == ['a', 'b'] and error <= 1e-12 and asymmetry_error <= 1e-9
+                   and (warned if side == 'above' else not reports), value=error,
+                   asymmetry_error=asymmetry_error, names=list(names), warnings=reports)
     return checks.result()
 
 
@@ -245,13 +242,15 @@ INDUCTANCE_MATRIX_CASES = (
         specs=lambda: {run: _matrix_spec(run) for run in _CURRENTS}, check=_check_matrix),
     SelfTestCase(
         name='magnet_fem_inductance_reciprocity',
-        label='Magnetostatics on triangles: inductance matrix reciprocity refusal (no run)',
+        label='Magnetostatics on triangles: inductance matrix reciprocity warning (no run)',
         description=(
             'MagneticFEMPhysics.inductance_matrix called on a stand-in (a solved system returning a hand-made '
-            'compliance G = [[2, 1], [1 + s, 3]], two planar coils of mirror factors 2 and 1): at half the limit of a '
-            'direct double solve (RECIPROCITY_ROUNDOFF), of an iterative one at tolerance 1e-4 (100 x: 1e-2) and of a '
-            'single-precision one (RECIPROCITY_SINGLE) it returns the names and the rows of G scaled by the mirror '
-            'factors (round-off 1e-12) and keeps inductance_asymmetry = s / 3 (1e-9: a difference of 1 and 1 + s); '
-            'at twice each limit it raises ValueError. error = failed sub-checks, tolerance 0.'),
+            'compliance G = [[2, 1], [1 + s, 3]], two planar coils of mirror factors 2 and 1): at half and twice the '
+            'limit of a direct double solve (RECIPROCITY_ROUNDOFF), of an iterative one at tolerance 1e-4 (100 x: '
+            '1e-2) and of a single-precision one (RECIPROCITY_SINGLE) it returns the names and the rows of G scaled '
+            'by the '
+            'mirror factors (round-off 1e-12) and keeps inductance_asymmetry = s / 3 (1e-9: a difference of 1 and 1 + '
+            's); '
+            'at half each limit without a warning, at twice with one. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {}, check=_check_reciprocity),
 )

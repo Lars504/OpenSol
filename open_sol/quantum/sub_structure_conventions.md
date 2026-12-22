@@ -52,8 +52,9 @@ live in each module's header comment.
 
 ## Feedback
 - `cold_damping` reads the transduction h at Omega_m (1 + 1e-6) (finite for an undamped open loop), uses it as a
-  signed real and refuses a readout phase > 60 degrees; a phase phi leaves damping Gamma_fb (cos phi - e sin phi), e =
-  Omega_m / omega_f (default omega_f = 30 Omega_m). The realised damping comes from the closed-loop eigenvalue.
+  signed real and warns (RuntimeWarning and the result's 'warnings') at a readout phase > 60 degrees, refusing only a
+  quadrature without the motion (|h| at round-off of the orthogonal one); a phase phi leaves damping Gamma_fb
+  (cos phi - e sin phi), e = Omega_m / omega_f (default omega_f = 30 Omega_m). The realised damping comes from the closed-loop eigenvalue.
 - An optimal feedback damping reported to users is the closed loop's minimum (`LevitatedAxis.optimal_feedback_damping`,
   `model.quantum_seam.feedback`), never the rotating-wave closed form alone: with a strong measurement (eta Gamma_rec
   ~ Omega / 4, a backward-detected levitated z axis) that form passes Omega and means nothing; it stays a `_rwa`

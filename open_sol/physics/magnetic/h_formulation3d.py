@@ -56,9 +56,10 @@ two opposite sides; other cross-sections differ by their multipole fields, a ben
 away from what is measured). The transport voltage is the conductor's share of the boundary work, V = p_c . R_held (p_c
 its profile per unit drawn current on the held edges, R the step residual there): V I is the power its drive feeds in
 (resistive and inductive). Refused at the build (ValueError): conductors with no patch (closed rings, bodies inside the
-window: a ring's current needs a cut), one or more than two patches, both on one side, a patch on a set face, elements
-that are neither superconducting nor of sigma_dc > 0, overlapping conductors or shared rim edges; with a nonzero
-current also any magnetic_insulation / perfect_magnetic_conductor face off the mirror planes and two mirror planes on
+window: a ring's current needs a cut), one or more than two patches, both on one side, a patch on a set face, no
+element that is superconducting or of sigma_dc > 0 (a warning when only some are: the others carry almost no current),
+overlapping conductors or shared rim edges; with a nonzero current also no connected conducting path between the
+patches, any magnetic_insulation / perfect_magnetic_conductor face off the mirror planes and two mirror planes on
 one axis (an infinite row of images).
 
 Model mirror planes (set_mirror_faces {face: sign of J}, core.mirror FACE_FEATURE_SIGNS / MIRROR_FEATURES): +1 (J even:
@@ -164,6 +165,7 @@ from ...core.backend import to_host
 from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.constants import DTYPE, FACES_3D, MU0, TETRAHEDRON_MESH
 from ...core.mirror import touch_factor
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.sub_steps import FieldNotConverged
 from ...core.time_stepping import BDF_SCHEMES, bdf_coefficients
@@ -183,12 +185,13 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import patch_labels
-from .h_common import CONVERGED, RETRY, HTransientBase, NewtonExits, row_labels
+from .h_common import (CONVERGED, RETRY, HTransientBase, NewtonExits, check_conducting, check_time_tolerance,
+                       row_labels)
 from .h_formulation import (ALPHA_MAX, CLOSURE_TOLERANCE, CONDUCTOR_DRIVES, DEFAULT_AIR_RESISTIVITY,
                             DEFAULT_TIME_TOLERANCE, ENERGY_NAMES, LINE_SEARCH_ITERATIONS, LINE_SEARCH_TOLERANCE,
                             refuse_hidden_surfaces)
 from .h_saturation import SaturableMass, saturating_elements
-from .materials import MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY
+from .materials import MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
 from .operator_cache import scale_key
 from .renderer import MAGNETIC_H_3D_FIELD_INFOS
@@ -313,15 +316,13 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             raise ValueError(f'{self.type_label}: needs nonlinear_tolerance > 0 and nonlinear_max_iterations >= 1')
         if time_scheme not in H3_TIME_SCHEMES:
             raise ValueError(f'{self.type_label}: time_scheme must be one of {H3_TIME_SCHEMES}, got {time_scheme!r}')
-        if not 0.0 < time_tolerance <= 0.1:
-            raise ValueError(f'{self.type_label}: time_tolerance must be in (0, 0.1], got {time_tolerance}')
         self.time_step = float(time_step)
         self.air_resistivity = float(air_resistivity)
         self.tolerance = float(nonlinear_tolerance)
         self.max_iterations = int(nonlinear_max_iterations)
         self.time_scheme = time_scheme
         self.adaptive_time_step = bool(adaptive_time_step)
-        self.time_tolerance = float(time_tolerance)
+        self.time_tolerance = check_time_tolerance(self.type_label, time_tolerance)
         self.mirror_faces = {}   # {face: sign of J} (set_mirror_faces)
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
@@ -959,17 +960,15 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             self._noticed_revision = None
 
     def _bind_infinite(self, mu, conducting) -> None:
-        """Refuses (ValueError) anything but air in the infinite-element layer and beyond it (mu_dc 1 on every axis,
-        sigma_dc 0, no superconductor, saturating element or bh_curve), a conductor feature beside the layer (a 3D
-        conductor crosses the window, which the layer closes) and a probe there (its element fields read 0); mu (m, 3)
-        relative, conducting (m,) bool."""
+        """Refuses (ValueError) anything but air in the infinite-element layer and beyond it (mu_dc 1 on every axis:
+        up to NEAR_VACUUM off it a warning, taken as 1; sigma_dc 0, no superconductor, saturating element or
+        bh_curve), a conductor feature beside the layer (a 3D conductor crosses the window, which the layer closes) and
+        a probe there (its element fields read 0); mu (m, 3) relative, conducting (m,) bool."""
         if self._infinite is None:
             return
         label = f'{self._label()}: the infinite-element layer'
         hidden = self._hidden
-        if not np.allclose(mu[hidden], 1.0, rtol=0.0, atol=1e-9):
-            raise ValueError(f'{label} or the elements beyond it are not vacuum / air (mu_dc = 1 on every axis): the '
-                             'layer represents the unbounded exterior; keep magnetic materials inside it')
+        check_vacuum_layer(mu[hidden], self._label(), model_check_of(self.domain))
         for what, members in (('material with sigma_dc > 0', conducting[hidden].any()),
                               ('a superconductor', any(hidden[region.positions].any()
                                                        for region in self.superconductors)),
@@ -1152,10 +1151,9 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             positions = np.flatnonzero(conductor.mask[self.elements])
             if taken[positions].any():
                 raise ValueError(f'{label} overlaps another conductor')
-            passive = ~conductive[positions]
-            if passive.any():
-                raise ValueError(f'{label} has {int(passive.sum())} elements that are neither superconducting nor of '
-                                 'sigma_dc > 0 (the current would flow through the air resistivity)')
+            check_conducting(self, label, conductive[positions], 'a superconductor or sigma_dc > 0 on every axis',
+                             'they keep the air_resistivity and carry almost no current; the current flows in the '
+                             'others')
             taken[positions] = True
             member = np.zeros(self.elements.size, dtype=bool)
             member[positions] = True
@@ -1194,6 +1192,10 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                 names = ' and '.join('/'.join(FACES_3D[index] for index in side) for side in sides)
                 raise ValueError(f'{label} crosses the window sides {names}: each patch must lie on one side and the '
                                  'two on different sides (it enters through one, leaves through another)')
+            live = positions[conductive[positions]]
+            if conductor.driven and live.size < positions.size and not self._joins_patches(live, patches):
+                raise ValueError(f'{label}: no connected path of conducting elements joins its two patches: its '
+                                 'current would have to cross elements of air_resistivity')
             loops, ends = [], []
             for patch in patches:
                 edges, signs, inner = self._patch_loop(patch)
@@ -1203,12 +1205,23 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                 rims[edges] = True
                 self._patch_interior[inner] = True
                 self._patch_face[patch] = True
-                area = self._outer_area[patch]
+                feeding = conductive[self._outer_owner[patch]]   # the end: the centroid of its conducting faces
+                area = self._outer_area[patch] * (feeding if feeding.any() else 1.0)
                 loops.append((edges, signs))
                 ends.append((area @ self._outer_centres[patch]) / float(area.sum()))
             conductor.positions, conductor.loops, conductor.ends = positions, tuple(loops), tuple(ends)
             conductor.reached = reached
             conductor.joined = touch_factor(self.mirror_faces, reached)
+
+    def _joins_patches(self, conducting, patches) -> bool:
+        """Whether one body of the elements at positions `conducting` (joined by shared faces) has an outer face in
+        each of the two patches."""
+        faces = np.sort(self._element_dofs[conducting][:, _FACE_EDGES], axis=2).reshape(-1, 3)
+        _, keys = np.unique(faces, axis=0, return_inverse=True)
+        body = np.full(self.elements.size, -1, dtype=np.int64)
+        body[conducting] = row_labels(np.asarray(keys).reshape(-1, 4))[0]
+        ends = [body[self._outer_owner[patch]] for patch in patches]
+        return bool(np.setdiff1d(np.intersect1d(*ends), [-1]).size)
 
     def _patch_loop(self, patch) -> tuple:
         """(rim edges, their signs, interior edges) of a patch of outer faces: the sum of the faces' circulations

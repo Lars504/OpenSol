@@ -5,6 +5,7 @@ measurement / feedback (conditional Riccati states, static and cold-damping feed
 SelfTestCases that run them live in model.selftests_analytic, which passes its SubChecks.add (quantum imports no
 model)."""
 import math
+import warnings
 
 import numpy as np
 
@@ -554,3 +555,16 @@ def check_quantum_feedback(add):
     conditional_n = fb_system.conditional_occupation('m', 'port', efficiency=0.8)
     add('feedback_cools', bool(fb_loop['occupation'] < open_loop), value=fb_loop['occupation'], open_loop=open_loop)
     add('conditional_below_feedback', bool(conditional_n <= fb_loop['occupation']), value=conditional_n)
+
+    # kappa = Omega: the readout phase atan(2) = 63.4 deg lies above MAX_READOUT_PHASE, so the loop warns and keeps the
+    # same damping law; the amplitude quadrature carries no motion at zero detuning and is refused
+    lag_power = _drive_power(1e6, 1e6, 0.0, 1e4, static_pull((fb_mode,)))
+    lag_system = optomechanics(_OPTICAL_FREQUENCY, DecayChannel('port', 1e6), fb_mode, Drive('port', lag_power, 0.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        lag_loop = lag_system.cold_damping('m', 'port', 50.0, efficiency=0.8)
+        _raises(add, 'blind_quadrature_raises', lambda: lag_system.cold_damping('m', 'port', 50.0, angle=0.0))
+    expected = fb_mode.gamma * (1.0 + 50.0 * (1.0 - 2.0 * ratio) / math.sqrt(5.0))   # phi = atan 2, same ratio e
+    _close(add, 'late_readout_loop_damping', lag_loop['damping'], expected, _LOOP_DAMPING)
+    add('late_readout_warns', len(lag_loop['warnings']) == 1 and not fb_loop['warnings'],
+        warnings=list(lag_loop['warnings']))

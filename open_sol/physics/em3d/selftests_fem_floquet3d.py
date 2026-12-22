@@ -27,6 +27,7 @@ _FRESNEL_ANGLES = (30.0, 20.0)    # (theta, phi) [deg] of the incidence from z_l
 _SLAB_LAYERS = ((1.0, 0.375e-6), (4.0, 0.25e-6), (1.0, 0.375e-6))   # from z_hi (the incident side) downward
 _S_ATOL = 3e-2                    # max |S - S_reference| over the 4 x 4 zero-order matrix (degree 2)
 _BALANCE_ATOL = 1e-8              # |sum |b|^2 - 1| per column (lossless interior: exact to round-off)
+_SMALL_LOSS_RTOL = 5e-2           # absorption of the slightly lossy cell: first order in the loss, 0.1 um P2 cells
 _RECORD_ATOL = 1e-12              # recorded (0, 0) amplitudes vs the S columns (the same projection)
 
 
@@ -219,15 +220,39 @@ def _refusal_checks() -> dict:
                                                                 ('b', 'z_hi', (20.0, 0.0))))), 0.5)}
 
 
+def _small_loss_checks() -> dict:
+    """A cell filled with eps 2 - 1e-3 j (below SMALL_LOSS) between one port and a pmc end, theta 10 deg in it: the port
+    warns once and takes eps_r 2; 1 - |b|^2 for s = the first-order absorption of the standing wave, 4 alpha L (1 +
+    sin(2 kz L) / (2 kz L)) with alpha = k0^2 Im / (2 kz)."""
+    from .fem_floquet_ports3d import FloquetPort3D
+
+    length, eps_real, eps_loss, theta = 0.4e-6, 2.0, 1e-3, 10.0
+    physics = _cell_physics((_FRESNEL_PERIOD,) * 2, (2, 2), _z_edges(length, 0.1e-6),
+                            lambda centroids: np.full(len(centroids), eps_real - 1j * eps_loss))
+    port = FloquetPort3D('p', 'z_lo', incident=True, angles=(theta, 0.0))
+    physics.add_boundary_term(port)
+    solve = physics.solve_driven(_OMEGA)
+    column = np.asarray(solve.scattering.s)[:, list(solve.scattering.labels).index('p:s')]
+    k0 = _OMEGA / C0
+    kz = k0 * math.sqrt(eps_real) * math.cos(math.radians(theta))
+    phase = 2.0 * kz * length
+    absorbed = 4.0 * k0 ** 2 * eps_loss / (2.0 * kz) * length * (1.0 + math.sin(phase) / phase)
+    return {'small_loss_absorption': (abs((1.0 - float(np.sum(np.abs(column) ** 2))) / absorbed - 1.0),
+                                      _SMALL_LOSS_RTOL),
+            'small_loss_warns_once': (abs(len(port.warnings) - 1), 0.5),
+            'small_loss_real_medium': (abs(port.orders.eps_r - eps_real), 1e-12)}
+
+
 def _check_fresnel(_):
     """Interface and slab S against stack_s_matrix (_S_ATOL), power balance (_BALANCE_ATOL), records vs S
-    (_RECORD_ATOL), the refusals."""
+    (_RECORD_ATOL), the refusals, the slightly lossy port medium."""
     interface_error, interface_balance, mismatch, s, reference = _fresnel_run()
     slab_error, slab_balance, slab_s, slab_reference = _slab_run()
     checks = {'interface_s': (interface_error, _S_ATOL), 'interface_balance': (interface_balance, _BALANCE_ATOL),
               'records_match_s': (mismatch, _RECORD_ATOL), 'slab_s': (slab_error, _S_ATOL),
               'slab_balance': (slab_balance, _BALANCE_ATOL)}
     checks.update(_refusal_checks())
+    checks.update(_small_loss_checks())
     return failed_count_result(checks, {
         'interface_s': [[str(value) for value in row] for row in s],
         'interface_reference': [[str(value) for value in row] for row in reference],
@@ -435,7 +460,9 @@ FEM_FLOQUET_3D_CASES = (
                     'vacuum | eps 4 (0.25 um) | vacuum slab at normal incidence from z_hi with a fixed Bloch k = 0 '
                     '(no angles): S within 3e-2 of the reference, balance 1e-8; refusals (ValueError) of non-periodic '
                     'x faces, a pec port face, a port face over two media, a lossy port medium and two incident ports '
-                    'with different angles. error = number of failed sub-checks, tolerance 0.',
+                    'with different angles; a cell of eps 2 - 1e-3 j before a pmc end: one warning, port waves of '
+                    'eps 2 and the absorbed share of the standing wave within 5 %. error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_fresnel,
         max_wall_time=300.0),

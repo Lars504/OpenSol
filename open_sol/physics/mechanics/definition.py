@@ -634,8 +634,8 @@ _GPS_TERM_AXES = {1: 'x', 2: 'y'}   # generalized plane strain terms h_1 = x - x
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     """symmetry: the shared solid rules (definition_common.symmetry_issues; mirror_feature_issues refuses x_lo / x_hi
-    of geometry axisymmetric), then errors for a generalized plane strain bending term varying across the plane and an
-    elastic PML (triangles) on a face meeting it."""
+    of geometry axisymmetric), then an error for a generalized plane strain bending term varying across the plane and a
+    warning for an elastic PML (triangles) on a face meeting it."""
     issues = symmetry_issues(vctx, physics_spec, feature_spec, SOLID_MECHANICS.settings, FACES,
                              STIFFNESS_TENSOR_ARRAYS)
     settings = vctx.values(SOLID_MECHANICS.settings, physics_spec.settings)

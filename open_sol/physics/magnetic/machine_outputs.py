@@ -18,6 +18,7 @@ import math
 
 import numpy as np
 
+from ...core.model_check import model_check_of
 from .harmonic_balance import mean_product
 
 ALIGNMENTS = ('flux', 'offset')
@@ -125,6 +126,16 @@ def allowed_pole_pairs(pole_pairs, copies, sign) -> bool:
     if sign > 0.0:
         return p % copies == 0
     return (2 * p) % copies == 0 and ((2 * p) // copies) % 2 == 1
+
+
+def no_fundamental_text(pole_pairs, copies, sign) -> str:
+    """Warning (validation, MachineOutputs) of a pole pair number outside allowed_pole_pairs."""
+    kind = 'periodic' if sign > 0 else 'antiperiodic'
+    return (f"pole_pairs {pole_pairs} is no harmonic order of the {copies}-copy {kind} sector: the machine's "
+            'fundamental cannot exist in this sector model. The dq values, the electrical angle and offset, the phase '
+            'fundamentals, k_e and k_t are NaN; the electrical frequency and the window of period 0 are those of this '
+            'p, '
+            'not of the field (set the period); torque, powers and losses do not depend on p beyond that window')
 
 
 # ---- motion adapters (the rotor of each type) ----
@@ -241,6 +252,7 @@ class MachineOutputs:
         self.dq = self.m >= DQ_MIN_PHASES
         self._columns = record_columns(self.m)
         self._bound = None     # (solver id, motion, phase coils [[(coil, sign)]], other coils, conductors)
+        self._no_fundamental = ''   # no_fundamental_text of a p the band sector has no order for (_bind): no dq values
         self.clear()
 
     # ---- solver hook ----------------------------------------------------------------------------------------------
@@ -257,10 +269,8 @@ class MachineOutputs:
             return self._bound
         motion = _motion_of(solver, self.label)
         band = getattr(solver, 'band', None)
-        if band is not None and not allowed_pole_pairs(self.pole_pairs, band.copies, band.sign):
-            raise ValueError(f'{self.label}: pole_pairs {self.pole_pairs} is no harmonic order of the moving band '
-                             f"sector ({band.copies} sectors, {'periodic' if band.sign > 0 else 'antiperiodic'}): the "
-                             "machine's fundamental cannot exist in this sector model")
+        self._no_fundamental = ('' if band is None or allowed_pole_pairs(self.pole_pairs, band.copies, band.sign)
+                                else no_fundamental_text(self.pole_pairs, band.copies, band.sign))
         coils = {coil.name: coil for coil in solver.coils}
         missing = [coil for _, members in self.phases for coil, _ in members if coil not in coils]
         if missing:
@@ -394,11 +404,15 @@ class MachineOutputs:
         """Uniform samples of the solved period (the band's samples) from the exact harmonics."""
         _, _, phase_coils, others, conductors = self._bind(solver)
         period = float(periodic.period)
+        warnings = []
         if self.period > 0.0:
             multiple = self.period / period
             if round(multiple) < 1 or abs(multiple - round(multiple)) > PERIOD_RTOL * multiple:
-                raise ValueError(f'{self.label}: period {self.period:g} s is no whole multiple of the periodic steady '
-                                 f'state period {period:g} s (set 0)')
+                message = (f'period {self.period:g} s is no whole multiple of the periodic steady state period '
+                           f'{period:g} s')
+                consequence = 'the solved period is analysed instead (set 0)'
+                warnings.append(f'{message}: {consequence}')
+                model_check_of(solver.domain).warn(f'{self.label}: {message}', consequence)
         band = solver.band
         count = len(band.times) - 1   # the band series: one closed period (the last sample at T repeats the first)
         times = np.asarray(band.times[:count], dtype=np.float64)
@@ -426,7 +440,8 @@ class MachineOutputs:
                 'linkage': np.real(linkage @ turn), 'voltage': np.real(voltage @ turn),
                 'current': np.real(current @ turn), 'back_emf': np.real((-periodic.slopes * linkage) @ turn),
                 'p_phases': p_phases, 'p_other': other, 'copper': copper,
-                'p_mech': float(periodic.mechanical_power), 'losses': losses, 'resampled': False}
+                'p_mech': float(periodic.mechanical_power), 'losses': losses, 'resampled': False,
+                'warnings': warnings}
 
     def window(self, solver):
         """The analysed window's samples (dict; None before the records span it)."""
@@ -477,7 +492,9 @@ class MachineOutputs:
                              'first step; two or more to pass the start-up)']}
 
     def _analyse(self, solver, window) -> dict:
-        warnings = []
+        warnings = list(window.get('warnings', ()))
+        if self._no_fundamental:
+            warnings.append(self._no_fundamental)
         period, times, theta = window['period'], window['times'], window['theta']
         torque, linkage, voltage, current = window['torque'], window['linkage'], window['voltage'], window['current']
         samples = times.size
@@ -495,7 +512,9 @@ class MachineOutputs:
         electrical = self.pole_pairs * abs(omega_m) / (2.0 * math.pi)
         fundamental = electrical * period
         whole = int(round(fundamental))
-        if whole < 1 or abs(fundamental - whole) > ORDER_TOLERANCE * max(fundamental, 1.0):
+        if self._no_fundamental:
+            whole = 0
+        elif whole < 1 or abs(fundamental - whole) > ORDER_TOLERANCE * max(fundamental, 1.0):
             warnings.append(f'the electrical frequency p |f_m| = {electrical:.6g} Hz is no whole order of the window '
                             f'(f_e T = {fundamental:.6g}): no fundamental amplitudes, k_e, k_t')
             whole = 0
@@ -526,9 +545,9 @@ class MachineOutputs:
         values['k_e'] = _ratio(float(np.mean(emf_peak)), abs(omega_m))
         values['k_t'] = _ratio(mean_torque, float(np.mean(current_peak))) if not currents_zero else math.nan
         # dq
-        offset = self._offset(linkage, theta, warnings)
+        offset = math.nan if self._no_fundamental else self._offset(linkage, theta, warnings)
         values['electrical_offset'] = math.degrees(offset) if math.isfinite(offset) else math.nan
-        if self.dq:
+        if self.dq and not self._no_fundamental:
             psi = self._space_vector(linkage, theta, offset)
             amps = self._space_vector(current, theta, offset)
             torque_dq = 0.5 * self.m * self.pole_pairs * np.imag(np.conj(psi) * amps)
@@ -546,15 +565,19 @@ class MachineOutputs:
                 warnings.append("alignment 'flux' with phase currents: d lies on the total flux linkage (a "
                                 'flux-oriented frame), not on the rotor axis; for rotor axes use alignment offset '
                                 "with the open-circuit run's electrical_offset")
+            values.update(psi_d=float(np.mean(psi.real)), psi_q=float(np.mean(psi.imag)),
+                          i_d=float(np.mean(amps.real)), i_q=float(np.mean(amps.imag)), torque_dq=mean_dq,
+                          torque_mismatch=mismatch)
+        elif self.dq:
+            values.update(dict.fromkeys(('psi_d', 'psi_q', 'i_d', 'i_q', 'torque_dq', 'torque_mismatch'), math.nan))
+        if self.dq:
             if self.connection == 'star':
                 line_voltage = float(np.mean(_rms(voltage - np.roll(voltage, -1, axis=0))))
                 line_current = float(np.mean(current_rms))
             else:
                 line_voltage = float(np.mean(voltage_rms))
                 line_current = float(np.mean(_rms(current - np.roll(current, 1, axis=0))))
-            values.update(psi_d=float(np.mean(psi.real)), psi_q=float(np.mean(psi.imag)),
-                          i_d=float(np.mean(amps.real)), i_q=float(np.mean(amps.imag)), torque_dq=mean_dq,
-                          torque_mismatch=mismatch, line_voltage_rms=line_voltage, line_current_rms=line_current)
+            values.update(line_voltage_rms=line_voltage, line_current_rms=line_current)
         # power balance
         losses = window['losses']
         # the core_loss features' latest closed windows: both transient solvers keep a CoreLossSet (empty, 0 W,
@@ -607,7 +630,7 @@ class MachineOutputs:
     def series(self, solver, quantity) -> tuple:
         """(t [s], values, unit) of one series_names quantity: every recorded step (time-dependent), or one period
         synthesised at the band samples, t = 0 .. T with both ends (periodic steady state); dq series at the analysis
-        offset (NaN while 'flux' alignment has no window)."""
+        offset (NaN while 'flux' alignment has no window, or when the sector has no order p)."""
         units = series_names(self.phase_names)
         if quantity not in units:
             raise ValueError(f"{self.label}: unknown series {quantity!r}; valid: {', '.join(units)}")
@@ -655,6 +678,8 @@ class MachineOutputs:
         return np.array(times, dtype=np.float64), np.array(values, dtype=np.float64), units[quantity]
 
     def _series_offset(self, solver) -> float:
+        if self._no_fundamental:
+            return math.nan
         if self.alignment == 'offset':
             return self.electrical_offset
         outputs = self.evaluate(solver) if (self._periodic(solver) is not None or self._count) else None

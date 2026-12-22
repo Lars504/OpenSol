@@ -308,6 +308,11 @@ templates, describe. Current state, no changelog.
   build on every mesh's domain (solvers and features: `model_check_of(domain).refuse`). A second evaluation of a model
   already judged (estimates, the build after its validation) passes `reported_elsewhere()`, never STRICT: it would undo
   the override.
+- Soft range of a Param (`soft_min` / `soft_max` inside `min` / `max`, the default inside, `soft_consequence`): the one
+  way to refuse a computable value by default. `check_value` / `resolve_values` judge the hard limits only; validation
+  judges numbers and parameter expressions (`_check_soft_range`), the builder what validation cannot (x, y, state and t
+  expressions, values followed by a reused sweep build): its `_check_range` calls that pass `model_check`, once per
+  text. A constant is not judged at the build again, so it is reported once. GUI: `FormContext.problem` / `readback`.
 - No refusal on estimated element counts: a memory or solver-size refusal is an error only on built element meshes
   (`meshing.awaits_built_mesh`); before, validate reports it as a warning with `Issue.awaits_mesh`, so the GUIs let
   Compute through. A type's validate callback just returns its size error: `_Validator._awaiting_mesh` asks it again on
@@ -468,8 +473,7 @@ templates, describe. Current state, no changelog.
   and the valid alternatives. Material properties per present type are judged in `check_materials`, the one place:
   user-set ones no present type reads warn (`_check_unread_properties`; library-merged ones are never "unread"), and
   a property a present type declares in `PhysicsType.ignored_material_properties` (another type reads it, this one
-  runs without it) is an error when user-set (a warning when another present type reads it) and a warning naming the
-  library material when merged from one
+  runs without it) is a warning saying what the type computes instead, naming the library material when merged from one
   (`_check_ignored_properties`, selected materials only): a type that silently drops a property that changes the
   physics declares it there instead of a check of its own. Checks see the base parameter values only; `_check_sweep` re-runs parameters, geometry,
   domain size, `estimate_mesh` and (with a budget) `estimate_memory` per sweep value.

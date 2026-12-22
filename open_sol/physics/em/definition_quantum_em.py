@@ -164,8 +164,8 @@ def _eigen_study_issues(vctx, physics_spec, feature_spec):
     if factorization in MIXED_FACTORIZATIONS:
         issues.append(Issue('info', path, f"eigen factorization '{factorization}' stops the eigenvectors at ~1e-6: "
                                           'the budget_residual of a resonance grows to ~1e-6 x 2 Q (above the 1e-3 '
-                                          'check from Q ~ 500, refused above 0.1); a double factorization converges '
-                                          'them to round-off'))
+                                          'check from Q ~ 500, a run warning above 0.1); a double factorization '
+                                          'converges them to round-off'))
     return issues
 
 
@@ -280,7 +280,7 @@ _FDFD_LOSS_BUDGET_DESCRIPTION = (
     f'{TARGET_OFFSET_WARNING:g}), notes, budget_tolerance, port_overcount_tolerance (radiation below -'
     f'{PORT_OVERCOUNT_TOLERANCE:g} x out-flow fails the conservation check: ports over-count). The eigen solve skips '
     'the E2 Rayleigh polish while a budget is requested (ARPACK to the eigen node tolerance: more Arnoldi restarts) '
-    'because the budget error is ~ vector error x 2 Q; a resonance with budget_residual above 0.1 stops the run. '
+    'because the budget error is ~ vector error x 2 Q; a resonance with budget_residual above 0.1 is a run warning. '
     'Tensor grids only (triangles: resonance_table Q only).')
 _FDFD_LOSS_BUDGET_SUMMARY = (
     'Splits the loss of each resonance into its causes: light absorbed in the materials, light leaving through each '

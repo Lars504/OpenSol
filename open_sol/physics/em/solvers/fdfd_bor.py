@@ -12,6 +12,7 @@ from ....core.backend import to_host
 
 from ....core.constants import C0, EPS0, FACES
 from ....core.metric import ring_angle
+from ....core.model_check import model_check_of
 from ....core.solver_base import PhysicsSolver
 from ..body_of_revolution import (BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, BORAssembly, BORMaterials, axis_class,
                                   bor_row_scale, box_face_medium, box_force_z, centre_fields, distinct_orders, far_field_power, far_field_samples,
@@ -274,6 +275,7 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
             for number, budget in enumerate(merged, start=1):
                 budget['resonance_number'] = number
                 budget['azimuthal_order'] = int(self.eigen_solve.resonances[number - 1].azimuthal_order)
+                self.runtime_warnings.extend(budget['notes'])
             self.loss_budgets = merged
         return self.eigen_solve
 
@@ -843,7 +845,7 @@ class BORForceMonitor:
         self._pending = 0.0
 
     def _medium(self, physics):
-        return box_face_medium(physics.last_materials, self.r_cells, self.z_cells)
+        return box_face_medium(physics.last_materials, self.r_cells, self.z_cells, model_check_of(physics.domain))
 
     def record_order(self, physics, system, terms):
         """F_z of one order's terms (+m, -m) of a driven order sum; the first listed order starts a new sum."""

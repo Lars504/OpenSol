@@ -25,8 +25,9 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECT
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, EXTERNAL_CIRCUIT_FEATURE,
-                               TIME_TOLERANCE_SETTING, circuit_port_count, circuit_probe_feature, circuit_substep_item,
-                               external_circuit_feature, validate_circuit_drive)
+                               MAX_TIME_TOLERANCE, TIME_TOLERANCE_SETTING, circuit_port_count,
+                               circuit_probe_feature, circuit_substep_item, external_circuit_feature,
+                               validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
@@ -88,8 +89,9 @@ _SETTINGS = (
                'each).',
           tip='Let the step length follow the accuracy of the solution.'),
     Param(TIME_TOLERANCE_SETTING, 'float', DEFAULT_TIME_TOLERANCE, label='Time tolerance', unit='1', min=0.0,
-          min_exclusive=True, max=0.1, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
-          help='Relative local error per step of the adaptive steps (absolute part: this x the peak |h|).',
+          min_exclusive=True, max=MAX_TIME_TOLERANCE, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
+          help='Relative local error per step of the adaptive steps (absolute part: this x the peak |h|). Above '
+               '0.1 the run warns: the steps are hardly controlled then.',
           tip='Accuracy of each adaptive step.'),
     Param('air_resistivity', 'float', _AIR_RESISTIVITY, label='Air resistivity', unit='Ohm m', min=0.0,
           min_exclusive=True,
@@ -654,7 +656,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'even mirror face B0 normal to it (the build raises).')
 _CONDUCTOR_DESCRIPTION = (
     'A conductor carrying a prescribed net current I(t) = current x the waveform through the selected domains (in '
-    'parallel: one voltage; superconducting or sigma_dc > 0 elements only), which must cross the window: they meet the '
+    'parallel: one voltage; elements that are neither superconducting nor of sigma_dc > 0 carry almost no current: a '
+    'warning, an error when no conducting path joins the ends), which must cross the window: they meet the '
     'outer faces in exactly two patches on two different window sides at the default (a straight or bent wire or tape '
     'entering through one side and leaving through another, off the other sides and the window edges), and the '
     'current flows from the patch on the side first in x_lo, x_hi, y_lo, y_hi, z_lo, z_hi to the other (z_lo -> z_hi: '

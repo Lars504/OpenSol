@@ -7,6 +7,7 @@ sum and vs phase-averaged coherent solves, coated slabs, mixed energy balance an
 the refusals. The SelfTestCases that run them live in model.selftests_analytic, which passes its SubChecks.add
 (thin_film imports no model)."""
 import math
+import warnings
 
 import numpy as np
 
@@ -332,6 +333,14 @@ def check_thin_film_incoherent(add):
     _raises(add, 'refuse_negative_k', lambda: nk(1.5, -0.1))
     _raises(add, 'refuse_gain', lambda: solve(Stack((Layer(1e-7, 1.5 + 0.01j),)), _WAVELENGTH))
     _raises(add, 'refuse_absorbing_ambient', lambda: solve(Stack((), nk(1.5, 0.01), 1.0), _WAVELENGTH))
+    # a slightly absorbing ambient (k / n <= 1e-3) runs with one warning and the result of its real index
+    slightly_lossy = Stack((Layer(120e-9, 2.0),), nk(1.5, 1e-4), 1.0)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        lossy = solve(slightly_lossy, _WAVELENGTH, 0.5)
+    lossless = solve(Stack((Layer(120e-9, 2.0),), 1.5, 1.0), _WAVELENGTH, 0.5)
+    _close(add, 'small_ambient_loss_real_index', [lossy.r_s, lossy.t_p], [lossless.r_s, lossless.t_p], _ROUND_OFF)
+    add('small_ambient_loss_warns_once', sum('ambient absorbs' in str(entry.message) for entry in caught) == 1)
     _raises(add, 'refuse_grazing', lambda: solve(slab, _WAVELENGTH, math.pi / 2.0))
     _raises(add, 'refuse_negative_thickness', lambda: Layer(-1e-9, 1.5))
     _raises(add, 'refuse_thin_incoherent', lambda: Layer(0.0, 1.5, coherent=False))

@@ -427,7 +427,7 @@ def _settings_value(physics_spec, name, default):
 
 def _validate_objective(vctx, physics_spec, feature_spec, values):
     """mode_number above a non-zero n_modes: error; optimization study without an enabled design_region of this
-    physics: error."""
+    physics: warning."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
     n_modes = _settings_value(physics_spec, 'n_modes', 20)
@@ -436,9 +436,10 @@ def _validate_objective(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, f"mode_number {values['mode_number']} exceeds n_modes {n_modes}"))
     if vctx.study_type == OPTIMIZATION_STUDY and not any(
             feature.enabled and feature.type == 'design_region' for feature in physics_spec.features):
-        issues.append(Issue('error', path, 'no enabled design_region on this physics writes the permittivity this '
-                                           'objective reads, so it adds a constant to J and no gradient; add one or '
-                                           'disable this objective'))
+        issues.append(Issue('warning', path, 'no enabled design_region on this physics writes the permittivity this '
+                                             'objective reads: unless a region of another physics writes it on the '
+                                             'same mesh, the design does not change this objective, which adds a '
+                                             'constant to J and no gradient; add one or disable this objective'))
     return issues
 
 

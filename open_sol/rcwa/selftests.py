@@ -6,6 +6,7 @@ lattice), factorisation (Li vs Laurent convergence on a metallic lamellar gratin
 1D one, the quasi-static effective-medium limit) and fields (tangential continuity at every interface, plane waves of
 a film). The SelfTestCases that run them live in model.selftests_rcwa, which passes its SubChecks.add."""
 import math
+import warnings
 
 import numpy as np
 
@@ -125,6 +126,16 @@ def check_rcwa_thin_film(add):
     add('refuses_anisotropic_library', raises(lambda: library('lithium_niobate_z_cut')))
     add('refuses_lossy_superstrate',
         raises(lambda: Stack(400e-9, superstrate=2.0 - 0.1j).solve(_FILM_WAVELENGTH, harmonics=5)))
+    # a slightly absorbing superstrate (loss tangent <= 1e-3) runs with one warning and the result of its real eps
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        lossy = Stack(400e-9, superstrate=2.0 - 1e-3j, substrate=1.0).solve(_FILM_WAVELENGTH, theta_deg=20.0,
+                                                                            harmonics=5)
+    lossless = Stack(400e-9, superstrate=2.0, substrate=1.0).solve(_FILM_WAVELENGTH, theta_deg=20.0, harmonics=5)
+    _within(add, 'small_superstrate_loss_real_eps',
+            np.max(np.abs(lossy.amplitudes_r - lossless.amplitudes_r)), _EXACT)
+    add('small_superstrate_loss_warns_once',
+        sum('superstrate' in str(entry.message) for entry in caught) == 1)
     gain = Stack(400e-9)
     gain.add_layer(100e-9, 2.0 + 0.1j)
     add('refuses_gain', raises(lambda: gain.solve(_FILM_WAVELENGTH, harmonics=5)))

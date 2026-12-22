@@ -143,7 +143,9 @@ from ...fem.renderer import FEMFieldRenderer
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.sparse_direct import SparseDirectSolver
+from ..circuit_feature import MAX_TIME_TOLERANCE
 from ..magnetic.circuit import RecycledFactor, newton_reuse_tolerance
+from ..magnetic.h_common import check_step_control
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
 from .shells import ShellHost
 from .dispersion_transient import PoleState, pole_memory_items, transient_poles
@@ -346,8 +348,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, OpenBoundaryHost, Co
             raise ValueError(f'{self.type_label}: thickness must be finite and > 0 m, got {thickness}')
         if time_scheme not in TIME_SCHEMES:
             raise ValueError(f'{self.type_label}: time_scheme must be one of {TIME_SCHEMES}, got {time_scheme!r}')
-        if not 0.0 < time_tolerance <= 0.1:
-            raise ValueError(f'{self.type_label}: time_tolerance must be in (0, 0.1], got {time_tolerance}')
+        if not 0.0 < time_tolerance <= MAX_TIME_TOLERANCE:
+            raise ValueError(f'{self.type_label}: time_tolerance must be in (0, {MAX_TIME_TOLERANCE:g}], got '
+                             f'{time_tolerance}')
         if initial not in INITIAL_STATES:
             raise ValueError(f'{self.type_label}: initial must be one of {INITIAL_STATES}, got {initial!r}')
         if int(factor_cache) < 1:
@@ -487,8 +490,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, OpenBoundaryHost, Co
         """Build the host system early (bad materials, oversized systems fail before the first step). Errors: no
         ground, voltage terminal, infinite-element layer or antiperiodic condition (no reference potential), a circuit
         terminal no external circuit names (finalize_checks), initial 'stationary' beside an external circuit whose
-        netlist sets IC=."""
+        netlist sets IC=. A loose time_tolerance of adaptive steps warns (check_step_control)."""
         finalize_checks(self)
+        check_step_control(self, needs_circuit=False)
         self._check_initial()
         self._build_host()
 

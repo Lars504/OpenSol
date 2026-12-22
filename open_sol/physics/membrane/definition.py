@@ -645,7 +645,7 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
 
 
 def _apply_beam_spot_coupling(ctx, solver, feature_spec, values, selection):
-    return BeamSpotCoupling(feature_spec.name, values)
+    return solver.add_beam_spot(BeamSpotCoupling(feature_spec.name, values))
 
 
 def _beam_spot_coupling_result(session, solver, coupling, feature_spec, options):
@@ -653,8 +653,8 @@ def _beam_spot_coupling_result(session, solver, coupling, feature_spec, options)
 
 
 def _beam_spot_memory(values, n_selected_cells, mesh):
-    """Host item of one beam_spot_coupling table (computed at the first result read): the quadrature of every
-    element (the window elements without holes, booked as all elements of the estimate)."""
+    """Host item of one beam_spot_coupling table (first result read; the build's spot check needs no more): the
+    quadrature of every element (the window elements without holes, booked as all elements of the estimate)."""
     return MemoryEstimate.from_items(host_items=(
         ('beam spot quadrature (points, Jacobians, weights and index rows of the film elements)',
          beam_spot_host_bytes(mesh.n_elements)),))
@@ -2326,8 +2326,8 @@ _BEAM_SPOT_PARAMS = (
           help='y of the beam centre on the film; empty: the centre of the mesh window.',
           tip='Where the laser hits the membrane (y); empty = the middle.'),
     Param('waist', 'float', 5e-5, label='Beam waist', unit='m', min=0.0, min_exclusive=True,
-          help='1/e^2 intensity radius w of the Gaussian spot, I = 2 / (pi w^2) exp(-2 r^2 / w^2). At least half the '
-               'beam power must fall on the film (spot_fraction), else the run fails.',
+          help='1/e^2 intensity radius w of the Gaussian spot, I = 2 / (pi w^2) exp(-2 r^2 / w^2). Below half the beam '
+               'power on the film (spot_fraction) the run warns: the light that misses it reads no motion.',
           tip='Radius of the laser spot on the membrane.'),
     Param('cavity_length', 'float', 0.01, label='Cavity length', unit='m', min=0.0, min_exclusive=True,
           help='Fabry-Perot length L of the membrane-in-the-middle cavity: frequency pull 2 |r| omega_c / L (the '
@@ -2475,7 +2475,8 @@ _FEATURES = (
                              'membrane_thickness, wavelength), g0 = G x_zpf / (2 pi) [Hz] with G = 2 |r| omega_c / '
                              'cavity_length (the largest membrane-in-the-middle pull) or 2 pi frequency_pull. Columns '
                              f"{', '.join(BEAM_SPOT_COLUMNS)}; extras spot [m], waist, spot_fraction (beam power on "
-                             'the film, >= 0.5 or the run fails), frequency_pull [Hz/m], notes. A centred spot on '
+                             'the film; < 0.5 warns: the rest reads no motion), frequency_pull [Hz/m], notes. '
+                             'A centred spot on '
                              'the fundamental of a rectangle gives m_eff -> m / 4 for w -> 0. A node at the spot: '
                              'm_eff inf, g0 0. Degree 6 quadrature on the window elements without holes.'),
                 apply=_apply_beam_spot_coupling, result=_beam_spot_coupling_result,

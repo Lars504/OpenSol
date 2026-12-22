@@ -25,7 +25,7 @@ from .fv_diffusion_fused import (face_parameters, geometry_factors, launch_shape
 from .kernels import axis_first_reduce, twin
 from .metric import GRIDS, Separable, face_positions, ring_angle, window_metric, window_metric_3d
 from .monitors import FieldProbe
-from .solver_base import PhysicsSolver
+from .solver_base import ONE_LONG_STEP, PhysicsSolver
 
 # gpu PCGSolver preconditioners whose CG check blocks are replayed as CUDA graphs (pcg factorize capture_blocks): a
 # Jacobi block is 16 iterations of ~6 launches, launch-bound below ~1e5 cells. Every array a block reads (A_solve data,
@@ -1824,6 +1824,7 @@ class DiffusionPhysicsBase(PhysicsSolver):
     _probe_field = 'u'            # fields attribute a probe records
     _probe_label = 'probe'        # lower-case probe name for messages
     coordinate_grids = GRIDS      # the DiffusionSystem reads the domain's metric (subclasses may narrow it)
+    long_step = ONE_LONG_STEP     # transient steps are implicit
 
     def _init_diffusion(self, domain, bcs, system) -> None:
         """Common constructor state; subclasses call it before their prepare."""

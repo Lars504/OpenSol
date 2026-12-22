@@ -504,7 +504,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   vector (0 when virgin), so `solution_state` carries 'ferro_model' and a restore into the other kind raises; along one
   axis it equals the component model to round-off. Its tangent across the path direction is the local tensor, not the
   magnetic vector model's central differences: a turning field may cost more Newton iterations. The Langevin function
-  and the sub-increment scheme are copies of magnetic.hysteresis (potential imports only magnetic.circuit); each model's
+  and the sub-increment scheme are copies of magnetic.hysteresis (potential imports only magnetic.circuit and
+  magnetic.h_common's check_step_control); each model's
   sub-increment loop exists twice (numpy `_integrate_host` and the numba twin, 'potential.ferroelectric_jiles_atherton'
   / 'potential.ferroelectric_vector_jiles_atherton'): change both together (case
   currents_transient_ferroelectric_numba). The parameter rules live once in `fields_transient.ferro_parameter_problems`

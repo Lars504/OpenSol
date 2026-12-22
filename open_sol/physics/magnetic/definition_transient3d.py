@@ -114,7 +114,7 @@ _SETTINGS = (
                "'backward_euler': first order, strongly damped. An external_circuit steps with the same scheme, both "
                'restarting by backward Euler after each circuit breakpoint and switching event.',
           tip='Order of the time stepping; BDF2 is more accurate for the same step.'),
-    *circuit_step_params(),   # adaptive_time_step (only beside an external_circuit: validation error), time_tolerance
+    *circuit_step_params(),   # adaptive_time_step (without an external_circuit: fixed steps, warning), time_tolerance
     DISCRETIZATION_PARAM,
     Param('gauge_regularization', 'float', 1e-6, label='Gauge regularisation', unit='1', min=0.0,
           min_exclusive=True, max=1e-2,
@@ -483,13 +483,9 @@ def _highest_frequency(params):
 
 
 def _drive_issues(physics_spec, settings_values, path):
-    """adaptive_time_step without an external circuit, more than one harmonic_analysis (errors); a periodic drive
-    with fewer than MIN_STEPS_PER_PERIOD steps per period of its highest order (warning)."""
+    """More than one harmonic_analysis (error); a periodic drive with fewer than MIN_STEPS_PER_PERIOD steps per period
+    of its highest order (warning)."""
     issues = []
-    if settings_values.get(ADAPTIVE_TIME_STEP_SETTING) and not _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
-        issues.append(Issue('error', path, f'{ADAPTIVE_TIME_STEP_SETTING} needs an external_circuit (the step error '
-                                           "is measured on the circuit and its coils' flux linkages): turn it off or "
-                                           'add the circuit'))
     analyses = _enabled(physics_spec, 'harmonic_analysis')
     if len(analyses) > 1:
         issues.append(Issue('error', path, f'{len(analyses)} harmonic_analysis features: at most one per physics'))
@@ -1455,7 +1451,8 @@ _MOVING_DESCRIPTION = (
     '_angle [deg], _kinetic_energy, _friction_energy, _load_energy, _motion_dissipation [J] (the field\'s work on '
     'the conductor less kinetic change, friction and load work); not beside a periodic condition, an external circuit '
     'or external fields. Not on a coil, solid conductor, Jiles-Atherton material or another '
-    'moving conductor; every element needs sigma_dc > 0. The operator becomes nonsymmetric (an LU factor, a residual '
+    'moving conductor; elements without sigma_dc stand still (a warning, an error when none has it). The operator '
+    'becomes nonsymmetric (an LU factor, a residual '
     "line search in Newton). Result 'table': [feature, power, force_x .. torque_z, axis_torque, peclet] at the latest "
     'step; scalars <feature>_power [W] = int v . (J x B) dV (the field\'s work rate on the conductor: negative for a '
     'drag the drive overcomes; the mechanical power delivered by the drive is its negative), <feature>_axis_torque '

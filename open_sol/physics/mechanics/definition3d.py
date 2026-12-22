@@ -850,9 +850,10 @@ def _ring_optics(vctx, feature) -> bool:
 
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
-    """symmetry: the shared solid rules (definition_common.symmetry_issues), then errors for an elastic PML (tetrahedra)
-    on a face meeting the plane, an optomechanical_coupling with em_fdfd_bor optics (its ring sampling about the axis
-    needs the whole body; em_fdfd_3d optics take half / quarter models) and a squeeze film whose gap side is the plane (the gap would lie beyond the mirror)."""
+    """symmetry: the shared solid rules (definition_common.symmetry_issues), then a warning for an elastic PML
+    (tetrahedra) on a face meeting the plane and errors for an optomechanical_coupling with em_fdfd_bor optics (its
+    ring sampling about the axis needs the whole body; em_fdfd_3d optics take half / quarter models) and a squeeze
+    film whose gap side is the plane (the gap would lie beyond the mirror)."""
     issues = symmetry_issues(vctx, physics_spec, feature_spec, SOLID_MECHANICS_3D.settings, FACES_3D,
                              STIFFNESS_TENSOR_ARRAYS_3D)
     settings = vctx.values(SOLID_MECHANICS_3D.settings, physics_spec.settings)

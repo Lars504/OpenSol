@@ -135,7 +135,9 @@ _SPEC_FIELD_HELP = {
         'gaps on one face, reuse_build over a material value a coupling keeps, a breakdown estimate at a zero crossing '
         "of the voltage. error stops at the check, the build or the read; warning runs the model and reports, once per "
         "build in the log and summary()['warnings'], what is computed instead and what may be wrong with the result. "
-        'Everything else validation refuses, such as a missing reference or a value out of range, stays an error.'),
+        "A param listed with 'refused unless ... with model_check' has such a soft range inside its limits. "
+        'Everything else validation refuses, such as a missing reference or a value beyond its limits, stays an '
+        'error.'),
     'SolverDefaultsSpec.subpixel_smoothing': (
         'false (default) | true: anisotropic permittivity averaging at material interfaces (Kottke / Farjadpour): in '
         'cells two materials share, E_z and the component along the interface see the mean eps, the component '
@@ -561,7 +563,7 @@ _SPEC_FIELD_HELP = {
                             'A_f travels toward +x in the exp(+j omega t) convention, phases at x = 0): '
                             f"{', '.join(FIT_QUANTITIES['two_wave_fit'])} (reflection_abs = |A_b| / |A_f|); "
                             'richardson (y = extrapolated + coefficient x**order, x > 0: a step size or cell count; '
-                            'samples monotone): '
+                            'samples that are not monotone warn): '
                             f"{', '.join(FIT_QUANTITIES['richardson'])} (order > 0 converges as x -> 0, order < 0 as "
                             'x -> infinity; error_estimate = |y - extrapolated| of the sample nearest the limit). '
                             'Peak fits (degree = number of lines K, quantities generated per line k = 1 .. K numbered '
@@ -2420,7 +2422,9 @@ def _results_section(registry, physics_types, with_selftests=True):
 
 
 def _param_entry(param):
-    """Param -> dict of its documented attributes (values JSON-able)."""
+    """Param -> dict of its documented attributes (values JSON-able); the soft range only where one is declared."""
+    soft = ({'soft_min': _plain(param.soft_min), 'soft_max': _plain(param.soft_max),
+             'soft_consequence': param.soft_consequence} if param.has_soft_range else {})
     return {'name': param.name, 'kind': param.kind, 'label': param.label, 'unit': param.unit,
             'default': _plain(param.default), 'min': _plain(param.min), 'max': _plain(param.max),
             'min_exclusive': param.min_exclusive, 'choices': _plain(param.choices), 'optional': param.optional,
@@ -2429,7 +2433,7 @@ def _param_entry(param):
             'visible_if': [[controller, _plain(accepted)] for controller, accepted in param.visible_if],
             'expands_to': [str(name) for name in param.expands_to], 'ref_kind': param.ref_kind,
             'columns': [[name, unit] for name, unit in param.columns], 'increasing': param.increasing,
-            'space_units': [[space, unit] for space, unit in param.space_units]}
+            'space_units': [[space, unit] for space, unit in param.space_units], **soft}
 
 
 def _plain(value):
@@ -2924,6 +2928,11 @@ def _param_lines(group, shared, material=False):
         facts.append('required')
     if entry['min'] is not None or entry['max'] is not None:
         facts.append(_range_text(entry))
+    if 'soft_consequence' in entry:
+        bounds = ' and '.join(f'{sign} {_value_text(bound)}' for sign, bound in (('>=', entry['soft_min']),
+                                                                                 ('<=', entry['soft_max']))
+                              if bound is not None)
+        facts.append(f"refused unless {bounds}, with model_check 'warning' {entry['soft_consequence'].rstrip('. ')}")
     choices = [_choice_text(choice) for choice in entry['choices'] or ()]
     if choices:
         facts.append(' | '.join(choices) if len(choices) > 1 else f'choice {choices[0]} only')

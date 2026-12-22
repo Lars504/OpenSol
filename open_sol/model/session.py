@@ -9,6 +9,7 @@ import numpy as np
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import pool_used_bytes
+from ..core.model_check import model_check_of
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar, referenced_names
@@ -669,7 +670,13 @@ class Session:
             result = derived_curve_result(curve, fetch, self.parameters)
         else:
             result = fetch(derived.source)
-        return result_value(result, derived, {**earlier, **self.parameters})
+        return result_value(result, derived, {**earlier, **self.parameters}, self.derived_warning(derived.name))
+
+    def derived_warning(self, name):
+        """warn(text) callback of the derived value `name`: into the build's ModelCheck, one report per value and
+        build however often it is read again."""
+        check = model_check_of(self.domain)
+        return lambda text: check.warn(f"derived value '{name}': {text}", key=('derived value', name))
 
     def _feature_result_of_key(self, key):
         return self.feature_result(*split_key(key))

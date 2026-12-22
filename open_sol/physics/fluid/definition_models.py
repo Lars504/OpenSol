@@ -61,7 +61,7 @@ VISCOSITY_MODEL_SETTINGS_2D = (
               '- Newtonian: constant, the material viscosity (water, oils, gases).\n'
               '- Power law: thins (n < 1, polymer melts, blood) or thickens (n > 1) with shear; the material viscosity '
               'is the largest value.\n'
-              '- Carreau: the material viscosity at rest, thinning towards a high-shear limit.\n'
+              '- Carreau: the material viscosity at rest, thinning (or thickening) towards a high-shear limit.\n'
               '- Bingham: a yield stress below which the fluid barely flows (paste, mud, toothpaste); the material '
               'viscosity is the plastic viscosity above it.',
           help='Generalized Newtonian viscosity mu(|S|) of the local shear rate |S| = sqrt(2 S:S), from the '
@@ -83,11 +83,12 @@ VISCOSITY_MODEL_SETTINGS_2D = (
           tip='Below 1 the fluid thins with shear, above 1 it thickens; 1 is Newtonian.',
           help='n of power_law and carreau.' + _GNF_TEXT + 'power_law or carreau.'),
     Param('carreau_time', 'float', 0.0, label='Carreau time constant', unit='s', min=0.0,
-          tip='One over the shear rate at which the Carreau fluid starts to thin.',
+          tip='One over the shear rate at which the Carreau viscosity starts to change.',
           help='lambda of carreau.' + _GNF_TEXT + 'carreau.'),
     Param('viscosity_infinity', 'float', 0.0, label='High-shear viscosity', unit='Pa s', min=0.0,
-          tip='Viscosity of the Carreau fluid at very high shear rates (below the material viscosity).',
-          help='mu_inf of carreau (< the material viscosity mu0).' + _GNF_TEXT + 'carreau.'),
+          tip='Viscosity of the Carreau fluid at very high shear rates, usually below the material viscosity.',
+          help='mu_inf of carreau. Above the material viscosity mu0 the fluid thickens with shear (flow_index < 1 '
+               'only; runs with a warning).' + _GNF_TEXT + 'carreau.'),
     Param('yield_stress', 'float', 0.0, label='Yield stress', unit='Pa', min=0.0,
           tip='Stress the Bingham fluid needs before it flows freely.',
           help='tau_y of bingham.' + _GNF_TEXT + 'bingham.'),

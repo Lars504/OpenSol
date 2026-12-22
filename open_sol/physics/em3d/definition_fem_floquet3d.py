@@ -14,7 +14,7 @@ from ..em.definition_common import _refractive_index, object_result
 from ..em.mode_methods import study_wavelengths
 from .definition_fem_ports3d import _physics_settings
 from .fem_floquet_ports3d import (CHUNK_ENTRIES, PERIODIC_AXES, PORT_FACE_TYPE, PORT_FACES, POLARIZATIONS,
-                                  FloquetPort3D, incident_port, jones_amplitudes, order_tag)
+                                  SMALL_LOSS, FloquetPort3D, incident_port, jones_amplitudes, order_tag)
 
 PERIODIC_PORT = 'periodic_port'
 ROLES = ('incident', 'incident_fixed_k', 'receiving')
@@ -33,7 +33,8 @@ _PARAMS = (
           help=f'Outer z face carrying the port; its bc_<face> must be {PORT_FACE_TYPE} (the port condition replaces '
                'that natural one) and bc_x_* / bc_y_* periodic (one cell of a lattice periodic in x and y; builtin '
                'tetrahedra mesh). The medium on the face must be homogeneous, isotropic and lossless (eps_r, mu_r '
-               'of the adjacent elements: refused at build otherwise): keep a layer of the cover / substrate between '
+               f'of the adjacent elements: refused at build otherwise; a loss |Im| / Re up to {SMALL_LOSS:g} only '
+               'warns and the port waves use the real parts): keep a layer of the cover / substrate between '
                'the structure and the port, thick enough for the omitted evanescent orders to decay.'),
     Param('role', 'choice', 'incident', label='Role', choices=ROLES,
           choice_labels=(('incident', 'Incident wave enters here (angles)'),
@@ -289,7 +290,8 @@ def _validate_periodic_port(vctx, physics_spec, feature_spec, values):
                                                                                       or values['jones_p'] > 0.0):
         issues.append(Issue('error', path, 'the Jones vector needs jones_s or jones_p > 0'))
     issues.append(Issue('info', path, 'the port medium (elements on the port face) must be homogeneous, isotropic '
-                                      'and lossless; the build checks it'))
+                                      f'and lossless (|Im| / Re up to {SMALL_LOSS:g} only warns); the '
+                                      'build checks it'))
     return issues
 
 

@@ -121,11 +121,12 @@ _SETTINGS = (
           visible_if=(('time_mode', ('transient',)),),
           tip='Largest time step of transient heat. Any step is stable, but keep it well below the time heat needs to '
               'spread over the region you care about.\n\n'
-              "With a wave physics in the model, each heat step is 'Step every' wave time steps, and must not exceed "
-              'this value.',
-          help='Largest implicit-Euler step (heat dt_limit). Heat alone steps by time_step (every must be 1); with EM '
-               'each heat step is every * dt_EM <= time_step. Stable for any step but first order: keep it well '
-               'below the diffusion time rho*cp*L^2/k of interest. T is at the end of the step just taken, so heat '
+              "With a wave physics in the model, each heat step is 'Step every' wave time steps; a longer step than "
+              'this value runs with a warning and is less accurate.',
+          help='Largest implicit-Euler step (heat dt_limit). Heat alone steps by every * time_step (use every = 1); '
+               'with EM each heat step is every * min(dt_EM, time_step). A step above time_step runs with a '
+               'warning. Stable for any step but first order: keep it well below the diffusion time rho*cp*L^2/k of '
+               'interest. T is at the end of the step just taken, so heat '
                'time labels and probe times run up to (every - 1) * dt_EM ahead of the snapshot time.'),
     geometry_param(
         '2D conduction per unit z length (W/m)',
@@ -987,7 +988,8 @@ def _sync_step(vctx):
 
 
 def _cadence_issues(vctx, physics_spec, settings, steady, path):
-    """Stride checks: a transient heat step must not exceed time_step; a heat solve at (nearly) every EM step."""
+    """Stride warnings: a transient heat step longer than time_step (implicit: stable, less accurate); a heat solve at
+    (nearly) every EM step."""
     every = physics_spec.every
     if not isinstance(every, int):   # malformed every: reported by the generic checks
         return []
@@ -997,8 +999,11 @@ def _cadence_issues(vctx, physics_spec, settings, steady, path):
         if every * dt_sync > time_step * (1.0 + 1e-9):
             remedy = ('lower every or raise time_step' if dt_sync < time_step
                       else 'use every = 1 (time_step itself sets the heat step)')
-            return [Issue('error', path, f'transient heat with every = {every} advances {every} * {dt_sync:.4g} s '
-                                         f'per step, more than its time_step {time_step:.4g} s; {remedy}')]
+            return [Issue('warning', path,
+                          f'transient heat with every = {every} advances {every} * {dt_sync:.4g} s per step, more than '
+                          f'its time_step {time_step:.4g} s: the implicit Euler step stays stable, but its first-order '
+                          f'time error grows with the step, so transients shorter than {every * dt_sync:.4g} s are '
+                          f'smeared (the steady state is unaffected); {remedy}')]
     em_dt = getattr(vctx.mesh, 'dt', None)
     if vctx.study_type == TIME_DEPENDENT_STUDY and em_dt and every < MIN_EM_STEPS_PER_SOLVE:
         return [Issue('warning', path,
@@ -1325,9 +1330,12 @@ def _validate_heat(vctx, physics_spec, settings_values):
     if on_triangles(vctx, physics_spec):
         issues.extend(_triangle_issues(vctx, settings_values, path))
     if vctx.spec.dimensions == 1:
-        issues.extend(Issue('error', feature_path(physics_spec, feature),
-                            'out-of-plane convection stands in for the z faces of a 2D model; a 1D model has no '
-                            'such faces (a slab is infinite across, a cylinder along its axis): remove it')
+        issues.extend(Issue('warning', feature_path(physics_spec, feature),
+                            'out-of-plane convection in a 1D model: the model has no lateral faces (a slab is infinite '
+                            'across, a cylinder along its axis), so the loss h sides / thickness (T - T_ext) acts per '
+                            'volume. That is the fin equation, with T uniform across the thickness: right for a thin '
+                            'plate or bar (cartesian) or a thin disc (polar) with h thickness / k << 1; a sphere has '
+                            'no such faces, there it is only a volumetric sink')
                       for feature in physics_spec.features
                       if feature.enabled and feature.type == 'out_of_plane_convection')
     return issues
@@ -1513,7 +1521,7 @@ _HEAT_WORDS = DiffusionWords(
 # element rows
 _OUT_OF_PLANE_LOSS = r' + \frac{n h_{z}}{d} \left( T - T_{\infty} \right)'
 _OUT_OF_PLANE_SYMBOLS = (
-    (r'\frac{n h_{z}}{d}', 'out-of-plane convection: the 2D model stands for a layer of thickness d whose n cooled '
+    (r'\frac{n h_{z}}{d}', 'out-of-plane convection: the model stands for a layer of thickness d whose n cooled '
                            'faces (1 or 2) each lose h_z (T - T_inf) per area; spread over the thickness it is a loss '
                            'per volume'),)
 
@@ -2430,7 +2438,7 @@ _FEATURES = (
                         Param('thickness', 'float', 1e-6, label='Layer thickness', unit='m', min=0.0,
                               min_exclusive=True,
                               help='Out-of-plane (z) thickness of the slab; the loss scales as 1 / thickness.',
-                              tip='Thickness of the layer the 2D model stands for, measured out of the plane.\n\n'
+                              tip='Thickness of the layer the 1D or 2D model stands for, measured out of the plane.\n\n'
                                   'Thinner layers cool more strongly.'),
                         Param('sides', 'int', 2, label='Cooled sides', min=1, max=2,
                               help='Cooled slab faces: 1 (the other insulated) or 2 (top and bottom).',
@@ -2440,7 +2448,8 @@ _FEATURES = (
                         'stands for a thin membrane or chip layer.',
                 description='Convective loss through the top / bottom faces of a thin slab (2D membrane or chip '
                             'layer): volumetric loss h * sides / thickness * (T - T_ext) on the selected cells (also '
-                            'when axisymmetric). Anchors a steady solve when h > 0.',
+                            'when axisymmetric). 1D models: the fin equation (validation warns). Not in 3D. Anchors '
+                            'a steady solve when h > 0.',
                 apply=_apply_out_of_plane_convection, grids=_BOTH_GRIDS),
     FeatureType('initial_temperature', 'Initial temperature', 'domain_condition', 'domain',
                 params=(_temperature_param('At t = 0; other cells start at T0.',

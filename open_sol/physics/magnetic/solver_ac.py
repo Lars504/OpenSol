@@ -14,6 +14,7 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, FACES, MU0
 from ...core.fv_diffusion import edge_extension_views
 from ...core.gpu_memory import format_bytes
+from ...core.model_check import model_check_of
 from ...core.solver_base import quasi_static_step
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, factor_label
 from ...solvers.direct_estimates import size_issue
@@ -632,7 +633,8 @@ class MagneticACPhysics(MagneticPhysics):
                 if coil.winding == 'litz']
         if self.laminations or litz:
             nu_xx, nu_yy, laminated = homogenized_reluctivities(nu_xx, nu_yy, sigma, self.omega, self.laminations,
-                                                                litz, f"magnetic_fields_ac '{self.name}'")
+                                                                litz, f"magnetic_fields_ac '{self.name}'",
+                                                                model_check_of(self.domain))
         eddy = ~(stranded | held | laminated)   # cells whose eddy (and displacement) current flows
         sigma_eddy = np.where(eddy, sigma, 0.0)
         permittivity = None

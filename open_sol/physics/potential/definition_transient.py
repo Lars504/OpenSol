@@ -144,7 +144,8 @@ def _step_params():
                 'Relative local-error tolerance of an adaptive step on the potential and the pole states (absolute '
                 'floor 1e-6 V), the ferroelectric P (floor 1e-6 ferro_ps) and, with an external circuit, its charges, '
                 'fluxes and currents: a step whose error norm exceeds 1 is '
-                'retaken shorter. Unused with a fixed step.')))
+                'retaken shorter. Above 0.1 the run warns: it is coarse in time and the result can be far off. Unused '
+                'with a fixed step.')))
 
 
 _INITIAL_PARAM = Param(

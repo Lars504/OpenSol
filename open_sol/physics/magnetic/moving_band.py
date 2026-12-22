@@ -35,6 +35,7 @@ import math
 import numpy as np
 
 from ...core.constants import MU0
+from ...core.model_check import STRICT
 
 _SERIES_LIMIT = 1e-2    # k L below which the ramp integral uses its series (cancellation of the closed form)
 MOTIONS = ('prescribed', 'dynamic')
@@ -314,20 +315,27 @@ class MovingBand:
         dx, dy = points[:, 0] - self.centre[0], points[:, 1] - self.centre[1]
         return np.hypot(dx, dy), np.arctan2(dy, dx)
 
-    def bind(self, inner_dofs, inner_points, outer_dofs, outer_points, n_dofs, field_points) -> None:
+    def bind(self, inner_dofs, inner_points, outer_dofs, outer_points, n_dofs, field_points,
+             check=STRICT) -> None:
         """Circle dofs (rotor side inner, stator side outer) and their points (rotor points in the rotor frame at
         theta = 0, i.e. as meshed), the points (k, 2) inside the annulus `flux` evaluates (stator frame); the harmonics
         and everything theta does not change: projections, rotor and stator blocks, sparsity pattern, field basis. A
         sector model (set_sector) takes the arc nodes with one node on each cut and folds the end one into the start
-        one (sector_ends)."""
+        one (sector_ends). More harmonics than half the coarser circle's segments warn (check: the ModelCheck of the
+        solver's domain): the projections integrate the P1 traces exactly for every order."""
         inner_dofs, inner_angles, inner_end = self._circle(inner_dofs, inner_points, 'rotor (inner)')
         outer_dofs, outer_angles, outer_end = self._circle(outer_dofs, outer_points, 'stator (outer)')
         smaller = min(inner_dofs.size, outer_dofs.size) - (self.sector is not None)   # segments of the coarser one
         harmonics = self.requested_harmonics or smaller // 2
-        if not 1 <= harmonics <= smaller // 2:
-            raise ValueError(f"moving band '{self.name}': harmonics {harmonics} must lie in 1 .. {smaller // 2} (half "
-                             f"the segments of the coarser {'arc' if self.sector else 'circle'}; more would alias the "
-                             'P1 traces)')
+        coarser = 'arc' if self.sector else 'circle'
+        if harmonics < 1:
+            raise ValueError(f"moving band '{self.name}': the coarser {coarser} has {smaller} segment(s), too few "
+                             'for a harmonic: refine the band circles')
+        if harmonics > smaller // 2:
+            check.warn(f"moving band '{self.name}': harmonics {harmonics} exceeds {smaller // 2}, half the segments of "
+                       f'the coarser {coarser}', "the orders above it carry the mesh's piecewise-linear trace (its "
+                       'kinks turn with the rotor), not the field: more work and torque ripple of the mesh, no added '
+                       'accuracy')
         self.harmonics = harmonics
         n = self.orders(harmonics)
         Zr, mr, self.inner_dofs = self._projection(inner_dofs, inner_angles, inner_end, n)

@@ -41,6 +41,7 @@ _FORMULA_RADIUS = 1e-4          # m, strand radius
 _FORMULA_FILL = 0.4
 _FORMULA_SHEET = (1000.0, 2e6, 0.5e-3, 0.9)   # mu_s, sigma [S/m], thickness [m], stacking factor
 _FORMULA_TOLERANCE = 1e-3       # relative: series / asymptotes against the Bessel and tanh forms
+_NEAR_VACUUM_PERMEABILITY = 0.99999   # copper-like: within materials.NEAR_VACUUM
 _BRANCH_TOLERANCE = 1e-9        # series / limit branches against the direct forms at their thresholds
 
 
@@ -52,7 +53,9 @@ def _strand_omega(ratio):
 
 def _check_formulas(results_by_name):
     """Low-frequency series and high-frequency asymptotes of the strand impedance, the proximity permeability and the
-    lamination permeability; continuity across the series / tanh-limit branches."""
+    lamination permeability; continuity across the series / tanh-limit branches; a litz winding of mu_dc
+    _NEAR_VACUUM_PERMEABILITY against mu_dc = 1 (one warning), and mu_dc = 1.01 refused."""
+    from ...core.model_check import ModelCheck
     from . import homogenization as h
     a = _FORMULA_RADIUS
     resistance_dc = 1.0 / (math.pi * a ** 2 * _COPPER)
@@ -85,6 +88,24 @@ def _check_formulas(results_by_name):
     direct = (argument / a) * jve(0, argument) / (2.0 * math.pi * a * _COPPER * jve(1, argument))
     errors['impedance_branch'] = abs(h.strand_internal_impedance(_strand_omega(below), _COPPER, a) / direct - 1.0)
     tolerances = {name: _BRANCH_TOLERANCE if name.endswith('branch') else _FORMULA_TOLERANCE for name in errors}
+    # a litz winding is computed as vacuum: mu_dc just off 1 gives the same reluctivities, bit for bit
+    reports, winding = [], np.array([True, True])
+
+    def litz_reluctivity(mu_r):
+        nu = np.full(2, 1.0 / (MU0 * mu_r))
+        coils = [('litz', winding, a, _FORMULA_FILL)]
+        return h.homogenized_reluctivities(nu, nu, np.full(2, _COPPER), _strand_omega(1.0), (), coils, 'self-test',
+                                           ModelCheck(report=reports.append))[0]
+    vacuum, warned_before = litz_reluctivity(1.0), len(reports)
+    errors['litz_near_vacuum'] = float(np.abs(litz_reluctivity(_NEAR_VACUUM_PERMEABILITY) / vacuum - 1.0).max())
+    errors['litz_near_vacuum_warnings'] = float(abs(len(reports) - 1) + warned_before)
+    try:
+        litz_reluctivity(1.01)
+    except ValueError:
+        errors['litz_magnetic_refused'] = 0.0
+    else:
+        errors['litz_magnetic_refused'] = 1.0
+    tolerances.update(litz_near_vacuum=1e-14, litz_near_vacuum_warnings=0.5, litz_magnetic_refused=0.5)
     return scaled_worst_result(errors, tolerances)
 
 
@@ -331,7 +352,9 @@ HOMOGENIZATION_SELFTEST_CASES = (
                      'proximity permeability mu\'\' = phi X^2 / 2 (fill 0.4, X = 0.05), lamination mu_in\'\' = F mu_s '
                      'omega mu0 mu_s sigma d^2 / 12 at (d / delta)^2 = 0.01 and the series normal permeability, each '
                      f'relative {_FORMULA_TOLERANCE:g}; the series branches just below their threshold and the tanh = '
-                     f'1 limit just beyond it against the direct Bessel / tanh forms, relative {_BRANCH_TOLERANCE:g}. '
+                     f'1 limit just beyond it against the direct Bessel / tanh forms, relative {_BRANCH_TOLERANCE:g}; '
+                     f'a litz winding of mu_dc {_NEAR_VACUUM_PERMEABILITY:g} takes the reluctivities of mu_dc 1 '
+                     '(1e-14) with one warning, mu_dc 1.01 is refused. '
                      'error = the largest error over its tolerance; '
                      'tolerance 1.'),
         specs=lambda: {}, check=_check_formulas),

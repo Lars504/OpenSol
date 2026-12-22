@@ -257,8 +257,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   outside the set see the natural (PMC-like) condition: keep the port where they have decayed. A grazing order
   (Rayleigh anomaly, |kz| < 1e-6 k) raises: shift the wavelength.
 - Refused at build (and twinned in validate where the spec allows): x / y not both periodic, port face not pmc or not
-  meshed to the window (PML shell), curved port faces, port area != Lx Ly, PEC / non-uniform / anisotropic / lossy port
-  medium. Two incident ports: validate error (scripts: only differing k raise); a second pmc z face without a port
+  meshed to the window (PML shell), curved port faces, port area != Lx Ly, PEC / non-uniform / anisotropic port
+  medium, or one lossier than SMALL_LOSS (up to it the port warns and uses the real parts).
+  Two incident ports: validate error (scripts: only differing k raise); a second pmc z face without a port
   warns (it mirrors the transmitted orders). The beam envelope, harmonic generation (no `harmonic_twin`) and
   nedelec_krylov are refused through their existing Bloch / term refusals.
 - Results ('xy' per port vs wavelength): efficiencies per order and outgoing polarisation, complex power waves,
@@ -524,7 +525,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Beam sources (`gaussian_beam3d.BeamSource3D`, features gaussian_beam_source / focused_beam_source in
   `definition_beam3d`): conventions in the module header. They reuse the mode source's one-sided TFSF plane
   (`mode_ports3d.plane_coefficients` / `plane_pair_launch`, kernel `_mode_port_pair_3d`; a change there changes both)
-  but only over the physical window (`origin` / `extents`): the beam must fit (rim level warns / refuses), nothing is
+  but only over the physical window (`origin` / `extents`): the beam should fit (the rim level
+  warns: a cut beam still carries `power`), nothing is
   injected into the CPML. On a lo mirror side they start at the ghost cell: the samples ON the plane (normal E, the
   beam maximum) are its edge row; in power sums every ghost has zero width (`_power_widths`), as `PlaneFlux3D` counts. The profile is evaluated once before the first step at f0 in the medium on the axis crossing
   (isotropic, lossless; PEC / anisotropy raise), scaled to `power` by the discrete flux of the injected planes (mean

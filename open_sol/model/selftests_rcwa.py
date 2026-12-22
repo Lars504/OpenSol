@@ -26,8 +26,9 @@ RCWA_SELFTEST_CASES = (
                     'coefficients (1e-10 absolute), no cross-polarisation and no power in other orders (1e-12); a bare '
                     'interface and its Jones matrix; library silicon (12.08) and gold at 1550 nm (-116 - 10.6j within '
                     '5e-3), gold n, k table lossy; refusals of an anisotropic library entry, a lossy superstrate, '
-                    'gain, theta = 90 deg and a grazing order (Wood anomaly). error = number of failed sub-checks, '
-                    'tolerance 0.',
+                    'gain, theta = 90 deg and a grazing order (Wood anomaly); a superstrate loss tangent of 5e-4 (up '
+                    'to 1e-3 allowed) gives the real-permittivity amplitudes and warns once. error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_rcwa_check('check_rcwa_thin_film'),
         max_wall_time=30.0),

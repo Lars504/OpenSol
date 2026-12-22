@@ -34,6 +34,9 @@ type's vocabulary and refusals are in its help texts and validation.
   the mechanics Brillouin self-tests import): grep the sibling imports before writing one.
 
 ## FDTD and shared EM
+- A formula for a lossless outer (incidence, exterior, surrounding) medium takes eps / mu through
+  `materials.outer_medium_value`: the real part, with a `model_check` warning for a loss tangent up to
+  SMALL_LOSS_TANGENT, an error above (thin_film and rcwa: the same rule on their own media).
 - Permittivity array / slot names per polarisation only from `placement.PERMITTIVITY_ARRAYS` / `PERMITTIVITY_SLOTS`
   (hz reads eps_xx / eps_yy, never eps_r), never literals. A direct MaterialGrid write is followed by
   `em.materials_changed({...})`, else coefficients, source calibrations and the sigma_e loss boxes stay stale (a
@@ -802,7 +805,8 @@ type's vocabulary and refusals are in its help texts and validation.
   their Yee points (E_r on the r edges from the axis, E_z on the z edges: `yee_e_fields`), what
   brillouin.azimuthal_parts reads). Self-tests em_bor_focused_beam_* (selftests_focused_beam), em_bor_cpu_gpu.
 - Optical force (feature optical_force, `BORForceMonitor`, `body_of_revolution.box_force_z`): Maxwell stress F_z on
-  a closed (r, z) box whose face cells hold one lossless isotropic medium (`box_face_medium`, a run error otherwise);
+  a closed (r, z) box whose face cells hold one lossless isotropic medium (`box_face_medium`, a run error otherwise; a
+  small loss: `materials.outer_medium_value`);
   ring weight 2 pi for a travelling order, `ring_angle(1)` when a focused beam drives (the beam's physical force, its
   power convention); an order sum adds its orders (cross terms vanish over phi). It sees the whole structure (the
   coverslip interface and the bead's reflections included): the cross-check of the em_fdfd_sphere optical_trap,
@@ -864,7 +868,9 @@ type's vocabulary and refusals are in its help texts and validation.
   display fields. `coordinate_grids` holds 'cartesian' only because the schema requires one; the geometry setting is
   fixed to 'axisymmetric' so `_check_coordinate_grid` refuses slabs, cylinders and polar (r, phi).
 - No BoundaryConfig, no PML: the outer 'radiation' end is the exact outgoing term per multipole term with the last
-  cell's medium continued to infinity (it must not be PEC; plane waves need it lossless: `_lossless_exterior`).
+  cell's medium continued to infinity (it must not be PEC; plane waves need it lossless: `_lossless_exterior`; a
+  loss tangent up to 1e-3 runs with a warning, and sigma_ext / sigma_abs then include about alpha 4 pi R^3 / 3 of the
+  medium itself: `report_exterior_loss`).
 - Shown fields are sphere-RMS sums over every solved term and source class (`SpherePhysics._show`): non-negative
   magnitudes, so no parity and no Re / phase; a probe phase exists only for one term and class (`single_phasors`).
   e_intensity / q_abs are sphere means, so Session integrals over the whole-shell metric volumes are 3D integrals
@@ -913,7 +919,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - Identity, sign and unit conventions (kappa = 2 Im omega, energy rate; table columns in Hz = kappa / (2 pi)): the
   `resonance_budget` header. The pencil part must run on the host operator before the solver drops it (fdfd_2d:
   before `del host_operator` / parking), so `request_loss_budget` comes before the eigen solve (the feature's apply);
-  `loss_budget(number)` raises without it.
+  `loss_budget(number)` raises without it. A budget_residual above LOSS_BUDGET_WARNING is a run warning (budget notes),
+  never a refusal.
 - Window-edge faces are stretched (PML / wrap): the budget sums only interior window rows (`interior_window_rows`)
   and folds their couplings to outside rows into the S' diagonal; a new boundary kind keeps that row set exact.
 - A requested budget skips the E2 Rayleigh polish (`rayleigh_symmetrizer` None): the residual is ~ vector error x

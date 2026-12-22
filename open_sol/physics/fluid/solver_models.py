@@ -226,7 +226,7 @@ class FluidModelPhysics(FluidPhysics):
 
     def _check_one_fluid(self):
         """A viscosity model or k-epsilon needs one fluid material (uniform viscosity and density: the model constants
-        are scalars); sets _fluid_density. Carreau needs viscosity_infinity below the material viscosity mu0."""
+        are scalars); sets _fluid_density, and checks Carreau's mu_inf."""
         xp = self.xp
         density = self._mass_density
         rho_min, rho_max = (float(value) for value in to_host(xp.stack([
@@ -237,11 +237,8 @@ class FluidModelPhysics(FluidPhysics):
                              f'density), got several kinematic viscosities or density {rho_min:.4g} .. {rho_max:.4g} '
                              'kg/m^3')
         self._fluid_density = rho_max
-        mu0 = self._uniform_viscosity * rho_max
-        if self.viscosity_model == 'carreau' and not self.viscosity_infinity < mu0:
-            raise ValueError(f"laminar flow '{self.name}': carreau viscosity_infinity "
-                             f'{self.viscosity_infinity:.4g} Pa s must lie below the zero-shear viscosity mu0 = the '
-                             f'material viscosity {mu0:.4g} Pa s')
+        if self.viscosity_model == 'carreau':
+            FluidPhysics3D._check_carreau(self, self._uniform_viscosity * rho_max, 'laminar flow')
 
     def _refresh_mixing_length(self):
         """Per-cell l^2 [cells^2] of the mixing length: l = kappa d (capped at mixing_length_max), d the distance from

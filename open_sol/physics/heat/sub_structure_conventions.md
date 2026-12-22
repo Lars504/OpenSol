@@ -29,6 +29,9 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
 - Values of t (temperature, heat_flux, heat_source Q, point_heat_source P) are taken at the step start t_n while the
   implicit step solves for t_n + dt: a first-order lag, the convention of every value of t. With every > 1 in a
   multiphysics run heat steps at its window end (coupling sub file "Trailing solvers"), so T is at the runner time.
+  A window longer than time_step only warns (`_cadence_issues`: implicit Euler, stable).
+- out_of_plane_convection is a volumetric loss (h sides / thickness): in 1D the fin equation (validation warning), in
+  3D an error (the model has the faces).
 - 3D tensor object surfaces: temperature holds `perimeter_mask` cells; heat_flux, convection (`add_perimeter_loss`,
   an `add_cell_loss` on the weighted cells, not `add_volumetric_loss`) and radiation read the `BoxValues` of
   `perimeter_flux_weights` on its box. A k = 0 neighbour is no wall: the surface is the object union's voxel faces

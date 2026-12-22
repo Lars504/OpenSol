@@ -18,6 +18,7 @@ import numpy as np
 from ...core.backend import array_module_of, host_copy, to_host, write_host_into
 from ...core.box_values import BoxValues
 from ...core.constants import DTYPE, FACES_3D
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
 from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL,
@@ -874,8 +875,7 @@ class FluidPhysics3D(PhysicsSolver):
 
     def _check_one_fluid(self, nu_max, nu_min):
         """A viscosity model or a phase field needs one fluid material (uniform viscosity and density: the model
-        constants are scalars; the phase field's phase 1); sets _fluid_density. Carreau needs viscosity_infinity below
-        the material viscosity mu0."""
+        constants are scalars; the phase field's phase 1); sets _fluid_density, and checks Carreau's mu_inf."""
         xp = self.xp
         density = self._mass_density
         rho_min, rho_max = (float(value) for value in to_host(xp.stack([
@@ -888,10 +888,31 @@ class FluidPhysics3D(PhysicsSolver):
                              f'and density), got kinematic viscosity {nu_min:.4g} .. {nu_max:.4g} m^2/s and density '
                              f'{rho_min:.4g} .. {rho_max:.4g} kg/m^3')
         self._fluid_density = rho_max
-        if self.viscosity_model == 'carreau' and not self.viscosity_infinity < nu_max * rho_max:
-            raise ValueError(f"{self.type_label} '{self.name}': carreau viscosity_infinity {self.viscosity_infinity:.4g} "
-                             f'Pa s must lie below the zero-shear viscosity mu0 = the material viscosity '
-                             f'{nu_max * rho_max:.4g} Pa s')
+        if self.viscosity_model == 'carreau':
+            self._check_carreau(nu_max * rho_max, self.type_label)
+
+    def _check_carreau(self, mu0, label):
+        """viscosity_infinity at or above mu0 (the material viscosity): a warning for flow_index < 1 (the law rises to
+        mu_inf: shear thickening, or constant), an error for flow_index > 1 (it falls below 0 at high shear). Shared
+        with the 2D solver; label: its name in the text."""
+        mu_inf = self.viscosity_infinity
+        constant = math.isclose(mu_inf, mu0, rel_tol=1e-6)   # mu0 comes from float32 arrays
+        if (mu_inf < mu0 and not constant) or self.flow_index == 1.0:   # n = 1: Newtonian mu0 for any mu_inf
+            return
+        head = (f"{label} '{self.name}': carreau viscosity_infinity {mu_inf:.4g} Pa s is not below the "
+                f'zero-shear viscosity mu0 = the material viscosity {mu0:.4g} Pa s')
+        if constant:
+            consequence = 'the viscosity is mu0 at every shear rate, a Newtonian fluid'
+        elif self.flow_index > 1.0:
+            raise ValueError(f'{head}, and with flow_index {self.flow_index:.4g} > 1 the law mu_inf + (mu0 - mu_inf) '
+                             '(1 + (lambda |S|)^2)^((n-1)/2) falls below zero at high shear; use flow_index < 1 (it '
+                             'then rises from mu0 to viscosity_infinity)')
+        else:
+            consequence = ('the fluid thickens with shear, from mu0 up to viscosity_infinity. relaxation_time holds at '
+                           f'mu0, so tau - 1/2 grows up to {mu_inf / mu0:.4g} times in sheared cells: the '
+                           "lattice's truncation errors grow with it (lower relaxation_time), and beyond a ratio of "
+                           'about 30 the lagged viscosity may oscillate instead of settling')
+        model_check_of(self.domain).warn(head, consequence, key=(self.name, 'carreau viscosity_infinity'))
 
     def _refresh_mixing_length(self):
         """Per-cell l^2 [cells^2] of the mixing-length closure: l = kappa d (capped at mixing_length_max), d the

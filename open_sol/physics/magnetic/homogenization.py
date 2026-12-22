@@ -31,6 +31,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import MU0
+from ...core.model_check import STRICT
+from .materials import check_vacuum_winding
 
 HEXAGONAL_PACKING_FILL = math.pi / (2.0 * math.sqrt(3.0))   # densest packing of equal round strands (0.9069)
 WINDINGS = ('uniform', 'litz')                              # magnetic_fields_ac stranded coil models
@@ -224,12 +226,13 @@ def laminated_reluctivities_3d(nu, sigma, omega, laminations, label) -> tuple:
     return nu, laminated
 
 
-def homogenized_reluctivities(nu_xx, nu_yy, sigma, omega, laminations, litz_coils, label) -> tuple:
+def homogenized_reluctivities(nu_xx, nu_yy, sigma, omega, laminations, litz_coils, label, check=STRICT) -> tuple:
     """(nu_xx, nu_yy, laminated mask) with laminated regions and litz windings replaced (copies; equal-shaped host
     arrays: tensor window cells or triangle elements): a lamination region takes the sheet mu_s = 1 / (mu0 nu) of its
     cells (equal in-plane components required) and sigma, then mu_in / mu_normal by its normal (out_of_plane: both
-    in-plane components mu_in); a litz coil (mask, strand radius, fill) needs vacuum permeability and a uniform sigma
-    there and takes the proximity permeability. Later entries win shared cells; the mask marks laminated cells (no
+    in-plane components mu_in); a litz coil (name, mask, strand radius, fill) needs vacuum permeability
+    (materials.check_vacuum_winding, warning through the ModelCheck `check`) and a uniform sigma there and takes the
+    proximity permeability. Later entries win shared cells; the mask marks laminated cells (no
     eddy current: the sheets' own eddy currents are the permeability's loss)."""
     nu_xx, nu_yy = np.array(nu_xx, dtype=np.complex128), np.array(nu_yy, dtype=np.complex128)
     laminated = np.zeros(nu_xx.shape, dtype=bool)
@@ -251,10 +254,7 @@ def homogenized_reluctivities(nu_xx, nu_yy, sigma, omega, laminations, litz_coil
         if not mask.any():
             continue
         coil_label = f"{label}: litz coil '{name}'"
-        for component in (nu_xx[mask], nu_yy[mask]):
-            if np.any(np.abs(MU0 * component - 1.0) > _UNIFORM_RTOL):
-                raise ValueError(f'{coil_label}: the winding cross-section must be non-magnetic (mu_dc = 1, no '
-                                 'mu_dc_loss): the strands sit in vacuum in the proximity model')
+        check_vacuum_winding(1.0 / (MU0 * np.stack((nu_xx[mask], nu_yy[mask]))), coil_label, check)
         permeability = litz_proximity_permeability(omega, litz_conductivity(sigma[mask], coil_label), radius, fill)
         nu_xx[mask] = nu_yy[mask] = 1.0 / (MU0 * permeability)
         laminated[mask] = False

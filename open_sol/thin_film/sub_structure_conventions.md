@@ -15,7 +15,8 @@ only; the formulas live in each module's header and docstrings.
 - exp(+j omega t) as the rest of the package: absorbing N = n - j k, Im eps <= 0. An index with Im > 0 raises (gain
   and the exp(-i omega t) typo n + i k look the same); `nk(n, k)` is the safe spelling.
 - k_z branch: Im k_z <= 0, Re k_z >= 0 when real (`tmm.normal_wavenumber`, `analytic.normal_index` are deliberate
-  twins). beta = n_ambient sin(angle) is conserved, so the ambient must be lossless (raises otherwise).
+  twins). beta = n_ambient sin(angle) is conserved, so the ambient must be lossless (k / n <= SMALL_AMBIENT_LOSS:
+  its real index with a RuntimeWarning; raises above).
 - psi = E_y (s) / eta0 H_y (p). r_p is the H_y ratio: r_p = -r_s at normal incidence and Delta = pi for a bare
   transparent substrate below Brewster (ellipsometry convention). t_s / t_p are E ratios (t_p = t_H n_a / n_s with the
   complex substrate index). Reference planes: z = 0 for r, the last interface for t.
