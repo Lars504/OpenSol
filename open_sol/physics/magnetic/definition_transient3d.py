@@ -876,6 +876,9 @@ _N_FIELDS = len(TRANSIENT_3D_FIELD_NAMES)
 _MAGNET_POINT_VALUES = 14 + 24   # MagnetLaw per row (axis 3, parameters, cap) + evaluate's temporaries (3 x 3 tangent)
 _CSR_DATA = 8          # float64 data arrays on the pattern: curl, gauge, sigma, constant, Newton copy, two reduced,
                        # the bookkeeping's full gauge matrix
+# bytes per surface face of the entries quadratic interpolated ties add to P^T K P: ~15 dofs of the elements beside it x
+# ~40 more columns, both triangles, 12 B each (uncalibrated)
+_SLIDE_ROW_BYTES = 2.0 * 15 * 40 * 12
 _TANGENT_POINT_VALUES = 6 + 3 + 3 + 3   # float64 per rule point of a saturating element: D, B, H, direction
 _RULE_POINTS = {1: 4, 2: 11}            # tetrahedron_rule(2 x degree) points (uncalibrated: the rule's size)
 _JA_ROWS = {1: 1, 2: 11}                # Jiles-Atherton rows per hysteretic element (degree 1: one per element)
@@ -1189,13 +1192,18 @@ def _memory_estimate(settings_values, mesh, context):
                          + (FLOAT64_CSR_ENTRY_BYTES + INT64_BYTES) * entries),)
     if sliding is not None:   # per kept position: P (column, sign per dof) and the P^T K P slot map; the surface split
         # (quadratic: a second entry of P only for faces whose node order the turn changes, the few at the numbering's
-        # wrap on a polar mesh; coupling 'interpolated': ~5 further entries per surface edge and the wider rows of
-        # P^T K P there, a surface's share of the volume's: not counted)
+        # wrap on a polar mesh; coupling 'interpolated', linear: ~5 further entries per surface edge and the wider rows
+        # of P^T K P there, a surface's share of the volume's: not counted; quadratic: 20 .. 40 entries per surface dof,
+        # P^T K P by sparse products without a slot map (counted all the same: above P and its pattern) and an item)
         kept = positions if cache_positions else 1
         built_items += (('sliding interface: the tie reduction per kept rotor position (P and its P^T K P slot map, '
                          'host) and the surface copies (an upper figure)',
                          kept * ((INT64_BYTES + FLOAT64_BYTES) * dofs + 3 * INT64_BYTES * entries)
                          + _TIE_INDEX_ARRAYS * INT64_BYTES * dofs),)
+        if order == 2 and isinstance(sliding.params, dict) and sliding.params.get('coupling') == 'interpolated':
+            built_items += (('sliding interface: the wider operator rows of the quadratic interpolated ties (host, a '
+                             'guess of the surface faces)',
+                             int(operators * _SLIDE_ROW_BYTES * 2.0 * elements ** (2.0 / 3.0))),)
     built_items += _surface_memory_items(context, mesh, order)
     built_items += homogenization_memory_items(context, mesh, _REGION_POINTS[order], three_d=True)
     core_elements = sum(count for count, _ in _core_loss_regions(context, mesh, settings_values['time_step']))
@@ -1493,8 +1501,9 @@ def _time_estimate(settings_values, mesh, context):
                           + ') and the P^T / P vector maps per solve',)
     if sliding is not None:
         not_estimated += ('sliding interface: the tie pattern per new rotor position (a KD-tree match of the surface '
-                          "edges, quadratic also faces; coupling 'interpolated': the surface edges cut at the faces "
-                          'they cross, three times, for the torque too; and P^T K P), the surface split and the coil '
+                          "edges, quadratic also faces; coupling 'interpolated': the surface edges, quadratic also "
+                          'the faces, cut at the faces they cross, three times, for the torque too; and P^T K P: '
+                          'quadratic interpolated by two sparse products per operator), the surface split and the coil '
                           'drive-field gradients at the build'
                           + ('; the torque per trial position of the dynamic rotor' if turning else ''),)
     if spinning:
@@ -1768,13 +1777,13 @@ _PHYSICS_DESCRIPTION = (
     'form J = sigma (E + v x B), for conductors invariant under their motion, below an element Peclet limit. A rotor '
     'of any shape turns at a prescribed speed or by its '
     'equation of motion (inertia, load, end stops, return spring) across a sliding interface (sliding_interface: '
-    'positions of an air-gap surface meshed in equal segments, or with linear elements any mesh of a cylinder; rotor '
+    'positions of an air-gap surface meshed in equal segments, or any mesh of a cylinder; rotor '
     'eddy currents in the rotor frame). '
     'Homogenized windings and cores in time: laminated_core (sheet eddy '
     "currents by exact sheet modes on the in-plane axes) and coils with winding 'litz' (proximity effect across and "
     'along the strands and skin effect by auxiliary states). Iron loss as a post-process: feature core_loss '
-    '(Steinmetz / iGSE / Bertotti over windows of the element-mean B(t), field q_core). Not here: saturating or hysteretic permanent magnets, a '
-    'non-matching sliding surface on quadratic elements.')
+    '(Steinmetz / iGSE / Bertotti over windows of the element-mean B(t), field q_core). Not here: saturating or '
+    'hysteretic permanent magnets.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D with eddy currents, saturating iron, coils and solid '
                     'conductors driven by waveforms or circuits, on tetrahedron meshes.')
 

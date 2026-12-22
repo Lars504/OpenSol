@@ -1,7 +1,7 @@
 """Self-tests of the rotating sliding interface of magnetic_fields_transient_3d (sliding3d, add_sliding_interface):
 a structured polar slab (fem.prism_layers.polar_prism_mesh, one z layer, insulation on z_lo / z_hi so A = A_z z: a
 2D field) inside an ideal-iron cylinder (the bare outer faces: n x H = 0), the rotor the elements inside the sliding
-radius, linear elements (one quadratic case) with backward Euler (no conductor: every step is the static field of its
+radius, linear elements (some cases quadratic) with backward Euler (no conductor: every step is the static field of its
 rotor position).
 - A uniformly magnetised PM rotor (remanence along x, mu_r 1): A_z = (B_r a^2 / 2)(r / R^2 + 1 / r) sin(phi - theta)
   outside the magnet; the stator field at step m is the first step's turned by (m - 1) pitches (the mesh is invariant:
@@ -47,6 +47,13 @@ rotor position).
   their rings, quarter pitches per step: torque against the closed form and against the tie work of the balance; at a
   mesh position of the polar slab the field of the matching coupling; off it the antiperiodic half model against the
   full one.
+- Coupling 'interpolated' on quadratic elements, no solve: on an irregular surface with randomly numbered nodes the
+  rows C take the dofs of dz, dphi, z dz and z dphi to themselves, random P2 gradients to curl-free values, any trace to
+  one of the same height moment of its flux, any Whitney trace to the edge integrals of the linear rows; at a mesh
+  position C is the matching tie (every face permutation); the antiperiodic half model's reduction keeps the ties of
+  the sector cut (their two-term rows too) and P^T K P by sparse products is the pairwise scatter's.
+- The same solved once: the PM rotor in the stator ring off the mesh positions, torque against the closed form and
+  against the tie work.
 - drive_off_side alone (a drive field moved off the rotor: zero there, every face circulation kept; refused when not
   curl-free there) and the refusals (not step-locked, a surface not meshed with the given segments, a conductor at the
   surface).
@@ -124,6 +131,7 @@ _NODE_SHIFT = 0.2                                         # x the pitch of the p
 _TIE_SEGMENTS, _TIE_CHECKED = 97, (1, 50, 96)             # a prime number of positions: no node meets a node
 _TRACE_TOLERANCE = 1e-8                                   # exact integrals; clipping slack 1e-12, dropped weights 1e-10
 _WORK_RATE_TOLERANCE = 0.05                               # x amplitude: torque kinks where nodes cross edges
+_TIE_HALF_SEGMENTS, _TIE_HALF_CHECKED = 98, (10, 60)      # of 2 x 49: part of the surface wrapped; beyond one sector
 _HALF_TORQUE_TOLERANCE = 1e-6                             # one discrete problem; the angle derivative's difference
 
 
@@ -449,8 +457,6 @@ def _check_interpolated_ties(_):
                                   shape=(count, count))
     free_tie = bound(regular, _QUADRATIC_SEGMENTS)._sliding._trace.interpolation(5 * matching.pitch)
     checks.add_error('matching_tie', float(abs(free_tie - tie).max()), _TRACE_TOLERANCE)
-    checks.add_raises('refuses_quadratic', lambda: _physics(
-        regular, _properties(regular, ring=False), discretization='quadratic', coupling='interpolated'))
     dented = _dented(regular)
     checks.add_raises('refuses_no_cylinder', lambda: bound(dented, _TIE_SEGMENTS))
     return checks.result(edges=int(sliding.edges.size), entries=int(matrix.nnz))
@@ -503,6 +509,131 @@ def _check_interpolated(_):
     checks.add_relative('half_model_energy', half['energy'], full['energy'], _UNSPLIT_TOLERANCE)
     checks.add_relative('half_model_torque', half['rotor_torque'], full['rotor_torque'], _HALF_TORQUE_TOLERANCE)
     return checks.result(torque_amplitude=amplitude, torques=torques, stress_torque=stress)
+
+
+def _bound_quadratic(mesh, segments, coupling='interpolated', half=False):
+    physics = _physics(mesh, _properties(mesh, ring=False), half=half, segments=segments,
+                       speed=60.0 / (segments * _STEP), discretization='quadratic', coupling=coupling)
+    physics._bind_sliding()
+    return physics
+
+
+def _check_quadratic_interpolated_ties(_):
+    """The degree-2 rows C of coupling 'interpolated' and their reduction, no solve."""
+    import scipy.sparse
+    from ...fem.cylinder_trace import _QUADRATIC_TRACES, CylinderTrace, InterpolatedReduction, interpolated_reduction
+    from ...fem.dofs3d import nedelec_dofs_3d, nedelec_gradient_matrix
+    from ...fem.prism_layers import polar_prism_mesh
+    from ...fem.selftests_periodic_constraints import renumbered_mesh, tie_error
+    numbered = renumbered_mesh(polar_prism_mesh(_QUADRATIC_RADII, _QUADRATIC_SEGMENTS,
+                                                (0.0, 0.4 * _HEIGHT, _HEIGHT)), 5)
+    mesh = _irregular(numbered, numbered.n_points)
+    sliding, checks = _bound_quadratic(mesh, _TIE_SEGMENTS)._sliding, SubChecks()
+    trace, random = sliding._trace, np.random.default_rng(5)
+    heights = trace._edge_heights
+    corner_heights = trace._corners[:, :, 1] * trace._scale[1]
+    turn, rise = np.diff(trace._edge_angles, axis=1)[:, 0], np.diff(heights, axis=1)[:, 0]
+
+    def linear_dofs(steps, edge_weights, corner_weights):
+        """Dofs of sum_k l_k E_k, E_k = the node weight x a form of the edge integrals `steps`: l_k W_ij gets E_k's
+        integral along (i, j), l_2 W_01 = -F_0 - F_1."""
+        first, across, second = steps[trace._face_edges].T
+        a, b, c = corner_weights.T
+        return np.concatenate([(edge_weights * steps[:, None]).ravel(),
+                               np.column_stack([a * second - c * first, -b * across - c * first]).ravel()])
+
+    fields = {'dz': (rise, np.ones_like(heights), np.ones_like(corner_heights)),
+              'dphi': (turn, np.ones_like(heights), np.ones_like(corner_heights)),
+              'z_dz': (rise, heights, corner_heights), 'z_dphi': (turn, heights, corner_heights)}
+    fields = {name: linear_dofs(*parts) for name, parts in fields.items()}
+    unsplit = nedelec_gradient_matrix(nedelec_dofs_3d(mesh, 2))
+    gradient = (unsplit @ random.standard_normal(unsplit.shape[1]))[sliding.origins]
+    whitney = random.standard_normal(sliding.edges.size)
+    prolongated = linear_dofs(whitney, np.ones_like(heights), np.ones_like(corner_heights))
+    arbitrary = random.standard_normal(sliding.origins.size)
+    # curl of l_c W_ab = dl_c ^ W_ab + 2 l_c dl_a ^ dl_b at the three corners, in units of dl_1 ^ dl_2
+    wedge, one = np.array([[0.0, 1.0, -1.0], [-1.0, 0.0, 1.0], [1.0, -1.0, 0.0]]), np.eye(3)
+    curls = np.stack([one[a] * wedge[c, b] - one[b] * wedge[c, a] + 2.0 * one[c] * wedge[a, b]
+                      for c, a, b in _QUADRATIC_TRACES])   # (8, 3)
+    moments = np.sign(trace._twice_faces)[:, None] * corner_heights @ ((np.ones((3, 3)) + one) / 24.0)
+
+    def height_moment(values):   # int z curl over the cylinder
+        return float((moments * (values[trace._face_dofs] @ curls)).sum())
+
+    worst = dict.fromkeys((*fields, 'gradient', 'height_moment', 'edge_integrals'), 0.0)
+    for position in _TIE_CHECKED:
+        angle = position * sliding.pitch
+        matrix = trace.interpolation(angle)
+        errors = {name: np.abs(matrix @ values - values).max() / np.abs(values).max()
+                  for name, values in fields.items()}
+        errors['gradient'] = np.abs((matrix @ gradient)[trace._face_dofs] @ curls).max() / np.abs(gradient).max()
+        errors['height_moment'] = abs(height_moment(matrix @ arbitrary) - height_moment(arbitrary)) / float(
+            np.abs(moments).sum())
+        integrals = (matrix @ prolongated)[:2 * whitney.size].reshape(-1, 2).mean(axis=1)
+        errors['edge_integrals'] = np.abs(integrals - CylinderTrace.interpolation(trace, angle) @ whitney).max()
+        worst = {name: max(value, float(errors[name])) for name, value in worst.items()}
+    for name, error in worst.items():
+        checks.add_error(name, error, _TRACE_TOLERANCE)
+    # at a mesh position of the polar surface: the matching tie
+    matching = _bound_quadratic(numbered, _QUADRATIC_SEGMENTS, 'matching')._sliding
+    copies, sources, signs, (rows, others, further) = matching.pairs(5, 'sliding self-test')
+    columns = np.searchsorted(matching.origins, np.concatenate([sources, others]))
+    tie = scipy.sparse.csr_matrix((np.concatenate([signs, further]), (np.concatenate([copies, rows]) - copies[0],
+                                                                     columns)), shape=(copies.size, copies.size))
+    free_tie = _bound_quadratic(numbered, _QUADRATIC_SEGMENTS)._sliding._trace.interpolation(5 * matching.pitch)
+    checks.add_error('matching_tie', float(abs(free_tie - tie).max()), _TRACE_TOLERANCE, two_term_rows=int(rows.size))
+    # the antiperiodic half model: sector cut and rotor position together
+    physics = _bound_quadratic(_quadratic_half_mesh(), _TIE_HALF_SEGMENTS, half=True)
+    half, none_held = physics._sliding, np.zeros(0, dtype=np.int64)
+    [(destination, source, relative)] = physics._periodic_pairs
+    on_surface = np.isin(destination, half.edges) & np.isin(source, half.edges)
+    destination, source = (np.searchsorted(half.edges, edges[on_surface]) for edges in (destination, source))
+    relative = relative[on_surface]
+    cut_error, copy_error = 0.0, 0.0
+    for position in _TIE_HALF_CHECKED:
+        free, reduction = half.tie_reduction(position, physics._slide_base, none_held)
+        values = np.zeros(physics.dofs.n_dofs)
+        values[free] = reduction.prolong(random.standard_normal(reduction.n_reduced))
+        error, second = tie_error(physics._slide_base, values)
+        cut_error = max(cut_error, error)
+        on_edges = values[half.copies[:2 * half.edges.size]].reshape(-1, 2)
+        images = np.where(relative[:, None] < 0.0, on_edges[source], on_edges[source][:, ::-1])   # (sign -1)
+        copy_error = max(copy_error, float(np.abs(on_edges[destination] - relative[:, None] * images).max()))
+    checks.add_error('cut_ties', cut_error, _TIE_TOLERANCE, second_terms=second)
+    checks.add_error('cut_copies', copy_error, _TRACE_TOLERANCE, edges=int(source.size))
+    symmetric = scipy.sparse.random(free.size, free.size, density=4.0 / free.size, random_state=3, format='csr')
+    symmetric = (symmetric + symmetric.T).tocsr()
+    _, scatter = interpolated_reduction(physics._slide_base, none_held, half.copies, half.origins,
+                                        half._trace.interpolation(_TIE_HALF_CHECKED[-1] * half.pitch),
+                                        'sliding self-test', InterpolatedReduction)
+    expected = scatter.reduce(symmetric)
+    checks.add_error('reduced_matrix', float(abs(reduction.reduce(symmetric) - expected).max() / abs(expected).max()),
+                     1e-12)
+    return checks.result(edges=int(sliding.edges.size), faces=int(sliding.faces.size), entries=int(matrix.nnz))
+
+
+def _check_quadratic_interpolated(_):
+    """Case C on quadratic elements with coupling 'interpolated', two quarter-cell steps from 45 deg."""
+    from ...fem.prism_layers import polar_prism_mesh
+    regular = polar_prism_mesh(_QUADRATIC_RADII, _QUADRATIC_SEGMENTS, (0.0, _HEIGHT))
+    mesh = _irregular(regular, regular.n_points // 2)
+    segments = 4 * _QUADRATIC_SEGMENTS
+    pitch = 2.0 * math.pi / segments
+    records = _run(_physics(mesh, _properties(mesh, ring=True), segments=segments, initial_angle=45.0,
+                            speed=60.0 / (segments * _STEP), discretization='quadratic', coupling='interpolated'),
+                   steps=2)
+    magnet = np.flatnonzero(_polar(mesh.centroids())[0] < _MAGNET)
+    bore = _RING_REMANENCE * (_RING[1] ** 2 - _RING[0] ** 2) / (2.0 * _OUTER ** 2)
+    amplitude = float(mesh.volumes(magnet).sum()) * _REMANENCE / MU0 * bore   # T = -amplitude sin theta
+    torques = [scalars['rotor_torque'] for _, scalars in records]
+    checks = SubChecks()
+    checks.add_error('torque', max(abs(torque + amplitude * math.sin(0.25 * math.pi + step * pitch)) / amplitude
+                                   for step, torque in enumerate(torques, start=1)), _TORQUE_TOLERANCE)
+    last = records[-1][1]
+    work = last['mechanical_energy'] - records[0][1]['mechanical_energy']
+    checks.add_error('torque_is_work_rate', abs(work / pitch - 0.5 * sum(torques)) / amplitude, _WORK_RATE_TOLERANCE)
+    checks.add_error('balance', abs(last['energy_balance_error']) / abs(last['energy']), _BALANCE_TOLERANCE)
+    return checks.result(torque_amplitude=amplitude, torques=torques, elements=int(mesh.n_elements))
 
 
 def _check_drive_and_refusals(_):
@@ -989,8 +1120,8 @@ TRANSIENT_3D_SLIDING_CASES = (
             + ', '.join(str(value) for value in _TIE_CHECKED) + f' of {_TIE_SEGMENTS}: the rotor-side line integrals '
             'of dz and dphi are the fixed side\'s, those of the interpolated z dphi keep the flux through every face, '
             f'those of a random gradient have no circulation ({_TRACE_TOLERANCE:g}); P^T K P and P y of the reduction '
-            'against sparse products; on the regular slab at a mesh position the matching tie. Refused: quadratic '
-            'elements, a surface with a node off the cylinder.'),
+            'against sparse products; on the regular slab at a mesh position the matching tie. Refused: a surface with '
+            'a node off the cylinder.'),
         specs=lambda: {}, check=_check_interpolated_ties, max_wall_time=30.0),
     SelfTestCase(
         name='magnetic_transient_3d_sliding_interpolated',
@@ -1004,6 +1135,31 @@ TRANSIENT_3D_SLIDING_CASES = (
             f'the matching coupling ({_UNSPLIT_TOLERANCE:g} of max |B|), one step off it the same field, energy and '
             f'torque for a 180 deg antiperiodic half model and the full one. Tolerances uncalibrated. {_NOTE}'),
         specs=lambda: {}, check=_check_interpolated, max_wall_time=120.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_interpolated_quadratic_ties',
+        label='Magnetic fields transient 3D: interpolated coupling of a sliding surface on quadratic elements',
+        description=(
+            'CPU, scripted, no solve: the irregular slab of the linear case, its nodes numbered at random, positions '
+            + ', '.join(str(value) for value in _TIE_CHECKED) + f' of {_TIE_SEGMENTS}. The rotor-side degree-2 dofs '
+            'of dz, dphi, z dz and z dphi are the fixed side\'s; those of a random P2 gradient are curl-free at every '
+            'face corner; an arbitrary trace keeps int z curl over the cylinder; a linear trace has the edge integrals '
+            f'of the linear rows ({_TRACE_TOLERANCE:g}). On the regular slab at a mesh position the matching tie. In '
+            f'the 180 deg antiperiodic half slab ({_TIE_HALF_SEGMENTS} positions per turn, positions '
+            + ', '.join(str(value) for value in _TIE_HALF_CHECKED) + ') the reduction keeps the ties of the cut and '
+            'the rotor-side copies on it antiperiodic; its P^T K P against the pairwise scatter. Tolerances '
+            'uncalibrated.'),
+        specs=lambda: {}, check=_check_quadratic_interpolated_ties, max_wall_time=30.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_interpolated_quadratic',
+        label='Magnetic fields transient 3D: quadratic elements across a non-matching sliding surface',
+        description=(
+            f'CPU, scripted: the PM rotor and stator ring on quadratic elements ({_QUADRATIC_SEGMENTS} angular cells, '
+            f'node columns shifted at random by up to {_NODE_SHIFT:g} cells) with coupling interpolated, two '
+            f'quarter-cell steps from 45 deg: the torque from the tie reaction against the closed form with the '
+            f'magnet\'s volume ({_TORQUE_TOLERANCE:g} of its amplitude) and against the mechanical work of the energy '
+            f'balance per angle ({_WORK_RATE_TOLERANCE:g}), the balance ({_BALANCE_TOLERANCE:g}). Tolerances '
+            'uncalibrated.'),
+        specs=lambda: {}, check=_check_quadratic_interpolated, max_wall_time=60.0),
     SelfTestCase(
         name='magnetic_transient_3d_sliding_rules',
         label='Magnetic fields transient 3D: sliding-interface coil drive field and refusals',

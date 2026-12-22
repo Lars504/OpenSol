@@ -1400,13 +1400,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     map by the 2 x 2 matrix of its node permutation (`fem.periodic_constraints.nedelec_face_ties`), whose rows with
     two entries are the `second` terms of `attached`. On a polar mesh the node order changes only where the turn
     crosses the angular numbering's wrap. The torque integrates the linear B on the surface faces (STRESS_DEGREE).
-  - Coupling 'interpolated' (`SlidingInterface3D.interpolated`; linear elements only: refused in validation, at add and
-    in `bind`): any conforming mesh whose surface nodes lie on one cylinder about the axis; no end caps (a rotor closed
-    inside the window is refused). `segments` = rotor positions per turn, free of the mesh, so step lock, position
-    search, caches, circuit rules and restore are the same code. The copies' rows are the line integrals C(theta) of the
+  - Coupling 'interpolated' (`SlidingInterface3D.interpolated`, linear or quadratic): any conforming mesh whose surface
+    nodes lie on one cylinder about the axis; no end caps (a rotor closed inside the window is refused).
+    `segments` = rotor positions per turn, free of the mesh, so step lock, position search, caches, circuit
+    rules and restore are the same code. The copies' rows are the line integrals C(theta) of the
     stator trace (`fem.cylinder_trace.CylinderTrace`; its header: why gradients map to gradients, the accuracy), P is an
     `InterpolatedReduction` built by `tie_reduction` on `_slide_base` instead of `attached` (never read its `column` /
     `sign` as +-1). Never replace the exact cuts by a quadrature: C would stop mapping gradients to gradients.
+    Quadratic: `QuadraticCylinderTrace` (edge moments against P1, face moments from exact triangle-triangle overlays,
+    expressed in the repository's hierarchical dofs, rows in the order of `copies`) and `ProductReduction`; a change of
+    the degree-2 basis or of its slot order (`fem.elements3d` / `dofs3d`) must change `_QUADRATIC_TRACES` with it.
   - Its torque is `tie_torque` (dC/dtheta and the reaction on the copies), through `_slide_torque`, the one place that
     picks the torque of either coupling: it is the angle derivative of the discrete energy, so torque x speed and the
     booked tie work agree to O(step^2) per step. `torque_at` (stress) stays callable there but reads the noisy

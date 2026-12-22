@@ -17,15 +17,17 @@ each whole sector the rotor has turned multiplies by that sign: the position pat
 and rotor side) are the base classes, the same at every position: a copy on a cut joins its stator edge's class; the
 faces of the cuts (degree 2: 2 x 2 ties too) are never surface faces, so no tie chains through a row with two entries.
 
-Coupling 'interpolated' (degree 1 only): any triangulation of a cylinder r = const about the axis, no repeating pattern.
+Coupling 'interpolated' (degree 1 / 2): any triangulation of a cylinder r = const about the axis, no repeating pattern.
 `segments` is then just the number of rotor positions per turn (free of the mesh; the step lock, the dynamic rotor's
-search, the caches and the circuit keep to them as above). The copies' rows are x_copy = C(theta) x_edge, the line
-integrals of the stator's tangential trace along the turned rotor edges on the unrolled cylinder (fem.cylinder_trace:
-exact, so gradients map to gradients and every face's flux is kept; its header has the accuracy), composed with the
-sector classes (interpolated_reduction). Where nodes meet nodes C is the matching tie. The tie reaction R (P^T R = 0)
-and its work are those of the matching ties, whatever P. Torque: the derivative of the discrete energy with the angle,
-T = -(dC/dtheta x_edge) . R_copy (tie_torque), the rate of the work the energy balance books; the surface stress is not
-used: tangential H is noisy in the two element layers at a non-matching surface.
+search, the caches and the circuit keep to them as above). The copies' rows are x_copy = C(theta) x_surface, the line
+integrals of the stator's tangential trace along the turned rotor edges on the unrolled cylinder (degree 2: the dofs
+of that trace on the turned edges and faces, from exact edge and face moments; fem.cylinder_trace: gradients map to
+gradients and every face's flux is kept; its header has the derivation and the accuracy), composed with the sector
+classes (interpolated_reduction; degree 2: the cut faces' rows with two entries beside them, the surface dofs on a cut
+are edges, +-1 classes). Where nodes meet nodes C is the matching tie. The tie reaction R (P^T R = 0) and its work are
+those of the matching ties, whatever P. Torque: the derivative of the discrete energy with the angle, T = -(dC/dtheta
+x_surface) . R_copy (tie_torque), the rate of the work the energy balance books; the surface stress is not used:
+tangential H is noisy in the two element layers at a non-matching surface.
 
 Frames: the rotor is the drawn mesh in its own frame (Lagrangian). Its eddy currents are J = -sigma dA'/dt of its own
 dofs (no v x B term), its magnets and windings move with it, its element fields, probes and Lorentz density are shown
@@ -282,9 +284,6 @@ class SlidingInterface3D:
         pitch land on surface edges within tolerance [m]; interpolated: the surface is one mantle of a cylinder,
         _bind_trace). label: the physics label."""
         own = f"{label}: sliding interface '{self.name}'"
-        if self.interpolated and order != 1:
-            raise ValueError(f"{own}: coupling 'interpolated' has linear edge elements only: set discretization "
-                             "'linear', or mesh the surface in equal segments and use coupling 'matching'")
         rotor = np.asarray(self.mask, dtype=bool) & solved
         if not rotor.any():
             raise ValueError(f'{own} selects no solved window element (the rotor)')
@@ -426,9 +425,9 @@ class SlidingInterface3D:
         self._end_cut = (np.abs(relative - self._sector) <= WRAP_FRACTION * self.pitch).all(axis=1)
 
     def _bind_trace(self, own) -> None:
-        """The unrolled surface of coupling 'interpolated'; ValueError when its nodes lie on no common cylinder about
-        the axis or its faces do not cover the mantle (of the sector) once."""
-        from ...fem.cylinder_trace import CylinderTrace
+        """The unrolled surface of coupling 'interpolated' for the bound degree; ValueError when its nodes lie on no
+        common cylinder about the axis or its faces do not cover the mantle (of the sector) once."""
+        from ...fem.cylinder_trace import CylinderTrace, QuadraticCylinderTrace
         offset = self._points[self._nodes] - self.centre
         heights = offset[:, self.axis_index].copy()
         offset[:, self.axis_index] = 0.0
@@ -443,7 +442,7 @@ class SlidingInterface3D:
                              'centre')
         start = 0.0 if self._sector is None else self._start
         period = 2.0 * math.pi if self._sector is None else self._sector
-        self._trace = CylinderTrace(
+        self._trace = (CylinderTrace if self._order == 1 else QuadraticCylinderTrace)(
             self._angles(self._points[self._nodes]) - start, heights, np.searchsorted(self._nodes, self._edge_nodes),
             np.searchsorted(self._nodes, self._surface_faces), period, self._sign,
             (self._tolerance / radius, self._tolerance), own)
@@ -476,8 +475,7 @@ class SlidingInterface3D:
                              f'{self._tolerance:.3g} m). Mesh both sides of the surface with one face pattern per '
                              "segment (a model mesh with sweep_axis 'z' and polar_segments, the rotor a z cylinder "
                              'at one of its ring radii; scripts: fem.prism_layers.polar_prism_mesh), check axis, '
-                             "centre and segments, or use coupling 'interpolated' (any mesh of a cylinder, linear "
-                             'elements)')
+                             "centre and segments, or use coupling 'interpolated' (any mesh of a cylinder)")
         return self._nodes[nearest].reshape(nodes.shape), sign
 
     def pairs(self, slot, label) -> tuple:
@@ -519,13 +517,14 @@ class SlidingInterface3D:
     def tie_reduction(self, slot, base, held) -> tuple:
         """(free dofs, MasterSlaveReduction) of coupling 'interpolated' at position `slot`: the copies' rows C on the
         base periodic classes, held the dofs held at 0 (fem.cylinder_trace.interpolated_reduction)."""
-        from ...fem.cylinder_trace import interpolated_reduction
+        from ...fem.cylinder_trace import InterpolatedReduction, ProductReduction, interpolated_reduction
         matrix = self._trace.interpolation(int(slot) * self.pitch)
-        return interpolated_reduction(base, held, self.copies, self.origins, matrix, self._trace.label)
+        return interpolated_reduction(base, held, self.copies, self.origins, matrix, self._trace.label,
+                                      InterpolatedReduction if self._order == 1 else ProductReduction)
 
     def tie_torque(self, slot, values, reaction) -> float:
         """Torque [N m] about +axis on the drawn rotor of coupling 'interpolated' at position `slot`: -(dC/dtheta
-        A_edge) . R of the dof values (n_dofs,) and the reaction R = K A - loads on the copies' rows (the rotor side
+        A_surface) . R of the dof values (n_dofs,) and the reaction R = K A - loads on the copies' rows (the rotor side
         alone), the derivative of the discrete energy at the solution (at fixed currents or flux linkages alike).
         dC/dtheta is kept per position with cache_factors, else for the latest one."""
         derivative = self._derivatives.get(slot)

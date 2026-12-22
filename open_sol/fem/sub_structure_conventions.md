@@ -439,7 +439,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   terms. Code
   reading `column` / `sign` directly misses them (use restrict, restrict_absolute, prolong, prolongation).
   Rows with any number of weighted entries: `cylinder_trace.InterpolatedReduction` (a sliding surface without a
-  repeating mesh), built on the classes by `interpolated_reduction`, not by `attached`.
+  repeating mesh), built on the classes by `interpolated_reduction`, not by `attached`. Its P^T K P scatter keeps every
+  pair of terms, fine for ~6 entries per row; rows of tens of entries (degree 2) take `ProductReduction` (sparse
+  products on a kept pattern: scipy's product alone may drop cancelling entries, which would cost a new symbolic
+  factorisation). Two-entry rows of the base classes are carried along; an interpolated row may not end on one.
 - `prism_layers.polar_prism_mesh` (= `polar_footprint` + `arrow_prism_mesh`) splits prisms by per-prism keys from
   edge arrows (inner -> outer, angle k -> k + 1, box node -> box corner), not by global node order: the global min-key
   rule cannot be invariant under an angular shift on a closed ring (the wrap). The triangles carry their vertices in

@@ -1329,7 +1329,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         initial_angle [deg] (sliding3d: the rotor-side copies of the sliding-surface dofs tied per rotor position,
         rotor eddy currents in the rotor frame). The surface (the faces between the rotor and the other solved
         elements) must be meshed with `segments` equal angular segments, initial_angle a multiple of 360 / segments
-        deg; coupling 'interpolated' (linear elements): it is any mesh of a cylinder about the axis, `segments` the
+        deg; coupling 'interpolated': it is any mesh of a cylinder about the axis, `segments` the
         rotor positions per turn, chosen freely. motion 'prescribed': at speed [rpm] (right-handed about +axis),
         step-locked: speed x time_step a multiple of 60 / segments rpm s (and every step a whole time_step); off it
         refused, overridden (core.model_check) the nearest mesh position (SlidingInterface3D.locked). motion 'dynamic':
@@ -1373,9 +1373,6 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         sliding = SlidingInterface3D(name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window,
                                      AXES.index(axis), centre, segments, float(speed), float(initial_angle),
                                      bool(cache_factors), motion, mechanics, int(max_iterations), coupling)
-        if sliding.interpolated and self.order != 1:
-            raise ValueError(f"{label}: sliding interface '{name}': coupling 'interpolated' has linear edge elements "
-                             "only (discretization 'linear'); quadratic ones need coupling 'matching'")
         if not sliding.mask.any():
             raise ValueError(f"{label}: sliding interface '{name}' selects no window element")
         check = model_check_of(self.domain)
