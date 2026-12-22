@@ -10,7 +10,7 @@ from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
 from ...core.harmonic_probe import harmonic_probe_result, phasor_series
-from ...core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes
+from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_LINEAR_ROLE, element_order, geometry_param, is_axisymmetric,
@@ -26,8 +26,8 @@ from .definition_curie import IGNORED_CURIE
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, library_curve_note
 from .materials import BH_CURVE_PROPERTY, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY
-from .solver_vibration import (FIELD_INFOS, MAGNETOSTRICTION_ARRAYS, MATERIAL_SCHEMA, PROBE_QUANTITIES, TONES,
-                               TYPE_NAME)
+from .solver_vibration import (COIL_DRIVES, FIELD_INFOS, MAGNETOSTRICTION_ARRAYS, MATERIAL_SCHEMA, PROBE_QUANTITIES,
+                               TONES, TYPE_NAME)
 
 _OUTER_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _ENTRIES_PER_NODE = {1: 3 * 3 * 7, 2: 3 * 3 * 19}   # (u_x, u_y, A) x 3 x neighbouring Lagrange dofs (P1 / P2)
@@ -122,7 +122,8 @@ def _phase(values):
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     mask = np.asarray(to_host(ctx.domain_mask(selection.entities)), dtype=bool).reshape(-1)
     return solver.add_coil(feature_spec.name, mask, values['turns'], values['current_bias'], values['current'],
-                           _phase(values), values['tone'])
+                           _phase(values), values['tone'], drive=values['drive'], voltage=values['voltage'],
+                           resistance=values['resistance'])
 
 
 def _coil_result(session, solver, coil, feature_spec, options):
@@ -132,9 +133,32 @@ def _coil_result(session, solver, coil, feature_spec, options):
         phasor_series('admittance', np.where(impedance != 0.0, 1.0 / impedance, np.nan), 'S', result['series'],
                       result['series_units'])
     result.update({'bias_flux_linkage': coil.bias_flux_linkage, 'mirror_factor': coil.mirror_factor,
-                   'turns': coil.turns, 'current_abs': abs(coil.current),
-                   'current_phase': math.atan2(coil.current.imag, coil.current.real)})
+                   'turns': coil.turns})
+    if coil.current_record is None:
+        result.update({'current_abs': abs(coil.current),
+                       'current_phase': math.atan2(coil.current.imag, coil.current.real)})
+        return result
+    _, currents = coil.current_record.recorded()   # voltage-driven: the current is a result per frequency
+    phasor_series('current', currents['current'], coil.current_record.unit, result['series'], result['series_units'])
+    result.update({'voltage_abs': abs(coil.voltage), 'voltage_phase': math.atan2(coil.voltage.imag, coil.voltage.real),
+                   'resistance': coil.resistance})
     return result
+
+
+def _is_voltage_driven(feature_spec) -> bool:
+    return (feature_spec.type == 'vibration_coil' and isinstance(feature_spec.params, dict)
+            and feature_spec.params.get('drive') == 'voltage')
+
+
+def _validate_coil(vctx, physics_spec, feature_spec, values):
+    """The eigenfrequency study leaves the loop of a voltage-driven coil open (warning)."""
+    if vctx.study_type != EIGENFREQUENCY_STUDY or not _is_voltage_driven(feature_spec):
+        return []
+    return [Issue('warning', feature_path(physics_spec, feature_spec),
+                  f"vibration_coil '{feature_spec.name}' is voltage-driven: an {EIGENFREQUENCY_STUDY} study computes "
+                  'the undamped modes with every coil open (its DC bias current still acts). Closed through its source '
+                  'and resistance the coil damps the modes and, at a low resistance, shifts them towards constant flux '
+                  'linkage: run a frequency_response for the resonances of the closed coil')]
 
 
 def _apply_insulation(ctx, solver, feature_spec, values, selection):
@@ -254,18 +278,41 @@ _FEATURES = (
                               tip='Number of turns in the drawn coil cross-section.'),
                         Param('current_bias', 'float', 0.0, label='DC bias current', unit='A',
                               help='Static current of the bias state.', tip='DC current that sets the bias.'),
+                        Param('drive', 'choice', 'current', label='Small-signal drive', choices=COIL_DRIVES,
+                              choice_labels=(('current', 'Current'), ('voltage', 'Voltage')),
+                              help="'current': the small-signal current is given; 'voltage': a source voltage behind "
+                                   'the series resistance, V = R I + j omega (flux linkage), the solve finds I '
+                                   '(several such coils couple). The DC bias is a current either way.',
+                              tip='Whether the small AC part of the coil is given as a current or as a voltage.'),
                         Param('current', 'float', 0.0, label='Small-signal current', unit='A',
+                              visible_if=(('drive', ('current',)),),
                               help='Amplitude of the small-signal current phasor (0: the coil is an open-circuit '
                                    'pick-up: its voltage is the response).',
                               tip='Amplitude of the AC current.'),
+                        Param('voltage', 'float', 0.0, label='Small-signal voltage', unit='V',
+                              visible_if=(('drive', ('voltage',)),),
+                              help='Amplitude of the source voltage phasor of the unfolded coil (a mirrored coil: both '
+                                   'halves in series). 0: the coil is closed through its resistance and carries the '
+                                   'current the vibration induces; so it does in solves of another tone.',
+                              tip='Amplitude of the AC voltage applied to the coil and its series resistance.'),
+                        Param('resistance', 'float', 0.0, label='Series resistance', unit='Ohm', min=0.0,
+                              visible_if=(('drive', ('voltage',)),),
+                              help='Winding plus source resistance of the unfolded coil, in series with the source '
+                                   'voltage; not part of the reported impedance. 0: an ideal source on a lossless '
+                                   'winding (refused when the coil has no flux linkage of its own).',
+                              tip='Resistance of the winding and the source together.'),
                         _PHASE_PARAM, _TONE_PARAM),
-                summary='A stranded coil carrying a DC bias current and a small AC current.',
-                description="Result 'xy' versus frequency: impedance (V / I of the unfolded coil), impedance_blocked "
-                            '(u held at 0, setting blocked_impedance), motional_impedance (their difference) and '
-                            'admittance = 1 / impedance, each _re / _im / _abs / _phase [Ohm, S]; extras '
-                            'bias_flux_linkage [Wb; planar per thickness included], mirror_factor, turns, current. '
-                            'NaN for a coil without small-signal current.',
-                apply=_apply_coil, result=_coil_result, grids=(TRIANGLE_MESH,)),
+                summary='A stranded coil with a DC bias current and a small AC part driven by a current or a voltage.',
+                description="Result 'xy' versus frequency: impedance (induced voltage / I of the unfolded coil, "
+                            'without any resistance), impedance_blocked (u held at 0 at the same coil currents, '
+                            'setting blocked_impedance), motional_impedance (their difference) and admittance = 1 / '
+                            'impedance, each _re / _im / _abs / _phase [Ohm, S], defined alike for both drives: a '
+                            'voltage source sees resistance + impedance. Voltage-driven also the solved current '
+                            '(series current_re / _im / _abs / _phase [A]). Extras bias_flux_linkage [Wb; '
+                            'planar per thickness included], mirror_factor, turns and the given drive: current_abs, '
+                            'current_phase or voltage_abs, voltage_phase, resistance. Impedances are NaN for a coil '
+                            'whose own drive is 0.',
+                apply=_apply_coil, result=_coil_result, validate=_validate_coil, grids=(TRIANGLE_MESH,)),
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary',
                 summary='Holds A = 0 (no flux crosses the boundary).',
                 description='A = 0 on the selected edges (bias and small signal).',
@@ -331,8 +378,10 @@ _FEATURES = (
                             'the same linear operator: sum f1 + f2 (source 1/2 R\'\'[x1, x2]), difference |f1 - f2| '
                             "(1/2 R''[x1, x2*]), harmonics 2 f1, 2 f2 (1/4 R''[xk, xk]) and dc (1/4 sum R''[xk, xk*]). "
                             "Result 'table' rows tone_1, tone_2, sum, difference, harmonic_1, harmonic_2, dc; columns "
-                            'product, frequency, u_x, u_y, B_x, B_y _re / _im at the point and per coil its open-'
-                            'circuit voltage at that product (current-driven coils carry no product current). Only '
+                            'product, frequency, u_x, u_y, B_x, B_y _re / _im at the point and per coil its induced '
+                            'voltage voltage_<coil>. A current-driven coil carries no product current (its voltage is '
+                            'the open-circuit one); a voltage-driven coil is closed through its resistance at the '
+                            'products, with the current current_<coil> in extra columns (0 at dc). Only '
                             'the material nonlinearity: no geometric nonlinearity, no Maxwell stress in air.',
                 apply=_apply_mixing, result=_mixing_result, validate=_validate_mixing, grids=(TRIANGLE_MESH,)),
     resonance_table_feature((TRIANGLE_MESH,)),
@@ -389,20 +438,28 @@ def _unknowns(settings_values, mesh) -> int:
     return 3 * scalar
 
 
+def _voltage_driven_coils(context) -> int:
+    return sum(feature.enabled and _is_voltage_driven(feature) for feature in context.physics_spec.features)
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Host: six operator parts + the summed operator (CSR), the complex LU (a second one with blocked_impedance)."""
     order = element_order(settings_values)
     unknowns = _unknowns(settings_values, mesh)
     entries = _ENTRIES_PER_NODE[order] * unknowns // 3
     factors = 2 if settings_values.get('blocked_impedance', True) else 1
+    columns = _voltage_driven_coils(context)
+    solves = 3 * (1 + columns) * COMPLEX128_BYTES * unknowns if columns else 0   # block, its solver copy, solutions
     items = (('magnetostrictive_vibration: operator parts and sums (host CSR)',
               9 * COMPLEX128_CSR_ENTRY_BYTES * entries),
-             ('magnetostrictive_vibration: LU factors (host heuristic)', factors * 3 * host_lu_bytes(unknowns, 2)))
+             ('magnetostrictive_vibration: LU factors (host heuristic)', factors * 3 * host_lu_bytes(unknowns, 2)),
+             *((('magnetostrictive_vibration: voltage-driven coil solves (host)', solves),) if solves else ()))
     return MemoryEstimate.from_items(host_items=items)
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Assembly, the bias Newton (a few real LUs), per frequency one or two complex LUs and solves."""
+    """Assembly, the bias Newton (a few real LUs), per frequency one or two complex LUs and solves (one more
+    right-hand side per voltage-driven coil)."""
     unknowns = _unknowns(settings_values, mesh)
     order = element_order(settings_values)
     items = (te.TimeItem('magnetostrictive_vibration: assembly', 'setup', 1.0, 'guess',
@@ -410,7 +467,8 @@ def _time_estimate(settings_values, mesh, context):
                           te.PythonCalls(_PYTHON_CALLS))),
              te.TimeItem('magnetostrictive_vibration: bias and small-signal LUs', 'solve', 3.0, 'guess',
                          (te.HostLU(unknowns, dimensions=2, complex=True, scale=3.0),
-                          te.HostSolve(unknowns, dimensions=2, complex=True, scale=3.0))))
+                          te.HostSolve(unknowns, dimensions=2, complex=True, rhs=1 + _voltage_driven_coils(context),
+                                       scale=3.0))))
     return te.TimeEstimate(items)
 
 
@@ -435,8 +493,9 @@ MAGNETOSTRICTIVE_VIBRATION = PhysicsType(
                 'response at frequency with eddy currents j omega sigma A, inertia, the mechanical loss factor and '
                 'Rayleigh damping, and two_tone_mixing products. frequency_response: one coupled solve per '
                 'frequency (coil impedance, blocked and motional impedance, probes). eigenfrequency: the undamped '
-                'coupled modes about the bias without eddy currents (the magnetic dofs condensed exactly). Not here: '
-                '3D, geometric nonlinearity, Maxwell stress in air, voltage-driven coils, magnetic hysteresis.',
+                'coupled modes about the bias without eddy currents, every coil open (the magnetic dofs condensed '
+                'exactly). Coils take a DC bias current and a small-signal current or voltage. Not here: 3D, geometric '
+                'nonlinearity, Maxwell stress in air, magnetic hysteresis.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

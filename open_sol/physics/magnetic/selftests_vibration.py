@@ -4,14 +4,16 @@ vibration_system.magnetostrictive_law): the driven tip response u(L) = u_static 
 E^B) and constant H (applied tangential field: E^H = E^B - g^2 / N), the coupled eigenfrequencies f_n = (2n - 1) /
 (4L) sqrt(E* / rho) at both and the Delta-E shift of E^H over a bias sweep, the two-tone mixing products against the
 static second-order perturbation of the same model (finite differences of the bias), and the symmetry of the mixing
-table under swapping the tones. No physics imports outside the checks."""
+table under swapping the tones. Two coils driven by voltages through resistances are checked against the 2 x 2 coil
+equations built from current-driven runs of the same model. No physics imports outside the checks."""
 import math
 
 import numpy as np
 
 from ...core.constants import MU0, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import cpu_defaults, float32_value, relative_error, scaled_worst_result
+from ...model.selftest_helpers import (cpu_defaults, float32_value, max_relative_error, relative_error,
+                                       scaled_worst_result)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
                            PhysicsSpec, StudySpec, SweepSpec)
 
@@ -49,6 +51,15 @@ _NEWTON_TOLERANCE = 1e-13      # bias solves of the mixing runs (their second di
 _SWAP_FACTORS = (0.45, 0.6)    # x _F1_NOMINAL: the dynamic tones of the swap runs (tone 2 at 30 deg)
 _SWAP_PHASE = 30.0             # deg
 _SWAP_TOLERANCE = 1e-9         # relative to each product's |u| / |B|: the same products assembled in the other order
+# ---- two coils wound on the inner and outer half of the rod's width, A = 0 on x_lo, y_lo a symmetry plane ----
+_COILS = ('inner', 'outer')
+_COIL_TURNS = (50.0, 30.0)
+_COIL_BIAS = 1.0               # A in each: B ~ 0.5 T
+_COIL_CURRENT = 0.01           # A, small-signal amplitude of the current-driven runs (the outer coil doubled in one)
+_COIL_VOLTAGES = (10.0, 5.0)   # V, the outer one at _SWAP_PHASE
+_COIL_RESISTANCES = (500.0, 800.0)     # Ohm, of the order of the coil reactances
+_COIL_FACTOR = 0.7             # x _F1_NOMINAL
+_COIL_TOLERANCE = 1e-7         # relative: the same discrete operators solved two ways (round-off only)
 
 
 # ---- specs ----
@@ -60,7 +71,10 @@ def _material(loss):
 
 def _magnetic_features(mode, axisymmetric, h_drive):
     """constant_b: A held on x_lo (planar; axisymmetric: the axis) and x_hi so that B_y = bias + drive uniformly;
-    constant_h: an applied H_x on y_lo / y_hi (natural x faces, the planar gauge anchored by the solver)."""
+    constant_h: an applied H_x on y_lo / y_hi (natural x faces, the planar gauge anchored by the solver); coils: A = 0
+    on x_lo only (coil features drive the rod)."""
+    if mode == 'coils':
+        return [FeatureSpec('ground', 'magnetic_insulation', ['x_lo'])]
     if mode == 'constant_b':
         scale = 0.5 * _WIDTH if axisymmetric else -_WIDTH   # axisymmetric A_phi = B r / 2, planar A_z = -B x
         features = [FeatureSpec('flux', 'magnetic_potential', ['x_hi'],
@@ -72,10 +86,11 @@ def _magnetic_features(mode, axisymmetric, h_drive):
 
 
 def _rod_spec(title, mode, study, axisymmetric=False, loss=_LOSS, extra=(), settings=None, h_bias=_H_BIAS,
-              h_drive=_H_DRIVE):
-    """The rod model (module constants); h_drive: the small-signal H_x of the constant-H bias feature (tone 'all')."""
+              h_drive=_H_DRIVE, base='roller', shapes=()):
+    """The rod model (module constants); h_drive: the small-signal H_x of the constant-H bias feature (tone 'all');
+    base: the feature type of y_lo; shapes: more geometry."""
     mechanical = [FeatureSpec('sides', 'roller', ['x_hi'] if axisymmetric else ['x_lo', 'x_hi']),
-                  FeatureSpec('base', 'roller', ['y_lo'])]
+                  FeatureSpec('base', base, ['y_lo'])]
     tip_x = 0.5 * _WIDTH
     physics_settings = {'discretization': 'quadratic', **(settings or {})}
     if axisymmetric:
@@ -83,7 +98,7 @@ def _rod_spec(title, mode, study, axisymmetric=False, loss=_LOSS, extra=(), sett
     return ModelSpec(
         title=f'Self-test: magnetostrictive rod, {title}', domain=DomainSpec(size_x=_WIDTH, size_y=_LENGTH),
         parameters=[ParameterSpec('H0', repr(float(h_bias)))],
-        geometry=[GeometrySpec('tip', 'point', {'x': tip_x, 'y': _LENGTH})],
+        geometry=[GeometrySpec('tip', 'point', {'x': tip_x, 'y': _LENGTH}), *shapes],
         materials=[_material(loss)],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=physics_settings,
                              features=[*mechanical, *_magnetic_features(mode, axisymmetric, h_drive), *extra])],
@@ -152,6 +167,33 @@ def _swap_specs():
             'swapped': _rod_spec('two-tone mixing, tones swapped', 'constant_h', stationary, h_drive=0.0, extra=[
                 *_tone_features(amplitudes[::-1], phases[::-1]),
                 FeatureSpec('mix', 'two_tone_mixing', ['tip'], {'frequency_1': high, 'frequency_2': low})])}
+
+
+def _coil_specs():
+    """Stationary runs of the two-coil rod on linear triangles, the inner coil tone_1 and the outer tone_2, response at
+    f = _COIL_FACTOR f1 plus a mixing table with both tones at one frequency (each tone row then has one coil driven):
+    'currents' (equal currents, table at f), 'currents_double' (outer current doubled, table at 2 f: the coil impedances
+    of the products), 'voltages' (table at f)."""
+    frequency = _COIL_FACTOR * _F1_NOMINAL
+    half = 0.5 * _WIDTH
+    shapes = [GeometrySpec(name, 'rectangle', {'x0': index * half, 'y0': 0.0, 'x1': (index + 1) * half, 'y1': _LENGTH})
+              for index, name in enumerate(_COILS)]
+    drives = {'currents': (frequency, [{'current': _COIL_CURRENT}, {'current': _COIL_CURRENT}]),
+              'currents_double': (2.0 * frequency, [{'current': _COIL_CURRENT}, {'current': 2.0 * _COIL_CURRENT}]),
+              'voltages': (frequency, [
+                  {'drive': 'voltage', 'voltage': voltage, 'resistance': resistance, 'phase': phase}
+                  for voltage, resistance, phase in zip(_COIL_VOLTAGES, _COIL_RESISTANCES, (0.0, _SWAP_PHASE))])}
+    specs = {}
+    for run, (mixing_frequency, params) in drives.items():
+        coils = [FeatureSpec(f'coil_{name}', 'vibration_coil', [name],
+                             {'turns': turns, 'current_bias': _COIL_BIAS, 'tone': f'tone_{index}', **drive})
+                 for index, (name, turns, drive) in enumerate(zip(_COILS, _COIL_TURNS, params), start=1)]
+        mixing = FeatureSpec('mix', 'two_tone_mixing', ['tip'], {'frequency_1': mixing_frequency,
+                                                                 'frequency_2': mixing_frequency})
+        specs[run] = _rod_spec(f'two coils, {run}', 'coils', StudySpec(type=STATIONARY_STUDY), base='symmetry',
+                               shapes=shapes, extra=[*coils, mixing, _tip_probe()],
+                               settings={'discretization': 'linear', 'frequency': frequency})
+    return specs
 
 
 # ---- bar theory of the law ----
@@ -328,6 +370,63 @@ def _check_swap(results_by_name):
     return scaled_worst_result(errors, tolerances)
 
 
+def _first_phasor(result, name):
+    return complex(result['series'][f'{name}_re'][0], result['series'][f'{name}_im'][0])
+
+
+def _check_coils(results_by_name):
+    """The voltage-driven run against (diag(R) + Z) I = V with Z (and Z_blocked, and the tip motion per coil current)
+    read off the two current-driven runs: with currents (I0, a I0), a = 1 and 2, coil 1 reports Z11 + a Z12 and coil 2
+    Z22 + Z12 / a. Mixing: the open-circuit product voltages are bilinear in the tone currents, e = 2 p0 q0 h11 + (p0 q1
+    + p1 q0) h12 + 2 p1 q1 h22 (sum; harmonic: half of it with q = p) of the 'currents' table, and drive the closed
+    loops: I = -(diag(R) + Z(2 f))^-1 e, V = -R I; no current at dc."""
+    names = [f'coil_{name}' for name in _COILS]
+    coils = {run: [results.result(_PHYSICS, name) for name in names] for run, results in results_by_name.items()}
+    tips = {run: _first_phasor(results.result(_PHYSICS, 'tip_u'), 'u_y') for run, results in results_by_name.items()}
+    tables = {run: _table(results.result(_PHYSICS, 'mix')) for run, results in results_by_name.items()}
+    matrices = {}
+    for quantity in ('impedance', 'impedance_blocked'):
+        equal, double = ([_first_phasor(coil, quantity) for coil in coils[run]]
+                         for run in ('currents', 'currents_double'))
+        mutual = double[0] - equal[0]
+        matrices[quantity] = np.array([[equal[0] - mutual, mutual], [mutual, equal[1] - mutual]])
+    resistances = np.diag(_COIL_RESISTANCES)
+    voltages = np.array(_COIL_VOLTAGES) * np.exp(1j * np.radians([0.0, _SWAP_PHASE]))
+    loops = resistances + matrices['impedance']
+    currents = np.linalg.solve(loops, voltages)
+    errors = {}
+    for index, (name, coil) in enumerate(zip(names, coils['voltages'])):
+        errors[f'{name} current'] = relative_error(_first_phasor(coil, 'current'), complex(currents[index]))
+        for quantity, matrix in matrices.items():
+            errors[f'{name} {quantity}'] = relative_error(_first_phasor(coil, quantity),
+                                                          complex((matrix @ currents)[index] / currents[index]))
+    per_outer = (tips['currents_double'] - tips['currents']) / _COIL_CURRENT
+    per_inner = tips['currents'] / _COIL_CURRENT - per_outer
+    errors['tip u_y'] = relative_error(tips['voltages'], complex(per_inner * currents[0] + per_outer * currents[1]))
+
+    def vector(run, product, quantity):
+        return np.array([_phasor(tables[run][product], f'{quantity}_{name}') for name in names])
+    tones = [np.linalg.solve(loops, voltages * unit) for unit in np.eye(2)]
+    product_impedance = np.stack([vector('currents_double', 'tone_1', 'voltage') / _COIL_CURRENT,
+                                  vector('currents_double', 'tone_2', 'voltage') / (2.0 * _COIL_CURRENT)], axis=1)
+    h11, h22, h12 = (vector('currents', product, 'voltage') for product in ('harmonic_1', 'harmonic_2', 'sum'))
+
+    def product_current(first, second):
+        p, q = first / _COIL_CURRENT, second / _COIL_CURRENT
+        voltage = 2.0 * p[0] * q[0] * h11 + (p[0] * q[1] + p[1] * q[0]) * h12 + 2.0 * p[1] * q[1] * h22
+        return -np.linalg.solve(resistances + product_impedance, voltage)
+    expected = {'tone_1': tones[0], 'tone_2': tones[1], 'sum': product_current(*tones),
+                'harmonic_1': 0.5 * product_current(tones[0], tones[0])}
+    for product, reference in expected.items():
+        errors[f'{product} currents'] = max_relative_error(vector('voltages', product, 'current'), reference)
+    errors['sum voltages'] = max_relative_error(vector('voltages', 'sum', 'voltage'), -resistances @ expected['sum'])
+    errors['dc current'] = float(np.max(np.abs(vector('voltages', 'dc', 'current'))) / np.max(np.abs(expected['sum'])))
+    return scaled_worst_result(errors, dict.fromkeys(errors, _COIL_TOLERANCE),
+                               impedance=[str(value) for value in matrices['impedance'].ravel()],
+                               currents=[str(value) for value in currents],
+                               sum_currents=[str(value) for value in expected['sum']])
+
+
 VIBRATION_CASES = (
     SelfTestCase(
         name='magnetostrictive_rod_driven',
@@ -372,4 +471,17 @@ VIBRATION_CASES = (
                     'difference and dc stay, for the u_x, u_y, B_x, B_y phasors at the tip (relative '
                     f"{_SWAP_TOLERANCE:g} of each product's |u| or |B|) and the product frequencies.",
         specs=_swap_specs, check=_check_swap),
+    SelfTestCase(
+        name='magnetostrictive_rod_voltage_coils',
+        label='Magnetostrictive vibration: two voltage-driven coils vs the coil equations of current-driven runs',
+        description=f'Rod with two coils ({_COIL_TURNS[0]:g} and {_COIL_TURNS[1]:g} turns on the inner and outer half '
+                    f'of its width, {_COIL_BIAS:g} A bias each, A = 0 on x_lo, a symmetry plane on y_lo: the coils '
+                    f'count their images) at {_COIL_FACTOR:g} x the first resonance, linear triangles. Two '
+                    'current-driven runs give the 2 x 2 impedance matrix Z (free and blocked), the tip motion per '
+                    f'ampere and the open-circuit mixing voltages; the run with sources of {_COIL_VOLTAGES[0]:g} and '
+                    f'{_COIL_VOLTAGES[1]:g} V behind {_COIL_RESISTANCES[0]:g} and {_COIL_RESISTANCES[1]:g} Ohm must '
+                    'then carry I = (R + Z)^-1 V, report the same impedances, move the tip accordingly and carry the '
+                    'product currents -(R + Z(2 f))^-1 e of its closed loops (none at dc): relative '
+                    f'{_COIL_TOLERANCE:g}, round-off only.',
+        specs=_coil_specs, check=_check_coils),
 )

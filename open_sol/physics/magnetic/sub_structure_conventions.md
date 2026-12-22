@@ -1217,9 +1217,20 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Mixing: law.second_order is the raw bilinear third derivative; the solver applies 1/2 (sum, difference) and 1/4
   (harmonics, dc). The difference product conjugates the LOWER tone (f1 >= f2: 1/2 R''[x1, x2*]) so the phasor is that
   of |f1 - f2| either way (selftest magnetostrictive_rod_mixing_swap). Products are solved with every drive and held
-  value at 0: current-driven coils carry no product current, so their product voltages are open-circuit values.
-- Coil impedance V / I has no winding resistance; motional = impedance - impedance_blocked (u held at 0, a second
-  factorisation per frequency: setting blocked_impedance).
+  value at 0: current-driven coils carry no product current, so their product voltages are open-circuit values;
+  voltage-driven coils are loops closed through their resistance and do carry it (table columns current_<coil>). At
+  omega = 0 (dc, or the difference of equal tones) `_solve_harmonic` takes their current as 0, also at R = 0.
+- Voltage-driven coils (`drive` 'voltage'; the bias is always `current_bias`): V = R I + j omega m (l . A), V, R and Z
+  of the unfolded coil, so m multiplies l . A and never the load I l. The currents are eliminated on the factor of K
+  (all right-hand sides in one `solve_host_block`; why no border: module header), so K, its CSR pattern and its
+  row scale never see a coil. A voltage-driven coil is closed in EVERY harmonic solve with omega > 0, at V = 0 for the
+  tones it does not belong to; only a current-driven coil at 0 A is an open pick-up. Eigenfrequencies leave every coil
+  open (validation warns). `_solve_harmonic` returns (x, currents): a new caller passes the source voltages of
+  `_drive`, or None to leave those coils open.
+- Coil impedance = induced voltage / I without any resistance, for both drives (a voltage source sees R + Z); NaN when
+  the coil's own drive is 0 (V = 0 would give -R). Motional = impedance - impedance_blocked: u held at 0, a second
+  factorisation per frequency (setting blocked_impedance), its coils loaded with the currents solved in the free run
+  (no second elimination), so Z_blocked with several coils does not depend on the drive kind either.
 
 ## Infinite elements (`infinite_elements.py` feature, `fem/infinite_elements.py` map)
 - `infinite_elements.py` holds the magnetic texts, the external-field centring rule (every layer kind centred on the

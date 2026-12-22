@@ -2,17 +2,24 @@
 magnetostrictive structure about a static magnetic bias. One monolithic (u, A) system (vibration_system.py): Newton
 on the coupled static problem (the bias: coil currents, applied fields and potentials, tractions; magnetostriction both
 ways through the material law), then the linearised operator about that state at frequency f with eddy currents j
-omega sigma A, inertia -omega^2 rho, the mechanical loss factor and Rayleigh damping; bias-dependent eigenfrequencies of
-the coupled pencil (magnetic dofs condensed by the solve, shift-invert ARPACK); two-tone mixing (the second-order
-source of the law's third derivatives solved at f1 + f2, |f1 - f2|, 2 f1, 2 f2 and DC). Studies: stationary (bias, the
-first-order response at the frequency setting, mixing), frequency_response (one solve per frequency), eigenfrequency.
+omega sigma A, inertia -omega^2 rho, the mechanical loss factor and Rayleigh damping, its coils driven by a current or
+by a voltage through a series resistance; bias-dependent eigenfrequencies of the coupled pencil (magnetic dofs condensed
+by the solve, shift-invert ARPACK); two-tone mixing (the second-order source of the law's third derivatives solved at
+f1 + f2, |f1 - f2|, 2 f1, 2 f2 and DC). Studies: stationary (bias, the first-order response at the frequency setting,
+mixing), frequency_response (one solve per frequency), eigenfrequency.
 Host numpy / scipy, factors through the 'linear' sparse_direct role."""
 # Phasors: exp(+j omega t), physical = Re(X e^{j omega t}). Second order of R(x0 + dx) = K dx + 1/2 R''[dx, dx] with
 # dx = Re(x1 e^{j w1 t}) + Re(x2 e^{j w2 t}): source phasors 1/2 R''[x1, x2] at w1 + w2, 1/2 R''[x1, x2*] at w1 - w2,
 # 1/4 R''[x1, x1] at 2 w1 and the static 1/4 (R''[x1, x1*] + R''[x2, x2*]); each product solves K(w_s) x_s = -source
-# with every drive and held value at 0 (current-driven coils carry no product current: their product voltage is open
-# circuit). Included: the law's material nonlinearity only (no geometric nonlinearity, no Maxwell stress of the field
-# in air, no eddy-current or inertia nonlinearity: those terms are linear in this model).
+# with every drive and held value at 0: a current-driven coil carries no product current (its product voltage is open
+# circuit), a voltage-driven one is a loop closed through its resistance and does. Included: the law's material
+# nonlinearity only (no geometric nonlinearity, no Maxwell stress of the field in air, no eddy-current or inertia
+# nonlinearity: those terms are linear in this model).
+# Voltage-driven coils: V = R I + j omega m (l . A) of the unfolded coil (m mirror_factor, l linkage), I unknown and
+# entering the A rows as I l. The currents are eliminated (_solve_harmonic): K [x0, Y] = [load, l_k] in one block solve
+# on the factor K has anyway, then the small dense S I = V - j omega m l . A0, S = diag(R) + j omega m l^T Y. A bordered
+# system would add rows dense over each coil, break the one CSR pattern its parts and refreshed factors share, and carry
+# a zero diagonal at R = 0 that the 1 / sqrt|diag| row scaling cannot take.
 import math
 import time
 from dataclasses import dataclass
@@ -31,6 +38,8 @@ from .vibration_system import LinearMagnetoelasticLaw, VibrationSystem, magnetos
 
 TYPE_NAME = 'magnetostrictive_vibration'
 DISCRETIZATIONS = {'linear': 1, 'quadratic': 2}
+COIL_DRIVES = ('current', 'voltage')     # small-signal drive of a coil (its DC bias is always a current)
+SINGULAR_COILS = 1e-12          # the equilibrated coil equations are singular below this smallest singular value
 TONES = ('all', 'tone_1', 'tone_2')     # drive feature param 'tone': which mixing tone a small-signal drive belongs to
 PROBE_QUANTITIES = ('u_x', 'u_y', 'velocity_x', 'velocity_y', 'B_x', 'B_y', 'A')
 PROBE_UNITS = {'u_x': 'm', 'u_y': 'm', 'velocity_x': 'm/s', 'velocity_y': 'm/s', 'B_x': 'T', 'B_y': 'T', 'A': 'T m'}
@@ -87,9 +96,12 @@ _NODAL_FIELDS = {'u_x': (0, 'real'), 'u_y': (1, 'real'), 'u_x_im': (0, 'imag'), 
 
 @dataclass(eq=False)
 class VibrationCoil:
-    """A stranded coil: window element mask, turns, x-y (r-z) area [m^2], DC bias current and small-signal phasor
-    [A], tone, the scalar-dof linkage vector g (int N turns / area dV: flux linkage = g . A, load = I g), mirror_factor
-    (2 per model mirror plane it reaches: its image in series) and the harmonic record of Z, Z_blocked, Z_motional."""
+    """A stranded coil: window element mask, turns, x-y (r-z) area [m^2], DC bias current and small-signal drive
+    phasor (drive 'current': current [A]; 'voltage': voltage [V] behind the series resistance [Ohm], both of the
+    unfolded coil, current unused), tone, the scalar-dof linkage vector g (int N turns / area dV: flux linkage = g . A,
+    load = I g), mirror_factor (2 per model mirror plane it reaches: its image in series), the harmonic record of Z,
+    Z_blocked, Z_motional and, voltage-driven, its position among the voltage-driven coils and the record of its
+    solved current."""
     name: str
     elements: np.ndarray
     turns: float
@@ -97,10 +109,19 @@ class VibrationCoil:
     current_bias: float
     current: complex
     tone: str
+    drive: str = 'current'
+    voltage: complex = 0j
+    resistance: float = 0.0
     linkage: np.ndarray = None
     mirror_factor: float = 1.0
     record: HarmonicProbeRecord = None
     bias_flux_linkage: float = math.nan
+    loop: int = None
+    current_record: HarmonicProbeRecord = None
+
+    @property
+    def driven(self) -> bool:
+        return (self.voltage if self.drive == 'voltage' else self.current) != 0.0
 
 
 @dataclass(eq=False)
@@ -206,6 +227,7 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
         self._load_ac = np.zeros((len(TONES), n), dtype=np.complex128)
         self._magnetic_held = False      # a feature holds A somewhere (gauge of the planar A)
         self.coils = []
+        self._voltage_coils = []         # the coils of drive 'voltage' (VibrationCoil.loop indexes them)
         self.probes = []
         self.bias_probes = []
         self.mixings = []
@@ -351,15 +373,31 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
         this physics' symmetry faces (checked at finalize); coils reaching one count their image in series."""
         self.mirror_faces = dict(faces)
 
-    def add_coil(self, name, element_mask, turns, current_bias, current, phase_deg, tone='all') -> VibrationCoil:
+    def add_coil(self, name, element_mask, turns, current_bias, current, phase_deg, tone='all', drive='current',
+                 voltage=0.0, resistance=0.0) -> VibrationCoil:
+        """A coil; drive 'current' prescribes `current` (voltage and resistance unused), 'voltage' the source `voltage`
+        in series with `resistance` (current unused)."""
         self._check_tone(tone)
+        if drive not in COIL_DRIVES:
+            raise ValueError(f"{self._label()}: coil '{name}': drive must be one of {', '.join(COIL_DRIVES)}, got "
+                             f'{drive!r}')
         mask = np.asarray(element_mask, dtype=bool).reshape(-1) & self._window
         if not (math.isfinite(float(turns)) and float(turns) > 0.0):
             raise ValueError(f"{self._label()}: coil '{name}' needs turns > 0, got {turns!r}")
-        phasor = complex(float(current) * np.exp(1j * math.radians(float(phase_deg))))
-        coil = VibrationCoil(name, mask, float(turns), 0.0, float(current_bias), phasor, tone,
+        phase = np.exp(1j * math.radians(float(phase_deg)))
+        by_voltage = drive == 'voltage'
+        if by_voltage and not (math.isfinite(float(resistance)) and float(resistance) >= 0.0):
+            raise ValueError(f"{self._label()}: coil '{name}' needs a finite resistance >= 0, got {resistance!r}")
+        coil = VibrationCoil(name, mask, float(turns), 0.0, float(current_bias),
+                             0j if by_voltage else complex(float(current) * phase), tone, drive,
+                             complex(float(voltage) * phase) if by_voltage else 0j,
+                             float(resistance) if by_voltage else 0.0,
                              record=HarmonicProbeRecord(('impedance', 'impedance_blocked', 'motional_impedance'),
                                                         unit='Ohm', label=f'{name} impedance'))
+        if by_voltage:
+            coil.loop = len(self._voltage_coils)
+            coil.current_record = HarmonicProbeRecord('current', unit='A', label=f'{name} current')
+            self._voltage_coils.append(coil)
         self.coils.append(coil)
         self._invalidate_bias()
         return coil
@@ -629,9 +667,12 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
             coefficients = (1.0, 0.0, 1.0, 1.0, 0.0, 0.0)
         return _combine(matrices, coefficients)
 
-    def _solve_harmonic(self, omega, load, held_values, blocked=False):
-        """Complex system vector of K(omega) x = load with x = held_values on the held indices; blocked: u held at 0
-        (the magnetic block alone, for the blocked impedance)."""
+    def _solve_harmonic(self, omega, load, held_values, voltages=None, blocked=False):
+        """(complex system vector, currents [A] of the voltage-driven coils) of K(omega) x = load + sum_k I_k l_k with x
+        = held_values on the held indices and the coil equations of the source phasors voltages [V] (module header);
+        voltages None: those coils open (I = 0). omega = 0: I = 0, the steady state of a loop with R > 0 and no DC
+        source; at R = 0 the current of a static state is undetermined and taken as 0 too. blocked: u held at 0 (the
+        magnetic block alone, for the blocked impedance)."""
         import scipy.sparse
         free, held = self._operator[0], self._operator[1]
         K_ff = self._operator_at(omega, 0)
@@ -656,40 +697,92 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
             self._blocked_factor = factor
         else:
             self._factor = factor
-        solution = np.asarray(factor.solve_host(rhs.astype(np.complex128)), dtype=np.complex128)
+        rhs = rhs.astype(np.complex128)
+        unknowns = free[keep]
+        currents = np.zeros(len(self._voltage_coils), dtype=np.complex128)
         x = np.array(held_values, dtype=np.complex128)
-        x[free[keep]] = solution
         if blocked:
             x[free[free < 2 * self.system.n_scalar]] = 0.0
+        if voltages is None or omega == 0.0 or not self._voltage_coils:
+            x[unknowns] = np.asarray(factor.solve_host(rhs), dtype=np.complex128)
+        else:
+            linkages = self._linkage_columns(unknowns)
+            solutions = np.asarray(factor.solve_host_block(np.column_stack([rhs, linkages])), dtype=np.complex128)
+            x[unknowns] = solutions[:, 0]
+            currents = self._loop_currents(omega, voltages, linkages, solutions[:, 1:], x)
+            x[unknowns] += solutions[:, 1:] @ currents
         self.n_harmonic_solves += 1
-        return x
+        return x, currents
+
+    def _linkage_columns(self, unknowns) -> np.ndarray:
+        """(n, k) linkage vectors of the voltage-driven coils on the system indices `unknowns` (0 on the u rows)."""
+        scalar = unknowns - 2 * self.system.n_scalar
+        rows = np.flatnonzero(scalar >= 0)
+        columns = np.zeros((unknowns.size, len(self._voltage_coils)))
+        for coil in self._voltage_coils:
+            columns[rows, coil.loop] = coil.linkage[scalar[rows]]
+        return columns
+
+    def _loop_currents(self, omega, voltages, linkages, responses, open_state) -> np.ndarray:
+        """(k,) currents of the voltage-driven coils: S I = V - j omega m l . A of open_state (every such coil open),
+        S = diag(R) + j omega m l^T Y, responses Y = K^-1 l. S is judged and solved scaled by the sizes its diagonal
+        would have without cancellation; ValueError when it is singular."""
+        coils = self._voltage_coils
+        weights = omega * np.array([coil.mirror_factor for coil in coils])
+        resistances = np.array([coil.resistance for coil in coils])
+        sizes = resistances + weights * np.einsum('nk,nk->k', np.abs(linkages), np.abs(responses))
+        names = ', '.join(f"'{coil.name}'" for coil in coils)
+        message = (f'{self._label()}: V = R I + j omega (flux linkage) does not determine the currents of the '
+                   f'voltage-driven coil(s) {names} at {omega / (2.0 * math.pi):.6g} Hz. A coil with resistance 0 '
+                   'needs an impedance of its own: not A held over its whole section, not two such coils on the same '
+                   'region, not a lossless series resonance. Set resistance > 0')
+        if not np.all(sizes > 0.0):
+            raise ValueError(message)
+        scale = 1.0 / np.sqrt(sizes)
+        matrix = np.diag(resistances) + 1j * weights[:, None] * (linkages.T @ responses)
+        matrix = scale[:, None] * matrix * scale
+        if not np.linalg.svd(matrix, compute_uv=False)[-1] > SINGULAR_COILS:
+            raise ValueError(message)
+        induced = np.array([self._coil_voltage(coil, open_state, omega) for coil in coils])
+        return scale * np.linalg.solve(matrix, scale * (np.asarray(voltages) - induced))
 
     def _drive(self, tones):
-        """(load, held values) of the small-signal drives of the tones (indices into TONES)."""
-        return (self._load_ac[list(tones)].sum(axis=0), self._held_ac[list(tones)].sum(axis=0))
+        """(load, held values, source voltages of the voltage-driven coils) of the small-signal drives of the tones
+        (indices into TONES); a coil of another tone keeps its loop closed at V = 0."""
+        voltages = np.array([coil.voltage if TONES.index(coil.tone) in tones else 0j for coil in self._voltage_coils],
+                            dtype=np.complex128)
+        return (self._load_ac[list(tones)].sum(axis=0), self._held_ac[list(tones)].sum(axis=0), voltages)
 
     def _coil_voltage(self, coil, x, omega) -> complex:
+        """Induced voltage j omega m l . A of the unfolded coil (no resistance: V_source = R I + this)."""
         a = x[self.system.a_index(np.arange(self.system.n_scalar))]
         return complex(1j * omega * coil.mirror_factor * (coil.linkage @ a))
 
     def solve_response(self, frequency) -> np.ndarray:
         """First-order response to every small-signal drive at frequency [Hz] (> 0): shown, probes and coil records
-        (Z = V / I of the unfolded coil, Z_blocked with u held at 0, Z_motional = Z - Z_blocked)."""
+        (Z = induced voltage / I of the unfolded coil, Z_blocked with u held at 0 and the same coil currents, Z_motional
+        = Z - Z_blocked; a voltage-driven coil with its solved I, also recorded): Z does not depend on the drive."""
         frequency = float(frequency)
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'{self._label()}: a small-signal solve needs a frequency > 0 Hz, got {frequency!r}')
         self._ensure_bias()
         omega = 2.0 * math.pi * frequency
-        load, held = self._drive(range(len(TONES)))
-        x = self._solve_harmonic(omega, load, held)
+        load, held, voltages = self._drive(range(len(TONES)))
+        x, loop_currents = self._solve_harmonic(omega, load, held, voltages)
         blocked = None
-        if self.blocked_impedance and any(coil.current != 0.0 for coil in self.coils):
-            blocked = self._solve_harmonic(omega, load, held, blocked=True)
+        if self.blocked_impedance and any(coil.driven for coil in self.coils):
+            # the solved currents as loads: every coil carries the current of x, whatever drives it
+            a = self.system.a_index(np.arange(self.system.n_scalar))
+            for coil in self._voltage_coils:
+                load[a] += loop_currents[coil.loop] * coil.linkage
+            blocked, _ = self._solve_harmonic(omega, load, held, blocked=True)
         for coil in self.coils:
-            if coil.current == 0.0:
+            current = coil.current if coil.loop is None else complex(loop_currents[coil.loop])
+            if coil.current_record is not None:
+                coil.current_record.record(frequency, current)
+            if not coil.driven or current == 0.0:   # V = 0 through R: V_induced / I = -R, no property of the coil
                 values = {name: complex(math.nan, math.nan) for name in coil.record.components}
             else:
-                current = coil.current
                 impedance = self._coil_voltage(coil, x, omega) / current
                 blocked_impedance = (self._coil_voltage(coil, blocked, omega) / current if blocked is not None
                                      else complex(math.nan, math.nan))
@@ -712,6 +805,8 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
     def reset_frequency_response(self):
         for coil in self.coils:
             coil.record.clear()
+            if coil.current_record is not None:
+                coil.current_record.clear()
         for probe in self.probes:
             probe.record.clear()
 
@@ -736,22 +831,23 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
     # --- two-tone mixing -----------------------------------------------------------
     def solve_mixing(self, mixing) -> list:
         """First-order states of tone 1 ('all' + 'tone_1' drives at frequency_1) and tone 2, the second-order
-        products (module header) solved on K(omega_s); rows [product, frequency, u_x, u_y, B_x, B_y re / im at the
-        node, coil voltages re / im]."""
+        products (module header) solved on K(omega_s) with every voltage source at 0; rows [product, frequency, u_x,
+        u_y, B_x, B_y re / im at the node, per coil its induced voltage and, voltage-driven, its current re / im]."""
         self._ensure_bias()
         f1, f2 = mixing.frequency_1, mixing.frequency_2
         w1, w2 = 2.0 * math.pi * f1, 2.0 * math.pi * f2
-        x1 = self._solve_harmonic(w1, *self._drive((0, 1)))
-        x2 = self._solve_harmonic(w2, *self._drive((0, 2)))
+        x1, currents1 = self._solve_harmonic(w1, *self._drive((0, 1)))
+        x2, currents2 = self._solve_harmonic(w2, *self._drive((0, 2)))
         bias = self._bias
         source = self.system.second_order_source
         zero = np.zeros(self.system.n_unknowns, dtype=np.complex128)
+        no_voltages = np.zeros(len(self._voltage_coils), dtype=np.complex128)
         if f1 >= f2:
             difference = 0.5 * source(bias, x1, np.conj(x2))
         else:
             difference = 0.5 * source(bias, x2, np.conj(x1))
         products = {
-            'tone_1': (f1, x1), 'tone_2': (f2, x2),
+            'tone_1': (f1, (x1, currents1)), 'tone_2': (f2, (x2, currents2)),
             'sum': (f1 + f2, -0.5 * source(bias, x1, x2)),
             'difference': (abs(f1 - f2), -difference),
             'harmonic_1': (2.0 * f1, -0.25 * source(bias, x1, x1)),
@@ -763,9 +859,9 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
         for product in MIXING_PRODUCTS:
             frequency, value = products[product]
             if product in ('tone_1', 'tone_2'):
-                x = value
+                x, currents = value
             else:
-                x = self._solve_harmonic(2.0 * math.pi * frequency, value, zero)
+                x, currents = self._solve_harmonic(2.0 * math.pi * frequency, value, zero, no_voltages)
                 self.n_mixing_solves += 1
             node = self.system.node_values(x, mixing.node)
             row = [product, frequency]
@@ -774,6 +870,8 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
             for coil in self.coils:
                 voltage = self._coil_voltage(coil, x, 2.0 * math.pi * frequency)
                 row += [voltage.real, voltage.imag]
+                if coil.loop is not None:
+                    row += [float(currents[coil.loop].real), float(currents[coil.loop].imag)]
             rows.append(row)
         mixing.rows = rows
         return rows
@@ -787,14 +885,17 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
         for coil in self.coils:
             columns += [f'voltage_{coil.name}_re', f'voltage_{coil.name}_im']
             units += ['V', 'V']
+            if coil.loop is not None:
+                columns += [f'current_{coil.name}_re', f'current_{coil.name}_im']
+                units += ['A', 'A']
         return columns, units
 
     # --- eigenfrequencies ------------------------------------------------------------
     def solve_eigenfrequencies(self, n_resonances):
         """Undamped coupled modes nearest target_frequency: (K - omega^2 M) x = 0 about the bias without eddy currents
-        and losses; ARPACK shift-invert on the mechanical unknowns, each operator application one solve of the full
-        (u, A) pencil K - sigma M with the A rows' right-hand side 0 (the magnetic dofs condensed exactly). Mode 1
-        shown."""
+        and losses, every coil open (also a voltage-driven one); ARPACK shift-invert on the mechanical unknowns, each
+        operator application one solve of the full (u, A) pencil K - sigma M with the A rows' right-hand side 0 (the
+        magnetic dofs condensed exactly). Mode 1 shown."""
         import scipy.sparse
         import scipy.sparse.linalg
 
