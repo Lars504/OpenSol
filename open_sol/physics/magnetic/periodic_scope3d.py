@@ -11,7 +11,8 @@ class Refusal:
     """One refused modelling choice. subject / instead: what it is and what to do instead (error text); built(solver) ->
     truthy when the built MagneticTransientFEMPhysics3D has it. On the spec it is any of the feature types `features`
     (with `param` = (name, value) only features with that raw value), the material property `material` set to anything
-    but 0 / None, or the physics setting `setting` switched on."""
+    but 0 / None, or the physics setting `setting` switched on. A device driven by an external circuit does not read its
+    waveform (definition_periodic3d skips it there)."""
     subject: str
     built: Callable
     instead: str = 'run the time-dependent study (a harmonic_analysis can stop it at the steady state)'
@@ -31,12 +32,6 @@ PERIODIC_3D_REFUSALS = (
     Refusal('a nonlinear magnet (magnet_coercivity)', lambda solver: solver._magnet is not None,
             material='magnet_coercivity',
             instead='use a linear remanence (remanence_x / _y / _z), or run the time-dependent study'),
-    Refusal('an external circuit',
-            lambda solver: solver.circuit is not None or any(item.drive == 'circuit'
-                                                             for item in (*solver.coils, *solver.conductors)),
-            features=('external_circuit', 'circuit_probe'),
-            instead="drive the coils and solid conductors by a current or voltage waveform ('sum_of_sines' with the "
-                    'harmonics of a PWM voltage), or run the time-dependent study'),
     Refusal('a moving conductor', lambda solver: solver.moving, features=('moving_conductor',)),
     Refusal('a sliding interface', lambda solver: solver._sliding is not None, features=('sliding_interface',)),
     Refusal('an infinite-element layer', lambda solver: solver._infinite is not None, features=('infinite_elements',),
@@ -58,7 +53,7 @@ PERIODIC_3D_REFUSALS = (
     Refusal('a per-step recorder (machine outputs, force series)', lambda solver: solver.step_recorders,
             features=('machine_outputs', 'machine_series')),   # force_calculation: body_force refuses the study itself
     Refusal("an 'expression' waveform",
-            lambda solver: any(item.waveform.kind == 'expression'
+            lambda solver: any(item.waveform.kind == 'expression' and getattr(item, 'drive', '') != 'circuit'
                                for item in (*solver.coils, *solver.conductors, *solver.boundaries,
                                             *solver.external_fields)),
             features=('coil', 'solid_conductor', 'magnetic_field', 'external_field'), param=('waveform', 'expression'),

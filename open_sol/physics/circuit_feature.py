@@ -339,7 +339,7 @@ def external_circuit_feature(device_feature_types, grids, *, analyses) -> Featur
                      "X1.R2 / X1.n3) and the 'newton_iterations' (circuit Newton iterations of the step) and "
                      "'coupled_solves' (field solves coupled to the circuit in the step) series; a circuit_probe "
                      "feature (transient physics) gives one of them as a 'timeseries' for derived values and "
-                     'analytic curves. In the periodic_steady_state study of magnetic_fields_transient (harmonic '
+                     'analytic curves. In the periodic_steady_state study of magnetic_fields_transient(_3d) (harmonic '
                      'balance with the field) the table holds the values at the end of the period and the series one '
                      'period (t = 0 .. T); with D / S / M / Q elements also the period means [W] average_power per '
                      'element row, source_power, resistor_loss, device_loss, field_power (the coils) and '

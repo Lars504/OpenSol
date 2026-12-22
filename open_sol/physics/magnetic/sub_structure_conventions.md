@@ -1111,20 +1111,30 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   B / H come from the band amplitudes (`_band_field_harmonics`, `flux_of_amplitudes`), not from the FEM.
 
 ## Periodic steady state of magnetic_fields_transient_3d (periodic_fem3d.py, periodic_scope3d.py)
-- `PeriodicSteadyState3D` subclasses the 2D class for its Newton-Krylov driver only (`_solve`, line search, tolerances,
-  counters) and overrides everything that knows the element: a change of the 2D driver reaches 3D, and a new driver
-  attribute (`devices`, `band`, `magnets`, ...) needs its off value in `PeriodicSteadyState3D._bind_drives`.
+- `PeriodicSteadyState3D` subclasses the 2D class for its Newton-Krylov driver (`_solve`, line search, tolerances,
+  counters) and circuit rows and overrides all that knows the element: a change of the 2D driver reaches 3D, a new
+  driver attribute (`band`, `magnets`, ...) needs its off value in `PeriodicSteadyState3D._bind_drives`.
 - The solver attribute is `_steady_state` (`_periodic` is the periodic-tie data of `NedelecMagnetics3D`).
 - Refusals: the one table `periodic_scope3d.PERIODIC_3D_REFUSALS`, read by validation (`definition_periodic3d`) and by
   the backstop (`_refuse`). An extension drops its entry there and in the study's description.
-- Unknowns per order: free edge dofs (class roots beside periodic ties), the drive w of every current-driven solid
-  conductor (the driver's border, V_0 = w_0, V_k = j k omega0 w_k), then the voltage-driven coils' currents of the
-  DRAWN winding as the driver's circuit rows [V]. A winding without resistance has no dc current: refused when order 0
+- Unknowns per order: free edge dofs (class roots beside periodic ties), the drive w of every current- or circuit-driven
+  solid conductor (the driver's border, V_0 = w_0, V_k = j k omega0 w_k), then the driver's circuit rows: the
+  voltage-driven coils' currents of the DRAWN winding (rows in V), then the external circuit's MNA unknowns or, with
+  D / S / M / Q, one emf per port. A voltage-driven winding without resistance has no dc current: refused when order 0
   is kept.
+- Ports are one list, `port_items` = voltage-driven coils, then the X elements in netlist order (coils and conductors),
+  with one array each of loads, border shares 1 / current_factor, series and voltage factors: the factors are those of
+  the solver's `circuit_ports` (unfolded current, coil V x mirror_factor, conductor V x voltage_factor); change both
+  together. A conductor port has no load of its own: its current enters its border row, its voltage is the border
+  unknown, also at dc (a coil's dc voltage is only m R I). `_circuit_rows`, `_circuit_schur` and `_emf_rows` of the 2D
+  class run on these arrays.
+- With circuit devices the voltage-driven coils stay unknowns beside the emfs: Z_inf is the circuit ports' impedance
+  with those coils eliminated, `closure` is 0 on them, and their rows have the opposite sign of the linear case (V_p -
+  V / m, as the emf rows). `replace()` of a state loses `rest_weight` (no dataclass field).
 - Solid conductors keep the 3D sign, field rows + V c and I = G_c V + c . dA/dt (2D: rows - v coupling, border G v -
-  rates . coupling - I): never copy a border line between the two classes. Everything is the DRAWN part's; only drives,
-  `_signal_harmonics` and `scalars` see current_factor / voltage_factor. The dc border row holds no A (I_0 = G_c V_0),
-  so it is solved before the field and the dc factor stays real and unbordered.
+  rates . coupling - I): never copy a border line between the two classes. Everything is the DRAWN part's; only ports,
+  drives, `_signal_harmonics` and `scalars` see current_factor / voltage_factor. The dc border row holds no A (I_0 =
+  G_c V_0), so it is solved before the field and the dc factor stays real and unbordered.
 - Periodic ties: residual and Jacobian on all dofs, `_restrict` / `_prolong` once. The 3D `_prolong` multiplies by P (at
   degree 2 a row of P may hold two entries); the 2D column / sign form is wrong there.
 - The dc order needs no anchor (unlike 2D `_check_dc`): the time steps' own gauge mass is in every order, K + M_alpha is
@@ -2639,7 +2649,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `selftests_periodic3d.py` (definition_transient3d): the linear case compares V / I and loss / |I|^2 with
   magnetic_fields_ac_3d (free of the drive phase) at `_QUIET_GAUGE`, the two types scaling the gauge term
   differently; in the saturating layer H is uniform, so the B-H loop's samples, not a truncated Fourier series of
-  B(H0 sin), are exact.
+  B(H0 sin), are exact. The circuit case needs no second formulation: the busbar's Z_k come from its current-driven run,
+  the switched one keeps a constant Thevenin resistance (complementary switches), so it shares the PULSE run's phasors.
 - Case sizes: a 1D layout (symmetry or PMC faces across it) keeps its transverse extent at two element rows (every
   column carries the same discrete solution; totals scale with that extent); a run whose field is exact in its
   elements (a thin feature in air, a homogenized region, a uniform field) or a check that holds on any mesh (sector vs

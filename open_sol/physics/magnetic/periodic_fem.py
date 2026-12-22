@@ -144,6 +144,22 @@ MAGNITUDE_SAMPLES = 1024    # least samples per period of a probed |B| / |J| (ki
 _BAND_FIELDS = ('B_x', 'B_y', 'H_x', 'H_y', 'B_abs')   # PeriodicBand.fields columns (B_abs: of the first two)
 
 
+def circuit_port_items(circuit, candidates, kind, label) -> list:
+    """The circuit-driven devices of `candidates` (coils, in 3D solid conductors too; `kind`: their name in the texts)
+    in the order of the circuit's field ports (CircuitSystem.port_names); ValueError unless the X elements and they
+    name each other one to one."""
+    names = list(circuit.system.port_names)
+    items = {item.name: item for item in candidates if item.drive == 'circuit'}
+    if len(set(names)) != len(names):
+        raise ValueError(f"{label}: external circuit '{circuit.label}' names one {kind} by two X elements")
+    missing, extra = sorted(set(names) - set(items)), sorted(set(items) - set(names))
+    if missing or extra:
+        raise ValueError(f"{label}: the X elements of external circuit '{circuit.label}' name "
+                         f"{', '.join(missing) or '-'} but no circuit-driven {kind} has that name; "
+                         f"circuit-driven {kind}(s) {', '.join(extra) or '-'} are named by no X element")
+    return [items[name] for name in names]
+
+
 def magnitude_harmonics(components) -> tuple:
     """(orders, their harmonics) of |v(t)| from the samples (n_time, components) of v over one period: all orders below
     n_time / 2, since a magnitude has a mean and even orders even where v keeps odd ones only."""
@@ -431,24 +447,16 @@ class PeriodicSteadyState:
         self.n_circuit = 0
         if circuit is not None:
             system = circuit.system
-            names = list(system.port_names)
-            coils = {coil.name: coil for coil in solver.coils if coil.drive == 'circuit'}
-            if len(set(names)) != len(names):
-                raise ValueError(f"{label}: external circuit '{circuit.label}' names one coil by two X elements")
-            missing, extra = sorted(set(names) - set(coils)), sorted(set(coils) - set(names))
-            if missing or extra:
-                raise ValueError(f"{label}: the X elements of external circuit '{circuit.label}' name "
-                                 f"{', '.join(missing) or '-'} but no circuit-driven coil has that name; "
-                                 f"circuit-driven coils {', '.join(extra) or '-'} are named by no X element")
-            self.port_coils = [coils[name] for name in names]
+            self.port_coils = circuit_port_items(circuit, solver.coils, 'coil', label)
             self.port_rows = np.asarray(system.port_rows, dtype=np.intp)
             self.n_circuit = int(system.size)
             if with_devices:
+                n_ports = len(self.port_coils)
                 self.devices = PeriodicCircuit(circuit, self.base, self.orders, self.aft.n_time, label)
-                self.port_rows = np.arange(len(names))
-                self.n_circuit = len(names)
+                self.port_rows = np.arange(n_ports)
+                self.n_circuit = n_ports
                 self.closure = None      # (n_orders, p, p) Z_inf,k once closed
-                self.port_impedances = np.zeros((self.orders.size, len(names), len(names)), dtype=np.complex128)
+                self.port_impedances = np.zeros((self.orders.size, n_ports, n_ports), dtype=np.complex128)
         self.port_loads = (np.stack([coil.load for coil in self.port_coils]) if self.port_coils
                            else np.zeros((0, solver.dofs.n_dofs)))
         self.port_series = (np.stack([coil.mirror_factor * self.coil_impedance[id(coil)] for coil in self.port_coils],
@@ -1490,12 +1498,15 @@ class PeriodicSteadyState:
                 series.append(float(column[0]))
             loop.times.extend(times)
 
+    def _port_power(self) -> float:
+        """Period-mean power [W] the circuit's field ports take, of the unfolded devices."""
+        return sum(coil.mirror_factor * mean_product(*self.coil_values[id(coil)][:2], self.orders)
+                   for coil in self.port_coils)
+
     def _publish_devices(self, state) -> None:
         """The circuit's period at its own stage times with the period-mean powers (PeriodicCircuit.publish) and the
         truncation warnings (module header)."""
-        field_power = sum(coil.mirror_factor * mean_product(*self.coil_values[id(coil)][:2], self.orders)
-                          for coil in self.port_coils)
-        means = self.devices.publish(self.circuit, state.period, field_power)
+        means = self.devices.publish(self.circuit, state.period, self._port_power())
         self.circuit_means = means
         self.circuit_tail = self.devices.truncation(state.period)
         throughput = max(abs(means['source_power']), abs(means['resistor_loss']) + abs(means['device_loss'])

@@ -2,8 +2,9 @@
 a linear conducting core in a resistive coil, driven by a current and by a voltage, against the impedance and the loss
 of magnetic_fields_ac_3d on the same mesh; a saturating layer in a uniform sine field, whose H and B(H) are known at
 every time, and the same layer conducting (energy balance); a solid conductor with terminals on mirror planes, both
-drives with a dc part, against magnetic_fields_ac_3d and its dc resistance; a scripted antiperiodic sector (saturating,
-quadratic elements, a current-driven bar) against its full box. Specs built fresh; registered by
+drives with a dc part, against magnetic_fields_ac_3d and its dc resistance; that conductor and a half coil in external
+circuits, linear and switched, against the conductor's own impedances and the loop voltages; a scripted antiperiodic
+sector (saturating, quadratic elements, a current-driven bar) against its full box. Specs built fresh; registered by
 definition_transient3d."""
 import cmath
 import math
@@ -213,6 +214,139 @@ def _check_conductor(results_by_name):
     return checks.result(resistance=resistance)
 
 
+# ---- magnetic_periodic_3d_circuit ----
+# The quarter busbar behind R1, L1 and a voltage of two levels: from a PULSE source ('pulse': a linear circuit, per
+# harmonic) or a dc source and two complementary timed switches ('switched': the circuit in time; one on, one off:
+# R0 = RON || ROFF at every instant). Both carry I_k = V_k / (R1 + R0 + j k w L1 + Z_k), V_k of the square wave, Z_k
+# = V / I of the busbar driven by the same orders of a current ('reference'). 'coil': the half coil (mirror factor 2),
+# its winding resistive, behind R and L at an offset sine
+_CIRCUIT_HIGHEST = 3                               # orders 0 to 3 (the switched run warns: ripple above them)
+_CIRCUIT_SOURCE, _CIRCUIT_RL = 1e-2, (1e-5, 2e-9)  # V; Ohm, H (the busbar: 8.6 uOhm at dc, w L 5 uOhm)
+_CIRCUIT_SWITCH = (1e-6, 1.0)                      # RON, ROFF [Ohm]
+_CIRCUIT_PULSE = (0.1, 0.3)                        # turn-on instant, on time / period
+# 256 intervals per period: the order-3 collocation of order 3, (3 x 2 pi / 256)^3 / 72 = 6e-6
+_CIRCUIT_TIME_POINTS = 64
+_CIRCUIT_TOLERANCE = {'pulse': 1e-6, 'switched': 1e-4}   # pulse: the same matrices per order as the reference
+_CIRCUIT_POWER_TOLERANCE = 1e-7                    # port power = eddy loss of the kept orders (each one's identity)
+_COIL_SOURCE = (0.5, 1.0)                          # dc, sine [V] at _FREQUENCY
+_COIL_SERIES = (5.0, 1e-5)                         # Ohm, H
+_COIL_LOOP_TOLERANCE = 1e-8                        # voltages around the loop / source amplitude: round-off, Newton
+_COIL_LINKAGE_TOLERANCE = 1e-5                     # flux linkage per ampere of orders 0 and 1 (gauge conditioning)
+
+
+def _circuit_levels():
+    """(R0, low, high level [V]) of the switches seen from their midpoint."""
+    on, off = _CIRCUIT_SWITCH
+    return on * off / (on + off), _CIRCUIT_SOURCE * on / (on + off), _CIRCUIT_SOURCE * off / (on + off)
+
+
+def _circuit_netlist(case):
+    period, (resistance, inductance) = 1.0 / BUS_FREQUENCY, _CIRCUIT_RL
+    start, width = (share * period for share in _CIRCUIT_PULSE)
+    timing = f'{start:.12g} 0 0 {width:.12g} {period:.12g}'
+    if case == 'pulse':
+        source, low, high = _circuit_levels()
+        lines = [f'V1 a 0 PULSE({low:.12g} {high:.12g} {timing})']
+        resistance = resistance + source
+    else:
+        on, off = _CIRCUIT_SWITCH
+        lines = [f'.model bridge SW(RON={on:g} ROFF={off:g})', f'V1 s 0 DC {_CIRCUIT_SOURCE:g}',
+                 f'S1 s a bridge PULSE(0 1 {timing})', f'S2 a 0 bridge PULSE(1 0 {timing})']
+    return '\n'.join(lines + [f'R1 a b {resistance:.12g}', f'L1 b c {inductance:g}', 'X1 c 0 bus'])
+
+
+def _circuit_spec(case):
+    """The quarter busbar under the periodic study: driven by equal sines of every kept order and a mean of the current
+    ('reference') or in the circuit of `case`."""
+    reference = case == 'reference'
+    spec = bus_spec('current' if reference else 'circuit', size=_BUS_QUARTER, faces=_BUS_FACES,
+                    title=f'3D periodic steady state: busbar in a circuit ({case})')
+    physics = spec.physics[0]
+    physics.type = TRANSIENT_3D_TYPE_NAME
+    del physics.settings['frequency']
+    if reference:
+        bus = next(feature for feature in physics.features if feature.type == 'solid_conductor')
+        bus.params.update({'waveform': 'sum_of_sines', 'frequency': BUS_FREQUENCY, 'offset': 1.0,
+                           'harmonics': '; '.join(f'{order} 1 0' for order in range(1, _CIRCUIT_HIGHEST + 1))})
+    else:
+        physics.features.append(FeatureSpec('loop', 'external_circuit', [], {'netlist': _circuit_netlist(case)}))
+    physics.features.append(FeatureSpec('harmonics', 'harmonic_analysis', [], {
+        'period': 1.0 / BUS_FREQUENCY, 'n_harmonics': _CIRCUIT_HIGHEST, 'field': 'J_x'}))
+    spec.study = _study(_CIRCUIT_HIGHEST)
+    if case == 'switched':
+        spec.study.settings['time_points'] = _CIRCUIT_TIME_POINTS
+    spec.derived_values = [_scalar_value(_LOSS_VALUE, 'eddy_loss')]
+    return spec
+
+
+def _coil_circuit_spec():
+    spec = _coil_spec('linear', type_name=TRANSIENT_3D_TYPE_NAME, half=True)
+    spec.title = '3D periodic steady state: half coil in a linear circuit'
+    spec.materials.append(MaterialSpec('copper', properties={'sigma_dc': _SIGMA}, selection=['winding']))
+    offset, amplitude = _COIL_SOURCE
+    resistance, inductance = _COIL_SERIES
+    physics = spec.physics[0]
+    physics.features[0].params['drive'] = 'circuit'
+    physics.features += [
+        FeatureSpec('loop', 'external_circuit', [], {'netlist': '\n'.join((
+            f'V1 a 0 SIN({offset:g} {amplitude:g} {_FREQUENCY:g})', f'R1 a b {resistance:g}',
+            f'L1 b c {inductance:g}', 'X1 c 0 coil'))}),
+        FeatureSpec('loop_current', 'circuit_probe', [], {'quantity': 'I(R1)'}),
+        FeatureSpec('harmonics', 'harmonic_analysis', [],
+                    {'period': 1.0 / _FREQUENCY, 'n_harmonics': 1, 'field': 'B_x'})]
+    spec.study = _study(1)
+    return spec
+
+
+def _check_circuit(results_by_name):
+    """Busbar: the current harmonics of both circuits against the closed form at the reference's impedances, the port
+    power of the switched one against its eddy loss. Coil: the source against the drops of R1, L1 and the coil's own
+    terminal voltage per order, the dc current, equal flux linkages per ampere at both orders, the probed period of the
+    loop current and the shown sample (t = T) against the harmonics."""
+    checks = SubChecks()
+    reference = {name: _phasors(results_by_name['reference'], f'bus_{name}') for name in ('current', 'voltage')}
+    source, low, high = _circuit_levels()
+    resistance, inductance = _CIRCUIT_RL
+    omega = 2.0 * math.pi * BUS_FREQUENCY
+    start, stop = 2.0 * math.pi * _CIRCUIT_PULSE[0], 2.0 * math.pi * sum(_CIRCUIT_PULSE)
+    expected = []
+    for order in range(_CIRCUIT_HIGHEST + 1):
+        level = (low + (high - low) * _CIRCUIT_PULSE[1] if order == 0 else
+                 (high - low) * (cmath.exp(-1j * order * start) - cmath.exp(-1j * order * stop))
+                 / (1j * order * math.pi))
+        expected.append(level / (resistance + source + 1j * order * omega * inductance
+                                 + reference['voltage'][order] / reference['current'][order]))
+    for case, tolerance in _CIRCUIT_TOLERANCE.items():
+        currents = _phasors(results_by_name[case], 'bus_current')
+        for order, value in enumerate(expected):
+            checks.add_error(f'{case}_current_order_{order}', abs(currents[order] - value) / abs(expected[1]),
+                             tolerance, measured=abs(currents[order]), expected=abs(value))
+    switched = results_by_name['switched']
+    checks.add_relative('switched_port_power', switched.result(_MAGNETIC, 'loop')['field_power'],
+                        _derived(switched, _LOSS_VALUE), _CIRCUIT_POWER_TOLERANCE)
+    results = results_by_name['coil']
+    signals = {name: _phasors(results, f'coil_{name}') for name in ('current', 'voltage', 'flux_linkage')}
+    current = signals['current']
+    resistance, inductance = _COIL_SERIES
+    omega = 2.0 * math.pi * _FREQUENCY
+    offset, amplitude = _COIL_SOURCE
+    for order, drive in enumerate((offset, -1j * amplitude)):
+        drop = (resistance + 1j * order * omega * inductance) * current[order] + signals['voltage'][order]
+        checks.add_error(f'coil_loop_order_{order}', abs(drive - drop) / amplitude, _COIL_LOOP_TOLERANCE)
+    table = results.result(_MAGNETIC, 'coil')
+    checks.add_relative('coil_dc_current', current[0], offset / (resistance + float(table['resistance'])),
+                        _COIL_LOOP_TOLERANCE)
+    linkages = [signals['flux_linkage'][order] / current[order] for order in (0, 1)]
+    checks.add_error('coil_linkage', abs(linkages[1] - linkages[0]) / abs(linkages[0]), _COIL_LINKAGE_TOLERANCE,
+                     inductance=abs(linkages[0]))
+    probe = results.result(_MAGNETIC, 'loop_current')
+    worst = max((abs(float(value) - current[0] - (current[1] * cmath.exp(1j * omega * float(time))).real)
+                 for time, value in zip(probe['t'], probe['values'])), default=math.inf)
+    checks.add_error('coil_probe', worst / abs(current[1]), _COIL_LOOP_TOLERANCE, samples=len(probe['t']))
+    checks.add_relative('coil_sample', table['current'], current[0] + current[1].real, _COIL_LOOP_TOLERANCE)
+    return checks.result()
+
+
 # ---- magnetic_periodic_3d_sector ----
 # one antiperiodic 90 deg pole about the z edge, 2 x 2 x 2 cubes numbered at random (tied faces in every node order:
 # two-entry rows of P), insulation all around: a copper block across the cuts, a saturating iron cube on one cut and a
@@ -338,6 +472,21 @@ PERIODIC_3D_CASES = (
                      f'({_BUS_FIELD_TOLERANCE:g}: float32). Tolerances uncalibrated.'),
         specs=lambda: {drive: _conductor_spec(drive) for drive in ('ac', 'voltage', 'current')},
         check=_check_conductor),
+    SelfTestCase(
+        name='magnetic_periodic_3d_circuit',
+        label='Periodic steady state 3D: solid conductor and coil in external circuits',
+        description=('periodic_steady_state of the quarter busbar (current and voltage factor 2) behind R and L at a '
+                     f'two-level voltage, orders 0 to {_CIRCUIT_HIGHEST}: a PULSE source (circuit per harmonic) '
+                     'and a dc source with two complementary timed switches (circuit in time) against V_k / (R + j k w '
+                     'L + Z_k) with Z_k = V / I of the current-driven busbar, tolerances '
+                     f"{_CIRCUIT_TOLERANCE['pulse']:g} and {_CIRCUIT_TOLERANCE['switched']:g} of the fundamental "
+                     '(collocation in time); the switched port power equals the eddy loss '
+                     f'({_CIRCUIT_POWER_TOLERANCE:g}). The half coil (mirror factor 2) behind R and L at an offset '
+                     f'sine: the loop voltages per order, the dc current ({_COIL_LOOP_TOLERANCE:g}), one flux linkage '
+                     f'per ampere at both orders ({_COIL_LINKAGE_TOLERANCE:g}), the circuit_probe period and the shown '
+                     'sample against the harmonics. Tolerances uncalibrated.'),
+        specs=lambda: {**{case: _circuit_spec(case) for case in ('reference', 'pulse', 'switched')},
+                       'coil': _coil_circuit_spec()}, check=_check_circuit),
     SelfTestCase(
         name='magnetic_periodic_3d_sector',
         label='Periodic steady state 3D: antiperiodic sector vs the full box',

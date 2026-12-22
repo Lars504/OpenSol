@@ -1,31 +1,49 @@
 """Periodic steady state of magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D: A on Nedelec edge elements)
 solved directly by harmonic balance, for the periodic_steady_state study. PeriodicSteadyState3D takes the Newton-Krylov
 driver of the 2D study (periodic_fem.PeriodicSteadyState: Newton with a residual line search, GMRES on the harmonic
-Jacobian, the refresh rule of the per-order factors, tolerances and floors; harmonic_balance's spectra, AFT, packing)
-and replaces everything that knows the element: the drives, the residual, the Jacobian, the factors and the results.
+Jacobian, the refresh rule of the per-order factors, tolerances and floors; harmonic_balance's spectra, AFT, packing;
+the rows of a linear circuit and periodic_circuit's circuit with devices) and replaces everything that knows the
+element: the drives, the residual, the Jacobian, the factors and the results.
 
 Unknowns per kept order k of the base frequency f0 (x(t) = X_0 + Re sum_k>0 X_k exp(j k omega0 t), s_k = j k omega0; a
 sine drive of phase phi is X = -j exp(j phi)): the free edge dofs A_k (with periodic ties their class roots y_k), the
-drive w_k of every current-driven solid conductor (the driver's border) and the current I_k of every voltage-driven coil
-(the driver's circuit rows, in volts). Residual of order k, on the free rows
+drive w_k of every current- or circuit-driven solid conductor (the driver's border), the current of every voltage-driven
+coil and the external circuit's unknowns (together the driver's circuit rows). Residual of order k, on the free rows
     F_k(A) + (K + M_alpha) A_k + s_k M_sigma A_k + sum_b V_b,k c_b - sum_c I_c,k load_c - L_k = 0
 with F_k the k-th harmonic of the saturating elements' force int H(B(t)) . curl W dV (the time steps' own
 _nonlinear_terms at the AFT samples), K the linear elements' curl matrix, M_alpha the gauge mass, M_sigma the eddy mass
 and L_k the current-driven coils (I load), the applied-field faces and, at k = 0, the remanence load int nu B_r . curl
-W. An external field's held lift f_k A0 is part of A_k. Voltage-driven coils (drawn winding, m its mirror factor):
-    R I_k + s_k load . A_k - V_k / m = 0,    at dc I_0 = V_0 / (m R).
+W. An external field's held lift f_k A0 is part of A_k.
 
 Solid conductors with terminals (SolidConductor3D; E = -dA/dt - V grad phi0, g = G phi0, c = M_sigma g, G_c = g . c; the
 sign of the coupling is the time steps', opposite to the 2D class): the drawn net current that enters at plus is
     I_k = G_c V_k + s_k c . A_k    (A_k with its held part).
-Voltage drive: V_k = V_terminal,k / voltage_factor is known and only loads the field rows. Current drive: this is the
-border row with I_k = I_terminal,k / current_factor prescribed and V_k = s_k w_k (V_0 = w_0): the matrix
-[[K + s M, s c], [s c^T, s G_c]] of the time steps' _bordered_matrix, complex symmetric. At dc the rate of A is 0, so A
-does not enter the row at all: I_0 = G_c V_0 with G_c > 0, always solvable, and the field follows from its load -V_0 c
-with the unbordered dc factor. c is orthogonal to the gradient of every potential that is 0 on the terminals, so the
-gauge argument below holds with conductors too, as long as insulation faces join the two terminals: they are the return
-path of the net current. Without one (free faces or periodic cuts all around) a free gradient, 1 on one terminal and 0
-on the other, sees the net current and only M_alpha holds it: _check_return_path refuses that solution.
+Voltage drive: V_k = V_terminal,k / voltage_factor is known and only loads the field rows. Current or circuit drive:
+this is the border row with I_k = I_terminal,k / current_factor prescribed (circuit: the port current) and V_k = s_k w_k
+(V_0 = w_0): the matrix [[K + s M, s c], [s c^T, s G_c]] of the time steps' _bordered_matrix, complex symmetric. At dc
+the rate of A is 0, so A does not enter the row at all: I_0 = G_c V_0 with G_c > 0, always solvable, and the field
+follows from its load -V_0 c with the unbordered dc factor. c is orthogonal to the gradient of every potential that is 0
+on the terminals, so the gauge argument below holds with conductors too, as long as insulation faces join the two
+terminals: they are the return path of the net current. Without one (free faces or periodic cuts all around) a free
+gradient, 1 on one terminal and 0 on the other, sees the net current and only M_alpha holds it: _check_return_path
+refuses that solution.
+
+Ports: the voltage-driven coils first, then the external circuit's X elements in netlist order (coils and conductors of
+drive 'circuit'). Port p of unfolded current I_p has the terminal voltage (m mirror_factor, c_f current_factor, v_f
+voltage_factor; a voltage-driven coil is counted per drawn winding, m = 1)
+    coil:       V_p,k = m R I_p,k + m s_k load_p . A_k         (loads the field rows with -I_p load_p)
+    conductor:  V_p,k = v_f V_drawn,k                          (loads its border row with -I_p / c_f),
+so with one column C_p per port (its restricted load, 1 / c_f on its border row) and the factor a_p = m or v_f c_f
+V_p,k = series_p I_p,k + a_p s_k C_p . (A_k, w_k) at k > 0 and at dc V_p,0 = series_p I_p,0 + a_p V_drawn,0 / c_f: a
+coil's resistance and a conductor's v_f / (c_f G_c). The drawn-part factors are those of the solver's circuit_ports.
+    voltage-driven coil   V_k / m - V_p,k = 0                  (V_k its drive; dc I_0 = V_0 / (m R))
+    linear circuit        (G + s_k C) x_k + S src_k - E V_k = 0    (core.circuit's rows, the 2D class's _circuit_rows)
+with src_k the sources' exact Fourier coefficients and E the ports' branch rows, whose unknown is I_p.
+A circuit with diodes, switches or transistors is solved in time over the period (periodic_circuit's module header): its
+unknowns here are the port emfs E_k = V_k - Z_inf,k I_k, its port currents I(E) those of that period, and its rows
+V_k - Z_inf,k I_k - E_k = 0 (the voltage-driven coils' then V_p,k - V_k / m = 0). Z_inf closes the ports for the orders
+the field does not carry with the impedance the circuit sees at the highest one: the voltage-driven coils, fed by ideal
+sources, eliminated. A solid conductor's is R_inf + j k omega0 L_inf there: its skin effect stops growing.
 
 Periodic / sector conditions of either sign (NedelecMagnetics3D's ties x_free = P y, one class root per tied dof set)
 hold at every time, so for each harmonic alike: the residual and the Jacobian are formed on all dofs and restricted once
@@ -41,17 +59,21 @@ needed whatever the faces are (2D: _check_dc). magnetic_fields_ac_3d has the sam
 two agree to order gauge_regularization.
 
 Preconditioner per order: one complex symmetric direct factor F_k of K(period-mean tangent) + M_alpha + s_k M_sigma with
-the current-driven conductors' border (dc: real, without it), and the Schur complement Z_k = R + s_k C^T F_k^-1 C on the
-voltage coils (C their restricted loads). A linear model thus solves in one Newton step, order by order
-magnetic_fields_ac_3d's system. The factors dominate the memory (orders x one complex 3D factor) and the time of a
-set-up.
+the current- and circuit-driven conductors' border (dc: real, without it), the ports' responses X_k = F_k^-1 C and
+impedances Z_k = diag(series) + diag(a) s_k C^T X_k, and the inverse of the circuit rows with the field eliminated, G +
+s_k C - E Z_k E^T (a voltage-driven coil alone: -Z_k); with circuit devices one real system over all orders instead
+(_prepare_devices). At dc a port voltage holds no A: circuit and border rows first, then the field. A linear model
+beside a linear circuit thus solves in one Newton step, order by order magnetic_fields_ac_3d's system. The factors
+dominate the memory (orders x one complex 3D factor) and the time of a set-up.
 
 The Jacobian keeps the tangent pulled back to the reference tetrahedron, T = P^T dH/dB P |det J| w (P = J / det J; 6
 values), per saturating element, rule point and time sample; degree 1 (constant curl) sums it over the rule points."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
+from ...core.circuit_mna import HarmonicResult
 from ...core.model_check import model_check_of
 from ...fem.assembly3d import nedelec_curl_tangent_blocks_3d, rule_values_3d
 from ...fem.elements3d import tetrahedron_geometry
@@ -60,10 +82,13 @@ from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.cudss_factor import release_factor
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-from .harmonic_balance import (AFT, RealPacking, at_time, base_frequency, kept_orders, mean_product, spectrum_orders,
-                               time_points, waveform_spectrum)
+from .harmonic_balance import (AFT, RealPacking, at_time, base_frequency, kept_orders, mean_product,
+                               source_fundamental, source_spectrum, spectrum_orders, time_points, waveform_spectrum,
+                               whole_multiple)
 from .nedelec_common3d import AXES, POST_CHUNK
-from .periodic_fem import MAGNITUDE_SAMPLES, PeriodicSteadyState, _State, magnitude_harmonics
+from .periodic_circuit import PeriodicCircuit, real_blocks
+from .periodic_fem import (CLOSURE_CHANGE, MAGNITUDE_SAMPLES, PeriodicSteadyState, _State, circuit_port_items,
+                           magnitude_harmonics)
 from .periodic_scope3d import PERIODIC_3D_REFUSALS
 from .solver_transient_fem3d import ENERGY_NAMES, NONLINEAR_CHUNK
 from .transient_points3d import rule_basis
@@ -86,14 +111,14 @@ def _congruence(maps) -> np.ndarray:
 
 
 class _PortState(_State):
-    """A Newton state; while its field is still at rest (voltage drives only: no field term yet) `rest_weight()` gives
+    """A Newton state; while its field is still at rest (voltages only: no field term yet) `rest_weight(state)` gives
     the circuit rows' weight."""
     rest_weight = None
 
     def weight(self) -> float:
         if self.scale > 0.0 or self.rest_weight is None:
             return super().weight()
-        return self.rest_weight()
+        return self.rest_weight(self)
 
 
 class PeriodicSteadyState3D(PeriodicSteadyState):
@@ -110,30 +135,55 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         refused = [entry.message() for entry in PERIODIC_3D_REFUSALS if entry.built(solver)]
         if refused:
             raise ValueError(f'{solver._label()}: ' + '; '.join(refused))
+        if solver.circuit is None:
+            undriven = [item.name for item in (*solver.coils, *solver.conductors) if item.drive == 'circuit']
+            if undriven:
+                raise ValueError(f"{solver._label()}: {', '.join(undriven)} are driven by an external circuit, but the "
+                                 'model has none')
         if not solver.elements.size:
             raise ValueError(f'{solver._label()}: no FEM element')
 
     def _bind_drives(self, period, highest_order, harmonics, requested_points) -> None:
-        """Spectra of the coils, applied-field faces, external fields and solid conductors, the base frequency, the kept
-        orders and the AFT, the harmonics of the loads, the held lift, the coil and conductor drives, the layout of the
-        unknowns."""
-        solver = self.solver
+        """Spectra of the coils, applied-field faces, external fields, solid conductors and circuit sources, the base
+        frequency, the kept orders and the AFT, the harmonics of the loads, the held lift, the coil and conductor
+        drives, the layout of the unknowns, the ports."""
+        solver, circuit = self.solver, self.solver.circuit
         label = solver._label()
-        self.port_coils = list(solver._voltage_coils)
-        ports = {id(coil): position for position, coil in enumerate(self.port_coils)}
+        with_devices = circuit is not None and bool(circuit.netlist.nonlinear_elements)
+        sources = () if circuit is None else tuple(circuit.system.sources)
+        source_labels = [f"external circuit '{circuit.label}' source {element.name}" for element in sources]
+        if with_devices and harmonics == 'odd':
+            names = ', '.join(element.name for element in circuit.netlist.nonlinear_elements)
+            raise ValueError(f"{label}: harmonics 'odd' beside the elements {names} of external circuit "
+                             f"'{circuit.label}': diodes, switches and transistors break the half-wave symmetry (dc "
+                             "and even orders of the current): use 'all' or 'auto'")
+        self.voltage_coils = list(solver._voltage_coils)
+        ports = {id(coil): position for position, coil in enumerate(self.voltage_coils)}
         try:
-            drives = [(coil, waveform_spectrum(coil.waveform, coil.amplitude)) for coil in solver.coils]
+            drives = [(item, waveform_spectrum(item.waveform, item.amplitude))
+                      for item in (*solver.coils, *solver.conductors) if item.drive != 'circuit']
             drives += [(boundary, waveform_spectrum(boundary.waveform)) for boundary in solver.boundaries
                        if boundary.load is not None]
             drives += [(external, waveform_spectrum(external.waveform)) for external in solver.external_fields]
-            drives += [(conductor, waveform_spectrum(conductor.waveform, conductor.amplitude))
-                       for conductor in solver.conductors]
-            self.base = base_frequency([frequency for _, (_, tones) in drives for frequency, _ in tones], period)
+            fundamentals = [source_fundamental(element.source, what) for element, what in zip(sources, source_labels)]
+            if with_devices:   # its sources and gate waveforms enter in time (PeriodicCircuit): no spectra
+                fundamentals += [source_fundamental(switch.source, f"external circuit '{circuit.label}' switch "
+                                                                   f'{switch.name}')
+                                 for switch in circuit.system.switches if switch.source is not None]
+                sources = ()
+            self.base = base_frequency([frequency for _, (_, tones) in drives for frequency, _ in tones]
+                                       + fundamentals, period)
             spectra = [(item, spectrum_orders(spectrum, self.base)) for item, spectrum in drives]
-            # the isotropic B-H laws are odd in B: only a dc drive or a remanence brings even orders
-            even_needed = any(0 in orders for _, orders in spectra) or solver._remanence_load is not None
-            self.orders = kept_orders(harmonics, highest_order,
-                                      {order for _, orders in spectra for order in orders if order > 0}, even_needed)
+            source_spectra = [source_spectrum(element.source, self.base, int(highest_order), what)
+                              for element, what in zip(sources, source_labels)]
+            drive_orders = {order for orders in (*(orders for _, orders in spectra), *source_spectra)
+                            for order in orders}
+            if with_devices:
+                drive_orders |= {whole_multiple(frequency, self.base) for frequency in fundamentals if frequency > 0.0}
+            # the isotropic B-H laws are odd in B: only a dc drive, a remanence or a circuit device brings even orders
+            even_needed = with_devices or 0 in drive_orders or solver._remanence_load is not None
+            self.orders = kept_orders(harmonics, highest_order, {order for order in drive_orders if order > 0},
+                                      even_needed)
             self.aft = AFT(self.orders, time_points(self.orders, requested_points))
         except ValueError as error:
             raise ValueError(f'{label}: {error}') from None
@@ -145,11 +195,12 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         self.load = np.zeros((n_orders, n_dofs), dtype=np.complex128)
         self.held = np.zeros((n_orders, n_dofs), dtype=np.complex128)
         self.coil_currents = {id(coil): np.zeros(n_orders, dtype=np.complex128) for coil in solver.coils}
-        self.port_drive = np.zeros((n_orders, len(self.port_coils)), dtype=np.complex128)   # V_k / m of the drawn coil
+        self.voltage_drives = np.zeros((n_orders, len(self.voltage_coils)), dtype=np.complex128)   # V_k / m
         externals = {id(external) for external in solver.external_fields}
-        # solid conductors, drawn part: the known terminal voltages (0 for the bordered ones) and the net currents
+        # solid conductors, drawn part: the known terminal voltages (0 for the bordered ones) and the prescribed net
+        # currents (0 for the circuit-driven ones: _evaluate adds their port currents)
         conductors = {id(conductor): position for position, conductor in enumerate(solver.conductors)}
-        self.bordered = list(solver._bordered)   # current drive (circuit drives are refused)
+        self.bordered = list(solver._bordered)
         self.bordered_positions = np.array([conductors[id(conductor)] for conductor in self.bordered], dtype=np.int64)
         self.known_voltages = np.zeros((n_orders, len(conductors)), dtype=np.complex128)
         self.conductor_drives = {id(conductor): np.zeros(n_orders, dtype=np.complex128) for conductor in self.bordered}
@@ -160,7 +211,7 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                                      f'Hz, which the kept orders {self.orders.tolist()} leave out')
                 k = index[order]
                 if id(item) in ports:
-                    self.port_drive[k, ports[id(item)]] += value / item.mirror_factor
+                    self.voltage_drives[k, ports[id(item)]] += value / item.mirror_factor
                 elif id(item) in externals:
                     self.held[k] += value * item.lift
                 elif id(item) in self.conductor_drives:
@@ -171,10 +222,17 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                     self.load[k] += value * item.load
                     if id(item) in self.coil_currents:
                         self.coil_currents[id(item)][k] += value
-        self.port_resistance = np.array([coil.resistance for coil in self.port_coils], dtype=np.float64)
+        self.source_values = np.zeros((n_orders, len(sources)), dtype=np.complex128)   # CircuitSystem.sources order
+        for column, spectrum in enumerate(source_spectra):
+            for order, value in spectrum.items():
+                if order not in index:
+                    raise ValueError(f'{label}: {source_labels[column]} has harmonic order {order} of {self.base:g} '
+                                     f"Hz, which the kept orders {self.orders.tolist()} leave out (harmonics 'odd' "
+                                     "beside a source with even harmonics or a dc part: use 'all' or 'auto')")
+                self.source_values[index[order], column] = value
         self.has_dc = bool(self.orders[0] == 0)
         if self.has_dc:
-            ideal = [coil.name for coil in self.port_coils if not coil.resistance > 0.0]
+            ideal = [coil.name for coil in self.voltage_coils if not coil.resistance > 0.0]
             if ideal:
                 raise ValueError(f"{label}: voltage-driven coil(s) {', '.join(ideal)} have no resistance (no sigma_dc "
                                  'on the winding), so their dc current is undetermined: give the winding material '
@@ -182,38 +240,82 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                                  'remanence)')
             if solver._remanence_load is not None:
                 self.load[0] += solver._remanence_load
-        # unknowns per order: [free dofs or their class roots | current-driven conductors' drives w | voltage-coil
-        # currents], the last ones as the driver's circuit rows
+        # unknowns per order: [free dofs or their class roots | bordered conductors' drives w | the driver's circuit
+        # rows: voltage-coil currents, then the circuit's unknowns (with devices the port emfs)]
         self.free = solver._free
         self.reduction = solver._reduction
         self.prolongation = None if self.reduction is None else self.reduction.prolongation   # P, x_free = P y
         self.restriction = None if self.prolongation is None else self.prolongation.T.tocsr()
         self.n_field = int(solver._n_unknowns)
         self.n_fb = self.n_field + len(self.bordered)
-        self.n_circuit = len(self.port_coils)
-        self.size = self.n_fb + self.n_circuit
-        self.packing = RealPacking(self.orders, self.size)
-        self.port_loads = (np.stack([coil.load for coil in self.port_coils]) if self.port_coils
-                           else np.zeros((0, n_dofs)))
-        self.port_columns = np.zeros((self.n_circuit, self.n_fb))   # on the factors' rows (0 on the border)
-        self.port_columns[:, :self.n_field] = self._restrict(self.port_loads[:, self.free])
         self.couplings = np.array([conductor.coupling for conductor in solver.conductors],
                                   dtype=np.float64).reshape(len(conductors), n_dofs)
         self.conductances = np.array([conductor.conductance for conductor in solver.conductors], dtype=np.float64)
         self.border_couplings = self.couplings[self.bordered_positions]
         self.border_columns = self._restrict(self.border_couplings[:, self.free])
         self.border_conductance = self.conductances[self.bordered_positions]
-        # driver branches this study does not have yet (periodic_scope3d)
-        self.circuit = self.devices = self.band = self.hysteresis = None
+        self._bind_ports(circuit, label, with_devices)
+        self.size = self.n_fb + self.n_circuit
+        self.packing = RealPacking(self.orders, self.size)
+        self.band = self.hysteresis = None   # driver branches this study does not have (periodic_scope3d)
         self.magnets = self.dc_only = False
 
+    def _bind_ports(self, circuit, label, with_devices) -> None:
+        """The ports (module header: the voltage-driven coils, then the circuit's): their rows in the circuit block,
+        loads (p, n_dofs), border shares 1 / c_f (p, bordered), both as columns on the factors' rows (p, n_fb), series
+        (n_orders, p) and voltage factors a_p. A circuit with devices: its PeriodicCircuit, the circuit block then one
+        unknown per port."""
+        solver = self.solver
+        self.circuit, self.devices = circuit, None
+        self.circuit_items = [] if circuit is None else circuit_port_items(
+            circuit, (*solver.coils, *solver.conductors), 'coil or solid conductor', label)
+        self.port_items = self.voltage_coils + self.circuit_items
+        n_voltage, n_ports = len(self.voltage_coils), len(self.port_items)
+        self.n_voltage = n_voltage
+        if with_devices:
+            self.devices = PeriodicCircuit(circuit, self.base, self.orders, self.aft.n_time, label)
+            self.port_rows = np.arange(n_ports)
+            self.n_circuit = n_ports
+            self.closure = None      # (n_orders, p, p) Z_inf,k once closed (0 on the voltage-driven coils)
+            self.port_impedances = np.zeros((self.orders.size, n_ports, n_ports), dtype=np.complex128)
+            self.port_packing = RealPacking(self.orders, n_ports)
+        else:
+            rows = () if circuit is None else circuit.system.port_rows
+            self.port_rows = np.concatenate((np.arange(n_voltage), n_voltage + np.asarray(rows, dtype=np.intp)))
+            self.n_circuit = n_voltage + (0 if circuit is None else int(circuit.system.size))
+        self.port_loads = np.zeros((n_ports, solver.dofs.n_dofs))
+        self.port_border = np.zeros((n_ports, len(self.bordered)))
+        self.port_series = np.zeros((self.orders.size, n_ports), dtype=np.complex128)
+        self.port_voltage = np.ones(n_ports)
+        border = {id(conductor): position for position, conductor in enumerate(self.bordered)}
+        for port, item in enumerate(self.port_items):
+            if id(item) in border:
+                self.port_border[port, border[id(item)]] = 1.0 / item.current_factor
+                self.port_voltage[port] = item.voltage_factor * item.current_factor
+                continue
+            factor = 1.0 if port < n_voltage else item.mirror_factor
+            self.port_loads[port] = item.load
+            self.port_series[:, port] = factor * item.resistance
+            self.port_voltage[port] = factor
+        self.port_columns = np.hstack((self._restrict(self.port_loads[:, self.free]), self.port_border))
+
     def _bind_operators(self) -> None:
-        """The constant matrices of the build's pattern and the saturating elements' reference data."""
+        """The constant matrices of the build's pattern, the linear circuit rows and the saturating elements' reference
+        data."""
         solver = self.solver
         dofs = solver.dofs
         self.stiffness_data = solver._curl_data + solver._gauge_data
         self.stiffness = solver._pattern.full(self.stiffness_data)
         self.mass = solver._sigma_matrix
+        if self.n_circuit and self.devices is None:
+            n_voltage, n_rows = self.n_voltage, self.n_circuit
+            self.circuit_ops = np.zeros((self.orders.size, n_rows, n_rows), dtype=np.complex128)
+            self.source_rows = np.zeros((self.orders.size, n_rows), dtype=np.complex128)
+            self.source_rows[:, :n_voltage] = self.voltage_drives
+            if self.circuit is not None:
+                operators = [self.circuit.system.harmonic_operator(float(order) * self.omega) for order in self.orders]
+                self.circuit_ops[:, n_voltage:, n_voltage:] = np.stack([operator for operator, _ in operators])
+                self.source_rows[:, n_voltage:] = self.source_values @ operators[0][1].T
         nonlinear = solver._nonlinear
         self.curve = bool(nonlinear.size)
         self.curve_groups = [nonlinear[start:start + NONLINEAR_CHUNK]
@@ -297,16 +399,46 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                             np.einsum('tmr,rn->tmn', field.reshape(shape[0], shape[1], -1), self.reference_curls))
         return self.aft.harmonics(forces)
 
-    def _port_rows(self, currents, A) -> tuple:
-        """(R I_k, s_k load . A_k) (n_orders, voltage coils) of the drawn windings."""
-        return self.port_resistance * currents, self.slopes[:, None] * (A @ self.port_loads.T)
+    def _port_currents(self, unknowns, period=None) -> np.ndarray:
+        """(n_orders, ports) currents of the ports; those of a circuit with devices from its period (0 before the ports
+        are closed)."""
+        if self.devices is None:
+            return super()._port_currents(unknowns)
+        currents = np.zeros((self.orders.size, len(self.port_items)), dtype=np.complex128)
+        currents[:, :self.n_voltage] = unknowns[:, self.n_fb:self.n_fb + self.n_voltage]
+        if period is not None:
+            currents[:, self.n_voltage:] = period.currents
+        return currents
+
+    def _conductor_ports(self, unknowns) -> np.ndarray:
+        """(n_orders, ports) terminal voltages v_f V_drawn of the ports on solid conductors (0 on coils)."""
+        return self.port_voltage * (self._drives(unknowns) @ self.port_border.T)
+
+    def _circuit_rows(self, unknowns, A, sources=True) -> tuple:
+        """The 2D class's rows of a linear circuit, here with the voltage-driven coils' V_k / m - V_p,k before them,
+        and with the ports on solid conductors, whose voltage is a border unknown."""
+        rows, voltages = super()._circuit_rows(unknowns, A, sources)
+        applied = self._conductor_ports(unknowns)
+        rows[:, self.port_rows] -= applied
+        return rows, voltages + applied
+
+    def _port_emfs(self, unknowns, sources=True) -> np.ndarray:
+        """(n_orders, ports) beside a circuit with devices: the voltage-driven coils' V_k / m, the circuit ports' E_k (a
+        Jacobian passes the change, sources False)."""
+        emfs = unknowns[:, self.n_fb:].copy()
+        emfs[:, :self.n_voltage] = self.voltage_drives if sources else 0.0
+        return emfs
 
     def _evaluate(self, unknowns, start=False) -> _State:
+        """The state at the unknowns (module header); with circuit devices the circuit's period first
+        (PeriodicCircuitError without one; no port currents before _close_ports)."""
+        period = None
+        if self.devices is not None and self.closure is not None:
+            period = self.devices.solve(unknowns[:, self.n_fb + self.n_voltage:])
         A = self._full(unknowns)
         stiff = (self.stiffness @ A.T).T
         rates = self.slopes[:, None] * A
         mass_rate = (self.mass @ rates.T).T
-        currents = unknowns[:, self.n_fb:]
         rows = stiff + mass_rate - self.load
         terms = [stiff, mass_rate, self.load]
         F, tangents, energies = None, None, np.zeros(1)
@@ -314,7 +446,8 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
             F, tangents, energies = self._saturating_force(A)
             rows += F
             terms.append(F)
-        border, net = np.zeros((self.orders.size, 0), dtype=np.complex128), self._border_currents()
+        currents = self._port_currents(unknowns, period) if self.n_circuit else None
+        border, net = np.zeros((self.orders.size, 0), dtype=np.complex128), self._net_currents(currents)
         if self.solver.conductors:   # V c on the field rows, the bordered ones' G V + c . dA/dt - I
             voltages = self._voltages(unknowns)
             applied = voltages @ self.couplings
@@ -322,30 +455,87 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
             terms.append(applied)
             border = (self.border_conductance * voltages[:, self.bordered_positions]
                       + rates @ self.border_couplings.T - net)
-        circuit_scale = 0.0
+        circuit, circuit_scale = np.zeros((self.orders.size, self.n_circuit), dtype=np.complex128), 0.0
+        linkage = None
         if self.n_circuit:
             port = currents @ self.port_loads
             rows -= port
             terms.append(port)
-        resistive, induced = self._port_rows(currents, A)
-        circuit = resistive + induced - self.port_drive
-        if self.n_circuit:
-            circuit_scale = sum(float(np.linalg.norm(term)) for term in (resistive, induced, self.port_drive))
+            if self.devices is None:
+                circuit, port_voltages = self._circuit_rows(unknowns, A)
+                circuit_scale = (float(np.linalg.norm(self.source_rows)) + float(np.linalg.norm(port_voltages))
+                                 + float(np.linalg.norm(np.einsum('kij,kj->ki', self.circuit_ops,
+                                                                  unknowns[:, self.n_fb:]))))
+            else:
+                linkage = self._linkage(A) + self._conductor_ports(unknowns)
+                if period is not None:
+                    circuit, circuit_scale = self._emf_rows(currents, linkage, self._port_emfs(unknowns))
         residual = np.concatenate((self._restrict(rows[:, self.free]), border, circuit), axis=1)
         scale = sum(float(np.linalg.norm(term[:, self.free])) for term in terms) + float(np.linalg.norm(net))
         state = _PortState(unknowns, A, F, residual, self._norm(residual[:, :self.n_fb]), scale,
-                           self._norm(residual[:, self.n_fb:]), circuit_scale, tangents, energies)
-        if self.n_circuit:
+                           self._norm(residual[:, self.n_fb:]), circuit_scale, tangents, energies, period=period,
+                           linkage=linkage)
+        if self.devices is None or self.n_voltage:
             state.rest_weight = self._rest_weight
         return state
 
-    def _rest_weight(self) -> float:
-        """Field-row size per volt of the ports on the current factors: the largest |C Z_k^-1| over the orders (the coil
-        load their currents make), so the line search weighs both sides alike from the first step on."""
-        inverses = [inverse for _, inverse in self._schur.values()]
-        if self.has_dc:
-            inverses.append(np.diag(1.0 / self.port_resistance))
-        return max(float(np.linalg.norm(self.port_columns.T @ inverse, 2)) for inverse in inverses)
+    def _net_currents(self, currents) -> np.ndarray:
+        """(n_orders, n_bordered) net currents (drawn part) the bordered conductors must carry: the prescribed ones and
+        the shares of the port currents (None: no port)."""
+        net = self._border_currents()
+        return net if currents is None else net + currents @ self.port_border
+
+    def _close_ports(self, state) -> _State:
+        """As the 2D class, beside voltage-driven coils: Z_inf from the circuit ports' impedance at the highest order
+        with those coils' currents eliminated (their source is a short circuit there), E = V - Z_inf I at the state's
+        port voltages and currents, the circuit solved for it, its currents exchanged in the residual."""
+        n_voltage, n_fb = self.n_voltage, self.n_fb
+        impedance = self.port_impedances[-1]
+        own = impedance[n_voltage:, n_voltage:]
+        if n_voltage:
+            own = own - impedance[n_voltage:, :n_voltage] @ np.linalg.solve(impedance[:n_voltage, :n_voltage],
+                                                                            impedance[:n_voltage, n_voltage:])
+        closed = self.devices.closure
+        if closed is not None and np.linalg.norm(own - closed) <= CLOSURE_CHANGE * np.linalg.norm(closed):
+            return state
+        self.devices.close(own)
+        self.closure = np.zeros_like(self.port_impedances)
+        self.closure[:, n_voltage:, n_voltage:] = self.devices.closure_impedances()
+        before = self._port_currents(state.unknowns, state.period)
+        emf = self._emf_rows(before, state.linkage, 0.0)[0][:, n_voltage:]
+        period = self.devices.settle(emf)
+        unknowns = state.unknowns.copy()
+        unknowns[:, n_fb + n_voltage:] = emf
+        after = self._port_currents(unknowns, period)
+        residual = state.residual.copy()
+        residual[:, :n_fb] += (before - after) @ self.port_columns
+        residual[:, n_fb:], circuit_scale = self._emf_rows(after, state.linkage, self._port_emfs(unknowns))
+        loads = self.port_loads[:, self.free]
+        sizes = [float(np.linalg.norm(currents @ loads)) + float(np.linalg.norm(self._net_currents(currents)))
+                 for currents in (before, after)]
+        out = replace(state, unknowns=unknowns, residual=residual, norm=self._norm(residual[:, :n_fb]),
+                      scale=state.scale - sizes[0] + sizes[1], circuit_norm=self._norm(residual[:, n_fb:]),
+                      circuit_scale=circuit_scale, period=period)
+        out.rest_weight = state.rest_weight   # (no field: replace() leaves it out)
+        return out
+
+    def _rest_weight(self, state) -> float:
+        """Field-row size per volt of the ports on the current factors: the largest |C Z_k^-1| over the orders (the port
+        load their currents make), at least the load per circuit residual that this state's own first correction makes
+        (a circuit's current sources), so the line search weighs both sides alike from the first step on."""
+        if self.devices is not None:   # the circuit's port currents are 0: the voltage-driven coils alone
+            own = slice(0, self.n_voltage)
+            return max(float(np.linalg.norm(self.port_columns[own].T @ np.linalg.inv(impedance[own, own]), 2))
+                       for impedance in self.port_impedances)
+        rows = self.port_rows
+        if not rows.size:
+            return 1.0
+        weight, loads = 0.0, []
+        for position, (_, _, inverse) in self._schur.items():
+            weight = max(weight, float(np.linalg.norm(self.port_columns.T @ inverse[np.ix_(rows, rows)], 2)))
+            loads.append(float(np.linalg.norm((inverse[rows] @ state.residual[position, self.n_fb:])
+                                              @ self.port_columns)))
+        return max(weight, math.hypot(*loads) / max(state.circuit_norm, 1e-300))
 
     def _jacobian(self, state, change) -> np.ndarray:
         dA = np.zeros((self.orders.size, self.solver.dofs.n_dofs), dtype=np.complex128)
@@ -358,17 +548,50 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
             drives = self._drives(change)
             rows += drives @ self.border_couplings
             border = self.border_conductance * drives + self.slopes[:, None] * (dA @ self.border_couplings.T)
-        currents = change[:, self.n_fb:]
+        circuit = np.zeros((self.orders.size, 0), dtype=np.complex128)
         if self.n_circuit:
+            if self.devices is None:
+                currents = self._port_currents(change)
+                circuit, _ = self._circuit_rows(change, dA, sources=False)
+            else:
+                currents = self._device_currents(change[:, self.n_fb:])
+                circuit, _ = self._emf_rows(currents, self._linkage(dA) + self._conductor_ports(change),
+                                            self._port_emfs(change, sources=False))
             rows -= currents @ self.port_loads
-        resistive, induced = self._port_rows(currents, dA)
-        return np.concatenate((self._restrict(rows[:, self.free]), border, resistive + induced), axis=1)
+            if self.bordered:
+                border = border - currents @ self.port_border
+        return np.concatenate((self._restrict(rows[:, self.free]), border, circuit), axis=1)
+
+    def _device_currents(self, change) -> np.ndarray:
+        """(n_orders, ports) change of the port currents with the unknowns [voltage-coil currents | emfs] of a circuit
+        with devices, at the state of _prepare_devices."""
+        packing = self.port_packing
+        return packing.unpack(self._device_step[0] @ packing.pack(change))
+
+    def _prepare_devices(self, state) -> None:
+        """J = d(port currents) / d u of the unknowns u = [voltage-coil currents | emfs] (the identity, the period's
+        Phi') and the inverse of the rows Z J u - Z_inf J u - K u with the field eliminated (K = 1 on the emfs, 0 on the
+        voltage coils), negated, over all orders (packed; the preconditioner's only: a singular one is left to
+        GMRES)."""
+        length = self.port_packing.length
+        positions = np.arange(length).reshape(-1, len(self.port_items))
+        own, driven = positions[:, :self.n_voltage].ravel(), positions[:, self.n_voltage:].ravel()
+        currents = np.zeros((length, length))
+        currents[own, own] = 1.0
+        currents[np.ix_(driven, driven)] = self.devices.tangent(state.period)
+        system = -real_blocks(self.port_impedances - self.closure) @ currents
+        system[driven, driven] += 1.0
+        try:
+            inverse = np.linalg.inv(system)
+        except np.linalg.LinAlgError:
+            inverse = np.eye(length)
+        self._device_step = (currents, inverse)
 
     def _factorize(self, state) -> None:
         """One direct factor per kept order of the free block (P^T K P with periodic ties) of K(mean tangent) + M_alpha
-        + s_k M_sigma, bordered by the current-driven conductors (dc: real, unbordered) and, with voltage-driven coils,
-        their responses and inverse Schur complement. A refresh refactorises on the order's kept plan / analysis (its
-        pattern is the same in every set-up); SuperLU factors are dropped first."""
+        + s_k M_sigma, bordered by the current- and circuit-driven conductors (dc: real, unbordered) and, with ports,
+        their responses and the inverse circuit rows (circuit devices: their impedances). A refresh refactorises on the
+        order's kept plan / analysis (its pattern is the same in every set-up); SuperLU factors are dropped first."""
         solver = self.solver
         pattern, host = solver._pattern, solver.host_solver
         data = self.stiffness_data
@@ -387,44 +610,103 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                 previous = None
             factor = host.factorize_host(matrix, real=dc, symmetric=True, previous=previous)
             self._factors[position] = factor
-            if self.n_circuit and not dc:
-                self._schur[position] = self._port_schur(position, factor)
+            if self.devices is not None:
+                self._schur[position] = self._port_responses(position, factor)
+                self.port_impedances[position] = self._schur[position][2]
+            elif self.n_circuit:
+                self._schur[position] = self._circuit_schur(position, factor)
         self.counters['preconditioner_refreshes'] += 1
 
-    def _port_schur(self, position, factor) -> tuple:
-        """(responses X = F^-1 C (n_fb, coils), inverse of Z = R + s C^T X) of one order's voltage-driven coils."""
-        responses = np.stack([np.asarray(factor.solve_host(column.astype(np.complex128)))
-                              for column in self.port_columns], axis=1)
-        impedance = np.diag(self.port_resistance) + self.slopes[position] * (self.port_columns @ responses)
-        inverse = np.linalg.inv(impedance)
+    def _port_responses(self, position, factor) -> tuple:
+        """(responses X = F^-1 C (n_fb, ports), None at dc; factors a_p s_k (ports,), at dc a_p; port impedances Z
+        (ports, ports)) of one order (module header: at dc the resistances)."""
+        n_ports = len(self.port_items)
+        impedance = np.diag(self.port_series[position])
+        if self.orders[position] == 0:
+            shares = (self.port_border / self.border_conductance) @ self.port_border.T
+            return None, self.port_voltage, impedance + self.port_voltage[:, None] * shares
+        responses = (np.stack([np.asarray(factor.solve_host(column.astype(np.complex128)))
+                               for column in self.port_columns], axis=1) if n_ports
+                     else np.zeros((self.n_fb, 0), dtype=np.complex128))
+        scale = self.port_voltage * self.slopes[position]
+        return responses, scale, impedance + scale[:, None] * (self.port_columns @ responses)
+
+    def _circuit_schur(self, position, factor) -> tuple:
+        """As the 2D class; without an external circuit the voltage-driven coils alone: the inverse of -Z."""
+        if self.circuit is not None:
+            return super()._circuit_schur(position, factor)
+        responses, scale, impedance = self._port_responses(position, factor)
+        inverse = np.linalg.inv(-impedance)
         if not np.all(np.isfinite(inverse)):
             raise RuntimeError(f'{self.solver._label()}: the impedance matrix of the voltage-driven coils is singular '
                                f'at harmonic order {int(self.orders[position])}')
-        return responses, inverse
+        return responses, scale, inverse
+
+    def _field_solve(self, position, rows) -> np.ndarray:
+        """One order's factor on field + border rows (n_fb,); the dc real: V = r_b / G_c first (no induced voltage, no
+        eddy current), then the field with it."""
+        factor = self._factors[position]
+        if self.orders[position] != 0:
+            return np.asarray(factor.solve_host(rows))
+        drives = rows[self.n_field:].real / self.border_conductance
+        field = np.real(factor.solve_host(rows[:self.n_field].real - drives @ self.border_columns))
+        return np.concatenate((field, drives))
+
+    def _open_voltages(self, position, rows, values) -> np.ndarray:
+        """(ports,) voltages less their Z I of one order at the field solve `values` of the rows `rows` (dc: the border
+        rows' alone, `values` None)."""
+        scale = self._schur[position][1]
+        if self.orders[position] != 0:
+            return scale * (self.port_columns @ values)
+        return scale * (self.port_border @ (rows[self.n_field:].real / self.border_conductance))
 
     def _precondition(self, residual) -> np.ndarray:
-        """Block solve per order on the field + border rows: y0 = F^-1 r_f, I = Z^-1 (r_c - s C^T y0), y = y0 + X I; dc:
-        I = r_c / R and V = r_b / G_c first (no induced voltage, no eddy current), then the field with both."""
+        """Block solve per order: the field at zero port currents y0 = F^-1 r_f, the circuit rows with the field
+        eliminated x = T^-1 (r_c + E a s C^T y0), y = y0 + X I; dc: the circuit rows first, then the field with their
+        currents. With circuit devices _device_precondition."""
+        if self.devices is not None:
+            return self._device_precondition(residual)
         out = np.empty_like(residual)
-        n, n_field = self.n_fb, self.n_field
-        for position, slope in enumerate(self.slopes):
-            factor = self._factors[position]
-            rows, circuit = residual[position, :n], residual[position, n:]
-            if self.orders[position] == 0:
-                currents = circuit.real / self.port_resistance
-                drives = rows[n_field:].real / self.border_conductance
-                out[position, :n_field] = np.real(factor.solve_host(
-                    rows[:n_field].real + currents @ self.port_columns[:, :n_field] - drives @ self.border_columns))
-                out[position, n_field:n] = drives
-                out[position, n:] = currents
-                continue
-            values = np.asarray(factor.solve_host(rows))
+        n, ports = self.n_fb, self.port_rows
+        for position in range(self.orders.size):
+            rows = residual[position, :n]
+            dc = bool(self.orders[position] == 0)
+            values = None if dc else self._field_solve(position, rows)
             if self.n_circuit:
-                responses, inverse = self._schur[position]
-                currents = inverse @ (circuit - slope * (self.port_columns @ values))
-                values = values + responses @ currents
-                out[position, n:] = currents
-            out[position, :n] = values
+                responses, _, inverse = self._schur[position]
+                circuit = residual[position, n:].copy()
+                circuit[ports] += self._open_voltages(position, rows, values)
+                x = inverse @ circuit
+                if dc:
+                    x = x.real
+                    rows = rows + x[ports] @ self.port_columns
+                else:
+                    values = values + responses @ x[ports]
+                out[position, n:] = x
+            out[position, :n] = self._field_solve(position, rows) if dc else values
+        return out
+
+    def _device_precondition(self, residual) -> np.ndarray:
+        """_precondition beside a circuit with devices: the condensed rows of all orders at once (_prepare_devices),
+        between the field at zero port currents and its response to theirs."""
+        out = np.zeros_like(residual)
+        n = self.n_fb
+        rhs = -residual[:, n:]
+        for position in range(self.orders.size):
+            rows = residual[position, :n]
+            if self.orders[position] != 0:
+                out[position, :n] = self._field_solve(position, rows)
+            rhs[position] += self._open_voltages(position, rows, out[position, :n])
+        packing = self.port_packing
+        unknowns = packing.unpack(self._device_step[1] @ packing.pack(rhs))
+        currents = self._device_currents(unknowns)
+        for position in range(self.orders.size):
+            if self.orders[position] != 0:
+                out[position, :n] += self._schur[position][0] @ currents[position]
+            else:
+                out[position, :n] = self._field_solve(position,
+                                                      residual[position, :n] + currents[position] @ self.port_columns)
+        out[:, n:] = unknowns
         return out
 
     # --- results -----------------------------------------------------------------------------------------------
@@ -437,9 +719,10 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         A = state.A
         rates = self.slopes[:, None] * A
         self.A, self.rates = A, rates
-        currents = state.unknowns[:, self.n_fb:]
-        for position, coil in enumerate(self.port_coils):
-            self.coil_currents[id(coil)] = currents[:, position].copy()
+        currents = self._port_currents(state.unknowns, state.period)
+        for position, item in enumerate(self.port_items):
+            if id(item) in self.coil_currents:
+                self.coil_currents[id(item)] = currents[:, position].copy()
         self.coil_values = {}   # id -> (current, voltage, flux linkage) harmonics of the drawn winding
         for coil in solver.coils:
             current, linkage = self.coil_currents[id(coil)], A @ coil.load
@@ -469,7 +752,26 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         self._check_return_path(state)
         self._fill_harmonic_analysis()
         self._fill_bh_loops()
+        if self.devices is not None:
+            self._publish_devices(state)
+        elif self.circuit is not None:
+            x = state.unknowns[:, self.n_fb + self.n_voltage:]
+            empty = np.zeros(0, dtype=bool)
+            self.circuit.set_periodic([HarmonicResult(float(order) * self.omega, x[position].copy(), empty, (),
+                                                      self.source_values[position].copy())
+                                       for position, order in enumerate(orders)], self.period, self.aft.n_time)
         self.results = {'iterations': iterations}
+
+    def _port_power(self) -> float:
+        """Period-mean power [W] the circuit's field ports take, of the unfolded devices."""
+        total = 0.0
+        for item in self.circuit_items:
+            if id(item) in self.coil_values:
+                factor, (current, voltage, _) = item.mirror_factor, self.coil_values[id(item)]
+            else:
+                factor, (current, voltage) = item.current_factor * item.voltage_factor, self.conductor_values[id(item)]
+            total += factor * mean_product(current, voltage, self.orders)
+        return total
 
     def _check_return_path(self, state) -> None:
         """Refuse a field in which only the gauge term balances a solid conductor's net current (module header): the
@@ -673,6 +975,8 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         for conductor in solver.conductors:   # drawn part; _publish reads the voltage for E
             conductor.current, conductor.voltage = (float(at_time(series, orders, omega, time))
                                                     for series in self.conductor_values[id(conductor)])
+            if conductor.drive == 'circuit':
+                conductor.circuit_current = complex(conductor.terminal_current)
         solver.time = time
         loops, solver.bh_loops = solver.bh_loops, []   # _publish would append this sample to them
         try:
@@ -717,11 +1021,14 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         return (f'harmonic balance on {self.orders.size} orders of {self.base:.6g} Hz (highest '
                 f'{int(self.orders.max())}), {self.n_field:,} edge unknowns'
                 + (' (after the periodic ties)' if self.reduction is not None else '')
-                + (f', {len(self.bordered)} current-driven conductor voltage(s)' if self.bordered else '')
-                + (f', {self.n_circuit} voltage-driven coil current(s)' if self.n_circuit else '') + ' per order, '
+                + (f', {len(self.bordered)} current- or circuit-driven conductor voltage(s)' if self.bordered
+                   else '')
+                + (f', {self.n_voltage} voltage-driven coil current(s)' if self.n_voltage else '')
+                + (f", {self.n_circuit - self.n_voltage} unknowns of external circuit '{self.circuit.label}'"
+                   if self.circuit is not None else '') + ' per order, '
                 + (f'{self.aft.n_time} time samples per period, ' if self.curve else 'linear materials, ')
                 + f"{counters['newton_iterations']} Newton iterations, "
                 f"{counters['gmres_iterations']} GMRES iterations, "
                 f"{counters['preconditioner_refreshes']} preconditioner set-ups ({self.orders.size} factors each), "
                 f'relative residual {self.relative_residual:.2e}; eddy loss '
-                f'{self.solver.window_mirror_factor * self.loss:.6g} W (period mean)')
+                f'{self.solver.window_mirror_factor * self.loss:.6g} W (period mean)' + self._device_summary())

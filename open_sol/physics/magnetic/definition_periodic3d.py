@@ -1,16 +1,23 @@
 """Model-layer rules of magnetic_fields_transient_3d under the periodic_steady_state study (harmonic balance,
-periodic_fem3d.py): the refused choices (the table periodic_scope3d) and the drives' common base frequency (validate),
-the memory items and the run time of the per-order factors, Krylov basis, time samples and tangents, and the solve
-method. Imported by definition_transient3d.py, which passes its own per-element constants; no solver imports."""
+periodic_fem3d.py): the refused choices (the table periodic_scope3d), the drives' common base frequency and the external
+circuit's netlist (validate; definition_periodic.circuit_issues), the memory items and the run time of the per-order
+factors, port responses, circuit, Krylov basis, time samples and tangents, and the solve method. Imported by
+definition_transient3d.py, which passes its own per-element constants; no solver imports."""
+from typing import NamedTuple
+
 from ...core import time_estimate as te
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES, INT64_BYTES
 from ...core.solve_method import MethodStep, SolveMethod
 from ...model.definition_helpers import linear_solver_cudss, numpy_calls, plain_number, selected_material_data
 from ...model.schema import Issue, feature_path
+from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
 from .definition_ac3d import conductor_potential_step
-from .definition_periodic import periodic_orders, periodic_time_points
+from .definition_periodic import (_CIRCUIT_MATRICES, _INTERVAL_COLUMNS, _INTERVAL_HARMONICS, _INTERVAL_MATRICES,
+                                  _periodic_netlist, circuit_issues, periodic_circuit_size, periodic_orders,
+                                  periodic_time_points)
 from .harmonic_balance import base_frequency, kept_orders, spectrum_orders, waveform_spectrum
 from .materials import REMANENCE_3D_ARRAYS
+from .periodic_circuit import INTERVALS_PER_SAMPLE
 from .periodic_scope3d import PERIODIC_3D_REFUSALS
 
 _GMRES_VECTORS = 32       # harmonic_balance.GMRES_RESTART + 2 real vectors of the packed unknowns
@@ -18,8 +25,9 @@ _SAMPLE_COPIES = 4        # float64 (time samples, curve dofs) arrays alive: A a
 _HARMONIC_VECTORS = 12    # complex (orders, dofs) arrays: state, trial, residuals, F, rates, loads, held, product terms
 _TANGENT_STATES = 2       # the accepted Newton state's tangents and the line-search trial's
 _OPERATOR_COPIES = 3      # complex per stored entry while an order is factorised: its data, the free block, a copy, ...
-_BORDERED_COPIES = 2      # ... beside current-driven solid conductors the bordered matrix and its coordinate form, ...
+_BORDERED_COPIES = 2      # ... beside current- or circuit-driven conductors the bordered matrix and its COO form, ...
 _TIED_COPIES = 1          # ... beside a periodic condition P^T K P
+_PORT_SYSTEMS = 4         # float64 (all orders' ports)^2 beside circuit devices: J, the condensed rows, inverse, work
 # guesses (uncalibrated) of a saturating run; a linear one takes 1 Newton step, 1 set-up and 1 GMRES iteration exactly
 NEWTON_GUESS = 7
 SETUP_GUESS = 3
@@ -51,7 +59,9 @@ def _study_orders(spec, parameters, waveforms, even_needed):
 
 def periodic_issues_3d(vctx, physics_spec, settings_values, waveforms, with_materials) -> list:
     """Errors of everything PERIODIC_3D_REFUSALS names (features, feature settings, physics settings; with_materials:
-    material properties too, once per model) and of drives without a common period."""
+    material properties too, once per model), of drives without a common period and of an external circuit whose sources
+    or switch gates have no periodic steady state or that holds devices beside harmonics 'odd' (circuit_issues; its
+    tones beside the other drives' are checked at the solve)."""
     issues = []
     features = [feature for feature in physics_spec.features if feature.enabled]
     materials = ([(material, properties) for material, properties, _ in selected_material_data(vctx.spec)]
@@ -61,6 +71,8 @@ def periodic_issues_3d(vctx, physics_spec, settings_values, waveforms, with_mate
             if feature.type not in entry.features:
                 continue
             params = feature.params if isinstance(feature.params, dict) else {}
+            if entry.param and entry.param[0] == 'waveform' and params.get('drive') == 'circuit':
+                continue   # not read
             if not entry.param or params.get(entry.param[0]) == entry.param[1]:
                 issues.append(Issue('error', feature_path(physics_spec, feature), entry.message()))
         if entry.setting and settings_values.get(entry.setting):
@@ -69,6 +81,9 @@ def periodic_issues_3d(vctx, physics_spec, settings_values, waveforms, with_mate
             issues.extend(Issue('error', ('material', material.name), entry.message(f" of material '{material.name}'"))
                           for material, properties in materials
                           if properties.get(entry.material) not in (None, 0, 0.0))
+    for feature in features:
+        if feature.type == EXTERNAL_CIRCUIT_FEATURE:
+            issues.extend(circuit_issues(vctx, feature_path(physics_spec, feature), feature))
     remanent = any(properties.get(name) not in (None, 0, 0.0) for _, properties in materials
                    for name in REMANENCE_3D_ARRAYS)
     try:
@@ -92,23 +107,62 @@ def kept_order_count(context, waveforms) -> tuple:
     return (bound if orders is None else int(orders.size)), samples
 
 
+class PeriodicCircuitCounts(NamedTuple):
+    """The external circuit in the estimates (periodic_circuit_counts): its field ports, MNA unknowns and whether it
+    holds diodes, switches or transistors (solved in time; the harmonic unknowns are then one per port)."""
+    ports: int = 0
+    unknowns: int = 0
+    devices: bool = False
+
+    @property
+    def rows(self) -> int:
+        """Harmonic unknowns per order."""
+        return self.ports if self.devices else self.unknowns
+
+
+def periodic_circuit_counts(context, ports) -> PeriodicCircuitCounts:
+    """Counts of the enabled external circuit with `ports` circuit-driven devices (all 0 without one, or when its
+    netlist does not parse: reported by validate)."""
+    netlist = _periodic_netlist(context)
+    if netlist is None:
+        return PeriodicCircuitCounts()
+    return PeriodicCircuitCounts(int(ports), periodic_circuit_size(context), bool(netlist.nonlinear_elements))
+
+
+def _circuit_memory_item(circuit, orders, samples) -> tuple:
+    """Item of an external circuit's own arrays (its port responses apart): per order its complex rows, or with devices
+    the interval matrices, tangents and projections of its period (definition_periodic.periodic_memory_items' figures)
+    and the condensed port system of all orders."""
+    size, packed = circuit.unknowns, 2 * orders * circuit.ports
+    if not circuit.devices:
+        return (('harmonic-balance circuit rows and their inverses per order (host complex128)',
+                 int(_CIRCUIT_MATRICES * COMPLEX128_BYTES * orders * size ** 2)),)
+    interval = (_INTERVAL_MATRICES * 4 * size ** 2 + 4 * size * (1 + size + 2 * circuit.ports)
+                + _INTERVAL_COLUMNS * 2 * size * packed + _INTERVAL_HARMONICS * 2 * orders)
+    return (('harmonic-balance circuit period: stage matrices, sensitivities, port system (host float64)',
+             int(FLOAT64_BYTES * (INTERVALS_PER_SAMPLE * samples * interval + _PORT_SYSTEMS * packed ** 2))),)
+
+
 def periodic_memory_items_3d(counts, dofs, entries, elements, nonlinear_elements, tangent_points, local, voltage_coils,
-                             analysis, bordered=0, tied=False) -> tuple:
+                             analysis, bordered=0, tied=False, circuit=PeriodicCircuitCounts()) -> tuple:
     """(working items, saturating items) of the harmonic balance on the host, beside its factors: counts
     kept_order_count, tangent_points the stored points per saturating element (1 at degree 1), analysis: whether a
-    harmonic_analysis follows an element field, bordered: the solid conductors with a current drive, tied: periodic
-    ties (their map is an item of the build) (uncalibrated)."""
+    harmonic_analysis follows an element field, bordered: the solid conductors with a current or circuit drive, tied:
+    periodic ties (their map is an item of the build), circuit: periodic_circuit_counts (uncalibrated)."""
     orders, samples = counts
     copies = _OPERATOR_COPIES + (_BORDERED_COPIES if bordered else 0) + (_TIED_COPIES if tied else 0)
     items = (('harmonic-balance GMRES basis (host float64)',
-              int(_GMRES_VECTORS * FLOAT64_BYTES * 2 * orders * (dofs + voltage_coils))),
+              int(_GMRES_VECTORS * FLOAT64_BYTES * 2 * orders * (dofs + voltage_coils + circuit.rows))),
              ('harmonic-balance harmonic vectors (host complex128)',
               int(_HARMONIC_VECTORS * COMPLEX128_BYTES * orders * dofs)),
              ('harmonic-balance operator of one order while it is factorised (host complex128)',
               int(copies * COMPLEX128_CSR_ENTRY_BYTES * entries)))
-    if voltage_coils:
-        items += (('harmonic-balance voltage-coil responses per order (host complex128)',
-                   int(COMPLEX128_BYTES * orders * voltage_coils * dofs)),)
+    ports = voltage_coils + circuit.ports
+    if ports:
+        items += (('harmonic-balance port responses per order (host complex128)',
+                   int(COMPLEX128_BYTES * orders * ports * dofs)),)
+    if circuit.unknowns:
+        items += _circuit_memory_item(circuit, orders, samples)
     if analysis:
         items += (('harmonic-balance analysed element field: harmonics and time samples (host)',
                    int((2 * COMPLEX128_BYTES * orders + FLOAT64_BYTES * samples) * elements)),)
@@ -125,21 +179,26 @@ def periodic_memory_items_3d(counts, dofs, entries, elements, nonlinear_elements
 
 
 def periodic_time_estimate_3d(context, counts, unknowns, entries, nonlinear_elements, tangent_points, local,
-                              law_bytes, voltage_coils, item_bytes, conductors=0, tied=False) -> te.TimeEstimate:
+                              law_bytes, voltage_coils, item_bytes, conductors=0, tied=False,
+                              circuit=PeriodicCircuitCounts()) -> te.TimeEstimate:
     """Run time of the harmonic balance: per set-up one complex factorisation per kept order (plus one solve per
-    voltage-driven coil), per GMRES iteration one solve per order and one Jacobian product (the constant matrices on
-    every order, the saturating tangents at every time sample), per residual the B-H laws at every sample. law_bytes:
-    the solver's bytes per element of one law pass; item_bytes: of the post-processing of one stored sample. A linear
-    model: one step, one set-up. Counts of a saturating run are guesses. The solid conductors' potentials and the
+    voltage-driven coil and circuit port), per GMRES iteration one solve per order and one Jacobian product (the
+    constant matrices on every order, the saturating tangents at every time sample), per residual the B-H laws at every
+    sample. law_bytes: the solver's bytes per element of one law pass; item_bytes: of the post-processing of one stored
+    sample; circuit: periodic_circuit_counts. A linear model: one step, one set-up. Counts of a saturating run or beside
+    circuit devices are guesses. The solid conductors' potentials, the period of a circuit with devices and the
     reduction by periodic ties (tied; the unknowns and factors counted without it: an upper figure) are named, not
     priced."""
     orders, samples = counts
     saturating = nonlinear_elements > 0
-    newton, setups, krylov = (NEWTON_GUESS, SETUP_GUESS, GMRES_GUESS) if saturating else (1, 1, 1)
-    kind = 'guess' if saturating else 'exact'
+    # a linear field beside circuit devices: Newton on the ports, each step solved exactly by the preconditioner
+    newton, setups, krylov = ((NEWTON_GUESS, SETUP_GUESS, GMRES_GUESS) if saturating else
+                              (NEWTON_GUESS if circuit.devices else 1, 1, 1))
+    kind = 'guess' if saturating or circuit.devices else 'exact'
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
     linear = context.solver_work('linear', unknowns=unknowns, nnz=entries, value_bytes=COMPLEX128_BYTES, dimensions=3,
-                                 solves=float(orders * (newton * (krylov + 1) + setups * voltage_coils)),
+                                 solves=float(orders * (newton * (krylov + 1)
+                                                        + setups * (voltage_coils + circuit.ports))),
                                  solves_kind=kind, per_step=False, factorizations=float(orders * setups),
                                  factorizations_kind=kind, factorizations_per_step=False, **host)
     counters = ('solvers', context.name, 'counters')
@@ -163,6 +222,8 @@ def periodic_time_estimate_3d(context, counts, unknowns, entries, nonlinear_elem
         not_estimated += ('harmonic tables of probes, coils, conductors and the analysed element field',)
     if conductors:
         not_estimated += ('solid-conductor terminal potentials (one more factorisation each, in the build)',)
+    if circuit.devices:
+        not_estimated += ("the external circuit's period solved in time (diodes, switches, transistors)",)
     if tied:
         not_estimated += ('periodic / sector reduction P^T K P per factorisation and the P^T / P maps per product',)
     return te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated), linear))
@@ -170,15 +231,18 @@ def periodic_time_estimate_3d(context, counts, unknowns, entries, nonlinear_elem
 
 # ---- solve method ----
 def periodic_method_3d(context, back_end, counts, dofs, voltage_coils, saturating, labels, conductors=0, bordered=0,
-                       tied=False) -> SolveMethod:
+                       tied=False, circuit=PeriodicCircuitCounts()) -> SolveMethod:
     """SolveMethod of the harmonic balance: the constant matrices, the solid conductors' potentials, the per-order
     factors (which dominate memory and time), the Newton-Krylov loop, the fields of the stored samples. labels: the
     memory labels per step ('assembled', 'conductors', 'factor', 'solve', 'working', 'nonlinear', 'fields');
-    conductors: the solid conductors, bordered, tied: as periodic_memory_items_3d."""
+    conductors: the solid conductors, bordered, tied, circuit: as periodic_memory_items_3d."""
     from ...solvers.solve_steps import direct_solve_steps
     orders, samples = counts
     coils = ((f' plus {voltage_coils} coil current(s)' if voltage_coils else '')
-             + (f' plus {bordered} voltage(s) of the solid conductors with a set current' if bordered else '')
+             + (f' plus {bordered} voltage(s) of the solid conductors with a set or circuit current' if bordered
+                else '')
+             + (f' plus {circuit.rows} ' + ('port voltages' if circuit.devices else 'unknowns')
+                + ' of the external circuit' if circuit.unknowns else '')
              + (' (values on tied periodic faces are solved once)' if tied else ''))
     applied = r' - \sigma \sum_{c} V_{c} \nabla \phi_{0, c}' if conductors else ''
     assemble = MethodStep(
@@ -200,7 +264,13 @@ def periodic_method_3d(context, back_end, counts, dofs, voltage_coils, saturatin
         (f'The B-H curves are evaluated at {samples} times of the period and transformed back to harmonics; Newton '
          'steps repeat until every harmonic of the field equation balances, each step solved iteratively (GMRES) with '
          'the factors of the mean-tangent matrices.' if saturating else
+         'All materials are linear, but the external circuit couples the harmonics: Newton steps repeat until they '
+         'balance.' if circuit.devices else
          'All materials are linear: the harmonics decouple and one step solves them all.')
+        + ('' if not circuit.unknowns else
+           ' The external circuit is solved in time over one period in every step (its diodes, switches or transistors '
+           'make its voltages jump) and exchanges the harmonics of its port currents with the field.' if circuit.devices
+           else ' The equations of the external circuit are solved with the field, harmonic by harmonic.')
         + ' The factors, one per harmonic, take most of the memory and time.',
         terms=('newton_krylov', 'gmres'), creates=tuple(labels['working']) + tuple(labels['nonlinear']),
         work=(_PRODUCT_ITEM,) + ((_SAMPLE_ITEM,) if saturating else ()),

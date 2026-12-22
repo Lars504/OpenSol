@@ -82,8 +82,8 @@ from .definition_motion3d import (INVARIANCE_PARAM_3D, MOTION_DESCRIPTION_3D, ap
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
 from .definition_periodic import is_periodic_study
-from .definition_periodic3d import (kept_order_count, periodic_issues_3d, periodic_memory_items_3d, periodic_method_3d,
-                                    periodic_time_estimate_3d)
+from .definition_periodic3d import (kept_order_count, periodic_circuit_counts, periodic_issues_3d,
+                                    periodic_memory_items_3d, periodic_method_3d, periodic_time_estimate_3d)
 from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, cut_contact, domain_objects, periodic_feature_type,
                        periodic_mesh_axes, spec_window, validation_conditions)
 from .displacement import DISPLACEMENT_SETTING
@@ -1298,9 +1298,10 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
     conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
     bordered = bordered_conductor_rows(context.physics_spec)
     tied = bool(_enabled(context.physics_spec, PERIODIC_FEATURE))
+    circuit = periodic_circuit_counts(context, _port_counts(context.physics_spec)[0])
     working, nonlinear_items = periodic_memory_items_3d(
         counts, dofs, entries, elements, nonlinear, _periodic_tangent_points(order), _LOCAL_DOFS[order], voltage_coils,
-        bool(_enabled(context.physics_spec, 'harmonic_analysis')), bordered, tied)
+        bool(_enabled(context.physics_spec, 'harmonic_analysis')), bordered, tied, circuit)
     conductor_items = ()
     if conductors:   # phi0, g, c per conductor, the couplings once more as a block and restricted, the gradient matrix
         conductor_items = (('solid-conductor potentials and couplings (host)',
@@ -1319,7 +1320,7 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
         {'assembled': [label for label, _ in built_items], 'conductors': [label for label, _ in conductor_items],
          'factor': [label for label, _ in factor_items] + cudss.pop('factor'), 'solve': cudss.pop('solve'),
          'working': [label for label, _ in working], 'nonlinear': [label for label, _ in nonlinear_items],
-         'fields': [label for label, _ in fields]}, conductors, bordered, tied)
+         'fields': [label for label, _ in fields]}, conductors, bordered, tied, circuit)
     return MemoryEstimate.from_items(fields, methods=(method,), **cudss,
                                      host_items=factor_items + built_items + conductor_items + working
                                      + nonlinear_items)
@@ -1341,13 +1342,15 @@ def _periodic_time_estimate(settings_values, mesh, context):
                  + _FIELD_BYTES_PER_ELEMENT)
     step_bytes = ((_STEP_BYTES_PER_POINT + 18.0 * local * FLOAT64_BYTES) * elements * points
                   + _STEP_BYTES_PER_ELEMENT * elements)
+    circuit_ports, voltage_coils = _port_counts(context.physics_spec)
     return periodic_time_estimate_3d(context, kept_order_count(context, _drive_waveforms(context,
                                                                                          context.physics_spec)),
                                      unknowns, _ROW_ENTRIES[order] * unknowns, nonlinear,
                                      _periodic_tangent_points(order), local, law_bytes,
-                                     _port_counts(context.physics_spec)[1], step_bytes,
+                                     voltage_coils, step_bytes,
                                      len(_enabled(context.physics_spec, 'solid_conductor')),
-                                     bool(_enabled(context.physics_spec, PERIODIC_FEATURE)))
+                                     bool(_enabled(context.physics_spec, PERIODIC_FEATURE)),
+                                     periodic_circuit_counts(context, circuit_ports))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -1614,7 +1617,7 @@ _CONDUCTOR_DESCRIPTION = (
     'unfolded conductor; reaching a symmetry plane joins its image in parallel (current_factor 2), a terminal on an '
     'antisymmetry plane joins its image in series (voltage_factor 2); reaching an antisymmetry plane elsewhere, a '
     'terminal on a symmetry plane or both terminals on mirror planes are errors. In a periodic_steady_state study: '
-    'drives voltage and current per harmonic (I_0 = V_0 / R at dc), circuit refused; a net current needs a return path '
+    'every drive per harmonic (I_0 = V_0 / R at dc), circuit too; a net current needs a return path '
     '(magnetic_insulation on a window side that joins the two terminals), checked after the solve.')
 _MOVING_DESCRIPTION = (
     MOTION_DESCRIPTION_3D + 'dynamics '
@@ -1749,7 +1752,8 @@ _PHYSICS_DESCRIPTION = (
     'tangential H(t) on outer faces; uniform external fields B(t) held on the insulation faces. B-H loops at points; '
     'a harmonic analysis over whole periods with a periodic steady-state stop. The periodic_steady_state study finds '
     'the periodic state directly by harmonic balance: linear and saturating materials, eddy currents, linear '
-    'remanence, current- and voltage-driven coils and solid conductors, applied and external fields, symmetry planes, '
+    'remanence, coils and solid conductors of every drive (current, voltage, external circuit with or without diodes, '
+    'switches and transistors), applied and external fields, symmetry planes, '
     'periodic / antiperiodic conditions (the study text lists what it refuses). Setting displacement_current: eps0 '
     'eps_dc d2A/dt2 joins the eddy term where sigma_dc > 0 (lossy dielectric conductors; the rate dA/dt a state of '
     'the scheme). Outer faces default to magnetic insulation; open space beyond them: bem_exterior (no air mesh) or '
