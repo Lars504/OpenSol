@@ -31,6 +31,15 @@ def ionic_strength(concentrations, valences) -> float:
     return 0.5 * sum(valence * valence * concentration for concentration, valence in zip(concentrations, valences))
 
 
+def charge_symmetric(concentrations, valences, bulk_potential) -> bool:
+    """rho_ion(-V) = -rho_ion(V) of Boltzmann ions: every valence z at the concentration of -z, and V_bulk = 0."""
+    balance = {}
+    for concentration, valence in zip(concentrations, valences):
+        balance[abs(valence)] = balance.get(abs(valence), 0.0) + math.copysign(concentration, valence)
+    largest = max(concentrations, default=0.0)
+    return bulk_potential == 0.0 and all(abs(value) <= 1e-9 * largest for value in balance.values())
+
+
 def debye_length(relative_permittivity, coefficient) -> float:
     """lambda_D = sqrt(eps0 eps_dc / k) [m] of a screening coefficient k [F/m^3]; inf for k = 0."""
     return math.sqrt(EPS0 * relative_permittivity / coefficient) if coefficient > 0.0 else math.inf

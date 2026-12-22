@@ -1,9 +1,9 @@
 """Electric currents / electrostatics on a triangle mesh: FEMPotentialPhysics, P1 / P2
 Lagrange V on the window (fem.diffusion), planar or axisymmetric (r, z); the PotentialPhysics field names, slots, held
-regions (floating / charge / current drives as tied electrodes: electrodes.py), scalar outputs and linear electrolytes
-where they apply (no nonlinear electrolytes, driven terminals or azimuthal orders); the planar MHD motional drive
+regions (floating / charge / current drives as tied electrodes: electrodes.py), scalar outputs and electrolytes
+(electrolyte_fem.py) where they apply (no driven terminals or azimuthal orders); the planar MHD motional drive
 (enable_motional_emf: mhd.MotionalCurrentsFEM2D). State arrays are per element (V at the element centroid, E / J / D
-element means, q_joule the element dissipation density, rho_ion from the element mean V); FEMPotentialMixin is the
+element means, q_joule the element dissipation density, rho_ion the element mean); FEMPotentialMixin is the
 physics shared with FEMPotentialPhysics3D: a change to steps, sources, held reactions or publishing goes there, for
 both."""
 import math
@@ -24,7 +24,8 @@ from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, c
                              film_facet_power, film_flux, film_heat_density, film_jump, film_quadratic,
                              film_trace_terms, make_contact_layer)
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
-from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
+from .electrolyte import ION_CONCENTRATION_FIELDS
+from .electrolyte_fem import ElectrolyteMixin
 from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM2D
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
 from .pyroelectric import (PYROELECTRIC_ARRAYS, TEMPERATURE_RISE_SLOT, checked_polarisation, checked_rise,
@@ -32,12 +33,12 @@ from .pyroelectric import (PYROELECTRIC_ARRAYS, TEMPERATURE_RISE_SLOT, checked_p
 from .renderer import MHD_FIELD_INFOS, THREE_D_FIELD_INFOS
 from .shells import DCShellMixin
 from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT,
-                     RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, ElementMirrorPlanes, IonicMedium, LazyState,
-                     _face_held_by, electrolyte_scalars, held_face_bc, ionic_medium)
+                     RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, ElementMirrorPlanes, LazyState, _face_held_by,
+                     electrolyte_scalars, held_face_bc)
 from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
-class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
+class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
     """Potential physics over a FEMDiffusionPhysicsBase[3D] (FEMPotentialPhysics, FEMPotentialPhysics3D): kind, fields,
     steps, sources, held regions and their reactions, tied (floating / charge / current) electrodes; a subclass gives
     _axes, _operator_arrays (after _init_potential), _held_dofs(region), _electrode_dofs(region), the open-boundary
@@ -46,8 +47,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
     conditions (add_periodic_condition) and an infinite-element layer (set_infinite_elements: ground at infinity)
     per open_boundaries.py; contact layers (add_contact_layer: fem interface layers, contact_layers.py) and their
     _film_map(); current shells (add_current_shell: fem.diffusion add_shell, shells.DCShellMixin); coefficients that
-    depend on |E| (add_field_law: solved here by field_law_newton.FieldLawNewton, no coupling loop); a subclass gives
-    _operator_tensor()."""
+    depend on |E| (add_field_law: solved here by field_law_newton.FieldLawNewton, no coupling loop); electrolytes
+    (ElectrolyteMixin); a subclass gives _operator_tensor() (which sets the ionic loss: _set_ionic_loss)."""
 
     name = 'currents'
     _probe_field = 'V'
@@ -115,7 +116,7 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         self.fields = {name: xp.zeros(count, dtype=DTYPE) for name in ('V', *vectors, 'source', 'source_ext')}
         if self.spec.with_joule:
             self.fields['q_joule'] = xp.zeros(count, dtype=DTYPE)
-        if self.spec.with_ions:   # tetrahedra: no electrolytes, rho_ion stays 0 (the state vocabulary of the type)
+        if self.spec.with_ions:
             self.fields['rho_ion'] = xp.zeros(count, dtype=DTYPE)
         if self.motional is not None:
             self.motional.allocate(self)
@@ -137,9 +138,12 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
                           self._record_probes)
 
     def _re_solve(self):
-        """Assembly when dirty, one solve (with field laws their Newton solve) and the published fields."""
+        """Assembly when dirty, one solve (field laws, nonlinear electrolytes: their Newton solve) and the published
+        fields."""
         if self.field_law_newton is not None:
             self.field_law_newton.solve()
+        elif self.electrolyte_newton is not None:
+            self.electrolyte_newton.solve()
         else:
             if self.system.operator_dirty:
                 self.rebuild_operator()
@@ -149,7 +153,7 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
 
     def _linear_solve(self, law_load=None) -> None:
         """One solve on the current assembly with every drive (+ law_load, full numbering: the linearisation of the
-        field laws)."""
+        field laws or of the nonlinear electrolytes)."""
         if self._exterior_setup is not None:   # value-only changes skip the assembly: the planes' values here
             self._exterior_planes()
         extra = self._electrodes.load(self.system, self._ring_scale()) if self._electrodes else None
@@ -186,21 +190,17 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
     def add_field_law(self, law) -> None:
         """Solve the coefficient (sigma_dc / eps_dc) of law.elements from the law c(|E|) (field_law.FieldLaw) inside
         this physics; its elements disjoint from the other laws'. Not with a motional EMF, Seebeck current,
-        piezoresistive change or infinite elements (raises at the next solve), nor a terminal matrix."""
+        piezoresistive change or infinite elements (raises at the next solve), nor a terminal matrix or a nonlinear
+        electrolyte."""
+        if self.electrolyte_newton is not None:
+            raise NotImplementedError(f"{self.spec.label} '{self.name}': a material whose coefficient depends on the "
+                                      'field beside a nonlinear electrolyte is not supported (two nested nonlinear '
+                                      'solves)')
         if self.field_law_newton is None:
             from .field_law_newton import FieldLawNewton
             self.field_law_newton = FieldLawNewton(self)
         self.field_law_newton.add(law)
         self._source_dirty = True
-
-    def field_law_inputs_changed(self) -> None:
-        """The other quantities a field law reads were re-set (FieldLaw.set_inputs): solve again at the next step."""
-        self._source_dirty = True
-
-    @property
-    def last_converged(self) -> bool:
-        newton = self.field_law_newton
-        return super().last_converged and (newton is None or newton.last_converged)
 
     def field_law_arrays(self, property_name) -> tuple:
         """The material arrays a field law of property_name must set (one per axis of the run)."""
@@ -211,21 +211,36 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         """(n_elements,) bool host: where a field law may sit."""
         return self.system.window_elements
 
+    def field_law_inputs_changed(self) -> None:
+        """The other quantities a field law reads were re-set (FieldLaw.set_inputs): solve again at the next step."""
+        self._source_dirty = True
+
+    @property
+    def _newton(self):
+        """The nonlinear solve of this physics (field laws or nonlinear electrolytes, never both), None without."""
+        return self.field_law_newton if self.field_law_newton is not None else self.electrolyte_newton
+
+    @property
+    def last_converged(self) -> bool:
+        newton = self._newton
+        return super().last_converged and (newton is None or newton.last_converged)
+
     @property
     def last_warning(self):
-        newton = self.field_law_newton
+        newton = self._newton
         if newton is not None and not newton.last_converged:
             return newton.last_warning
         return super().last_warning
 
     @property
     def n_unconverged(self) -> int:
-        newton = self.field_law_newton
+        newton = self._newton
         return super().n_unconverged + (0 if newton is None else newton.n_unconverged)
 
     def work_counters(self) -> dict:
-        """The Newton counters of the field laws ({} without): the linear role reports its own."""
-        return {} if self.field_law_newton is None else self.field_law_newton.work_counters()
+        """The counters of the field laws' or electrolytes' Newton solve ({} without): the linear role reports its
+        own."""
+        return {} if self._newton is None else self._newton.work_counters()
 
     def _linear_operator_only(self, what) -> None:
         if self.field_law_newton is not None:
@@ -961,6 +976,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         self._source_dirty = True
         if self.field_law_newton is not None:
             self.field_law_newton.warm = True
+        if self.electrolyte_newton is not None:
+            self.electrolyte_newton.seed()
         self._values_changed()
         return ('V', self.spec.source_field)
 
@@ -970,6 +987,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         rendered coefficient arrays (_rendered_material_names; always with field laws, which rewrite them)."""
         state = {'values': self.system.values.copy(), 'fields': host_copies(self.fields),
                  'incident_total': self._incident_total}
+        if self._mean_potential is not None:   # the ion concentrations of linear electrolytes
+            state['mean_potential'] = self._mean_potential.copy()
         if self.motional is not None:   # the Lorentz force fields (and J_z on triangles: renderer)
             state['motional'] = host_copies(self.motional.solution_arrays())
         if materials or self.field_law_newton is not None:
@@ -981,6 +1000,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         write_host_into(self.system.values, state['values'])
         write_host_copies(self.fields, state['fields'])
         self._incident_total = state['incident_total']
+        if 'mean_potential' in state:
+            self._mean_potential = state['mean_potential'].copy()   # replaced per solve, never written in place
         if 'motional' in state:
             write_host_copies(self.motional.solution_arrays(), state['motional'])
         if 'materials' in state:
@@ -1082,17 +1103,16 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
     change of operator or sources; held fluxes from the reactions of the un-eliminated system."""
 
     def __init__(self, domain, kind: str = 'currents', order: int = 2, axisymmetric: bool = False,
-                 linear_solver=None):
+                 linear_solver=None, **nonlinear):
+        """nonlinear: nonlinear_tolerance / _max_iterations / _relaxation of nonlinear electrolytes."""
         self._init_potential(kind)
+        self._init_electrolytes(**nonlinear)
         self._operator_arrays = self.spec.coefficient_arrays
         self._rendered_material_names = self.spec.coefficient_arrays[:2]   # the xx / yy renderer fields
         self._init_fem(domain, order, linear_solver, axisymmetric, lambda: f"{self.spec.label} '{self.name}'",
                        'potential', self.spec.anchor_text, REMEDY_TEXT)
-        self.electrolytes = []   # ElectrolyteRegions of add_electrolyte_region, reported by scalars()
-        self.ionic_media = []    # IonicMedium per add_electrolyte, mask_window = host bool per element
         self.runtime_warnings = []
         self.finalize_warnings = []
-        self._mean_potential = np.zeros(domain.mesh.n_elements)   # element mean V of the last solve (ionic terms)
         self.prepare(domain)
 
     def finalize(self) -> None:
@@ -1101,14 +1121,6 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         label = f"{self.spec.label} '{self.name}'"
         self.finalize_warnings = contact_layer_warnings(self.contact_layers, label)
         self.finalize_notes = contact_layer_notes(self.contact_layers, label)
-
-    def solution_state(self, materials=False) -> dict:
-        """FEMPotentialMixin.solution_state plus the element mean V of the ion concentrations."""
-        return {**super().solution_state(materials), 'mean_potential': self._mean_potential.copy()}
-
-    def restore_solution(self, state) -> None:
-        super().restore_solution(state)
-        self._mean_potential = state['mean_potential'].copy()   # replaced per solve, never written in place
 
     def state(self) -> dict:
         fields, spec = self.fields, self.spec
@@ -1184,33 +1196,6 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
     def set_edge_flux(self, handle, value) -> None:
         self.set_edge_condition(handle, BCSide('neumann', value=value))
 
-    # --- electrolytes (electrostatics, model 'linear' only) -------------------
-    def add_electrolyte(self, mask, concentrations, valences, temperature: float = 298.15,
-                        bulk_potential: float = 0.0, model: str = 'linear') -> IonicMedium:
-        """Debye-Hueckel ion species on the masked elements: the loss k (V - V_bulk), none on held elements, overlapping
-        electrolytes add; model 'nonlinear' needs a tensor mesh (ValueError)."""
-        label = f"{self.spec.label} '{self.name}'"
-        if not self.spec.with_ions:
-            raise ValueError(f'{label} has no electrolytes (electrostatics only)')
-        if model != 'linear':
-            raise ValueError(f"{label}: electrolyte model {model!r} needs a tensor mesh (rectangular cells); on "
-                             f"triangles use model 'linear'")
-        medium = ionic_medium(self.element_mask(mask).copy(), model, concentrations, valences, temperature,
-                              bulk_potential)
-        self.ionic_media.append(medium)
-        self.system.operator_dirty = True
-        return medium
-
-    def add_electrolyte_region(self, region):
-        """Keep an electrolyte feature's ElectrolyteRegion for scalars(); returns it."""
-        self.electrolytes.append(region)
-        return region
-
-    @property
-    def ion_species_count(self) -> int:
-        """Longest species list of the electrolytes (0 without one): the renderer lists c_ion_1 .. up to it."""
-        return max((len(medium.valences) for medium in self.ionic_media), default=0)
-
     def mean_relative_permittivity(self, mask) -> float:
         """Area-weighted mean of (eps_dc_xx + eps_dc_yy) / 2 over the masked elements (NaN for an empty mask)."""
         mask = self.element_mask(mask)
@@ -1220,41 +1205,6 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         areas = self.domain.element_areas(self.system.geometry_order)
         total = float(areas[mask].sum())
         return float((areas * permittivity)[mask].sum()) / total if total > 0.0 else math.nan
-
-    def _held_elements(self) -> np.ndarray:
-        """Host bool per element of every held region and tied electrode (terminals: ion-free conductors)."""
-        held = np.zeros(self.system.mesh.n_elements, dtype=bool)
-        for mask, _, _ in self.system.held:
-            held |= mask
-        for region in self.drive_regions:
-            if region.elements is not None:
-                held |= region.elements
-        return held
-
-    def _ionic_loss(self) -> tuple:
-        """(k, k V_bulk) per element summed over the electrolytes, 0 on held elements."""
-        count = self.system.mesh.n_elements
-        coefficient, drive = np.zeros(count), np.zeros(count)
-        for medium in self.ionic_media:
-            coefficient += np.where(medium.mask_window, medium.coefficient, 0.0)
-            drive += np.where(medium.mask_window, medium.coefficient * medium.bulk_potential, 0.0)
-        held = self._held_elements()
-        coefficient[held] = 0.0
-        drive[held] = 0.0
-        return coefficient, drive
-
-    def ion_concentration(self, species_index: int) -> np.ndarray:
-        """Host float64 concentration [mol/L] per element of species `species_index` (0-based) of every electrolyte at
-        the element mean V (linear: exact element means); 0 on held and unsolved elements and without ions."""
-        total = np.zeros(self.system.mesh.n_elements)
-        for medium in self.ionic_media:
-            if species_index < len(medium.valences):
-                concentration = species_concentration(
-                    self._mean_potential, medium.bulk_potential, medium.concentrations[species_index],
-                    medium.valences[species_index], medium.temperature, medium.model, np)
-                total += np.where(medium.mask_window, concentration, 0.0)
-        total[self._held_elements() | ~self._solved_elements()] = 0.0
-        return total
 
     def _solved_elements(self) -> np.ndarray:
         """Host bool per element of the last assembly's active elements."""
@@ -1350,10 +1300,7 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         names = self.spec.coefficient_arrays
         tensor = self._coupled_tensor(
             self.spec.coefficient_scale * coefficient_tensor(*(getattr(materials, name) for name in names)))
-        if self.ionic_media:   # the whole loss term is potential's: rewritten from the media and current held regions
-            coefficient, drive = self._ionic_loss()
-            inside = coefficient > 0.0
-            self.system.set_loss(inside, coefficient, np.where(inside, drive / np.where(inside, coefficient, 1.0), 0.0))
+        self._set_ionic_loss()
         return tensor
 
     def fem_field(self, component) -> tuple:
@@ -1379,18 +1326,17 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
 
     def error_indicator(self):
         """eta^2 per element (float64 (n_elements,)) of the last solve for mesh refinement (S7.7):
-        fem.indicators.diffusion_indicator with the sources source_ext + source."""
-        return diffusion_indicator(self.system, self._tensor, self._source())
+        fem.indicators.diffusion_indicator with the sources source_ext + source (+ the mean charge of nonlinear
+        electrolytes; linear ones are the system's loss)."""
+        source = self._source()
+        if self.electrolyte_newton is not None:
+            self.electrolyte_newton.add_charge_density(source, self.system.element_integrals()['measure'])
+        return diffusion_indicator(self.system, self._tensor, source)
 
     # --- internals ------------------------------------------------------------
     def _publish(self):
-        """Per-element state (_publish_fields) and rho_ion = -k (mean V - V_bulk) (its integral = minus the sum of every
-        held charge: the reactions see the same loss term)."""
+        """Per-element state (_publish_ions, _publish_fields)."""
         integrals = self.system.element_integrals(self._tensor)
         mean_potential, gradient = element_means(integrals)
-        self._mean_potential = mean_potential
-        if self.ionic_media:
-            coefficient, drive = self._ionic_loss()
-            charge = np.where(integrals['measure'] > 0.0, drive - coefficient * mean_potential, 0.0)
-            self.fields['rho_ion'][...] = self.xp.asarray(charge, dtype=DTYPE)
+        self._publish_ions(integrals['measure'], mean_potential)
         self._publish_fields(integrals, gradient)

@@ -1,23 +1,25 @@
 """Electric currents / electrostatics on a tetrahedron mesh (the 3D analogue of solver_fem.py):
 FEMPotentialPhysics3D, P1 / P2 Lagrange V on the window elements (fem.diffusion3d), diagonal sigma_dc / eps_dc tensors;
 the PotentialPhysics field names, slot, held regions (floating / charge / current drives as tied electrodes:
-electrodes.py) and scalar outputs where they apply (no electrolytes, driven terminals or Stern layers; held totals of
-the unfolded structure under mirror planes). State arrays are per element (D12: V at the centroid, E / J / D element
+electrodes.py), electrolytes (electrolyte_fem.py) and scalar outputs where they apply (no driven terminals; held totals
+of the unfolded structure under mirror planes). State arrays are per element (D12: V at the centroid, E / J / D element
 means, q_joule the element dissipation density); the renderer samples V at points (fem.renderer3d)."""
 from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.backend import to_host
 from ...core.fv_diffusion import BCSide
 from ...fem.diffusion import element_means
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
+from ...fem.elements3d import tetrahedron_geometry
 from ...fem.mesh3d import PLANE_TOLERANCE, sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
 from .contact_layers import contact_layer_notes, contact_layer_warnings
 from .electrolyte import ION_CONCENTRATION_FIELDS
 from .mhd import FORCE_FIELDS_3D, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM3D
 from .renderer import MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS
-from .solver import REMEDY_TEXT, RENDERERS, LazyState
+from .solver import REMEDY_TEXT, RENDERERS, LazyState, electrolyte_scalars
 from .solver_fem import FEMPotentialMixin
 
 # diagonal coefficient arrays (xx, yy, zz) of the operator and the z flux name per kind
@@ -28,15 +30,15 @@ _FLUX_Z_NAMES = {'currents': 'J_z', 'electrostatics': 'D_z'}
 
 @dataclass(eq=False)
 class FEMHeldRegion3D:
-    """Runtime object of a voltage / terminal feature on tetrahedra: held outer faces, object interface faces (int64
-    mesh faces) and / or held elements (host bool mask) at one voltage; not frozen: set_held_voltage re-sets
-    voltage."""
+    """Runtime object of a voltage / terminal feature on tetrahedra: held outer faces (behind a Stern layer when
+    stern_capacitance > 0), object interface faces (int64 mesh faces) and / or held elements (host bool mask) at one
+    voltage; not frozen: set_held_voltage re-sets voltage."""
     name: str
     voltage: float
     faces: tuple
     surfaces: object = None       # int64 mesh faces of held object interfaces, or None
     elements: object = None       # host bool per element of a terminal, or None
-    stern_capacitance: float = 0.0   # always 0 on tetrahedra (read by solver._face_held_by)
+    stern_capacitance: float = 0.0   # [F/m^2], outer faces only (solver._face_held_by)
     outline: object = None        # add_surface_potential handle of the interface condition, or None
     hold: object = None           # add_fixed_potential index of the held elements, or None
     drive: str = 'voltage'        # solver.HELD_DRIVES entry (non-voltage: add_drive_region, a tied electrode)
@@ -50,12 +52,14 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
     _axes = 'xyz'
     _plane_tolerance = PLANE_TOLERANCE   # fem.mesh3d: nodes this close (x the longest side) to a window plane lie on it
 
-    def __init__(self, domain, kind: str = 'currents', order: int = 2, linear_solver=None):
+    def __init__(self, domain, kind: str = 'currents', order: int = 2, linear_solver=None, **nonlinear):
+        """nonlinear: nonlinear_tolerance / _max_iterations / _relaxation of nonlinear electrolytes."""
         self._init_potential(kind)
+        self._init_electrolytes(**nonlinear)
         self.diagonal_arrays = self._operator_arrays = self._rendered_material_names = DIAGONAL_ARRAYS[kind]
         self.flux_names = (*self.spec.flux_names, _FLUX_Z_NAMES[kind])
         self.finalize_warnings = []
-        self.runtime_warnings = []   # append-only (the MHD checks); the studies log new ones
+        self.runtime_warnings = []   # append-only (electrolyte and MHD checks); the studies log new ones
         self._init_fem(domain, order, linear_solver, lambda: f"{self.spec.label} '{self.name}'", 'potential',
                        self.spec.anchor_text, REMEDY_TEXT)
         self.prepare(domain)
@@ -87,10 +91,10 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         return LazyState(state, E_abs=self._field_magnitude)
 
     def renderer(self):
-        """LagrangeSampleRenderer of the 2D field vocabulary (no ion concentrations) plus the z components (and the
-        Lorentz force fields with a motional drive)."""
+        """LagrangeSampleRenderer of the 2D field vocabulary (c_ion_1 .. up to ion_species_count) plus the z components
+        (and the Lorentz force fields with a motional drive)."""
         infos = {name: info for name, info in RENDERERS[self.kind].field_infos.items()
-                 if name not in ION_CONCENTRATION_FIELDS}
+                 if name not in ION_CONCENTRATION_FIELDS[self.ion_species_count:]}
         infos.update(THREE_D_FIELD_INFOS[self.kind])
         if self.motional is not None:
             infos.update(MHD_FIELD_INFOS_3D)
@@ -148,11 +152,12 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         self.set_surface_condition(handle, BCSide('neumann', value=value))
 
     def scalars(self) -> dict:
-        """current_<feature> [A] or charge_<feature> [C] of every kept region (+ the MHD scalars of a motional drive:
-        MotionalCurrentsFEM3D.scalars); {} before a solve."""
+        """current_<feature> [A] or charge_<feature> [C] of every kept region, ionic_strength_ / debye_length_<feature>
+        of every electrolyte (+ the MHD scalars of a motional drive: MotionalCurrentsFEM3D.scalars); {} before a
+        solve."""
         if not self.system.n_solves:
             return {}
-        scalars = self._held_scalars()
+        scalars = {**self._held_scalars(), **electrolyte_scalars(self.electrolytes)}
         if self.motional is not None:
             scalars.update(self.motional.scalars())
         return scalars
@@ -222,7 +227,9 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
                 np.unique(np.concatenate(surface)) if surface else empty)
 
     def _operator_tensor(self) -> np.ndarray:
-        """Diagonal coefficient tensor (sigma_dc or eps0 eps_dc; a full one with a piezoresistive change)."""
+        """Diagonal coefficient tensor (sigma_dc or eps0 eps_dc; a full one with a piezoresistive change); the ionic
+        loss is set on the system."""
+        self._set_ionic_loss()
         materials = self.domain.materials
         return self._coupled_tensor(self.spec.coefficient_scale * coefficient_tensor_3d(
             *(getattr(materials, name) for name in self.diagonal_arrays)))
@@ -242,12 +249,33 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
             return self.element_field(self._field_magnitude())
         if component in self.diagonal_arrays:
             return self.element_field(getattr(self.domain.materials, component))
+        if component in ION_CONCENTRATION_FIELDS[:self.ion_species_count]:
+            return self.element_field(self.ion_concentration(ION_CONCENTRATION_FIELDS.index(component)))
         if self.motional is not None and component in FORCE_FIELDS_3D:
             return self.element_field(self.motional.force[FORCE_FIELDS_3D.index(component)])
         raise KeyError(f"{spec.label} '{self.name}' has no field '{component}'")
 
+    def mean_relative_permittivity(self, mask) -> float:
+        """Volume-weighted mean of (eps_dc_xx + eps_dc_yy + eps_dc_zz) / 3 over the masked elements (NaN for an empty
+        mask)."""
+        mesh, elements = self.domain.mesh, np.flatnonzero(self.element_mask(mask))
+        if not elements.size:
+            return float('nan')
+        materials = self.domain.materials
+        permittivity = sum(np.asarray(to_host(getattr(materials, name)), dtype=np.float64)[elements]
+                           for name in self.diagonal_arrays) / 3.0
+        volumes = np.abs(tetrahedron_geometry(mesh, elements).determinant)
+        return float(volumes @ permittivity / volumes.sum())
+
+    def _solved_elements(self) -> np.ndarray:
+        """Host bool per element of the last assembly's active elements."""
+        active = self.system.active
+        return np.zeros(self.system.mesh.n_elements, dtype=bool) if active is None else active
+
     # --- internals ------------------------------------------------------------
     def _publish(self):
-        """Per-element state (_publish_fields: V, E, flux, q_joule)."""
+        """Per-element state (_publish_ions, _publish_fields: V, E, flux, q_joule)."""
         integrals = self.system.element_integrals(self._tensor)
-        self._publish_fields(integrals, element_means(integrals)[1])
+        mean_potential, gradient = element_means(integrals)
+        self._publish_ions(integrals['measure'], mean_potential)
+        self._publish_fields(integrals, gradient)

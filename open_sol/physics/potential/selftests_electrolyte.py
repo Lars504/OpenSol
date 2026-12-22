@@ -1,18 +1,20 @@
 """Analytic self-tests of the electrolyte of electrostatics: linearised (Debye-Hueckel) slit between two
 plates and charged wall anchored by the electrolyte alone (planar and axisymmetric pore); nonlinear (Poisson-Boltzmann)
 Gouy-Chapman wall (1:1, Grahame and the tanh profile) and a 2:1 wall (the first-integral quadrature); an electrode
-behind a Stern layer (Gouy-Chapman-Stern, linear and nonlinear); the c_ion_k concentration fields; registered by
-definition."""
+behind a Stern layer (Gouy-Chapman-Stern, linear and nonlinear); the c_ion_k concentration fields; triangles and
+builtin tetrahedra (electrolyte_fem): thin Gouy-Chapman slabs at high wall potentials, the 2:1 first integral between
+two plates, a pore, a linear Stern electrode on tetrahedra; registered by definition."""
 import math
 
 import numpy as np
 
-from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B, N_A
+from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B, N_A, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import max_relative_error, with_exact_cg, worst_error
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           SolverDefaultsSpec, StudySpec)
-from .selftests import _derived_value
+from ...model.selftest_helpers import last_value, max_relative_error, with_exact_cg, worst_error
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
+from .selftests import _derived_value, _held_flux
+from .selftests_fem import _scaled_result
 
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'   # = definition.ELECTROSTATICS_TYPE_NAME (definition imports this module)
 _PHYSICS = 'electrostatics'
@@ -621,4 +623,218 @@ ELECTROLYTE_SELFTEST_CASES = (
         check=lambda results_by_name, model=model: _check_stern(results_by_name, model),
         variants=(SelfTestVariant('cpu', tolerance=_TOLERANCE, backend='cpu'),) if model == 'nonlinear' else ())
       for model in ('linear', 'nonlinear')),
+)
+
+
+# ---- triangles and tetrahedra (electrolyte_fem) ----
+# A strongly charged wall without mesh grading: a slab far thinner than the Debye length, held at the exact potentials
+# of the profile on both faces, so uniform elements resolve the wall layer lambda_D / sqrt(cosh(psi0)). Slab L = 50 nm,
+# elements of 5 nm, 1:1 0.1 uM (lambda_D = 961 nm). Every tolerance below is reasoned, not calibrated on a run.
+_SLAB_LENGTH = 5e-8                           # m, along x; insulated y (z) faces: 1D
+_SLAB_WIDTH = 1e-8                            # y (and z)
+_SLAB_ELEMENT = 5e-9
+_SLAB_SPECIES = ([1e-7, 1e-7], [1.0, -1.0])
+_SLAB_DEBYE_LENGTH = math.sqrt(_COEFFICIENT / _screening(*_SLAB_SPECIES))
+_SLAB_WALL = 9.0                              # psi0 [V_T]: layer 15 nm = 3 elements
+_STEEP_WALL = 25.0                            # V_T (0.64 V): layer far below an element, x_hi insulated
+_SLAB_RUNS = {'triangles_quadratic': (TRIANGLE_MESH, 'quadratic'), 'triangles_linear': (TRIANGLE_MESH, 'linear'),
+              'tetrahedra_quadratic': (TETRAHEDRON_MESH, 'quadratic')}
+_STEEP_RUN = 'tetrahedra_steep'
+_FEM_SETTINGS = {'nonlinear_tolerance': 1e-8}
+# charge error (h / layer)^4 / 720 ~ 2e-5 (P2) and (h / layer)^2 / 12 ~ 1e-2 (P1, lumped); 'gauss': round-off of the
+# solve, float32 rho_ion
+_FEM_TOLERANCES = {'quadratic': 1e-3, 'linear': 3e-2, 'gauss': 1e-6}
+_FEM_MOST_ITERATIONS = 40                     # expected 10 to 20 (electrolyte_fem: the logarithmic step)
+
+# 2:1 (0.1 uM, lambda_D = 555 nm) between plates at -4 V_T (Ca2+ x exp(8), layer 12 nm) and 0 on the same slab
+_PLATES_SPECIES = ([1e-7, 2e-7], [2.0, -1.0])
+_PLATES_POTENTIALS = (-4.0 * _THERMAL_VOLTAGE, 0.0)
+
+# pore R = 1 um, wall at 0.01 V_T (Boltzmann = Debye-Hueckel to psi^2 / 6 ~ 2e-5)
+_PORE_RADIUS, _PORE_HEIGHT, _PORE_ELEMENT = 1e-6, 2e-7, 1e-7
+_PORE_VOLTAGE = 0.01 * _THERMAL_VOLTAGE
+
+# linear electrolyte behind a Stern layer on tetrahedra: C_S = 8.9e-4 F/m^2 near the diffuse C_d = 5.7e-4 F/m^2
+_BOX_LENGTH, _BOX_WIDTH, _BOX_ELEMENT = 1e-6, 1e-7, 1e-7
+_BOX_STERN_THICKNESS = 1e-7                   # m
+_BOX_VOLTAGE = 0.01                           # V
+_BOX_TOLERANCES = {'quadratic': 1e-4, 'gauss': 1e-6}
+
+
+def _slab_far_potential():
+    """Gouy-Chapman potential [V] at x = L of the wall at _SLAB_WALL thermal voltages."""
+    return 4.0 * _THERMAL_VOLTAGE * math.atanh(math.tanh(0.25 * _SLAB_WALL)
+                                               * math.exp(-_SLAB_LENGTH / _SLAB_DEBYE_LENGTH))
+
+
+def _element_model(title, kind, order, size, element, species, features, model='nonlinear', settings=None, geometry=(),
+                   stern=None):
+    """Stationary electrostatics on triangles or builtin tetrahedra (cpu): water, one electrolyte 'ions' on 'all',
+    voltages 'lo' / 'hi' [V] on x_lo / x_hi (features: {name: volts}); stern: extra parameters of 'lo'."""
+    solid = kind == TETRAHEDRON_MESH
+    concentrations, valences = species
+    held = [FeatureSpec(name, 'voltage', [f'x_{name}'], {'voltage': volts, **(stern or {})})
+            for name, volts in features.items()]
+    probes = [FeatureSpec(f'at_{point.name}', 'potential_probe', [point.name]) for point in geometry]
+    return ModelSpec(
+        title=title,
+        domain=DomainSpec(size_x=size[0], size_y=size[1], **({'size_z': size[1]} if solid else {})),
+        geometry=list(geometry),
+        materials=[MaterialSpec('water', properties={'eps_dc': _EPS_DC}, selection=['all'])],
+        physics=[PhysicsSpec(_PHYSICS, ELECTROSTATICS_TYPE_NAME,
+                             settings={'discretization': order, **_FEM_SETTINGS, **(settings or {})},
+                             features=[*held, FeatureSpec('ions', 'electrolyte', ['all'], {
+                                 'concentrations': list(concentrations), 'valences': list(valences),
+                                 'temperature': _TEMPERATURE, 'model': model}), *probes])],
+        meshes=[MeshSpec(name='elements', kind=kind, mode='uniform', dx=element,
+                         **({'mesher': 'builtin'} if solid else {}))],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[DerivedValueSpec('Q_ion', 'rho_ion', [], 'integral')])
+
+
+def _element_wall_specs():
+    """_SLAB_RUNS: the slab between its exact face potentials; _STEEP_RUN: P1 tetrahedra, only x_lo held."""
+    size = (_SLAB_LENGTH, _SLAB_WIDTH)
+    faces = {'lo': _SLAB_WALL * _THERMAL_VOLTAGE, 'hi': _slab_far_potential()}
+    middle = GeometrySpec('middle', 'point', {'x': 0.5 * _SLAB_LENGTH, 'y': 0.5 * _SLAB_WIDTH})
+    runs = {run: _element_model(f'Self-test: Gouy-Chapman slab ({run})', kind, order, size, _SLAB_ELEMENT,
+                                _SLAB_SPECIES, faces, geometry=(middle,) if kind == TRIANGLE_MESH else ())
+            for run, (kind, order) in _SLAB_RUNS.items()}
+    runs[_STEEP_RUN] = _element_model('Self-test: unresolved ion layer at 25 kT/e', TETRAHEDRON_MESH, 'linear', size,
+                                      _SLAB_ELEMENT, _SLAB_SPECIES, {'lo': _STEEP_WALL * _THERMAL_VOLTAGE})
+    return runs
+
+
+def _element_charges(results, features):
+    """({feature: charge}, |sum of the charges + integral rho_ion| / the largest charge) of one run."""
+    charges = {name: _held_flux(results, _PHYSICS, name, 'charge') for name in features}
+    total = sum(charges.values()) + _derived_value(results, 'Q_ion')
+    return charges, abs(total) / max(abs(value) for value in charges.values())
+
+
+def _iteration_excess(results):
+    """(0.0 when every nonlinear solve of the run converged in at most _FEM_MOST_ITERATIONS rounds else inf, the
+    counters)."""
+    counters = results.summary()['solvers'][_PHYSICS]['counters']
+    rounds = {name: int(counters[f'nonlinear_{name}']) for name in ('runs', 'iterations', 'unconverged')}
+    passed = (rounds['runs'] >= 1 and rounds['unconverged'] == 0
+              and rounds['iterations'] <= _FEM_MOST_ITERATIONS * rounds['runs'])
+    return 0.0 if passed else math.inf, rounds
+
+
+def _check_element_wall(results_by_name):
+    """Charge of both faces per area against Grahame, V in the middle, Gauss and the round count per run."""
+    amplitude = _grahame_amplitude(_SLAB_SPECIES)
+    expected = {'lo': amplitude * math.sinh(0.5 * _SLAB_WALL),
+                'hi': -amplitude * math.sinh(0.5 * _slab_far_potential() / _THERMAL_VOLTAGE)}
+    middle = 4.0 * _THERMAL_VOLTAGE * math.atanh(math.tanh(0.25 * _SLAB_WALL)
+                                                 * math.exp(-0.5 * _SLAB_LENGTH / _SLAB_DEBYE_LENGTH))
+    relative, tolerances, rounds = {}, {}, {}
+
+    def record(name, value, tolerance):
+        relative[name], tolerances[name] = value, tolerance
+
+    for run in (*_SLAB_RUNS, _STEEP_RUN):
+        results = results_by_name[run]
+        kind, order = _SLAB_RUNS.get(run, (TETRAHEDRON_MESH, 'linear'))
+        charges, gauss = _element_charges(results, ('lo',) if run == _STEEP_RUN else ('lo', 'hi'))
+        record(f'{run}_gauss', gauss, _FEM_TOLERANCES['gauss'])
+        excess, rounds[run] = _iteration_excess(results)
+        record(f'{run}_iterations', excess, 1.0)
+        if run == _STEEP_RUN:
+            continue
+        area = _SLAB_WIDTH ** 2 if kind == TETRAHEDRON_MESH else _SLAB_WIDTH
+        for face, charge in charges.items():
+            record(f'{run}_charge_{face}', abs(charge / (area * expected[face]) - 1.0), _FEM_TOLERANCES[order])
+        if kind == TRIANGLE_MESH:
+            record(f'{run}_middle', abs(last_value(results, _PHYSICS, 'at_middle') / middle - 1.0),
+                   _FEM_TOLERANCES[order])
+    return _scaled_result(relative, tolerances, iterations=rounds, expected_charge_per_area=expected)
+
+
+def _element_pressure_specs():
+    """'plates': the 2:1 slab on P2 triangles; 'pore': an axisymmetric pore, wall 'hi' held, P2 triangles."""
+    return {'plates': _element_model('Self-test: 2:1 electrolyte between two plates on triangles', TRIANGLE_MESH,
+                                     'quadratic', (_SLAB_LENGTH, _SLAB_WIDTH), _SLAB_ELEMENT, _PLATES_SPECIES,
+                                     dict(zip(('lo', 'hi'), _PLATES_POTENTIALS))),
+            'pore': _element_model('Self-test: nonlinear electrolyte in a pore on axisymmetric triangles',
+                                   TRIANGLE_MESH, 'quadratic', (_PORE_RADIUS, _PORE_HEIGHT), _PORE_ELEMENT,
+                                   _SLAB_SPECIES, {'hi': _PORE_VOLTAGE}, settings={'geometry': 'axisymmetric'})}
+
+
+def _check_element_pressure(results_by_name):
+    """E_lo^2 - E_hi^2 of the plate charges against the osmotic pressure difference, the pore wall charge, Gauss."""
+    plates, pore = results_by_name['plates'], results_by_name['pore']
+    charges, plates_gauss = _element_charges(plates, ('lo', 'hi'))
+    lo, hi = (charges[name] / (_SLAB_WIDTH * _COEFFICIENT) for name in ('lo', 'hi'))   # field at each plate
+    expected = _first_integral(_PLATES_POTENTIALS[0], _PLATES_SPECIES) - _first_integral(_PLATES_POTENTIALS[1],
+                                                                                         _PLATES_SPECIES)
+    wall, pore_gauss = _element_charges(pore, ('hi',))
+    argument = _PORE_RADIUS / _SLAB_DEBYE_LENGTH
+    wall_expected = (2.0 * math.pi * _PORE_RADIUS * _PORE_HEIGHT * _COEFFICIENT * _PORE_VOLTAGE / _SLAB_DEBYE_LENGTH
+                     * _bessel_i(1, argument) / _bessel_i(0, argument))
+    relative = {'plates_pressure': abs((lo * lo - hi * hi) / expected - 1.0), 'plates_gauss': plates_gauss,
+                'pore_charge': abs(wall['hi'] / wall_expected - 1.0), 'pore_gauss': pore_gauss}
+    rounds = {}
+    for run, results in results_by_name.items():
+        relative[f'{run}_iterations'], rounds[run] = _iteration_excess(results)
+    tolerances = {name: _FEM_TOLERANCES['gauss'] if name.endswith('gauss')
+                  else 1.0 if name.endswith('iterations') else _FEM_TOLERANCES['quadratic'] for name in relative}
+    return _scaled_result(relative, tolerances, iterations=rounds, plate_fields_V_per_m=[lo, hi])
+
+
+def _element_stern_specs():
+    """'run': linear electrolyte on P2 builtin tetrahedra, voltage 'lo' on x_lo behind a Stern layer."""
+    return {_RUN: _element_model('Self-test: linear Stern electrode on tetrahedra', TETRAHEDRON_MESH, 'quadratic',
+                                 (_BOX_LENGTH, _BOX_WIDTH), _BOX_ELEMENT, _SLAB_SPECIES, {'lo': _BOX_VOLTAGE},
+                                 model='linear', stern={'stern_thickness': _BOX_STERN_THICKNESS,
+                                                        'stern_permittivity': _STERN_PERMITTIVITY})}
+
+
+def _check_element_stern(results_by_name):
+    """Electrode charge against V0 A / (1 / C_S + 1 / C_d), C_d = c tanh(L / lambda_D) / lambda_D; Gauss."""
+    charges, gauss = _element_charges(results_by_name[_RUN], ('lo',))
+    diffuse = _COEFFICIENT * math.tanh(_BOX_LENGTH / _SLAB_DEBYE_LENGTH) / _SLAB_DEBYE_LENGTH
+    stern = EPS0 * _STERN_PERMITTIVITY / _BOX_STERN_THICKNESS
+    expected = _BOX_VOLTAGE * _BOX_WIDTH ** 2 / (1.0 / stern + 1.0 / diffuse)
+    return _scaled_result({'charge': abs(charges['lo'] / expected - 1.0), 'gauss': gauss},
+                          {'charge': _BOX_TOLERANCES['quadratic'], 'gauss': _BOX_TOLERANCES['gauss']},
+                          measured_charge=charges['lo'], expected_charge=expected)
+
+
+ELECTROLYTE_SELFTEST_CASES += (
+    SelfTestCase(
+        name='electrostatics_electrolyte_elements_gouy_chapman',
+        label='Electrostatics: strongly charged wall on triangles and tetrahedra (nonlinear electrolyte)',
+        description=(f'Nonlinear 1:1 0.1 uM electrolyte in a {_SLAB_LENGTH * 1e9:g} nm slab ('
+                     f'{_SLAB_ELEMENT * 1e9:g} nm elements, lambda_D = {_SLAB_DEBYE_LENGTH * 1e9:.4g} nm): V = '
+                     f'{_SLAB_WALL:g} V_T on x_lo and the Gouy-Chapman value 4 V_T artanh(tanh(psi0 / 4) exp(-L / '
+                     'lambda_D)) on x_hi, on triangles (P2, P1) and builtin tetrahedra (P2). Compared: the charge of '
+                     'both faces per area against Grahame sqrt(8 c n kB T) sinh(psi / 2), V in the middle '
+                     '(triangles), Gauss |Q_lo + Q_hi + integral rho_ion| / Q. Fourth run: P1 tetrahedra with x_lo at '
+                     f'{_STEEP_WALL:g} V_T, x_hi insulated, a layer far thinner than an element: only Gauss and '
+                     f'convergence are asked. Every run: converged within {_FEM_MOST_ITERATIONS} rounds. error = the '
+                     f'largest relative error over its tolerance {_FEM_TOLERANCES} (reasoned, not calibrated); '
+                     'tolerance 1.'),
+        specs=_element_wall_specs, check=_check_element_wall),
+    SelfTestCase(
+        name='electrostatics_electrolyte_elements_first_integral',
+        label='Electrostatics: 2:1 electrolyte between plates and a pore on triangles (nonlinear electrolyte)',
+        description=('P2 triangles, nonlinear electrolytes. Plates: 2:1 0.1 uM between x_lo at -4 V_T and x_hi at 0 V; '
+                     'the first integral E_lo^2 - E_hi^2 = 2 kB T / c sum n_i (exp(-z_i V_lo / V_T) - exp(-z_i V_hi / '
+                     'V_T)) holds for any plate distance, E from the two plate charges. Pore (axisymmetric, R = 1 um, '
+                     '1:1): wall at 0.01 V_T, charge 2 pi R H c V0 / lambda_D I1(R / lambda_D) / I0(R / lambda_D). '
+                     f'Both: Gauss with the ion charge and at most {_FEM_MOST_ITERATIONS} rounds. error = the largest '
+                     f'relative error over its tolerance {_FEM_TOLERANCES} (reasoned, not calibrated); tolerance 1.'),
+        specs=_element_pressure_specs, check=_check_element_pressure),
+    SelfTestCase(
+        name='electrostatics_electrolyte_tetrahedra_stern',
+        label='Electrostatics: electrode behind a Stern layer on tetrahedra (linear electrolyte)',
+        description=('P2 builtin tetrahedra, linear 1:1 0.1 uM electrolyte in a box of L = 1 um, voltage '
+                     f'{_BOX_VOLTAGE:g} V on x_lo behind a Stern layer (stern_thickness {_BOX_STERN_THICKNESS * 1e9:g} '
+                     'nm). Electrode charge against V0 A / (1 / C_S + 1 / C_d), C_d = c tanh(L / lambda_D) / lambda_D, '
+                     f'and Gauss with the ion charge. error = the largest relative error over its tolerance '
+                     f'{_BOX_TOLERANCES} (reasoned, not calibrated); tolerance 1.'),
+        specs=_element_stern_specs, check=_check_element_stern),
 )

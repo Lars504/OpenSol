@@ -2,10 +2,11 @@
 
 Sub file of the root `structure_conventions.md` (read that first). Potential gotchas; DiffusionSystem (assembly, PCG,
 held cells, anchors, metric, cut cells, azimuthal order, phi wrap) is in `open_sol/core/sub_structure_conventions.md`
-("DiffusionSystem", "Coordinate metric"), the nonlinear-electrolyte Newton loop in its "Damped iteration", the FEM
-systems in the fem sub file ("Scalar diffusion", "Scalar diffusion on tetrahedra"). What each feature, setting and
-validation rule does: their help texts and Issue messages in `definition.py`; held fluxes, driven terminals,
-electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
+("DiffusionSystem", "Coordinate metric"), the nonlinear-electrolyte Newton loop of rectangular cells in its "Damped
+iteration" (triangles / tetrahedra: header of `electrolyte_fem.py`), the FEM systems in the fem sub file ("Scalar
+diffusion", "Scalar diffusion on tetrahedra"). What each feature, setting and validation rule does: their help texts
+and Issue messages in `definition.py`; held fluxes, driven terminals, electrolytes, snapshots and sweep reuse: the
+docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
 
 ## Solvers
 - Three solvers share the `solver.KINDS` vocabulary (KindSpec: arrays, slot, field and flux names, units), the feature
@@ -50,6 +51,19 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   Voltage regions only: tied electrodes take `_drawn_flux` (held_flux of both kinds goes through it).
 - Nonlinear electrolytes clip the Boltzmann exponent at `electrolyte.MAX_BOLTZMANN_EXPONENT` (float32 rho_ion stays
   finite); a Newton state reaching the clip warns (the charge there is capped).
+- Electrolytes on element meshes (`electrolyte_fem.py`: `ElectrolyteMixin`, `ElectrolyteNewton`; method and round count
+  in its header; host only):
+  - Linear media are the system's loss term, written whole by `_set_ionic_loss` before each assembly (nothing else may
+    write `loss_coefficient` / `loss_drive` of an electrostatic system with ions). Nonlinear elements carry the loss
+    1e-300 only to count as anchored; their operator is `extra_operator`, so a field law beside them is refused.
+  - With a nonlinear medium every solve goes through `ElectrolyteNewton.solve`; the kept matrix is the last tangent,
+    so nothing may superpose on it (waveforms, terminal matrices, designs are refused, `solver.nonlinear`).
+  - rho_ion is the linearised charge of the last round, not the Boltzmann charge of the published V: that is what
+    balances the held charges to round-off. An element-mean V put through exp() is neither.
+  - Restarts continue from the kept linearisation only when the first change stays below 1 V_T; `solution_state`
+    carries V and `seed` relinearises there.
+  - A new term that rescales elements or the operator (infinite elements) must reach the ion term too: infinite
+    elements refuse nonlinear ions, a BEM exterior is a linear block and composes.
 - Tensor meshes hand `DiffusionSystem.assemble` float32 coefficients (`PotentialPhysics._coefficients`: MaterialGrid
   views, eps0-scaled float32 temporaries for electrostatics), never solve-dtype copies: assemble makes its own, and
   the caller's references live through the factorisation / multigrid setup (the estimate books the scaled windows).
@@ -82,17 +96,17 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   (`electrode_pairs`), a class fixed at assembly (a dof shared with a held condition: shorted; a zero class of an
   antiperiodic cut), two regions in one class (periodic images), no voltage reference (`has_voltage_reference`
   before assembly), a later feature re-setting an electrode face (checked per solve), a Stern layer. Drive elements
-  count as held for linear electrolytes (`_held_elements`: no ions inside a conductor). Cost: no extra solves; memory
+  count as held for electrolytes (`_held_elements`: no ions inside a conductor). Cost: no extra solves; memory
   = the tie arrays plus what any tie costs the system (PeriodicConstraints full-numbering root / sign arrays, the 2D
   per-assembly restriction, the MasterSlaveReduction and its P^T K P slot map).
 - Help texts are shared by both kinds and formatted per kind (`_KIND_NAMES`, `_COMMON_DESCRIPTION`, `_XY_HELP_TEXTS`,
   ...): an edit must read right for both (electrostatics has no q_joule and every cell conducts).
 - Solve method (`definition._with_potential_method` over `fem.diffusion.diffusion_solve_method`): what repeats mirrors
-  `PotentialPhysics._re_solve` / `_step_superposed` (nonlinear electrolyte: damped Newton; coefficient following a
-  state: re-assembly; coupled source only: re-solve on the same matrix; driven terminals: basis solves, superposed per
-  step; non-voltage drives: one unit solve each per operator change + two held solves per change; on element meshes
-  none, the electrode is tied: `definition_terminals.drive_solve_text`; a field law: Newton). A change of those
-  branches changes the repeat text; optimization studies declare no method yet.
+  `PotentialPhysics._re_solve` / `_step_superposed` (nonlinear electrolyte: Newton, each mesh kind its own step limit;
+  coefficient following a state: re-assembly; coupled source only: re-solve on the same matrix; driven terminals:
+  basis solves, superposed per step; non-voltage drives: one unit solve each per operator change + two held solves per
+  change; on element meshes none, the electrode is tied: `definition_terminals.drive_solve_text`; a field law:
+  Newton). A change of those branches changes the repeat text; optimization studies declare no method yet.
 - Field laws (sigma_dc(|E|) of electric_currents, eps_dc(|E|) of electrostatics on triangles / tetrahedra): solved
   inside the solver by `field_law_newton.FieldLawNewton` (method and argument in its header), never by the study loop.
   `model.field_laws` is the one rule for what is taken over (a value of the own `E_abs`; not on rectangular cells,
@@ -796,8 +810,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   current_shell, breakdown_integral, an external_circuit `.subckt`, 3D tetrahedra with symmetry planes. Matrix
   derived values read the table by row index (`"operation": "at"`, row-major (i, j) in the order of the voltage /
   terminal features): reordering those features moves the references.
-- Open: on triangles nonlinear electrolytes (a Newton loop on a per-quadrature-point Boltzmann mass: `DampedIteration`
-  with `assemble_mass` of the tangent), driven terminals (would fit cheaply: one factor, each basis a lift) and
-  azimuthal_order != 0 (validation refuses all three); a Stern layer on terminals / voltage object perimeters (needs
-  per-face conductance factors on held edges). Not checked on tetrahedra: couplings (currents_heat_joule to heat on
-  tetrahedra, Pockels / piezo) and the gpu backend.
+- Open: nonlinear electrolytes beside infinite elements (the ion weights need the layer's stretch) or a field law; on
+  triangles driven terminals (would fit cheaply: one factor, each basis a lift) and azimuthal_order != 0 (validation
+  refuses all of them); a Stern layer on terminals / voltage object perimeters (needs per-face conductance factors on
+  held edges). Not checked on tetrahedra: couplings (currents_heat_joule to heat on tetrahedra, Pockels / piezo) and
+  the gpu backend.

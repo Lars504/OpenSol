@@ -41,7 +41,7 @@ from ...model.definition_infinite import has_infinite_elements
 from ...model.field_laws import FIELD_MAGNITUDE, field_laws
 from ...model.definition_periodic import apply_periodic_conditions, periodic_mesh_axes
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
-                          debye_length, ionic_strength, screening_coefficient, stern_capacitance)
+                          charge_symmetric, debye_length, ionic_strength, screening_coefficient, stern_capacitance)
 from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS, CurrentsRenderer,
                        ElectrostaticsRenderer)
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
@@ -89,7 +89,11 @@ _NEUTRALITY_TOLERANCE = 1e-6        # allowed |sum z_i c_i| / sum |z_i| c_i of a
 # Boltzmann charge / screening sums and their per-species temporaries, tangent drive): a run item.
 _NEWTON_WINDOW_ARRAYS = 12
 _IONIC_DIAGONAL_ARRAYS = 6   # the same for the tangent write of every assembly (linear model: charge, screening, drive)
-_FEM_IONIC_ARRAYS = 6        # triangles: k, k V_bulk, held mask, mean V, charge, one concentration (per element)
+_FEM_IONIC_ARRAYS = 6        # element meshes: k, k V_bulk, held mask, mean V, charge, one concentration (per element)
+# ... nonlinear (electrolyte_fem.ElectrolyteNewton), per point of an element: weights, V0, rho0, k0, V - V0, and the
+# temporaries of one step (charge, screening, exponent, factor, weighted)
+_FEM_NEWTON_ARRAYS = 10
+_FEM_NEWTON_POINTS = {TRIANGLE_MESH: 12, TETRAHEDRON_MESH: 24}   # points per quadratic element (linear: 3 / 4)
 _FLOAT32_NEWTON_TOLERANCE = 1e-3   # smallest nonlinear_tolerance float32 CG meets (~1e-6 of V: 4e-5 V_T at 1 V)
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES of both kinds: its outer faces are model mirror planes
 # a potential boundary feature on a mirror plane another physics makes (definition_helpers.mirror_face_issues; the
@@ -147,22 +151,24 @@ _NONLINEAR_SETTINGS = (   # damped Newton of nonlinear electrolytes (core.damped
     Param('nonlinear_tolerance', 'float', 1e-6, label='Electrolyte iteration tolerance', unit='1', min=0.0,
           min_exclusive=True,
           help='Damped Newton of nonlinear electrolytes: converged when a step changes V by at most this times '
-               f'{_NEWTON_SCALE_TEXT}. Keep it above the CG accuracy in V (pcg tolerance times the condition '
-               'number). Ignored without a nonlinear electrolyte.',
+               f'{_NEWTON_SCALE_TEXT}. Keep it above the accuracy of the linear solver in V (pcg: tolerance times the '
+               'condition number). Ignored without a nonlinear electrolyte.',
           tip='How accurately the potential of a nonlinear electrolyte is converged, as a fraction of the thermal '
               'voltage (about 26 millivolts).\n\nKeep 1e-6. Only used by electrolytes with the nonlinear model.'),
     Param('nonlinear_max_iterations', 'int', 100, label='Electrolyte iteration limit', min=1,
-          help='Per solve of a nonlinear electrolyte; an unconverged loop keeps its damped V and logs a warning. '
-               f'Steps are capped at {NEWTON_MAX_STEP:g} kB T / (e max |z_i|), so a surface or electrode potential of '
-               f'P such units needs at least P / {NEWTON_MAX_STEP:g} iterations.',
+          help='Per solve of a nonlinear electrolyte; an unconverged loop keeps its last V and logs a warning. '
+               f'Rectangular cells: steps are capped at {NEWTON_MAX_STEP:g} kB T / (e max |z_i|), so a surface or '
+               f'electrode potential of P such units needs at least P / {NEWTON_MAX_STEP:g} iterations. Triangles and '
+               'tetrahedra: steps grow logarithmically with the gap (about 10 iterations at P = 10, 20 at P = 40); '
+               'the second half of the limit is a slower line search that converges from any start.',
           tip='Largest number of iterations for a nonlinear electrolyte; each one is a full solve. Large surface or '
               'electrode potentials need more.\n\n'
               'A loop that reaches the limit keeps its unfinished result and logs a warning.'),
     Param('nonlinear_relaxation', 'float', 1.0, label='Electrolyte iteration damping', unit='1', min=1.0 / 64.0,
           max=1.0,
-          help='Fraction of each Newton update applied; halves automatically (to 1/64) while the update grows, '
-               'recovers once it shrinks. 1 suits the convex Boltzmann charge; lower it only when the loop '
-               'oscillates.',
+          help='Fraction of each Newton update applied; on rectangular cells it halves automatically (to 1/64) while '
+               'the update grows and recovers once it shrinks. 1 suits the convex Boltzmann charge; lower it only when '
+               'the loop oscillates.',
           tip='Fraction of each correction that is applied, between 0 and 1.\n\nKeep 1; lower it only if the '
               'iteration does not settle.'),
 )
@@ -171,8 +177,8 @@ _SETTINGS = {
     'electrostatics': (_GEOMETRY_PARAMS['electrostatics'], AZIMUTHAL_ORDER_PARAM, DISCRETIZATION_PARAM,
                        *_NONLINEAR_SETTINGS),
 }
-_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features that run on triangle meshes too
-_FEM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)   # ... and on tetrahedra (FEMPotentialPhysics3D)
+# FeatureType.grids: rectangular cells, triangles (FEMPotentialPhysics) and tetrahedra (FEMPotentialPhysics3D)
+_FEM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)
 
 
 # ---- material vocabulary ----
@@ -477,7 +483,8 @@ _ELECTROLYTE_DESCRIPTION = (
     'see model). k = sum_i z_i^2 e^2 n_i / (kB T) [F/m^3], n_i = 1000 N_A c_i; V decays over the Debye length '
     'lambda_D = sqrt(eps0 eps_dc / k) (water, eps_dc 80, 298.15 K: 0.307 nm / sqrt(I [mol/L]), 9.7 nm at 1 mM NaCl). '
     'nonlinear: damped Newton, one warm-started CG solve per iteration (the first is the linear solution), steps '
-    f'capped at {NEWTON_MAX_STEP:g} kB T / (e max |z_i|) (iterations: summary solvers nonlinear_iterations); point '
+    f'capped at {NEWTON_MAX_STEP:g} kB T / (e max |z_i|) (iterations: summary solvers nonlinear_iterations; triangles '
+    'and tetrahedra: one assembly, factorisation and solve each, see nonlinear_max_iterations); point '
     'ions without size: counter-ion concentrations above a few mol/L (|V - V_bulk| beyond ~0.2 V / |z| at 1 mM) are '
     f'unphysical, the Boltzmann exponent is clipped at {MAX_BOLTZMANN_EXPONENT:g}. Both models anchor the solve (no '
     'voltage or terminal needed). Held cells (terminals, voltage perimeters) have no ions; overlapping electrolytes '
@@ -486,8 +493,13 @@ _ELECTROLYTE_DESCRIPTION = (
     'beyond kB T / (|z_k| e)), 0 outside electrolytes and on held cells; at most '
     f'{MAX_SPECIES_FIELDS} species (more: validation warning); output only (not in expressions). Resolve lambda_D: '
     'cells of lambda_D / 3 or finer at charged surfaces and electrodes, finer for nonlinear at high potentials (1:1 '
-    'layer lambda_D / cosh(e (V - V_bulk) / (2 kB T))). Triangle meshes: model linear only, per element (from the '
-    'element mean V).')
+    'layer lambda_D / cosh(e (V - V_bulk) / (2 kB T))). Triangles and tetrahedra: rho_ion and the concentrations are '
+    'element means, both models; the ion charge of the nonlinear one is integrated at the element corners (linear '
+    'elements: V stays between its boundary values on meshes without obtuse angles) or at 12 / 24 inner points '
+    '(quadratic), and a warning names the place where V changes by more than 1 (linear) / 2 (quadratic) thermal '
+    'voltages over an element longer than the local layer. Not there: a nonlinear electrolyte with infinite_elements, '
+    'with a field-dependent eps_dc or, unless its ions are symmetric (1:1) with bulk_potential 0, with an antiperiodic '
+    'condition; on tetrahedra no electrolyte at all with infinite_elements (use bem_exterior).')
 
 
 def _electrolyte_species(values):
@@ -574,7 +586,7 @@ def _nonlinear_precision_issues(vctx, physics_spec, settings_values, path):
             or settings_values['nonlinear_tolerance'] >= _FLOAT32_NEWTON_TOLERANCE:
         return []
     return [Issue('warning', path, "nonlinear electrolyte with a single-precision linear solver: each Newton step's "
-                                   f'CG solve is accurate to ~1e-6 of V, so nonlinear_tolerance '
+                                   f'solve is accurate to ~1e-6 of V, so nonlinear_tolerance '
                                    f"{settings_values['nonlinear_tolerance']:g} may never be met; use a double or mixed "
                                    f'precision pcg node or nonlinear_tolerance >= {_FLOAT32_NEWTON_TOLERANCE:g}')]
 
@@ -582,15 +594,22 @@ def _nonlinear_precision_issues(vctx, physics_spec, settings_values, path):
 def _electrolyte_memory_estimate(values, n_selected_cells, mesh):
     """Two bool window masks (the IonicMedium's, the union) and the temporaries of the ionic diagonal write (model
     nonlinear: of a Newton iteration) as a transient item, taken as not overlapping the physics' own refactorisation
-    phase; triangles (linear only): the medium's element mask and the per-element ionic loss / charge temporaries;
-    tetrahedra (refused by FeatureType.grids): nothing."""
-    if mesh.kind == TETRAHEDRON_MESH:
-        return MemoryEstimate()
-    if mesh.kind == TRIANGLE_MESH:
+    phase; triangles / tetrahedra: the medium's element mask and the per-element ionic loss / charge temporaries,
+    nonlinear also the values at its points (quadratic elements, the upper figure: the settings are not known here)
+    and the element matrices of the tangent."""
+    if mesh.kind in FREE_MESH_KINDS:
         n_elements = int(mesh.n_elements)
-        return MemoryEstimate.from_items(host_items=(
-            ('electrolyte element mask (bool)', BOOL_BYTES * n_elements),
-            (f'ionic terms ({_FEM_IONIC_ARRAYS} x float64 per element)', _FEM_IONIC_ARRAYS * FLOAT64_BYTES * n_elements)))
+        items = [('electrolyte element mask (bool)', BOOL_BYTES * n_elements),
+                 (f'ionic terms ({_FEM_IONIC_ARRAYS} x float64 per element)',
+                  _FEM_IONIC_ARRAYS * FLOAT64_BYTES * n_elements)]
+        if values['model'] == 'nonlinear':
+            selected = min(int(n_selected_cells), n_elements) if n_selected_cells else n_elements
+            points = _FEM_NEWTON_POINTS[mesh.kind]
+            n_local = 6 if mesh.kind == TRIANGLE_MESH else 10
+            items += [(f'nonlinear electrolyte: values at {points} points per element ({_FEM_NEWTON_ARRAYS} x float64)',
+                       _FEM_NEWTON_ARRAYS * points * FLOAT64_BYTES * selected),
+                      ('nonlinear electrolyte: element matrices (float64)', n_local ** 2 * FLOAT64_BYTES * selected)]
+        return MemoryEstimate.from_items(host_items=tuple(items))
     window_cells = window_cell_count(mesh)
     nonlinear = values['model'] == 'nonlinear'
     n_arrays = _NEWTON_WINDOW_ARRAYS if nonlinear else _IONIC_DIAGONAL_ARRAYS
@@ -657,12 +676,8 @@ def _stern_capacitance(values) -> float:
 
 
 def _validate_electrostatic_voltage(vctx, physics_spec, feature_spec, values):
-    """Driven waveform warning; errors: a Stern layer with objects selected (outer faces only) or in a 3D model."""
+    """Driven waveform warning; error: a Stern layer with objects selected (outer faces only)."""
     issues = _validate_driven(vctx, physics_spec, feature_spec, values)
-    if _stern_capacitance(values) > 0.0 and vctx.spec.is_3d:
-        return issues + [Issue('error', feature_path(physics_spec, feature_spec),
-                               'a Stern layer (stern_thickness > 0) needs a 2D model (it serves electrolytes, which 3D '
-                               'does not have); set stern_thickness 0')]
     if _stern_capacitance(values) > 0.0:
         try:
             objects = [name for name in expand_entities(vctx.spec, feature_spec.selection) if name in vctx.shapes]
@@ -738,13 +753,13 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
             outline = solver.add_edge_potential(edges, voltage)
         region = solver.add_held_region(FEMHeldRegion(feature_spec.name, float(voltage), tuple(selection.outer_faces),
                                                       edges=edges, stern_capacitance=stern, outline=outline))
-    elif ctx.domain.grid_kind == TETRAHEDRON_MESH:   # interfaces: Dirichlet on their faces (no waveform / Stern)
+    elif ctx.domain.grid_kind == TETRAHEDRON_MESH:   # interfaces: Dirichlet on their faces (no waveform)
         surfaces = ctx.boundary_faces(selection.objects) if selection.objects else None
         if surfaces is not None:
             outline = solver.add_surface_potential(surfaces, voltage)
         region = solver.add_held_region(FEMHeldRegion3D(feature_spec.name, float(voltage),
                                                         tuple(selection.outer_faces), surfaces=surfaces,
-                                                        outline=outline))
+                                                        stern_capacitance=stern, outline=outline))
     else:
         mask_window = None
         if selection.objects:
@@ -1081,6 +1096,8 @@ def _make_validate(kind):
         issues.extend(mapped_domain_issues(vctx, physics_spec, frozenset({flux_feature}), names.property_prefix))
         if on_triangles(vctx, physics_spec):
             issues.extend(_triangle_issues(vctx, physics_spec, order, path))
+        if KINDS[kind].with_ions and (on_triangles(vctx, physics_spec) or on_tetrahedra(vctx, physics_spec)):
+            issues.extend(_element_electrolyte_issues(vctx, physics_spec, kind))
         return issues
     return validate_physics
 
@@ -1097,26 +1114,57 @@ def _make_validate_symmetry(kind):
 
 
 def _triangle_issues(vctx, physics_spec, order, path):
-    """Rules on a triangle mesh (FEMPotentialPhysics): azimuthal_order 0, no voltage waveforms, linear
-    electrolytes only."""
+    """Rules on a triangle mesh (FEMPotentialPhysics): azimuthal_order 0, no voltage waveforms (electrolytes:
+    _element_electrolyte_issues)."""
     issues = []
     if order:
         issues.append(Issue('error', path, 'azimuthal_order != 0 needs a tensor mesh (rectangular cells): the '
                                            'finite-element potential on triangles solves order 0 only'))
-    issues.extend(Issue('error', feature_path(physics_spec, feature),
-                        "a nonlinear electrolyte needs a tensor mesh (rectangular cells); on triangles use model "
-                        "'linear'")
-                  for feature in _nonlinear_electrolytes(vctx, physics_spec))
     issues.extend(Issue('error', feature_path(physics_spec, feature),
                         'a voltage waveform needs a tensor mesh (rectangular cells); on triangles use waveform none')
                   for feature in physics_spec.features if isinstance(feature.params, dict) and _is_driven(feature))
     return issues
 
 
+def _element_electrolyte_issues(vctx, physics_spec, kind) -> list:
+    """Errors of electrolytes on triangles / tetrahedra (build backstops: electrolyte_fem.ElectrolyteNewton.refresh,
+    add_electrolyte / add_field_law, the 3D system): infinite elements (3D: beside any electrolyte), a
+    field-dependent eps_dc, an antiperiodic condition with ions that do not mirror under V -> -V."""
+    nonlinear = _nonlinear_electrolytes(vctx, physics_spec)
+    issues = []
+    if has_infinite_elements(physics_spec):
+        refused = nonlinear if not vctx.spec.is_3d else [
+            feature for feature in physics_spec.features if feature.enabled and feature.type == _ELECTROLYTE_FEATURE]
+        which = 'an electrolyte on tetrahedra' if vctx.spec.is_3d else 'a nonlinear electrolyte'
+        remedy = ('use a bem_exterior feature for the open space, or a larger domain' if vctx.spec.is_3d
+                  else "use model 'linear', a bem_exterior feature for the open space, or a larger domain")
+        issues.extend(Issue('error', feature_path(physics_spec, feature),
+                            f'{which} beside infinite_elements is not supported (the ion term is not mapped with '
+                            f'the layer): {remedy}') for feature in refused)
+    if not nonlinear:
+        return issues
+    laws = [material.name for material, law in field_laws(vctx.spec, vctx.registry, physics_spec.name) if law.solved]
+    if laws:
+        issues.extend(Issue('error', feature_path(physics_spec, feature),
+                            f"a nonlinear electrolyte beside a material whose {_KIND_NAMES[kind].property_prefix} "
+                            f"depends on the field ({', '.join(laws)}) is not supported (two nested nonlinear "
+                            "solves): use model 'linear' or a constant value")
+                      for feature in nonlinear)
+    if antiperiodic_cut(vctx, physics_spec):
+        for feature in nonlinear:
+            values = vctx.values(_ELECTROLYTE_PARAMS, feature.params)
+            if not charge_symmetric(values['concentrations'], values['valences'], values['bulk_potential']):
+                issues.append(Issue('error', feature_path(physics_spec, feature),
+                                    'an antiperiodic condition with a nonlinear electrolyte needs ions whose charges '
+                                    'mirror each other (e.g. 1:1) and bulk_potential 0: otherwise the neighbouring '
+                                    'cell does not carry the opposite potential'))
+    return issues
+
+
 def _three_d_issues(vctx, physics_spec, settings_values, names, path):
     """Rules of a 3D model (FEMPotentialPhysics3D): a tetrahedron mesh, planar geometry and azimuthal_order 0, no
-    voltage waveforms, no xy coefficient materials (Stern layers: _validate_electrostatic_voltage; electrolytes: their
-    FeatureType grids). Mirror planes are fine: held fluxes take FEMPotentialPhysics3D.mirror_factor."""
+    voltage waveforms, no xy coefficient materials (electrolytes: _element_electrolyte_issues). Mirror planes are
+    fine: held fluxes take FEMPotentialPhysics3D.mirror_factor."""
     issues = []
     if not on_tetrahedra(vctx, physics_spec):
         issues.append(Issue('error', path, f'{names.label} in a 3D model runs on a tetrahedron mesh only (MeshSpec '
@@ -1140,15 +1188,19 @@ def _three_d_issues(vctx, physics_spec, settings_values, names, path):
 def _make_create(kind):
     def create(ctx, physics_spec, values):
         linear_solver = ctx.solvers(physics_spec.name)['linear']
+        nonlinear = {name: values[name] for name in (param.name for param in _NONLINEAR_SETTINGS)} \
+            if KINDS[kind].with_ions else {}
         if ctx.domain.grid_kind == TRIANGLE_MESH:   # FEM: discretization order
             physics = FEMPotentialPhysics(ctx.domain, kind, order=element_order(values),
-                                          axisymmetric=is_axisymmetric(values), linear_solver=linear_solver)
+                                          axisymmetric=is_axisymmetric(values), linear_solver=linear_solver,
+                                          **nonlinear)
             physics.set_mirror_faces(mirror_faces(ctx.spec))
             apply_periodic_conditions(ctx, physics_spec, physics)   # ties before the face / electrode features
             apply_contact_layers(ctx, physics_spec, physics, kind)   # dofs split before anything reads them
             return physics
         if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): element order, diagonal tensors
-            physics = FEMPotentialPhysics3D(ctx.domain, kind, order=element_order(values), linear_solver=linear_solver)
+            physics = FEMPotentialPhysics3D(ctx.domain, kind, order=element_order(values), linear_solver=linear_solver,
+                                            **nonlinear)
             physics.set_mirror_faces(mirror_faces(ctx.spec))
             apply_periodic_conditions(ctx, physics_spec, physics)   # ties before the face / electrode features
             apply_contact_layers(ctx, physics_spec, physics, kind)   # dofs split before anything reads them
@@ -1156,8 +1208,6 @@ def _make_create(kind):
         if ctx.spec.is_3d:
             raise ValueError(f"{_KIND_NAMES[kind].label} in a 3D model needs a tetrahedron mesh (MeshSpec kind "
                              "'tetrahedra')")
-        nonlinear = {name: values[name] for name in (param.name for param in _NONLINEAR_SETTINGS)} \
-            if KINDS[kind].with_ions else {}
         physics = PotentialPhysics(ctx.domain, kind, axisymmetric=is_axisymmetric(values),
                                    azimuthal_order=azimuthal_order_of(values),
                                    linear_solver=linear_solver, **nonlinear)
@@ -1406,7 +1456,7 @@ _ION_CHARGE = {
                ((r'\kappa', 'screening coefficient of the electrolyte, from its ions, valences and temperature'),
                 (r'V_{\text{bulk}}', 'bulk potential of the electrolyte'))),
 }
-# ... and the diagonal term it puts in the cell / element rows (solver._write_ionic_diagonal, solver_fem._ionic_loss:
+# ... and the diagonal term it puts in the cell / element rows (solver._write_ionic_diagonal, electrolyte_fem:
 # a loss kappa (V - V_ext) on the electrolyte; nonlinear: the tangent at the last Newton round)
 _ION_LOSS = {
     'nonlinear': dict(loss=r'\kappa_{m}',
@@ -1457,6 +1507,15 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
         solve_text = (solve_text or words.solution) + open_text
     if nonlinear:
         tolerance = float(settings_values['nonlinear_tolerance'])
+        if fem_order:   # electrolyte_fem.ElectrolyteNewton._limited
+            damping = 'the setting; a round moves V only logarithmically where the ion charge would grow too fast'
+            step = r'V_{m} + \alpha \left( \tilde{V} - V_{m} \right)'
+        else:           # core.damped_iteration
+            damping = 'the setting; halved while the updates grow'
+            step = (r'V_{m} + \alpha \left( \tilde{V} - V_{m} \right), \quad \left| \alpha \left( \tilde{V} - V_{m} '
+                    r'\right) \right| \le ' + f'{NEWTON_MAX_STEP:g}' + r' \frac{V_{T}}{\left| z \right|}')
+        scale_symbol = () if fem_order else ((r'\frac{V_{T}}{\left| z \right|}', 'thermal voltage over the largest '
+                                              'valence: no round moves V by more than a few of it'),)
         repeat = ('Repeat until the potential settles (damped Newton)',
                   'The ion charge of the electrolyte depends on the potential: each round linearises it at the last '
                   'potential, rebuilds the diagonal of the matrix and solves again, until a round changes the '
@@ -1465,17 +1524,13 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                   dict(equation=(r'\left( -\nabla \cdot \varepsilon \nabla + \kappa_{m} \right) \tilde{V} &= \rho + '
                                  r'\rho_{\text{ion}}\left( V_{m} \right) + \kappa_{m} V_{m}, \quad \kappa_{m} = '
                                  r'-\frac{\partial \rho_{\text{ion}}}{\partial V}\left( V_{m} \right) \\ V_{m+1} &= '
-                                 r'V_{m} + \alpha \left( \tilde{V} - V_{m} \right), \quad \left| \alpha \left( '
-                                 r'\tilde{V} - V_{m} \right) \right| \le ' + f'{NEWTON_MAX_STEP:g}'
-                                 + r' \frac{V_{T}}{\left| z \right|}'),
+                                 + step),
                        symbols=(('V_{m}', 'potential after round m'),
                                 (r'\kappa_{m}', 'how fast the ion charge falls as the potential rises, at V_m: it is '
                                                 'added to the diagonal of the matrix'),
                                 (r'\tilde{V}', "the round's solve: the linearised equation's potential"),
                                 (r'\alpha', f"fraction applied, {float(settings_values['nonlinear_relaxation']):g} "
-                                            '(the setting); halved while the updates grow'),
-                                (r'\frac{V_{T}}{\left| z \right|}', 'thermal voltage over the largest valence: '
-                                                                    'no round moves V by more than a few of it')),
+                                            f'({damping})')) + scale_symbol,
                        diagram='newton'))
     elif any(law.solved for _, law in field_laws(context.spec, context.registry, context.physics_spec.name)):
         repeat = ('Repeat until the field-dependent material settles (Newton iteration)',
@@ -1615,7 +1670,8 @@ def _make_time_estimate(kind):
             missing.append('driven terminal basis solves (one per waveform and per floating / charge-driven '
                            'electrode after each operator change)')
         if _has_nonlinear_electrolyte(context.physics_spec):
-            missing.append('nonlinear electrolyte Newton iterations (one solve each; priced as one solve)')
+            missing.append('nonlinear electrolyte Newton iterations (one solve each, on triangles / tetrahedra also '
+                           'one assembly and factorisation; priced as one)')
         if any(law.solved for _, law in field_laws(context.spec, context.registry, context.physics_spec.name)):
             missing.append('field-dependent material Newton iterations (one assembly, factorisation and solve each; '
                            'priced as one)')
@@ -1694,8 +1750,8 @@ _TRIANGLE_DESCRIPTION = (
     ' Triangle meshes (planar or axisymmetric): elements of the discretization order, V nodal; a voltage on objects '
     'holds their outline edges, a terminal every node of its elements, object current_density / surface_charge is an '
     "outline edge source (both sides), a probe reads the point's node; held currents / charges are reactions (exact "
-    'Gauss balance); E, J / D and q_joule are element means (q_joule integrates to V * I); electrolytes linear only '
-    '(none in terminal elements; a selected voltage object carries ions); no waveforms or azimuthal_order. Element '
+    'Gauss balance); E, J / D and q_joule are element means (q_joule integrates to V * I); electrolytes have no ions '
+    'in terminal elements (a selected voltage object carries ions); no waveforms or azimuthal_order. Element '
     'meshes (2D and 3D) take infinite_elements (open space, ground at infinity) and periodic_condition (periodic / '
     "antiperiodic / sector ties) features; planar Cartesian rectangular cells take infinite_elements as a 'cartesian' "
     'frame of cells.')
@@ -1712,14 +1768,14 @@ _TETRAHEDRA_DESCRIPTION = {
            f'{quantity}s are reactions in {unit} (exact Gauss balance{balance}); E, {outputs} are element means, plus '
            f'3D-only output fields E_z, {flux_z}, {prefix}_zz (not in expressions), sampled on the uniform mesh '
            'lattice. Mirror planes of the model (symmetry faces, x_lo ... z_hi) count held totals of the unfolded '
-           'structure as in 2D. Not in 3D (validation errors): electrolytes, voltage waveforms, Stern layers, '
-           'axisymmetric / azimuthal_order.')
+           'structure as in 2D. Not in 3D (validation errors): voltage waveforms, axisymmetric / '
+           'azimuthal_order.')
     for kind, (prefix, flux, quantity, unit, outputs, flux_z, balance) in _TETRAHEDRA_TEXTS.items()}
 
 
 def _make_mesh_method(kind):
     """mesh_method: how the type solves on mesh_kind (finite volumes, triangles, tetrahedra) and, as problems, the
-    element-mesh and 3D rules validation reports (3D tensor mesh, electrolytes, waveforms, Stern layers)."""
+    element-mesh and 3D rules validation reports (3D tensor mesh, waveforms)."""
     names = _KIND_NAMES[kind]
 
     def mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1735,17 +1791,9 @@ def _make_mesh_method(kind):
             return text, problems
         features = [feature for feature in physics_spec.features
                     if feature.enabled and isinstance(feature.params, dict)]
-        electrolytes = [feature for feature in features if feature.type == _ELECTROLYTE_FEATURE]
-        if three_d and electrolytes:
-            problems.append('Electrolytes need a 2D model.')
-        elif any(feature.params.get('model') == 'nonlinear' for feature in electrolytes):
-            problems.append('A nonlinear electrolyte needs rectangular cells: use the linear model on triangles.')
         if any(feature.type in _ANCHOR_FEATURES and feature.params.get('waveform', 'none') not in (None, 'none')
                for feature in features):
             problems.append('Voltage waveforms need a 2D model on rectangular cells: use a constant voltage.')
-        if three_d and any(feature.type == 'voltage' and feature.params.get('stern_thickness') not in (None, 0, 0.0)
-                           for feature in features):
-            problems.append('A Stern layer needs a 2D model.')
         return text, problems
     return mesh_method
 
@@ -1876,7 +1924,7 @@ def _potential_physics_type(kind):
                     'millivolts, the nonlinear one larger potentials; it also fixes the potential level, so no voltage '
                     'is needed.',
             description=_ELECTROLYTE_DESCRIPTION, apply=_apply_electrolyte, validate=_validate_electrolyte,
-            memory_estimate=_electrolyte_memory_estimate, grids=_BOTH_GRIDS),)
+            memory_estimate=_electrolyte_memory_estimate, grids=_FEM_GRIDS),)
         features += (ELECTROSTATIC_FORCE_FEATURE,)   # force_calculation (forces.py); currents has no D
         features += (BREAKDOWN_FEATURE_TYPE,)   # breakdown_integral (breakdown.py): field lines of E
         features += (pyroelectric_feature(),)   # temperature_change (definition_pyroelectric; element meshes)
