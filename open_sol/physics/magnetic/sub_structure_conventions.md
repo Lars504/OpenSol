@@ -17,7 +17,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   are public for the 3D type), then magnetic_fields_h_transient_3d
   (`definition_h3d.py`, tetrahedra; the magnetostatics_3d mu_dc, J_s and bh_curve and AC 3D sigma_dc Params, the
   `INFINITE_ELEMENTS_H_3D` feature of `infinite_elements.py`), then magnetic_fields_h_ac (`definition_h_ac.py`,
-  triangles; the 2D H rules and callbacks of `definition_h`), then
+  triangles; the 2D H rules and callbacks of `definition_h`), whose `register` also registers magnetic_fields_h_ac_3d
+  (`definition_h_ac3d.py`, tetrahedra; the rules and callbacks of `definition_h3d`, the settings and phasor rules of
+  `definition_h_ac`), then
   magnetostrictive_vibration
   (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params), then
   magnetostrictive_vibration_3d (`definition_vibration3d.py`, tetrahedra; the 2D type's settings, materials and
@@ -262,8 +264,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## Body force / torque (`body_force.py`, the shared force_calculation of `model.definition_force`)
 - magnetostatics (tensor, triangles), magnetostatics_3d (tensor, tetrahedra), magnetic_fields_ac,
-  magnetic_fields_ac_3d and (per step: model.definition_force.ForceSeries, a step recorder) magnetic_fields_transient,
-  magnetic_fields_transient_3d, magnetic_fields_h_transient and magnetic_fields_h_transient_3d carry it: Maxwell
+  magnetic_fields_ac_3d, magnetic_fields_h_ac, magnetic_fields_h_ac_3d and (per step:
+  model.definition_force.ForceSeries, a step recorder) magnetic_fields_transient, magnetic_fields_transient_3d,
+  magnetic_fields_h_transient and magnetic_fields_h_transient_3d carry it: Maxwell
   stress of (B, H) from `magnetoelastic.stress_fields` (one reader for the couplings and the totals; a solver's
   `host_stress_fields()` first: the host element means of the 3D transient and of both H solvers, no device copy per
   step), taken beside the body, so magnets, held iron, anisotropic and nonlinear material (the step's constitutive H)
@@ -2145,6 +2148,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   MagneticHTransientFEMPhysics for the geometry, features, `_build`, `_solve`, `_responses` and replaces the stepping: a
   change of the 2D transient's `_build`, `_bind_*`, `_weight`, `_curl_outer` or `_magnetisation` reaches both; a new
   attribute of the transient's `_rest` or `solution_state` that `_build` reads must be set in the AC `_rest` too.
+- What it shares with magnetic_fields_h_ac_3d is the mixin `h_harmonic_common.HarmonicHFormulation`, BEFORE the
+  transient class in the bases: solver contract, `_rest`, solution state, refusals, `_superpose`, `_corrected_solve`
+  (hooks `_free_solve`, `_constrained_update`), power scalars. A change there reaches both types. It hides the
+  transient's step hooks (`add_step_recorder`, `take_loss_power` = None): a subclass that needs one calls it on the
+  transient class, not through super().
 - Phasors exp(+j omega t), peak, as magnetic_fields_ac; q_loss, w_mag, energy and losses are time averages. The
   residual and its signs (lift, cut load, multipliers, voltage) are in the module header; `power_balance_error` is
   an algebraic identity of them (round-off): it finds a term missing on one side, not a discretisation error.
@@ -2162,6 +2170,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   port responses contain it. The coupled solution only starts the solve at the found currents, so results are those of
   a current-driven run; `_check_ports` compares its voltages with the circuit's. `_assemble` calls `operator_changed()`:
   a new way to change the operator must pass there.
+
+## magnetic_fields_h_ac_3d (MagneticHACFEMPhysics3D, `h_harmonic3d.py`, `definition_h_ac3d.py`; the 3D H formulation at one frequency)
+- The section above holds (phasors, correction loop, `_superpose` name lists, refusals of nonlinear materials) on
+  MagneticHTransientFEMPhysics3D instead: its `_build`, `_bind_*`, `_reduced`, `_ring_responses`, `_ring_voltages` and
+  `_unfolded_moment` run with complex data, so they must stay free of float() / np.real; `_ring_responses` reads
+  `_step_operator`, set by `_assemble`. The transient's `_solve` keeps the real part: this class overrides it.
+- `voltage` of a ring is its full loop's (drawn EMF x `series`), `current` the drawn part's (scalars x `joined`);
+  a crossing conductor of current 0 has no profile, so its voltage reads 0.
+- Refused by solver methods AND `_REFUSED_FEATURES` of the definition: external circuits, periodic / sector conditions,
+  infinite elements, superconductors. The held faces and `_reduced` would take the ties, but nothing here adds
+  `sector_factor` copies per conductor, the cut load's residual or a layer's lift: add them before opening a refusal.
 
 ## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
 - No NedelecMagnetics3D, no MirrorTotals: it shares `h_common.HTransientBase` with the 2D H solver (step driver,
@@ -2495,6 +2514,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   coupled bars beside a mirror plane, against current-driven runs on the same mesh; no case: infinite elements beside a
   circuit) and `magnetic_h_ac_skin_effect`: a periodic slab row (cut drive, phase, `set_frequency`), a
   round wire's resistance, the wire in a rotating field beside an infinite-element layer (lift, complex magnetisation).
+- `selftests_h_ac3d.py` (definition_h_ac3d), two scripted cases: `magnetic_h_ac_3d_skin_effect` (a slab filling the box
+  against the 1D solution per cell layer, an air box in a field of three phases, the refusals) and
+  `magnetic_h_ac_3d_driven_conductors` (bar and ring, whole and beside an even / odd plane: R, V I* / 2, L, moment; no
+  case: the force, probes, the model path, the heat coupling).
 - `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks

@@ -49,7 +49,8 @@ HEAT_SOURCE_SUM_TEXT = (
     'Additive heat source (volumetric_power): every em_heat_joule / currents_heat_joule / fluid_heat_convection / '
     'magnetic_heat_induction / currents_ac_heat_joule / currents_transient_heat_joule / magnetic_3d_heat_induction / '
     'magnetic_transient_heat_loss / magnetic_transient_3d_heat_loss / magnetic_h_transient_heat_loss / '
-    'magnetic_h_transient_3d_heat_loss / magnetic_h_ac_heat_loss / magnetic_heat_core_loss '
+    'magnetic_h_transient_3d_heat_loss / magnetic_h_ac_heat_loss / magnetic_h_ac_3d_heat_loss / '
+    'magnetic_heat_core_loss '
     'coupling into one heat physics sums, all with the same every (validation error '
     'otherwise); no field_transfer into volumetric_power beside them.')
 INDEX_SUM_TEXT = (

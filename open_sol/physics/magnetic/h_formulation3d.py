@@ -364,6 +364,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
     type_label = 'magnetic_fields_h_transient_3d'
     material_schema = dict(MAGNETIC_AC_3D_SCHEMA)
     remanence_arrays = REMANENCE_3D_ARRAYS
+    probe_components = H3_PROBE_COMPONENTS
 
     THROUGH_BODIES_REMEDY = 'Draw one such body per cell'   # _bind_cut_drive
 
@@ -896,9 +897,9 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         return conductor
 
     def add_probe_at(self, point, component='B_abs', name=None) -> FieldProbe:
-        """Record an H3_PROBE_COMPONENTS element value at (x, y, z) [m] after every step."""
-        if component not in H3_PROBE_COMPONENTS:
-            raise ValueError(f'{self.type_label} probe component must be one of {H3_PROBE_COMPONENTS}, got '
+        """Record a probe_components element value at (x, y, z) [m] after every step."""
+        if component not in self.probe_components:
+            raise ValueError(f'{self.type_label} probe component must be one of {self.probe_components}, got '
                              f'{component!r}')
         elements, _ = self.domain.locate(np.asarray(point, dtype=np.float64).reshape(1, 3))
         element = int(elements[0])

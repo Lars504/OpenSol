@@ -1,7 +1,7 @@
 """Magnetic force on a body (the shared 'force_calculation' feature of model.definition_force): the (B, H) pair of
 magnetoelastic.stress_fields (the solver's own constitutive H: saturation, magnets, AC peak phasors time-averaged)
 for the Maxwell stress T = H B - 1/2 (H . B) I, and the FeatureTypes of magnetostatics (2D), magnetostatics_3d,
-magnetic_fields_ac, magnetic_fields_ac_3d, magnetic_fields_h_ac and (per step,
+magnetic_fields_ac, magnetic_fields_ac_3d, magnetic_fields_h_ac, magnetic_fields_h_ac_3d and (per step,
 model.definition_force.ForceSeries) magnetic_fields_transient,
 magnetic_fields_transient_3d, magnetic_fields_h_transient and magnetic_fields_h_transient_3d (their element-mean H and
 B through host_stress_fields). The coils' Lorentz totals (<coil>_force_*) stay the solvers' own."""

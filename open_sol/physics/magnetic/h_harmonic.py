@@ -14,9 +14,9 @@ h_held = the applied field + sum_c I_c p_c (the conductors' line-field profiles)
 field beside an infinite-element layer, which reads J - J(g) (h_common / _bind_infinite_external); G: the load of an
 applied field along a periodic cut (_bind_cut_drive). The operator K_rho + j omega M is complex symmetric (one LDL^T
 through the 'linear' role, circuit.RecycledFactor: after a change of frequency or material GMRES on the kept factor);
-conductors by the Schur complement of _responses (plain transposes). Each solve is repeated on its residual until the
-correction is below CORRECTION_TOLERANCE x max |h|: in air rho_air / |K| exceeds omega mu0 by many orders of magnitude,
-and a residual that is small beside the curl term may still leave an error in the curl-free part of h.
+conductors by the Schur complement of _responses (plain transposes). Each solve is repeated on its residual: the
+correction loop, the solver contract, the solution state and the refusals are h_harmonic_common.HarmonicHFormulation's,
+shared with the 3D type (h_harmonic3d).
 
 Applied field (B_x e^{j phase_x}, B_y e^{j phase_y}): a component phase of its own gives an elliptical (rotating) field.
 Its held profile, lift and loads are linear in the field, so the transient's binds run once per part of constant
@@ -51,28 +51,18 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
-from ...core.constants import DTYPE
 from ...core.mirror import touch_factor
-from ...core.model_check import model_check_of
-from ...core.solver_base import quasi_static_step
 from ...fem.assembly import blocks_csr, scatter_local
 from ...fem.renderer import FEMFieldRenderer
-from .circuit import RecycledFactor
 from .h_formulation import (CONDUCTOR_DRIVES, DEFAULT_AIR_RESISTIVITY, MagneticHTransientFEMPhysics,
                             TransportConductor)
-from .materials import REMANENCE_ARRAYS, SATURATION_ARRAY
+from .h_harmonic_common import CORRECTION_LIMIT, HarmonicHFormulation, phasor_scalars
 from .renderer import MAGNETIC_H_AC_FIELD_INFOS
 
 _VECTORS = ('B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'E_z')
 H_AC_FIELD_NAMES = ('B_abs', *(f'{name}_{part}' for name in _VECTORS for part in ('re', 'im')), 'J_abs', 'q_loss',
                     'w_mag')
-CORRECTION_TOLERANCE = 1e-9   # last correction of a solve / max |h|
-CORRECTION_LIMIT = 1e-6       # ... above which the solve raises after CORRECTION_SOLVES
-CORRECTION_SOLVES = 6         # solves on the residual per frequency (two on a factor of the operator itself)
-PORT_LIMIT = 1e-4             # |V of the field - V of the circuit| / the voltage scale above which a solve raises
-AIR_LOSS_WARNING = 0.01       # share of loss_power in air_resistivity elements beside conductors that is reported
-NO_PHASOR = ('the material is computed linear at its mu_dc: without saturation, harmonics, hysteresis loss or the '
-             'static field of a magnet')   # what an overridden refusal of a nonlinear material computes
+PORT_LIMIT = 1e-4   # |V of the field - V of the circuit| / the voltage scale above which a solve raises
 
 
 @dataclass(eq=False)
@@ -110,122 +100,22 @@ class HarmonicConductor(TransportConductor):
         return self.amplitude * cmath.exp(1j * self.phase) / self.joined
 
 
-class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
+class MagneticHACFEMPhysics(HarmonicHFormulation, MagneticHTransientFEMPhysics):
     """Time-harmonic H formulation at one frequency (module header); quasi-static solver contract (dt_limit inf,
     re-solves only after a change)."""
 
     type_label = 'magnetic_fields_h_ac'
-    long_step = None
+    time_domain_type = 'magnetic_fields_h_transient'
     probe_components = H_AC_FIELD_NAMES
-    # no steps to record or to average a loss over (loss couplings read q_loss)
-    add_step_recorder = take_loss_power = None
+    conductor_state = ('current', 'multiplier', 'voltage', 'loss', 'circuit_current')
 
     def __init__(self, domain, frequency: float, thickness: float = 1.0,
                  air_resistivity: float = DEFAULT_AIR_RESISTIVITY, axisymmetric=False, host_solver=None):
-        self._matrix = None
-        self._dirty = True
-        self.materials_checked = False   # the model path refuses nonlinear materials by name (definition_h_ac._create)
-        self.frequency = self.omega = 0.0
-        self.set_frequency(frequency)
-        super().__init__(domain, 1.0, thickness=thickness, air_resistivity=air_resistivity, axisymmetric=axisymmetric,
-                         host_solver=host_solver)   # (the time step is unused)
-        self._factor = RecycledFactor(self.host_solver)   # complex symmetric
-
-    # --- PhysicsSolver contract ---------------------------------------------
-    def _rest(self) -> None:
-        n_elements = self.window.size
-        self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
-        self.time = 0.0
-        self.n_steps = 0              # solves (HTransientBase.n_solves; the features' "before the first step")
-        self._totals = {}
-        self._element_current = np.zeros(self.elements.size, dtype=np.complex128)
-        self._element_values = {name: np.zeros(n_elements) for name in H_AC_FIELD_NAMES}
-        self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in H_AC_FIELD_NAMES}
-        self._dirty = True
-
-    def finalize(self) -> None:
-        """Materials, regions, held edges and conductor constraints now: bad inputs fail before the first solve; so
-        does a conductor with drive 'circuit' that no external circuit names."""
-        self._refuse_unbound_conductors()
-        self._build()
-
-    def dt_limit(self) -> float:
-        return math.inf
-
-    def set_frequency(self, frequency) -> None:
-        """New frequency [Hz] (a reused sweep build): the operator is assembled anew from the kept element blocks."""
-        frequency = float(frequency)
-        if not (math.isfinite(frequency) and frequency > 0.0):
-            raise ValueError(f'{self.type_label} needs a finite frequency > 0 Hz, got {frequency}')
-        if frequency != self.frequency:
-            self.frequency = frequency
-            self.omega = 2.0 * math.pi * frequency
-            self._matrix = None
-            self._dirty = True
-
-    def materials_changed(self, names) -> None:
-        if set(names) & {*self.material_schema, SATURATION_ARRAY, 'ja_ms', *REMANENCE_ARRAYS}:
-            self._built = False
-            self._dirty = True
-
-    def reset_records(self) -> None:
-        """RerunSolver (reused sweep build): the probe series cleared; the next step re-solves when an input changed."""
-        for probe, *_ in self.probes:
-            probe.clear()
-
-    def step(self, t: float = 0.0, dt: float = math.inf) -> None:
-        """Re-solve only when the frequency, a material or a feature changed (always at the first call); probes sample
-        after a re-solve and at every dt = inf call."""
-        quasi_static_step(t, dt, self._dirty or not self._built, self._solve_field, self._record_probes)
-
-    def _record_probes(self, time, replace_same_time) -> None:
-        for probe, element, _ in self.probes:
-            probe.record_value(np.float32(self._element_values[probe.field_component][element]), time,
-                               replace_same_time)
+        super().__init__(domain, frequency, thickness=thickness, air_resistivity=air_resistivity,
+                         axisymmetric=axisymmetric, host_solver=host_solver)
 
     def renderer(self):
-        return FEMFieldRenderer(self, 'magnetic', MAGNETIC_H_AC_FIELD_INFOS,
-                                lambda: f'f = {self.frequency:.4g} Hz, solve {self.n_steps}')
-
-    def work_counters(self) -> dict:
-        counters = {'solves': self.n_steps}
-        if self._owns_host_solver:
-            counters.update(self.host_solver.work_counters())
-        return counters
-
-    def solution_state(self, materials=False) -> dict:
-        state = {'values': self.values.copy(), 'frequency': self.frequency, 'n_steps': self.n_steps,
-                 'totals': dict(self._totals), 'element_current': self._element_current.copy(),
-                 'element_values': {name: values.copy() for name, values in self._element_values.items()},
-                 'conductors': [(conductor.current, conductor.multiplier, conductor.voltage, conductor.loss,
-                                 conductor.circuit_current) for conductor in self.conductors],
-                 'circuit': None if self.circuit is None else self.circuit.snapshot()}
-        if materials:
-            state['materials'] = {name: np.array(self.fem_field(name)[1]) for name in self.material_schema}
-        return state
-
-    def restore_solution(self, state) -> None:
-        if (len(state['conductors']) != len(self.conductors) or state['values'].shape != self.values.shape):
-            raise ValueError(f'{self._label()}: the saved state and this run differ in their dofs or conductors')
-        if (state['circuit'] is None) != (self.circuit is None):
-            raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
-        if self.circuit is not None:
-            self.circuit.restore(state['circuit'])
-        self.set_frequency(state['frequency'])
-        self.values, self.n_steps = state['values'].copy(), state['n_steps']
-        self._totals = dict(state['totals'])
-        self._element_current = state['element_current'].copy()
-        self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
-        for conductor, values in zip(self.conductors, state['conductors']):
-            (conductor.current, conductor.multiplier, conductor.voltage, conductor.loss,
-             conductor.circuit_current) = values
-        if 'materials' in state:
-            for name, values in state['materials'].items():
-                getattr(self.domain.materials, name)[...] = self.xp.asarray(values, dtype=DTYPE)
-            self.materials_changed(state['materials'])
-        for name in H_AC_FIELD_NAMES:
-            self._state[name][...] = self.xp.asarray(self._element_values[name], dtype=DTYPE)
-        self._dirty = self._dirty or self.n_steps == 0
+        return FEMFieldRenderer(self, 'magnetic', MAGNETIC_H_AC_FIELD_INFOS, self._time_label)
 
     # --- features -----------------------------------------------------------
     def add_external_field(self, name, B_x, B_y, phase_x=0.0, phase_y=0.0) -> HarmonicExternalField:
@@ -263,71 +153,12 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
     def check_stress_surface(self, total):
         """Keep a force_calculation body (model.definition_force.ForceTotal) for the check that its surface reads no
         element of an infinite-element layer or beyond it (here and in _bind_infinite); returns it."""
-        return super().add_step_recorder(total)
-
-    def add_superconductor(self, name, *args, **kwargs):
-        raise ValueError(f"{self._label()}: superconductor '{name}': the E-J power law is nonlinear and has no phasor; "
-                         'use magnetic_fields_h_transient')
-
-    def add_bh_curve(self, mask, rows):
-        raise ValueError(f'{self._label()}: a B-H curve is nonlinear and has no phasor: use mu_dc, or '
-                         'magnetic_fields_h_transient')
+        return MagneticHTransientFEMPhysics.add_step_recorder(self, total)   # (the mixin hides it: no steps here)
 
     # --- build ----------------------------------------------------------------
-    def _build(self) -> None:
-        if not self.materials_checked:
-            self._refuse_nonlinear_arrays()
-        super()._build()
-        self._matrix = None
-        self._dirty = True
-
-    def _refuse_nonlinear_arrays(self) -> None:
-        """Overridable refusal of the material arrays of a nonlinear law or a remanence (another physics' vocabulary)
-        that are not 0 on the window."""
-        present = self.domain.materials.property_names()
-        for name in (SATURATION_ARRAY, 'ja_ms', *REMANENCE_ARRAYS):
-            if name in present and self._host_material(name).any():
-                model_check_of(self.domain).refuse(
-                    f'{self._label()}: {name} is set on the window: a saturating or hysteretic material and a '
-                    'permanent magnet have no linear phasor; use magnetic_fields_h_transient', NO_PHASOR,
-                    key=(self.name, 'nonlinear material', name))
-
-    def _bind_saturable(self, mu_xx, mu_yy):
-        return None
-
-    def _bind_hysteresis(self, hidden) -> None:
-        pass
-
-    def _bind_remanence(self, measure, hidden) -> None:
-        pass
-
     def _bind_held(self) -> None:
         self._superpose(super()._bind_held, ('_external_profile', '_lift_unit', '_lift_current', '_lift_mass',
                                              '_interface_load', '_lift_load'))
-
-    def _bind_cut_drive(self, conducting) -> None:
-        bind = super()._bind_cut_drive
-        self._superpose(lambda: bind(conducting), ('_cut_load',))
-
-    def _superpose(self, bind, names) -> None:
-        """bind() once per real part of the applied field; the attributes `names`, linear in it, become the sums times
-        the parts' phase factors (None where every part leaves None)."""
-        if self.external is None:
-            bind()
-            return
-        flux, totals = self.external.flux, dict.fromkeys(names)
-        try:
-            for part, factor in self.external.parts():
-                self.external.flux = part
-                bind()
-                for name in names:
-                    values = getattr(self, name)
-                    if values is not None:
-                        totals[name] = factor * values + (0.0 if totals[name] is None else totals[name])
-        finally:
-            self.external.flux = flux
-        for name, values in totals.items():
-            setattr(self, name, values)
 
     # --- solve ----------------------------------------------------------------
     def _assemble(self) -> None:
@@ -362,39 +193,17 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
             residual -= 1j * self.omega * self._cut_load
         return residual, current
 
-    def _drawn_phasors(self) -> np.ndarray:
-        """Peak current phasor of each conductor's drawn part [A] (drive 'circuit': its latest circuit current)."""
-        return np.array([conductor.phasor for conductor in self.conductors], dtype=np.complex128)
+    def _free_solve(self, rhs) -> np.ndarray:
+        return self._solve(self._matrix, rhs, self._revision)
 
-    def _held_phasors(self, currents) -> np.ndarray:
-        """Held edge values: the applied field and the line-field profiles of the drawn currents."""
-        return self._external_profile + currents @ self._conductor_profiles
-
-    def _corrected_solve(self, values, currents, residual_of) -> np.ndarray:
-        """h with residual_of(h) = -C lambda on the free edges and C^T h = currents, from `values` (its held edges
-        stay), solved on the residual until the last correction is below CORRECTION_TOLERANCE (module header)."""
+    def _constrained_update(self, update, values, currents) -> np.ndarray:
+        """h_harmonic_common: C^T (values + update) = currents, one row per conductor."""
         columns = self._columns
-        for index in range(CORRECTION_SOLVES):
-            residual = residual_of(values)
-            rhs = np.where(self._free, -residual, 0.0)
-            update = self._solve(self._matrix, rhs, self._revision) if rhs.any() else rhs
-            if columns.shape[0]:
-                responses, schur = self._responses(self._matrix, self._revision)
-                update = update - responses.T @ np.linalg.solve(schur, columns @ update
-                                                                - (currents - columns @ values))
+        if columns.shape[0]:
+            responses, schur = self._responses(self._matrix, self._revision)
+            update = update - responses.T @ np.linalg.solve(schur, columns @ update - (currents - columns @ values))
             update[~self._free] = 0.0
-            values = values + update
-            size, peak = (float(np.abs(array).max(initial=0.0)) for array in (update, values))
-            if not math.isfinite(size):
-                raise RuntimeError(f'{self._label()}: non-finite solution at {self.frequency:.6g} Hz')
-            if size <= CORRECTION_TOLERANCE * peak:
-                break
-        else:
-            if size > CORRECTION_LIMIT * peak:
-                raise RuntimeError(f'{self._label()}: the field at {self.frequency:.6g} Hz still changes by '
-                                   f'{size / peak:.2g} of its peak after {CORRECTION_SOLVES} solves: the operator is '
-                                   'badly conditioned (rho_air / (omega mu0 element area)); lower air_resistivity')
-        return values
+        return update
 
     def _multipliers(self, residual) -> np.ndarray:
         """Least-squares multiplier per conductor of a converged residual: residual_free = -C lambda."""
@@ -505,12 +314,8 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
             power -= (1j * omega * (complex(conjugate @ self._interface_load) + complex(mass.conj() @ values) - stored)
                       + complex((self._weight * self._rho * self._lift_current.conj()) @ current))
         self._totals = {'loss': loss, 'air_loss': air_loss, 'energy': energy, 'power': 0.5 * power}
-        if not insulating.all() and air_loss > AIR_LOSS_WARNING * loss:
-            model_check_of(self.domain).warn(
-                f'{self._label()}: at {self.frequency:.6g} Hz {air_loss / loss:.2g} of loss_power is lost in elements '
-                'without sigma_dc', 'the air_resistivity lets eddy currents flow in the air at this frequency: raise '
-                'it, or read the loss of the conductors (air_loss_power is the part to leave out)',
-                key=(self.name, 'air loss'))
+        if not insulating.all():
+            self._warn_air_loss(loss, air_loss)
 
     def _set_phasor_fields(self, values, current, density) -> None:
         """Element fields of a solve (0 in an infinite-element layer and beyond it: the mapped, reduced field)."""
@@ -529,19 +334,13 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
                    'w_mag': stored}
         for name, phasor in zip(_VECTORS, (flux[:, 0], flux[:, 1], field[:, 0], field[:, 1], current, electric)):
             columns[f'{name}_re'], columns[f'{name}_im'] = phasor.real, phasor.imag
-        for name, column in columns.items():
-            full = self._element_values[name]
-            full[self.elements] = column
-            self._state[name][...] = self.xp.asarray(full, dtype=DTYPE)
+        self._write_fields(columns)
 
     # --- results ----------------------------------------------------------------
     def host_stress_fields(self) -> tuple:
         """((B_x, B_y), (H_x, H_y)) host complex128 peak phasors per mesh element of the latest solve (element means;
         body_force.magnetic_force_fields takes the time average of their stress)."""
-        values = self._element_values
-
-        def phasor(name):
-            return values[f'{name}_re'] + 1j * values[f'{name}_im']
+        phasor = self._phasor_field
         return (phasor('B_x'), phasor('B_y')), (phasor('H_x'), phasor('H_y'))
 
     def _magnetisation(self, positions, touched) -> tuple:
@@ -567,21 +366,13 @@ class MagneticHACFEMPhysics(MagneticHTransientFEMPhysics):
             return {}
         if not self._built:   # a restored solution: the region faces and factors of the current features
             self._build()
-        window = self.depth * self.window_mirror_factor
-        loss, energy, power = (window * self._totals[name] for name in ('loss', 'energy', 'power'))
-        missing = abs(power - loss - 2j * self.omega * energy)
-        values = {'loss_power': loss, 'air_loss_power': window * self._totals['air_loss'], 'input_power': power.real,
-                  'reactive_power': power.imag, 'magnetic_energy': energy,
-                  'power_balance_error': missing / abs(power) if missing else 0.0}
+        values = self._power_scalars(self.depth * self.window_mirror_factor)
         for conductor, touched, copies in zip(self.conductors, self._region_faces, self._region_copies):
             name, current = conductor.name, conductor.current * conductor.joined
-            impedance = conductor.voltage / current if current else complex(math.nan, math.nan)
             moment = self._magnetisation(conductor.positions, touched)
-            for key, phasor in (('current', current), ('voltage', conductor.voltage), ('magnetization_x', moment[0]),
-                                ('magnetization_y', moment[1])):
-                phasor = complex(phasor)
-                values[f'{name}_{key}_re'], values[f'{name}_{key}_im'] = phasor.real, phasor.imag
-            values.update({f'{name}_resistance': impedance.real, f'{name}_inductance': impedance.imag / self.omega,
-                           f'{name}_loss': (self.depth * touch_factor(self.mirror_faces, touched) * copies
-                                            * conductor.loss)})
+            values.update(phasor_scalars(name, {'current': current, 'voltage': conductor.voltage,
+                                                'magnetization_x': moment[0], 'magnetization_y': moment[1]}))
+            values.update(self._impedance_scalars(name, current, conductor.voltage))
+            values[f'{name}_loss'] = (self.depth * touch_factor(self.mirror_faces, touched) * copies
+                                      * conductor.loss)
         return values

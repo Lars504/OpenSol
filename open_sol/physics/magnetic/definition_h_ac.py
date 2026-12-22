@@ -1,7 +1,8 @@
 """Model-layer definition of the 'magnetic_fields_h_ac' physics type (time-harmonic 2D H formulation on triangles,
 planar or axisymmetric (r, z), linear conductors: settings, features, validation, estimates, scalars) and its selftest
-loader; registered through definition.py. The create builds MagneticHACFEMPhysics (h_harmonic.py). Rules and constants
-of the discretisation are definition_h's. Imports no cupy at module level."""
+loader; registered through definition.py, together with the 3D type of definition_h_ac3d. The create builds
+MagneticHACFEMPhysics (h_harmonic.py). Rules and constants of the discretisation are definition_h's. Imports no cupy at
+module level."""
 import math
 from dataclasses import replace
 
@@ -88,9 +89,10 @@ _MATERIAL_PROPERTIES = (
 _OPERATOR_PROPERTIES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name != USE_LIBRARY_CURVE.name)
 
 
-def nonlinear_materials(spec, parameters) -> list:
+def nonlinear_materials(spec, parameters, type_name=MAGNETIC_H_AC_TYPE_NAME, remanence_names=REMANENCE_ARRAYS,
+                        time_domain_type='magnetic_fields_h_transient') -> list:
     """[(material name, message)] of the selected materials without a linear phasor: a saturation curve, Jiles-Atherton
-    hysteresis, a remanence (validation and _create)."""
+    hysteresis, a remanence (validation and create of both time-harmonic H types)."""
     found = []
     for material, properties, _ in selected_material_data(spec):
         reasons = []
@@ -99,12 +101,12 @@ def nonlinear_materials(spec, parameters) -> list:
                            f'{library_curve_note(material, properties)}')
         if _sets_ja(properties):
             reasons.append('Jiles-Atherton hysteresis (ja_ms)')
-        if h_magnetised(properties, parameters, REMANENCE_ARRAYS):
+        if h_magnetised(properties, parameters, remanence_names):
             reasons.append('a remanence (a static field)')
         if reasons:
             found.append((material.name, f"material '{material.name}' has {', '.join(reasons)}: "
-                                         f'{MAGNETIC_H_AC_TYPE_NAME} solves one linear phasor; use '
-                                         'magnetic_fields_h_transient, or give the material mu_dc only'))
+                                         f'{type_name} solves one linear phasor; use '
+                                         f'{time_domain_type}, or give the material mu_dc only'))
     return found
 
 
@@ -164,7 +166,8 @@ def _validate_external_field(vctx, physics_spec, feature_spec, values):
 
 
 def _air_issues(mesh, settings_values, path) -> list:
-    """Warnings on air_resistivity: the operator's conditioning, and eddy currents in the air."""
+    """Warnings on air_resistivity (both time-harmonic H types): the operator's conditioning, and eddy currents in the
+    air."""
     rho, frequency = (settings_values or {}).get('air_resistivity'), (settings_values or {}).get('frequency')
     if not (isinstance(rho, (int, float)) and isinstance(frequency, (int, float)) and rho > 0.0 and frequency > 0.0):
         return []
@@ -176,8 +179,7 @@ def _air_issues(mesh, settings_values, path) -> list:
                                                  f'{_CONDITIONING_LIMIT:g}: the operator is badly conditioned (the '
                                                  'solve may fail); lower air_resistivity or coarsen the smallest '
                                                  'elements'))
-    x0, x1, y0, y1 = (float(value) for value in mesh.extent[:4])
-    size = max(abs(x1 - x0), abs(y1 - y0))
+    size = max(abs(float(high) - float(low)) for low, high in zip(mesh.extent[0::2], mesh.extent[1::2]))
     depth = math.sqrt(2.0 * rho / reactance)
     if depth < _AIR_SKIN_RATIO * size:
         needed = 0.5 * reactance * (_AIR_SKIN_RATIO * size) ** 2
@@ -238,7 +240,8 @@ def _create(ctx, physics_spec, values):
     """MagneticHACFEMPhysics with the build's 'linear' runtime, the model mirror faces and the periodic / sector
     conditions (after them); materials without a linear phasor are refused here by name (core.model_check)."""
     from ...core.model_check import model_check_of
-    from .h_harmonic import NO_PHASOR, MagneticHACFEMPhysics   # lazy: the solver imports cupy
+    from .h_harmonic import MagneticHACFEMPhysics   # lazy: the solver imports cupy
+    from .h_harmonic_common import NO_PHASOR
     for name, text in nonlinear_materials(ctx.spec, ctx.parameters):
         model_check_of(ctx.domain).refuse(text, NO_PHASOR, key=(MAGNETIC_H_AC_TYPE_NAME, 'nonlinear material', name))
     solver = MagneticHACFEMPhysics(ctx.domain, values['frequency'], thickness=values['thickness'],
@@ -256,7 +259,7 @@ def _create(ctx, physics_spec, values):
 # results: _RESULT_FIELDS and the material reads
 _COMPLEX_BLOCK_VALUES = 36
 _ELEMENT_RESULTS = len(_RESULT_FIELDS) + 4
-CORRECTION_SOLVES_GUESS = 3   # solves per frequency on the residual (h_harmonic: at least two; uncalibrated)
+CORRECTION_SOLVES_GUESS = 3   # solves per frequency on the residual (h_harmonic_common: at least two; uncalibrated)
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -535,6 +538,8 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The magnetic_fields_h_ac type, then its selftest loader."""
+    """The magnetic_fields_h_ac type, then its selftest loader; then the 3D type (definition_h_ac3d)."""
+    from .definition_h_ac3d import register as register_h_ac_3d   # lazy: it imports this module's rules
     registry.register_physics(MAGNETIC_FIELDS_H_AC)
     registry.register_selftests(_selftest_cases)
+    register_h_ac_3d(registry)

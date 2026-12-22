@@ -264,3 +264,20 @@ MAGNETIC_H_3D_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('sigma_dc_yy', 'Static conductivity yy', unit='S/m', cmap='cividis'),
     FieldInfo('sigma_dc_zz', 'Static conductivity zz', unit='S/m', cmap='cividis'),
 )}
+
+# magnetic_fields_h_ac_3d: exp(+j omega t) peak phasors of the same element values; *_abs amplitudes, losses and w_mag
+# time averages (as MAGNETIC_H_AC_FIELD_INFOS).
+MAGNETIC_H_AC_3D_FIELD_INFOS = {info.name: info for info in (
+    MAGNETIC_AC_3D_FIELD_INFOS['B_abs'],
+    *(MAGNETIC_AC_3D_FIELD_INFOS[f'B_{axis}_{part}'] for axis in 'xyz' for part in ('re', 'im')),
+    *(info for axis in 'xyz' for info in _phasor_infos(f'H_{axis}', f'Magnetic field {axis}', 'A/m', f'axial_{axis}')),
+    MAGNETIC_H_AC_FIELD_INFOS['J_abs'],
+    *(info for axis in 'xyz'
+      for info in _phasor_infos(f'J_{axis}', f'Current density {axis} (curl of H)', 'A/m^2', f'polar_{axis}')),
+    *(info for axis in 'xyz'
+      for info in _phasor_infos(f'E_{axis}', f'Electric field {axis} (air resistivity outside conductors)', 'V/m',
+                                f'polar_{axis}')),
+    *(MAGNETIC_H_AC_FIELD_INFOS[name] for name in ('q_loss', 'w_mag')),
+    *(MAGNETIC_H_3D_FIELD_INFOS[name] for name in ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz', 'sigma_dc_xx', 'sigma_dc_yy',
+                                                   'sigma_dc_zz')),
+)}

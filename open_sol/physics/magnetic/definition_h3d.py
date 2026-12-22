@@ -258,16 +258,39 @@ def _driven(vctx, physics_spec) -> list:
                  or plain_number(feature.params.get('current', 0.0), vctx.parameters) != 0.0)]
 
 
+def h3d_transport_issues(vctx, physics_spec, path) -> list:
+    """Transport currents (_driven) of a 3D H type through conductors that cross the window (rings are free of these
+    rules): errors beside a face feature on a face that is no mirror plane (magnetic_insulation: the build's overridable
+    refusal) and between two mirror planes on one axis."""
+    driven = _driven(vctx, physics_spec)
+    if not driven:
+        return []
+    issues, mirrors = [], mirror_faces(vctx.spec, physics_spec.name)
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, _FACE_FEATURES - {'symmetry'}):
+        faces = [face for face in _OUTER_FACES if face in entities and face not in mirrors]
+        if faces:
+            path_of = feature_path(physics_spec, feature)
+            text = (f"conductor '{driven[0]}' carries a transport current: every outer face that is no mirror "
+                    f"plane must hold the applied field and the conductors' fields, but this {feature.type} sets "
+                    f"{', '.join(faces)} (remove it)")
+            issues.extend(build_refusal_issues(vctx.spec, path_of, text) if feature.type == 'magnetic_insulation'
+                          else [Issue('error', path_of, text)])
+    for pair in (('x_lo', 'x_hi'), ('y_lo', 'y_hi'), ('z_lo', 'z_hi')):
+        if all(face in mirrors for face in pair):
+            issues.append(Issue('error', path, f"conductor '{driven[0]}' carries a transport current between the "
+                                               f'mirror planes {pair[0]} and {pair[1]}: its images would form an '
+                                               'infinite row; keep at most one mirror plane per axis'))
+    return issues
+
+
 _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfect_magnetic_conductor (even image) '
                   'feature there to choose the image parity explicitly')
 
 
 def _validate_h3d(vctx, physics_spec, settings_values):
     """Face conflicts; the mirror planes (mirror_plane_issues: own symmetry faces take no other face feature, a warning
-    per plane of another physics no face feature sets); at most one external field; a transport current through a
-    conductor that crosses the window (rings are free of these rules) beside a face
-    feature on a face that is no mirror plane (magnetic_insulation: the build's overridable refusal), or between two
-    mirror planes on one axis (errors); scipy; a cusolver_qr node; the host direct size limits; the air-resistivity
+    per plane of another physics no face feature sets); at most one external field; the rules of a transport current
+    (h3d_transport_issues); scipy; a cusolver_qr node; the host direct size limits; the air-resistivity
     conditioning (warning); the saturation, magnet and hysteresis material rules (definition_h.h_saturation_issues,
     h_magnet_issues, h_hysteresis_issues)."""
     path = ('physics', physics_spec.name)
@@ -278,23 +301,7 @@ def _validate_h3d(vctx, physics_spec, settings_values):
     issues.extend(h_hysteresis_issues(vctx, physics_spec, MAGNETIC_H3D_TYPE_NAME, REMANENCE_3D_ARRAYS,
                                       settings_values))
     issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, choose_text=_CHOOSE_PARITY))
-    mirrors = mirror_faces(vctx.spec, physics_spec.name)
-    driven = _driven(vctx, physics_spec)
-    if driven:
-        for feature, entities in enabled_feature_entities(vctx, physics_spec, _FACE_FEATURES - {'symmetry'}):
-            faces = [face for face in _OUTER_FACES if face in entities and face not in mirrors]
-            if faces:
-                path_of = feature_path(physics_spec, feature)
-                text = (f"conductor '{driven[0]}' carries a transport current: every outer face that is no mirror "
-                        f"plane must hold the applied field and the conductors' fields, but this {feature.type} sets "
-                        f"{', '.join(faces)} (remove it)")
-                issues.extend(build_refusal_issues(vctx.spec, path_of, text) if feature.type == 'magnetic_insulation'
-                              else [Issue('error', path_of, text)])
-        for pair in (('x_lo', 'x_hi'), ('y_lo', 'y_hi'), ('z_lo', 'z_hi')):
-            if all(face in mirrors for face in pair):
-                issues.append(Issue('error', path, f"conductor '{driven[0]}' carries a transport current between the "
-                                                   f'mirror planes {pair[0]} and {pair[1]}: its images would form an '
-                                                   'infinite row; keep at most one mirror plane per axis'))
+    issues.extend(h3d_transport_issues(vctx, physics_spec, path))
     externals = [feature.name for feature in enabled if feature.type == 'external_field']
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
@@ -866,6 +873,13 @@ _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D by the H formulation, for
                     'conductors in an applied field or with transport currents: AC losses, magnetisation and voltages. '
                     'Permanent magnets and iron with saturation or hysteresis may stand beside them.')
 
+RING_AXIS_PARAM = Param(   # public: also magnetic_fields_h_ac_3d
+    'ring_axis', 'choice', 'auto', label='Ring axis', choices=_RING_AXES,
+    choice_labels=(('auto', 'Automatic'), ('x', 'x axis'), ('y', 'y axis'), ('z', 'z axis')),
+    help='Rings only: positive current and voltage turn right-handed about this axis (counterclockwise seen from its '
+         "positive end). 'auto': the axis closest to the normal of the loop, refused at the build when the loop is "
+         'tilted halfway between two axes. Unused by conductors that cross the window.',
+    tip='Direction that counts as positive in a closed ring: counterclockwise when you look against this axis.')
 _FEATURES = (
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='No magnetic flux crosses the selected outer faces.',
@@ -915,14 +929,7 @@ _FEATURES = (
                                    'ring_axis (0: short-circuited, the ring carries what is induced in it).',
                               tip='Voltage that drives the current around a closed ring; 0 leaves the ring '
                                   'short-circuited.'),
-                        Param('ring_axis', 'choice', 'auto', label='Ring axis', choices=_RING_AXES,
-                              choice_labels=(('auto', 'Automatic'), ('x', 'x axis'), ('y', 'y axis'), ('z', 'z axis')),
-                              help='Rings only: positive current and voltage turn right-handed about this axis '
-                                   "(counterclockwise seen from its positive end). 'auto': the axis closest to the "
-                                   'normal of the loop, refused at the build when the loop is tilted halfway between '
-                                   'two axes. Unused by conductors that cross the window.',
-                              tip='Direction that counts as positive in a closed ring: counterclockwise when you look '
-                                  'against this axis.'),
+                        RING_AXIS_PARAM,
                         *waveform_params((('drive', ('current', 'voltage')),))),
                 summary='Drives a net current through selected domains that cross the window or close to a ring, and '
                         'reports their voltage and AC loss.',
