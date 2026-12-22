@@ -415,8 +415,8 @@ def estimate_time(spec, parameters, registry=None, mesh_estimate=None, profile=N
     per-step work times the steps of the study, priced on `profile` (None: the stored machine profile of the
     backend). per_run: the spec as one run (the post-run check), else every study run (sweep values on their own
     mesh, parity sectors: study_runs), summed (items labelled '<run label>: ...', no counters), times the runs of a
-    parameter estimation (estimation_runs: an upper bound). shapes: the caller's resolve_geometry of these parameters
-    (per_run only; None = resolved where needed); runs: estimated_runs of the spec (None = study_runs here);
+    parameter estimation or a parameter study (repeated_runs: an upper bound, every run as the base model). shapes: the
+    caller's resolve_geometry of these parameters (per_run only; None = resolved where needed); runs: estimated_runs of the spec (None = study_runs here);
     plain_roles: of meshing.fitted_memory_estimate (per_run only); memory_parts: the caller's estimate_memory
     by_physics on these meshes and plain_roles (per_run only; None = estimated here). (None, reason) without a profile;
     model errors raise as for estimate_memory."""
@@ -431,10 +431,10 @@ def estimate_time(spec, parameters, registry=None, mesh_estimate=None, profile=N
                                  plain_roles=plain_roles, memory_parts=memory_parts)
         return estimate.priced(profile, backend), ''
     runs = study_runs(spec, parameters, mesh_estimate) if runs is None else runs
-    evaluations = estimation_runs(spec)
+    repeats = repeated_runs(spec)
     if len(runs) == 1 and not runs[0][0]:
         estimate = _run_estimate(spec, parameters, registry, runs[0][3], backend)
-        return _repeated(estimate, evaluations).priced(profile, backend), ''
+        return _repeated(estimate, *repeats).priced(profile, backend), ''
     estimates, not_estimated, seen, run_sectors = [], [], [], []
     reuse_build = spec.study.sweep is not None and getattr(spec.study.sweep, 'reuse_build', False) is True
     warm_start = bool(study_counts(spec, parameters, registry).values.get('warm_start'))
@@ -463,7 +463,7 @@ def estimate_time(spec, parameters, registry=None, mesh_estimate=None, profile=N
         for label in estimate.not_estimated:   # once, not once per value
             if label not in not_estimated:
                 not_estimated.append(label)
-    return _repeated(replace(combine(estimates), not_estimated=tuple(not_estimated)), evaluations).priced(
+    return _repeated(replace(combine(estimates), not_estimated=tuple(not_estimated)), *repeats).priced(
         profile, backend), ''
 
 
@@ -479,13 +479,32 @@ def estimation_runs(spec) -> int:
         return 1
 
 
-def _repeated(estimate, runs) -> TimeEstimate:
-    """Copy of an unpriced estimate whose items are repeated `runs` times (labels 'estimation (<runs> runs): ...',
+def parameter_study_runs(spec) -> int:
+    """Study runs of a parameter study (StudySpec.parameter_study), 1 without one."""
+    study = getattr(spec.study, 'parameter_study', None)
+    if study is None:
+        return 1
+    try:
+        return max(int(study.run_count()), 1)
+    except (TypeError, ValueError, AttributeError):   # reported by validation
+        return 1
+
+
+def repeated_runs(spec) -> tuple:
+    """(times the whole study runs, name of the loop) of a parameter estimation or a parameter study, (1, '') without
+    either (validation refuses both together)."""
+    if getattr(spec.study, 'parameter_study', None) is not None:
+        return parameter_study_runs(spec), 'parameter study'
+    return estimation_runs(spec), 'estimation'
+
+
+def _repeated(estimate, runs, name) -> TimeEstimate:
+    """Copy of an unpriced estimate whose items are repeated `runs` times (labels '<name> (<runs> runs): ...',
     exact counts become upper bounds, no counters); unchanged for runs <= 1."""
     if runs <= 1:
         return estimate
     return replace(estimate, items=tuple(
-        replace(item, label=f'estimation ({runs} runs): {item.label}', count=item.count * runs,
+        replace(item, label=f'{name} ({runs} runs): {item.label}', count=item.count * runs,
                 count_kind='bounded' if item.count_kind == 'exact' else item.count_kind,
                 limit=None if item.limit is None else item.limit * runs, counter=(), seconds_counter=())
         for item in estimate.items))
@@ -635,16 +654,18 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
         build_items += mesh_build_items(run_spec, run_parameters, meshes, kept_keys, prefix, run_shapes)
         physics_parts.append(_physics_build_part(run_spec, run_parameters, registry, meshes, prefix, run_shapes))
     build = combine((TimeEstimate(tuple(build_items)), *physics_parts))
-    if not per_run:   # one build per estimation run (its mesh items too: an upper bound)
-        build = _repeated(build, estimation_runs(spec))
+    repeats, name = repeated_runs(spec)
+    # one build per estimation / parameter study run (its mesh items too: an upper bound), one with reuse_build
+    if not per_run and getattr(spec.study.parameter_study, 'reuse_build', False) is not True:
+        build = _repeated(build, repeats, name)
     output_items = [TimeItem('run set-up and output', 'run', 1.0, 'guess', (PythonCalls(OUTPUT_CALLS_GUESS),)),
                     TimeItem('host copy of the kept arrays', 'copy', 1.0, 'exact', (Transfer(kept_bytes),))]
     if save_arrays:
         output_items.append(TimeItem('results.npz pass', 'pass', OUTPUT_HOST_PASSES_GUESS, 'guess',
                                      (HostStream(kept_bytes),)))
     fits = TimeEstimate(tuple(fit_items))
-    if not per_run:   # every evaluation of a parameter estimation fits again
-        fits = _repeated(fits, estimation_runs(spec))
+    if not per_run:   # every run of a parameter estimation or study fits again
+        fits = _repeated(fits, repeats, name)
     output = TimeEstimate(tuple(output_items) + fits.items)
     return {'build': build.priced(profile, backend), 'output': output.priced(profile, backend)}
 

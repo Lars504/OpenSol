@@ -403,6 +403,60 @@ _SPEC_FIELD_HELP = {
                                '(default) = every output field (primary first); snapshots past 1 GB keep only the '
                                'final state.',
     'StudySpec.sweep': 'Optional parameter sweep (SweepSpec): one build and run per value; null = no sweep.',
+    'StudySpec.parameter_study': 'Optional parameter study (ParameterStudySpec): one build and run per set of several '
+                                 'parameters (random samples of their tolerances, corners, a grid or a list); reports '
+                                 'the spread of every derived value and the yield against limits (summary '
+                                 'parameter_study). null = one run. Any study type but optimization; no sweep, '
+                                 'adaptation or estimation; parity_sectors run every sector per set.',
+    'ParameterStudySpec.parameters': 'Varied parameters (VariedParameterSpec, >= 1). A run sets them as numbers; '
+                                     'parameters depending on them follow. Nominal = the value in the model.',
+    'ParameterStudySpec.method': "'monte_carlo' (independent random samples), 'latin_hypercube' (random samples, one "
+                                 'in each of n intervals of equal probability per parameter: means converge faster), '
+                                 "'corners' (the named corners, and with corner_sigma every combination of +-k sigma), "
+                                 "'grid' (every combination of the parameters' values, the last parameter fastest: "
+                                 "list geometry parameters first, runs with one geometry share its element mesh) or "
+                                 "'list' (run k takes value k of every parameter).",
+    'ParameterStudySpec.samples': 'monte_carlo / latin_hypercube: random runs (integer >= 2; a correlated '
+                                  'latin_hypercube at least the number of parameters + 2). A yield of 100 runs '
+                                  'is known to about +-10 %, of 1000 to +-3 %.',
+    'ParameterStudySpec.seed': 'Seed (integer >= 0) of the samples: the same seed gives the same samples; with '
+                               'monte_carlo more samples extend the first ones. Every sample is stored in the results.',
+    'ParameterStudySpec.correlations': "[[parameter, parameter, coefficient in [-1, 1]], ...] of the random samples; "
+                                       'pairs not listed are independent. The coefficient is that of the normal '
+                                       'variables behind the parameters (Gaussian copula): of the values themselves '
+                                       'for two normal parameters, close to it for the others. latin_hypercube '
+                                       'reaches it approximately (rank reordering keeps the intervals). '
+                                       'Contradicting coefficients (no positive semidefinite matrix) are refused.',
+    'ParameterStudySpec.corners': "method 'corners': named parameter sets (CornerSpec).",
+    'ParameterStudySpec.corner_sigma': "method 'corners': k > 0 also runs all 2^n combinations of +-k sigma of the n "
+                                       'parameters (labels such as "w- t+"); more than 8 parameters are refused '
+                                       '(model_check). null = the named corners only.',
+    'ParameterStudySpec.limits': 'Limits of derived values (ResultLimitSpec): the share of the runs within each and '
+                                 'within all of them (the yield).',
+    'ParameterStudySpec.nominal_run': 'true (default): samples and corners first run the nominal values (label '
+                                      "'nominal'; in no statistic; if it fails the study stops). grid / list: unused.",
+    'ParameterStudySpec.reuse_build': 'true: build once and run every set on that build, as SweepSpec.reuse_build '
+                                      'and with its rules for every varied parameter. false (default): one build per '
+                                      'set (sets with the same geometry keep the element mesh).',
+    'VariedParameterSpec.name': 'Model parameter name (ParameterSpec.name).',
+    'VariedParameterSpec.distribution': "'normal' (spread = standard deviation), 'uniform' (nominal +- spread), "
+                                        "'truncated_normal' (normal cut at lower / upper) or 'lognormal' (always "
+                                        'positive; nominal = median, spread = standard deviation of the value).',
+    'VariedParameterSpec.spread': 'Width of the distribution (> 0; number or expression): sigma, uniform: half width. '
+                                  "Needed by the random methods and by 'k sigma' corners.",
+    'VariedParameterSpec.relative': 'true: spread is a fraction of |nominal| (0.02 = 2 %). false (default): in the '
+                                    "parameter's unit.",
+    'VariedParameterSpec.lower': "truncated_normal: lowest value (number or expression) or '-3 sigma' (that many "
+                                 'spreads from the nominal value); null = not cut there.',
+    'VariedParameterSpec.upper': "truncated_normal: highest value or '3 sigma'; null = not cut there.",
+    'VariedParameterSpec.values': "methods 'grid' / 'list': the values (numbers or expressions).",
+    'CornerSpec.name': "Label of the run (unique, not 'nominal').",
+    'CornerSpec.values': "{parameter: number, expression or 'k sigma'}: 'k sigma' = the value that k standard "
+                         'deviations of a normal variable correspond to in probability (nominal + k spread for a '
+                         'normal, inside the interval for a uniform or cut one); parameters left out stay nominal.',
+    'ResultLimitSpec.result': 'Derived value (DerivedValueSpec.name).',
+    'ResultLimitSpec.lower': 'Smallest accepted value (number or expression of the base parameters); null = no limit.',
+    'ResultLimitSpec.upper': 'Largest accepted value; null = no limit.',
     'StudySpec.stored_cuts': "3D models only: extra cut planes [axis 'x' | 'y' | 'z', position in m (number or "
                              'parameter expression)] each snapshot stores besides the mid-height z cut (window cell '
                              'containing the position; same fields and 1 GB limit), e.g. [["y", 1e-6]] for an xz cut. '
@@ -1026,7 +1080,8 @@ _RESULTS_NOTES = (
         'null with mesh_error giving the reason.',
         'study {type, dt_estimate (s or null: the smallest of the mesh Courant dt and the time_step of every '
         'time-stepping physics), n_steps (round(duration / dt_estimate) when the study has a duration, else null), '
-        'n_sweep_values (1 without a sweep), total_steps (n_steps * n_sweep_values, or null), n_wavelengths '
+        'n_sweep_values (1 without a sweep), n_parameter_runs (runs of a parameter study, 1 without), total_steps '
+        '(n_steps * n_sweep_values * n_parameter_runs, or null), n_wavelengths '
         '(frequency_domain: the number of wavelengths solved per sweep value, else null)}.',
         'memory_estimate {gpu_steady (bytes of GPU pool memory the build keeps), gpu_build_peak (bytes at the build '
         'high-water mark), gpu_run (bytes the study adds while it runs: run_items kept once allocated, e.g. harmonic '
@@ -1175,6 +1230,21 @@ _RESULTS_NOTES = (
         'max_evaluations | not_finite | failed | cancelled), message}; fields, results and derived are those of the '
         'best-point run (a cancelled search: the last run), ticks = evaluations (tick_unit evaluation), study_seconds '
         'sums every run.',
+        'parameter_study (StudySpec.parameter_study; the runs also as parameter_study.csv; Results.parameter_study()) '
+        '{method, seed (null without random samples), names, nominal {name: value}, planned_runs (without the nominal '
+        'one), distributions {name: {distribution, spread (absolute), lower, upper}}, correlations, builds, run_index '
+        '(0-based run that top-level derived, fields and results belong to; past the table: a cancelled run), partial '
+        '(true: stopped early, statistics of the finished runs), counts {runs, completed, not_converged, failed}, '
+        'statistics {derived name: {n, min, max, left_out, random samples also mean, std (n - 1), standard_error (of '
+        'the mean; latin_hypercube: an upper estimate), percentiles {"5", "50", "95"}}}, yield null or {confidence, '
+        'interval_method (wilson | null), results {name: {lower, upper, passed, runs, fraction, interval [low, high] '
+        'or null, computed {runs, fraction, interval}}}, all (the same record of all limits together)}, sensitivity null '
+        'or {derived name: {coefficients {parameter: {standardised, standard_error, slope}} or null, r_squared, note}} '
+        '(least-squares line through the samples: a low r_squared = the result is not linear over the spread), table '
+        '{label, kind (nominal | sample | corner | grid | list), status (completed | not_converged | failed), message, '
+        'parameters {name: [value per run]}, derived, reference, error {name: [value per run]}, within_limits}, '
+        'message}. Failed and not converged runs are in no statistic; fraction counts them as outside the limits, '
+        'computed leaves them out; the nominal run is in the table only.',
         'parity_sectors null or (study setting parity_sectors) {faces [mirror faces], labels [sector label per run, '
         "the model's own signs last], status [per sector], combined (derived holds the quadratic-total combination), "
         'derived {name: [value per sector]}, results [{"physics.feature": digest} per sector], combined_results '
@@ -1549,7 +1619,8 @@ _RESULTS_NOTES = (
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
         'Results: status, spec, out_dir, session (live only), build_summary, log, is_live; summary() -> dict; '
         'field_names(), result_names(); convergence() -> copy of the mesh refinement report of a '
-        'StudySpec.adaptation run (KeyError without one); sparameters(physics, feature) -> '
+        'StudySpec.adaptation run (KeyError without one); parameter_study() -> copy of the report of a '
+        'StudySpec.parameter_study run (KeyError without one); sparameters(physics, feature) -> '
         'core.sparameters.SParameters (frequency [Hz], s (f, n, n) complex, ports, modes, reference_planes, normalization power | power_wave, '
         'measured columns; merge_columns joins a port sweep) of an sparameters feature (mode-port EM types, em_eme / '
         'em_eme_3d) or an em_fdfd_3d touchstone feature; network(physics, feature) -> {frequency [Hz], s (f, n, n) '

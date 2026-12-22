@@ -1,5 +1,6 @@
 """Declarative, JSON-serialisable model specification: parameters, geometry, selections, materials, physics, study.
 Numeric fields hold ``float | int | str`` (str = expression of parameters); renames keep every reference consistent."""
+import math
 import numbers
 from copy import deepcopy
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
@@ -322,6 +323,74 @@ class SweepSpec:
                 points.append(f'{lower}*({upper}/{lower})**({index}/{last})')
         return points
 
+    def varied_names(self) -> tuple:
+        """Names of the parameters the runs set (as ParameterStudySpec.varied_names)."""
+        return (self.parameter,)
+
+
+@dataclass
+class VariedParameterSpec:
+    """A parameter of a parameter study; its nominal value is its value in the model. distribution, spread, lower,
+    upper: the sampling methods and 'k sigma' corner values; values: the methods 'grid' and 'list'."""
+    name: str
+    distribution: str = 'normal'                   # model.sampling.DISTRIBUTIONS
+    spread: float | int | str | None = None        # standard deviation; uniform: half width
+    relative: bool = False                         # spread is a fraction of |nominal|
+    lower: float | int | str | None = None         # truncated_normal: cut, a value or 'k sigma' (None = no cut)
+    upper: float | int | str | None = None
+    values: list = field(default_factory=list)
+
+
+@dataclass
+class CornerSpec:
+    """A named set of parameter values: {parameter: number, expression or 'k sigma'}; the others stay nominal."""
+    name: str
+    values: dict = field(default_factory=dict)
+
+
+@dataclass
+class ResultLimitSpec:
+    """Limits of a derived value a run must meet (lower <= value <= upper; None = no limit on that side)."""
+    result: str
+    lower: float | int | str | None = None
+    upper: float | int | str | None = None
+
+
+@dataclass
+class ParameterStudySpec:
+    """Runs of the study over sets of several parameters (model.parameter_study): random samples of their tolerances
+    ('monte_carlo', 'latin_hypercube'), 'corners', every combination of listed values ('grid') or one run per row of
+    them ('list'). Entries another method uses are kept, unused."""
+    parameters: list = field(default_factory=list)     # VariedParameterSpec
+    method: str = 'monte_carlo'                        # model.parameter_study.PARAMETER_STUDY_METHODS
+    samples: int = 100                                 # sampling methods: random runs (the nominal one not counted)
+    seed: int = 0
+    correlations: list = field(default_factory=list)   # [[parameter, parameter, coefficient], ...] of a sample
+    corners: list = field(default_factory=list)        # CornerSpec
+    corner_sigma: float | int | None = None            # 'corners': also every combination of +-k sigma
+    limits: list = field(default_factory=list)         # ResultLimitSpec
+    nominal_run: bool = True                           # samples and corners: first a run at the nominal values
+    reuse_build: bool = False                          # as SweepSpec.reuse_build
+
+    def varied_names(self) -> tuple:
+        """Names of the parameters the runs set."""
+        items = self.parameters if isinstance(self.parameters, list) else []
+        return tuple(item.name for item in items if isinstance(item, VariedParameterSpec))
+
+    def run_count(self) -> int:
+        """Planned runs, the nominal one included (no expression is evaluated); 0 for an unknown method."""
+        if self.method in ('monte_carlo', 'latin_hypercube'):
+            count = self.samples
+        elif self.method == 'corners':
+            count = len(self.corners) + (0 if self.corner_sigma is None else 2 ** len(self.parameters))
+        elif self.method == 'grid':
+            return math.prod(len(item.values) for item in self.parameters) if self.parameters else 0
+        elif self.method == 'list':
+            return max((len(item.values) for item in self.parameters), default=0)
+        else:
+            return 0
+        return count + int(self.nominal_run is True)
+
 
 @dataclass
 class StudySpec:
@@ -338,8 +407,10 @@ class StudySpec:
     # background physics. [] = every physics whose solver has the study's solve (validate: studies with a background
     # step only)
     solved_physics: list = field(default_factory=list)
-    # the whole sweep's SweepSpec when this study is one value of a reused sweep build (study.sweep_value_spec): a
-    # plain class attribute, no field (as ModelSpec.source_folder), so never saved; copy() keeps it
+    parameter_study: ParameterStudySpec | None = None   # samples, corners or grids of several parameters
+    # the whole study's SweepSpec / ParameterStudySpec when this study is one value of a reused sweep build
+    # (study.sweep_value_spec / parameter_set_spec): a plain class attribute, no field (as ModelSpec.source_folder), so
+    # never saved; copy() keeps it
     reused_sweep = None
 
     def solves(self, physics_name) -> bool:
@@ -640,7 +711,7 @@ class ModelSpec:
 
     def rename_derived_value(self, old, new):
         """Rename a derived value and its references (later derived-value expressions, the adaptation target, the
-        estimation targets, 'sweep' analytic-curve series)."""
+        estimation targets, the parameter study's limits, 'sweep' analytic-curve series)."""
         derived = self.derived_value(old)
         if new == old:
             return
@@ -655,6 +726,9 @@ class ModelSpec:
         for target in self._estimation_items('targets'):
             if target.derived == old:
                 target.derived = new
+        for limit in self._parameter_study_items('limits'):
+            if limit.result == old:
+                limit.result = new
         for curve in self.analytic_curves:
             if curve.target == 'sweep' and curve.series == old:
                 curve.series = new
@@ -831,6 +905,7 @@ class ModelSpec:
                 sweep.parameter = new
             sweep.values = _rename_value(sweep.values, rename)
             sweep.lower, sweep.upper = _rename_value(sweep.lower, rename), _rename_value(sweep.upper, rename)
+        self._rename_varied_parameter(old, new, rename)
         for estimated in self._estimation_items('parameters'):
             if estimated.name == old:
                 estimated.name = new
@@ -910,6 +985,30 @@ class ModelSpec:
         if self.app is None:
             return []
         return [output for output in self.app.outputs if isinstance(output, AppOutputSpec) and output.kind == kind]
+
+    def _parameter_study_items(self, kind) -> list:
+        """The StudySpec.parameter_study entries of kind 'parameters' | 'corners' | 'limits' that are spec objects."""
+        items = getattr(self.study.parameter_study, kind, None)
+        classes = {'parameters': VariedParameterSpec, 'corners': CornerSpec, 'limits': ResultLimitSpec}
+        return [item for item in items if isinstance(item, classes[kind])] if isinstance(items, list) else []
+
+    def _rename_varied_parameter(self, old, new, rename):
+        """rename_parameter over the parameter study: names, corner keys, correlation pairs and expressions ('k sigma'
+        texts hold no name)."""
+        for varied in self._parameter_study_items('parameters'):
+            if varied.name == old:
+                varied.name = new
+            for name in ('spread', 'lower', 'upper', 'values'):
+                setattr(varied, name, _rename_value(getattr(varied, name), rename))
+        for corner in self._parameter_study_items('corners'):
+            corner.values = {(new if name == old else name): _rename_value(value, rename)
+                             for name, value in corner.values.items()}
+        for limit in self._parameter_study_items('limits'):
+            limit.lower, limit.upper = _rename_value(limit.lower, rename), _rename_value(limit.upper, rename)
+        study = self.study.parameter_study
+        if study is not None and isinstance(study.correlations, list):
+            study.correlations = [[new if name == old else name for name in pair[:2]] + list(pair[2:])
+                                  if isinstance(pair, (list, tuple)) else pair for pair in study.correlations]
 
     def _estimation_items(self, kind) -> list:
         """The StudySpec.estimation entries of kind 'parameters' | 'targets' | 'curves' that are spec objects ([]
@@ -1210,7 +1309,10 @@ _NESTED_FIELDS = {
                'face_sizes': (MeshFaceSizeSpec, 'list'), 'boundary_layers': (MeshBoundaryLayerSpec, 'list')},
     MeshAxisSpec: {'bands': (MeshBandSpec, 'list'), 'segments': (MeshSegmentSpec, 'list')},
     StudySpec: {'sweep': (SweepSpec, 'optional'), 'adaptation': (AdaptationSpec, 'optional'),
-                'estimation': (EstimationSpec, 'optional')},
+                'estimation': (EstimationSpec, 'optional'),
+                'parameter_study': (ParameterStudySpec, 'optional')},
+    ParameterStudySpec: {'parameters': (VariedParameterSpec, 'list'), 'corners': (CornerSpec, 'list'),
+                         'limits': (ResultLimitSpec, 'list')},
     EstimationSpec: {'parameters': (EstimatedParameterSpec, 'list'), 'targets': (EstimationTargetSpec, 'list'),
                      'curves': (EstimationCurveSpec, 'list')},
 }

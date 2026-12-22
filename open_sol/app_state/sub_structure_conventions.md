@@ -115,7 +115,9 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   QMenu, in-place rename for `RENAME_OP`); web.model_view sends them as JSON. A menu rule (what fits, why not, which
   node offers what) is changed there only; the Qt menu is the reference. Helpers it needs: `mesh_texts` (mesh colours
   by index, kind / size / summary texts, `physics_mesh_name`, `coupling_mesh_text`; gui.helpers re-exports them) and
-  `estimation` (blocker, on / off edit, tree label, overview; gui.estimation_form re-exports them).
+  `estimation` (blocker, on / off edit, tree label, overview; gui.estimation_form re-exports them);
+  `parameter_study` (blocker, on / off edit, the settings as text tables with their parsers, the result tab's rows and
+  plots; browser only: the Qt form shows no parameter study).
 - Settings forms: `form_text` (editor texts and parse rules, number / quantity texts, Param label / tooltip / readback,
   `FormContext` with `problem` / `readback`, `selection_entries`; gui.forms re-exports them) and `node_forms` (node
   titles, tips, `DOMAIN_PARAMS`, Param rewrites `axis_params` / `feature_params` / `coupling_params` /

@@ -254,11 +254,16 @@ class Session:
 
     # ---- reused sweep builds (SweepSpec.reuse_build, model.sweep_reuse) ----
     def set_sweep_value(self, parameter, value):
-        """Set the swept parameter to value on this kept build: the spec and parameters change in place (the build
+        """set_parameter_values of the one swept parameter."""
+        self.set_parameter_values({parameter: value})
+
+    def set_parameter_values(self, values):
+        """Set the parameters {name: value} on this kept build: the spec and parameters change in place (the build
         contexts and mesh views share them), then every parameter follower whose values changed re-sets them."""
         self._require_open()
         root = self._parent or self
-        root.spec.parameter(parameter).expression = repr(float(value))
+        for name, value in values.items():
+            root.spec.parameter(name).expression = repr(float(value))
         parameters = evaluate_parameters(root.spec.parameters)
         root.parameters.clear()
         root.parameters.update(parameters)

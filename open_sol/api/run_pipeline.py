@@ -34,10 +34,11 @@ _LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session' 
 # study summary keys copied into summary.json when the study set them (optimization, thermal_noise, mode_analysis,
 # eigenfrequency / optomechanics, nonlinear_frequency_domain, frequency_response, a reduced frequency_domain sweep;
 # convergence: StudySpec.adaptation,
-# also written as convergence.json; estimation: StudySpec.estimation; quantum: quantum_noise, with noise_frequencies)
+# also written as convergence.json; estimation: StudySpec.estimation; quantum: quantum_noise, with noise_frequencies;
+# parameter_study: StudySpec.parameter_study, its runs also as parameter_study.csv)
 _STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resonances', 'n_channels', 'nonlinear_solve',
                        'feedback', 'response_frequencies', 'frequency_sweep', 'convergence', 'estimation',
-                       'wavelength_sweep', 'iteration_history', 'quantum')
+                       'wavelength_sweep', 'iteration_history', 'quantum', 'parameter_study')
 
 
 class RunError(Exception):
@@ -367,12 +368,16 @@ def _final_status(collector, timed_out, max_wall_time):
 
 
 def _finished_status(study_summary):
-    """(status, message) of a study that finished uncancelled: 'partial' with failed sweep values, else 'completed';
-    an unconverged fixed point / refinement is noted in the message only."""
+    """(status, message) of a study that finished uncancelled: 'partial' with failed sweep values or parameter sets,
+    else 'completed'; an unconverged fixed point / refinement is noted in the message only."""
     sweep = study_summary.get('sweep')
     convergence_note = _unconverged_text(study_summary)
     if sweep is not None and sweep['failed']:
         return 'partial', '; '.join(filter(None, (_sweep_failure_text(sweep), convergence_note)))
+    parameter_study = study_summary.get('parameter_study')
+    if parameter_study is not None:   # its message counts the failed and unconverged runs
+        status = 'partial' if 'failed' in parameter_study['table']['status'] else 'completed'
+        return status, f"parameter study: {parameter_study['message']}"
     return 'completed', convergence_note
 
 

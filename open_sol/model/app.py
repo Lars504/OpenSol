@@ -97,6 +97,9 @@ def app_issues(spec, registry, parameters) -> list:
     if app.inputs and spec.study.sweep is not None:
         issues.append(Issue('info', _PATH, 'app runs drop the study sweep (each run solves the model once at the '
                                            'input values)'))
+    if app.inputs and spec.study.parameter_study is not None:
+        issues.append(Issue('info', _PATH, 'app runs drop the parameter study (each run solves the model once at the '
+                                           'input values)'))
     names = set()
     for index, output in enumerate(app.outputs):
         if not isinstance(output, AppOutputSpec):
@@ -217,13 +220,13 @@ def app_values(spec, values=None) -> dict:
 
 def app_run_spec(spec, values=None):
     """Copy of spec for one app run: each input parameter's expression replaced by its number (app_values; parameters
-    depending on it follow) and the study sweep removed."""
+    depending on it follow) and the study sweep and parameter study removed."""
     checked = app_values(spec, values)
     run = spec.copy()
     for parameter in run.parameters:
         if parameter.name in checked:
             parameter.expression = checked[parameter.name]
-    run.study.sweep = None
+    run.study.sweep = run.study.parameter_study = None
     return run
 
 

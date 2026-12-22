@@ -943,6 +943,12 @@ def _summary_lines(summary):
         for name, records in (sweep.get('curve_error') or {}).items():
             lines.append(f'  curve {name} max relative error: '
                          + ', '.join(_number(record.get('max')) for record in records))
+    parameter_study = summary.get('parameter_study')
+    if parameter_study:
+        lines.append(f"parameter study ({parameter_study['method']}): {parameter_study['message']}")
+        for name, record in parameter_study['statistics'].items():
+            lines.append(f'  {name}: ' + ', '.join(f'{key} {_number(record[key])}' for key in (
+                'mean', 'std', 'min', 'max') if record.get(key) is not None))
     for kind, digests in (('field', summary.get('fields')), ('result', summary.get('results'))):
         for key, digest in (digests or {}).items():
             lines.append(f'{kind} {key}: {_digest_text(digest)}')
@@ -1037,6 +1043,9 @@ def _outline_lines(outline):
     else:
         sweep_text = (f"; sweep {sweep['parameter']} {sweep['lower']} .. {sweep['upper']}, {sweep['count']} "
                       f"{sweep['spacing']} values")
+    if study.get('parameter_study'):
+        varied = ', '.join(item['name'] for item in study['parameter_study']['parameters'])
+        sweep_text += f"; parameter study {study['parameter_study']['method']} over {varied}"
     lines.append(f"study: {study['type']} {study['settings']}{sweep_text}")
     for derived in outline['derived_values']:
         over = (f"result {derived['source']}" if derived['source'] is not None

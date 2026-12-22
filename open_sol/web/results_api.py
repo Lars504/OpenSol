@@ -59,6 +59,7 @@ from ..app_state.results_study import (adapted_level_spec, can_keep_adapted_mesh
                                        estimation_statistics_text, keep_adapted_mesh_text, last_level,
                                        level_label_text, results_level_text, richardson_text,
                                        use_fitted_values)
+from ..app_state import parameter_study
 from ..app_state.results_tabs import dft_field_data, dft_intensity_choices, key_text, wavelength_labels
 from ..app_state.results_text import (SECTORS_TIP, built_text, field_choice_text, field_list_tip, field_title,
                                       out_of_date_text, physics_text, sectors_table, study_finished_text,
@@ -92,7 +93,12 @@ _TEXTS.update(derived_headers=list(results_field.DERIVED_HEADERS), sectors_tip=S
               viewer_stale=RESULTS_VIEWER_STALE, viewer_writing=RESULTS_VIEWER_WRITING,
               viewer_large=RESULTS_VIEWER_LARGE,
               parameter_columns=list(results_study.PARAMETER_COLUMNS),
-              data_columns=list(results_study.DATA_COLUMNS))
+              data_columns=list(results_study.DATA_COLUMNS),
+              statistics_columns=list(parameter_study.STATISTICS_COLUMNS),
+              statistics_tip=parameter_study.STATISTICS_TIP,
+              sensitivity_columns=list(parameter_study.SENSITIVITY_COLUMNS),
+              sensitivity_tip=parameter_study.SENSITIVITY_TIP,
+              unused_columns=list(parameter_study.UNUSED_COLUMNS), unused_tip=parameter_study.UNUSED_TIP)
 
 
 def register(app):
@@ -237,7 +243,8 @@ class _ResultsRoutes:
                           'derived_values': has_derived_values, 'derived_curves': has_derived_curves,
                           'sweep': bool(sweep), 'sectors': bool((study or {}).get('parity_sectors')),
                           'convergence': convergence_report(study) is not None,
-                          'estimation': estimation_report(study) is not None},
+                          'estimation': estimation_report(study) is not None,
+                          'parameter_study': parameter_study.parameter_study_report(study) is not None},
                  'keys': tabs, 'colormaps': [FIELD_DEFAULT_COLORMAP, *COLORMAPS], 'texts': _TEXTS,
                  'derived_series': bool((study or {}).get('derived_series')),
                  'profile_choices': [{'curve': name, 'label': label} for name, label in choices],
@@ -868,8 +875,9 @@ class _ResultsRoutes:
 
 
 def _study_views(study, spec):
-    """Parity sectors, Convergence and Estimation tab contents of a study summary (app_state results_text /
-    results_study), the refinement level line and the adapted meshes of the last level (OS 'results_meshes')."""
+    """Parity sectors, Convergence, Estimation and Parameter study tab contents of a study summary (app_state
+    results_text / results_study / parameter_study), the refinement level line and the adapted meshes of the last
+    level (OS 'results_meshes')."""
     sectors_info, sectors_headers, sectors_rows = sectors_table(study)
     report = convergence_report(study)
     convergence_text, convergence_color = convergence_info(report)
@@ -877,6 +885,8 @@ def _study_views(study, spec):
     _level_spec, adapted = adapted_level_spec(spec, report)
     estimation = estimation_report(study)
     estimation_text, estimation_color = estimation_state_text(estimation)
+    spread = parameter_study.parameter_study_report(study)
+    spread_text, spread_color = parameter_study.parameter_study_info(spread)
     return {'level_label': level_label_text(study, spec),
             'sectors': {'info': sectors_info, 'headers': sectors_headers, 'rows': sectors_rows},
             'convergence': {'info': convergence_text, 'color': convergence_color, 'headers': headers, 'rows': rows,
@@ -887,7 +897,11 @@ def _study_views(study, spec):
                            'statistics': estimation_statistics_text(estimation),
                            'parameters': estimation_parameter_rows(estimation),
                            'data': estimation_data_rows(estimation),
-                           'can_use': bool(estimation and estimation.get('fitted'))}}
+                           'can_use': bool(estimation and estimation.get('fitted'))},
+            'parameter_study': {'info': spread_text, 'color': spread_color,
+                                'statistics': parameter_study.statistics_rows(spread),
+                                'sensitivity': parameter_study.sensitivity_rows(spread),
+                                'unused': parameter_study.unused_run_rows(spread)}}
 
 
 # ---- helpers ----

@@ -27,6 +27,8 @@ def estimation_blocker(spec) -> str:
         return 'Not available together with a parameter sweep.'
     if spec.study.adaptation is not None:
         return 'Not available together with mesh refinement.'
+    if spec.study.parameter_study is not None:
+        return 'Not available together with a parameter study.'
     if not spec.parameters:
         return 'Add a parameter first: the estimation adjusts model parameters.'
     return ''

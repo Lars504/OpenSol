@@ -12,6 +12,7 @@ from ..io.results_io import write_json
 from ..model.estimates import estimate_model
 from ..model.expressions import error_message
 from ..model.meshing import built_mesh_estimates, line_block_hint, mesh_transfers, mesh_values, physics_settings
+from ..model.parameter_study import planned_runs
 from ..model.schema import (FREQUENCY_DOMAIN_STUDY, ISSUE_LEVELS, Issue, get_registry, resolve_values,
                             resolved_solvers, solver_backend)
 from ..model.validate import over_on_estimated_counts, validate
@@ -198,9 +199,12 @@ def _study_estimate(spec, registry, parameters, meshes):
                      if spec.study.type == FREQUENCY_DOMAIN_STUDY and study_values else None)
     sweep = spec.study.sweep
     n_sweep_values = 1 if sweep is None else (len(sweep.point_values()) or None)
-    total_steps = None if n_steps is None or n_sweep_values is None else n_steps * n_sweep_values
+    n_parameter_runs = planned_runs(spec)
+    total_steps = (None if n_steps is None or n_sweep_values is None
+                   else n_steps * n_sweep_values * n_parameter_runs)
     return {'type': spec.study.type, 'dt_estimate': dt_estimate, 'n_steps': n_steps,
-            'n_sweep_values': n_sweep_values, 'total_steps': total_steps, 'n_wavelengths': n_wavelengths}
+            'n_sweep_values': n_sweep_values, 'n_parameter_runs': n_parameter_runs, 'total_steps': total_steps,
+            'n_wavelengths': n_wavelengths}
 
 
 def _mesh_record(mesh):

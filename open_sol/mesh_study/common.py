@@ -110,12 +110,12 @@ def load_model(name):
 
 
 def load_example(relative_path):
-    """ModelSpec of examples/<relative_path> without its sweep (needs a repository checkout)."""
+    """ModelSpec of examples/<relative_path> without its sweep or parameter study (needs a repository checkout)."""
     path = EXAMPLES_DIR / relative_path
     if not path.exists():
         raise FileNotFoundError(f'{path} not found: the mesh study reads examples/ from a repository checkout')
     spec = api.load(path)
-    spec.study.sweep = None
+    spec.study.sweep = spec.study.parameter_study = None
     return spec
 
 

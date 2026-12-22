@@ -61,7 +61,7 @@ from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RES
                      OPTOMECHANICAL_STUDIES, PERIODIC_STEADY_STATE_STUDY, QUANTUM_NOISE_STUDY, STATIONARY_STUDY,
                      THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics,
                      resolved_solvers, solver_backend, solver_grid)
-from .time_estimate import BUILD_OWNER_PREFIX, estimation_runs, study_counts
+from .time_estimate import BUILD_OWNER_PREFIX, estimation_runs, parameter_study_runs, study_counts
 
 # mesh kind -> its drop-down text ('Rectangular cells', ...)
 _MESH_KIND_LABELS = dict(next(param.choice_labels for param in MESH_PARAMS if param.name == 'kind'))
@@ -1172,9 +1172,10 @@ class _Builder:
             self._book_groups(run['groups'], str(run['label']))
         if runs:
             labels = tuple(str(run['label']) for run in runs)
-            # a parameter estimation is estimated as one upper bound over every evaluation ('estimation (N runs)':
-            # time_estimate._repeated), never pass by pass: nothing to compare its evaluations with
-            if self.repeat_labels and labels != self.repeat_labels and self.spec.study.estimation is None:
+            # a parameter estimation or study is estimated as one upper bound over every run ('estimation (N runs)':
+            # time_estimate._repeated), never pass by pass: nothing to compare its runs with
+            if self.repeat_labels and labels != self.repeat_labels and self.spec.study.estimation is None \
+                    and self.spec.study.parameter_study is None:
                 notes.append(f"The run measured {len(labels)} {noun[1] or 'passes'} ({', '.join(labels)}), the "
                              f"estimate counts {len(self.repeat_labels)} ({', '.join(self.repeat_labels)}): a failed "
                              'or cancelled pass is missing from the measured times.')
@@ -1460,6 +1461,8 @@ def _repeat_noun(spec) -> tuple:
         return ('sweep value / sector', 'sweep values / sectors') if sectors else ('sweep value', 'sweep values')
     if study.estimation is not None:   # the outer loop: sectors run inside each evaluation (study_estimation)
         return 'evaluation', 'evaluations'
+    if study.parameter_study is not None:   # likewise (study_sampling)
+        return 'parameter set', 'parameter sets'
     if sectors:
         return 'symmetry sector', 'symmetry sectors'
     if study.adaptation is not None:
@@ -1524,6 +1527,12 @@ def _stage_seconds(build_record, study_summary, noun) -> tuple:
     return seconds, ''
 
 
+def _reuses_build(spec) -> bool:
+    """Whether one build takes every value of the study's sweep or parameter study (reuse_build)."""
+    return any(getattr(varied, 'reuse_build', False) is True
+               for varied in (spec.study.sweep, spec.study.parameter_study) if varied is not None)
+
+
 def _seconds_at_build(spec, check, repeated):
     """time_check seconds_at_build (counter-timed study work done at build) of the builds the measured build seconds
     count: the check's own (a repeated study: every pass summed; one reused sweep build: its first pass), None when a
@@ -1533,7 +1542,7 @@ def _seconds_at_build(spec, check, repeated):
         seconds = check.get('seconds_at_build')
     elif not runs:
         seconds = None
-    elif spec.study.sweep is not None and getattr(spec.study.sweep, 'reuse_build', False) is True:
+    elif _reuses_build(spec):
         seconds = runs[0].get('seconds_at_build')
     else:
         seconds = check.get('seconds_at_build')
@@ -1548,8 +1557,7 @@ def _seconds_at_build_by_step(spec, check, repeated, steps) -> tuple:
     if total is None:
         return {}, None
     runs = check.get('runs') or ()
-    reused = (repeated and runs and spec.study.sweep is not None
-              and getattr(spec.study.sweep, 'reuse_build', False) is True)
+    reused = repeated and runs and _reuses_build(spec)
     groups = (runs[0].get('groups') if reused else check.get('groups')) or ()
     per_step = {}
     for group in groups:
@@ -2092,6 +2100,12 @@ def _loops(spec, builder):
         what = f'{count} values of {study.sweep.parameter}' if count is not None else f'values of {study.sweep.parameter}'
         loops.append(FlowLoop('Parameter sweep', f'{what}: ' + ('one build, the study reruns per value' if reuse
                                                                 else 'a build and a run per value'),
+                              first_study if reuse else first_build, last_study))
+    if study.parameter_study is not None:
+        reuse = _reuses_build(spec)
+        loops.append(FlowLoop('Parameter study', f'{parameter_study_runs(spec):,} parameter sets: '
+                                                 + ('one build, the study reruns per set' if reuse
+                                                    else 'a build and a run per set'),
                               first_study if reuse else first_build, last_study))
     if study.estimation is not None:
         loops.append(FlowLoop('Parameter estimation', f'up to {estimation_runs(spec)} study runs of the search',

@@ -1960,6 +1960,8 @@ class _Validator:
         self._check_stored_fields(path, study.stored_fields)
         self._check_stored_cuts(path, study.stored_cuts)
         self._check_sweep(path, study.sweep)
+        if study.parameter_study is not None:
+            self._check_parameter_study(path, study.parameter_study)
         self._check_adaptation(path, study.adaptation, study_type)
         if study.estimation is not None:
             self._check_estimation(path, study.estimation)
@@ -1988,6 +1990,51 @@ class _Validator:
             self.error(path, f'estimation: {message}')
         for message in warnings:
             self.warning(path, f'estimation: {message}')
+
+    def _check_parameter_study(self, path, parameter_study):
+        """StudySpec.parameter_study: model.parameter_study's checks (what it cannot run with, parameters, sets,
+        limits), reuse_build, and the model problems its parameter sets bring (checked_runs): errors of sets the
+        user listed, warnings of random samples (such a run is listed as failed)."""
+        from .parameter_study import checked_runs, resolve_parameter_study   # only models with one load it
+        from .spec import ParameterStudySpec
+        if not isinstance(parameter_study, ParameterStudySpec):
+            self.error(path, f'parameter study: must be a ParameterStudySpec object, got {short_repr(parameter_study)}')
+            return
+        answer, ok = self._call(path, 'the parameter study check', resolve_parameter_study, self.spec,
+                                self.vctx.parameters)
+        if not ok:
+            return
+        resolved, errors, warnings, refusals = answer
+        for message in errors:
+            self.error(path, f'parameter study: {message}')
+        for message in warnings:
+            self.warning(path, f'parameter study: {message}')
+        for message, consequence in refusals:
+            self.append(refusal_issue(self.spec, path, f'parameter study: {message}', consequence))
+        if resolved is None:
+            return
+        self.info(path, f'parameter study: {len(resolved.labels):,} runs of the study'
+                        + ('' if parameter_study.reuse_build else ', each with its own build'))
+        if parameter_study.reuse_build:
+            from .sweep_reuse import reuse_issues
+            issues, ok = self._call(path, 'the reuse_build check', reuse_issues, self.spec, self.registry)
+            for issue in (issues if ok else ()):
+                self.append(issue)
+        if not self._sweep_base_ok():
+            return
+        for index in checked_runs(resolved):
+            problem, ok = self._call(path, 'the parameter set check', self._sweep_value_problem,
+                                     resolved.run_values(index))
+            if ok and problem is not None:
+                text, level = problem
+                values = ', '.join(f'{name} = {value:g}' for name, value in resolved.run_values(index).items())
+                (self.error if level == 'error' and not resolved.sampled else self.warning)(
+                    path, f'parameter study: {resolved.labels[index]} ({values}): {text}')
+
+    def _sweep_base_ok(self) -> bool:
+        """Whether the base model evaluates, so that the problems of other parameter values are theirs."""
+        return (not self.vctx.parameter_errors and not self.vctx.geometry_errors and bool(self.vctx.meshes)
+                and all(mesh is not None for mesh in self.vctx.meshes.values()))
 
     def _check_adaptation(self, path, adaptation, study_type):
         """StudySpec.adaptation (S7.7): a study type with supports_adaptation, no sweep or parity sectors (v1), a known
@@ -2269,16 +2316,14 @@ class _Validator:
         if not sweep_points:
             self.error(path, 'the sweep needs at least one value')
             return
-        base_ok = (sweep.parameter in parameter_names and not self.vctx.parameter_errors
-                   and not self.vctx.geometry_errors and bool(self.vctx.meshes)
-                   and all(mesh is not None for mesh in self.vctx.meshes.values()))
+        base_ok = sweep.parameter in parameter_names and self._sweep_base_ok()
         for index, raw in enumerate(sweep_points):
             value, message = self._scalar(raw)
             if message is not None:
                 self.error(path, f'sweep value {index + 1}: {message}')
             elif base_ok and value != self.vctx.parameters.get(sweep.parameter):
-                problem, ok = self._call(path, 'the sweep value check', self._sweep_value_problem, sweep.parameter,
-                                         value)
+                problem, ok = self._call(path, 'the sweep value check', self._sweep_value_problem,
+                                         {sweep.parameter: value})
                 if ok and problem is not None:
                     text, level = problem
                     (self.error if level == 'error' else self.warning)(
@@ -2306,21 +2351,22 @@ class _Validator:
             return False
         return True
 
-    def _sweep_value_problem(self, parameter, value):
-        """(text, issue level) of the first model problem the sweep value brings to a valid base model (parameters,
-        geometry, domain size, mesh estimate: 'error'; memory estimate over memory_budget / host_budget:
-        memory_check_level, a warning while the value's element meshes await their build, which decides on the built
-        counts), as the study builds it (expression replaced by the value); None without one."""
+    def _sweep_value_problem(self, values):
+        """(text, issue level) of the first model problem the swept parameters' values {name: value} bring to a valid
+        base model (parameters, geometry, domain size, mesh estimate: 'error'; memory estimate over memory_budget /
+        host_budget: memory_check_level, a warning while the value's element meshes await their build, which decides on
+        the built counts), as the study builds it (expressions replaced by the values); None without one."""
         parameter_errors, geometry_errors = {}, {}
-        parameters = evaluate_parameters([(item.name, repr(float(value)) if item.name == parameter else item.expression)
-                                          for item in self.spec.parameters], errors=parameter_errors)
+        parameters = evaluate_parameters([(item.name, repr(float(values[item.name])) if item.name in values
+                                           else item.expression) for item in self.spec.parameters],
+                                         errors=parameter_errors)
         if parameter_errors:
             name, message = next(iter(parameter_errors.items()))
             return f"parameter '{name}': {message}", 'error'
-        reach = getattr(self, '_sweep_reach', None)   # (parameter, reaches the build): one answer per validation
-        if reach is None or reach[0] != parameter:
+        reach = getattr(self, '_sweep_reach', None)   # (parameters, reach the build): one answer per validation
+        if reach is None or reach[0] != tuple(values):
             from .sweep_reuse import reaches_build
-            reach = self._sweep_reach = (parameter, reaches_build(self.spec, self.registry, parameter))
+            reach = self._sweep_reach = (tuple(values), reaches_build(self.spec, self.registry, *values))
         if not reach[1]:   # geometry, meshes and memory estimate as the base model's (checked already)
             return None
         shapes = resolve_geometry(self.spec, parameters, errors=geometry_errors)

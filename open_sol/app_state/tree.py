@@ -251,6 +251,7 @@ def tree_nodes(spec, registry, results_available=False, mesh_estimates=None) -> 
     study_type = _type_or_none(registry.study_type, spec.study.type)
     study_label = study_type.label if study_type is not None else f'unknown type {spec.study.type!r}'
     sweep = ' + sweep' if spec.study.sweep is not None else ''
+    sweep += ' + parameter study' if spec.study.parameter_study is not None else ''
     refinement = ' + mesh refinement' if spec.study.adaptation is not None else ''
     nodes.append(TreeNode(('study',), root, f'Study ({study_label}{sweep}{refinement})',
                           description=gui_text(study_type)))

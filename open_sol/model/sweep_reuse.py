@@ -35,10 +35,10 @@ def value_names(value) -> frozenset:
         return frozenset()
 
 
-def live_parameter_names(spec, parameter) -> frozenset:
-    """The swept parameter and every parameter depending on it, directly or through others."""
+def live_parameter_names(spec, *parameters) -> frozenset:
+    """The swept parameters (names) and every parameter depending on one of them, directly or through others."""
     dependencies = {item.name: value_names(item.expression) for item in spec.parameters}
-    live = {parameter}
+    live = set(parameters)
     grown = True
     while grown:
         grown = False
@@ -49,36 +49,45 @@ def live_parameter_names(spec, parameter) -> frozenset:
     return frozenset(live)
 
 
-def reaches_build(spec, registry, parameter) -> bool:
-    """True when the swept parameter (or one depending on it) reaches a spec value the build reads (_value_uses) or the
+def reaches_build(spec, registry, *parameters) -> bool:
+    """True when a swept parameter (or one depending on it) reaches a spec value the build reads (_value_uses) or the
     study settings; False: its values change no geometry, mesh or memory estimate (validate skips their re-check)."""
-    live = live_parameter_names(spec, parameter)
+    live = live_parameter_names(spec, *parameters)
     return (not value_names(spec.study.settings).isdisjoint(live)
             or any(not names.isdisjoint(live) for _, _, names, _, _ in _value_uses(spec, registry)))
 
 
+def varied_study(spec):
+    """(StudySpec.sweep or, without one, StudySpec.parameter_study; its name in messages, 'sweep' | 'parameter
+    study')."""
+    if spec.study.sweep is not None:
+        return spec.study.sweep, 'sweep'
+    return spec.study.parameter_study, 'parameter study'
+
+
 def reuse_issues(spec, registry) -> list:
-    """Error Issues that refuse SweepSpec.reuse_build: a refused study, parity sectors, mesh refinement levels and every
-    spec value the swept parameter reaches besides following values of parameters only (feature values and physics
-    settings flagged Param.follows_parameters, repaintable material values: _material_follows), derived values,
-    curves, references and study settings; a material value a coupling keeps (_kept_by_coupling) through
+    """Error Issues that refuse the reuse_build of a SweepSpec or ParameterStudySpec (varied_study): a refused study,
+    parity sectors, mesh refinement levels and every spec value a swept parameter reaches besides following values of
+    parameters only (feature values and physics settings flagged Param.follows_parameters, repaintable material
+    values: _material_follows), derived values, curves, references and study settings; a material value a coupling keeps (_kept_by_coupling) through
     refusal_issue (model_check 'warning': a warning, and the sweep builds every value)."""
-    sweep = spec.study.sweep
+    varied, word = varied_study(spec)
     issues = []
     if spec.study.type in REUSE_REFUSED_STUDIES:
-        issues.append(Issue('error', ('study',), f'sweep reuse_build: the {spec.study.type} study cannot rerun '
+        issues.append(Issue('error', ('study',), f'{word} reuse_build: the {spec.study.type} study cannot rerun '
                             'a kept build (its state is the run itself); switch reuse_build off'))
     settings = spec.study.settings
     if isinstance(settings, dict) and settings.get('parity_sectors') is True:
-        issues.append(Issue('error', ('study',), 'sweep reuse_build: parity sectors build one model per sector; '
+        issues.append(Issue('error', ('study',), f'{word} reuse_build: parity sectors build one model per sector; '
                             'switch reuse_build or parity_sectors off'))
     if spec.study.adaptation is not None:
-        issues.append(Issue('error', ('study',), 'sweep reuse_build: mesh refinement levels rebuild the model; '
+        issues.append(Issue('error', ('study',), f'{word} reuse_build: mesh refinement levels rebuild the model; '
                             'switch reuse_build off or clear adaptation'))
-    parameter = sweep.parameter
-    if not any(item.name == parameter for item in spec.parameters):
+    parameters = varied.varied_names()
+    if not {item.name for item in spec.parameters}.issuperset(parameters):
         return issues   # validation names the unknown parameter
-    live = live_parameter_names(spec, parameter)
+    live = live_parameter_names(spec, *parameters)
+    over = f"the {word} over {', '.join(map(repr, parameters))}"
     for path, what, names, following, _ in _value_uses(spec, registry):
         reached = sorted(names & live)
         if not reached:
@@ -86,20 +95,20 @@ def reuse_issues(spec, registry) -> list:
         uses = ', '.join(repr(name) for name in reached)
         if following == _KEPT:
             issues.append(refusal_issue(
-                spec, path, f'{what} uses {uses}, which the sweep over {parameter!r} changes, but an enabled coupling '
+                spec, path, f'{what} uses {uses}, which {over} changes, but an enabled coupling '
                             'reads the material once and would keep the first value '
                             '(CouplingType.kept_material_arrays): a reused build (reuse_build) cannot follow it; '
                             'switch reuse_build off',
-                'every sweep value is built, as without reuse_build: the results are right, only the reuse is lost'))
+                f'every {word} run is built, as without reuse_build: the results are right, only the reuse is lost'))
             continue
         if following and names.isdisjoint(COORDINATE_NAMES):
             continue
         if following:
-            issues.append(Issue('error', path, f'{what} uses {uses} (changed by the sweep over {parameter!r}) together '
+            issues.append(Issue('error', path, f'{what} uses {uses} (changed by {over}) together '
                                 'with x / y / z / t: only values of parameters follow a reused build; switch '
                                 'reuse_build off or make the value uniform'))
         else:
-            issues.append(Issue('error', path, f'{what} uses {uses}, which the sweep over {parameter!r} changes: a '
+            issues.append(Issue('error', path, f'{what} uses {uses}, which {over} changes: a '
                                 'reused build (reuse_build) keeps it at the first value; switch reuse_build off'))
     return issues
 

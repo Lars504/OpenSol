@@ -329,6 +329,10 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
             if spec.study.estimation is not None:   # parameter estimation; validation refuses sweeps / adaptation
                 from .study_estimation import run_estimation   # it imports this module's helpers
                 summary = run_estimation(spec, registry, build, emit, control, service, track_session)
+            elif spec.study.parameter_study is not None:   # runs over parameter sets; validation refuses the others
+                from .study_sampling import run_parameter_study   # it imports this module's helpers
+                with element_meshes_kept():   # sets with the same geometry reuse the element mesh
+                    summary = run_parameter_study(spec, registry, build, emit, control, service, track_session)
             elif spec.study.adaptation is not None:   # mesh refinement levels (S7.7); validation refuses sweeps / sectors
                 from .study_adaptation import run_adaptation   # it imports this module's helpers
                 with element_meshes_kept():   # a level meshed for its memory judgement is built on that mesh
@@ -496,20 +500,8 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
                                       evaluate_parameters(spec.parameters))
         warm_start = bool(study_values.get('warm_start'))   # absent (time_dependent) = cold
         reuse_build = spec.study.sweep.reuse_build is True   # build once, re-set the following loads per value
-        live_parameters = frozenset()
-        if reuse_build:
-            from .sweep_reuse import (live_parameter_names, non_rerun_physics, reuse_issues,   # reused sweeps only
-                                      unfollowed_values)
-            issues = reuse_issues(spec, registry)
-            refusals = [issue.message for issue in issues if issue.level == 'error']
-            if refusals:   # validation of the full spec names every one at its node (_fail_sweep_setup)
-                raise ValueError(f'reuse_build is refused: {refusals[0]}'
-                                 + (f' (and {len(refusals) - 1} more)' if len(refusals) > 1 else ''))
-            for issue in issues:   # overridden refusals (model_check 'warning'): one build per value
-                emit(LogEvent(issue.level, f'{node_label(issue.path)}: {issue.message}'))
-                reuse_build = False
-            if reuse_build:
-                live_parameters = live_parameter_names(spec, parameter)
+        live_parameters = _reusable_parameters(spec, registry, emit) if reuse_build else frozenset()
+        reuse_build = bool(live_parameters)
     except Exception as exc:   # text only; reported below through the build path
         setup_failure = _record_failure(exc)
     if setup_failure is not None:
@@ -524,21 +516,10 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
 
     def check_reuse(built):   # a reuse_build sweep's new build: kept for every later value, or one build per value
         nonlocal reuse_build, live_parameters, reused_session
-        cannot_rerun = non_rerun_physics(built)
-        unfollowed = [] if cannot_rerun else unfollowed_values(built, registry, live_parameters)
-        if cannot_rerun:   # their solvers cannot rerun a kept build: one build per value, as without reuse
-            reuse_build, live_parameters = False, frozenset()
-            emit(LogEvent('info', f"sweep reuse_build: physics {', '.join(cannot_rerun)} cannot rerun a kept "
-                                  'build (no reset_records); every sweep value is built'))
-        elif unfollowed:   # a flagged value whose apply set no follower would keep its build value
-            reuse_build, live_parameters = False, frozenset()
-            emit(LogEvent('warning', f"sweep reuse_build: {'; '.join(unfollowed)} follows parameters but this "
-                                     'build re-sets nothing for it (its apply calls no follow_parameters here: '
-                                     'a definition gap); every sweep value is built'))
-        else:
+        if _build_takes_every_value(built, spec, registry, live_parameters, emit):
             reused_session = built
-            emit(LogEvent('info', f'sweep reuse_build: this build takes every value of {parameter} (the '
-                                  'following feature values are re-set per value)'))
+        else:
+            reuse_build, live_parameters = False, frozenset()
 
     with _collect_baseline(on_session):
         for index, value in enumerate(sweep_values):
@@ -578,6 +559,42 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
             results, warm_state = outcome.extra
             sweep.append(index, value, value_spec, outcome.summary, results, session)
         return sweep.finish(status, session, on_session)
+
+
+def _reusable_parameters(spec, registry, emit) -> frozenset:
+    """The live parameters (sweep_reuse.live_parameter_names) of a reuse_build sweep or parameter study: a kept build
+    re-sets what follows them. Empty (every run is built, with its log lines) after a refusal overridden by model_check;
+    ValueError for one that is not."""
+    from .sweep_reuse import live_parameter_names, reuse_issues, varied_study   # reused sweeps only
+    issues = reuse_issues(spec, registry)
+    refusals = [issue.message for issue in issues if issue.level == 'error']
+    if refusals:   # validation of the full spec names every one at its node (_fail_sweep_setup)
+        raise ValueError(f'reuse_build is refused: {refusals[0]}'
+                         + (f' (and {len(refusals) - 1} more)' if len(refusals) > 1 else ''))
+    for issue in issues:   # overridden refusals (model_check 'warning'): one build per value
+        emit(LogEvent(issue.level, f'{node_label(issue.path)}: {issue.message}'))
+    return frozenset() if issues else live_parameter_names(spec, *varied_study(spec)[0].varied_names())
+
+
+def _build_takes_every_value(built, spec, registry, live_parameters, emit) -> bool:
+    """Whether the first build of a reuse_build sweep or parameter study can take every later value; the reason goes to
+    the log."""
+    from .sweep_reuse import non_rerun_physics, unfollowed_values, varied_study   # reused sweeps only
+    varied, word = varied_study(spec)
+    cannot_rerun = non_rerun_physics(built)
+    if cannot_rerun:   # their solvers cannot rerun a kept build: one build per value, as without reuse
+        emit(LogEvent('info', f"{word} reuse_build: physics {', '.join(cannot_rerun)} cannot rerun a kept "
+                              f'build (no reset_records); every {word} value is built'))
+        return False
+    unfollowed = unfollowed_values(built, registry, live_parameters)
+    if unfollowed:   # a flagged value whose apply set no follower would keep its build value
+        emit(LogEvent('warning', f"{word} reuse_build: {'; '.join(unfollowed)} follows parameters but this "
+                                 'build re-sets nothing for it (its apply calls no follow_parameters here: '
+                                 f'a definition gap); every {word} value is built'))
+        return False
+    emit(LogEvent('info', f"{word} reuse_build: this build takes every value of {', '.join(varied.varied_names())} "
+                          '(the following feature values are re-set per value)'))
+    return True
 
 
 class _SweepTable:
@@ -660,16 +677,19 @@ class _SweepTable:
                              session_live=session is not None))
             return None
         if not self.last_live:   # the last processed value failed: last_summary's snapshots went with its session
-            summary['snapshot_times'] = []
-            summary['snapshot_labels'] = []
-            summary['live_snapshot'] = None
-            summary['snapshot_solutions'] = []
-            if session is not None:   # its half-run session (non-OOM run failure) must not pose as the results
-                release_session(on_session, session, emit)   # resets run_study's latest_session
+            _drop_live_results(summary, session, on_session, emit)
         summary.update(summed_runs(self.value_runs))
         summary['status'] = status
         summary['sweep'], summary['sweep_index'] = self.table, self.last_index
         return summary
+
+
+def _drop_live_results(summary, session, on_session, emit):
+    """The last run of a study loop failed: clear the snapshot lists of `summary` (the last computed run's, whose
+    session is closed) and close `session` (the failed run's still open one, or None)."""
+    summary.update(snapshot_times=[], snapshot_labels=[], live_snapshot=None, snapshot_solutions=[])
+    if session is not None:   # its half-run session (non-OOM run failure) must not pose as the results
+        release_session(on_session, session, emit)   # resets run_study's latest_session
 
 
 def _append_derived_row(table, derived_names, reference_names, spec, value_spec, derived):
@@ -698,12 +718,19 @@ def sweep_value_spec(spec, parameter, value):
     """Copy of spec at one sweep value: the parameter set to it, no sweep, no analytic curves targeting 'sweep' (they
     belong to the whole sweep: api / GUI draw them from spec, else each value warns about them). A reuse_build sweep
     stays readable as study.reused_sweep (definition_helpers.reused_sweep: the estimates' per-value re-setups)."""
+    return parameter_set_spec(spec, {parameter: value})
+
+
+def parameter_set_spec(spec, values):
+    """sweep_value_spec for several parameters {name: value} (a run of a parameter study: that study cleared too)."""
     value_spec = spec.copy()
-    value_spec.parameter(parameter).expression = repr(float(value))
-    sweep = value_spec.study.sweep
-    if sweep is not None and sweep.reuse_build is True:
-        value_spec.study.reused_sweep = sweep
-    value_spec.study.sweep = None
+    for name, value in values.items():
+        value_spec.parameter(name).expression = repr(float(value))
+    study = value_spec.study
+    varied = study.sweep if study.sweep is not None else study.parameter_study
+    if varied is not None and varied.reuse_build is True:
+        study.reused_sweep = varied
+    study.sweep = study.parameter_study = None
     value_spec.analytic_curves = [curve for curve in value_spec.analytic_curves if curve.target != 'sweep']
     return value_spec
 
@@ -2348,6 +2375,7 @@ def _selftest_cases():
     from .selftests_display import DISPLAY_SELFTEST_CASES   # display_reduce and its users
     from .selftests_diffusion_adjoint import DIFFUSION_ADJOINT_SELFTEST_CASES   # core.fv_adjoint, diffusion design
     from .selftests_estimation import ESTIMATION_SELFTEST_CASES   # StudySpec.estimation (parameter estimation)
+    from .selftests_sampling import SAMPLING_SELFTEST_CASES   # StudySpec.parameter_study (samples, corners, yield)
     from .selftests_fab_layout import FAB_LAYOUT_SELFTEST_CASES   # fab exports: booleans, layouts, files
     from .selftests_layout_import import LAYOUT_IMPORT_SELFTEST_CASES   # fab imports: readers, model geometry
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
@@ -2374,6 +2402,7 @@ def _selftest_cases():
             *CONFORMAL_CUT_SELFTEST_CASES, *CONFORMAL_POLAR_SELFTEST_CASES, *SWEEP_SELFTEST_CASES,
             *INTERFACE_SELFTEST_CASES, *LINE_SELFTEST_CASES, *TIME_SELFTEST_CASES, *FEM_SELFTEST_CASES,
             *ADAPTATION_SELFTEST_CASES, *PER_MESH_SELFTEST_CASES, *ESTIMATION_SELFTEST_CASES,
+            *SAMPLING_SELFTEST_CASES,
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
             *RUN_COMPARE_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,

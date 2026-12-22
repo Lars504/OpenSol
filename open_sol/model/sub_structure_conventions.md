@@ -516,9 +516,10 @@ templates, describe. Current state, no changelog.
   a feature result a value cannot produce is left out with one warning per key (`_feature_results`), and a stationary
   loop that does not converge stays 'completed' (`fixed_point`, sweep table `converged`). Loops that stop on a cancel
   between items test `control.checkpoint_cancelled(service)`.
-- Study loops of several builds (sweep values, parity sectors, refinement levels, estimation points) build and run
-  each item through `study._build_and_run` (release, build, StudyStarted once, run; failures as `_RunFailure` text,
-  an OOM closes its session at once, a non-OOM failed run's stays live for the caller) inside one
+- Study loops of several builds (sweep values, parameter sets, parity sectors, refinement levels, estimation
+  points) build and run each item through `study._build_and_run` (release, build, StudyStarted once, run;
+  failures as `_RunFailure` text, an OOM closes its session at once, a non-OOM failed run's stays live for the caller)
+  inside one
   `study._collect_baseline` per study (a full collect, then gc frozen: the per-item releases are COLLECT_WHEN_LIVE;
   never nested); sweep tables (plain and sector sweeps) go through `study._SweepTable` (rows, `failed`, `builds`,
   no-value StudyFailed, a failed last value's cleanup). A new loop or table column uses them, never a copy.
@@ -732,6 +733,17 @@ templates, describe. Current state, no changelog.
   sectors: `_run_sectors` + `_merge_runs`; targets read the combined values). Not yet: re-evaluating parameters that
   only derived values read on one session. Study records of these studies (summary 'convergence', 'estimation')
   reach summary.json through api `_STUDY_SUMMARY_KEYS`, as every study-specific record: a new one is added there.
+- Parameter study (`StudySpec.parameter_study`: samples, corners, grid or list of several parameters; loop
+  `study_sampling.py`, run-free parts `parameter_study.py`, plain-number sampling and statistics `sampling.py`):
+  `resolve_parameter_study` is the one rule set of validate and the run. The nominal value of a varied parameter is its
+  value in the model; its expression is replaced per run (`study.parameter_set_spec`), so a varied parameter that is an
+  expression of another varied one loses that link (a warning). Correlations are those of the normal scores behind the
+  parameters (Gaussian copula), and 'k sigma' is a normal score too: `Marginal.values` is the only place where a score
+  becomes a value. Runs that failed or did not converge stay in the table, enter no statistic and count as outside the
+  limits (`yield_record`, which also reports the yield without them); the nominal run is in the table only. Warm
+  starts come from the nominal run, never from the previous sample, and nothing is extrapolated between sets. Only
+  derived values are kept per run, and per-run records stay O(1): a study can have thousands of runs. The run-time
+  estimate prices every run as the base model (`time_estimate.repeated_runs`); app runs drop the study.
 - Run-time estimate rules (`time_estimate.py`, ops and pricing: core sub file "Run-time estimate"; recipe rules: root
   "Physics definitions"): `PhysicsType.time_estimate(settings, mesh, TimeContext)` counts the physics' own work and
   asks its roles through `context.solver_work(role, ...)`: each op is priced once, by the module doing the work (host

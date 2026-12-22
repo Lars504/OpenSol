@@ -10,9 +10,10 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import FieldInfo
 from ..viz.display_reduce import DisplayReduction
+from ..model.parameter_study import table_rows
 from ..model.session import PLANE_AXES, FieldData, LineProfile, Snapshot
 from ..model.spec import ModelSpec
-from .model_io import _write_npz, _write_text_atomic, load_model, save_model
+from .model_io import _write_npz, _write_table_csv, _write_text_atomic, load_model, save_model
 
 RESULTS_FORMAT = 'open_sol.results'     # results.npz metadata 'format'
 RESULTS_FORMAT_VERSION = 1
@@ -25,6 +26,7 @@ LOG_FILE = 'log.txt'
 _ARRAYS_FILE = 'results.npz'
 _MODEL_FILE = 'model.json'
 _CONVERGENCE_FILE = 'convergence.json'
+_PARAMETER_STUDY_FILE = 'parameter_study.csv'
 _MESHES_FILE = 'meshes.npz'
 MESHES_FORMAT = 'open_sol.meshes'       # meshes.npz metadata 'format' (S7.2: the meshes the fields live on)
 MESHES_FORMAT_VERSION = 1
@@ -243,6 +245,10 @@ def save_results(directory, data, save_arrays=True, written_files=None):
     if isinstance(data.summary.get('convergence'), dict):   # S7.7 mesh refinement report, also in summary.json
         write_json(directory / _CONVERGENCE_FILE, data.summary['convergence'], atomic=False)
         files['convergence'] = _CONVERGENCE_FILE
+    if isinstance(data.summary.get('parameter_study'), dict):   # one row per run, also in summary.json
+        columns, rows = table_rows(data.summary['parameter_study'])
+        _write_table_csv(directory / _PARAMETER_STUDY_FILE, columns, rows, {})
+        files['parameter_study'] = _PARAMETER_STUDY_FILE
     data.summary['files'] = files
     if save_arrays:
         arrays, metadata = _results_arrays(data)
@@ -334,7 +340,7 @@ def loaded_summary(summary):
 # summary.json slots whose every 'nan' / 'inf' / '-inf' string value is a non-finite float (their texts are labels,
 # units and names, never those words)
 _NUMERIC_SUMMARY_TREES = ('derived_curves', 'parity_sectors', 'estimation', 'optimization', 'iteration_history',
-                          'quantum')
+                          'quantum', 'parameter_study')
 
 
 def _nonfinite_tree(value):

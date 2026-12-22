@@ -21,6 +21,7 @@ from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, buil
                               snapshot_index, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities,
                               sweep_richardson, sweep_table_xy, table_xy)
 from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
+from ..model.parameter_study import histogram_xy
 from ..model.scene_3d import build_scene, object_cut_targets
 from ..model.schema import get_registry
 from ..model.session import VOLUME_MAX_BYTES, analysis_data, display_data
@@ -327,6 +328,14 @@ class Results(ResultsPages):
             raise KeyError('the run has no mesh refinement levels (StudySpec.adaptation)')
         return copy.deepcopy(report)
 
+    def parameter_study(self) -> dict:
+        """Copy of the report of a StudySpec.parameter_study run (describe('results'): table of the runs, statistics,
+        yield, sensitivity); KeyError without one."""
+        report = self._data.summary.get('parameter_study')
+        if not report:
+            raise KeyError('the run has no parameter study (StudySpec.parameter_study)')
+        return copy.deepcopy(report)
+
     def sweep_field(self, index, name, snapshot=-1, physics=None, plane=None):
         """FieldData of a kept snapshot (SweepSpec.keep_fields) of sweep value index (summary()['sweep']['values']
         order); snapshot, name, physics and plane as in snapshot_field; live, closed or loaded alike."""
@@ -391,7 +400,8 @@ class Results(ResultsPages):
 
     def _figure_jobs(self, series=None, vectors=None):
         """[(figure stem, render(path))] of every figure of a run (api.run figures=True, CLI show --figures): saved
-        fields and feature results, derived_series, the sweep overlays, derived_<plot> per derived curve plot,
+        fields and feature results, derived_series, the sweep overlays, spread_<derived
+        value> per histogram of a parameter study, derived_<plot> per derived curve plot,
         <key>_vs_<x> per table curve, curve_<name> per line curve, a 3D run's scene_3d; series (CLI --series): only
         that series of the xy results and sweep overlays that have it; vectors (CLI --vectors): 'streamlines' /
         'arrows' over every field figure with an in-plane vector (api.pages.flow_plan), the others plain."""
@@ -419,6 +429,8 @@ class Results(ResultsPages):
                 + [(stem, lambda path, quantity=quantity, sweep_series=sweep_series: self.sweep_figure(
                     quantity, path, series=sweep_series))
                    for stem, quantity, sweep_series in self._sweep_figure_jobs(series)]
+                + [(f'spread_{name}', lambda path, name=name, xy=xy: save_result_figure(
+                    xy, path, title=f'Spread of {name}')) for name, xy in self._spread_plots()]
                 + [(f'derived_{plot}', lambda path, plot=plot, xy=xy: save_result_figure(xy, path, title=plot))
                    for plot, xy in derived_plots]
                 + [(f"{key}_vs_{x_column or 'row'}",
@@ -428,6 +440,14 @@ class Results(ResultsPages):
                    for curve in line_curves]
                 + [(stem, lambda path, stem=stem, render=render: render(stem, path))
                    for stem, render in _scene_figure_jobs(self)])
+
+    def _spread_plots(self):
+        """[(derived value, histogram 'xy' with its limits)] of a parameter study's random samples, [] without."""
+        report = self._data.summary.get('parameter_study')
+        if not report or 'sample' not in report['table']['kind']:
+            return []
+        plots = [(name, histogram_xy(report, name)) for name in report['statistics']]
+        return [(name, xy) for name, xy in plots if xy is not None]
 
     def _sweep_figure_jobs(self, series=None):
         """[(figure stem, sweep_figure quantity, its series)] of a sweep run from analytic.sweep_quantities (its

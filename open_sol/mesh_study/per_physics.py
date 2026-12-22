@@ -57,7 +57,7 @@ def single_physics_spec(spec, physics_spec, mesh):
     sub = spec.copy()
     sub.physics = [next(item for item in sub.physics if item.name == physics_spec.name)]
     sub.couplings, sub.derived_values, sub.analytic_curves, sub.derived_curves = [], [], [], []
-    sub.study.sweep = None
+    sub.study.sweep = sub.study.parameter_study = None
     if mesh is not None:
         sub.meshes = [mesh]
         sub.physics[0].mesh = ''

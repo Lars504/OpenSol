@@ -124,9 +124,10 @@ there and in `static/` together.
   value, snapshot count / start), never by an edit reload. A shown frame's query is built when it is asked (its
   snapshot = the frame's index): exports name the drawn frame, never the slider's. Any field read ends the replay
   and drops a frame in flight.
-- Study tabs (Parity sectors, Convergence, Estimation) arrive whole in the `GET /api/results` reply (`_study_views`:
-  texts, colours, table rows from `app_state.results_study` / `results_text`); Keep adapted mesh / Use fitted values
-  are `POST /api/results/keep_adapted_mesh` / `use_fitted` (one document edit each, under doc_lock).
+- Study tabs (Parity sectors, Convergence, Estimation, Parameter study) arrive whole in the `GET /api/results`
+  reply (`_study_views`: texts, colours, table rows from `app_state.results_study` / `results_text` /
+  `parameter_study`; never one row per run of a parameter study); Keep adapted mesh / Use
+  fitted values are `POST /api/results/keep_adapted_mesh` / `use_fitted` (one document edit each, under doc_lock).
 - OS events of the Results panel (no direct calls into canvas.js): it listens to `profile_line` {p0, p1, z?} (the
   canvas profile tool's line, metres in the shown field's axes) and emits `profile_line_set` {p0: null, p1: null}
   (Draw profile line: start the tool) and `results_meshes` {level, meshes, text} (the last refinement level's

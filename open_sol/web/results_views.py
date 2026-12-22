@@ -15,6 +15,8 @@ import types
 import numpy as np
 
 from ..app_state.canvas_scene import display_grid
+from ..app_state.parameter_study import (PARAMETER_STUDY_EMPTY, parameter_study_plots,
+                                         parameter_study_report)
 from ..app_state.result_pages import file_stem
 from ..app_state.mesh_texts import field_mesh_name, several_meshes
 from ..app_state.results_field import curves_by_name, derived_definition
@@ -42,7 +44,7 @@ from ..model.result_views import curve_error_notes, evaluate_derived_curves, fet
 from ..viz.result_plots import table_cell_text, xy_series_groups
 
 VIEWS = ('probes', 'fft', 'spectra', 'far_field', 'xy', 'derived_series', 'derived_curves', 'sweep', 'convergence',
-         'estimation', 'profile')
+         'estimation', 'parameter_study', 'profile')
 _LIVE_FRAMES_KEPT = 8   # live_frame payloads kept for a Follow live read (newest)
 _DASH = 'dash'
 _REFERENCE_DASH = 'dot'
@@ -535,6 +537,19 @@ def _estimation_view(context, request):
                 markers=lambda name, xy, s: s not in ESTIMATION_LINE_SERIES,
                 note=lambda name, xy: _run_note(context), export_stem=lambda name: name or 'estimation',
                 empty_text=ESTIMATION_EMPTY)
+
+
+def _parameter_study_view(context, request):
+    """Histograms (a line) and scatter plots (markers without a line) of a parameter study; the limits as grey dotted
+    lines."""
+    report = parameter_study_report(context.study)
+    names = set() if not report else {f'Spread of {name}' for name in report['statistics']}
+    return View(parameter_study_plots(report),
+                markers=lambda name, xy, s: s == 'runs' and name not in names,
+                reference=lambda name, xy, s: s != 'runs',
+                series_dash=lambda name, xy, position, s: 'solid' if name in names else 'none',
+                note=lambda name, xy: _run_note(context), export_stem=lambda name: name or 'parameter_study',
+                empty_text=PARAMETER_STUDY_EMPTY)
 
 
 def _fetched(context, fetch_key, read):

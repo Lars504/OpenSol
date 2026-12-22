@@ -36,6 +36,12 @@ from ..app_state.node_forms import (COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS, COUP
                                     selection_kind_edit, shown_physics_settings, solver_default_edit,
                                     solver_default_values, solver_entries, solver_in_use_text, solver_roles_in_study,
                                     solver_used_by_text)
+from ..app_state.parameter_study import (CORNER_SIGMA_TIP, MAX_SAMPLES_EDIT, MAX_SEED, METHOD_LABELS, METHOD_TIP,
+                                         NOMINAL_TIP, PARAMETER_STUDY_HINT, PARAMETER_STUDY_LABEL,
+                                         PARAMETER_STUDY_TIP, REUSE_TIP, SAMPLES_TIP, SEED_TIP, TOLERANCE_ATTRIBUTES,
+                                         VALUE_ATTRIBUTES, parameter_study_blocker, parameter_study_edit,
+                                         parameter_study_preview, parameter_study_toggle, shown_tables,
+                                         varied_parameters_edit)
 from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LABELS, ADAPTATION_OFF_HINT,
                                     ADAPTATION_ROWS, ADAPTATION_TIP, DEFAULT_DELTA_S, MAX_SPIN_INT, STORED_CUTS,
                                     STORED_CUTS_PLACEHOLDER,
@@ -51,6 +57,8 @@ from ..core.constants import TENSOR_MESH
 from ..model.estimation import ESTIMATION_METHODS, curve_source_problem
 from ..model.expressions import error_message
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, Z_PARAM_NAMES
+from ..model.parameter_study import CORNERS, GRID, LIST, PARAMETER_STUDY_METHODS
+from ..model.sampling import MAX_SIGMA, SAMPLING_METHODS
 from ..model.schema import (ADAPTATION_METHODS, SELECTION_KINDS, SOLVER_ROLES, Param, coupling_type_accepts,
                             feature_precision_note, fill_defaults, instance_space, solver_backend, solver_grid)
 from . import forms_material, forms_mesh, forms_results
@@ -519,6 +527,7 @@ def _build_study(form):
         cuts = form.section('Stored cut planes', stored_cuts_hint(spec))
         _stored_cuts_field(form, cuts)
     _sweep_section(form, spec)
+    _parameter_study_section(form, spec)
     _adaptation_section(form, spec)
     _estimation_group(form, spec)
 
@@ -574,6 +583,57 @@ def _sweep_section(form, spec):
                       'value': bool(sweep.keep_fields), 'tip': SWEEP_KEEP_FIELDS_TIP}, set_attribute('keep_fields'))
     form.add(fields, {'key': 'sweep.reuse_build', 'label': SWEEP_REUSE_BUILD_LABEL, 'kind': 'bool',
                       'value': bool(sweep.reuse_build), 'tip': SWEEP_REUSE_BUILD_TIP}, set_attribute('reuse_build'))
+
+
+def _parameter_study_section(form, spec):
+    """StudySpec.parameter_study: method, its numbers and its text tables (app_state.parameter_study.shown_tables)."""
+    study = spec.study.parameter_study
+    blocker = parameter_study_blocker(spec) if study is None else ''
+    fields = form.section(PARAMETER_STUDY_LABEL, (PARAMETER_STUDY_HINT + (f' {blocker}' if blocker else ''))
+                          if study is None else '', key='parameter_study',
+                          check=({'key': 'parameter_study.on', 'label': PARAMETER_STUDY_LABEL,
+                                  'value': study is not None, 'tip': PARAMETER_STUDY_TIP, 'enabled': not blocker},
+                                 None if blocker else (lambda checked: _study_commit(
+                                     form, parameter_study_toggle(bool(checked)), PARAMETER_STUDY_LABEL))),
+                          disabled=blocker)
+    if study is None:
+        return
+
+    def set_attribute(attribute):
+        return lambda value: _study_commit(form, parameter_study_edit(attribute, value),
+                                           f'Set parameter study {attribute}')
+
+    def number(attribute, label, tip, parse, **extra):
+        value = getattr(study, attribute)
+        form.add(fields, {'key': f'parameter_study.{attribute}', 'label': label, 'kind': 'number', 'value': value,
+                          'text': value_text(value), 'tip': tip, **extra}, set_attribute(attribute), parse=parse)
+    form.add(fields, choice_field('parameter_study.method', 'Parameter sets',
+                                  [(method, METHOD_LABELS[method]) for method in PARAMETER_STUDY_METHODS],
+                                  study.method, METHOD_TIP), set_attribute('method'))
+    if study.method in SAMPLING_METHODS:
+        number('samples', 'Samples', SAMPLES_TIP, plain_number(integer=True, minimum=2, maximum=MAX_SAMPLES_EDIT))
+        number('seed', 'Seed', SEED_TIP, plain_number(integer=True, minimum=0, maximum=MAX_SEED))
+    if study.method == CORNERS:
+        number('corner_sigma', 'All corners at ± sigma', CORNER_SIGMA_TIP,
+               plain_number(optional=True, minimum=0.0, maximum=MAX_SIGMA, none_text='Off'), placeholder='Off')
+    for attribute, label, text_of, parse, tip, placeholder in shown_tables(study.method):
+        text = text_of(study)
+        names = {'tolerances': TOLERANCE_ATTRIBUTES, 'values': VALUE_ATTRIBUTES}.get(attribute)
+
+        def commit(value, attribute=attribute, names=names, label=label):
+            apply = (parameter_study_edit(attribute, value) if names is None
+                     else varied_parameters_edit(value, names))
+            return _study_commit(form, apply, f'Set parameter study {label.lower()}')
+        form.add(fields, {'key': f'parameter_study.{attribute}', 'label': label, 'kind': 'table', 'value': None,
+                          'text': text, 'tip': tip, 'placeholder': placeholder, 'issue': parse(text)[1]},
+                 commit, parse=lambda text, parse=parse: _strict(parse(text)))
+    form.note(fields, 'parameter_study.preview', parameter_study_preview(study))
+    if study.method not in (GRID, LIST):
+        form.add(fields, {'key': 'parameter_study.nominal_run', 'label': 'Run the nominal values first',
+                          'kind': 'bool', 'value': study.nominal_run is True, 'tip': NOMINAL_TIP},
+                 set_attribute('nominal_run'))
+    form.add(fields, {'key': 'parameter_study.reuse_build', 'label': 'Keep the build between runs', 'kind': 'bool',
+                      'value': study.reuse_build is True, 'tip': REUSE_TIP}, set_attribute('reuse_build'))
 
 
 def _adaptation_section(form, spec):

@@ -114,7 +114,8 @@ used mesh, static materials, per physics `create` + `add_physics` + feature `app
 `sim.finalize([name])` per solver (its `finalize_warnings` logged as warnings, optional `finalize_notes` as info
 lines), couplings, `runner.prepare`, `release_caches`) -> Session. `run_study` builds once per sweep value (once for
 the whole sweep with `SweepSpec.reuse_build`: model sub file "Reused sweep builds"; once per refinement level or
-evaluation: `study_adaptation`, `study_estimation`) and runs the StudyType's `run` (built-in studies in
+evaluation or parameter set: `study_adaptation`, `study_estimation`, `study_sampling`) and runs the StudyType's `run`
+(built-in studies in
 `model/study.py`, the others in `model/study_*.py`; each `_run_*` docstring gives its order). Studies reach solvers
 only through the hooks of `model/solver_hooks.py` (section "Solver contract"). Harmonic, mode and resonance studies
 first bring the background physics (those without the study's hook) to a stationary fixed point and apply background

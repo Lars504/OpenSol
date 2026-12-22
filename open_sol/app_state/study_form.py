@@ -134,12 +134,14 @@ def sweep_preview(sweep, parameters) -> str:
 
 
 def sweep_off_hint(spec) -> tuple:
-    """(hint, enabled) of the switched-off 'Parameter sweep' group: it needs a parameter and no estimation."""
-    estimating = spec.study.estimation is not None
+    """(hint, enabled) of the switched-off 'Parameter sweep' group: it needs a parameter, no estimation and no parameter
+    study."""
+    estimating, studying = spec.study.estimation is not None, spec.study.parameter_study is not None
     return ('Repeat the study for several values of one parameter.'
             + ('' if spec.parameters else ' Add a parameter first.')
-            + (' Not available together with parameter estimation.' if estimating else ''),
-            bool(spec.parameters) and not estimating)
+            + (' Not available together with parameter estimation.' if estimating else '')
+            + (' Not available together with a parameter study.' if studying else ''),
+            bool(spec.parameters) and not estimating and not studying)
 
 
 def adaptation_blocker(spec, registry) -> str:
@@ -154,6 +156,8 @@ def adaptation_blocker(spec, registry) -> str:
         return 'Not available together with a parameter sweep.'
     if spec.study.estimation is not None:
         return 'Not available together with parameter estimation (refine the mesh first, then estimate on it).'
+    if spec.study.parameter_study is not None:
+        return 'Not available together with a parameter study (refine the mesh first, then study the spread on it).'
     if isinstance(spec.study.settings, dict) and spec.study.settings.get('parity_sectors') is True:
         return 'Not available together with parity sectors.'
     return ''
@@ -210,7 +214,7 @@ def study_type_edit(registry, type_name):
 
 def sweep_toggle(checked):
     """apply of 'Parameter sweep' on / off: on starts from the first parameter's value up to twice it (a 0 or
-    unresolved value: 1 .. 2); ValueError without a parameter or with a parameter estimation."""
+    unresolved value: 1 .. 2); ValueError without a parameter or with a parameter estimation or study."""
     def apply(spec):
         if not checked:
             spec.study.sweep = None
@@ -219,6 +223,8 @@ def sweep_toggle(checked):
                 raise ValueError('add a parameter first')
             if spec.study.estimation is not None:
                 raise ValueError('not available together with parameter estimation')
+            if spec.study.parameter_study is not None:
+                raise ValueError('not available together with a parameter study')
             first = spec.parameters[0]
             value = evaluate_parameters(spec.parameters, errors={}).get(first.name)
             lower, upper = ((first.expression, f'2*({first.expression})') if value   # 0 / unresolved: no 0..0 range

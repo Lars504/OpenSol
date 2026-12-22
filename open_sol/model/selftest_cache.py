@@ -28,7 +28,7 @@ MODULE_UNIT = '<module>'   # a file's module-level code: imports, constants, ker
 # '/' = a folder); solvers, meshers, fem and physics stay tracked (a case depends on them only when it runs them).
 UNTRACKED_PATHS = ('api/', '__main__.py', 'model/builder.py', 'model/validate.py', 'model/schema.py',
                    'model/spec.py', 'model/session.py', 'model/study.py', 'model/study_adaptation.py', 'model/expressions.py', 'model/definition_helpers.py',
-                   'model/sweep_reuse.py',
+                   'model/sweep_reuse.py', 'model/study_sampling.py',
                    'model/describe.py', 'model/meshing.py', 'model/estimates.py', 'model/time_estimate.py',
                    'model/symmetry_check.py',
                    'core/memory_estimate.py', 'core/time_estimate.py', 'materials/__init__.py', 'io/', 'gui/')

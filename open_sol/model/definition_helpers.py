@@ -527,9 +527,12 @@ def material_follows_state(context, property_names) -> bool:
 
 
 def reused_sweep(spec):
-    """The reuse_build SweepSpec of a whole-sweep spec or of one value's build (StudySpec.reused_sweep: the build sees
-    only the value spec), else None."""
-    sweep = spec.study.sweep if spec.study.sweep is not None else getattr(spec.study, 'reused_sweep', None)
+    """The reuse_build SweepSpec / ParameterStudySpec of a whole-sweep spec or of one value's build
+    (StudySpec.reused_sweep: the build sees only the value spec), else None."""
+    study = spec.study
+    sweep = study.sweep if study.sweep is not None else study.parameter_study
+    if sweep is None:
+        sweep = getattr(study, 'reused_sweep', None)
     return sweep if sweep is not None and sweep.reuse_build is True else None
 
 
@@ -541,7 +544,7 @@ def material_follows_sweep(context, property_names) -> bool:
     if sweep is None:
         return False
     from .sweep_reuse import live_parameter_names, value_names
-    live = live_parameter_names(context.spec, sweep.parameter)
+    live = live_parameter_names(context.spec, *sweep.varied_names())
     return any(name in property_names and not value_names(value).isdisjoint(live)
                for material in context.spec.materials if isinstance(material.properties, dict)
                for name, value in material.properties.items())

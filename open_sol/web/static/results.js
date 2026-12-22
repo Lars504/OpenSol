@@ -9,7 +9,7 @@
    (and brings the panel to the front); the app theme reaches it by postMessage; OS.showViewer(mode) raises it.
    Tabs (hidden without content, Field and Line profile always): Field, Probes, Spectra,
    Far field, DFT, Curves & tables, Derived values, Derived curves, Sweep, Parity sectors, Convergence, Estimation,
-   Iterations (a tab plugin: iterations.js), Line profile. Each curve plot is a PlotView (gui.plot_view.ResultPlotView:
+   Parameter study, Iterations (a tab plugin: iterations.js), Line profile. Each curve plot is a PlotView (gui.plot_view.ResultPlotView:
    plot / unit / series choice, Export curve data, Compare data, Export plot, the settings box OSPlot.createControls over
    the shared 'curve_plot_style'; All units (stacked): one plot per unit group; Link x axes: zoom / pan / hover tied
    across plots of one x quantity).
@@ -180,8 +180,8 @@
   const TABS = [['field', 'Field'], ['probes', 'Probes'], ['spectra', 'Spectra'], ['far_field', 'Far field'],
                 ['dft', 'DFT'], ['xy', 'Curves & tables'], ['derived_values', 'Derived values'],
                 ['derived_curves', 'Derived curves'], ['sweep', 'Sweep'], ['sectors', 'Parity sectors'],
-                ['convergence', 'Convergence'], ['estimation', 'Estimation'], ['iterations', 'Iterations'],
-                ['profile', 'Line profile']];
+                ['convergence', 'Convergence'], ['estimation', 'Estimation'],
+                ['parameter_study', 'Parameter study'], ['iterations', 'Iterations'], ['profile', 'Line profile']];
   const ALWAYS_SHOWN = new Set(['field', 'profile']);
   const views = [];   // every PlotView (redrawn when shown / when the results change)
 
@@ -609,6 +609,7 @@
     buildSectors(R.pages.sectors);
     buildConvergence(R.pages.convergence);
     buildEstimation(R.pages.estimation);
+    buildParameterStudy(R.pages.parameter_study);
     buildProfile(R.pages.profile);
     for (const [id, plugin] of Object.entries(plugins)) plugin.build(R.pages[id]);
   }
@@ -1686,7 +1687,7 @@
   }
 
   /* ============================================================ Parity sectors / Convergence / Estimation */
-  const SC = {}, CV = {}, ES = {}, PR = { line: null, field: null, curves: [] };
+  const SC = {}, CV = {}, ES = {}, PS = {}, PR = { line: null, field: null, curves: [] };
   function buildSectors(page) {
     SC.info = el('div', { class: 'res-msg' });
     SC.table = el('div', { class: 'res-tablebox', title: R.texts.sectors_tip });
@@ -1717,6 +1718,17 @@
     page.append(ES.statistics, el('div', { class: 'res-row' }, ES.use));
   }
 
+  function buildParameterStudy(page) {
+    PS.info = el('div', { class: 'res-msg' });
+    PS.statistics = el('div', { class: 'res-tablebox', title: R.texts.statistics_tip });
+    PS.sensitivity = el('div', { class: 'res-tablebox', title: R.texts.sensitivity_tip });
+    PS.unused = el('div', { class: 'res-tablebox', title: R.texts.unused_tip });
+    page.append(PS.info, PS.statistics);
+    PS.view = new PlotView(page, {
+      request: () => (R.views.tabs.parameter_study ? { view: 'parameter_study' } : null) });
+    page.append(PS.sensitivity, PS.unused);
+  }
+
   function infoLine(node, text, color) {
     node.textContent = text || '';
     node.style.color = color || '';
@@ -1736,6 +1748,11 @@
     fillTable(ES.data, R.texts.data_columns, e.data);
     ES.statistics.textContent = e.statistics;
     ES.use.disabled = !e.can_use;
+    const p = v.parameter_study;
+    infoLine(PS.info, p.info, p.color);
+    fillTable(PS.statistics, p.statistics.length ? R.texts.statistics_columns : null, p.statistics);
+    fillTable(PS.sensitivity, p.sensitivity.length ? R.texts.sensitivity_columns : null, p.sensitivity);
+    fillTable(PS.unused, p.unused.length ? R.texts.unused_columns : null, p.unused);
   }
 
   async function studyAction(route) {   // Keep adapted mesh / Use fitted values: one document edit on the server
