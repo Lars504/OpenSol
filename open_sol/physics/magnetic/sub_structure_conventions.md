@@ -1098,6 +1098,22 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   torque x omega_m, _mechanical_work = that x T; energy_balance_error subtracts the mechanical work. Band-element
   B / H come from the band amplitudes (`_band_field_harmonics`, `flux_of_amplitudes`), not from the FEM.
 
+## Periodic steady state of magnetic_fields_transient_3d (periodic_fem3d.py, periodic_scope3d.py)
+- `PeriodicSteadyState3D` subclasses the 2D class for its Newton-Krylov driver only (`_solve`, line search, tolerances,
+  counters) and overrides everything that knows the element: a change of the 2D driver reaches 3D, and a new driver
+  attribute (`devices`, `band`, `magnets`, ...) needs its off value in `PeriodicSteadyState3D._bind_drives`.
+- The solver attribute is `_steady_state` (`_periodic` is the periodic-tie data of `NedelecMagnetics3D`).
+- Refusals: the one table `periodic_scope3d.PERIODIC_3D_REFUSALS`, read by validation (`definition_periodic3d`) and by
+  the backstop (`_refuse`). An extension drops its entry there and in the study's description.
+- Unknowns per order: free edge dofs, then the voltage-driven coils' currents of the DRAWN winding as the driver's
+  circuit rows [V]. A winding without resistance has no dc current: refused when order 0 is kept.
+- The dc order needs no anchor (unlike 2D `_check_dc`): the time steps' own gauge mass is in every order, K + M_alpha is
+  positive definite and all loads are orthogonal to gradients. The gauge energy is in neither `energy` nor the loss.
+- Stored tangents are pulled back to the reference tetrahedron and weighted (`_pulled_tangent`; degree 1 one point per
+  element); the preconditioner takes the physical period mean. Only the saturating elements' dofs pass the AFT.
+- `select_sample` shows a sample through the time steps' `_publish(0.0)`: per-step accumulators there must stay
+  proportional to dt.
+
 ## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
 - On `nedelec_common3d.NedelecMagnetics3D` with the AC 3D solver (helpers, conductor binding, mirror planes and
   factors: see magnetic_fields_ac_3d; the same unfolded-drive and totals rules).
@@ -2575,6 +2591,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `magnetic_periodic_open_field`: an iron block in a field at infinity beside a BEM exterior and an infinite-element
   frame (and as an axisymmetric ring beside the exterior) against magnetic_fields_ac on the same mesh, and without a
   conductor, with a dc offset, against magnetostatics.
+- `selftests_periodic3d.py` (definition_transient3d): the linear case compares V / I and loss / |I|^2 with
+  magnetic_fields_ac_3d (free of the drive phase) at `_QUIET_GAUGE`, the two types scaling the gauge term
+  differently; in the saturating layer H is uniform, so the B-H loop's samples, not a truncated Fourier series of
+  B(H0 sin), are exact.
 - Case sizes: a 1D layout (symmetry or PMC faces across it) keeps its transverse extent at two element rows (every
   column carries the same discrete solution; totals scale with that extent); a run whose field is exact in its
   elements (a thin feature in air, a homogenized region, a uniform field) or a check that holds on any mesh (sector vs

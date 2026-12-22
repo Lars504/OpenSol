@@ -85,7 +85,9 @@ no lift, the loads of f_k(t) B_k on the faces and rows (_bind_external), A the t
 in dA/dt). energy includes the field outside; _exterior_step books its work. Refused beside a sliding interface.
 Core loss (add_core_loss; core_loss.TimeDomainCoreLoss with 3
 components): Steinmetz / iGSE / Bertotti over windows of the element-mean B(t) of the accepted steps, q_core and
-<feature>_loss (x the window mirror factor); a post-process the field does not see."""
+<feature>_loss (x the window mirror factor); a post-process the field does not see.
+The periodic_steady_state study (solve_periodic_steady_state) steps nothing: periodic_fem3d solves the harmonics of A on
+this build's operators."""
 import math
 import sys
 from collections import namedtuple
@@ -348,6 +350,36 @@ class HarmonicAnalysis3D:
         largest = max(changes)
         return largest if math.isfinite(largest) else math.nan
 
+    def scalars(self) -> dict:
+        """<name>_steady (1 / 0), <name>_steady_time [s] (NaN before) and <name>_change (NaN before two windows)."""
+        return {f'{self.name}_steady': float(self.steady.reached), f'{self.name}_steady_time': self.steady.time,
+                f'{self.name}_change': self.change()}
+
+    def set_periodic(self, field_coefficients, signal_coefficients, closed_at, change) -> None:
+        """The periodic_steady_state study's harmonics as the one closed window: field (n_harmonics + 1, solved
+        elements) and {signal: (n_harmonics + 1,)} complex C_k of this recorder's orders (C_0 the mean, C_k the peak
+        phasor), the window end closed_at [s] and `change` (the solve's relative residual) as every signal's window
+        change; steady when it is <= the tolerance."""
+        missing = set(self.signals) - set(signal_coefficients)
+        if missing:
+            raise ValueError(f"harmonic analysis '{self.name}': periodic harmonics miss the signals {sorted(missing)}")
+        for accumulator, coefficients in ((self.field_sums, field_coefficients),
+                                          *((signal, signal_coefficients[name])
+                                            for name, signal in self.signals.items())):
+            coefficients = np.asarray(coefficients, dtype=np.complex128)
+            if coefficients.shape != (self.n_harmonics + 1,) + accumulator.shape:
+                raise ValueError(f"harmonic analysis '{self.name}': periodic harmonics of shape {coefficients.shape}, "
+                                 f'expected {(self.n_harmonics + 1,) + accumulator.shape}')
+            accumulator.reset()
+            accumulator.coefficients = coefficients.copy()
+            accumulator.change = float(change)
+            accumulator.closed_windows = 1
+            accumulator.closed_at = float(closed_at)
+        self.steady.reset()
+        self.steady._seen = 1
+        self.steady.reached = float(change) <= self.tolerance
+        self.steady.time = float(closed_at) if self.steady.reached else math.nan
+
     def result(self) -> dict:
         """'xy' of the last closed window: x = orders 0..n_harmonics, series <signal>_amplitude (order 0: |dc|) and
         <signal>_phase [deg] (sine convention, absolute time), dc per signal, frequency [Hz] per order, period,
@@ -505,6 +537,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._lift_permittivity = None
         self.time = 0.0
         self.n_steps = 0
+        self._steady_state = None    # periodic_fem3d.PeriodicSteadyState3D of a periodic_steady_state study, else None
         self._newton_iterations = 0
         self._energies = dict.fromkeys(ENERGY_NAMES, 0.0)
         self._loss_energy = np.zeros(n_elements)
@@ -702,6 +735,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         if self.circuit is not None:
             self.circuit.reset()
         self._controller = None
+        self._steady_state = None
         if self._harmonics is not None and self._harmonics.sources is not None:
             self._seed_harmonics()
 
@@ -716,6 +750,9 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             return
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
+        if self._steady_state is not None:
+            raise ValueError(f'{self._label()}: a time step after a periodic steady-state solve (its state is no '
+                             'time-step history): reset the solver first')
         end = t + float(dt)
         if self.circuit is None:
             dt_previous = self._dt_previous if self._previous is not None else None
@@ -918,7 +955,10 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         and skin effect: its strand ladder, the unfolded winding) of the latest step, with homogenized_loss_energy [J]
         (the cores' and proximity losses summed over time, a term of the balance); with displacement_current
         electric_energy [J] (the stored (1/2) int eps |dA/dt|^2 dV, a term of the balance); per core_loss <feature>_loss
-        [W] (its latest closed window, unfolded; 0 before the first); {} before a step."""
+        [W] (its latest closed window, unfolded; 0 before the first); {} before a step. After a periodic steady-state
+        solve the period means and per-period energies of PeriodicSteadyState3D.scalars."""
+        if self._steady_state is not None:
+            return self._steady_state.scalars()
         if self.n_steps == 0:
             return {}
         factor = self.window_mirror_factor
@@ -966,11 +1006,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         for conductor in self.conductors:
             values.update({f'{conductor.name}_current': conductor.terminal_current,
                            f'{conductor.name}_voltage': conductor.terminal_voltage})
-        analysis = self._harmonics
-        if analysis is not None:
-            values.update({f'{analysis.name}_steady': float(analysis.steady.reached),
-                           f'{analysis.name}_steady_time': analysis.steady.time,
-                           f'{analysis.name}_change': analysis.change()})
+        if self._harmonics is not None:
+            values.update(self._harmonics.scalars())
         return values
 
     def field_energy(self) -> float:
@@ -1057,9 +1094,34 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             counters.update({f'sub_step_{name}': value for name, value in self._controller.counters().items()})
         if self._owns_host_solver:
             counters.update(self.host_solver.work_counters())
+        if self._steady_state is not None:
+            counters.update(self._steady_state.work_counters())
         return counters
 
+    def solve_periodic_steady_state(self, options):
+        """PeriodicSteadyStateSolver (the periodic_steady_state study): the periodic steady state of the drives by
+        harmonic balance (periodic_fem3d.PeriodicSteadyState3D; options: its keyword arguments,
+        periodic_fem.PERIODIC_OPTIONS) from rest; -> its PeriodicOutcome (one label per stored sample of the period).
+        ValueError for what it does not solve (periodic_scope3d)."""
+        from .periodic_fem3d import PeriodicSteadyState3D   # lazy: only the periodic study needs it
+        self.reset_records()
+        self._steady_state = PeriodicSteadyState3D(self, **options)
+        try:
+            return self._steady_state.solve()
+        except Exception:
+            self._steady_state = None
+            raise
+
+    def select_periodic_sample(self, number) -> None:
+        """Show sample `number` (1..n_samples) of the solved period: fields, coil values, a probe sample."""
+        if self._steady_state is None:
+            raise ValueError(f'{self._label()}: select_periodic_sample before solve_periodic_steady_state')
+        self._steady_state.select_sample(number)
+
     def solve_summary(self):
+        if self._steady_state is not None and self._steady_state.results is not None:
+            return (f'{self.host_solver.back_end} Nedelec degree {self.order} tetrahedra: '
+                    f'{self._steady_state.summary()}')
         if self._matrix is None:
             return None
         solver = self.host_solver
@@ -3028,14 +3090,19 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             signal.add(time, probe_values[key] if kind == 'probe' else scalars[key])
         analysis.steady.update()
         if analysis.field_sums.closed_windows != analysis.published:
-            dc, amplitudes, phases = analysis.field_sums.table()
-            harmonic = {}
-            for name, part in zip(HARMONIC_FIELD_NAMES, (dc, amplitudes[analysis.field_order - 1],
-                                                         np.radians(phases[analysis.field_order - 1]))):
-                harmonic[name] = np.full(self.window.size, math.nan)
-                harmonic[name][self.elements] = part
-            self._harmonic_values = harmonic
-            analysis.published = analysis.field_sums.closed_windows
+            self._publish_harmonic_fields()
+
+    def _publish_harmonic_fields(self) -> None:
+        """The field maps of the harmonic analysis's latest closed window (NaN outside the solved elements)."""
+        analysis = self._harmonics
+        dc, amplitudes, phases = analysis.field_sums.table()
+        harmonic = {}
+        for name, part in zip(HARMONIC_FIELD_NAMES, (dc, amplitudes[analysis.field_order - 1],
+                                                     np.radians(phases[analysis.field_order - 1]))):
+            harmonic[name] = np.full(self.window.size, math.nan)
+            harmonic[name][self.elements] = part
+        self._harmonic_values = harmonic
+        analysis.published = analysis.field_sums.closed_windows
 
     def _harmonic_state(self):
         analysis = self._harmonics

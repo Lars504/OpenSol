@@ -1,7 +1,8 @@
 """The 'periodic_steady_state' StudyType: background physics to a stationary fixed point, then per solver with
-solve_periodic_steady_state (magnetic_fields_transient, 2D: physics/magnetic/periodic_fem.py) the periodic steady state
-of its periodic drives directly, by harmonic balance (no start-up transient is stepped), one labelled snapshot per
-stored sample of the period (the period's end stays shown)."""
+solve_periodic_steady_state (magnetic_fields_transient, 2D: physics/magnetic/periodic_fem.py;
+magnetic_fields_transient_3d: periodic_fem3d.py) the periodic steady state of its periodic drives directly, by harmonic
+balance (no start-up transient is stepped), one labelled snapshot per stored sample of the period (the period's end
+stays shown)."""
 from .schema import PERIODIC_STEADY_STATE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import PeriodicSteadyStateSolver
 from .study import (LogEvent, _background_fixed_point_params, _background_stage, _numbered_snapshots, _scipy_issues,
@@ -9,7 +10,7 @@ from .study import (LogEvent, _background_fixed_point_params, _background_stage,
 
 STUDY_NAME = PERIODIC_STEADY_STATE_STUDY
 _PERIODIC_STAGE = 'Periodic steady-state solve'
-_SOLVED_TYPES_TEXT = 'magnetic_fields_transient (2D, planar or axisymmetric)'
+_SOLVED_TYPES_TEXT = 'magnetic_fields_transient (2D, planar or axisymmetric) or magnetic_fields_transient_3d'
 HARMONIC_CHOICES = ('auto', 'all', 'odd')   # physics/magnetic/harmonic_balance.HARMONIC_SETS (keep in step)
 # the params handed to solve_periodic_steady_state (periodic_fem.PERIODIC_OPTIONS, keep in step)
 SOLVER_OPTIONS = ('period', 'highest_order', 'harmonics', 'time_points', 'n_samples', 'newton_tolerance',
@@ -105,7 +106,8 @@ _PERIODIC_PARAMS = (
           tip='Points per period at which the material law is evaluated.\n\n0 chooses automatically.'),
     Param('n_samples', 'int', 8, label='Stored samples', min=1, max=1000,
           help='Snapshots stored over the period, at t = k T / n_samples, k = 1..n_samples (the last one, t = T, stays '
-               'shown); each shows B, H, J_z, the instantaneous q_eddy and the coil / conductor values of that time.',
+               'shown); each shows B, H, J (3D: |H|), the instantaneous q_eddy and the coil / conductor values of that '
+               'time.',
           tip='How many field snapshots are stored over one period.'),
     Param('newton_tolerance', 'float', 1e-8, label='Newton tolerance', min=0.0, min_exclusive=True,
           help='Converged when the harmonic residual norm <= this x the norm of its terms (forces, eddy and surface '
@@ -125,8 +127,18 @@ _DESCRIPTION = (
     'exactly as j k omega0 sigma A_k, the saturating B-H laws through the alternating frequency-time transform (the '
     'time-dependent solver\'s own laws at time_points samples of the period), solved by Newton-Krylov (GMRES on the '
     'harmonic Jacobian, preconditioned by one sparse direct factor per kept order of the period-mean tangent). A '
-    'linear model reduces to magnetic_fields_ac order by order. Two-tone drives: commensurate tones share the base '
-    'frequency (their sum and difference products are orders of it); incommensurate ones are refused. Also solved: '
+    'linear model reduces to magnetic_fields_ac (3D: magnetic_fields_ac_3d) order by order. Two-tone drives: '
+    'commensurate tones share the base frequency (their sum and difference products are orders of it); '
+    'incommensurate ones are refused. '
+    'magnetic_fields_transient_3d solves in this study: linear and saturating materials (saturation_polarization, '
+    'bh_curve), eddy currents in conducting objects, linear remanence, stranded coils driven by a current or voltage '
+    'waveform (a PWM voltage as sum_of_sines of its harmonics), applied-field faces, a uniform external field held at '
+    'the insulation faces, and symmetry / antisymmetry planes; its stored-energy scalar is named energy. It refuses: '
+    'Jiles-Atherton hysteresis, magnet_coercivity, external circuits, solid and moving conductors, sliding '
+    'interfaces, periodic / sector conditions, infinite elements, a BEM exterior, thin layers, thin gaps, impedance '
+    'boundaries, laminated cores, litz windings, displacement_current, core_loss, machine outputs and expression '
+    'waveforms. One complex 3D factor per kept order dominates its memory and time: prefer odd orders and a low '
+    'highest_order. The rest of this text is magnetic_fields_transient. Also solved: '
     'periodic / sector conditions (each order on the tied unknowns, totals x the copies), thin layers, thin gaps and '
     'impedance boundaries (their exact frequency-domain terms at every harmonic, as magnetic_fields_ac, the '
     'impedance boundary 0 at dc; not the low-order / fitted terms of a time-dependent run), open space by '

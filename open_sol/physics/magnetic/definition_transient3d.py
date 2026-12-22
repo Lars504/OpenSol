@@ -17,8 +17,8 @@ from ...core import time_estimate as te
 from ...core.circuit import response_cache_bytes
 from ...core.body_totals import FORCE_SUFFIXES
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
-from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
-                                     MemoryEstimate, host_lu_bytes)
+from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
+                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
@@ -30,7 +30,8 @@ from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIREC
                                          linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
                                          reports_model_checks, selected_material_data, static_permittivity_param,
                                          validate_points_inside)
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
+from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             feature_path, resolve_values)
 from ...model.expressions import ExpressionError
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -81,6 +82,9 @@ from .definition_motion3d import (INVARIANCE_PARAM_3D, MOTION_DESCRIPTION_3D, ap
                                   motion_params_3d)
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
+from .definition_periodic import is_periodic_study
+from .definition_periodic3d import (kept_order_count, periodic_issues_3d, periodic_memory_items_3d, periodic_method_3d,
+                                    periodic_time_estimate_3d)
 from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes,
                        spec_window, validation_conditions)
 from .displacement import DISPLACEMENT_SETTING
@@ -322,11 +326,15 @@ def _apply_bh_loop(ctx, solver, feature_spec, values, selection):
 
 def _bh_loop_result(session, solver, loop, feature_spec, options):
     """'xy': x = H [A/m], series B [T] (element means of the element at the point) per accepted step, the step times and
-    the loop energy density sum (H_k + H_k-1) / 2 (B_k - B_k-1) [J/m^3] from the demagnetised start."""
+    the loop energy density sum (H_k + H_k-1) / 2 (B_k - B_k-1) [J/m^3] from the demagnetised start; after a periodic
+    steady-state solve the closed period and its loop area."""
     axis = 'xyz'[loop.axis]
+    energy_density = loop.loop_energy_density()
+    if loop.H and solver._steady_state is not None:   # a closed period: without the path from (0, 0) to its start
+        energy_density -= 0.5 * loop.H[0] * loop.B[0]
     return {'kind': 'xy', 'x': list(loop.H), 'x_label': f'H_{axis}', 'x_unit': 'A/m', 'y_label': f'B_{axis}',
             'series': {f'B_{axis}': list(loop.B)}, 'series_units': {f'B_{axis}': 'T'}, 'time': list(loop.times),
-            'loop_energy_density': loop.loop_energy_density()}
+            'loop_energy_density': energy_density}
 
 
 def _apply_harmonic_analysis(ctx, solver, feature_spec, values, selection):
@@ -519,15 +527,15 @@ def _highest_frequency(params):
     return float(frequency) * max(orders) if orders else None
 
 
-def _drive_issues(physics_spec, settings_values, path):
-    """More than one harmonic_analysis (error); a periodic drive with fewer than MIN_STEPS_PER_PERIOD steps per period
-    of its highest order (warning)."""
+def _drive_issues(physics_spec, settings_values, path, steps):
+    """More than one harmonic_analysis (error); with `steps` (a study that steps in time) a periodic drive with fewer
+    than MIN_STEPS_PER_PERIOD steps per period of its highest order (warning)."""
     issues = []
     analyses = _enabled(physics_spec, 'harmonic_analysis')
     if len(analyses) > 1:
         issues.append(Issue('error', path, f'{len(analyses)} harmonic_analysis features: at most one per physics'))
     time_step = settings_values.get('time_step')
-    if isinstance(time_step, float):
+    if steps and isinstance(time_step, float):
         for feature in physics_spec.features:
             params = feature.params if isinstance(feature.params, dict) else {}
             if not feature.enabled or feature.type not in _DRIVE_FEATURES or params.get('drive') == 'circuit':
@@ -595,12 +603,17 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
     without conductors; the thin-layer / impedance-boundary warnings (definition_transient_surfaces.surface_warnings);
     the laminated-core / litz-coil rules (definition_transient_homogenization.homogenization_issues; a litz coil
     beside a periodic_condition: error); displacement_current (definition_transient.transient_displacement_issues:
-    refused beside solid / moving conductors and a sliding interface)."""
+    refused beside solid / moving conductors and a sliding interface); in a periodic_steady_state study what its
+    harmonic balance does not solve (definition_periodic3d.periodic_issues_3d) instead of the time-step warnings."""
     path = ('physics', physics_spec.name)
     issues = nedelec_mirror_issues(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME)
     issues.extend(curie_issues(vctx, physics_spec))
     issues.extend(face_conflicts(vctx, physics_spec, _FACE_FEATURES, path))
-    issues.extend(_drive_issues(physics_spec, settings_values, path))
+    periodic_study = is_periodic_study(vctx.spec)
+    issues.extend(_drive_issues(physics_spec, settings_values, path, not periodic_study))
+    if periodic_study:
+        issues.extend(periodic_issues_3d(vctx, physics_spec, settings_values, _drive_waveforms(vctx, physics_spec),
+                                         reports_model_checks(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME)))
     issues.extend(_material_issues(vctx, physics_spec))
     issues.extend(surface_warnings(vctx, physics_spec, settings_values))   # thin layers, impedance boundaries
     issues.extend(homogenization_issues(vctx, physics_spec, settings_values, False))
@@ -1111,7 +1124,7 @@ def _memory_estimate(settings_values, mesh, context):
     (homogenization_memory_items at the region rule: 1 point per element linear, 4 quadratic); the core-loss windows
     and a step's temporaries (core_loss.window_bytes per core element); device: the float32 element state
     (uncalibrated). The unknowns include the bordered conductor rows. Its solve method:
-    _transient_method."""
+    _transient_method. A periodic_steady_state study: _periodic_memory_estimate from the build's items on."""
     from .solver_transient_fem3d import ASSEMBLY_CHUNK, OPERATOR_CACHE_SIZE   # lazy: the solver imports cupy
     order = element_order(settings_values)
     rows = bordered_conductor_rows(context.physics_spec)
@@ -1209,6 +1222,8 @@ def _memory_estimate(settings_values, mesh, context):
         if spinning:
             built_items += (('per-region motion term at unit speed (host float64 pattern data)',
                              FLOAT64_BYTES * entries),)
+    if is_periodic_study(context.spec):
+        return _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, built_items, voltage_coils)
     nonlinear_items = ()
     if _saturates(context):   # all elements counted (an upper figure)
         nonlinear_items += (('rule-point tangents of the saturating elements (host float64)',
@@ -1256,6 +1271,68 @@ def _memory_estimate(settings_values, mesh, context):
                                      methods=(method,), **cudss)
 
 
+def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, built_items, voltage_coils):
+    """_memory_estimate of a periodic_steady_state study (harmonic balance, periodic_fem3d): the build's items, one
+    complex factor per kept order (they dominate; on cuDSS each on the device with its index maps) and the harmonic
+    balance's working arrays (definition_periodic3d)."""
+    from ...model.schema import solver_backend
+    from ...solvers.sparse_direct import expected_back_end
+    order = element_order(settings_values)
+    elements = int(mesh.n_elements)
+    counts = kept_order_count(context, _drive_waveforms(context, context.physics_spec))
+    copies = counts[0]
+    factor_items = tuple(
+        (f'{label} x {copies} harmonic orders', copies * size) for label, size in host_ldlt_factor_items(
+            context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, uncalibrated)',
+            host_lu_bytes(dofs, dimensions=3), dofs, entries, value_bytes=COMPLEX128_BYTES, symmetric=True))
+    saturating = _saturates(context)
+    nonlinear = (elements * painted_fraction(mesh, possible_material_names(context.spec, _nonlinear_material))
+                 if saturating else 0.0)
+    working, nonlinear_items = periodic_memory_items_3d(
+        counts, dofs, entries, elements, nonlinear, _periodic_tangent_points(order), _LOCAL_DOFS[order], voltage_coils,
+        bool(_enabled(context.physics_spec, 'harmonic_analysis')))
+    cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=COMPLEX128_BYTES,
+                             dimensions=3, symmetric=True)
+    for group in ('run_items', 'external_items'):   # every order keeps its own factor, operator copy and buffers
+        cudss[group] = [(label, copies * size) for label, size in cudss[group]]
+    fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
+    linear = context.solvers.get('linear')
+    back_end = ('scipy_splu' if linear is None else
+                expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                                  n_unknowns=int(dofs)))
+    method = periodic_method_3d(
+        context, back_end, counts, dofs, voltage_coils, saturating,
+        {'assembled': [label for label, _ in built_items],
+         'factor': [label for label, _ in factor_items] + cudss.pop('factor'), 'solve': cudss.pop('solve'),
+         'working': [label for label, _ in working], 'nonlinear': [label for label, _ in nonlinear_items],
+         'fields': [label for label, _ in fields]})
+    return MemoryEstimate.from_items(fields, host_items=factor_items + built_items + working + nonlinear_items,
+                                     methods=(method,), **cudss)
+
+
+def _periodic_tangent_points(order) -> int:
+    """Stored tangent points per saturating element of the harmonic balance (degree 1: the rule summed into one)."""
+    return 1 if order == 1 else _RULE_POINTS[order]
+
+
+def _periodic_time_estimate(settings_values, mesh, context):
+    """_time_estimate of a periodic_steady_state study: definition_periodic3d.periodic_time_estimate_3d."""
+    order = element_order(settings_values)
+    elements, points, local = float(mesh.n_elements), _RULE_POINTS[order], _LOCAL_DOFS[order]
+    unknowns = float(free_unknowns(mesh, settings_values, context))
+    nonlinear = (elements * painted_fraction(mesh, possible_material_names(context.spec, _nonlinear_material))
+                 if _saturates(context) else 0.0)
+    law_bytes = ((_PRODUCT_BYTES * (9 * local + 9) + _FIELD_BYTES_PER_POINT + _LAW_BYTES_PER_POINT) * points
+                 + _FIELD_BYTES_PER_ELEMENT)
+    step_bytes = ((_STEP_BYTES_PER_POINT + 18.0 * local * FLOAT64_BYTES) * elements * points
+                  + _STEP_BYTES_PER_ELEMENT * elements)
+    return periodic_time_estimate_3d(context, kept_order_count(context, _drive_waveforms(context,
+                                                                                         context.physics_spec)),
+                                     unknowns, _ROW_ENTRIES[order] * unknowns, nonlinear,
+                                     _periodic_tangent_points(order), local, law_bytes,
+                                     _port_counts(context.physics_spec)[1], step_bytes)
+
+
 def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step; with an external circuit the steps at time_step plus the item 'external
     circuit sub-steps' of its breakpoint landings and adaptive steps, each priced as one step:
@@ -1269,7 +1346,10 @@ def _time_estimate(settings_values, mesh, context):
     (_surface_time_items; their dof split and blocks at the build: definition_ac3d._build_time_estimate) and the
     laminated cores' / litz windings' auxiliary states (homogenization_time_items: the step context and the commit)
     and the core-loss windows (_core_loss_time_items). A BEM exterior: its dense products and solves per step and
-    n^3 / 3 flops of its fill per further factorisation (its build and the first fill: _build_time_estimate)."""
+    n^3 / 3 flops of its fill per further factorisation (its build and the first fill: _build_time_estimate). A
+    periodic_steady_state study: _periodic_time_estimate."""
+    if is_periodic_study(context.spec):
+        return _periodic_time_estimate(settings_values, mesh, context)
     order = element_order(settings_values)
     elements, points, local = float(mesh.n_elements), _RULE_POINTS[order], _LOCAL_DOFS[order]
     unknowns = float(free_unknowns(mesh, settings_values, context) + bordered_conductor_rows(context.physics_spec))
@@ -1567,7 +1647,8 @@ _BH_LOOP_DESCRIPTION = (
     "B-H loop of the element at the point (component 'x', 'y' or 'z'): result 'xy' with x = H [A/m] and series B [T] "
     '(element means), one point per accepted step (x not monotonic), the step times and loop_energy_density = sum (H_k '
     '+ H_k-1) / 2 (B_k - B_k-1) [J/m^3] from the demagnetised start (over whole cycles of a closed loop: the '
-    'hysteresis loss per cycle and volume; at quadratic order a mean over the element\'s rule points).')
+    'hysteresis loss per cycle and volume; at quadratic order a mean over the element\'s rule points). In a '
+    'periodic_steady_state study: the closed period at its time samples and the loop\'s area.')
 _HARMONIC_DESCRIPTION = (
     'Fourier analysis x(t) ~ dc + sum_k A_k sin(k 2 pi t / T + phi_k) (t absolute, so phases compare with the drive '
     'phases) over windows of n_periods whole periods T from t = 0; the step-end values joined linearly and integrated '
@@ -1579,7 +1660,9 @@ _HARMONIC_DESCRIPTION = (
     'report). Periodic steady state once every signal changes by at most steady_tolerance between consecutive '
     'windows: scalars <feature>_steady (1 / 0), <feature>_steady_time [s] (end of that window, NaN before) and '
     '<feature>_change (largest relative change, NaN before two windows); stop_at_steady_state ends the study there. '
-    'One per physics. A ramp_time on the drives shortens the start-up transient.')
+    'One per physics. A ramp_time on the drives shortens the start-up transient. In a periodic_steady_state study the '
+    'solved harmonics themselves fill the tables (T a whole multiple of the study\'s period), <feature>_change the '
+    'relative residual of the solve.')
 _SCALARS_HELP = (
     'energy [J]: magnetic energy int w dV (w = int_0^B H dB) of the single-valued materials plus that of the thin_gap '
     'features, and of the open space beyond a bem_exterior (with an external_field: of the scattered field there), at '
@@ -1621,7 +1704,10 @@ _SCALARS_HELP = (
     '|dA/dt|^2 dV at the latest step (stored, a term of energy_balance_error; the scheme\'s dissipation of the '
     'displacement term is in numerical_dissipation, the Lorentz totals stay on the conduction current); '
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window (unfolded; 0 before the first); '
-    + MACHINE_SCALARS_HELP + '.')
+    + MACHINE_SCALARS_HELP + '. In a periodic_steady_state study: eddy_loss the period-mean loss [W], energy the '
+    'period-mean stored energy, eddy_energy and input_energy per period [J], energy_balance_error = input_energy - '
+    'eddy_energy (harmonic truncation and aliasing), numerical_dissipation and hysteresis_energy 0; coil values and '
+    'Lorentz totals those of the shown sample.')
 _PHYSICS_DESCRIPTION = (
     '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
     'J_coil, E = -dA/dt (no electric scalar potential: conductors are joined at infinity; a conductor cut by the window '
@@ -1641,7 +1727,10 @@ _PHYSICS_DESCRIPTION = (
     'time_step the largest; the circuit table, B-H loops and energies get one row per sub-step, probes one sample per '
     'time_step); applied '
     'tangential H(t) on outer faces; uniform external fields B(t) held on the insulation faces. B-H loops at points; '
-    'a harmonic analysis over whole periods with a periodic steady-state stop. Setting displacement_current: eps0 '
+    'a harmonic analysis over whole periods with a periodic steady-state stop. The periodic_steady_state study finds '
+    'the periodic state directly by harmonic balance: linear and saturating materials, eddy currents, linear '
+    'remanence, current- and voltage-driven coils, applied and external fields, symmetry planes (the study text lists '
+    'what it refuses). Setting displacement_current: eps0 '
     'eps_dc d2A/dt2 joins the eddy term where sigma_dc > 0 (lossy dielectric conductors; the rate dA/dt a state of '
     'the scheme). Outer faces default to magnetic insulation; open space beyond them: bem_exterior (no air mesh) or '
     'infinite_elements; symmetry (n x H = 0) '
@@ -1871,7 +1960,7 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
     optional_material_schema=dict(OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA),
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
-    supported_studies=(TIME_DEPENDENT_STUDY,),
+    supported_studies=(TIME_DEPENDENT_STUDY, PERIODIC_STEADY_STATE_STUDY),
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 0.002}},
     uses_dispersion=False,
     create=_create,
@@ -1894,6 +1983,7 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
 def _selftest_cases():
     """The magnetic_fields_transient_3d SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_mirror3d import MIRROR_TRANSIENT_3D_CASES
+    from .selftests_periodic3d import PERIODIC_3D_CASES
     from .selftests_transient3d import TRANSIENT_3D_SELFTEST_CASES
     from .selftests_transient3d_fields import TRANSIENT_3D_FIELD_CASES
     from .selftests_transient3d_hysteresis import TRANSIENT_3D_HYSTERESIS_CASES
@@ -1908,7 +1998,8 @@ def _selftest_cases():
     return (*TRANSIENT_3D_SELFTEST_CASES, *MIRROR_TRANSIENT_3D_CASES, *TRANSIENT_3D_HYSTERESIS_CASES,
             *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES,
             *THIN_LAYER_TRANSIENT_3D_CASES, *TRANSIENT_3D_SLIDING_CASES, *TRANSIENT_HOMOGENIZATION_3D_CASES,
-            *CORE_LOSS_TRANSIENT_3D_CASES, *TRANSIENT_DISPLACEMENT_3D_CASES, *BODY_FORCE_TRANSIENT3D_SELFTEST_CASES)
+            *CORE_LOSS_TRANSIENT_3D_CASES, *TRANSIENT_DISPLACEMENT_3D_CASES, *BODY_FORCE_TRANSIENT3D_SELFTEST_CASES,
+            *PERIODIC_3D_CASES)
 
 
 def register(registry):

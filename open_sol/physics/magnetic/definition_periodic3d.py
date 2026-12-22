@@ -1,0 +1,211 @@
+"""Model-layer rules of magnetic_fields_transient_3d under the periodic_steady_state study (harmonic balance,
+periodic_fem3d.py): the refused choices (the table periodic_scope3d) and the drives' common base frequency (validate),
+the memory items and the run time of the per-order factors, Krylov basis, time samples and tangents, and the solve
+method. Imported by definition_transient3d.py, which passes its own per-element constants; no solver imports."""
+from ...core import time_estimate as te
+from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES, INT64_BYTES
+from ...core.solve_method import MethodStep, SolveMethod
+from ...model.definition_helpers import linear_solver_cudss, numpy_calls, plain_number, selected_material_data
+from ...model.schema import Issue, feature_path
+from .definition_periodic import periodic_orders, periodic_time_points
+from .harmonic_balance import base_frequency, kept_orders, spectrum_orders, waveform_spectrum
+from .materials import REMANENCE_3D_ARRAYS
+from .periodic_scope3d import PERIODIC_3D_REFUSALS
+
+_GMRES_VECTORS = 32       # harmonic_balance.GMRES_RESTART + 2 real vectors of the packed unknowns
+_SAMPLE_COPIES = 4        # float64 (time samples, curve dofs) arrays alive: A and forces, of a residual or a product
+_HARMONIC_VECTORS = 12    # complex (orders, dofs) arrays: state, trial, residuals, F, rates, loads, held, product terms
+_TANGENT_STATES = 2       # the accepted Newton state's tangents and the line-search trial's
+_OPERATOR_COPIES = 3      # complex per stored entry while an order is factorised: its data, the free block, a copy
+# guesses (uncalibrated) of a saturating run; a linear one takes 1 Newton step, 1 set-up and 1 GMRES iteration exactly
+NEWTON_GUESS = 7
+SETUP_GUESS = 3
+GMRES_GUESS = 12          # iterations per Newton step
+_SAMPLE_ITEM = 'B-H laws and tangents at the time samples of the period'
+_PRODUCT_ITEM = 'harmonic Jacobian products and GMRES vectors'
+_PRODUCT_NUMPY_CALLS = 60
+_SAMPLE_NUMPY_CALLS = 80
+
+
+# ---- validation ----
+def _study_orders(spec, parameters, waveforms, even_needed):
+    """Sorted kept orders of the drives' `waveforms` (periodic_fem3d._bind_drives), None when a study setting or a drive
+    is no plain value here; ValueError for drives without a common base frequency, beyond highest_order or against
+    harmonics 'odd'."""
+    if waveforms is None or any(waveform.kind == 'expression' for waveform in waveforms):
+        return None
+    settings = spec.study.settings if isinstance(spec.study.settings, dict) else {}
+    period = plain_number(settings.get('period', 0.0), parameters)
+    highest = plain_number(settings.get('highest_order', 15), parameters)
+    if period is None or highest is None:
+        return None
+    spectra = [waveform_spectrum(waveform) for waveform in waveforms]
+    base = base_frequency([frequency for _, tones in spectra for frequency, _ in tones], period)
+    orders = {order for spectrum in spectra for order in spectrum_orders(spectrum, base)}
+    return kept_orders(settings.get('harmonics', 'auto'), int(highest), {order for order in orders if order > 0},
+                       even_needed or 0 in orders)
+
+
+def periodic_issues_3d(vctx, physics_spec, settings_values, waveforms, with_materials) -> list:
+    """Errors of everything PERIODIC_3D_REFUSALS names (features, feature settings, physics settings; with_materials:
+    material properties too, once per model) and of drives without a common period."""
+    issues = []
+    features = [feature for feature in physics_spec.features if feature.enabled]
+    materials = ([(material, properties) for material, properties, _ in selected_material_data(vctx.spec)]
+                 if with_materials else [])
+    for entry in PERIODIC_3D_REFUSALS:
+        for feature in features:
+            if feature.type not in entry.features:
+                continue
+            params = feature.params if isinstance(feature.params, dict) else {}
+            if not entry.param or params.get(entry.param[0]) == entry.param[1]:
+                issues.append(Issue('error', feature_path(physics_spec, feature), entry.message()))
+        if entry.setting and settings_values.get(entry.setting):
+            issues.append(Issue('error', ('physics', physics_spec.name), entry.message()))
+        if entry.material:
+            issues.extend(Issue('error', ('material', material.name), entry.message(f" of material '{material.name}'"))
+                          for material, properties in materials
+                          if properties.get(entry.material) not in (None, 0, 0.0))
+    remanent = any(properties.get(name) not in (None, 0, 0.0) for _, properties in materials
+                   for name in REMANENCE_3D_ARRAYS)
+    try:
+        _study_orders(vctx.spec, vctx.parameters, waveforms, remanent)
+    except ValueError as error:
+        issues.append(Issue('error', ('physics', physics_spec.name), f'periodic steady-state study: {error}'))
+    return issues
+
+
+# ---- estimates ----
+def kept_order_count(context, waveforms) -> tuple:
+    """(number of kept orders, time samples per period) of the study; all orders 0..highest where the drives are not
+    plain values here (an upper bound)."""
+    bound = periodic_orders(context.spec, context.parameters)
+    samples = periodic_time_points(context.spec, context.parameters, bound)
+    try:
+        orders = _study_orders(context.spec, context.parameters, waveforms,
+                               any(context.material_sets(name) for name in REMANENCE_3D_ARRAYS))
+    except ValueError:   # reported by validate
+        orders = None
+    return (bound if orders is None else int(orders.size)), samples
+
+
+def periodic_memory_items_3d(counts, dofs, entries, elements, nonlinear_elements, tangent_points, local, voltage_coils,
+                             analysis) -> tuple:
+    """(working items, saturating items) of the harmonic balance on the host, beside its factors: counts
+    kept_order_count, tangent_points the stored points per saturating element (1 at degree 1), analysis: whether a
+    harmonic_analysis follows an element field (uncalibrated)."""
+    orders, samples = counts
+    items = (('harmonic-balance GMRES basis (host float64)',
+              int(_GMRES_VECTORS * FLOAT64_BYTES * 2 * orders * (dofs + voltage_coils))),
+             ('harmonic-balance harmonic vectors (host complex128)',
+              int(_HARMONIC_VECTORS * COMPLEX128_BYTES * orders * dofs)),
+             ('harmonic-balance operator of one order while it is factorised (host complex128)',
+              int(_OPERATOR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries)))
+    if voltage_coils:
+        items += (('harmonic-balance voltage-coil responses per order (host complex128)',
+                   int(COMPLEX128_BYTES * orders * voltage_coils * dofs)),)
+    if analysis:
+        items += (('harmonic-balance analysed element field: harmonics and time samples (host)',
+                   int((2 * COMPLEX128_BYTES * orders + FLOAT64_BYTES * samples) * elements)),)
+    if not nonlinear_elements:
+        return items, ()
+    curve_dofs = min(dofs, dofs * nonlinear_elements / max(elements, 1))
+    return items, (
+        ('harmonic-balance saturating tangents per time sample (host float64)',
+         int(_TANGENT_STATES * 6 * FLOAT64_BYTES * samples * tangent_points * nonlinear_elements)),
+        ('harmonic-balance time samples of the saturating elements (host float64)',
+         int(_SAMPLE_COPIES * FLOAT64_BYTES * samples * curve_dofs)),
+        ('harmonic-balance reference maps of the saturating elements (host)',
+         int((36 * FLOAT64_BYTES + INT64_BYTES * local) * nonlinear_elements)))
+
+
+def periodic_time_estimate_3d(context, counts, unknowns, entries, nonlinear_elements, tangent_points, local,
+                              law_bytes, voltage_coils, item_bytes) -> te.TimeEstimate:
+    """Run time of the harmonic balance: per set-up one complex factorisation per kept order (plus one solve per
+    voltage-driven coil), per GMRES iteration one solve per order and one Jacobian product (the constant matrices on
+    every order, the saturating tangents at every time sample), per residual the B-H laws at every sample. law_bytes:
+    the solver's bytes per element of one law pass; item_bytes: of the post-processing of one stored sample. A linear
+    model: one step, one set-up. Counts of a saturating run are guesses."""
+    orders, samples = counts
+    saturating = nonlinear_elements > 0
+    newton, setups, krylov = (NEWTON_GUESS, SETUP_GUESS, GMRES_GUESS) if saturating else (1, 1, 1)
+    kind = 'guess' if saturating else 'exact'
+    host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
+    linear = context.solver_work('linear', unknowns=unknowns, nnz=entries, value_bytes=COMPLEX128_BYTES, dimensions=3,
+                                 solves=float(orders * (newton * (krylov + 1) + setups * voltage_coils)),
+                                 solves_kind=kind, per_step=False, factorizations=float(orders * setups),
+                                 factorizations_kind=kind, factorizations_per_step=False, **host)
+    counters = ('solvers', context.name, 'counters')
+    product_bytes = (2.0 * orders * (COMPLEX128_CSR_ENTRY_BYTES + COMPLEX128_BYTES) * entries
+                     + 2.0 * krylov * FLOAT64_BYTES * 2.0 * orders * unknowns
+                     + samples * nonlinear_elements * tangent_points * (2.0 * 16.0 * 3 * local + 200.0))
+    items = [te.TimeItem(_PRODUCT_ITEM, 'iteration', float(newton * krylov), kind,
+                         (te.HostStream(product_bytes), numpy_calls(_PRODUCT_NUMPY_CALLS)),
+                         counter=(*counters, 'periodic_gmres_iterations')),
+             te.TimeItem('element fields of the stored samples', 'sample',
+                         float(plain_number((context.spec.study.settings or {}).get('n_samples', 8),
+                                            context.parameters) or 8), 'exact',
+                         (te.HostStream(item_bytes), numpy_calls(250)))]
+    if saturating:
+        items.append(te.TimeItem(_SAMPLE_ITEM, 'sample', float(samples * (newton + 1)), 'guess',
+                                 (te.HostStream((law_bytes + 700.0 * tangent_points) * nonlinear_elements),
+                                  numpy_calls(_SAMPLE_NUMPY_CALLS)),
+                                 counter=(*counters, 'periodic_aft_evaluations')))
+    return te.combine((te.TimeEstimate(tuple(items), not_estimated=(
+        ('harmonic tables of probes, coils and the analysed element field',)
+        if any(feature.enabled and feature.type == 'harmonic_analysis' for feature in context.physics_spec.features)
+        else ())), linear))
+
+
+# ---- solve method ----
+def periodic_method_3d(context, back_end, counts, dofs, voltage_coils, saturating, labels) -> SolveMethod:
+    """SolveMethod of the harmonic balance: the constant matrices, the per-order factors (which dominate memory and
+    time), the Newton-Krylov loop, the fields of the stored samples. labels: the memory labels per step ('assembled',
+    'factor', 'solve', 'working', 'nonlinear', 'fields')."""
+    from ...solvers.solve_steps import direct_solve_steps
+    orders, samples = counts
+    coils = (f' plus {voltage_coils} coil current(s)' if voltage_coils else '')
+    assemble = MethodStep(
+        'assemble', 'Build the edge-element matrices (finite elements)',
+        f'The unknowns are {orders} harmonics of the vector potential, each on the {int(dofs):,} mesh edges'
+        + (' (and faces)' if context.physics_spec.settings.get('discretization', 'quadratic') == 'quadratic' else '')
+        + f'{coils}. The build assembles the curl matrix, the small gauge mass and the conductivity mass once.',
+        terms=('galerkin_elements',), creates=tuple(labels['assembled']))
+    factorise, solved = direct_solve_steps(
+        'linear', back_end, symmetric=True,
+        factorised=(f'once per harmonic ({orders} factors), again when the iterations slow down' if saturating else
+                    f'once per harmonic ({orders} factors)'),
+        solution='One solve per harmonic turns a residual into a correction of that harmonic'
+                 + (' (exact but for the coupling of the harmonics by saturation).' if saturating else
+                    ' (exact: linear materials do not couple the harmonics).'),
+        factor=tuple(labels['factor']), solve=tuple(labels['solve']))
+    newton = MethodStep(
+        'harmonic_balance', 'Balance all harmonics of the period together (Newton-Krylov)',
+        (f'The B-H curves are evaluated at {samples} times of the period and transformed back to harmonics; Newton '
+         'steps repeat until every harmonic of the field equation balances, each step solved iteratively (GMRES) with '
+         'the factors of the mean-tangent matrices.' if saturating else
+         'All materials are linear: the harmonics decouple and one step solves them all.')
+        + ' The factors, one per harmonic, take most of the memory and time.',
+        terms=('newton_krylov', 'gmres'), creates=tuple(labels['working']) + tuple(labels['nonlinear']),
+        work=(_PRODUCT_ITEM,) + ((_SAMPLE_ITEM,) if saturating else ()),
+        equation=(r'\mathbf{F}_{k}\left( \mathbf{a} \right) + \left( \mathbf{K} + j k \omega_{0} \mathbf{M} \right) '
+                  r'\mathbf{a}_{k} = \mathbf{f}_{k}'),
+        symbols=((r'\mathbf{a}_{k}', 'harmonic k of the edge values of A (complex; k = 0: the mean)'),
+                 (r'\mathbf{F}_{k}', 'harmonic k of the magnetic force of the saturating elements'),
+                 (r'\mathbf{K}', 'curl matrix of the linear elements with the small gauge mass'),
+                 (r'\mathbf{M}', 'conductivity mass (eddy currents)'),
+                 (r'\omega_{0}', '2 pi / period'),
+                 (r'\mathbf{f}_{k}', 'harmonic k of the coil, applied-field and magnet sources')))
+    fields = MethodStep(
+        'fields', 'Write the fields of the stored samples',
+        'The harmonics are summed at each stored time of the period; losses and energies are averaged over the period '
+        'from the harmonics.', creates=tuple(labels['fields']), work=('element fields of the stored samples',))
+    return SolveMethod(
+        (assemble, factorise, solved, newton, fields),
+        set_up='The build assembles the edge-element matrices once; the factorisations follow at the solve.',
+        equation=(r'\mathbf{A}\left( t \right) &= \mathbf{A}_{0} + \mathrm{Re} \sum_{k > 0} \mathbf{A}_{k} e^{j k '
+                  r'\omega_{0} t} \\ \nabla \times \mathbf{H}\left( \nabla \times \mathbf{A} \right) + \sigma '
+                  r'\frac{\partial \mathbf{A}}{\partial t} &= \mathbf{J}_{c}'),
+        symbols=((r'\mathbf{A}_{k}', 'harmonic k of the magnetic vector potential'),
+                 (r'\sigma', 'electrical conductivity'),
+                 (r'\mathbf{J}_{c}', 'current density of the stranded coils')))

@@ -140,7 +140,16 @@ CLOSURE_CHANGE = 0.05       # relative move of the ports' impedance at the highe
 TRUNCATION_WARNING = 0.01   # rms share of a port current above the highest order / power balance error that warns
 LOOP_AREA_WARNING = 0.05    # hysteresis loss of the harmonics against the loops' polygon area through the samples
 MAX_CORE_CYCLES = 1000      # periods fed to a core-loss window longer than the period
+MAGNITUDE_SAMPLES = 1024    # least samples per period of a probed |B| / |J| (kinks where the vector passes 0)
 _BAND_FIELDS = ('B_x', 'B_y', 'H_x', 'H_y', 'B_abs')   # PeriodicBand.fields columns (B_abs: of the first two)
+
+
+def magnitude_harmonics(components) -> tuple:
+    """(orders, their harmonics) of |v(t)| from the samples (n_time, components) of v over one period: all orders below
+    n_time / 2, since a magnitude has a mean and even orders even where v keeps odd ones only."""
+    n_time = components.shape[0]
+    orders = np.arange(n_time // 2)
+    return orders, AFT(orders, n_time).harmonics(np.sqrt(np.sum(components ** 2, axis=1)))
 
 
 @dataclass(frozen=True)
@@ -224,8 +233,7 @@ class PeriodicSteadyState:
         self.tolerance = float(newton_tolerance)
         self.max_iterations = int(newton_max_iterations)
         self.n_samples = int(n_samples)
-        if solver._linear_dirty:
-            solver._build_linear()
+        self._ensure_built()
         self._refuse()
         self.counters = {'newton_iterations': 0, 'gmres_iterations': 0, 'line_search_steps': 0,
                          'preconditioner_refreshes': 0, 'aft_evaluations': 0}
@@ -239,6 +247,11 @@ class PeriodicSteadyState:
         self.results = None
 
     # --- binding -----------------------------------------------------------------------------------------------
+    def _ensure_built(self) -> None:
+        """The solver's per-build operators, before anything is bound to them."""
+        if self.solver._linear_dirty:
+            self.solver._build_linear()
+
     def _refuse(self) -> None:
         solver = self.solver
         label = solver._label()
@@ -1519,14 +1532,16 @@ class PeriodicSteadyState:
         band.mechanical_work = self.mechanical_power * self.period
         return solver.depth * float(periodic.energies(samples).mean())
 
-    def _band_field_harmonics(self, positions, column) -> np.ndarray:
-        """(n_orders, len(positions)) harmonics of B_x, B_y, H_x, H_y (column 0..3) or B_abs (column 4) at band
-        elements (positions into the band elements, ascending window indices), from the band samples."""
+    def _band_field_samples(self) -> np.ndarray:
+        """(n_time, band elements, 4) B_x, B_y, H_x, H_y at the band samples, computed on demand."""
         if self._band_fields is None:
             self._band_fields = self.band.fields(self.band_samples)
-        fields = self._band_fields[:, positions]
-        values = np.hypot(fields[..., 0], fields[..., 1]) if column == 4 else fields[..., column]
-        return self.band.aft.harmonics(values)
+        return self._band_fields
+
+    def _band_field_harmonics(self, positions, column) -> np.ndarray:
+        """(n_orders, len(positions)) harmonics of B_x, B_y, H_x, H_y (column 0..3) at band elements (positions into the
+        band elements, ascending window indices), from the band samples."""
+        return self.band.aft.harmonics(self._band_field_samples()[:, positions, column])
 
     def _surface_values(self, A) -> tuple:
         """(loss, stored energy) period means per depth of the surface terms at nodal harmonics A, and per feature
@@ -1669,33 +1684,36 @@ class PeriodicSteadyState:
             out[:, inside] = self._band_field_harmonics(np.arange(inside.size), _BAND_FIELDS.index(name))
         return out
 
-    def _probe_harmonics(self, component, element, reference) -> np.ndarray:
-        """(n_orders,) harmonics of a probe series (B_abs, H_x, H_y through the samples)."""
+    def _probe_harmonics(self, component, element, reference) -> tuple:
+        """(orders, their harmonics) of a probe series: the kept orders (H_x, H_y through the samples); B_abs all orders
+        of a sampled period (magnitude_harmonics)."""
         solver = self.solver
         if component == 'A_z':
             values = [lagrange_at(solver.dofs, self.A[k], np.array([element]), reference[None, None, :])[0][0, 0]
                       for k in range(self.orders.size)]
-            return np.array(values, dtype=np.complex128)
+            return self.orders, np.array(values, dtype=np.complex128)
         if component == 'J_z':
-            return self.density[:, element].copy()
+            return self.orders, self.density[:, element].copy()
         if self.band is not None and solver._band_elements[element]:   # in the band annulus (stator frame)
             if component not in _BAND_FIELDS:   # air: no loss density there
-                return np.zeros(self.orders.size, dtype=np.complex128)
+                return self.orders, np.zeros(self.orders.size, dtype=np.complex128)
             position = int(np.searchsorted(np.flatnonzero(solver._band_elements), element))
-            return self._band_field_harmonics(np.array([position]), _BAND_FIELDS.index(component))[:, 0]
+            if component == 'B_abs':
+                return magnitude_harmonics(self._band_field_samples()[:, position, :2])
+            return self.orders, self._band_field_harmonics(np.array([position]), _BAND_FIELDS.index(component))[:, 0]
         position = int(np.searchsorted(solver.elements, element))
         if position >= solver.elements.size or solver.elements[position] != element:
             raise ValueError(f'{solver._label()}: probe element {element} is no FEM element')
         if component in ('B_x', 'B_y'):
-            return self.mean_flux[:, position, 'xy'.index(component[-1])].copy()
+            return self.orders, self.mean_flux[:, position, 'xy'.index(component[-1])].copy()
         if component in ('H_x', 'H_y'):
-            return self._mean_field_harmonics(np.array([position]))[:, 0, 'xy'.index(component[-1])]
-        flux = np.real(self.aft.samples(self.mean_flux[:, position]))                 # (n, 2) B_abs
-        return self.aft.harmonics(np.hypot(flux[:, 0], flux[:, 1]))
+            return self.orders, self._mean_field_harmonics(np.array([position]))[:, 0, 'xy'.index(component[-1])]
+        n_time = max(self.aft.n_time, MAGNITUDE_SAMPLES)   # B_abs
+        return magnitude_harmonics(AFT(self.orders, n_time).samples(self.mean_flux[:, position]))
 
     def _signal_harmonics(self) -> dict:
-        """{signal: (n_orders,) harmonics} of the harmonic_analysis series (solver._signal_names order): terminal coil
-        current / voltage / flux linkage, conductor current / voltage, probes."""
+        """{signal: (orders, their harmonics)} of the harmonic_analysis series (solver._signal_names order): terminal
+        coil current / voltage / flux linkage, conductor current / voltage, probes."""
         solver = self.solver
         values = {}
         for coil in solver.coils:
@@ -1708,6 +1726,7 @@ class PeriodicSteadyState:
                            f'{conductor.name}_voltage': solver.depth * self.conductor_drive[id(conductor)]})
         if self.band is not None:
             values[f'{solver.band.name}_torque'] = self.band_torque_harmonics
+        values = {name: (self.orders, series) for name, series in values.items()}
         for probe, element, reference, name in solver.probes:
             values[name] = self._probe_harmonics(probe.field_component, element, reference)
         return values
@@ -1724,18 +1743,18 @@ class PeriodicSteadyState:
             raise ValueError(f"{self.solver._label()}: harmonic_analysis '{recorder.name}' has period "
                              f'{recorder.period:g} s, no whole multiple of the steady state period {self.period:g} s')
 
-        def coefficients(harmonics):
+        def coefficients(orders, harmonics):
             harmonics = np.asarray(harmonics)
             out = np.zeros((recorder.n_harmonics + 1,) + harmonics.shape[1:], dtype=np.complex128)
-            for position, order in enumerate(self.orders):
+            for position, order in enumerate(orders):
                 target = int(order) * multiple
                 if target <= recorder.n_harmonics:
                     out[target] = harmonics[position]
             return out
 
         signals = self._signal_harmonics()
-        recorder.set_periodic(coefficients(self._element_field_harmonics(recorder.field)),
-                              {name: coefficients(signals[name]) for name in recorder.signal_names},
+        recorder.set_periodic(coefficients(self.orders, self._element_field_harmonics(recorder.field)),
+                              {name: coefficients(*signals[name]) for name in recorder.signal_names},
                               recorder.period * recorder.n_periods, self.relative_residual)
 
     def select_sample(self, number) -> None:

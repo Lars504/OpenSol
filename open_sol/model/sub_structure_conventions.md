@@ -617,9 +617,10 @@ templates, describe. Current state, no changelog.
   only in frequency_response: its loads are the drive).
 - Linear buckling (`study_buckling`, `solver_hooks.BucklingSolver`): the hook solves its own static state inside
   `solve_buckling` (no `_solve_static_states` call), the eigen phases of the memory estimate are reused.
-- Periodic steady state (`study_periodic`, `solver_hooks.PeriodicSteadyStateSolver`; magnetic_fields_transient's
-  harmonic balance): a study run on a type whose `steps_in_time` is True without stepping it; the hook starts from
-  rest (it calls the solver's `reset_records`) and its samples are `_numbered_snapshots` ('sample k', the last live).
+- Periodic steady state (`study_periodic`, `solver_hooks.PeriodicSteadyStateSolver`; the harmonic balance of
+  magnetic_fields_transient and magnetic_fields_transient_3d): a study run on a type whose `steps_in_time` is True
+  without stepping it; the hook starts from rest (it calls the solver's `reset_records`) and its samples are
+  `_numbered_snapshots` ('sample k', the last live).
   Its `HARMONIC_CHOICES` / `SOLVER_OPTIONS` mirror physics/magnetic names (no physics import in model/): keep in step.
   A type's definition sees the study by `spec.study.type` (physics/magnetic `definition_periodic.is_periodic_study`,
   not model.definition_periodic).
