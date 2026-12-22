@@ -120,6 +120,12 @@ through a shorted electrode is exactly the change of P. Only changes count: the 
 heating does on the field (int -E . dP) joins input_energy. The field P stays the ferroelectric polarisation. Refused in
 the infinite-element layer.
 
+Field-dependent materials (field_law_transient.TransientFieldLaws, add_field_law): a sigma_dc or eps_dc that is a
+function of the own |E| is solved in every attempt (Newton, one factorisation of its own per iteration, the external
+circuit inside each solve) at the end of the step; its share is left out of G and C and joins reactions, totals and
+fields through the solved _Step.law. Every other material value of a state field is the one of the state before the
+study step: _judge_lag compares it with the value the state after the step asks for and warns above LAG_LIMIT.
+
 Factors: one real symmetric host LDL^T per operator scale c0 / dt (magnetic.circuit RecycledFactor(real=True)) in an
 LRU of factor_cache entries in which the time_step operators (backward Euler and BDF2 at ratio 1) are evicted last;
 scales within SCALE_MATCH of a kept one reuse it (t + dt rounding). External circuits: the port protocol
@@ -168,6 +174,7 @@ from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
 from .pyroelectric import (PYROELECTRIC_ARRAYS, TEMPERATURE_RISE_SLOT, PyroelectricDrive, TemperatureChange,
                            checked_polarisation, checked_rise, copied_point, polarisation_rate, pyroelectric_vector)
 from .solver import SEEBECK_ARRAY, SEEBECK_SLOT
+from .field_law_transient import TransientFieldLaws
 from .fields_ac import AC_OPERATOR_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, FERRO_MODELS,
                                FERRO_PARAMETERS,
@@ -193,6 +200,7 @@ RESIDUAL_DECREASE = 1e-4        # sufficient decrease of the residual-norm line 
 MIN_STEP = DampingSettings.min_relaxation   # smallest line-search step before the step fails
 FIELD_ROUNDING = 1e-12          # round-off level of the residual norm relative to its terms (line-search slack)
 NEWTON_ITERATIONS_GUESS = 4     # Newton iterations per step of the estimates (each one factorisation and solve)
+LAG_LIMIT = 0.1   # change of a state-dependent sigma (/ (sigma + eps / dt)) or eps over a study step that is reported
 _NAN = math.nan
 
 # A solved, not yet accepted step (_attempt -> _accept / _discard): end time, dt, operator scale c0 / dt, the scheme
@@ -202,8 +210,8 @@ _NAN = math.nan
 # H_P / dt (rows x d) ((FerroState, rate), None without hysteresis) and the thermoelectric terms of the step
 # (_Seebeck, None without a seebeck array) and the history's charge defects as currents (_charge_drift, None while the
 # permittivity is constant) and the pyroelectric (PolarisationPoint at the end time, its rate: polarisation_rate; each
-# None while 0)
-_Step = namedtuple('_Step', 'time dt scale history values load currents poles ferro seebeck drift pyro')
+# None while 0) and the solved field laws (field_law_transient.LawStep, None without)
+_Step = namedtuple('_Step', 'time dt scale history values load currents poles ferro seebeck drift pyro law')
 # The thermoelectric terms of one transfer (_seebeck_drive): S (n_elements,) host float64 (0 off the window), the
 # Seebeck current density sigma S grad T (n_elements, d) and its full-numbering load -int sigma S grad T . grad v
 # (both None without a temperature gradient or where S grad T is 0 everywhere)
@@ -302,7 +310,8 @@ class _TransientHost:
     terminals with their reduced columns, the per-element sigma of G (0 on Drude elements), eps0 eps_inf and the static
     sigma_dc (n_elements, d), the assembly revision, the pole terms (dispersion_transient.TransientPoles, None
     without dispersion), the ferroelectric term, the full conductivity tensor of G (n_elements, d, d) with a
-    piezoresistive change (None: G is the diagonal sigma) and the Drude elements ((n_elements,) bool, None without)."""
+    piezoresistive change (None: G is the diagonal sigma) and the Drude elements ((n_elements,) bool, None without).
+    Field-law elements: G and C hold 0 for the law's coefficient, sigma / permittivity the last solved values."""
     conduction: object
     capacitance: object
     constraints: object
@@ -439,6 +448,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         # the Newton tangent's (SPD): re-solved by CG on the kept factor of an earlier tangent when that converges
         self._tangent_factor = RecycledFactor(self.host_solver, real=True, positive_definite=True,
                                               reuse_tolerance=newton_reuse_tolerance(self.tolerance))
+        self._field_laws = None      # field_law_transient.TransientFieldLaws of add_field_law, None without
+        self._law_factor = RecycledFactor(self.host_solver, real=True)   # their operator, new at every iteration
         self._tangent_revision = 0   # Newton operators factorised so far (the tangent factor's revision)
         self._newton_iterations = 0
         self._line_search_steps = 0
@@ -493,8 +504,15 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._ferro_state = None     # FerroState of the last accepted step (None: no hysteresis or not started)
         self._ferro_rate = None      # dP/dt of the last accepted step (rows x d; J_disp), None without hysteresis
         # committed (time, phi, PoleState or None, FerroState or None, charge defect or None: _carry_charge,
-        # pyroelectric PolarisationPoint or None) newest first: phi_n, phi_n-1, ... back to a restart point
+        # pyroelectric PolarisationPoint or None, field_law_transient.LawPoint or None) newest first: phi_n, phi_n-1,
+        # ... back to a restart point
         self._past = []
+        if self._field_laws is not None:
+            self._field_laws.reset()
+        self._lag_mask = None        # elements a state-dependent update wrote since the last host build (_judge_lag)
+        self._lag_names = {}         # update name -> its elements, of those
+        self._lagged_steps = 0       # study steps whose material values lagged by more than LAG_LIMIT
+        self._largest_lag = 0.0
         self._charge_jump = 0.0      # largest relative permittivity change since the last sub-steps (_carry_charge)
         self._displacement_drift = None   # the last accepted step's element part of _charge_drift (J_disp)
         self._pyroelectric.reset()
@@ -685,7 +703,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
     @property
     def host_factor_bytes(self):
         """Host factor bytes of the kept factors (Simulation.memory_report), None before one."""
-        factors = [entry.factor for entry in self._operators.values()] + [self._tangent_factor]
+        factors = [entry.factor for entry in self._operators.values()] + [self._tangent_factor, self._law_factor]
         sizes = [factor.factor_bytes for factor in factors
                  if factor.factorization is not None and factor.factor_bytes is not None]
         return sum(sizes) if sizes else None
@@ -792,6 +810,12 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         counters = {'solves': self._n_solves, 'steps': self.n_steps, 'operator_builds': self._n_operator_builds}
         if self._newton_iterations:   # ferroelectric hysteresis: one factorisation per Newton iteration
             counters.update(newton_iterations=self._newton_iterations, line_search_steps=self._line_search_steps)
+        laws = self._field_laws
+        if laws is not None:   # one factorisation per iteration
+            counters.update(field_law_solves=laws.n_steps, field_law_iterations=laws.n_iterations,
+                            field_law_last_iterations=laws.last_iterations)
+        if self._lagged_steps:
+            counters.update(material_lag_steps=self._lagged_steps, material_largest_lag=self._largest_lag)
         if self._controller is not None:
             counters.update({f'sub_step_{name}': value for name, value in self._controller.counters().items()})
         if self._owns_host_solver:
@@ -808,7 +832,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         return (f'{solver.back_end} P{self.order} {mesh} ({self.time_scheme}), {self._host.n_unknowns:,} unknowns + '
                 f'{rows} circuit rows, {self.n_steps} steps, {self._n_solves} solves, {self._n_operator_builds} '
                 f'operators, {solver.n_factorizations} factorisations'
-                + (f', {self._newton_iterations} ferroelectric Newton iterations' if self._newton_iterations else ''))
+                + (f', {self._newton_iterations} ferroelectric Newton iterations' if self._newton_iterations else '')
+                + (f', {self._field_laws.n_iterations} field-dependent material Newton iterations'
+                   if self._field_laws is not None else ''))
 
     def conservation_records(self):
         """ConservationSolver: terminal_current_sum of the last accepted step, |sum of the terminal, ground, prescribed
@@ -841,6 +867,128 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         return ([boundary.current / boundary.mirror_factor for boundary in (*self.terminals, *self.grounds)]
                 + self._source_currents
                 + ([self._infinity_current] if self._infinite is not None else []))
+
+    # --- field-dependent materials (field_law_transient.py) --------------------------------
+    def add_field_law(self, law) -> None:
+        """Solve sigma_dc / eps_dc (law.property_name) of law.elements from the law c(|E|) (field_law.FieldLaw) inside
+        every step; before the first step, laws of one property on disjoint elements. What it does not go with raises
+        at the host build (TransientFieldLaws.split, _seebeck_drive)."""
+        if self._field_laws is None:
+            self._field_laws = TransientFieldLaws(self)
+        self._field_laws.add(law)
+        self._host_dirty = True
+
+    def field_law_arrays(self, property_name) -> tuple:
+        """The material arrays a field law of property_name must set (one per axis of the run)."""
+        return tuple(name for name in self._material_names if name.startswith(property_name))
+
+    @property
+    def field_law_window(self) -> np.ndarray:
+        """(n_elements,) bool host: where a field law may sit."""
+        return self.window
+
+    def field_law_inputs_changed(self) -> None:
+        """The other quantities a field law reads were re-set (FieldLaw.set_inputs): the next step uses them."""
+        self._field_laws.inputs_changed = True
+
+    def _law_inputs_step(self) -> None:
+        """New other inputs of the field laws at the start of a study step (or the end of the run): their eps at the
+        committed field jumps, and phi with it (_charge_jump); state fields among the inputs lag (_judge_lag)."""
+        laws = self._field_laws
+        if laws is None or not laws.inputs_changed:
+            return
+        laws.inputs_changed = False
+        if self.n_steps == 0 or laws.sigma is None and laws.permittivity is None:
+            return
+        before = (laws.sigma, laws.permittivity)
+        now = laws.present_values(self.values)
+        if now[0] is None and now[1] is None:
+            return
+        if now[1] is not None:
+            self._charge_jump = max(self._charge_jump, float((np.abs(now[1] - before[1]) / before[1]).max()))
+        names = laws.state_input_masks(self.window.size)
+        if not names:
+            return
+        sigma, permittivity = np.zeros((2, self.window.size)), np.zeros((2, self.window.size))
+        for row, (own_sigma, own_permittivity) in enumerate((before, now)):
+            if own_sigma is not None:
+                sigma[row, laws.conduction_elements()] = own_sigma
+            if own_permittivity is not None:
+                permittivity[row, laws.permittivity_elements()] = own_permittivity
+        linear = self._host.permittivity.min(axis=1)
+        linear[laws.permittivity_elements()] = 0.0
+        permittivity += linear
+        kept = np.logical_or.reduce(list(names.values()))
+        self._report_lag(names, np.where(kept, sigma, sigma[0]), np.where(kept, permittivity, permittivity[0]))
+
+    # --- the lag of state-dependent material values ------------------------------------------
+    def note_state_material(self, name, arrays, mask) -> None:
+        """A material value of state fields was rewritten in `arrays` under `mask` (coupling.material_update.
+        DynamicMaterialUpdate: after the step that solved those fields): the next host build judges how far the step's
+        value was off."""
+        if not self._started or self.n_steps == 0 or set(arrays).isdisjoint(self._material_names):
+            return
+        mask = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        self._lag_names[name] = mask
+        self._lag_mask = mask if self._lag_mask is None else self._lag_mask | mask
+
+    def judge_final_material(self) -> None:
+        """End of the run: the lag of the last step's values (no further host build would look at them)."""
+        if self._host is None or not self._started:
+            return
+        if self._lag_mask is not None and self._host_dirty:
+            _, permittivity, sigma = self._coefficients()[:3]
+            self._judge_lag(self._host, sigma, permittivity)
+        self._law_inputs_step()
+
+    def _judge_lag(self, old, sigma, permittivity) -> None:
+        """Compares the sigma_dc and eps0 eps the last steps used (host `old`) with the new ones (n_elements, d) where
+        state-dependent updates wrote them (field-law elements hold solved values: left out)."""
+        names, mask = self._lag_names, self._lag_mask
+        self._lag_names, self._lag_mask = {}, None
+        if mask is None:
+            return
+        laws = self._field_laws
+        kept = [(np.where(mask[:, None], old.dc_sigma, 0.0), np.where(mask[:, None], sigma, 0.0)),
+                (np.where(self.window[:, None], old.permittivity, 0.0),
+                 np.where(mask[:, None], permittivity, np.where(self.window[:, None], old.permittivity, 0.0)))]
+        if laws is not None:
+            kept[0][0][laws.conduction_elements()] = kept[0][1][laws.conduction_elements()] = 0.0
+            kept[1][1][laws.permittivity_elements()] = kept[1][0][laws.permittivity_elements()]
+        pairs = []
+        for before, after in kept:   # the axis that changed most
+            axis = np.argmax(np.abs(after - before), axis=1)[:, None]
+            pairs.append(np.stack([np.take_along_axis(values, axis, axis=1)[:, 0] for values in (before, after)]))
+        self._report_lag(names, *pairs)
+
+    def _report_lag(self, names, sigma, permittivity) -> None:
+        """sigma, permittivity: (2, n_elements) (used in the last study step, asked for by the state after it). The
+        lag: the change of sigma relative to all the current an element takes up in a step, sigma + eps0 eps /
+        time_step, and of eps relative to eps; one warning per run (the first above LAG_LIMIT), counted per study
+        step."""
+        with np.errstate(all='ignore'):
+            current = np.max(sigma + permittivity / self.time_step, axis=0)
+            lags = (np.abs(sigma[1] - sigma[0]) / current, np.abs(permittivity[1] - permittivity[0])
+                    / np.max(permittivity, axis=0))
+        lags = [np.where(np.isfinite(lag), lag, 0.0) for lag in lags]
+        kind = int(lags[1].max() > lags[0].max())
+        lag = float(lags[kind].max())
+        self._largest_lag = max(self._largest_lag, lag)
+        if lag <= LAG_LIMIT:
+            return
+        self._lagged_steps += 1
+        element = int(np.argmax(lags[kind]))
+        used, asked = (sigma, permittivity / EPS0)[kind][:, element]
+        if self._lagged_steps > 1:
+            return
+        label, unit = (('conductivity', ' S/m'), ('relative permittivity', ''))[kind]
+        where = ', '.join(f"'{name}'" for name, mask in names.items() if mask[element])
+        model_check_of(self.domain).warn(
+            f'{self._label()}: material value {where} depends on a solved field and is taken from the start of each '
+            f'time step; in the step to t = {self.time:.6g} s a {label} of {used:.4g}{unit} was used where the new '
+            f'state asks for {asked:.4g}{unit}',
+            'the potentials and currents can be far off: use a smaller time_step until the result no longer changes '
+            '(shorter sub-steps inside a time step do not help)', key='state-dependent material')
 
     # --- potential API (the definition callbacks) ---------------------------------
     def boundary_dofs(self, entities) -> np.ndarray:
@@ -964,6 +1112,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             self._publish()
             return self.element_map, self._element_values[component]
         if component in self.material_schema:
+            self._publish()   # a field law stores its solved values with the fields
             return self.element_map, np.asarray(to_host(getattr(self.domain.materials, component)),
                                                 dtype=np.float64).reshape(-1)
         raise KeyError(f"{self._label()} has no field '{component}'")
@@ -972,7 +1121,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
 
     def solution_state(self, materials=False) -> dict:
         """Host copies of the committed state: phi, its rate, the poles' state, the ferroelectric state, its rate and
-        model kind, time, steps, element fields, totals,
+        model kind, the field laws' solved values and charge, time, steps, element fields, totals,
         terminal / ground / source / infinity currents, the loss and Peltier windows, the series length and the circuit
         snapshot;
         materials: the conductivity / permittivity (and allocated dispersion) arrays and the committed charge
@@ -987,6 +1136,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                  'fitted_times': None if host_poles is None else host_poles.fitted_times(),
                  'ferro': None if ferro is None else (ferro.copy(), self._ferro_rate.copy()),
                  'ferro_model': self.ferroelectric_model,
+                 'field_laws': (None if self._field_laws is None else
+                                self._field_laws.state(self._past[0][6] if self._started else None)),
                  'time': self.time, 'n_steps': self.n_steps,
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'totals': dict(self._totals), 'initial_energy': self._initial_energy,
@@ -1037,6 +1188,10 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                              f"{state.get('ferro_model', FERRO_MODELS[0])!r}, this run {self.ferroelectric_model!r} "
                              '(their last directions differ in meaning)')
         self._ferro_state, self._ferro_rate = (None, None) if ferro is None else (ferro[0].copy(), ferro[1].copy())
+        saved_laws = state.get('field_laws')
+        if (saved_laws is None) != (self._field_laws is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their field-dependent materials')
+        law_point = None if saved_laws is None else self._field_laws.restore(saved_laws, self._host)
         self.time, self.n_steps = state['time'], state['n_steps']
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         self._totals = dict(state['totals'])
@@ -1076,10 +1231,11 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._pyroelectric.restore(state['pyroelectric']['drive'])
         self._pyroelectric_rate = None
         point = copied_point(state['pyroelectric']['point'])
-        self._past = [(self.time, self.values, self._pole_state, self._ferro_state, defect, point)] \
+        self._past = [(self.time, self.values, self._pole_state, self._ferro_state, defect, point, law_point)] \
             if self._started else []
         self._since_restart = 0
         self._charge_jump = 0.0
+        self._lag_mask, self._lag_names = None, {}
         self._displacement_drift = None
         self._fields_dirty = False
         circuit = state.get('circuit')
@@ -1217,9 +1373,15 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                                    'changed): the committed polarisation states do not carry over; keep the time '
                                    'constants constant during the run')
         ferro = self._ferro_term(poles)
+        if self._started and self._host is not None:
+            self._judge_lag(self._host, dc_sigma, permittivity)
+        linear_sigma, linear_permittivity = sigma, permittivity
+        if self._field_laws is not None:   # G and C without the laws' share, the host arrays with their solved values
+            linear_sigma, linear_permittivity, sigma, permittivity = self._field_laws.split(
+                sigma, permittivity, poles, tensor, drude, ferro)
         # stretched alike in an infinite-element layer (OpenBoundaryHost._stiffness): C = tau G stays exact there
-        conduction = self._stiffness(sigma if tensor is None else tensor, self.window).tocsr()
-        capacitance = self._stiffness(permittivity, self.window).tocsr()
+        conduction = self._stiffness(linear_sigma if tensor is None else tensor, self.window).tocsr()
+        capacitance = self._stiffness(linear_permittivity, self.window).tocsr()
         films = self._film_matrices()
         if films is not None:   # contact layers: G in the conduction, C in the capacitance operator
             conduction = pattern_sum([conduction, films[0]])
@@ -1278,7 +1440,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         """The history points on a rebuilt host: each keeps the charge it was committed with, as its defect against
         the new host (charge and element-mean D: old - new _charge_state; the defects of earlier changes add up).
         Nothing while the capacitance and the polarisation strengths are the same (a conductivity change). Notes the
-        largest relative permittivity change of a window element (_charge_jump)."""
+        largest relative permittivity change of a window element (_charge_jump). An eps_dc law is left out of C and
+        keeps its charge itself (LawPoint)."""
         change = np.abs(new.permittivity - old.permittivity)
         if new.poles is not None:   # the same terms and elements (_build_host)
             for term, before in zip(new.poles.terms, old.poles.terms):
@@ -1290,10 +1453,11 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             return
         self._charge_jump = max(self._charge_jump, jump)
         past = []
-        for time, values, poles, ferro, defect, pyroelectric in self._past:
+        for time, values, poles, ferro, defect, pyroelectric, law in self._past:
             before = self._charge_state(old, values, poles, defect)
             after = self._charge_state(new, values, poles)
-            past.append((time, values, poles, ferro, tuple(a - b for a, b in zip(before, after)), pyroelectric))
+            past.append((time, values, poles, ferro, tuple(a - b for a, b in zip(before, after)), pyroelectric,
+                         law))
         self._past = past
 
     def _charge_drift(self, weight, weight_previous, dt):
@@ -1350,6 +1514,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             entry.factor.drop()
         self._operators.clear()
         self._tangent_factor.drop()
+        self._law_factor.drop()
         self._active = None
 
     def _select_operator(self, scale) -> _Operator:
@@ -1439,7 +1604,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         host = self._ensure_host()
         self._check_initial()
         values = np.zeros(self.dofs.n_dofs)
-        load = None
+        load = law = None
         poles = host.poles
         seebeck = self._seebeck_drive(host)
         if self.initial == 'stationary':
@@ -1458,15 +1623,22 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                 full += load
             if seebeck is not None and seebeck.load is not None:
                 full += seebeck.load
-            self._select_operator(0.0)
+            operator = self._select_operator(0.0)
             rhs = self._reduced_rhs(host, full, t0)
-            if self.circuit is None:
-                solution = self.circuit_solve(rhs)
-            else:   # the coupled operating point becomes the circuit's committed state at t0 (sets circuit_current)
-                solution = self.circuit.start_operating_point(self, host, rhs, t0)
-            self._n_solves += 1
-            values = held
-            values[host.free] = host.reduction.prolong(np.asarray(solution)[:host.n_unknowns])
+
+            def solve(right):
+                self._n_solves += 1
+                if self.circuit is None:
+                    solution = self.circuit_solve(right)
+                else:   # the coupled operating point: the circuit's committed state at t0 (sets circuit_current)
+                    solution = self.circuit.start_operating_point(self, host, right, t0)
+                return np.real(np.asarray(solution)[:host.n_unknowns])
+            if self._field_laws is not None and self._field_laws.conduction_elements().size:
+                values, law = self._field_laws.start(host, operator.matrix, rhs, held,
+                                                     self._law_solve(host, 0.0, solve))
+            else:
+                values = held
+                values[host.free] = host.reduction.prolong(solve(rhs))
         if poles is not None:
             self._pole_state = (poles.stationary_state(values) if self.initial == 'stationary'
                                 else poles.zero_state())
@@ -1481,6 +1653,11 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                                        "ferroelectric in one evaluation: start from 'rest' and ramp the drives)") \
                         from None
             self._ferro_rate = np.zeros_like(self._ferro_state.P)
+        if self._field_laws is not None:
+            if law is None:   # at rest, or no sigma_dc law in the DC solution
+                law = self._field_laws.point_at(values)
+            self._field_laws.check(law)
+            self._field_laws.commit(host, law)
         self._started = True
         self.time = float(t0)
         self._start_time = self.time
@@ -1488,13 +1665,13 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._rate = np.zeros(self.dofs.n_dofs)
         self._pyroelectric.begin(self.time)   # screened: only changes of P from here on drive currents
         self._past = [(self.time, values, self._pole_state, self._ferro_state, None,
-                       self._pyroelectric.evaluate(self.time))]
+                       self._pyroelectric.evaluate(self.time), None if law is None else law.point)]
         self._since_restart = 0
         self._charge_jump, self._displacement_drift = 0.0, None
         self._totals = {name: 0.0 for name in TRANSIENT_TOTALS}
         self._series = {}
         self._seebeck_state = seebeck
-        self._finish(self.time, values, self._rate, load, None, self._pole_state, seebeck=seebeck)
+        self._finish(self.time, values, self._rate, load, None, self._pole_state, seebeck=seebeck, law=law)
         self._initial_energy = self._totals['electric_energy'] + self._totals['kinetic_energy']
         self._totals['numerical_dissipation'] = 0.0
 
@@ -1528,6 +1705,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         points the jump's share falls with dt."""
         controller = self._step_controller(t)
         self._ensure_host()
+        self._law_inputs_step()
         self._pyroelectric.advance(t, t_end - t)
         if self.adaptive_time_step and (self._charge_jump > self.time_tolerance
                                         or (self._charge_jump > 0.0 and self._since_restart == 1)):
@@ -1558,23 +1736,24 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
 
     def _sub_step_accepted(self, attempt, restart) -> None:
         self._push_point(attempt.time, attempt.values, attempt.poles,
-                         None if attempt.ferro is None else attempt.ferro[0], attempt.pyro[0], restart)
+                         None if attempt.ferro is None else attempt.ferro[0], attempt.pyro[0],
+                         None if attempt.law is None else attempt.law.point, restart)
 
     def _mark_restart(self) -> None:
         """The committed point becomes a restart point (switches flipped at the start of a step)."""
         self._past = self._past[:1]
         self._since_restart = 0
 
-    def _push_point(self, time, values, poles, ferro, pyroelectric, restart) -> None:
-        """Commit (time, phi, pole state, ferroelectric state, pyroelectric point) to the history: a restart
+    def _push_point(self, time, values, poles, ferro, pyroelectric, law, restart) -> None:
+        """Commit (time, phi, pole state, ferroelectric state, pyroelectric point, law point) to the history: a restart
         point (landing, switch flip) keeps only itself; else the points the scheme and its error estimate need (BDF2:
         phi_n-1; adaptive one more)."""
         if restart:
-            self._past = [(time, values, poles, ferro, None, pyroelectric)]
+            self._past = [(time, values, poles, ferro, None, pyroelectric, law)]
             self._since_restart = 0
             return
         keep = (2 if self.time_scheme == 'bdf2' else 1) + int(self.adaptive_time_step)
-        self._past = [(time, values, poles, ferro, None, pyroelectric)] + self._past[:keep - 1]
+        self._past = [(time, values, poles, ferro, None, pyroelectric, law)] + self._past[:keep - 1]
         self._since_restart += 1
 
     def _attempt(self, time, dt, previous, coefficients=None) -> _Step:
@@ -1583,7 +1762,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         (their load S^T K (beta held + alpha)), the Seebeck load of the last transfer (_seebeck_drive), one solve on the
         kept operator of c0 / dt (through the external circuit
         when there is one: coefficients = its StageCoefficients, c must be c0 / dt), the poles' state at `time`; with
-        ferroelectric hysteresis the Newton of _ferro_solve instead of the one solve. On an exception the circuit
+        ferroelectric hysteresis the Newton of _ferro_solve instead of the one solve, with field-dependent materials
+        TransientFieldLaws.solve. On an exception the circuit
         terminals' currents are back at their committed values."""
         host = self._ensure_host()
         c0, weight, weight_previous = bdf_coefficients(dt, previous, self.time_scheme)
@@ -1629,9 +1809,15 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         rhs = self._reduced_rhs(host, full, time)
         operator = self._select_operator(scale)
         currents = [terminal.circuit_current for terminal in self.terminals]
-        ferro = None
+        ferro = law = None
         try:
-            if host.ferro is not None:
+            if self._field_laws is not None:
+                points = [(weight / dt, self._past[0][1], self._past[0][6])]
+                if weight_previous:
+                    points.append((weight_previous / dt, self._past[1][1], self._past[1][6]))
+                values, law = self._field_laws.solve(host, operator.matrix, rhs, held, scale, points, self._law_solve(
+                    host, scale, lambda right: self._coupled_solve(host, right, time, dt, coefficients)))
+            elif host.ferro is not None:
                 values, ferro = self._ferro_solve(host, operator, rhs, held, time, dt, scale, weight, weight_previous,
                                                   coefficients)
             else:
@@ -1642,7 +1828,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             raise
         state = None if poles is None else poles.advance(values, scale, dt, beta, alpha, pole_history)
         return _Step(time, dt, scale, history, values, load, currents, state, ferro, seebeck, drift,
-                     (polarisation, pyro_rate))
+                     (polarisation, pyro_rate), law)
 
     def _coupled_solve(self, host, rhs, time, dt, coefficients) -> np.ndarray:
         """Real reduced solution (n_unknowns,) of the active operator for `rhs`, through the external circuit when there
@@ -1653,6 +1839,20 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             solution = self.circuit.solve_transient(self, host, rhs, time, dt, coefficients=coefficients)
         self._n_solves += 1
         return np.real(np.asarray(solution)[:host.n_unknowns])
+
+    def _law_solve(self, host, scale, solve):
+        """The linear solve of the field laws' iterations, (matrix, rhs) -> (reduced solution, the circuit port currents
+        settled): solve(rhs) on an operator of its own (a new factorisation each: the coefficients move by decades)."""
+        def solved(matrix, rhs):
+            self._tangent_revision += 1
+            revision = ('field law', host.revision, self._tangent_revision)
+            self._active = _Operator(scale, matrix, self._law_factor, revision)
+            if self.circuit is not None:
+                self.circuit.operator_changed(revision)
+            before = self._circuit_currents()
+            solution = solve(rhs)
+            return solution, self._currents_settled(before, self._circuit_currents())
+        return solved
 
     def _circuit_currents(self) -> np.ndarray:
         """Real port currents of the circuit-driven terminals (empty without)."""
@@ -1820,6 +2020,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
     def _accept(self, step) -> tuple:
         """Accept an _attempt: commit the circuit (returns its switches flipped at the step end, () without a
         circuit), then terminal values, totals, energies and series at the step end (_finish)."""
+        if step.law is not None:   # raises before anything is committed
+            self._field_laws.check(step.law)
+            self._field_laws.commit(self._host, step.law)
         flipped = () if self.circuit is None else self.circuit.commit()
         rate = step.scale * step.values - step.history / step.dt
         self.time = step.time
@@ -1838,7 +2041,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         pyro_rate = step.pyro[1]
         self._pyroelectric_rate = None if pyro_rate is None else pyro_rate.polarisation
         self._finish(step.time, step.values, rate, step.load, step.dt, step.poles, self._ferro_rate, step.seebeck,
-                     None if step.drift is None else step.drift[0], None if pyro_rate is None else pyro_rate.load)
+                     None if step.drift is None else step.drift[0], None if pyro_rate is None else pyro_rate.load,
+                     step.law)
         if self._loss_energy is not None or self._peltier_flux is not None:
             self._accumulate_windows(step.values, step.dt, step.poles, step.seebeck)
         if self._loss_energy is not None and work is not None:
@@ -1856,7 +2060,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             terminal.circuit_current = current
 
     def _finish(self, time, values, rate, load, dt, poles=None, ferro_rate=None, seebeck=None, drift=None,
-                pyro_load=None) -> None:
+                pyro_load=None, law=None) -> None:
         """Terminal / ground potentials and currents (reactions G phi - the Seebeck load + C rate + the poles' currents
         (polarisation: displacement, Drude: conduction) - b(dP/dt) of the ferroelectric minus the source share, x
         scale), the totals (joule_loss = scale (phi.(G phi - the Seebeck load) = int J_cond . E, + the Drude
@@ -1865,7 +2069,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         initial state, no step), one series point; fields marked for _publish. poles: the PoleState at `time` (None
         without dispersion); ferro_rate: the rows' dP/dt (None without hysteresis); seebeck: the step's _Seebeck (None
         without); drift: the load part of the step's _charge_drift (None without); pyro_load: d/dt int P . grad v of the
-        pyroelectric polarisation (None without), its work phi . pyro_load part of the input power. Model
+        pyroelectric polarisation (None without), its work phi . pyro_load part of the input power; law: the
+        step's LawStep (None without field laws: their currents and stored energy, not in G and C). Model
         mirror planes (MirrorHost): a boundary's currents x its mirror_factor, the totals and the input power x
         window_mirror_factor (the input power from the drawn currents, so the energy balance is that of the drawn window
         times its images); the source and infinity currents stay drawn (scalars scale the latter)."""
@@ -1874,8 +2079,12 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         static = host.conduction @ values
         if seebeck is not None and seebeck.load is not None:   # J_cond = sigma (E - S grad T)
             static = static - seebeck.load
+        if law is not None:
+            static = static + law.conduction
         conduction = static
         displacement = host.capacitance @ rate
+        if law is not None and law.displacement is not None:
+            displacement = displacement + law.displacement
         if ferro_rate is not None:
             displacement = displacement - host.ferro.load(ferro_rate)
         if drift is not None:   # d(C phi)/dt of the history's charges
@@ -1925,7 +2134,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         whole = scale * window
         totals['joule_loss'] = whole * (float(values @ static) + pole_joule)
         totals['dielectric_loss'] = whole * dielectric
-        totals['electric_energy'] = whole * (0.5 * float(values @ (host.capacitance @ values)) + polarisation)
+        stored = 0.0 if law is None else self._field_laws.energy()
+        totals['electric_energy'] = whole * (0.5 * float(values @ (host.capacitance @ values)) + polarisation + stored)
         totals['kinetic_energy'] = whole * kinetic
         if dt is not None:
             totals['dissipated_energy'] += dt * (totals['joule_loss'] + totals['dielectric_loss'])
@@ -2007,6 +2217,10 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             values['V'][chunk] = np.einsum('mq,mq->m', potential, weights) / volume
             values['q_joule'][chunk] = joule
             values['w_e'][chunk] = 0.5 * np.einsum('mqc,mc,mq->m', gradient * gradient, permittivity, weights) / volume
+        laws = self._field_laws
+        if laws is not None and laws.energy_density is not None:   # eps_dc(|E|): its rate and energy, not eps E^2 / 2
+            means['J_disp'][laws.permittivity_elements()] = laws.displacement_density()
+            values['w_e'][laws.permittivity_elements()] = laws.energy_density
         if host.poles is not None and self._pole_state is not None:   # (never in the infinite-element layer)
             for kind, chunk, current, loss, stored in host.poles.element_terms(self._pole_state, self._post_degree):
                 means['J_cond' if kind == 'drude' else 'J_disp'][chunk] += current
@@ -2036,6 +2250,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         xp = self.xp
         for name in self._field_names:
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
+        if laws is not None:
+            laws.store()
         self._fields_dirty = False
 
     def _accumulate_windows(self, values, dt, poles=None, seebeck=None) -> None:
@@ -2050,6 +2266,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         host = self._host
         if self._loss_elements is None:
             keep = self.window & (host.sigma > 0.0).any(axis=1)
+            if self._field_laws is not None:   # a law can conduct nothing at the time this list is made
+                keep[self._field_laws.conduction_elements()] = True
             off = self._layer_elements()
             if off is not None:
                 keep &= ~off
@@ -2135,6 +2353,10 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             elements = np.flatnonzero(flux.any(axis=1))
             if elements.size:
                 off = self._layer_elements()
+                laws = self._field_laws
+                if laws is not None and flux[laws.conduction_elements()].any():
+                    raise NotImplementedError(f'{self._label()}: a Seebeck current in a material whose conductivity '
+                                              f'depends on the field ({laws.names}) is not solved for')
                 if off is not None and off[elements].any():
                     raise NotImplementedError(f'{self._label()}: a Seebeck current inside the infinite-element layer '
                                               'is not mapped (keep thermoelectric materials in the modelled region)')

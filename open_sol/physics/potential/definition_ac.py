@@ -24,6 +24,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
+from ...model.field_laws import field_laws
 from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, model_check_level, refusal_issue,
                              resolve_values)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
@@ -320,7 +321,8 @@ def symmetry_feature(settings, source_text='') -> FeatureType:
 def _validate_ac(vctx, physics_spec, settings_values):
     """Axisymmetric on tetrahedra (error), a reference (ground, voltage terminal, infinite elements or an antiperiodic
     cut; error without), boundary conflicts and mirror faces (mirror_issues), scipy, a cusolver_qr node (error), the
-    host direct size limits, the materials' dispersion values (dispersion_issues), ferroelectric materials (error:
+    host direct size limits, the materials' dispersion values (dispersion_issues), a sigma_dc / eps_dc of
+    |E| (warning: no solve of its own here), ferroelectric materials (error:
     electric_currents_transient only)."""
     path = ('physics', physics_spec.name)
     issues = []
@@ -353,6 +355,11 @@ def _validate_ac(vctx, physics_spec, settings_values):
             issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs many '
                                                  'GB; consider cuDSS on the gpu backend'))
     issues.extend(dispersion_issues(vctx))
+    issues.extend(Issue('warning', ('material', material.name),
+                        f"{law.property_name} depends on |E| of '{physics_spec.name}' and is iterated by the study "
+                        f'loop from the peak field strength, because {law.reason}. That loop converges for a weak '
+                        'dependence only, and harmonics are neglected')
+                  for material, law in field_laws(vctx.spec, vctx.registry, physics_spec.name))
     issues.extend(ferroelectric_refusal(vctx, physics_spec, CURRENTS_AC_TYPE_NAME))   # electric_currents_transient only
     return issues
 

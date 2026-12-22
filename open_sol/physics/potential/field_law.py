@@ -1,7 +1,8 @@
 """Field laws of the potential solvers: a coefficient c that depends on the magnitude of the field, J = c(|E|) E, on a
 set of elements (FieldLaw: element ids and a callable |E| -> c) and what a Newton solver needs of it (FieldLaws: values,
 logarithmic slope, inverse flux law, checks). Host numpy, no mesh, no assembly: any solver with one |E| per element can
-use it (the static Newton solve: field_law_newton.py).
+use it (the iteration: field_law_iteration.py). SteppedFieldLaws: conductivity and permittivity laws of one implicit
+time step as one coefficient.
 
 c is any callable, so its slope is a central difference in ln E: m = dln c / dln E = [ln c(E e^h) - ln c(E e^-h)] / 2 h,
 h = SLOPE_STEP (exact for a power law, m = n - 1 for J ~ E^n). The flux j(E) = c E has the slope dln j / dln E = 1 + m:
@@ -22,10 +23,11 @@ class FieldLaw:
     """c(|E|) of one material region: `elements` ascending int64 host mesh element ids, `evaluate(field, inputs)` ->
     c per element of the float64 |E| [V/m] per element (a number or an array; `inputs`: what set_inputs last gave, the
     other quantities the law reads, None without any), `check(values)`: raises on c outside its allowed range (called on
-    solved values only), `store(values)`: hands the solved c to the material arrays."""
+    solved values only), `store(values)`: hands the solved c to the material arrays; property_name: the material
+    property it gives (a solver with several laws sorts by it)."""
 
     def __init__(self, name: str, elements, evaluate: Callable, check: Callable = None, store: Callable = None,
-                 needs_inputs: bool = False):
+                 needs_inputs: bool = False, property_name: str = ''):
         elements = np.asarray(elements, dtype=np.int64)
         if elements.ndim != 1 or (np.diff(elements) <= 0).any():
             raise ValueError(f"field law '{name}': elements must be ascending mesh element ids")
@@ -35,6 +37,8 @@ class FieldLaw:
         self.check = check
         self.store = store
         self.needs_inputs = bool(needs_inputs)
+        self.property_name = property_name
+        self.inputs_from_state = False   # its other inputs hold state fields (a transient judges how far they lag)
         self.inputs = None
 
     def set_inputs(self, inputs) -> None:
@@ -138,9 +142,7 @@ class FieldLaws:
 
     def check_solved(self, field, values) -> None:
         """Checks at a solution: every law's own range check; ValueError where the flux c E falls with E."""
-        for law, positions in zip(self.laws, self._positions):
-            if law.check is not None:
-                law.check(values[positions])
+        self.check_ranges(values)
         slope = self.slope(field)
         falling = slope <= -1.0
         if falling.any():
@@ -149,6 +151,12 @@ class FieldLaws:
                              f'{field[position]:.4g} V/m, slope dln(value) / dln|E| = {slope[position]:.3g} <= -1). '
                              'Such a law (negative differential conductivity) has several solutions and none is '
                              'picked; use a law whose flux rises with the field')
+
+    def check_ranges(self, values) -> None:
+        """Every law's own range check of solved values."""
+        for law, positions in zip(self.laws, self._positions):
+            if law.check is not None:
+                law.check(values[positions])
 
     def decreases_somewhere(self, field) -> str:
         """Name of the first law whose flux c E falls with E somewhere between 1e-3 and 1.5 times the solved field
@@ -171,3 +179,69 @@ class FieldLaws:
             if index < positions.size and positions[index] == position:
                 return f"field-dependent material value '{law.name}'"
         raise IndexError(position)
+
+
+class SteppedFieldLaws(FieldLaws):
+    """The conductivity laws sigma(|E|) and permittivity laws eps(|E|) of one time step as one coefficient per element
+    of their union: c(E) = sigma(E) + rate eps(E) with rate = eps0 c0 / dt, the conduction and the displacement the step
+    sees at once (an element may have either or both). c E rises with E wherever eps does and dt is short enough, also
+    for a conductivity whose own flux falls. `conduction`, `permittivity`: the FieldLaws of each kind (None without),
+    `conduction_rows`, `permittivity_rows`: their positions in `elements`."""
+
+    def __init__(self, conduction=(), permittivity=()):
+        self.conduction = FieldLaws(conduction) if conduction else None
+        self.permittivity = FieldLaws(permittivity) if permittivity else None
+        self.laws = (*conduction, *permittivity)
+        self.elements = np.unique(np.concatenate([law.elements for law in self.laws]))
+        self._positions = [np.searchsorted(self.elements, law.elements) for law in self.laws]
+        none = np.zeros(0, dtype=np.int64)
+        self.conduction_rows = (none if self.conduction is None
+                                else np.searchsorted(self.elements, self.conduction.elements))
+        self.permittivity_rows = (none if self.permittivity is None
+                                  else np.searchsorted(self.elements, self.permittivity.elements))
+        self.rate = 0.0
+        self.floor = 0.0
+
+    def _sum(self, conduction, permittivity) -> np.ndarray:
+        values = np.zeros(self.elements.size)
+        if self.conduction is not None:
+            values[self.conduction_rows] = conduction
+        if self.permittivity is not None:
+            values[self.permittivity_rows] += self.rate * permittivity
+        return values
+
+    def _of_each(self, field, name) -> tuple:
+        """The method `name` of both kinds at their own elements' fields (None without the kind)."""
+        return tuple(None if laws is None else getattr(laws, name)(field[rows]) for laws, rows in (
+            (self.conduction, self.conduction_rows), (self.permittivity, self.permittivity_rows)))
+
+    def raw_values(self, field) -> np.ndarray:
+        with np.errstate(all='ignore'):
+            return self._sum(*self._of_each(field, 'raw_values'))
+
+    def used_values(self, field) -> np.ndarray:
+        """c >= floor; ValueError naming the law that is negative or not finite there."""
+        return np.maximum(self._sum(*self._of_each(field, 'used_values')), self.floor)
+
+    def solved_values(self, field) -> tuple:
+        """(sigma >= floor per conduction row, eps per permittivity row; None without the kind) at fields a solution
+        has; ValueError as used_values, also for a permittivity of 0."""
+        sigma, permittivity = self._of_each(field, 'used_values')
+        if permittivity is not None and not (permittivity > 0.0).all():
+            position = int(np.argmin(permittivity))
+            raise ValueError(f'{self.permittivity._law_at(position)} gives 0 at |E| = '
+                             f'{field[self.permittivity_rows[position]]:.4g} V/m: a relative permittivity must be > 0')
+        return None if sigma is None else np.maximum(sigma, self.floor), permittivity
+
+    def falling_flux(self, field, own) -> str:
+        """Text when the current an element takes up in this step falls with its field at the solution, '' else: c (1 +
+        dln c / dln E) + own <= 0, own: the element's other (linear) coefficient of the step."""
+        with np.errstate(all='ignore'):
+            differential = self.values(field) * (1.0 + self.slope(field)) + own
+        falling = differential < 0.0
+        if not falling.any():
+            return ''
+        position = int(np.flatnonzero(falling)[np.argmax(field[falling])])
+        return (f'{self._law_at(position)}: value x |E| decreases with |E| at the solution (|E| = '
+                f'{field[position]:.4g} V/m) by more than the displacement current of the step holds, so the step has '
+                'several solutions')

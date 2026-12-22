@@ -202,6 +202,15 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         newton = self.field_law_newton
         return super().last_converged and (newton is None or newton.last_converged)
 
+    def field_law_arrays(self, property_name) -> tuple:
+        """The material arrays a field law of property_name must set (one per axis of the run)."""
+        return tuple(name for name in self._operator_arrays if not name.endswith('_xy'))
+
+    @property
+    def field_law_window(self):
+        """(n_elements,) bool host: where a field law may sit."""
+        return self.system.window_elements
+
     @property
     def last_warning(self):
         newton = self.field_law_newton

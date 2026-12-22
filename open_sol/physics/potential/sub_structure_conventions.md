@@ -98,7 +98,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `model.field_laws` is the one rule for what is taken over (a value of the own `E_abs`; not on rectangular cells,
   beside component properties, another physics reading the property, infinite elements, Seebeck, motional or
   piezoresistive couplings: those stay in the outer loop, with a validation warning). `field_law.FieldLaw` /
-  `FieldLaws` know no mesh or solver and serve any solver with one |E| per element.
+  `FieldLaws` know no mesh or solver and serve any solver with one |E| per element. The iteration is the base class
+  `field_law_iteration.FieldLawIteration` (its hooks: one linear solve, what the state is, when it stops); a change of
+  it acts on the static solvers and the transient one (own section below) alike. electric_currents_ac solves no laws
+  (`_loop_reason` always gives one): |E| of a complex phasor has no complex-linear tangent, and its Newton step would
+  need a real system of twice the size.
   - One c per element at its rms |E|: operator, J, q_joule and the material arrays use that c (`solver._tensor`, host
     float64), so a new per-element quantity reads `operator_tensor()`, not the float32 arrays. Until the first solve
     the arrays hold the placeholder 1.
@@ -476,6 +480,21 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Reported voltage = the load-weighted mean of V, so current x voltage is the work int V J_n dS exactly.
 
 ## electric_currents_transient (`definition_transient.py`, `solver_transient_fem.py`, `fields_transient.py`)
+- Field laws (sigma_dc and eps_dc of the own |E|; `field_law_transient.TransientFieldLaws`, method in its header) are
+  solved in every attempt. `_TransientHost.conduction` / `capacitance` hold 0 for a law's coefficient, `sigma` /
+  `permittivity` its last accepted value (written in place at accept): a new term of the currents, the energy or the
+  element fields that uses G or C must add `_Step.law`'s share, one that uses the host arrays must not.
+  - An eps_dc law keeps its history as the local charge (`LawPoint`, last entry of the `_past` tuples), committed from
+    the linearised flux of the last iteration, not from eps(E) E: this keeps the terminal currents summing to
+    round-off and the charge free of drift. It has no `_carry_charge` defect.
+  - Attempts store nothing; failures raise FieldNotConverged (shorter sub-step, then the run stops). The material
+    arrays follow in `_publish`: read them through `state` / `fem_field`, or publish first.
+  - What laws do not go with is refused in `TransientFieldLaws.split` / `_seebeck_drive` and needs its reason in
+    `model.field_laws._loop_reason` / `_transient_reason`, else validation passes what the build refuses.
+- Any other state-dependent sigma or eps is the value of the previous study step. `DynamicMaterialUpdate.write` tells
+  the solver (`note_state_material`), the next `_build_host` (the end of the run: `judge_final_material`) compares old
+  and new host values and warns above LAG_LIMIT, once per run; counters `material_lag_steps`, `material_largest_lag`.
+  Adaptive sub-steps cannot cure it: the value changes once per study step.
 - `PotentialTransientFEMPhysics` (triangles planar / axisymmetric, straight tetrahedra): real G (sigma) + c0 / dt C
   (eps0 eps) on electric_currents_ac's material arrays and terminal vocabulary. Terminal ties, the held / free
   partition, held-value propagation, boundary claims, post-processing rule values, probe location and the host setup
@@ -760,6 +779,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   study loop on rectangular cells must not call the damped J ~ E^21 stack converged; an electrode corner in a pure
   power law, whose current scales with 2^n when the voltage doubles on any mesh (the check for laws in 2D fields). Not
   covered: curved elements, contact layers or a BEM exterior beside a law, a law that also reads another physics.
+  In time (`selftests_field_law_transient.py`): the stack to its steady state in steps far above the relaxation time
+  (BE, BDF2, a circuit, the stationary start), single steps with sigma(E) and eps(E) against the bisected two-layer
+  network, charging by a current, the reported lag. Not covered: adaptive steps, restarts and snapshots, fields in two
+  dimensions, axisymmetric or tetrahedral meshes, films, shells and Debye poles beside a law, nonlinear circuits.
 - Reciprocity (`potential_matrix_reciprocity`): the matrix features build every column by their own solve and never
   symmetrise, but the matrix's own symmetry cannot catch a transposed or relabelled matrix, so the reference is
   runs driving one conductor at a time through plain voltage features (another code path: the ordinary solve and its

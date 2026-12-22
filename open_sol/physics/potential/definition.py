@@ -194,14 +194,17 @@ _SIGMA_DC_HELP = (
     'iterates). May depend on the field strength: an expression of <physics>_E_abs (|E| [V/m], in 2D also '
     'sqrt(E_x**2 + E_y**2)), e.g. a varistor 1e-9 * (1 + (currents_E_abs / 1e5)**29), is solved inside this physics on '
     'triangle and tetrahedra meshes by a Newton iteration (default settings, no coupling loop; other fields in it stay '
-    'coupled): sigma_dc x |E| must rise with |E|. One value per element, at its root mean square |E|. Rectangular '
-    'cells iterate it in the study loop, which converges for weak laws only.')
+    'coupled): sigma_dc x |E| must rise with |E|. electric_currents_transient solves it at the end of every time step; '
+    'electric_currents_ac does not solve it (a study loop with the |E| of the amplitude, for weak laws only). One '
+    'value per element, at its root mean square |E|. Rectangular cells iterate it in the study loop, '
+    'which converges for weak laws only.')
 _EPS_DC_HELP = (
     'Sets eps_dc_xx, _yy and _zz (component entries override it; zz read only on 3D tetrahedra); unset = 1 (vacuum): '
     'every cell takes part, one voltage / terminal anchors everything. NOT the optical eps_r = n^2: lithium niobate '
     'eps_dc 43 (eps_a) / 28 (eps_c) vs eps_r 4.9 / 4.6; silicon 11.7 vs 12.08; silica 3.9 vs 2.085; water 80.1 vs '
     '1.73. May depend on the field strength like sigma_dc: an expression of <physics>_E_abs (|E| [V/m]), D = eps0 '
-    'eps_dc E with eps_dc x |E| rising with |E|, is solved inside this physics on triangle and tetrahedra meshes.')
+    'eps_dc E with eps_dc x |E| rising with |E|, is solved inside this physics on triangle and tetrahedra meshes; in '
+    'electric_currents_transient in every time step, with the displacement current d(eps0 eps_dc E)/dt of that D.')
 _XY_HELP = ('Off-diagonal {name} ({cross} of a rotated anisotropic material); keep {name}_xy^2 < {name}_xx {name}_yy '
             '(validation error for plain numbers; on strongly graded cells clearly below: the discrete operator is '
             'positive below it times 4 r / (1 + r)^2 per axis, r = neighbour width ratio). Cross flux flows only '
@@ -1000,11 +1003,11 @@ def _field_law_issues(vctx, physics_spec, kind, path) -> list:
     return issues
 
 
-def _field_law_memory(context, mesh, order):
-    """Host item of field_law_newton: unit stiffness and tangent blocks of the law elements, two copies of the
+def field_law_memory_item(context, mesh, order):
+    """Host item of field_law_iteration: unit stiffness and tangent blocks of the law elements, two copies of the
     coefficient tensor; None without a solved law."""
-    names = [material.name for material, law in field_laws(context.spec, context.registry, context.physics_spec.name)
-             if law.solved]
+    names = list(dict.fromkeys(material.name for material, law in field_laws(
+        context.spec, context.registry, context.physics_spec.name) if law.solved))
     if not names:
         return None
     dimensions = 2 if mesh.kind == TRIANGLE_MESH else 3
@@ -1280,7 +1283,7 @@ def _make_memory_estimate(kind):
                 parts.append(piezoresistive_memory(mesh))
             if kind == 'currents' and _motional_coupled(context):   # triangles / tetrahedra
                 parts.append(_motional_fem_memory(mesh, order))
-            field_law_memory = _field_law_memory(context, mesh, order)
+            field_law_memory = field_law_memory_item(context, mesh, order)
             if field_law_memory is not None:
                 parts.append(field_law_memory)
             if kind == 'electrostatics' and any(pyroelectric_source_count(context)):

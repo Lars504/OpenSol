@@ -34,6 +34,7 @@ from ...model.definition_force import (EVERY_PARAM, FORCE_FEATURE, force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
 from ...model.expressions import ExpressionError, referenced_names
+from ...model.field_laws import field_laws
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
                              model_check_level, resolve_values, state_field_names)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
@@ -46,7 +47,7 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
 from .definition import (MATERIAL_PROPERTIES as DC_MATERIAL_PROPERTIES, PIEZORESISTIVE_HOST_VALUES,
-                         PIEZORESISTIVE_TRANSFORM_VALUES, piezoresistive_memory)
+                         PIEZORESISTIVE_TRANSFORM_VALUES, field_law_memory_item, piezoresistive_memory)
 from .definition_ac import (ELECTRIC_CURRENTS_AC, MIRRORED_SOURCES, PIEZORESISTIVE_SLOT_TEXT, apply_pole_tables,
                             dispersion_issues, dispersion_items, mirror_issues, symmetry_feature)
 from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, SCALARS_HELP as CURRENT_SCALARS_HELP,
@@ -186,14 +187,16 @@ _THICKNESS_PARAM = Param(
 _NONLINEAR_PARAMS = (
     Param('nonlinear_tolerance', 'float', 1e-6, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
           max=1e-2,
-          help='Ferroelectric materials only (ferro_ps > 0): relative change of the potential of a full Newton step '
-               'that ends a time step (with an external circuit its port currents must settle too). A step that does '
-               'not lower the residual norm enough is halved (line search); a step that does not converge in '
-               'nonlinear_max_iterations is retaken shorter. Without ferroelectrics every step is one linear solve.',
-          tip='Accuracy of each step with ferroelectric materials; keep the default.'),
+          help='Ferroelectric materials (ferro_ps > 0): relative change of the potential of a full Newton step that '
+               'ends a time step (with an external circuit its port currents must settle too). A step that does not '
+               'lower the residual norm enough is halved (line search); a step that does not converge in '
+               'nonlinear_max_iterations is retaken shorter. Materials whose sigma_dc or eps_dc depends on the field '
+               'strength: relative error of the current they carry in the step (its element field then changes by < '
+               '1e-3). Without either every step is one linear solve.',
+          tip='Accuracy of each step with ferroelectric or field-dependent materials; keep the default.'),
     Param('nonlinear_max_iterations', 'int', 50, label='Newton iteration limit', unit='1', min=1,
-          help='Ferroelectric materials only: Newton iterations per step (each one factorisation and solve) after which '
-               'the step is retaken shorter.',
+          help='Ferroelectric and field-dependent materials: Newton iterations per step (each one factorisation and '
+               'solve) after which the step is retaken shorter; the run stops where the shortest step fails too.',
           tip='Most Newton iterations per step before the step is retried shorter.'),
 )
 _SETTINGS = (_GEOMETRY_PARAM, _TIME_STEP_PARAM, _TIME_SCHEME_PARAM, *_step_params(), _INITIAL_PARAM, _THICKNESS_PARAM,
@@ -411,6 +414,7 @@ def _validate_transient(vctx, physics_spec, settings_values):
     else:
         issues = list(dispersion_issues(vctx, time_domain=True))
     issues.extend(ferroelectric_issues(vctx))
+    issues.extend(_field_law_issues(vctx, physics_spec))
     issues.extend(pyroelectric_issues(vctx, physics_spec))
     mesh = vctx.mesh
     axisymmetric = is_axisymmetric(settings_values)
@@ -457,6 +461,37 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                                  'step length, a few kept) needs many GB; consider cuDSS on the gpu '
                                                  'backend'))
     return issues
+
+
+def _field_law_issues(vctx, physics_spec) -> list:
+    """sigma_dc / eps_dc of the physics' own |E| (model.field_laws): a warning where a time step takes them from the
+    step before; where the physics solves an eps_dc, a warning at force_calculation (E . D / 2 is no energy there)."""
+    issues, solved = [], []
+    for material, law in field_laws(vctx.spec, vctx.registry, physics_spec.name):
+        if law.solved:
+            solved.append((material.name, law.property_name))
+            continue
+        issues.append(Issue('warning', ('material', material.name),
+                            f"{law.property_name} depends on |E| of '{physics_spec.name}' and every time step uses its "
+                            f'value from the step before, because {law.reason}. With a strong dependence that is right '
+                            'only for time steps much shorter than the charging time; a run warns when the value '
+                            'changes by more than 10 % in one step'))
+    names = ', '.join(name for name, property_name in solved if property_name == 'eps_dc')
+    if names:
+        issues.extend(Issue('warning', feature_path(physics_spec, feature),
+                            'the stress uses the energy density E . D / 2, which is wrong in a material whose eps_dc '
+                            f'depends on the field ({names}): right only where the body does not touch it')
+                      for feature in _enabled(physics_spec, FORCE_FEATURE))
+    return issues
+
+
+def _rebuilt_by_state(context, property_names) -> bool:
+    """material_follows_state without the field laws the physics solves itself (their values are no host rebuild)."""
+    solved = {(material.name, law.property_name) for material, law in field_laws(
+        context.spec, context.registry, context.physics_spec.name) if law.solved}
+    return (any((material.name, name) not in solved
+                for material, name in dynamic_material_values(context.spec, context.registry, property_names))
+            or material_follows_state(context, ()))   # couplings that rewrite the material arrays
 
 
 def _settings_of(vctx, physics_spec):
@@ -668,7 +703,9 @@ def _memory_estimate(settings_values, mesh, context):
     adaptive = bool(settings_values[ADAPTIVE_TIME_STEP_SETTING])
     corners = _has_circuit(physics_spec) or bool(_sources(physics_spec))
     ferro_elements = ferroelectric_element_count(context.spec, mesh)
-    factors = kept_factor_count(scheme, adaptive, corners, settings_values['initial'], hysteresis=ferro_elements > 0)
+    law_item = field_law_memory_item(context, mesh, order)
+    factors = kept_factor_count(scheme, adaptive, corners, settings_values['initial'],
+                                hysteresis=ferro_elements > 0 or law_item is not None)
     seebeck = _seebeck_coupled(context.spec, physics_spec)
     strained = piezoresistive_coupled(context)
     duration = _study_duration(context.spec, context.registry, context.parameters)
@@ -692,7 +729,7 @@ def _memory_estimate(settings_values, mesh, context):
                                    ferro_vector=settings_values[FERRO_MODEL_SETTING] == 'vector', seebeck=seebeck,
                                    peltier_window=_peltier_coupled(context.spec, physics_spec), strained=strained,
                                    axisymmetric=is_axisymmetric(settings_values),
-                                   changing_permittivity=material_follows_state(context, _PERMITTIVITY_NAMES),
+                                   changing_permittivity=_rebuilt_by_state(context, _PERMITTIVITY_NAMES),
                                    pyroelectric_points=pyroelectric_points)
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
@@ -713,7 +750,12 @@ def _memory_estimate(settings_values, mesh, context):
         host_items += gradient_load_estimates(mesh, order,
                                               'pyroelectric load temporaries (host float64, per transfer)')[0]
     estimate = MemoryEstimate.from_items(parts['device_items'], host_items=host_items, **cudss)
-    return combine((estimate, piezoresistive_memory(mesh))) if strained else estimate
+    parts = [estimate]
+    if strained:
+        parts.append(piezoresistive_memory(mesh))
+    if law_item is not None:
+        parts.append(law_item)
+    return combine(parts) if len(parts) > 1 else estimate
 
 
 # Host work per accepted sub-step (solver_transient_fem _attempt / _finish / _publish), counted from the code: bytes
@@ -725,6 +767,11 @@ _POST_POINTS = {2: 7, 3: 15}   # rule points per element of the post-processing 
 _POST_PASSES = 6            # float64 passes per rule-point value: gather, gradients, weights, einsums
 _CACHED_POST_PASSES = 4     # the same with the geometry kept (ElementRuleCache): gather, reference sums, map, einsums
 _GEOMETRY_PASSES = 12       # float64 passes per rule point building the ElementRuleCache (Jacobians, inverses, weights)
+# field laws (field_law_iteration), per Newton iteration and law element: float64 passes over its local x local blocks,
+# passes over per-element values (law evaluations of slopes and inverse fluxes), numpy calls
+_LAW_BLOCK_PASSES = 6
+_LAW_EVALUATION_PASSES = 100
+_LAW_NUMPY_CALLS = 250
 _POST_CHUNK = 20_000        # solver_ac_fem.POST_CHUNK: elements per post-processing block
 # per pole dof and step (dispersion_transient: history, step_terms, load, advance, reactions): float64 vector passes,
 # pole stiffness products (load, reactions: K c, K q) and numpy calls per term (+ a fixed share)
@@ -748,7 +795,8 @@ def _time_estimate(settings_values, mesh, context):
     a solve (on a recyclable host factor: magnetic.circuit.kept_factor_newton_work, about one factorisation per step and
     CG re-solves on the kept factor; on cuDSS a factorisation each), and ~1.5 model evaluations of
     _FERRO_SUBSTEPS_GUESS sub-increments per material point and axis, definition_ferroelectric.ferro_substep_values
-    passes each: ferroelectric_model) instead of the one solve on a kept factor; once per run the factorisations of
+    passes each: ferroelectric_model) instead of the one solve on a kept factor (field-dependent materials the solver
+    takes over: as many iterations, a factorisation each); once per run the factorisations of
     the distinct step lengths (transient_solve_counts: the time_step operators, two per waveform / circuit corner, the
     stationary start) and the extra solves of the corner landings, the stationary start and the circuit port columns.
     An operator following a state (sigma_dc of heat_T) rebuilds and refactorises once per step (a guess), a
@@ -772,7 +820,7 @@ def _time_estimate(settings_values, mesh, context):
     counts = transient_solve_counts(0, time_scheme=settings_values['time_scheme'], breakpoints=corners,
                                     initial=settings_values['initial'],
                                     circuit_ports=circuit_port_count(physics_spec, ('terminal',)))
-    rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
+    rebuilds = _rebuilt_by_state(context, _OPERATOR_PROPERTY_NAMES)
     csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
     points = _POST_POINTS[dimensions] * elements
     n_fields = len(transient_field_names(dimensions))
@@ -843,7 +891,17 @@ def _time_estimate(settings_values, mesh, context):
                                numpy_calls(_POLE_NUMPY_CALLS[0] + _POLE_NUMPY_CALLS[1] * poles['terms'])),
                               per_step=True),)
     ferro_elements = ferroelectric_element_count(context.spec, mesh)
-    newton = float(NEWTON_ITERATIONS_GUESS) if ferro_elements else 0.0
+    law_names = list(dict.fromkeys(material.name for material, law in field_laws(
+        context.spec, context.registry, physics_spec.name) if law.solved))
+    newton = float(NEWTON_ITERATIONS_GUESS) if ferro_elements or law_names else 0.0
+    if law_names:   # field_law_iteration per step: element blocks, their assembly and reduction, the laws' values
+        local = (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6)
+        law_elements = painted_fraction(mesh, law_names) * elements
+        items += (te.TimeItem('field-dependent materials: Newton assembly and law evaluations', 'step', 1.0, 'guess',
+                              (te.HostStream(newton * FLOAT64_BYTES * law_elements
+                                             * (_LAW_BLOCK_PASSES * local * local + _LAW_EVALUATION_PASSES)
+                                             + newton * 4 * csr_entry_bytes * entries),
+                               numpy_calls(int(newton * _LAW_NUMPY_CALLS))), per_step=True),)
     if ferro_elements:   # _ferro_solve per step: tangent blocks / assembly / reduction, model sub-increments
         local = (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6)
         rows = ferro_elements * (QUADRATIC_ROWS[dimensions] if order == 2 else 1)
@@ -867,7 +925,7 @@ def _time_estimate(settings_values, mesh, context):
         linear = context.solver_work('linear', solves=work['solves'], solves_kind='guess', per_step=True,
                                      factorizations=work['factorizations'], factorizations_kind='guess',
                                      factorizations_per_step=True, **system)
-    elif ferro_elements:   # cuDSS (no kept-factor re-solve) or a tolerance below its floor: one factor per iteration
+    elif newton:   # field laws, cuDSS (no kept-factor re-solve) or a tolerance below its floor: a factor per iteration
         linear = context.solver_work('linear', solves=newton, solves_kind='guess', per_step=True,
                                      factorizations=newton, factorizations_kind='guess', factorizations_per_step=True,
                                      **system)
@@ -916,7 +974,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     cells = 'tetrahedra' if mesh_kind == TETRAHEDRON_MESH else 'triangles'
     return (f'Finite elements on {cells} ({order}) for the electric potential, stepped in time with one direct solve '
-            'per step.' + open_boundary_solve_text(physics_spec), [])
+            'per step (several where a material is ferroelectric or depends on the field strength).'
+            + open_boundary_solve_text(physics_spec), [])
 
 
 # ---- texts ----
@@ -956,7 +1015,8 @@ _SCALARS_HELP = (
     'the carriers\' sigma_dc |J_drude / sigma_dc|^2); dielectric_loss [W]: the relaxation / pole losses of the '
     'dielectric dispersion (0 without); '
     'electric_energy [J]: int eps0 eps_dc |E|^2 / 2 (with dispersion eps_inf, plus the energy stored in the '
-    'polarisations); kinetic_energy [J]: the Drude carriers\' tau |J|^2 / (2 sigma_dc) (0 without); '
+    'polarisations; an eps_dc of |E|: int E dD); kinetic_energy [J]: the Drude carriers\' tau |J|^2 / (2 sigma_dc) '
+    '(0 without); '
     'dissipated_energy [J]: int (joule_loss + dielectric_loss) dt; input_energy [J]: int (sum of terminal V I + '
     'source power) dt, with pyroelectric materials plus the work - int E . dP dV of the heating; '
     'numerical_dissipation [J]: input - dissipated - change of electric + kinetic energy (the time '
@@ -1000,7 +1060,12 @@ _PHYSICS_DESCRIPTION = (
     '0 the quasi-static charging of a ferroelectric capacitor): each step a Newton iteration (settings '
     'nonlinear_tolerance / nonlinear_max_iterations; each tangent re-solved by CG on the factor of an earlier one when '
     'that converges, else factorised), P as a field and at probes, the '
-    'loop work as hysteresis_energy. Heat: currents_transient_heat_joule (Joule + dielectric loss + the polarisation '
+    'loop work as hysteresis_energy. Field-dependent materials (sigma_dc or eps_dc an expression of the own E_abs, '
+    'e.g. a varistor): solved at the end of every step by a Newton iteration together with the external circuit, the '
+    'charge '
+    'of D = eps0 eps_dc(|E|) E conserved; other state-dependent material values are those of the step before, and a '
+    'run warns when they change by more than 10 % in one step. Heat: currents_transient_heat_joule (Joule + '
+    'dielectric loss + the polarisation '
     'work); thermoelectric: heat_currents_seebeck (J_cond = sigma_dc (E - S grad T), the Seebeck load per step) and '
     'currents_heat_peltier (the mean S J_cond of each transfer window into heat); not with Drude carriers. '
     'Pyroelectricity (pyroelectric_x / _y / _z): P = p (T - T_ref) joins D; its rate drives the pyroelectric current '
@@ -1149,13 +1214,14 @@ def _selftest_cases():
     from .selftests_contact_layers import CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
     from .selftests_dispersion_fit import DISPERSION_FIT_SELFTEST_CASES
     from .selftests_ferroelectric import FERROELECTRIC_MODEL_SELFTEST_CASES
+    from .selftests_field_law_transient import FIELD_LAW_TRANSIENT_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES
     from .selftests_shells import CURRENT_SHELL_TRANSIENT_SELFTEST_CASES
     from .selftests_transient import CURRENTS_TRANSIENT_SELFTEST_CASES
     return (CURRENTS_TRANSIENT_SELFTEST_CASES + FERROELECTRIC_MODEL_SELFTEST_CASES
             + OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES + CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
             + CURRENT_SHELL_TRANSIENT_SELFTEST_CASES + BOUNDARY_CURRENT_TRANSIENT_SELFTEST_CASES
-            + DISPERSION_FIT_SELFTEST_CASES)
+            + DISPERSION_FIT_SELFTEST_CASES + FIELD_LAW_TRANSIENT_SELFTEST_CASES)
 
 
 def register(registry):

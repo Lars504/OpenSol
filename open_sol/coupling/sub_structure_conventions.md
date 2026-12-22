@@ -243,8 +243,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   coupling: builder `shared_views`); 'value' transforms run on the source mesh (create gets that mesh's ctx: buffers
   are source-shaped) and `transfer_value` moves the result into the persistent target-shaped `_moved`. Buffers,
   SlotSum, relaxation and `write` are unchanged; the change check stays on the real solvers;
-  `DynamicMaterialUpdate(notify=)` limits materials_changed to its mesh. `FieldLawInputs` takes its place for a
-  coefficient of the target's own |E|: it writes the law's other inputs, never the material arrays. Views are
+  `DynamicMaterialUpdate(notify=)` limits materials_changed to its mesh. With source fields it also calls the optional
+  solver hooks `note_state_material(name, arrays, mask)` (after materials_changed) and, at the flush,
+  `judge_final_material()`: a time-stepping solver reports there how far the value of a step lagged.
+  `FieldLawInputs` takes the place of a DynamicMaterialUpdate for a coefficient of the target's own |E|: it writes the
+  law's other inputs, never the material arrays. Views are
   shared build-wide per (transfer, side) (`BuildContext.transfer_views`; dynamic material updates reading another
   mesh use the same views), so a field several couplings read is interpolated once per source revision
   into one buffer: a transform must never hand a view's array itself to a slot that keeps it by reference (another

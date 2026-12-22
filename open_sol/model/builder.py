@@ -1168,12 +1168,12 @@ def _field_law_update(ctx, region, property_param, law, grid_properties):
     from ..physics.potential.field_law import FieldLaw
     name = f'{region.name}.{property_param.name}'
     solver = ctx.sim.runner.physics[law.physics]
-    components = [array for array in solver._operator_arrays if not array.endswith('_xy')]
+    components = solver.field_law_arrays(property_param.name)
     if not set(components) <= set(grid_properties):
         raise NotImplementedError(f"material property '{name}': a value of the physics' own |E| must set every "
                                   f'component ({", ".join(components)}); it sets {", ".join(grid_properties)}')
     expression = law.expression
-    mask = np.asarray(to_host(region.mask), dtype=bool).reshape(-1) & solver.system.window_elements
+    mask = np.asarray(to_host(region.mask), dtype=bool).reshape(-1) & solver.field_law_window
     elements = np.flatnonzero(mask)
     if not elements.size:
         return None
@@ -1207,7 +1207,9 @@ def _field_law_update(ctx, region, property_param, law, grid_properties):
         for array in grid_properties:
             materials.assign(array, region_mask, full)
 
-    field_law = FieldLaw(name, elements, evaluate, check=check, store=store, needs_inputs=bool(quantities))
+    field_law = FieldLaw(name, elements, evaluate, check=check, store=store, needs_inputs=bool(quantities),
+                         property_name=property_param.name)
+    field_law.inputs_from_state = bool(references)
     solver.add_field_law(field_law)
     if not quantities:
         return None

@@ -61,17 +61,26 @@ class DynamicMaterialUpdate:
 
     def write(self, physics_by_name: dict, value):
         """Assign value to every grid property under the mask, then notify materials_changed of every solver (of the
-        `notify` physics only: S7.2, those on this MaterialGrid's mesh)."""
+        `notify` physics only: S7.2, those on this MaterialGrid's mesh). A value of state fields also goes to
+        note_state_material of the solvers that judge how far it lags behind the state (time-stepping ones)."""
         for prop in self.grid_properties:
             self.materials.assign(prop, self.mask, value)
         for name, solver in physics_by_name.items():
             hook = getattr(solver, 'materials_changed', None)
             if hook is not None and (self.notify is None or name in self.notify):
                 hook(self._changed_names)
+                note = getattr(solver, 'note_state_material', None) if self.source_fields else None
+                if note is not None:
+                    note(self.name, self.grid_properties, self.mask)
 
     def flush(self, physics_by_name: dict):
-        """End-of-run update (runner.flush) = apply_now."""
+        """End-of-run update (runner.flush) = apply_now; then the solvers judge the lag of their last step's value."""
         self.apply_now(physics_by_name)
+        if self.source_fields:
+            for solver in physics_by_name.values():
+                judge = getattr(solver, 'judge_final_material', None)
+                if judge is not None:
+                    judge()
 
 
 class FieldLawInputs:
@@ -118,8 +127,12 @@ class FieldLawInputs:
             physics_by_name[self.target].field_law_inputs_changed()
 
     def flush(self, physics_by_name: dict):
-        """End-of-run update (runner.flush) = apply_now."""
+        """End-of-run update (runner.flush) = apply_now; then a time-stepping target judges the lag of its last step's
+        inputs."""
         self.apply_now(physics_by_name)
+        judge = getattr(physics_by_name[self.target], 'judge_final_material', None)
+        if judge is not None and self.source_fields:
+            judge()
 
 
 class TimeDependentUpdate:

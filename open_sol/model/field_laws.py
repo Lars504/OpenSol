@@ -1,10 +1,12 @@
 """Which material values are field laws a physics solves itself: field_law(spec, registry, material, property) finds a
 coefficient written as an expression of the magnitude of the physics' own field (sigma_dc of |E| in electric_currents,
-eps_dc of |E| in electrostatics) and says whether the solver takes it over or, with the reason, it stays a
-state-dependent value of the coupling loop. The one CPU rule for the builder, validation and the estimates."""
+eps_dc of |E| in electrostatics, both in electric_currents_transient) and says whether the solver takes it over or, with
+the reason, it stays a state-dependent value of the coupling loop (time steps: the value of the step before). The one
+CPU rule for the builder, validation and the estimates."""
 import ast
 from dataclasses import dataclass
 
+from .definition_helpers import spec_merged_materials
 from .definition_infinite import has_infinite_elements
 from .expressions import (Expression, ExpressionError, compile_expression, expression_from_tree, parse_expression,
                           referenced_names)
@@ -12,7 +14,14 @@ from .schema import FREE_MESH_KINDS, known_physics, state_field_names
 
 FIELD_MAGNITUDE = 'E_abs'         # state field |E| of the potential types, and the law expression's name of it
 _PLANE_COMPONENTS = ('E_x', 'E_y')
-SOLVED_LAWS = {'electric_currents': 'sigma_dc', 'electrostatics': 'eps_dc'}   # physics type -> its isotropic property
+TRANSIENT_TYPE, HARMONIC_TYPE = 'electric_currents_transient', 'electric_currents_ac'
+# physics type -> its isotropic properties that can be field laws (HARMONIC_TYPE: always with a reason, _loop_reason)
+LAW_PROPERTIES = {'electric_currents': ('sigma_dc',), 'electrostatics': ('eps_dc',),
+                  TRANSIENT_TYPE: ('sigma_dc', 'eps_dc'), HARMONIC_TYPE: ('sigma_dc', 'eps_dc')}
+_PROPERTY_NAMES = tuple(dict.fromkeys(name for names in LAW_PROPERTIES.values() for name in names))
+# electric_currents_transient: values that turn the law's coefficient (or a part of it) into a relaxation term
+_RELAXATION_PROPERTIES = {'sigma_dc': ('drude_tau',),
+                          'eps_dc': ('relaxation_delta_eps', 'debye_poles', 'lorentz_poles', 'eps_dc_loss')}
 _COMPONENT_SUFFIXES = ('_xx', '_yy', '_zz', '_xy')
 
 
@@ -38,13 +47,13 @@ def field_law(spec, registry, material, property_name):
     if not isinstance(material.properties, dict):
         return None
     value = material.properties.get(property_name)
-    if not isinstance(value, str) or property_name not in SOLVED_LAWS.values():
+    if not isinstance(value, str) or property_name not in _PROPERTY_NAMES:
         return None
     fields = state_field_names(spec, registry)
     try:
         read = {name: fields[name] for name in referenced_names(value) if name in fields}
         for physics_spec, _ in known_physics(spec, registry):
-            if SOLVED_LAWS.get(physics_spec.type) != property_name:
+            if property_name not in LAW_PROPERTIES.get(physics_spec.type, ()):
                 continue
             own = {name: field for name, (physics, field) in read.items() if physics == physics_spec.name}
             if not {FIELD_MAGNITUDE, *_PLANE_COMPONENTS}.isdisjoint(own.values()):
@@ -57,7 +66,7 @@ def field_law(spec, registry, material, property_name):
 def field_laws(spec, registry, physics_name=None):
     """Yield (material, FieldLawSpec) of every field law of the spec (of one physics)."""
     for material in spec.materials:
-        for property_name in dict.fromkeys(SOLVED_LAWS.values()):
+        for property_name in _PROPERTY_NAMES:
             law = field_law(spec, registry, material, property_name)
             if law is not None and physics_name in (None, law.physics):
                 yield material, law
@@ -84,6 +93,8 @@ def _loop_reason(spec, registry, material, property_name, physics_spec) -> str:
     from ..physics.potential.mhd import EMF_COUPLING
     from ..physics.potential.piezoresistive import PIEZORESISTIVE_COUPLING
     from ..physics.potential.solver import SEEBECK_COUPLING
+    if physics_spec.type == HARMONIC_TYPE:
+        return 'it solves for one sinusoid, which such a material distorts (electric_currents_transient solves it)'
     mesh = spec.find_mesh(physics_spec)
     if mesh is None or mesh.kind not in FREE_MESH_KINDS:
         return 'rectangular cells have no Newton solve for it (triangles and tetrahedra do)'
@@ -102,6 +113,23 @@ def _loop_reason(spec, registry, material, property_name, physics_spec) -> str:
               and coupling.type in (SEEBECK_COUPLING, EMF_COUPLING, PIEZORESISTIVE_COUPLING)]
     if drives:
         return f'coupling {", ".join(drives)} adds a drive or a tensor that multiplies the conductivity'
+    return _transient_reason(spec, material, property_name) if physics_spec.type == TRANSIENT_TYPE else ''
+
+
+def _transient_reason(spec, material, property_name) -> str:
+    """_loop_reason of what only electric_currents_transient has: relaxation terms of the law's own coefficient
+    and ferroelectric hysteresis anywhere (library values count)."""
+    def present(value):
+        return value is not None and value != 0 and value != []
+    for entry, properties, _ in spec_merged_materials(spec):
+        if properties is None:
+            continue
+        if entry is material:
+            relaxing = [name for name in _RELAXATION_PROPERTIES[property_name] if present(properties.get(name))]
+            if relaxing:
+                return f'the material also sets {", ".join(relaxing)} (a relaxation of the same quantity)'
+        if entry.selection and present(properties.get('ferro_ps')):
+            return f"material '{entry.name}' is ferroelectric, which has a Newton iteration of its own"
     return ''
 
 
