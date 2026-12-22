@@ -4,7 +4,7 @@ one Lagrange P1 / P2 dof map of the window elements, coupled through a magneto-e
 (magnetoelastic_law.MagnetoelasticLaw, or the linear LinearMagnetoelasticLaw of non-magnetostrictive material): the
 static residual / tangent (Newton about the bias), the bias tangent split into elastic, coupling and magnetic parts,
 the inertia and eddy-current masses on one fixed pattern (so the harmonic operator of every frequency is a sum of
-data arrays), the second-order (mixing) source of two first-order states and the loads of coils, applied fields and
+data arrays), the second-order (mixing) sources of two first-order states and the loads of coils, applied fields and
 tractions; MagnetoelasticFields and tangent_blocks also serve the 3D system (vibration_system3d). Host numpy / scipy;
 integrals per unit depth x `depth` (planar) or whole rings (axisymmetric, 2 pi r)."""
 # Unknowns x = [u (2 n, interleaved 2 d + component); A (n)] over the n scalar dofs. Point state per quadrature point
@@ -192,7 +192,9 @@ def tangent_blocks(weights, strain, curl, stiffness, coupling, reluctivity) -> t
 class MagnetoelasticFields:
     """What the 2D and 3D systems share: the laws per element and the integrals over point states. The class gives
     mesh, label, elements (window elements), n_unknowns, block_states(x) -> iterable of (block, PointStates) (block:
-    elements (m,), weights (m, q), local (m, n)) and _internal_local(block, state, sigma, field) -> (m, n)."""
+    elements (m,), weights (m, q), local (m, n)), nonlinear_states(vectors) -> iterable of (block, PointStates per
+    vector) covering at least the elements of nonlinear laws, and _internal_local(block, state, sigma, field) -> (m, n)
+    (state.A None: without the gauge term)."""
 
     def set_laws(self, laws, law_index):
         self.laws = list(laws)
@@ -252,6 +254,33 @@ class MagnetoelasticFields:
             sigma, field = self._law_values(block, state, False)
             scatter_add(internal, block.local, self._internal_local(block, state, sigma, field))
         return internal - loads
+
+    def second_order_sources(self, bias, states, pairs) -> list:
+        """[R''[x_a, x_b] (n_unknowns,) complex128] per pair (a, b, conjugate x_b) of indices into the first-order
+        system vectors `states` (complex) at the real bias state: int S^T sigma2 + int Q^T H2 with (sigma2, H2) =
+        law.second_order, bilinear, no factor 1/2 (vibration_common applies it). Linear laws have none."""
+        results = [np.zeros(self.n_unknowns, dtype=np.complex128) for _ in pairs]
+        vectors = (np.asarray(bias, dtype=np.float64), *(np.asarray(x, dtype=np.complex128) for x in states))
+        for block, (state, *perturbations) in self.nonlinear_states(vectors):
+            groups = [(law, selection) for law, selection in self._groups(block) if not getattr(law, 'linear', False)]
+            if not groups:
+                continue
+            m, q = block.weights.shape
+            gauge_free = PointStates(state.eps, state.B)   # the gauge term is linear in A: no second derivative
+            for result, (first, second, conjugate) in zip(results, pairs):
+                sigma = np.zeros((m, q, VOIGT), dtype=np.complex128)
+                field = np.zeros((m, q, 3), dtype=np.complex128)
+                for law, selection in groups:
+                    (eps, flux), (eps_a, flux_a), (eps_b, flux_b) = (
+                        (values.eps[selection].reshape(-1, VOIGT), values.B[selection].reshape(-1, 3))
+                        for values in (state, perturbations[first], perturbations[second]))
+                    if conjugate:
+                        eps_b, flux_b = np.conj(eps_b), np.conj(flux_b)
+                    s2, h2 = law.second_order(eps, flux, eps_a, flux_a, eps_b, flux_b)
+                    sigma[selection] = np.asarray(s2).reshape(-1, q, VOIGT)
+                    field[selection] = np.asarray(h2).reshape(-1, q, 3)
+                scatter_add(result, block.local, self._internal_local(block, gauge_free, sigma, field))
+        return results
 
     def energy(self, x) -> float:
         """Free energy int psi dV of a real state x."""
@@ -349,6 +378,10 @@ class VibrationSystem(MagnetoelasticFields):
         """Iterable of (block, PointStates)."""
         return zip(self.blocks, self.point_states(x))
 
+    def nonlinear_states(self, vectors):
+        """Iterable of (block, (PointStates per system vector)) over every block."""
+        return zip(self.blocks, zip(*(self.point_states(x) for x in vectors)))
+
     # ---- residual and tangent ----
     def _internal_local(self, block, state, sigma, field) -> np.ndarray:
         """(m, 3 n) int S^T sigma, int Q^T H of a block."""
@@ -404,34 +437,6 @@ class VibrationSystem(MagnetoelasticFields):
                 append_blocks(rows, cols, values, block.local, local)
         shape = (self.n_unknowns, self.n_unknowns)
         return BiasTangent(*(_to_csr(rows, cols, values, shape) for rows, cols, values in lists))
-
-    # ---- second order (mixing) ----
-    def second_order_source(self, bias, first, second) -> np.ndarray:
-        """R''[x_a, x_b] (3 n, complex) of the bias state (real) and two first-order states (complex): int S^T sigma2 +
-        int Q^T H2 with (sigma2, H2) = law.second_order (bilinear, complex perturbations as they are, no conjugation);
-        linear laws skipped. The phasor of the sum-frequency source is 1/2 of this (module solver_vibration)."""
-        result = np.zeros(self.n_unknowns, dtype=np.complex128)
-        states = self.point_states(np.asarray(bias, dtype=np.float64))
-        states_a = self.point_states(np.asarray(first, dtype=np.complex128))
-        states_b = self.point_states(np.asarray(second, dtype=np.complex128))
-        for block, state, state_a, state_b in zip(self.blocks, states, states_a, states_b):
-            m, q = block.weights.shape
-            sigma = np.zeros((m, q, VOIGT), dtype=np.complex128)
-            field = np.zeros((m, q, 3), dtype=np.complex128)
-            for law, selection in self._groups(block):
-                if getattr(law, 'linear', False):
-                    continue
-                count = int(selection.sum())
-                s2, h2 = law.second_order(
-                    state.eps[selection].reshape(-1, VOIGT), state.B[selection].reshape(-1, 3),
-                    state_a.eps[selection].reshape(-1, VOIGT), state_a.B[selection].reshape(-1, 3),
-                    state_b.eps[selection].reshape(-1, VOIGT), state_b.B[selection].reshape(-1, 3))
-                sigma[selection] = np.asarray(s2, dtype=np.complex128).reshape(count, q, VOIGT)
-                field[selection] = np.asarray(h2, dtype=np.complex128).reshape(count, q, 3)
-            if not (sigma.any() or field.any()):
-                continue
-            result += scatter_local(self.n_unknowns, block.local, self._internal_local(block, state, sigma, field))
-        return result
 
     # ---- loads ----
     def domain_load(self, element_mask, density) -> np.ndarray:

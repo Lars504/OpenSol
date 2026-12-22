@@ -1,8 +1,8 @@
 """Monolithic magneto-elastic system of magnetostrictive_vibration_3d on affine tetrahedra: the displacement u (vector
 Lagrange P1 / P2) and the magnetic vector potential A (Nedelec first kind, degree 1 / 2), coupled through one
 magneto-elastic material law per element (magnetoelastic_law.MagnetoelasticLaw or the linear LinearMagnetoelasticLaw):
-the static residual / tangent (Newton about the bias) and the six operator parts of the harmonic problem on one
-FixedPatternCsr, restricted to the free unknowns. Host numpy / scipy."""
+the static residual / tangent (Newton about the bias), the six operator parts of the harmonic problem on one
+FixedPatternCsr, restricted to the free unknowns, and the second-order (mixing) sources. Host numpy / scipy."""
 # Unknowns x = [u (3 n, interleaved 3 d + component); A (Nedelec dofs)], both numbered over the whole mesh (dofs no
 # element of theirs touches are held by the solver). Voigt frame of the law = fem.elasticity3d (xx, yy, zz, yz, xz, xy,
 # engineering shear), B = curl A. Signs as in 2D (vibration_system): R(x) = int S^T sigma + int Q^T H - loads, symmetric
@@ -105,8 +105,11 @@ class VibrationSystem3D(MagnetoelasticFields):
         return np.concatenate([vector_dofs_3d(self.lagrange.element_dofs[elements]), potential], axis=1)
 
     # ---- point states ----
-    def _blocks(self):
+    def _blocks(self, selection=None):
+        """VibrationBlock3D per element chunk; selection: bool per mesh element, None = all solved ones."""
         for solid, layer, elements in self._groups_of_elements:
+            if selection is not None:
+                elements = elements[selection[elements]]
             for chunk, geometry in element_chunks_3d(self.mesh, elements):
                 if layer:
                     yield self._layer_block(chunk, geometry)
@@ -146,6 +149,15 @@ class VibrationSystem3D(MagnetoelasticFields):
         x = np.asarray(x)
         for block in self._blocks():
             yield block, self._state(block, x)
+
+    def nonlinear_states(self, vectors):
+        """Iterable of (block, (PointStates per system vector)) over the elements of nonlinear laws alone (each block
+        built once; air, coils and the infinite-element layer cost nothing)."""
+        nonlinear = np.array([not getattr(law, 'linear', False) for law in self.laws], dtype=bool)
+        selection = np.zeros(self.mesh.n_elements, dtype=bool)
+        selection[self.elements] = nonlinear[self.law_index[self.elements]]
+        for block in self._blocks(selection):
+            yield block, tuple(self._state(block, x) for x in vectors)
 
     def layer_force(self, potential) -> tuple:
         """(int curl'W . H', gauge int W . A') (n_potential,) each over the infinite-element layer alone, of real
@@ -195,9 +207,10 @@ class VibrationSystem3D(MagnetoelasticFields):
 
     # ---- residual and tangent ----
     def _internal_local(self, block, state, sigma, field) -> np.ndarray:
-        """(m, n) int S^T sigma, int Q^T H + gauge int W . A of a block."""
-        fluxes = (np.einsum('mq,mqci,mqc->mi', block.weights, block.curl, field)
-                  + self.gauge * np.einsum('mq,mqic,mqc->mi', block.weights, block.vectors, state.A))
+        """(m, n) int S^T sigma, int Q^T H + gauge int W . A of a block (state.A None: no gauge term)."""
+        fluxes = np.einsum('mq,mqci,mqc->mi', block.weights, block.curl, field)
+        if state.A is not None:
+            fluxes = fluxes + self.gauge * np.einsum('mq,mqic,mqc->mi', block.weights, block.vectors, state.A)
         if block.strain is None:
             return fluxes
         return np.concatenate([np.einsum('mq,mqki,mqk->mi', block.weights, block.strain, sigma), fluxes], axis=1)

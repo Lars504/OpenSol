@@ -2,9 +2,9 @@
 magnetostrictive structure about a static magnetic bias, the 3D counterpart of solver_vibration. One monolithic (u, A)
 system (vibration_system3d: Lagrange P1 / P2 displacement, Nedelec degree 1 / 2 vector potential); the studies (bias by
 Newton, linearised response with eddy currents, inertia and losses, current- and voltage-driven coils, blocked
-impedance, undamped eigenfrequencies) are vibration_common.VibrationStudies, the edge-element space, outer faces, coil
-load and mirror planes nedelec_common3d.NedelecMagnetics3D. Studies: stationary (bias, then the response at the
-frequency setting), frequency_response and eigenfrequency. Host numpy / scipy, factors through the 'linear'
+impedance, undamped eigenfrequencies, two-tone mixing) are vibration_common.VibrationStudies, the edge-element space,
+outer faces, coil load and mirror planes nedelec_common3d.NedelecMagnetics3D. Studies: stationary (bias, the response at
+the frequency setting, mixing), frequency_response and eigenfrequency. Host numpy / scipy, factors through the 'linear'
 sparse_direct role."""
 # Outer faces are magnetic insulation (n x A = 0) unless a feature says otherwise, as in every 3D A type (the 2D
 # vibration type leaves them natural). Coil windings carry no eddy current (stranded). Held unknowns: u where no solid
@@ -18,7 +18,11 @@ sparse_direct role."""
 # frequency. External field beside it, applied at infinity (as magnetic_fields_ac_3d): the unknown is the total A in the
 # modelled region and A - A0 in the layer, A0 = B0 x (r - c) / 2 about the layer centre c. With the lift g (A0 on the
 # region's dofs, 0 on the others) the layer acts on A - g and the loads gain int_region curl W . H0 dV + int W .
-# (n x H0) dS (its natural window faces) + K_layer g, K_layer with the gauge term. The modes have no lift.
+# (n x H0) dS (its natural window faces) + K_layer g, K_layer with the gauge term. The modes and the mixing products (no
+# applied field of their own: the total A is what the layer acts on) have no lift.
+# Mixing tones: small-signal drives are kept per tone (rows of _held_ac and _load_ac, the lifts _lift_ac).
+# magnetic_field features of different tones add up on a shared face (of one tone: the later wins), external fields are
+# one per tone; the bias is the sum over the tones.
 import math
 from dataclasses import dataclass
 
@@ -37,8 +41,8 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .coils_general3d import coil_per_ampere, open_terminal
 from .nedelec_common3d import AXES, FACE_KINDS, PERMEABILITY_NAMES, NedelecMagnetics3D
-from .vibration_common import DISCRETIZATIONS, OPTIONAL_ARRAYS, VibrationCoil, VibrationStudies
-from .vibration_fields3d import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_UNITS, STRESS_ROWS, TYPE_NAME
+from .vibration_common import DISCRETIZATIONS, OPTIONAL_ARRAYS, TwoToneMixing, VibrationCoil, VibrationStudies
+from .vibration_fields3d import FIELD_INFOS, MATERIAL_SCHEMA, MIXING_UNITS, PROBE_UNITS, STRESS_ROWS, TYPE_NAME
 from .vibration_system3d import VibrationSystem3D
 
 _PLANE_KIND = {1: 'perfect_magnetic_conductor', -1: 'insulation'}   # face kind of a mirror plane by the sign of A_t
@@ -63,7 +67,7 @@ class VibrationCoil3D(VibrationCoil):
 @dataclass(eq=False)
 class VibrationProbe3D:
     """A located point: its element, reference coordinates and Lagrange basis values there; quantity and record of a
-    vibration_probe (None: a bias probe)."""
+    vibration_probe (None: a bias probe or a mixing point)."""
     name: str
     element: int
     reference: np.ndarray
@@ -79,6 +83,7 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
     material_schema = dict(MATERIAL_SCHEMA)
     value_dtype = np.complex128
     permeability_names = PERMEABILITY_NAMES
+    mixing_quantities = MIXING_UNITS
     eigen_start_seed = _EIGEN_START_SEED
 
     def __init__(self, domain, *, discretization='quadratic', gauge_regularization=1e-6, frequency=0.0,
@@ -114,17 +119,17 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
         self._prepare_space(domain, DISCRETIZATIONS[self.discretization])
         self.system = VibrationSystem3D(domain.mesh, self.elements, self.dofs, self.order, self._label())
         self._reset_studies()
-        n_vector, n_faces = self.system.n_vector, self.outer_faces.size
+        n_vector, n_faces, n_tones = self.system.n_vector, self.outer_faces.size, len(self.tones)
         self._supported = np.zeros(n_vector, dtype=bool)           # u components the features hold at 0
         self._traction_bias = np.zeros(n_vector)
-        self._traction_ac = np.zeros(n_vector, dtype=np.complex128)
+        self._traction_ac = np.zeros((n_tones, n_vector), dtype=np.complex128)
         self._support_faces = []                                   # (text, mesh faces) of the fixed / roller features
         self._loaded_faces = []                                    # (text, mesh faces) of the boundary loads
-        self._field_bias = np.zeros((n_faces, 3))                  # applied H of the magnetic_field faces
-        self._field_ac = np.zeros((n_faces, 3), dtype=np.complex128)
-        self._external = None                                      # (B bias (3,), B amplitude (3,), phase factor)
-        self._lift_bias = None                                     # _external_potential of the bias external field
-        self._lift_ac = None                                       # and of its phasor (infinite elements only)
+        self._field_bias = np.zeros((n_tones, n_faces, 3))         # applied H of the magnetic_field faces
+        self._field_ac = np.zeros((n_tones, n_faces, 3), dtype=np.complex128)
+        self._external = None                      # {tone index: (B bias (3,), B amplitude (3,), phase factor)}
+        self._lift_bias = None                     # _external_potential of the bias external field
+        self._lift_ac = {}                         # {tone index: that of its phasor} (infinite elements only)
         self._layer_force = None                                   # (K_layer g, g . K_layer g / 2) of _lift_bias g
         self._solid = None                                         # bool (n_elements,): elements with E > 0
         self._solid_dofs = None                                    # bool (n_scalar,): Lagrange dofs of the solid
@@ -172,11 +177,11 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
         self._load_bias[:] = 0.0
         self._load_ac[:] = 0.0
         self._load_bias[:system.n_vector] = self._traction_bias
-        self._load_ac[0, :system.n_vector] = self._traction_ac
+        self._load_ac[:, :system.n_vector] = self._traction_ac
         self._add_face_loads()
         for coil in self.coils:
             self._load_bias[self._potential] += coil.current_bias * coil.linkage
-            self._load_ac[0, self._potential] += coil.current * coil.linkage
+            self._load_ac[self.tones.index(coil.tone), self._potential] += coil.current * coil.linkage
         n_free = int(free.sum())
         self.linear_solver.hint_unknowns(n_free)
         if self.linear_solver.back_end not in CUDSS_BACK_ENDS and n_free > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
@@ -234,7 +239,7 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
                              'keep every solid inside the layer')
         if self._external is None:
             return
-        fields = np.stack(self._external[:2])
+        fields = np.stack([self._external_bias(), *(amplitude for _, amplitude, _ in self._external.values())])
         natural = (self._face_kind != 0) & mapping.layer[self._outer_face_owners()]
         for face in FACES_3D:
             tangential = np.abs(np.delete(fields, AXES.index(face[0]), axis=1)).max(axis=1)
@@ -250,7 +255,7 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
         mapping = self._infinite
         if mapping is None:
             return
-        for probe in (*self.probes, *self.bias_probes):
+        for probe in (*self.probes, *self.bias_probes, *(mixing.point for mixing in self.mixings)):
             if mapping.inner[probe.element]:
                 continue
             what = ('0, the region beyond the layer is not solved' if mapping.outside[probe.element]
@@ -258,6 +263,10 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
                          'the B at that point')
             model_check_of(self.domain).warn(f"{self._label()}: probe '{probe.name}' lies in the infinite-element "
                                              'layer or beyond it', f'its B reads {what}; put it inside the layer')
+
+    def _external_bias(self) -> np.ndarray:
+        """(3,) bias flux density of the external fields [T], summed over the tones."""
+        return np.sum([bias for bias, _, _ in self._external.values()], axis=0)
 
     def _external_potential(self, field) -> np.ndarray:
         """(n_dofs,) A0 = B0 x (r - c) / 2 of a uniform field on every dof; beside an infinite-element layer the lift:
@@ -271,23 +280,29 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
 
     def _apply_external_field(self) -> None:
         """Bias and small-signal A0 of the external field on the insulation faces' dofs."""
-        self._lift_bias = self._lift_ac = None
+        self._lift_bias, self._lift_ac = None, {}
         if self._external is None:
             return
         held = self.dofs.face_dofs(self.outer_faces[self._face_kind == 0])
         if not held.size and self._infinite is None:
             raise ValueError(f'{self._label()}: an external_field acts through the magnetic insulation faces, but '
                              'every outer face carries another condition')
-        bias, amplitude, phase = self._external
+        bias = self._external_bias()
         index = self.system.n_vector + held
         if bias.any():
             self._lift_bias = self._external_potential(bias)
             self._held_bias[index] = self._lift_bias[held]
-        if amplitude.any():
-            potential = self._external_potential(amplitude)
-            self._held_ac[0, index] = phase * potential[held]
-            if self._infinite is not None:
-                self._lift_ac = phase * potential
+        for tone, (_, amplitude, phase) in self._external.items():
+            if amplitude.any():
+                potential = self._external_potential(amplitude)
+                self._held_ac[tone, index] = phase * potential[held]
+                if self._infinite is not None:
+                    self._lift_ac[tone] = phase * potential
+
+    def _small_signal_lift(self, tones):
+        """(n_dofs,) lift of a response driven by the tones (indices into self.tones); None without any."""
+        lifts = [self._lift_ac[tone] for tone in tones if tone in self._lift_ac]
+        return sum(lifts[1:], lifts[0]) if lifts else None
 
     def _add_background_loads(self) -> None:
         """Loads of an external field applied at infinity beside an infinite-element layer (module notes), and the
@@ -295,14 +310,15 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
         self._layer_force = None
         if self._external is None or self._infinite is None:
             return
-        bias, amplitude, phase = self._external
+        bias = self._external_bias()
         if bias.any():
             curl_part, gauge_part = self.system.layer_force(self._lift_bias)
             self._layer_force = (curl_part, 0.5 * float(self._lift_bias @ curl_part))
             self._load_bias[self._potential] += self._region_load(bias) + curl_part + gauge_part
-        if amplitude.any():
-            curl_part, gauge_part = self.system.layer_force(self._external_potential(amplitude))
-            self._load_ac[0, self._potential] += phase * (self._region_load(amplitude) + curl_part + gauge_part)
+        for tone, (_, amplitude, phase) in self._external.items():
+            if amplitude.any():
+                curl_part, gauge_part = self.system.layer_force(self._external_potential(amplitude))
+                self._load_ac[tone, self._potential] += phase * (self._region_load(amplitude) + curl_part + gauge_part)
 
     def _region_load(self, field) -> np.ndarray:
         """(n_dofs,) int curl W . H0 dV over the modelled region inside the infinite-element layer + int W . (n x H0) dS
@@ -317,49 +333,63 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
         return load
 
     def _add_face_loads(self) -> None:
-        """-int W . (n x H) dS of the magnetic_field faces, one assembly per distinct (bias, small signal) pair."""
+        """-int W . (n x H) dS of the magnetic_field faces, one assembly per distinct (bias, small signal per tone)
+        set of values."""
         rows = np.flatnonzero(self._face_kind == FACE_KINDS.index('magnetic_field'))
         if not rows.size:
             return
-        given = np.concatenate([self._field_bias[rows], self._field_ac[rows].real, self._field_ac[rows].imag], axis=1)
+        amplitudes = self._field_ac[:, rows]
+        given = np.concatenate([self._field_bias[:, rows].sum(axis=0), *amplitudes.real, *amplitudes.imag], axis=1)
         values, groups = np.unique(given, axis=0, return_inverse=True)
         groups = np.asarray(groups).reshape(-1)
         for index, value in enumerate(values):
             selected = rows[groups == index]
-            if value[:3].any():
-                self._load_bias[self._potential] += self._field_face_load(selected, value[:3])
-            if value[3:].any():
-                self._load_ac[0, self._potential] += self._field_face_load(selected, value[3:6] + 1j * value[6:])
+            bias, *parts = value.reshape(-1, 3)
+            if bias.any():
+                self._load_bias[self._potential] += self._field_face_load(selected, bias)
+            n_tones = len(self.tones)
+            for tone in range(n_tones):
+                field = parts[tone] + 1j * parts[n_tones + tone]
+                if field.any():
+                    self._load_ac[tone, self._potential] += self._field_face_load(selected, field)
 
     def renderer(self):
         return LagrangeSampleRenderer(self, self.name, FIELD_INFOS, lambda: self._shown_label)
 
     # --- features --------------------------------------------------------------
-    def set_boundary(self, faces, kind, field_bias=(0.0, 0.0, 0.0), field=(0.0, 0.0, 0.0), phase_deg=0.0) -> None:
+    def set_boundary(self, faces, kind, field_bias=(0.0, 0.0, 0.0), field=(0.0, 0.0, 0.0), phase_deg=0.0,
+                     tone='all') -> None:
         """Magnetic condition on outer window faces (mesh faces; a later call wins shared faces): 'insulation' (n x A =
         0, or n x A0 of the external field), 'perfect_magnetic_conductor' (n x H = 0) or 'magnetic_field' (n x H = n x
-        (field_bias + Re(field e^{j phase} e^{j omega t})) [A/m])."""
+        (field_bias + Re(field e^{j phase} e^{j omega t})) [A/m], the small signal in the solves of `tone`; calls of
+        different tones add up on a face, their biases too)."""
+        row = self._check_tone(tone)
         positions = self._face_positions(faces, kind)
         bias = np.asarray(field_bias, dtype=np.float64).reshape(3)
         amplitude = np.asarray(field, dtype=np.float64).reshape(3) * np.exp(1j * math.radians(float(phase_deg)))
         if not (np.isfinite(bias).all() and np.isfinite(amplitude).all()):
             raise ValueError(f'{self._label()}: the applied H must be finite, got {field_bias} and {field}')
-        applied = kind == 'magnetic_field'
         self._face_kind[positions] = FACE_KINDS.index(kind)
-        self._field_bias[positions] = bias if applied else 0.0
-        self._field_ac[positions] = amplitude if applied else 0.0
+        if kind == 'magnetic_field':
+            self._field_bias[row, positions] = bias
+            self._field_ac[row, positions] = amplitude
+        else:
+            self._field_bias[:, positions] = 0.0
+            self._field_ac[:, positions] = 0.0
         self._invalidate_bias()
 
-    def set_external_field(self, field_bias, field, phase_deg=0.0) -> None:
+    def set_external_field(self, field_bias, field, phase_deg=0.0, tone='all') -> None:
         """Uniform applied flux density [T], bias and small signal: n x A = n x A0 on every insulation face (beside
-        infinite elements applied at infinity: module notes)."""
+        infinite elements applied at infinity: module notes). One per `tone`, the fields of different tones add up."""
+        row = self._check_tone(tone)
         bias = np.asarray(field_bias, dtype=np.float64).reshape(3)
         amplitude = np.asarray(field, dtype=np.float64).reshape(3)
         if not (np.isfinite(bias).all() and np.isfinite(amplitude).all()):
             raise ValueError(f'{self._label()}: the external field must be finite, got {field_bias} and {field}')
-        if self._external is not None:
-            raise ValueError(f'{self._label()}: one external field per physics')
-        self._external = (bias, amplitude, np.exp(1j * math.radians(float(phase_deg))))
+        if self._external is not None and row in self._external:
+            raise ValueError(f"{self._label()}: one external field per tone, got a second one of tone '{tone}'")
+        phase = np.exp(1j * math.radians(float(phase_deg)))
+        self._external = {**(self._external or {}), row: (bias, amplitude, phase)}
         self._invalidate_bias()
 
     def set_infinite_elements(self, mask, kind, center, axis='z', pole_distance=0.0):
@@ -371,10 +401,11 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
         return mapping
 
     def add_coil(self, name, mask, axis, turns, current_bias, current, phase_deg, drive='current', voltage=0.0,
-                 resistance=0.0, path=None) -> VibrationCoil3D:
+                 resistance=0.0, path=None, tone='all') -> VibrationCoil3D:
         """Stranded coil around `axis` on the masked winding elements (coils3d; path: coils_general3d.CoilPath or None):
-        J = turns I curl(T per ampere), DC bias current and the small-signal drive of _coil_drive. set_mirror_faces
-        first (its images join in series)."""
+        J = turns I curl(T per ampere), DC bias current and the small-signal drive of _coil_drive in the solves of
+        `tone`. set_mirror_faces first (its images join in series)."""
+        self._check_tone(tone)
         if int(turns) != turns:
             raise ValueError(f"{self._label()}: coil '{name}' needs a whole number of turns, got {turns!r}")
         if axis not in AXES:
@@ -387,7 +418,7 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
         per_ampere, _ = coil_per_ampere(mesh, winding, axis, int(turns), f"coil '{name}'", self.domain.locate, path)
         factor = self._coil_mirror_factor(name, self._coil_touched_faces(winding, per_ampere), closed_winding=True)
         return self._register_coil(VibrationCoil3D(
-            name, winding, int(turns), math.nan, float(current_bias), current, self.tones[0], drive, voltage,
+            name, winding, int(turns), math.nan, float(current_bias), current, tone, drive, voltage,
             resistance, linkage=self._curl_load(per_ampere), mirror_factor=factor,
             terminal=open_terminal(mesh, per_ampere, path), per_ampere=per_ampere))
 
@@ -417,16 +448,18 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
         self.add_roller(name, face, kind='mirror plane')
         self.set_boundary(self._side_faces[face], _PLANE_KIND[sign])
 
-    def add_boundary_load(self, name, faces, traction_bias, traction, phase_deg) -> None:
-        """Traction t = traction_bias + Re(traction e^{j phase} e^{j omega t}) [Pa] on mesh faces of the solid."""
+    def add_boundary_load(self, name, faces, traction_bias, traction, phase_deg, tone='all') -> None:
+        """Traction t = traction_bias + Re(traction e^{j phase} e^{j omega t}) [Pa] on mesh faces of the solid, the
+        small signal in the solves of `tone`."""
+        row = self._check_tone(tone)
         faces = np.unique(np.asarray(faces, dtype=np.int64))
         values = np.asarray([traction_bias, traction], dtype=np.float64)
         if not np.isfinite(values).all():
             raise ValueError(f"{self._label()}: boundary_load '{name}' needs finite tractions, got {values}")
         lagrange = self.system.lagrange
         self._traction_bias += assemble_face_traction_3d(lagrange, faces, values[0])
-        self._traction_ac += (np.exp(1j * math.radians(float(phase_deg)))
-                              * assemble_face_traction_3d(lagrange, faces, values[1]))
+        self._traction_ac[row] += (np.exp(1j * math.radians(float(phase_deg)))
+                                   * assemble_face_traction_3d(lagrange, faces, values[1]))
         self._loaded_faces.append((f"boundary_load '{name}'", faces))
         self._invalidate_bias()
 
@@ -453,6 +486,10 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
         probe = VibrationProbe3D(name, *self._located(name, point))
         self.bias_probes.append(probe)
         return probe
+
+    def add_mixing(self, name, point, frequency_1, frequency_2) -> TwoToneMixing:
+        return self._register_mixing(name, VibrationProbe3D(name, *self._located(name, point)), frequency_1,
+                                     frequency_2)
 
     # --- hooks of VibrationStudies ----------------------------------------------
     def _bias_start(self) -> np.ndarray:
@@ -497,9 +534,15 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
     def _probe_value(self, x, omega, probe) -> complex:
         kind, axis = probe.quantity.split('_')
         if kind == 'B':
-            return complex(self._flux_at(x, probe, self._lift_ac)[AXES.index(axis)])
+            lift = self._small_signal_lift(range(len(self.tones)))   # a response is driven by every tone
+            return complex(self._flux_at(x, probe, lift)[AXES.index(axis)])
         value = self._displacement_at(x, probe)[AXES.index(axis)]
         return complex(1j * omega * value if kind == 'velocity' else value)
+
+    def _mixing_values(self, x, point, tones) -> list:
+        """u (NaN off the solid) and B at the point; in an infinite-element layer without the lift of the tones."""
+        u = self._displacement_at(x, point) if self._on_solid(point) else np.full(3, complex(math.nan, math.nan))
+        return [*u, *self._flux_at(x, point, self._small_signal_lift(tones))]
 
     def _check_eigen_model(self) -> None:
         """ValueError for a solid element without density or a connected part of the solid whose held displacements
@@ -560,7 +603,8 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
             system = self.system
             bias = np.zeros(system.n_unknowns) if self._bias is None else self._bias
             driven = self._shown_omega > 0.0 and self.selected_resonance is None   # a mode, the static state: no lift
-            _, flux = system.element_means(self._shown, self._lift_ac if driven else None)
+            lift = self._small_signal_lift(range(len(self.tones))) if driven else None
+            _, flux = system.element_means(self._shown, lift)
             _, bias_flux = system.element_means(bias, None if self._bias is None else self._lift_bias)
             sigma, field_h = system.element_law_means(bias)
             outputs = {'B_abs': np.sqrt((np.abs(flux) ** 2).sum(axis=1)),

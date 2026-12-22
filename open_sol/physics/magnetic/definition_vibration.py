@@ -26,8 +26,8 @@ from .definition_curie import IGNORED_CURIE
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, library_curve_note
 from .materials import BH_CURVE_PROPERTY, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY
-from .solver_vibration import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_QUANTITIES, TONES, TYPE_NAME
-from .vibration_common import COIL_DRIVES, MAGNETOSTRICTION_ARRAYS
+from .solver_vibration import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_QUANTITIES, TYPE_NAME
+from .vibration_common import COIL_DRIVES, MAGNETOSTRICTION_ARRAYS, TONES
 
 _OUTER_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _ENTRIES_PER_NODE = {1: 3 * 3 * 7, 2: 3 * 3 * 19}   # (u_x, u_y, A) x 3 x neighbouring Lagrange dofs (P1 / P2)
@@ -299,6 +299,28 @@ def _small_signal_params(names_units, what):
     return tuple(params)
 
 
+def two_tone_mixing_feature(apply, quantities, grids) -> FeatureType:
+    """two_tone_mixing of both vibration types: `quantities` = text of the table quantities at the point."""
+    return FeatureType(
+        'two_tone_mixing', 'Two-tone mixing', 'monitor', 'point', object_kinds=('point',), max_entities=1,
+        params=(Param('frequency_1', 'float', 1e3, label='Tone 1 frequency', unit='Hz', min=0.0, min_exclusive=True,
+                      help="Frequency of the 'all' + 'tone_1' drives.", tip='Frequency of the first tone.'),
+                Param('frequency_2', 'float', 1.1e3, label='Tone 2 frequency', unit='Hz', min=0.0, min_exclusive=True,
+                      help="Frequency of the 'all' + 'tone_2' drives.", tip='Frequency of the second tone.')),
+        result_kind='table', summary='Second-order mixing products of two small-signal tones.',
+        description='Stationary study, after the bias: the first-order states x1 (f1) and x2 (f2), then the '
+                    'second-order products of the material law (third derivative of its energy) solved on '
+                    "the same linear operator: sum f1 + f2 (source 1/2 R''[x1, x2]), difference |f1 - f2| "
+                    "(1/2 R''[x1, x2*]), harmonics 2 f1, 2 f2 (1/4 R''[xk, xk]) and dc (1/4 sum R''[xk, xk*]). "
+                    "Result 'table' rows tone_1, tone_2, sum, difference, harmonic_1, harmonic_2, dc; columns "
+                    f'product, frequency, {quantities} _re / _im at the point and per coil its induced '
+                    'voltage voltage_<coil>. A current-driven coil carries no product current (its voltage is '
+                    'the open-circuit one); a voltage-driven coil is closed through its resistance at the '
+                    'products, with the current current_<coil> in extra columns (0 at dc). Only '
+                    'the material nonlinearity: no geometric nonlinearity, no Maxwell stress in air.',
+        apply=apply, result=_mixing_result, validate=_validate_mixing, grids=grids)
+
+
 _FEATURES = (
     FeatureType('vibration_coil', 'Coil', 'source', 'domain', result_kind='xy',
                 params=(Param('turns', 'float', 1.0, label='Turns', unit='1', min=0.0, min_exclusive=True,
@@ -369,25 +391,7 @@ _FEATURES = (
                             'name).',
                 apply=_apply_bias_probe, result=_bias_probe_result, validate=validate_points_inside,
                 grids=(TRIANGLE_MESH,)),
-    FeatureType('two_tone_mixing', 'Two-tone mixing', 'monitor', 'point', object_kinds=('point',), max_entities=1,
-                params=(Param('frequency_1', 'float', 1e3, label='Tone 1 frequency', unit='Hz', min=0.0,
-                              min_exclusive=True, help="Frequency of the 'all' + 'tone_1' drives.",
-                              tip='Frequency of the first tone.'),
-                        Param('frequency_2', 'float', 1.1e3, label='Tone 2 frequency', unit='Hz', min=0.0,
-                              min_exclusive=True, help="Frequency of the 'all' + 'tone_2' drives.",
-                              tip='Frequency of the second tone.')),
-                result_kind='table', summary='Second-order mixing products of two small-signal tones.',
-                description="Stationary study, after the bias: the first-order states x1 (f1) and x2 (f2), then the "
-                            'second-order products of the material law (third derivative of its energy) solved on '
-                            'the same linear operator: sum f1 + f2 (source 1/2 R\'\'[x1, x2]), difference |f1 - f2| '
-                            "(1/2 R''[x1, x2*]), harmonics 2 f1, 2 f2 (1/4 R''[xk, xk]) and dc (1/4 sum R''[xk, xk*]). "
-                            "Result 'table' rows tone_1, tone_2, sum, difference, harmonic_1, harmonic_2, dc; columns "
-                            'product, frequency, u_x, u_y, B_x, B_y _re / _im at the point and per coil its induced '
-                            'voltage voltage_<coil>. A current-driven coil carries no product current (its voltage is '
-                            'the open-circuit one); a voltage-driven coil is closed through its resistance at the '
-                            'products, with the current current_<coil> in extra columns (0 at dc). Only '
-                            'the material nonlinearity: no geometric nonlinearity, no Maxwell stress in air.',
-                apply=_apply_mixing, result=_mixing_result, validate=_validate_mixing, grids=(TRIANGLE_MESH,)),
+    two_tone_mixing_feature(_apply_mixing, 'u_x, u_y, B_x, B_y', (TRIANGLE_MESH,)),
     resonance_table_feature((TRIANGLE_MESH,)),
 )
 

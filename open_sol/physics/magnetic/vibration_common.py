@@ -2,8 +2,9 @@
 magnetostrictive_vibration_3d on tetrahedra), written on the system vector x = [u (n_vector); A (n_potential)] of a
 vibration_system / vibration_system3d system: one material law per distinct material tuple, the Newton loop of the
 static bias, the linearised operator K(omega) about it, voltage-driven coils, coil impedances, the undamped
-eigenfrequencies about the bias, the frequency_response, eigenfrequency and stationary hooks and the shown state; the
-coil records, resonances and choices. Host numpy / scipy."""
+eigenfrequencies about the bias, two-tone mixing (the second-order source of the law's third derivatives solved at
+f1 + f2, |f1 - f2|, 2 f1, 2 f2 and DC), the frequency_response, eigenfrequency and stationary hooks and the shown state;
+the coil records, resonances and choices. Host numpy / scipy."""
 # Voltage-driven coils: V = R I + j omega m (l . A) of the unfolded coil (m mirror_factor, l linkage), I unknown and
 # entering the A rows as I l. The currents are eliminated (_solve_harmonic): K [x0, Y] = [load, l_k] in one block solve
 # on the factor K has anyway, then the small dense S I = V - j omega m l . A0, S = diag(R) + j omega m l^T Y. A bordered
@@ -15,6 +16,16 @@ coil records, resonances and choices. Host numpy / scipy."""
 # 0 on the A rows: exact condensation without forming S (dense over the solid). A has no inertia, so its own modes lie
 # at infinity: neither its gradients (3D: only the small gauge term holds them; K_Au u has no gradient part to excite
 # them and K_uA sees curl A only) nor any other A can appear as an eigenvalue near 0.
+# Two-tone mixing: phasors exp(+j omega t), physical = Re(X e^{j omega t}). Static equilibrium R(x) = 0 expanded about
+# the bias x0: R(x0 + dx) = K dx + 1/2 R''[dx, dx], R'' bilinear and real, so the second-order state solves K x_s = -1/2
+# R''[dx, dx]. With dx = Re(x1 e^{j w1 t}) + Re(x2 e^{j w2 t}) and Re(a) Re(b) = 1/2 Re(a b + a b*), 1/2 R''[dx, dx] has
+# the phasors 1/2 R''[x1, x2] at w1 + w2, 1/2 R''[x1, x2*] at w1 - w2, 1/4 R''[x1, x1] at 2 w1 and the static 1/4
+# (R''[x1, x1*] + R''[x2, x2*]). Each product solves K(w_s) x_s = -source with every drive and held value at 0 (no
+# applied field, traction or source voltage of its own): a current-driven coil carries no product current (its product
+# voltage is open circuit), a voltage-driven one is a loop closed through its resistance and does. Included: the law's
+# material nonlinearity only (no geometric nonlinearity, no Maxwell stress of the field in air); eddy currents and
+# inertia are linear in this model. The products keep the image parity of bias and tones on every mirror plane: the
+# energy is even in B, so the source's stress is even and its H odd in (B0, b1, b2) taken together.
 import math
 import time
 from dataclasses import dataclass
@@ -28,6 +39,8 @@ from ...core.solver_base import quasi_static_step
 from .vibration_system import LinearMagnetoelasticLaw, magnetostrictive_law
 
 DISCRETIZATIONS = {'linear': 1, 'quadratic': 2}
+TONES = ('all', 'tone_1', 'tone_2')      # param 'tone' of the drives: the mixing tone a small-signal drive belongs to
+MIXING_PRODUCTS = ('sum', 'difference', 'harmonic_1', 'harmonic_2', 'dc')   # table rows after tone_1 and tone_2
 COIL_DRIVES = ('current', 'voltage')     # small-signal drive of a coil (its DC bias is always a current)
 SINGULAR_COILS = 1e-12          # the equilibrated coil equations are singular below this smallest singular value
 LINE_SEARCH_HALVINGS = 10       # Newton step halvings before the bias solve gives up
@@ -67,6 +80,17 @@ class VibrationCoil:
         return (self.voltage if self.drive == 'voltage' else self.current) != 0.0
 
 
+@dataclass(eq=False)
+class TwoToneMixing:
+    """Mixing feature: read-out point (2D: mesh node; 3D: located point), tone frequencies [Hz] and the latest table
+    rows (None before a stationary solve)."""
+    name: str
+    point: object
+    frequency_1: float
+    frequency_2: float
+    rows: list = None
+
+
 @dataclass(frozen=True, eq=False)
 class VibrationResonance:
     """One undamped coupled mode: frequency [Hz], angular frequency, full system vector (_mode_peak(u) = 1 m)."""
@@ -93,15 +117,15 @@ class VibrationEigenSolve:
 
 class VibrationStudies:
     """Mixin of both vibration solvers (module header). The class gives type_label / _label(), material_schema, domain,
-    `system` (n_vector, n_potential, n_unknowns, elements, set_laws, residual, energy), linear_solver, the study
-    settings (frequency, target_frequency, rayleigh_alpha, rayleigh_beta, nonlinear_tolerance,
-    nonlinear_max_iterations, blocked_impedance), `tones` and permeability_names; `_reset_studies` at prepare; at
-    finalize the held indices and values, the loads (bias, per tone), `_set_laws()` and the coil linkages; and the hooks
-    _newton_system, _linearised_operator, _state_norms, _window_mirror_factor, _probe_value, _stationary_extras,
-    _check_eigen_model, _mode_peak."""
+    `system` (n_vector, n_potential, n_unknowns, elements, set_laws, residual, energy, second_order_sources),
+    linear_solver, the study settings (frequency, target_frequency, rayleigh_alpha, rayleigh_beta, nonlinear_tolerance,
+    nonlinear_max_iterations, blocked_impedance), permeability_names, mixing_quantities ({table quantity: unit});
+    `_reset_studies` at prepare; at finalize the held indices and values, the loads (bias, per tone), `_set_laws()` and
+    the coil linkages; and the hooks _newton_system, _linearised_operator, _state_norms, _window_mirror_factor,
+    _probe_value, _mixing_values, _check_eigen_model, _mode_peak."""
 
     axisymmetric = False
-    tones = ('all',)
+    tones = TONES               # rows of _held_ac and _load_ac
     permeability_names = ('mu_dc_xx', 'mu_dc_yy')
     eigen_start_seed = None     # seed of the Lanczos start vector (None: ARPACK's own)
 
@@ -127,6 +151,7 @@ class VibrationStudies:
         self._voltage_coils = []         # the coils of drive 'voltage' (VibrationCoil.loop indexes them)
         self.probes = []
         self.bias_probes = []
+        self.mixings = []                # TwoToneMixing features
         self.eigen_solve = None          # VibrationEigenSolve of the last solve_eigenfrequencies
         self.selected_resonance = None   # 1-based resonance shown
         self._bias = None                # converged bias system vector (host float64)
@@ -140,6 +165,7 @@ class VibrationStudies:
         self._outputs = None
         self._finalized = False
         self.n_bias_solves = self.n_newton_iterations = self.n_harmonic_solves = self.n_eigen_solves = 0
+        self.n_mixing_solves = 0
         self.runtime_warnings = []
 
     @property
@@ -155,8 +181,14 @@ class VibrationStudies:
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Stationary: the bias, then (frequency > 0) the first-order response at the frequency setting and the type's
-        further products; probes recorded."""
+        mixing products; probes recorded."""
         quasi_static_step(t, dt, not self._stationary_solved, self._stationary_solve, self._record_probes)
+
+    def _check_tone(self, tone) -> int:
+        """Row of `tone` in the per-tone loads and held values; ValueError for another name."""
+        if tone not in self.tones:
+            raise ValueError(f"{self._label()}: tone must be one of {', '.join(self.tones)}, got {tone!r}")
+        return self.tones.index(tone)
 
     def _coil_drive(self, name, turns, current, phase_deg, drive, voltage, resistance) -> tuple:
         """(current [A], source voltage [V] phasors, resistance [Ohm]) of a coil's small-signal drive: 'current'
@@ -207,14 +239,16 @@ class VibrationStudies:
     def _probe_value(self, x, omega, probe) -> complex:
         raise NotImplementedError
 
+    def _mixing_values(self, x, point, tones) -> list:
+        """Values of mixing_quantities at the read-out point of a system vector driven by the tones (indices into
+        self.tones; () for a mixing product, which has no applied field)."""
+        raise NotImplementedError
+
     def _bias_start(self) -> np.ndarray:
         """First Newton iterate of the bias: the held values, 0 elsewhere."""
         x = np.zeros(self.system.n_unknowns)
         x[self._held] = self._held_bias[self._held]
         return x
-
-    def _stationary_extras(self) -> None:
-        """What a stationary solve computes after the response (2D: the mixing products)."""
 
     def _check_eigen_model(self) -> None:
         """ValueError for a model without vibration modes beyond the checks of solve_eigenfrequencies."""
@@ -232,7 +266,8 @@ class VibrationStudies:
 
     def work_counters(self) -> dict:
         return {'bias_solves': self.n_bias_solves, 'newton_iterations': self.n_newton_iterations,
-                'harmonic_solves': self.n_harmonic_solves, 'eigen_solves': self.n_eigen_solves}
+                'harmonic_solves': self.n_harmonic_solves, 'eigen_solves': self.n_eigen_solves,
+                'mixing_solves': self.n_mixing_solves}
 
     def scalars(self) -> dict:
         """bias_energy [J] (the free energy int psi dV of the bias, x the mirror images; planar per thickness)."""
@@ -624,6 +659,71 @@ class VibrationStudies:
         resonance = self.eigen_solve.resonances[self.selected_resonance - 1]
         self._show(resonance.vector, resonance.omega, f'resonance {self.selected_resonance}: {resonance.text()}')
 
+    # --- two-tone mixing -----------------------------------------------------------
+    def _register_mixing(self, name, point, frequency_1, frequency_2) -> TwoToneMixing:
+        for label, value in (('frequency_1', frequency_1), ('frequency_2', frequency_2)):
+            if not (math.isfinite(float(value)) and float(value) > 0.0):
+                raise ValueError(f"{self._label()}: two_tone_mixing '{name}' needs {label} > 0 Hz, got {value!r}")
+        mixing = TwoToneMixing(name, point, float(frequency_1), float(frequency_2))
+        self.mixings.append(mixing)
+        return mixing
+
+    def solve_mixing(self, mixing) -> list:
+        """First-order states of tone 1 ('all' + 'tone_1' drives at frequency_1) and tone 2, then the second-order
+        products (module header) on K(omega_s) with every drive at 0; a product without any source is 0 without a solve.
+        Rows [product, frequency, mixing_quantities re / im at the point, per coil its induced voltage and,
+        voltage-driven, its current re / im]."""
+        self._ensure_bias()
+        f1, f2 = mixing.frequency_1, mixing.frequency_2
+        states, rows = [], []
+        for product, frequency, tones in (('tone_1', f1, (0, 1)), ('tone_2', f2, (0, 2))):
+            x, currents = self._solve_harmonic(2.0 * math.pi * frequency, *self._drive(tones))
+            states.append(x)
+            rows.append(self._mixing_row(product, frequency, x, currents, mixing.point, tones))
+        higher, lower = (0, 1) if f1 >= f2 else (1, 0)   # the lower tone conjugated: the phasor of |f1 - f2|
+        total, difference, harmonic_1, harmonic_2, static_1, static_2 = self.system.second_order_sources(
+            self._bias, states, ((0, 1, False), (higher, lower, True), (0, 0, False), (1, 1, False), (0, 0, True),
+                                 (1, 1, True)))
+        loads = {'sum': (f1 + f2, -0.5 * total), 'difference': (abs(f1 - f2), -0.5 * difference),
+                 'harmonic_1': (2.0 * f1, -0.25 * harmonic_1), 'harmonic_2': (2.0 * f2, -0.25 * harmonic_2),
+                 'dc': (0.0, -0.25 * (static_1 + static_2).real)}
+        undriven = np.zeros(self.system.n_unknowns, dtype=np.complex128)
+        no_voltages = np.zeros(len(self._voltage_coils), dtype=np.complex128)
+        for product in MIXING_PRODUCTS:
+            frequency, load = loads[product]
+            x, currents = undriven, no_voltages
+            if load.any():
+                x, currents = self._solve_harmonic(2.0 * math.pi * frequency, load, undriven, no_voltages)
+                self.n_mixing_solves += 1
+            rows.append(self._mixing_row(product, frequency, x, currents, mixing.point, ()))
+        mixing.rows = rows
+        return rows
+
+    def _mixing_row(self, product, frequency, x, currents, point, tones) -> list:
+        row = [product, frequency]
+        for value in self._mixing_values(x, point, tones):
+            row += [float(np.real(value)), float(np.imag(value))]
+        for coil in self.coils:
+            voltage = self._coil_voltage(coil, x, 2.0 * math.pi * frequency)
+            row += [voltage.real, voltage.imag]
+            if coil.loop is not None:
+                row += [float(currents[coil.loop].real), float(currents[coil.loop].imag)]
+        return row
+
+    def mixing_columns(self) -> tuple:
+        """(columns, units) of a two_tone_mixing table."""
+        columns, units = ['product', 'frequency'], ['', 'Hz']
+        for quantity, unit in self.mixing_quantities.items():
+            columns += [f'{quantity}_re', f'{quantity}_im']
+            units += [unit] * 2
+        for coil in self.coils:
+            columns += [f'voltage_{coil.name}_re', f'voltage_{coil.name}_im']
+            units += ['V', 'V']
+            if coil.loop is not None:
+                columns += [f'current_{coil.name}_re', f'current_{coil.name}_im']
+                units += ['A', 'A']
+        return columns, units
+
     # --- stationary ----------------------------------------------------------------
     def _stationary_solve(self) -> None:
         self.solve_bias()
@@ -632,7 +732,8 @@ class VibrationStudies:
         else:
             self.selected_resonance = None
             self._show(np.zeros(self.system.n_unknowns, dtype=np.complex128), 0.0, 'bias (static)')
-        self._stationary_extras()
+        for mixing in self.mixings:
+            self.solve_mixing(mixing)
         self._stationary_solved = True
 
     def _record_probes(self, time_value, replace_same_time) -> None:

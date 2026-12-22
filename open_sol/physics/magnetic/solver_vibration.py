@@ -7,14 +7,8 @@ by a voltage through a series resistance; bias-dependent eigenfrequencies of the
 second-order source of the law's third derivatives solved at f1 + f2, |f1 - f2|, 2 f1, 2 f2 and DC). Studies:
 stationary (bias, the first-order response at the frequency setting, mixing), frequency_response (one solve per
 frequency), eigenfrequency. Host numpy / scipy, factors through the 'linear' sparse_direct role."""
-# Phasors: exp(+j omega t), physical = Re(X e^{j omega t}). Second order of R(x0 + dx) = K dx + 1/2 R''[dx, dx] with
-# dx = Re(x1 e^{j w1 t}) + Re(x2 e^{j w2 t}): source phasors 1/2 R''[x1, x2] at w1 + w2, 1/2 R''[x1, x2*] at w1 - w2,
-# 1/4 R''[x1, x1] at 2 w1 and the static 1/4 (R''[x1, x1*] + R''[x2, x2*]); each product solves K(w_s) x_s = -source
-# with every drive and held value at 0: a current-driven coil carries no product current (its product voltage is open
-# circuit), a voltage-driven one is a loop closed through its resistance and does. Included: the law's material
-# nonlinearity only (no geometric nonlinearity, no Maxwell stress of the field in air, no eddy-current or inertia
-# nonlinearity: those terms are linear in this model). The study code (bias, harmonic solves, voltage-driven coils,
-# eigenfrequencies) is vibration_common.VibrationStudies, shared with the 3D type.
+# Phasors: exp(+j omega t), physical = Re(X e^{j omega t}). The study code (bias, harmonic solves, voltage-driven coils,
+# eigenfrequencies, two-tone mixing) is vibration_common.VibrationStudies, shared with the 3D type.
 import math
 from dataclasses import dataclass
 
@@ -27,15 +21,13 @@ from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
 from ...fem.diffusion import window_face_edges
 from ...fem.renderer import FEMFieldRenderer
-from .vibration_common import DISCRETIZATIONS, VibrationCoil, VibrationStudies
+from .vibration_common import DISCRETIZATIONS, TONES, TwoToneMixing, VibrationCoil, VibrationStudies
 from .vibration_system import VibrationSystem
 
 TYPE_NAME = 'magnetostrictive_vibration'
-TONES = ('all', 'tone_1', 'tone_2')     # drive feature param 'tone': which mixing tone a small-signal drive belongs to
 PROBE_QUANTITIES = ('u_x', 'u_y', 'velocity_x', 'velocity_y', 'B_x', 'B_y', 'A')
 PROBE_UNITS = {'u_x': 'm', 'u_y': 'm', 'velocity_x': 'm/s', 'velocity_y': 'm/s', 'B_x': 'T', 'B_y': 'T', 'A': 'T m'}
-MIXING_PRODUCTS = ('tone_1', 'tone_2', 'sum', 'difference', 'harmonic_1', 'harmonic_2', 'dc')
-MIXING_QUANTITIES = ('u_x', 'u_y', 'B_x', 'B_y')
+MIXING_QUANTITIES = {name: PROBE_UNITS[name] for name in ('u_x', 'u_y', 'B_x', 'B_y')}   # columns of the mixing table
 _FACE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), 'y_hi': (0.0, 1.0)}
 MATERIAL_SCHEMA = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, 'mechanical_loss_factor': 0.0,
                    'mu_dc_xx': 1.0, 'mu_dc_yy': 1.0, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0}
@@ -95,22 +87,12 @@ class BiasProbe:
     node: int
 
 
-@dataclass(eq=False)
-class TwoToneMixing:
-    """Mixing feature: point node, tone frequencies [Hz] and the latest table rows (None before a stationary solve)."""
-    name: str
-    node: int
-    frequency_1: float
-    frequency_2: float
-    rows: list = None
-
-
 class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
     """Coupled magnetostrictive small-signal solver (module header) on the window elements of a TriangleDomain."""
 
     type_label = TYPE_NAME
     material_schema = dict(MATERIAL_SCHEMA)
-    tones = TONES
+    mixing_quantities = MIXING_QUANTITIES
 
     def __init__(self, domain, *, axisymmetric=False, discretization='quadratic', thickness=1.0, frequency=0.0,
                  target_frequency=0.0, rayleigh_alpha=0.0, rayleigh_beta=0.0, nonlinear_tolerance=1e-10,
@@ -152,12 +134,10 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
                                       self._label())
         self._reset_studies()
         self._magnetic_held = False      # a feature holds A somewhere (gauge of the planar A)
-        self.mixings = []
         self.mirror_faces = {}           # model mirror planes {face: sign} (set_mirror_faces)
         self._symmetry_faces = set()     # outer faces of this physics' symmetry features
         self._full_map = None
         self._element_map = None
-        self.n_mixing_solves = 0
 
     def finalize(self) -> None:
         """Material laws per element group, the axis rule (axisymmetric), the void-solid and gauge holds, coil
@@ -214,9 +194,6 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
     def renderer(self):
         return FEMFieldRenderer(self, self.name, FIELD_INFOS, lambda: self._shown_label)
 
-    def work_counters(self) -> dict:
-        return {**super().work_counters(), 'mixing_solves': self.n_mixing_solves}
-
     # --- features --------------------------------------------------------------
     def _hold(self, indices, bias, ac=0.0, tone='all'):
         """Hold system indices at a bias value and a small-signal phasor of `tone` (later holds win)."""
@@ -229,10 +206,6 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
 
     def _face_dofs(self, edges) -> np.ndarray:
         return self.system.dofs.edge_dofs(np.asarray(edges, dtype=np.int64))
-
-    def _check_tone(self, tone):
-        if tone not in TONES:
-            raise ValueError(f"{self._label()}: tone must be one of {', '.join(TONES)}, got {tone!r}")
 
     def set_mirror_faces(self, faces) -> None:
         """Model mirror planes {face: sign} (core.mirror.mirror_faces with this physics' signs): each must be one of
@@ -318,12 +291,7 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
         return probe
 
     def add_mixing(self, name, node, frequency_1, frequency_2) -> TwoToneMixing:
-        for label, value in (('frequency_1', frequency_1), ('frequency_2', frequency_2)):
-            if not (math.isfinite(float(value)) and float(value) > 0.0):
-                raise ValueError(f"{self._label()}: two_tone_mixing '{name}' needs {label} > 0 Hz, got {value!r}")
-        mixing = TwoToneMixing(name, int(node), float(frequency_1), float(frequency_2))
-        self.mixings.append(mixing)
-        return mixing
+        return self._register_mixing(name, int(node), frequency_1, frequency_2)
 
     # --- materials ---------------------------------------------------------------
     def _plain_areas(self) -> np.ndarray:
@@ -366,71 +334,9 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
             return complex(1j * omega * values['u_' + probe.quantity[-1]])
         return complex(values[probe.quantity])
 
-    def _stationary_extras(self) -> None:
-        for mixing in self.mixings:
-            self.solve_mixing(mixing)
-
-    # --- two-tone mixing -----------------------------------------------------------
-    def solve_mixing(self, mixing) -> list:
-        """First-order states of tone 1 ('all' + 'tone_1' drives at frequency_1) and tone 2, the second-order
-        products (module header) solved on K(omega_s) with every voltage source at 0; rows [product, frequency, u_x,
-        u_y, B_x, B_y re / im at the node, per coil its induced voltage and, voltage-driven, its current re / im]."""
-        self._ensure_bias()
-        f1, f2 = mixing.frequency_1, mixing.frequency_2
-        w1, w2 = 2.0 * math.pi * f1, 2.0 * math.pi * f2
-        x1, currents1 = self._solve_harmonic(w1, *self._drive((0, 1)))
-        x2, currents2 = self._solve_harmonic(w2, *self._drive((0, 2)))
-        bias = self._bias
-        source = self.system.second_order_source
-        zero = np.zeros(self.system.n_unknowns, dtype=np.complex128)
-        no_voltages = np.zeros(len(self._voltage_coils), dtype=np.complex128)
-        if f1 >= f2:
-            difference = 0.5 * source(bias, x1, np.conj(x2))
-        else:
-            difference = 0.5 * source(bias, x2, np.conj(x1))
-        products = {
-            'tone_1': (f1, (x1, currents1)), 'tone_2': (f2, (x2, currents2)),
-            'sum': (f1 + f2, -0.5 * source(bias, x1, x2)),
-            'difference': (abs(f1 - f2), -difference),
-            'harmonic_1': (2.0 * f1, -0.25 * source(bias, x1, x1)),
-            'harmonic_2': (2.0 * f2, -0.25 * source(bias, x2, x2)),
-            'dc': (0.0, -0.25 * (source(bias, x1, np.conj(x1)) + source(bias, x2, np.conj(x2))).real
-                   .astype(np.complex128)),
-        }
-        rows = []
-        for product in MIXING_PRODUCTS:
-            frequency, value = products[product]
-            if product in ('tone_1', 'tone_2'):
-                x, currents = value
-            else:
-                x, currents = self._solve_harmonic(2.0 * math.pi * frequency, value, zero, no_voltages)
-                self.n_mixing_solves += 1
-            node = self.system.node_values(x, mixing.node)
-            row = [product, frequency]
-            for quantity in MIXING_QUANTITIES:
-                row += [float(np.real(node[quantity])), float(np.imag(node[quantity]))]
-            for coil in self.coils:
-                voltage = self._coil_voltage(coil, x, 2.0 * math.pi * frequency)
-                row += [voltage.real, voltage.imag]
-                if coil.loop is not None:
-                    row += [float(currents[coil.loop].real), float(currents[coil.loop].imag)]
-            rows.append(row)
-        mixing.rows = rows
-        return rows
-
-    def mixing_columns(self) -> tuple:
-        """(columns, units) of a two_tone_mixing table."""
-        columns, units = ['product', 'frequency'], ['', 'Hz']
-        for quantity in MIXING_QUANTITIES:
-            columns += [f'{quantity}_re', f'{quantity}_im']
-            units += [PROBE_UNITS[quantity]] * 2
-        for coil in self.coils:
-            columns += [f'voltage_{coil.name}_re', f'voltage_{coil.name}_im']
-            units += ['V', 'V']
-            if coil.loop is not None:
-                columns += [f'current_{coil.name}_re', f'current_{coil.name}_im']
-                units += ['A', 'A']
-        return columns, units
+    def _mixing_values(self, x, point, tones) -> list:
+        values = self.system.node_values(x, point)
+        return [values[quantity] for quantity in self.mixing_quantities]
 
     # --- outputs -----------------------------------------------------------------------
     def _ensure_outputs(self) -> dict:

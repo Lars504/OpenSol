@@ -1,5 +1,5 @@
-"""Names, material arrays, probe units and fields of magnetostrictive_vibration_3d: shared by its definition and its
-solver (solver_vibration3d), free of solver imports (the definition loads without cupy)."""
+"""Names, material arrays, probe and mixing-table units and fields of magnetostrictive_vibration_3d: shared by its
+definition and its solver (solver_vibration3d), free of solver imports (the definition loads without cupy)."""
 from ...core.constants import FACES_3D
 from ...core.mirror import plane_signs_text
 from ...core.renderer import FieldInfo
@@ -11,6 +11,7 @@ MATERIAL_SCHEMA = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, 'mec
                    **{f'sigma_dc_{axis}{axis}': 0.0 for axis in _AXES}}
 PROBE_UNITS = {**{f'u_{axis}': 'm' for axis in _AXES}, **{f'velocity_{axis}': 'm/s' for axis in _AXES},
                **{f'B_{axis}': 'T' for axis in _AXES}}
+MIXING_UNITS = {name: unit for name, unit in PROBE_UNITS.items() if unit != 'm/s'}   # columns of the mixing table
 # stress component -> (Voigt row of the law, image parity: an off-diagonal ij flips across the planes normal to i or j)
 STRESS_ROWS = {'xx': (0, 'even'), 'yy': (1, 'even'), 'zz': (2, 'even'), 'yz': (3, 'axial_x'), 'xz': (4, 'axial_y'),
                'xy': (5, 'axial_z')}

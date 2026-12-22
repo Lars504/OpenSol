@@ -1439,10 +1439,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## magnetostrictive_vibration (MagnetostrictiveVibrationPhysics, `solver_vibration.py` + `vibration_system.py`)
 - Shared with the 3D type: `vibration_common.VibrationStudies` (bias Newton, K(omega), coil elimination, impedances,
-  eigenfrequencies, study hooks; written on x = [u (n_vector); A (n_potential)] of `self.system`, dimension-specific
-  parts as hooks) and `vibration_system.MagnetoelasticFields` / `tangent_blocks` (law evaluation and integrals over
-  `block_states(x)`).
-  Mixing and TONES live in `solver_vibration.py` only; a change to a hook needs both solvers.
+  eigenfrequencies, two-tone mixing, study hooks; written on x = [u (n_vector); A (n_potential)] of `self.system`,
+  dimension-specific parts as hooks) and `vibration_system.MagnetoelasticFields` / `tangent_blocks` (law evaluation
+  and integrals over `block_states(x)`, mixing sources over `nonlinear_states`). A change to a hook needs both solvers.
 - One self-contained monolithic (u, A) system on the window triangles (unknowns: u interleaved 2 n, then A n on one
   Lagrange map), not a coupling of the magnetic and solid types: the bias Newton, the harmonic operator and the
   mixing source all differentiate the SAME energy (magnetoelastic_law), so the bias tangent is the small-signal
@@ -1464,12 +1463,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Eigenfrequencies: ARPACK shift-invert on the mechanical free dofs only; each OPinv application solves the full
   (u, A) pencil with zero A rows (exact magnetic condensation), so the A part of a mode is (omega^2 - sigma) times
   that solve of M u. No eddy currents and no loss there (undamped modes about the bias).
-- Mixing: law.second_order is the raw bilinear third derivative; the solver applies 1/2 (sum, difference) and 1/4
-  (harmonics, dc). The difference product conjugates the LOWER tone (f1 >= f2: 1/2 R''[x1, x2*]) so the phasor is that
-  of |f1 - f2| either way (selftest magnetostrictive_rod_mixing_swap). Products are solved with every drive and held
-  value at 0: current-driven coils carry no product current, so their product voltages are open-circuit values;
-  voltage-driven coils are loops closed through their resistance and do carry it (table columns current_<coil>). At
-  omega = 0 (dc, or the difference of equal tones) `_solve_harmonic` takes their current as 0, also at R = 0.
+- Mixing (both types, signs and factors derived in the `vibration_common` header): law.second_order is the raw bilinear
+  third derivative; `solve_mixing` applies 1/2 (sum, difference) and 1/4 (harmonics, dc). The difference product
+  conjugates the LOWER tone (f1 >= f2: 1/2 R''[x1, x2*]) so the phasor is that of |f1 - f2| either way (selftest
+  magnetostrictive_rod_mixing_swap). Products are solved with every drive and held value at 0: current-driven coils
+  carry no product current, so their product voltages are open-circuit values; voltage-driven coils are loops closed
+  through their resistance and do carry it (table columns current_<coil>). At omega = 0 (dc, or the difference of equal
+  tones) `_solve_harmonic` takes their current as 0, also at R = 0.
 - Voltage-driven coils (`drive` 'voltage'; the bias is always `current_bias`): V = R I + j omega m (l . A), V, R and Z
   of the unfolded coil, so m multiplies l . A and never the load I l. The currents are eliminated on the factor of K
   (all right-hand sides in one `solve_host_block`; why no border: module header), so K, its CSR pattern and its
@@ -1509,14 +1509,20 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the layer's blocks in the mapped exterior itself (curl, vectors and weights: `_layer_block`), so the law, gauge,
   residual, tangent, harmonic parts and energy take them unchanged; `NedelecMagnetics3D._mapped` / `_layer_matrices` are
   not used, and a new pass over `system.elements` goes through `_blocks`, never `element_chunks_3d` alone (only
-  `flux_norm`, a Newton step size, does). External field: the AC 3D reduction with a bias lift (`_lift_bias`) and a
-  small-signal one (`_lift_ac`); modes and the static shown state have no lift, so a new reader of B in the layer picks
-  the lift of its state (`_flux_at`, `element_means(x, lift)`). `bias_energy` counts the reduced field in the layer
-  (`_layer_force`). A solid in or beyond the layer always raises.
-- Not built: two_tone_mixing (2D type), bem_exterior, periodic conditions, solid conductors
+  `flux_norm`, a Newton step size, does). External field: the AC 3D reduction with a bias lift (`_lift_bias`) and one
+  per small-signal tone (`_lift_ac`); modes and the static shown state have no lift, so a new reader of B in the layer
+  picks the lift of its state (`_flux_at`, `element_means(x, lift)`). `bias_energy` counts the reduced field in the
+  layer (`_layer_force`). A solid in or beyond the layer always raises.
+- Two-tone mixing: the 2D type's (section above). Small-signal drives are kept per `tone`: magnetic_field features of
+  different tones add up on a face (bias too), of one tone the later wins (the 2D type adds all); external fields are
+  one per tone, so a reader of B in an infinite-element layer takes `_small_signal_lift(tones)` of the tones that drove
+  its state: none for a product, which has no applied field. The source leaves the gauge term out (`PointStates.A`
+  None: it is linear in A).
+- Not built: bem_exterior, periodic conditions, solid conductors
   (validation: unknown feature type or study); curved elements (refused at build).
 - Self-tests: the 2D rod turned along z, driven and its modes (`selftests_vibration` theory), 48 quadratic tetrahedra;
-  the constant-H run has no insulation face, so the gauge term alone fixes A there.
+  the constant-H run has no insulation face, so the gauge term alone fixes A there. `magnetostrictive_rod_mixing_3d`:
+  the mixing table of a uniform state against the law's second-order terms (12 linear tetrahedra, per-tone drives).
   `magnetic_vibration_3d_infinite_elements`: the layer against magnetic_fields_ac_3d on one mesh (the same discrete
   magnetic system, so 1e-6; it needs both types to keep one rule, map and gauge).
 

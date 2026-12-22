@@ -32,12 +32,13 @@ from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, MAGNETIC_A
 from .definition_curie import IGNORED_CURIE
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_vibration import (_MATERIAL_PROPERTIES as _MATERIAL_PROPERTIES_2D, _PHASE_PARAM,
-                                   _SETTINGS as _SETTINGS_2D, COIL_DRIVE_PARAMS, _coil_result, _small_signal_params,
-                                   ignored_curve_issues, open_coil_issues)
+                                   _SETTINGS as _SETTINGS_2D, _TONE_PARAM, COIL_DRIVE_PARAMS, _coil_result,
+                                   _small_signal_params, ignored_curve_issues, open_coil_issues,
+                                   two_tone_mixing_feature)
 from .infinite_elements import (_CENTRE_NOTE, _MIRROR_REASON, _NEDELEC_DOFS_PER_ELEMENT, _entities, _external_field,
                                 _nedelec_issues, has_infinite_elements)
 from .materials import SATURATION_ARRAY
-from .vibration_common import MAGNETOSTRICTION_ARRAYS
+from .vibration_common import MAGNETOSTRICTION_ARRAYS, MIXING_PRODUCTS, TONES
 from .vibration_fields3d import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_UNITS, TYPE_NAME
 
 _TYPE_2D = 'magnetostrictive_vibration'
@@ -51,6 +52,7 @@ _ROW_ENTRIES = {1: 56.0, 2: 110.0}
 _LOCAL_DOFS = {1: 18, 2: 50}
 _CHUNK_ELEMENTS = 1000          # fem.assembly3d.CHUNK_ELEMENTS: elements per assembly block
 _NEWTON_GUESS = 5               # bias iterations
+_MIXING_SOLVES = 2 + len(MIXING_PRODUCTS)   # factorisations of a two_tone_mixing: both tones and every product
 
 # ---- settings ----
 _SHARED_SETTINGS = {param.name: param for param in _SETTINGS_2D}
@@ -91,7 +93,8 @@ def _triple(values, prefix, suffix='') -> tuple:
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
                            values['current_bias'], values['current'], values['phase'], drive=values['drive'],
-                           voltage=values['voltage'], resistance=values['resistance'], path=coil_path(values))
+                           voltage=values['voltage'], resistance=values['resistance'], path=coil_path(values),
+                           tone=values['tone'])
 
 
 def _validate_coil(vctx, physics_spec, feature_spec, values):
@@ -107,11 +110,11 @@ def _face_setter(kind):
 
 def _apply_magnetic_field(ctx, solver, feature_spec, values, selection):
     solver.set_boundary(ctx.boundary_faces(selection.entities), 'magnetic_field', _triple(values, 'H', '_bias'),
-                        _triple(values, 'H'), values['phase'])
+                        _triple(values, 'H'), values['phase'], values['tone'])
 
 
 def _apply_external_field(ctx, solver, feature_spec, values, selection):
-    solver.set_external_field(_triple(values, 'B', '_bias'), _triple(values, 'B'), values['phase'])
+    solver.set_external_field(_triple(values, 'B', '_bias'), _triple(values, 'B'), values['phase'], values['tone'])
 
 
 def _validate_external_field(vctx, physics_spec, feature_spec, values):
@@ -196,13 +199,14 @@ def _infinite_issues(vctx, physics_spec, feature_spec, values, path) -> list:
 
 def _infinite_memory(values, n_selected_cells, mesh):
     """Host bool masks of the layer, its inner region and outside (per element) and, an upper figure, the vectors of an
-    external field applied at infinity: bias lift and layer force (float64), small-signal lift (complex128) per Nedelec
-    dof. The layer's blocks are chunks of the assembly (24 rule points x 20 dofs: below a solid chunk)."""
+    external field applied at infinity: bias lift and layer force (float64), small-signal lift per tone
+    (complex128), per Nedelec dof. The layer's blocks are chunks of the assembly (24 rule points x 20 dofs: below a
+    solid chunk)."""
     elements = int(getattr(mesh, 'n_elements', 0))
     return MemoryEstimate.from_items(host_items=(
         ('infinite-element masks (host bool)', 3 * BOOL_BYTES * elements),
         ('infinite-element applied-field lifts and layer force (host)',
-         (2 * FLOAT64_BYTES + COMPLEX128_BYTES) * _NEDELEC_DOFS_PER_ELEMENT * elements)))
+         (2 * FLOAT64_BYTES + len(TONES) * COMPLEX128_BYTES) * _NEDELEC_DOFS_PER_ELEMENT * elements)))
 
 
 _INFINITE_ELEMENTS = infinite_elements_feature_type(
@@ -235,7 +239,7 @@ def _validate_mirror(vctx, physics_spec, feature_spec, values):
 
 def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
     solver.add_boundary_load(feature_spec.name, ctx.boundary_faces(selection.entities), _triple(values, 't', '_bias'),
-                             _triple(values, 't'), values['phase'])
+                             _triple(values, 't'), values['phase'], values['tone'])
 
 
 def _point(ctx, feature_spec, selection) -> tuple:
@@ -263,6 +267,11 @@ def _bias_probe_result(session, solver, probe, feature_spec, options):
     return {'kind': 'table', 'columns': ['quantity', 'value', 'unit'], 'units': ['', '', ''], 'rows': rows, **values}
 
 
+def _apply_mixing(ctx, solver, feature_spec, values, selection):
+    return solver.add_mixing(feature_spec.name, _point(ctx, feature_spec, selection), values['frequency_1'],
+                             values['frequency_2'])
+
+
 _FEATURES = (
     FeatureType('vibration_coil', 'Coil', 'source', 'domain', result_kind='xy',
                 params=(Param('axis', 'choice', 'z', label='Coil axis', choices=tuple(_AXES),
@@ -271,7 +280,7 @@ _FEATURES = (
                         Param('turns', 'int', 1, label='Turns', unit='1', min=1,
                               help='Stranded turns, spread over the winding; no eddy current flows in it.',
                               tip='Number of wire turns in the winding.'),
-                        *COIL_DRIVE_PARAMS, _PHASE_PARAM, *coil_path_params()),
+                        *COIL_DRIVE_PARAMS, _PHASE_PARAM, _TONE_PARAM, *coil_path_params()),
                 summary='A stranded winding with a DC bias current and a small AC part driven by a current or a '
                         'voltage.',
                 description='Winding objects closed around a hole in every section normal to the axis inside the '
@@ -302,17 +311,19 @@ _FEATURES = (
                 apply=_face_setter('perfect_magnetic_conductor'), grids=_GRIDS),
     FeatureType('magnetic_field', 'Applied magnetic field', 'boundary_condition', 'boundary', allow_interior=False,
                 params=_small_signal_params(tuple((f'H_{axis}', 'A/m', f'H {axis}') for axis in _AXES),
-                                            'tangential field H') + (_PHASE_PARAM,),
+                                            'tangential field H') + (_PHASE_PARAM, _TONE_PARAM),
                 summary='Applies a tangential magnetic field on outer faces.',
                 description='Natural load n x H = n x H_applied on the selected outer faces (only the tangential '
-                            'component acts); not on a mirror plane.',
+                            'component acts); not on a mirror plane. Features of different `tone` add up on a shared '
+                            'face, bias included; of one tone the last one wins there.',
                 apply=_apply_magnetic_field, grids=_GRIDS),
     FeatureType('external_field', 'External magnetic field', 'domain_condition', 'domain', max_entities=1,
                 params=_small_signal_params(tuple((f'B_{axis}', 'T', f'B {axis}') for axis in _AXES),
-                                            'uniform applied flux density') + (_PHASE_PARAM,),
+                                            'uniform applied flux density') + (_PHASE_PARAM, _TONE_PARAM),
                 summary='Applies a uniform magnetic field, held at the domain faces.',
-                description="Uniform applied flux density, bias and small signal, selection 'all' only, one per "
-                            'physics: every insulation face holds n x A0, A0 = B x (r - c) / 2, c the window centre. '
+                description="Uniform applied flux density, bias and small signal, selection 'all' only, one per `tone` "
+                            '(they add up, bias included): every insulation face holds n x A0, A0 = B x (r - c) / 2, '
+                            'c the window centre. '
                             'Beside mirror planes both parts must fit each plane: normal to a symmetry plane, along an '
                             'antisymmetry plane. Beside infinite_elements the field is applied at infinity instead (c '
                             'the layer centre), so the solid distorts it as in open space.',
@@ -345,7 +356,7 @@ _FEATURES = (
                 apply=_mirror_setter(-1), validate=_validate_mirror, grids=_GRIDS),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
                 params=_small_signal_params(tuple((f't_{axis}', 'Pa', f'Traction {axis}') for axis in _AXES),
-                                            'traction') + (_PHASE_PARAM,),
+                                            'traction') + (_PHASE_PARAM, _TONE_PARAM),
                 summary='Applies a static and a small-signal force per area on faces of the solid.',
                 description='Traction t [Pa] on the selected outer or object faces; every one must bound a solid '
                             'element (youngs_modulus > 0).',
@@ -363,6 +374,7 @@ _FEATURES = (
                 description="Result 'table' [quantity, value, unit] of u_x, u_y, u_z (NaN off the solid), B_x, B_y, "
                             'B_z of the bias (extras by name).',
                 apply=_apply_bias_probe, result=_bias_probe_result, validate=validate_points_inside, grids=_GRIDS),
+    two_tone_mixing_feature(_apply_mixing, 'u_x, u_y, u_z (NaN off the solid), B_x, B_y, B_z', _GRIDS),
     resonance_table_feature(_GRIDS),
 )
 
@@ -376,8 +388,24 @@ def _unheld_axes(vctx, physics_spec) -> list:
     return [axis for axis in _AXES if axis not in held]
 
 
+def _tone(feature) -> str:
+    return str(feature.params.get('tone', TONES[0])) if isinstance(feature.params, dict) else TONES[0]
+
+
+def _face_conflicts(vctx, physics_spec, path) -> list:
+    """face_conflicts among the features that replace each other: magnetic_field features of different tones add up."""
+    fields = [feature for feature in physics_spec.features if feature.enabled and feature.type == 'magnetic_field']
+    issues = []
+    for tone in dict.fromkeys(map(_tone, fields)) or (TONES[0],):
+        kept = [feature for feature in physics_spec.features
+                if feature.type != 'magnetic_field' or _tone(feature) == tone]
+        issues += [issue for issue in face_conflicts(vctx, replace(physics_spec, features=kept),
+                                                     NEDELEC_FACE_FEATURES, path) if issue not in issues]
+    return issues
+
+
 def _validate(vctx, physics_spec, settings_values):
-    """Supports (every axis in an eigenfrequency study), mirror planes, one external field, face conflicts,
+    """Supports (every axis in an eigenfrequency study), mirror planes, one external field per tone, face conflicts,
     ignored B-H tables, the solver node and the size on a host factor."""
     path = ('physics', physics_spec.name)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
@@ -390,11 +418,13 @@ def _validate(vctx, physics_spec, settings_values):
                                            'body, a mode at 0 Hz about a bias that is not unique. Add a fixed face, or '
                                            'rollers / mirror planes on outer faces normal to every axis (a free part '
                                            'is solved from its mirror planes)'))
-    external = [feature for feature in enabled if feature.type == 'external_field']
-    if len(external) > 1:
-        issues.append(Issue('error', feature_path(physics_spec, external[1]),
-                            f'{len(external)} external_field features: at most one per physics'))
-    issues.extend(face_conflicts(vctx, physics_spec, NEDELEC_FACE_FEATURES, path))
+    tones = {}   # tone -> the external_field that has it
+    for feature in enabled:
+        if feature.type == 'external_field' and tones.setdefault(_tone(feature), feature) is not feature:
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                f"external_field '{feature.name}' has tone '{_tone(feature)}' like "
+                                f"'{tones[_tone(feature)].name}': at most one external field per tone"))
+    issues.extend(_face_conflicts(vctx, physics_spec, path))
     issues.extend(ignored_curve_issues(vctx, physics_spec, TYPE_NAME))
     resolved = (vctx.solvers(physics_spec) or {}).get('linear')
     if resolved is not None and resolved.values.get('back_end') == 'cusolver_qr':
@@ -441,6 +471,13 @@ def _voltage_driven_coils(context) -> int:
                and feature.params.get('drive') == 'voltage' for feature in context.physics_spec.features)
 
 
+def _mixings(context) -> int:
+    """two_tone_mixing features this study solves (stationary only)."""
+    if context.study.type != STATIONARY_STUDY:
+        return 0
+    return sum(feature.enabled and feature.type == 'two_tone_mixing' for feature in context.physics_spec.features)
+
+
 def _eigen_basis(unknowns, context) -> tuple:
     """(modes, Lanczos vectors) of an eigenfrequency study."""
     modes = int(context.count('eigenpairs', 1) or 1)
@@ -463,7 +500,11 @@ def _memory_estimate(settings_values, mesh, context):
              ('magnetostrictive_vibration_3d: assembly blocks of one element chunk (host)',
               10 * local * local * FLOAT64_BYTES * min(_CHUNK_ELEMENTS, int(mesh.n_elements))),
              ('magnetostrictive_vibration_3d: dof maps and vectors (host)',
-              2 * local * INT64_BYTES * int(mesh.n_elements) + 8 * COMPLEX128_BYTES * unknowns))
+              2 * local * INT64_BYTES * int(mesh.n_elements)
+              + (8 + 3 * (len(TONES) - 1)) * COMPLEX128_BYTES * unknowns))   # held, load, traction per tone
+    if _mixings(context):   # two tones, six bilinear sources, their five loads, solution, right-hand side
+        built += (('magnetostrictive_vibration_3d: two-tone mixing states and sources (host)',
+                   (2 + 6 + len(MIXING_PRODUCTS) + 2) * COMPLEX128_BYTES * unknowns),)
     if columns:   # block, its solver copy, solutions
         built += (('magnetostrictive_vibration_3d: voltage-driven coil solves (host)',
                    3 * (1 + columns) * COMPLEX128_BYTES * unknowns),)
@@ -484,8 +525,8 @@ def _memory_estimate(settings_values, mesh, context):
 
 def _time_estimate(settings_values, mesh, context):
     """Assembly of the bias iterations (host numpy over the element chunks) and the factors and solves of the bias and
-    of every frequency (with blocked_impedance two each) or of the eigen solve (one real factor);
-    post-processing is not estimated."""
+    of every frequency (with blocked_impedance two each), of the two tones and five products of each two_tone_mixing
+    or of the eigen solve (one real factor); post-processing is not estimated."""
     order = element_order(settings_values)
     unknowns = float(_unknowns(settings_values, mesh))
     eigen = context.study.type == EIGENFREQUENCY_STUDY
@@ -493,7 +534,9 @@ def _time_estimate(settings_values, mesh, context):
         frequencies = float(context.count('harmonic_points', 1) or 1)
     else:
         frequencies = 1.0 if settings_values.get('frequency', 0.0) else 0.0
-    factors = _NEWTON_GUESS + frequencies * (2.0 if settings_values.get('blocked_impedance', True) else 1.0)
+    mixings = _mixings(context)
+    factors = (_NEWTON_GUESS + frequencies * (2.0 if settings_values.get('blocked_impedance', True) else 1.0)
+               + float(_MIXING_SOLVES * mixings))
     solves, columns = factors, _voltage_driven_coils(context)
     if eigen:
         modes, basis = _eigen_basis(int(unknowns), context)
@@ -505,7 +548,8 @@ def _time_estimate(settings_values, mesh, context):
     stream = local * local * 9 * points * FLOAT64_BYTES * int(mesh.n_elements)
     # (an infinite-element layer's elements, 20 x 20 x 3 x 24, stay below that figure)
     assembly = te.TimeEstimate((te.TimeItem(
-        'magnetostrictive_vibration_3d: element assembly of the bias iterations', 'solve', _NEWTON_GUESS + 1.0,
+        'magnetostrictive_vibration_3d: element assembly of the bias iterations', 'solve',
+        _NEWTON_GUESS + 1.0 + mixings,   # a pass of the mixing sources at the figure of a tangent pass
         'guess', (te.HostStream(stream), te.PythonCalls(100 * np.ceil(int(mesh.n_elements) / _CHUNK_ELEMENTS)))),),
         not_estimated=('element fields and law means of the shown state',) + (
             ('coordinate map of the infinite-element layer at its rule points (every assembly pass)',)
@@ -528,24 +572,24 @@ MAGNETOSTRICTIVE_VIBRATION_3D = PhysicsType(
     default_instance_name='magnetostrictive',
     group='electrical',
     summary='Small vibrations of a magnetostrictive part about a DC magnetic bias in 3D: frequency response, coil '
-            'impedance with its motional part and bias-dependent resonances (Delta-E effect).',
+            'impedance with its motional part, bias-dependent resonances (Delta-E effect) and two-tone mixing.',
     description='One monolithic system of the displacement u (P1 / P2) and the magnetic vector potential A (edge '
                 'elements, degree 1 / 2) on tetrahedra, coupled through the magneto-elastic energy of '
                 f'{_TYPE_2D} (magnetoelastic_law.py: isotropic or cubic magnetostriction along the model axes with '
                 'tanh saturation and the Villari effect; linear materials where magnetostriction is 0). Elements '
                 'without youngs_modulus (air, coils) carry A only. Stationary: Newton on the static coupled bias (DC '
                 'coil currents, applied fields, tractions), then (frequency > 0) the linearised response at frequency '
-                'with eddy currents j omega sigma A, inertia, the mechanical loss factor and Rayleigh damping. '
+                'with eddy currents j omega sigma A, inertia, the mechanical loss factor and Rayleigh damping, and '
+                'two_tone_mixing products. '
                 'frequency_response: one coupled solve per frequency (coil impedance, blocked and motional impedance, '
                 'probes). eigenfrequency: the undamped coupled modes nearest target_frequency about the bias, with the '
                 'magnetic dofs condensed exactly: no eddy currents, no loss factor or Rayleigh damping, every drive 0 '
                 'and every coil open, also a voltage-driven one (run a frequency_response for damped or closed-coil '
                 'resonances). With mirror planes only the modes that mirror there (u_n = 0) are found; every axis '
                 'needs a hold. Shown modes have peak |u| = 1 m. Outer faces are magnetic insulation unless a feature '
-                'sets them; an infinite_elements layer makes them open space (bias, response and modes). Only in the '
-                f'2D type ({_TYPE_2D}): two-tone mixing. Not here either: a boundary element exterior, periodic or '
-                'sector conditions, solid conductors, geometric nonlinearity, Maxwell stress in air, magnetic '
-                'hysteresis.',
+                'sets them; an infinite_elements layer makes them open space (bias, response, modes and mixing '
+                'products). Not here: a boundary element exterior, periodic or sector conditions, solid conductors, '
+                'geometric nonlinearity, Maxwell stress in air, magnetic hysteresis.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

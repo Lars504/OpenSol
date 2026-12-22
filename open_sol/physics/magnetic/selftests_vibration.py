@@ -202,18 +202,17 @@ def _law():
     return magnetostrictive_law(_YOUNGS, _POISSON, _MU_R, _SATURATION, magnetostriction=_LAMBDA)
 
 
-def _bias_tangents(mode, bias):
-    """(C22, g, N) of the law at the uniaxial bias: constant_b B = (0, bias, 0) with sigma_yy = 0 (g = dsigma_yy /
-    dB_y, N = dH_y / dB_y); constant_h H_x = bias with sigma_yy = 0, B = (b, 0, 0) by Newton (g = dsigma_yy / dB_x,
-    N = dH_x / dB_x). Strain (0, e, 0, 0, 0, 0): the x rollers and plane strain / zero hoop strain."""
+def _bias_state(mode, bias):
+    """(law, eps (1, 6), B (1, 3)) at the uniaxial bias: constant_b B = (0, bias, 0) with sigma_yy = 0; constant_h H_x =
+    bias with sigma_yy = 0, B = (b, 0, 0) by Newton. Strain (0, e, 0, 0, 0, 0): the x rollers and plane strain / zero
+    hoop strain."""
     law = _law()
     eps = np.zeros((1, 6))
     if mode == 'constant_b':
         flux = np.array([[0.0, float(bias), 0.0]])
         stiffness = law.tangents(eps, flux)[0]
         eps[0, 1] = -float(law.stress(eps, flux)[0, 1]) / float(stiffness[0, 1, 1])   # sigma linear in eps
-        C, G, N = law.tangents(eps, flux)
-        return float(C[0, 1, 1]), float(G[0, 1, 1]), float(N[0, 1, 1])
+        return law, eps, flux
     flux = np.array([[MU0 * _MU_R * float(bias), 0.0, 0.0]])
     for _ in range(100):
         C, G, N = law.tangents(eps, flux)
@@ -224,8 +223,16 @@ def _bias_tangents(mode, bias):
         flux[0, 0] += step[1]
         if abs(step[0]) <= 1e-15 * max(abs(eps[0, 1]), 1e-30) and abs(step[1]) <= 1e-15 * abs(flux[0, 0]):
             break
+    return law, eps, flux
+
+
+def _bias_tangents(mode, bias):
+    """(C22, g, N) of the law at _bias_state: constant_b g = dsigma_yy / dB_y, N = dH_y / dB_y; constant_h g = dsigma_yy
+    / dB_x, N = dH_x / dB_x."""
+    law, eps, flux = _bias_state(mode, bias)
     C, G, N = law.tangents(eps, flux)
-    return float(C[0, 1, 1]), float(G[0, 1, 0]), float(N[0, 0, 0])
+    axis = 1 if mode == 'constant_b' else 0
+    return float(C[0, 1, 1]), float(G[0, 1, axis]), float(N[0, axis, axis])
 
 
 def _modulus(mode, bias, loss=0.0):
