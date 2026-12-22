@@ -276,8 +276,8 @@ def _mirror_issues(vctx, path, structure_spec, currents_spec, magnetic_spec, flu
             continue
         for face in sorted(_faces(vctx, feature)):
             if drawn and face not in held:
-                issues.append(Issue('warning', path, f"'{structure_spec.name}' has the mirror plane '{feature.name}' on "
-                                                     f"{face}: whether the force is mirrored there is not checked, as "
+                issues.append(Issue('warning', path, f"'{structure_spec.name}' has the mirror plane '{feature.name}' "
+                                                     f"on {face}: whether the force is mirrored there is not checked, as "
                                                      f"{', '.join(drawn)} may touch that face. A current along the "
                                                      'plane needs B normal to it, a current across it B in the plane '
                                                      '(antisymmetry: the other way round)'))
