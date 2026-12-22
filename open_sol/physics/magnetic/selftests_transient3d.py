@@ -4,8 +4,9 @@ switched onto a DC source through a resistor by an external circuit (the backwar
 identity and inductance of a static coil against magnetic_fields_ac_3d (cpu / gpu), the sine steady state of the slab
 against magnetic_fields_ac_3d, a saturating block in a uniform applied field against the J_s curve and a bh_curve, the
 Newton tangent of the curves by finite differences, and a solid conductor bar (resistance, voltage and current
-drives), and the slab step with periodic side faces (the tie reduction and the cell count). Specs built fresh;
-registered by definition_transient3d."""
+drives), the slab step with periodic side faces (the tie reduction and the cell count), and open space by a BEM
+exterior (the static coil of magnetic_fields_ac_3d, a saturating conducting cube without any air drawn). Specs built
+fresh; registered by definition_transient3d."""
 import math
 
 import numpy as np
@@ -16,7 +17,8 @@ from ...model.selftest_helpers import SubChecks, last_value, relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
 from .selftests_3d import _box
-from .selftests_ac_fem3d import _COIL_CURRENT, COARSE_COIL_CELL, _coil_spec, _slab_spec
+from .selftests_ac_fem3d import (_COIL_CURRENT, _OPEN_FIELD, _OPEN_FREQUENCY, _OPEN_SIGMA, COARSE_COIL_CELL, _coil_spec,
+                                 _open_cube_spec, _slab_spec)
 
 TRANSIENT_3D_TYPE_NAME = 'magnetic_fields_transient_3d'   # = definition_transient3d.MAGNETIC_TRANSIENT_3D_TYPE_NAME
 _MAGNETIC = 'magnetic'
@@ -255,6 +257,76 @@ def _check_energy(results_by_name):
     return checks.result(flux_linkages=linkages, ac_inductance=ac_inductance)
 
 
+# ---- magnetic_transient_3d_bem_exterior ----
+# Coil: without a conductor one step at constant current is the static field of magnetic_fields_ac_3d on the same mesh,
+# the open space included.
+# Cube: the eighth of magnetic_ac_3d_bem_exterior (exterior on the cube's own faces, both plane signs) conducting and
+# weakly saturating in B0 sin(2 pi f t) at infinity, up to the crest, where dA/dt = 0 (the diffusion time is 1e-3 of a
+# period). To first order in the susceptibility the magnetisation J is uniform and the demagnetising factor at the
+# centre 1/3: mu0 H = B0 - J / 3, J = J_s a H / (1 + a H), B = B0 + 2 J / 3. A closed window would read B0 (6 % less), a
+# linear cube B0 + 0.125 B0.
+_OPEN_PERMEABILITY, _OPEN_POLARIZATION = 1.2, 2e-4   # mu_dc, J_s [T]: J is half its linear value at the crest
+_OPEN_STEPS = 8                        # BDF2 steps up to the crest (a quarter period)
+_OPEN_CENTRE_TOLERANCE = 3e-3          # of B0 + 2 J / 3 (as the linear cube of the AC case; uncalibrated)
+_OPEN_BALANCE_TOLERANCE = 1e-7         # |energy_balance_error| / input_energy at Newton tolerance 1e-10 (uncalibrated)
+_BALANCE_VALUE, _INPUT_VALUE = 'balance_error', 'E_in'
+
+
+def _open_coil(spec, title):
+    spec.title = title
+    spec.physics[0].features.append(FeatureSpec('open', 'bem_exterior', []))
+    return spec
+
+
+def _open_saturating_cube():
+    """The cube of selftests_ac_fem3d as a transient model (quadratic elements, Newton)."""
+    spec = _open_cube_spec('quadratic', {'mu_dc': _OPEN_PERMEABILITY, 'saturation_polarization': _OPEN_POLARIZATION,
+                                         'sigma_dc': _OPEN_SIGMA})
+    spec.title = '3D transient eighth of a saturating conducting cube in open space (BEM exterior on its faces)'
+    step = 0.25 / _OPEN_FREQUENCY / _OPEN_STEPS
+    physics = spec.physics[0]
+    physics.type = TRANSIENT_3D_TYPE_NAME
+    physics.settings = {'time_step': step, 'time_scheme': 'bdf2', 'discretization': 'quadratic',
+                        'nonlinear_tolerance': 1e-10, 'gauge_regularization': _QUIET_GAUGE}
+    applied = next(feature for feature in physics.features if feature.type == 'external_field')
+    applied.params.update({'waveform': 'sine', 'frequency': _OPEN_FREQUENCY, 'phase': 0.0})
+    spec.study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': step * _OPEN_STEPS})
+    spec.derived_values = [_scalar_value(_BALANCE_VALUE, 'energy_balance_error'),
+                           _scalar_value(_INPUT_VALUE, 'input_energy'), _scalar_value(_ENERGY_VALUE, 'energy'),
+                           _scalar_value(_ENERGY_SCALAR, 'eddy_energy')]
+    return spec
+
+
+def _open_runs():
+    return {'ac': _open_coil(_coil_spec('linear'), '3D coil in open space (BEM exterior, AC)'),
+            'coil': _open_coil(_transient_coil_spec('linear'), '3D transient coil in open space (BEM exterior)'),
+            'cube': _open_saturating_cube()}
+
+
+def _check_open(results_by_name):
+    """coil: L = lambda / I against magnetic_fields_ac_3d and energy = I lambda / 2 (the outside energy included); cube:
+    centre |B| at the crest against B0 + 2 J / 3 and the energy balance of the run."""
+    checks = SubChecks()
+    linkage = float(results_by_name['coil'].result(_MAGNETIC, 'coil')['flux_linkage'])
+    checks.add_relative('coil_inductance', linkage / _COIL_CURRENT,
+                        results_by_name['ac'].result(_MAGNETIC, 'coil')['inductance'], _AC_TOLERANCE)
+    checks.add_relative('coil_energy_identity', _derived(results_by_name['coil'], _ENERGY_VALUE),
+                        0.5 * _COIL_CURRENT * linkage, _IDENTITY_TOLERANCE)
+    polarization, slope = 0.0, (_OPEN_PERMEABILITY - 1.0) / _OPEN_POLARIZATION   # J [T], a / mu0 [1/T]
+    for _ in range(40):   # contraction by at most (mu_dc - 1) / 3
+        field = _OPEN_FIELD - polarization / 3.0   # mu0 H [T]
+        polarization = _OPEN_POLARIZATION * slope * field / (1.0 + slope * field)
+    cube = results_by_name['cube']
+    _, centre = _series(cube, 'centre_B')
+    checks.add_relative('cube_centre_B', centre[-1], _OPEN_FIELD + 2.0 * polarization / 3.0, _OPEN_CENTRE_TOLERANCE,
+                        steps=int(centre.size))
+    supplied = _derived(cube, _INPUT_VALUE)
+    checks.add_error('cube_energy_balance', abs(_derived(cube, _BALANCE_VALUE)) / abs(supplied),
+                     _OPEN_BALANCE_TOLERANCE, input_energy=supplied, energy=_derived(cube, _ENERGY_VALUE),
+                     eddy_energy=_derived(cube, _ENERGY_SCALAR))
+    return checks.result()
+
+
 # ---- magnetic_transient_3d_slab_steady_state ----
 _SINE_FREQUENCY = 1e3                  # Hz (the AC slab case: skin depth 2.09 mm)
 _SINE_STEP = 1e-5                      # s: 100 steps per period
@@ -461,6 +533,19 @@ TRANSIENT_3D_SELFTEST_CASES = (
                      f'L = lambda / I against magnetic_fields_ac_3d on the same mesh ({_AC_TOLERANCE:g}), the gpu '
                      f'run against the cpu one ({_BACKEND_TOLERANCE:g}, skipped without a GPU).'),
         specs=_energy_runs, check=_check_energy, backends=('cpu', 'gpu')),
+    SelfTestCase(
+        name='magnetic_transient_3d_bem_exterior',
+        label='Magnetic fields transient 3D: open space by a BEM exterior',
+        description=('bem_exterior on every free window face. The magnetic_ac_3d_coil_inductance coil (linear edge '
+                     f'elements, {COARSE_COIL_CELL * 1e6:g} um Kuhn cubes), one backward-Euler step at constant '
+                     'current: L = lambda / I against magnetic_fields_ac_3d with the same exterior '
+                     f'({_AC_TOLERANCE:g}), energy (with the open space) = I lambda / 2 ({_IDENTITY_TOLERANCE:g}). An '
+                     f'eighth of a conducting cube (mu_dc {_OPEN_PERMEABILITY:g}, saturation_polarization '
+                     f'{_OPEN_POLARIZATION:g} T, the exterior on its own faces) in a sine field applied at infinity, '
+                     f'quadratic, {_OPEN_STEPS} BDF2 steps up to the crest {_OPEN_FIELD:g} T: centre B against '
+                     f'B0 + 2 J / 3 (demagnetising factor 1/3, {_OPEN_CENTRE_TOLERANCE:g}), energy_balance_error below '
+                     f'{_OPEN_BALANCE_TOLERANCE:g} of input_energy. Tolerances uncalibrated.'),
+        specs=_open_runs, check=_check_open),
     SelfTestCase(
         name='magnetic_transient_3d_slab_steady_state',
         label='Magnetic fields transient 3D: sine steady state of a slab against the AC solver',

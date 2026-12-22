@@ -1,10 +1,11 @@
 """The 'bem_exterior' features of magnetostatics (planar, triangles: BEM_EXTERIOR_2D), magnetic_fields_ac and
 magnetic_fields_transient (the same, closed at a return distance: BEM_EXTERIOR_AC_2D, BEM_EXTERIOR_TRANSIENT_2D),
-magnetostatics_3d (tetrahedra: BEM_EXTERIOR_3D) and magnetic_fields_ac_3d (tetrahedra: BEM_EXTERIOR_AC_3D): open space
-(air) beyond the selected window faces without an air mesh, by the FEM-BEM exterior of fem.bem_coupling (solver side
-set_bem_exterior of MagneticFEMPhysics / MagneticACFEMPhysics / MagneticTransientFEMPhysics / MagneticFEMPhysics3D /
-MagneticACFEMPhysics3D), over the shared parts of
-model.definition_bem_exterior: texts, application, face rules and estimates. Imports no cupy at module level."""
+magnetostatics_3d (tetrahedra: BEM_EXTERIOR_3D), magnetic_fields_ac_3d (tetrahedra: BEM_EXTERIOR_AC_3D) and
+magnetic_fields_transient_3d (tetrahedra: BEM_EXTERIOR_TRANSIENT_3D): open space (air) beyond the selected window faces
+without an air mesh, by the FEM-BEM exterior of fem.bem_coupling (solver side set_bem_exterior of MagneticFEMPhysics /
+MagneticACFEMPhysics / MagneticTransientFEMPhysics / MagneticFEMPhysics3D / MagneticACFEMPhysics3D /
+MagneticTransientFEMPhysics3D), over the shared parts of model.definition_bem_exterior: texts, application, face rules
+and estimates. Imports no cupy at module level."""
 import math
 
 from ...core import time_estimate as te
@@ -21,7 +22,7 @@ from .definition_winding_capacitance import WINDING_CAPACITANCE_FEATURE, WINDING
 from .displacement import DISPLACEMENT_SETTING
 
 _NATURAL_PLANE = 'perfect_magnetic_conductor'   # the field crosses it at right angles, no mirror plane by itself
-# the face conditions of all five types (antisymmetry: magnetic_fields_ac_3d only; the last two: that and
+# the face conditions of all types (antisymmetry: the edge-element types only; the last two: these and
 # magnetic_fields_transient)
 _FACE_FEATURES = ('magnetic_insulation', 'symmetry', 'antisymmetry', _NATURAL_PLANE, 'magnetic_field')
 
@@ -209,7 +210,7 @@ def _transient_issues(vctx, physics_spec, feature_spec, values):
 
 
 def _ac3d_issues(vctx, physics_spec, feature_spec, values):
-    """_harmonic_issues plus the rules of the edge-element type: the planes outside the exterior carry no applied
+    """_harmonic_issues plus the rules of the edge-element types: the planes outside the exterior carry no applied
     tangential H, an external field crosses a perfect_magnetic_conductor plane at right angles, no winding capacitance
     (solid-conductor terminals: definition_ac3d.validate_solid_conductor; layers that reach the exterior faces, coils
     whose T runs along them, conductors moving through them: the build)."""
@@ -258,14 +259,14 @@ def _transient_memory(values, n_selected_cells, mesh, context):
     return exterior_memory(faces, planes, mesh, 1)
 
 
-def exterior_trace_dofs(mesh, context) -> float:
-    """Guessed nodes on the exterior faces of a linear-element physics (0 without the feature): its dense block has
-    their square of entries (magnetic_fields_transient: the work per step beside exterior_build_time)."""
+def exterior_trace_dofs(mesh, context, order=1) -> float:
+    """Guessed trace dofs on the exterior faces at element order `order` (0 without the feature): the dense block has
+    their square of entries (the transient types: the work per step beside exterior_build_time)."""
     features = enabled_exterior(context.physics_spec)
     if not features or mesh.kind not in _ELEMENT_MESHES:
         return 0.0
     faces, planes = exterior_faces(context.spec, context.physics_spec, features[0])
-    return float(exterior_sizes(faces, planes, mesh, 1)[1])
+    return float(exterior_sizes(faces, planes, mesh, order)[1])
 
 
 def exterior_build_time(settings_values, mesh, context, shapes, complex_operator=False, order=None):
@@ -400,6 +401,31 @@ _DESCRIPTION_AC_3D = (
     'between), moving conductors that would run through them. Not with displacement_current, magnetic_field, '
     'infinite_elements, periodic conditions, winding capacitances or a thin_layer / impedance_boundary on an outer '
     'face; one per physics. Fields are shown in the drawn window only.')
+_DESCRIPTION_TRANSIENT_3D = (
+    'FEM-BEM coupling (fem.bem_coupling), tetrahedra only: beyond the selected outer faces lies unbounded quasi-static '
+    'air (mu_r = 1, no current, no radiation), mu0 H = B0(t) - grad u with one scalar u per node (quadratic elements: '
+    'and edge midpoint) of those faces, solved exactly by boundary elements (piecewise linear u). Tangential H and '
+    'normal B are continuous at every step end: u joins the edge-element system as extra unknowns with one dense real '
+    'block that is constant in time and built once per geometry (8 n^2 bytes, refused beyond max_boundary_dofs or the '
+    'free host memory). The step operator stays symmetric (LDL^T; LU with moving conductors); a factor kept between '
+    'steps or Newton iterations is reused as without the exterior, by GMRES instead of CG. Every new factorisation '
+    'also factorises the dense block (n^3 / 3 flops). None selected: every outer face without another face feature '
+    'that is no model mirror plane. An alternative to infinite_elements without a layer to mesh: the faces may lie '
+    'directly on conductors, permanent magnets and linear, saturating or hysteretic iron. No current crosses them: '
+    'eddy currents turn there, solid_conductor terminals lie on the other faces. The outer faces left out are infinite '
+    'planes by images, at most one per axis: magnetic_insulation / antisymmetry (B along the plane, also a face '
+    'without a feature) or perfect_magnetic_conductor / symmetry (B normal to it). Coils (current, voltage or '
+    'circuit): the coil field T (winding and hole) must not run along an exterior face: keep the side of a winding one '
+    'element layer inside, its ends may be flush (build error otherwise); no coil terminals on an exterior face. '
+    'external_field is applied at infinity with its waveform and no face is held: it must run along an insulation '
+    'plane and cross a symmetry / perfect magnetic conductor plane at right angles. Energy: energy includes the field '
+    'outside (with external_field the energy of the scattered field there), input_energy the work of the applied '
+    'field on it; the bookkeeping stays exact (energy_balance_error). force_calculation: a body on an exterior face '
+    'takes the stress of the air just outside it. moving_conductor: inside the window, or moving along an exterior '
+    'face, not through it. Not on the exterior faces: edges of an interior thin_layer, impedance_boundary conductors '
+    '(one element layer of air between). Not with a sliding_interface, displacement_current, magnetic_field, '
+    'infinite_elements, periodic conditions or a thin_layer / impedance_boundary on an outer face; one per physics. '
+    'Fields are shown in the drawn window only.')
 
 
 _AC_SUMMARY = ('Open space around the model without meshing the air: the alternating magnetic field leaves the '
@@ -436,7 +462,10 @@ BEM_EXTERIOR_TRANSIENT_2D = _feature_type(TRIANGLE_MESH, _DESCRIPTION_TRANSIENT_
                                           (RETURN_DISTANCE_PARAM,), _transient_issues, _transient_memory)
 BEM_EXTERIOR_3D = _feature_type(TETRAHEDRON_MESH, _DESCRIPTION_3D)
 BEM_EXTERIOR_AC_3D = _feature_type(TETRAHEDRON_MESH, _DESCRIPTION_AC_3D, _AC_SUMMARY, (), _ac3d_issues, _ac_memory)
+# (a sliding_interface beside it: definition_sliding3d's validation)
+BEM_EXTERIOR_TRANSIENT_3D = _feature_type(TETRAHEDRON_MESH, _DESCRIPTION_TRANSIENT_3D, _TRANSIENT_SUMMARY, (),
+                                          _ac3d_issues)
 
 __all__ = ('BEM_EXTERIOR_2D', 'BEM_EXTERIOR_3D', 'BEM_EXTERIOR_AC_2D', 'BEM_EXTERIOR_AC_3D', 'BEM_EXTERIOR_FEATURE',
-           'BEM_EXTERIOR_TRANSIENT_2D', 'enabled_exterior', 'exterior_build_time', 'exterior_faces',
-           'exterior_solve_text', 'exterior_trace_dofs')
+           'BEM_EXTERIOR_TRANSIENT_2D', 'BEM_EXTERIOR_TRANSIENT_3D', 'enabled_exterior', 'exterior_build_time',
+           'exterior_faces', 'exterior_solve_text', 'exterior_trace_dofs')

@@ -1,7 +1,8 @@
-"""Unbounded air beyond window faces of the edge-element A formulation (magnetic_fields_ac_3d, feature bem_exterior):
-EdgeExterior3D holds the dense Laplace block of fem.bem_coupling on the scalar trace unknowns of those faces, its real
-coupling to the Nedelec dofs (fem.bem_coupling.edge_flux_matrix), the symmetric border it adds to the eliminated
-operator, the applied field's right-hand side and the energy outside. Host numpy; scipy inside the functions."""
+"""Unbounded air beyond window faces of the edge-element A formulation (magnetic_fields_ac_3d and
+magnetic_fields_transient_3d, feature bem_exterior): EdgeExterior3D holds the dense Laplace block of fem.bem_coupling on
+the scalar trace unknowns of those faces, its real coupling to the Nedelec dofs (fem.bem_coupling.edge_flux_matrix), the
+symmetric border it adds to the eliminated operator, the applied field's right-hand side and the energy outside (complex
+peak phasors, or real instantaneous values: dtype). Host numpy; scipy inside the functions."""
 # Derivation (n out of the window, Gamma = the exterior faces, peak phasors). Outside there is no current:
 #     mu0 H = B0 - grad u,   u -> 0 at infinity (u = mu0 phi [T m]; B0 the uniform applied field), harmonic,
 # tangential H and normal B continuous on Gamma. The weak form of curl(nu curl A) = J keeps + int_Gamma (n x H) . v;
@@ -30,6 +31,15 @@ operator, the applied field's right-hand side and the energy outside. Host numpy
 # Energy outside (time average) of the field that decays there (without an applied field: all of it): (1 / (4 mu0))
 # Re(u^H D u); with it Re/Im of V I* / 2 of the drives = losses + 2 j omega (magnetic energy) holds as in a closed
 # model (first row tested with A, second with u).
+#
+# Time domain (dtype float64): the same border, constant in time, holds at every step end; u is algebraic (no history).
+# The block is indefinite: LDL^T, never Cholesky or CG. Energy outside W = u . D u / (2 mu0). First row dotted with dA =
+# A_n+1 - A_n: the border term (1 / mu0) u_n+1 . C dA = (1 / mu0) u_n+1 . D (u_n+1 - u_n) + (f_n+1 - f_n) (1 / mu0)
+# u_n+1 . C A0 by the second rows of both steps (f the waveform of A0): the right-point work outside (dW + the scheme's
+# dissipation (1 / (2 mu0)) du . D du) and the work of the changing applied field (step_work).
+# Along a Newton search the step's functional Phi(A, x) with these rows is a saddle, but where the second row holds at
+# the start it holds along the whole search (linear) and Phi equals the reduced convex energy max_x Phi(A, x), so the
+# Armijo rule on Phi applies: applied_shift moves the start x along with an applied field.
 import math
 
 import numpy as np
@@ -53,9 +63,10 @@ class EdgeExterior3D:
     """BEM exterior on the window sides `faces` (FACES_3D names) of a TetrahedronMesh, Nedelec degree `order`:
     mesh_faces int64 mesh faces of them, limit the largest number of trace dofs. bind() per host build, then n_rows
     border rows (extend, rows appended last), load() their right-hand side, store() their solution: potential, the
-    complex trace u = mu0 phi [T m] on block.full_ids of the last solve (0 before one)."""
+    trace u = mu0 phi [T m] on block.full_ids of the last solve (0 before one), dtype complex128 (peak phasors) or
+    float64 (instantaneous values)."""
 
-    def __init__(self, label, mesh, order, faces, side_faces, max_boundary_dofs=None):
+    def __init__(self, label, mesh, order, faces, side_faces, max_boundary_dofs=None, dtype=np.complex128):
         requested = set(faces)
         unknown = sorted(requested - set(FACES_3D))
         if unknown or not requested:
@@ -72,10 +83,13 @@ class EdgeExterior3D:
         self.block = None           # fem.bem_coupling.ExteriorBlock (unit coefficient) of the current planes
         self.keep = None            # block dofs solved for: off the grounded (sign -1) planes
         self.scale = math.nan       # s of the header [1/m]
+        self.dtype = np.dtype(dtype)
         self.potential = None
         self._dofs = None           # the Nedelec map the coupling was built on
         self._coupling = None       # C (kept block dofs, n_dofs) real CSR
-        self._rows = None           # (free, border size, real rows CSR, their left part transposed) of extend
+        self._border = None         # (free, border size, coupling rows CSR, their transpose) of _borders
+        self._rows = None           # the real rows CSR (coupling and dense block) of extend for that border
+        self._shifts = []           # (load, applied_shift(load)) on the current block and coupling
 
     @property
     def n_rows(self) -> int:
@@ -96,7 +110,7 @@ class EdgeExterior3D:
             surface = exterior_surface(self.mesh, self.order, self._sides, planes, label=self.label)
             self.block = exterior_block(surface, 1.0, max_boundary_dofs=self.limit, label=self.label)
             self.keep = self._kept(planes)
-            self.potential = np.zeros(self.block.n_dofs, dtype=np.complex128)
+            self.reset()
             self._dofs = None
         if self._dofs is not dofs:
             faces = region_faces(self.mesh, solved, self.mesh_faces)
@@ -104,7 +118,16 @@ class EdgeExterior3D:
             self.owners = faces.elements   # rows as mesh_faces (both ascending)
             self._coupling = edge_flux_matrix(faces, dofs, self.block.full_ids)[self.keep]
             self._dofs = dofs
-            self._rows = None
+            self._border = self._rows = None
+            self._shifts = []
+
+    def reset(self) -> None:
+        """The potential of a field at rest (0)."""
+        self.potential = np.zeros(self.block.n_dofs, dtype=self.dtype)
+
+    def coupled_potential(self) -> np.ndarray:
+        """(n_rows,) border unknowns x = u / s of the stored potential."""
+        return self.potential[self.keep] / self.scale
 
     def _kept(self, planes) -> np.ndarray:
         """Positions in block.full_ids off the grounded planes (u = 0 on them)."""
@@ -124,30 +147,59 @@ class EdgeExterior3D:
             raise ValueError(f'{self.label}: every node of its faces lies on a symmetry plane: refine the mesh there')
         return np.flatnonzero(kept)
 
-    def extend(self, matrix, free) -> object:
-        """CSR of the eliminated operator `matrix` (the free Nedelec dofs `free`, then other border rows) with the
-        exterior's rows and columns appended (header; real, the same at every frequency)."""
-        from scipy.sparse import csr_matrix, hstack, vstack
-        size = matrix.shape[0]
-        cached = self._rows
+    def _borders(self, free, size) -> tuple:
+        """((s / mu0) C on the `size` unknowns of the eliminated operator (the free Nedelec dofs `free` first), its
+        transpose), CSR, kept while free and size repeat."""
+        cached = self._border
         if cached is None or cached[1] != size or not np.array_equal(cached[0], free):
             left = _csr_with_width((self.scale / MU0) * self._coupling[:, free].tocsr(), size)
             left.sum_duplicates()
+            cached = self._border = (free.copy(), size, left, left.T.tocsr())
+            self._rows = None
+        return cached[2:]
+
+    def extend(self, matrix, free) -> object:
+        """CSR of the eliminated operator `matrix` (the free Nedelec dofs `free`, then other border rows) with the
+        exterior's rows and columns appended (header; real, the same at every frequency and time)."""
+        from scipy.sparse import csr_matrix, hstack, vstack
+        left, columns = self._borders(free, matrix.shape[0])
+        if self._rows is None:
             n = self.n_rows
             data = (-self.scale ** 2 / MU0 * self.block.unit[np.ix_(self.keep, self.keep)]).ravel()
             dense = csr_matrix((data, np.tile(np.arange(n), n), np.arange(n + 1) * n), shape=(n, n))
-            cached = self._rows = (free.copy(), size, hstack([left, dense], format='csr'), left.T.tocsr())
-        _, _, rows, columns = cached
-        bordered = vstack([hstack([matrix, columns], format='csr'), rows], format='csr')
+            self._rows = hstack([left, dense], format='csr')
+        bordered = vstack([hstack([matrix, columns], format='csr'), self._rows], format='csr')
         bordered.sum_duplicates()   # canonical; keeps explicit zeros
         return bordered
+
+    def product(self, matrix, vector, free) -> np.ndarray:
+        """extend(matrix, free) @ vector without forming it (one product with the kept dense block)."""
+        size = matrix.shape[0]
+        left, columns = self._borders(free, size)
+        field, unknowns = vector[:size], vector[size:]
+        potential = np.zeros(self.block.n_dofs, dtype=unknowns.dtype)
+        potential[self.keep] = unknowns
+        return np.concatenate((matrix @ field + columns @ unknowns,
+                               left @ field - (self.scale ** 2 / MU0) * (self.block.unit @ potential)[self.keep]))
 
     def load(self, incident_potential) -> np.ndarray:
         """(n_rows,) right-hand side of the applied field: incident_potential the Nedelec dofs of its A0 (curl A0 = B0),
         None without one."""
         if incident_potential is None:
-            return np.zeros(self.n_rows, dtype=np.complex128)
-        return ((self.scale / MU0) * (self._coupling @ incident_potential)).astype(np.complex128)
+            return np.zeros(self.n_rows, dtype=self.dtype)
+        return ((self.scale / MU0) * (self._coupling @ incident_potential)).astype(self.dtype)
+
+    def applied_shift(self, load) -> np.ndarray:
+        """(n_rows,) change of the border unknowns x that keeps their rows at a fixed A when their right-hand side
+        grows by `load`: -(mu0 / s^2) D^-1 load (one dense Cholesky per new load, kept until bind changes the rows)."""
+        from scipy.linalg import solve
+        for known, shift in self._shifts:
+            if np.array_equal(known, load):
+                return shift
+        shift = solve(self.block.unit[np.ix_(self.keep, self.keep)], (-MU0 / self.scale ** 2) * load, assume_a='pos',
+                      overwrite_a=True)
+        self._shifts.append((load, shift))
+        return shift
 
     def check_applied(self, field) -> None:
         """ValueError unless the applied B0 (3,) [T] fits the image planes: along an insulating one, normal to a
@@ -207,12 +259,23 @@ class EdgeExterior3D:
 
     def store(self, solution) -> None:
         """Keep the border unknowns of a solve as the potential u."""
-        self.potential = np.zeros(self.block.n_dofs, dtype=np.complex128)
+        self.reset()   # a new array: published copies stay
         self.potential[self.keep] = self.scale * np.asarray(solution)
 
+    def step_work(self, solution) -> tuple:
+        """store(solution) of an accepted time step (dtype float64), then (energy [J] outside, u . D u / (2 mu0), the
+        step's right-point work there (1 / mu0) u . D (u - u_old)); header, one dense product."""
+        previous = self.potential
+        self.store(solution)
+        flux = self.block.unit @ self.potential
+        stored = float(self.potential @ flux) / MU0
+        return 0.5 * stored, stored - float(previous @ flux) / MU0
+
     def energy(self) -> float:
-        """Time-averaged magnetic energy [J] outside the drawn exterior faces (header; with an applied field: of the
-        field its presence scatters)."""
+        """Time-averaged magnetic energy [J] outside the drawn exterior faces of a phasor solve (header; with an applied
+        field: of the field its presence scatters)."""
+        if self.dtype.kind != 'c':
+            raise ValueError(f'{self.label}: energy() averages phasors; a time step takes step_work')
         real, imaginary = self.potential.real, self.potential.imag
         unit = self.block.unit
         return 0.25 / MU0 * float(real @ (unit @ real) + imaginary @ (unit @ imaginary))

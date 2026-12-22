@@ -657,7 +657,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     every load stays orthogonal to gradients.
   - The other sides are images by face kind: insulation +1, perfect magnetic conductor -1 (the static type's phi signs;
     its u dofs dropped), nothing else. A new face condition, open boundary or tie must be refused in
-    `_exterior_planes` / `set_bem_exterior`.
+    `_exterior_planes` / `set_bem_exterior` (`nedelec_common3d`, shared with magnetic_fields_transient_3d, as is
+    `exterior_stress_faces`; `EdgeExterior3D` works in the type's `value_dtype`).
   - `EdgeExterior3D.energy` joins the energy total before window_mirror_factor. u of the last solve is part of
     solution_state.
 
@@ -1145,6 +1146,18 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   solution_state.
 - Thin layers / impedance boundaries: see "Thin layers, thin gaps, impedance boundaries" (`_bind_surfaces`, the
   pattern groups, the cache key, the refusals).
+- BEM exterior (`BEM_EXTERIOR_TRANSIENT_3D`; rows, planes and refusals as magnetic_fields_ac_3d, time-domain energy
+  and work in the header of `edge_exterior3d.py`): border rows constant in time after the conductor rows (`_n_border`
+  counts both; the voltage coils' rows of `circuit_solve` follow). Real symmetric INDEFINITE: LDL^T / LU and GMRES
+  re-solves, never Cholesky or CG.
+  - `self._matrix` and the cached constant operators do NOT hold the dense block: solve through `_factor_solve`,
+    multiply through `_operator_product`, never `self._factor.solve` / `matrix @ x` directly.
+  - Phi is a saddle in the exterior's unknowns; the Armijo search is valid only because their rows hold at its start:
+    whatever changes their right-hand side between steps must move the start too (`_exterior_start`).
+  - An external field has no lift here (`_bind_exterior_fields`): A is the total potential, its work is
+    f applied . dA - df x . load_k (`_exterior_step`, `_bookkeeping`).
+  - u has no history, but `solution_state` keeps it (the start value and the work of the next step). The image planes
+    may not change after the first step. A sliding interface is refused (validation and `_refuse_sliding_exterior`).
 - Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
   better (the default 1e-6 shifts the energy at that level). The AC and transient coil cases share
   `selftests_ac_fem3d._coil_spec` on COARSE_COIL_CELL, twice the cell of the magnetostatic comparison: keep the coil's
@@ -2279,6 +2292,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the exterior on its own faces (centre B by the demagnetising factor 1/3; degree 2 and 1, both plane signs), the same
   cube conducting (loss of square current loops: J_n = 0 on Gamma), a coil in an all-open window (W = L I^2 / 4 with
   the outside energy). Tolerances uncalibrated. No case: circuit rows, solid conductors, a mover or a sweep beside it.
+- `magnetic_transient_3d_bem_exterior` (`selftests_transient3d.py`): that coil at constant current against the AC type,
+  and that cube conducting and weakly saturating in a sine field at infinity (centre B at the crest, energy balance:
+  Newton, both plane signs, the applied field's work). Tolerances uncalibrated. No case: circuit and voltage rows,
+  solid conductors, a mover, magnets or hysteresis, solution_state beside it.
 - `selftests_core_loss.py` (registered by definition_ac, definition_ac3d and definition_transient3d) and
   `selftests_transient_motion.py` (definition_transient): air in a held external field gives an exactly uniform B, so
   the AC core-loss totals are checked against density x volume at round-off; the 3D transient twin holds B along a

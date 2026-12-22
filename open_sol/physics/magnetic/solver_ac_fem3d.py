@@ -62,7 +62,6 @@ from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .displacement import absolute_permittivity, permittivity_columns
-from .edge_exterior3d import EdgeExterior3D
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .h_common import check_conducting
 from .homogenization import (LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d,
@@ -389,7 +388,6 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._capacitance_inputs = None  # (bool conducting elements, their largest sigma_dc, eps_dc) of them
         self._capacitance_stale = True
         self._equipotential_warned = False
-        self._exterior = None        # edge_exterior3d.EdgeExterior3D (set_bem_exterior), None: a closed window
 
     def finalize(self) -> None:
         """Build the host system early: a non-positive permeability, a bad terminal, a wrong face kind on a mirror
@@ -641,9 +639,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         = n x field, field the complex H amplitude [A/m] (3,))."""
         positions = self._face_positions(faces, kind)
         self._refuse_periodic_positions(positions)
-        if self._exterior is not None and np.isin(self.outer_faces[positions], self._exterior.mesh_faces).any():
-            raise ValueError(f'{self._label()}: a {kind} condition selects faces of the BEM exterior (open space lies '
-                             'beyond them): no other face condition applies there')
+        self._refuse_exterior_positions(positions, kind)
         field = np.asarray(field, dtype=np.complex128).reshape(3)
         if not np.isfinite(field).all():
             raise ValueError(f"{self._label()}: the applied H must be finite, got {field}")
@@ -666,47 +662,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._host_dirty = True
 
     def set_bem_exterior(self, faces, max_boundary_dofs=None) -> None:
-        """Empty space beyond the window sides `faces` (edge_exterior3d: the dense Laplace block of fem.bem_coupling on
-        their scalar trace dofs, refused above max_boundary_dofs of them, None: bem_coupling.MAX_BOUNDARY_DOFS, or the
-        free host memory; built at the next assembly, once). The other sides are infinite planes by images, one per axis
-        at most: insulation (B along the plane) or perfect magnetic conductor (B normal to it). An external field is
-        applied at infinity. Any material may lie on the faces, a solid conductor carries no current through them. No
-        mirror plane and no other condition there; once per physics; not beside infinite elements, a periodic / sector
-        condition, displacement current, an applied H, a thin layer or impedance boundary on an outer face or a winding
-        capacitance."""
-        label = self._label()
-        if self._exterior is not None:
-            raise ValueError(f'{label}: one BEM exterior per physics (select all of its faces in one feature)')
-        if self._infinite is not None:
-            raise ValueError(f'{label}: a BEM exterior and infinite elements are two open boundaries; keep one')
-        if self.periodic_faces:
-            raise ValueError(f'{label}: a BEM exterior beside a periodic / sector condition is not supported (it '
-                             'images the other window faces as infinite planes, which a periodic cell has not)')
-        if self.displacement:
-            raise ValueError(f'{label}: a BEM exterior is quasi-static empty space (no displacement current, no '
-                             'radiation) and needs displacement_current off')
-        exterior = EdgeExterior3D(label, self.domain.mesh, self.order, faces, self._side_faces, max_boundary_dofs)
-        taken = [face for face in exterior.faces if face in self.mirror_faces]
-        if taken:
-            raise ValueError(f"{label}: the BEM exterior faces {', '.join(taken)} are model mirror planes (open space "
-                             'must lie beyond them)')
-        positions = np.searchsorted(self.outer_faces, exterior.mesh_faces)
-        if self._face_kind[positions].any():
-            raise ValueError(f'{label}: the BEM exterior faces already carry another face condition (open space must '
-                             'lie beyond them)')
-        self._face_kind[positions] = FACE_KINDS.index('perfect_magnetic_conductor')   # natural: the border adds n x H
-        self._exterior = exterior
-        self.bem_faces = frozenset(exterior.faces)
+        """NedelecMagnetics3D.set_bem_exterior; not beside a winding capacitance either."""
+        super().set_bem_exterior(faces, max_boundary_dofs)
         self._motion = None   # _check_motion reads the exterior
-        self._host_dirty = True
-
-    def exterior_stress_faces(self) -> tuple | None:
-        """(mesh faces, mu0) of the BEM exterior for the Maxwell-stress totals (SurfaceFaces.set_gaps): a body on an
-        exterior face takes the stress of the air outside, B_n and H_t continuous; None without an exterior."""
-        if self._exterior is None:
-            return None
-        faces = self._exterior.mesh_faces
-        return faces, np.full(faces.size, MU0)
 
     def refuse_exterior_bodies(self) -> None:
         """ValueError when anything but air lies on a BEM exterior face: the force DENSITY of the Maxwell force
@@ -1729,38 +1687,6 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                 for start in range(0, elements.size, CONDUCTOR_CHUNK)])
             conductor.coupling = mass @ conductor.gradient
             conductor.conductance = complex(conductor.gradient @ conductor.coupling)
-
-    def _exterior_planes(self) -> tuple:
-        """The image planes ((face, sign), ...) of the BEM exterior: the other window sides by their face kind
-        (insulation +1, perfect magnetic conductor -1). Refuses what no image plane or empty space can stand beside."""
-        label = self._label()
-        for term in self._surface_terms:
-            if term.faces.size:
-                raise ValueError(f"{label}: '{term.name}' lies on outer window faces beside a BEM exterior, whose "
-                                 'other window faces must be ideal planes (images): magnetic insulation or a '
-                                 'symmetry plane')
-        for conductor in self.conductors:
-            for side in (conductor.plus_face, conductor.minus_face):
-                if side in self.bem_faces:
-                    raise ValueError(f"{label}: solid conductor '{conductor.name}' has a terminal on the BEM exterior "
-                                     f'face {side}, but no current leaves into the open space beyond it: end the '
-                                     'conductor on insulating planes, or close it inside the model')
-        self._exterior.check_coils(self.coils, self.edge_map)
-        self._exterior.check_sheets(self._surface_terms, self.edge_map)
-        signs = {FACE_KINDS.index('insulation'): 1.0, FACE_KINDS.index('perfect_magnetic_conductor'): -1.0}
-        planes = []
-        for face in FACES_3D:
-            if face in self.bem_faces:
-                continue
-            kinds = np.unique(self._face_kind[np.searchsorted(self.outer_faces, self._side_faces[face])])
-            if kinds.size != 1 or int(kinds[0]) not in signs:
-                found = ', '.join(FACE_KINDS[int(kind)] for kind in kinds)
-                raise ValueError(f'{label}: the window face {face} beside a BEM exterior is taken as an infinite '
-                                 'plane, which needs magnetic insulation / antisymmetry or perfect_magnetic_conductor '
-                                 f'/ symmetry on all of it, but it has {found}: use one of them or put {face} in the '
-                                 'exterior')
-            planes.append((face, signs[int(kinds[0])]))
-        return tuple(planes)
 
     def _build_host(self):
         """Complex operator K(nu) + M(alpha + j omega sigma_eddy) (+ the moving conductors' term) on the window elements

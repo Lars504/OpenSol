@@ -28,6 +28,8 @@ ROTOR_ENERGY_SUFFIXES = ('kinetic_energy', 'friction_energy', 'load_energy', 'mo
 MOTION_ITERATIONS_GUESS = 2   # field solves per step of a dynamic rotor's position / speed loop (uncalibrated)
 # features the solver refuses beside a sliding interface (their reason in the issue)
 _REFUSED = {'external_field': 'its lift holds the outer faces in the lab frame',
+            'bem_exterior': 'the rotor reaches the window faces at both ends of its axis, which can be neither '
+                            'exterior faces nor two opposite image planes. Use infinite_elements or more air',
             'thin_layer': 'one dof split per model (not combined)',
             'impedance_boundary': 'one dof split per model (not combined)'}
 _LOCK_TOLERANCE = 1e-6   # = sliding3d.STEP_LOCK_TOLERANCE
@@ -92,7 +94,7 @@ _DESCRIPTION = (
     'whose Newton iteration fails stops the run (it is not shortened); at a prescribed 0 rpm none of this applies. A '
     'rotor that turns less than one segment per time_step moves in jumps, its back-EMF comes as pulses of one step: '
     'their time integral is right, diodes and voltage-controlled switches see the pulse. Refused: '
-    'a second sliding interface, external fields, thin layers / impedance boundaries, a '
+    'a second sliding interface, external fields, a bem_exterior, thin layers / impedance boundaries, a '
     'moving_conductor in the rotor, mirror planes containing the axis (only planes normal to it), infinite elements '
     'touching the rotor. Motion '
     "'dynamic': J d omega/dt = T_em - T_load(t, omega, theta) - b omega (backward Euler, the planar moving_band's "

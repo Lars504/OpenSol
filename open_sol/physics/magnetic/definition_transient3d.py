@@ -64,6 +64,7 @@ from .definition_waveforms import parse_harmonics, waveform_from_values, wavefor
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
+from .bem_exterior import BEM_EXTERIOR_TRANSIENT_3D, exterior_solve_text, exterior_trace_dofs
 from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
@@ -802,6 +803,7 @@ def _kept_factor_reuse(settings_values, context) -> bool:
                 and isinstance(tolerance, (int, float)) and newton_reuse_tolerance(tolerance) is not None)
 
 
+_EXTERIOR_FILL_BYTES = 0.5 * (FLOAT64_BYTES + 4)   # per entry of a BEM exterior's block in a factor (its lower half)
 _N_FIELDS = len(TRANSIENT_3D_FIELD_NAMES)
 _MAGNET_POINT_VALUES = 14 + 24   # MagnetLaw per row (axis 3, parameters, cap) + evaluate's temporaries (3 x 3 tangent)
 _CSR_DATA = 8          # float64 data arrays on the pattern: curl, gauge, sigma, constant, Newton copy, two reduced,
@@ -975,7 +977,7 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
                  (r'\mathbf{f}', 'Lorentz force density: what a coupled solid_mechanics_3d receives'))))
     set_up = (f'The build assembles the edge-element matrices of the {int(dofs):,} unknowns once'
               + (' and solves the terminal potential of each solid conductor' if conductors else '')
-              + '; the factorisation follows at the first time step.')
+              + '; the factorisation follows at the first time step.' + exterior_solve_text(context.physics_spec))
     symbols = ((r'\mathbf{A}', 'magnetic vector potential (on the mesh edges)'),
                (r'\mathbf{H}\left( \mathbf{B} \right)', 'magnetic field from the flux density: linear, a saturation '
                                                        'curve or the Jiles-Atherton hysteresis model'),
@@ -1052,7 +1054,8 @@ def _memory_estimate(settings_values, mesh, context):
     end keeps OPERATOR_CACHE_SIZE c0 / dt operators (constant matrix + factor; the solver's _caches_operators, an
     upper figure: a fixed dt without landings fills one); the periodic tie map and the reduced operator beside a
     periodic / sector condition (the factor counted on all dofs: an upper figure); the external-field lifts and, beside
-    infinite elements, their inner lifts, loads and the layer gauge; the thin layers / impedance boundaries
+    infinite elements, their inner lifts, loads and the layer gauge; a BEM exterior's fill in the further cached
+    factors (its block and the first fill are items of the feature); the thin layers / impedance boundaries
     (_surface_memory_items); the laminated cores' / litz windings' branch states and element data
     (homogenization_memory_items at the region rule: 1 point per element linear, 4 quadratic); the core-loss windows
     and a step's temporaries (core_loss.window_bytes per core element); device: the float32 element state
@@ -1071,6 +1074,9 @@ def _memory_estimate(settings_values, mesh, context):
                                           'uncalibrated)',
                                           int(host_lu_bytes(unknowns, dimensions=3) * _REAL_FACTOR_SHARE),
                                           unknowns, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving)
+    # a BEM exterior's own items (bem_exterior._memory) hold its block and the fill of one factor; this in each other
+    trace_dofs = exterior_trace_dofs(mesh, context, order)
+    exterior_fill = int(_EXTERIOR_FILL_BYTES * trace_dofs ** 2)
     ports, voltage_coils = _port_counts(context.physics_spec)
     operators = (OPERATOR_CACHE_SIZE if ports and not _saturates(context) and not linear_solver_cudss(context.solvers)
                  else 1)   # the solver's _caches_operators
@@ -1085,7 +1091,7 @@ def _memory_estimate(settings_values, mesh, context):
         factor_items += ((f'{operators - 1} further cached operators: factors and constant matrices (host float64; '
                           + ('one per distinct rotor position of the sliding interface, an upper figure for a sector)'
                              if sliding is not None else 'the adaptive ladder and landings)'),
-                          (operators - 1) * (sum(size for _, size in factor_items)
+                          (operators - 1) * (sum(size for _, size in factor_items) + exterior_fill
                                              + FLOAT64_CSR_ENTRY_BYTES * entries + FLOAT64_BYTES * entries)),)
     built_items = (('operator pattern and its float64 data arrays (host)',
                     FLOAT64_CSR_ENTRY_BYTES * entries + _CSR_DATA * FLOAT64_BYTES * entries),
@@ -1176,7 +1182,9 @@ def _memory_estimate(settings_values, mesh, context):
         nonlinear_items += (('voltage-coil port responses (host float64)',
                              2 * voltage_coils * FLOAT64_BYTES * unknowns),)
     if _kept_factor_reuse(settings_values, context):   # the Newton tangents' re-solves: CG, GMRES with the motion LU
-        nonlinear_items += (kept_factor_krylov_item(unknowns, positive_definite=not moving),)
+        # or the indefinite rows of a BEM exterior
+        nonlinear_items += (kept_factor_krylov_item(unknowns + trace_dofs,
+                                                    positive_definite=not (moving or trace_dofs)),)
     conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
     conductor_items = ()
     if conductors:   # phi0, g, c per conductor, the gradient matrix and the bordered copy of the free block
@@ -1207,7 +1215,8 @@ def _time_estimate(settings_values, mesh, context):
     Jiles-Atherton rows, the post-processing of the accepted step (the constants above) and the surface terms
     (_surface_time_items; their dof split and blocks at the build: definition_ac3d._build_time_estimate) and the
     laminated cores' / litz windings' auxiliary states (homogenization_time_items: the step context and the commit)
-    and the core-loss windows (_core_loss_time_items)."""
+    and the core-loss windows (_core_loss_time_items). A BEM exterior: its dense products and solves per step and
+    n^3 / 3 flops of its fill per further factorisation (its build and the first fill: _build_time_estimate)."""
     order = element_order(settings_values)
     elements, points, local = float(mesh.n_elements), _RULE_POINTS[order], _LOCAL_DOFS[order]
     unknowns = float(free_unknowns(mesh, settings_values, context) + bordered_conductor_rows(context.physics_spec))
@@ -1261,6 +1270,20 @@ def _time_estimate(settings_values, mesh, context):
                        + _STEP_MATRIX_PRODUCTS * matrix_bytes + _STEP_BYTES_PER_DOF * unknowns),
          numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)), per_step=True)]
     items += reuse_items
+    trace_dofs = exterior_trace_dofs(mesh, context, order)   # rows of a BEM exterior's dense block
+    if trace_dofs:   # the block's products (the step's energy; Newton: residual, tangent, search direction and, on the
+        # kept factor, the re-solves' with its CSR copy) and its fill in the forward and backward solves
+        block = trace_dofs ** 2
+        block_bytes = FLOAT64_BYTES * block * (1.0 + (3.0 * iterations if saturating else 0.0))
+        if reuse_items:
+            block_bytes += FLOAT64_CSR_ENTRY_BYTES * block * work['products']
+        items.append(te.TimeItem('BEM exterior: dense block products and its part of the solves', 'step', 1.0, 'guess',
+                                 (te.HostStream(block_bytes + 2.0 * _EXTERIOR_FILL_BYTES * block * solves),
+                                  numpy_calls(12.0 * iterations)), per_step=True))
+        further = factorizations if per_step else factorizations - 1.0
+        if further > 0.0:
+            items.append(te.TimeItem('BEM exterior block in the factorisation', 'factorisation', further, 'guess',
+                                     (te.DenseFlops(trace_dofs ** 3 / 3.0, host=not on_cudss),), per_step=per_step))
     items += _surface_time_items(context, mesh, order)
     items += homogenization_time_items(context, mesh, _REGION_POINTS[order], 1.0, 'exact', three_d=True)
     items += _core_loss_time_items(context, mesh, time_step)
@@ -1395,13 +1418,14 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     scheme = 'BDF2' if settings_values.get('time_scheme') == 'bdf2' else 'backward Euler'
     return (f'Edge (Nedelec) finite elements on tetrahedra ({order}) for the vector potential, {scheme} in time with '
-            'a Newton loop per step on saturating materials.', [])
+            'a Newton loop per step on saturating materials.' + exterior_solve_text(physics_spec), [])
 
 
 # ---- texts ----
 _INSULATION_DESCRIPTION = ('n x A = 0 on the selected outer faces: B . n = 0, field lines run along the face (a '
-                           'distant boundary). The default of every outer face no other feature sets; solid-conductor '
-                           'terminals must lie on such faces (or antisymmetry ones). Not a mirror plane of this physics '
+                           'distant boundary; open space: infinite_elements or bem_exterior). The default of every '
+                           'outer face no other feature sets; solid-conductor terminals must lie on such faces (or '
+                           'antisymmetry ones). Not a mirror plane of this physics '
                            "(antisymmetry is); on a mirror plane of another physics it makes this physics' image odd.")
 _PMC_DESCRIPTION = ('n x H = 0 on the selected outer faces (natural condition): field lines cross the face at right '
                     'angles, e.g. a face next to ideal iron. Not a mirror plane of this physics (symmetry is: the same '
@@ -1458,7 +1482,8 @@ _EXTERNAL_DESCRIPTION = (
     'Beside model mirror planes the field must fit each: normal to a symmetry / perfect magnetic conductor plane, '
     'along an antisymmetry / insulation plane (c then lies on it); two odd planes on one axis with the field along '
     'them are an error. Beside infinite elements the field is applied at infinity instead (c the layer centre; see '
-    'infinite_elements). Not beside a periodic / sector condition.')
+    'infinite_elements), and so it is with a bem_exterior (no held face, conductors may reach the exterior faces; '
+    'see that feature). Not beside a periodic / sector condition.')
 _BH_LOOP_DESCRIPTION = (
     "B-H loop of the element at the point (component 'x', 'y' or 'z'): result 'xy' with x = H [A/m] and series B [T] "
     '(element means), one point per accepted step (x not monotonic), the step times and loop_energy_density = sum (H_k '
@@ -1478,12 +1503,13 @@ _HARMONIC_DESCRIPTION = (
     'One per physics. A ramp_time on the drives shortens the start-up transient.')
 _SCALARS_HELP = (
     'energy [J]: magnetic energy int w dV (w = int_0^B H dB) of the single-valued materials plus that of the thin_gap '
-    'features at the latest step; '
+    'features, and of the open space beyond a bem_exterior (with an external_field: of the scattered field there), at '
+    'the latest step; '
     'eddy_loss [W]: ohmic loss int sigma |E|^2 dV of eddy currents and solid conductors at the latest step; '
     'eddy_energy [J]: cumulative eddy_loss x dt; hysteresis_energy [J]: cumulative magnetic work int H . dB on the '
     'hysteretic (ja_ms) elements (trapezoids per step: the loop losses plus their reversible stored part); '
     'input_energy [J]: cumulative work of the coils (I dlambda), applied-field faces, solid conductors (V I dt) and the '
-    'faces holding an external field; '
+    'faces holding an external field (with a bem_exterior: of the field applied at infinity); '
     'numerical_dissipation [J]: what the time scheme dissipates (the right-point rule (1/2) dH . dB, the gauge and '
     'the BDF2 remainder); energy_balance_error [J] = input - energy - hysteresis - eddy - numerical (closes to the '
     'Newton tolerance; with moving conductors also minus mechanical_energy, with thin layers / impedance boundaries '
@@ -1535,7 +1561,8 @@ _PHYSICS_DESCRIPTION = (
     'tangential H(t) on outer faces; uniform external fields B(t) held on the insulation faces. B-H loops at points; '
     'a harmonic analysis over whole periods with a periodic steady-state stop. Setting displacement_current: eps0 '
     'eps_dc d2A/dt2 joins the eddy term where sigma_dc > 0 (lossy dielectric conductors; the rate dA/dt a state of '
-    'the scheme). Outer faces default to magnetic insulation; symmetry (n x H = 0) '
+    'the scheme). Outer faces default to magnetic insulation; open space beyond them: bem_exterior (no air mesh) or '
+    'infinite_elements; symmetry (n x H = 0) '
     'and antisymmetry (n x A = 0) faces are model mirror planes (energies, coils and conductors unfolded; parity '
     "sectors are refused), and so are other physics' mirror planes, with the parity of this physics' face kind there. "
     'Periodic / antiperiodic conditions (periodic_condition) tie opposite faces or sector cuts, '
@@ -1715,6 +1742,7 @@ _FEATURES = (
     external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('transient',)),
     circuit_probe_feature(_GRIDS),
     INFINITE_ELEMENTS_TRANSIENT_3D,
+    BEM_EXTERIOR_TRANSIENT_3D,
     periodic_feature_type(three_d=True),
     SLIDING_FEATURE_TYPE,
     magnetic_force_feature(3, _GRIDS, transient=True),   # force_calculation per step (body_force)
@@ -1755,7 +1783,8 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
     validate=_validate_transient_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    build_time_estimate=_build_time_estimate,   # definition_ac3d's: the interior sheets' dof split and face blocks
+    build_time_estimate=_build_time_estimate,   # definition_ac3d's: interior sheets, a BEM exterior (its fill priced
+    # complex: about 10 % high here)
     scalar_outputs=with_force_scalars(_scalar_outputs, 3),
     scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3, ' At the latest step (instantaneous).'),
     solver_roles={'linear': MAGNETIC_TRANSIENT_3D_LINEAR_ROLE},

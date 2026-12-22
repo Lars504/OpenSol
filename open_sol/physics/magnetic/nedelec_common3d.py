@@ -7,7 +7,9 @@ coefficients, the held outer surface, the layer's own matrices and the shared bu
 (SurfaceTerm3D: impedance boundaries and thin layers on outer faces and interior sheets; their geometry, refusals and
 the one-time Nedelec dof split along interior sheets: _surface_parts, _split_sheets; each subclass turns the
 SurfacePart3D face masses into its own operator) and the thin gaps on interior faces (thin_layers.ThinGap3D:
-add_thin_gap, _gap_dofs; a real face stiffness each subclass adds to its curl part) and the periodic / sector ties of
+add_thin_gap, _gap_dofs; a real face stiffness each subclass adds to its curl part) and the BEM exterior's faces, image
+planes and refusals (set_bem_exterior, _exterior_planes; edge_exterior3d's border rows come last in each subclass's
+system) and the periodic / sector ties of
 the edge and degree-2 face dofs (add_periodic_condition, _tie_classes; the reduction P by _periodic_split, P^T and P by
 _restrict and _prolong). Subclasses set type_label,
 material_schema, value_dtype (float64 time domain, complex128 harmonic), probe_components and keep self._element_values
@@ -19,7 +21,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import FACES_3D
+from ...core.constants import FACES_3D, MU0
 from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
@@ -35,6 +37,7 @@ from ...fem.nedelec_faces3d import (assemble_tangential_load, face_local_dofs, f
                                     tangential_mass_blocks)
 from ...fem.quadrature3d import tetrahedron_rule
 from .displacement import permittivity_columns
+from .edge_exterior3d import EdgeExterior3D
 from .materials import PERMITTIVITY_3D_ARRAYS, check_vacuum_layer
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .thin_layers import LAYER_BACKINGS, thin_gap_3d
@@ -143,7 +146,8 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         self._infinite = None
         self._infinite_faces = np.zeros(0, dtype=np.int64)
         self._infinite_dofs = np.zeros(0, dtype=np.int64)
-        self.bem_faces = frozenset()     # window sides of a BEM exterior (magnetic_fields_ac_3d: set_bem_exterior)
+        self._exterior = None            # edge_exterior3d.EdgeExterior3D (set_bem_exterior), None: a closed window
+        self.bem_faces = frozenset()     # its window sides
         # surface terms (impedance boundaries, thin layers) and the dof split of interior sheets
         self._surface_terms = []     # SurfaceTerm3D in apply order
         self._sheet_split = None     # fem InterfaceSplit of the interior sheets (self.dofs is its split map), None
@@ -613,6 +617,87 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
             raise ValueError(f'{label}: {int(held.sum())} window face(s) on the outer surface of the infinite-element '
                              f'layer carry {found}, but the outer surface is held at the far field (n x A = 0): leave '
                              'magnetic insulation there')
+
+    # --- BEM exterior (edge_exterior3d; bem_exterior.py) -----------------------------------------------------------
+    def set_bem_exterior(self, faces, max_boundary_dofs=None) -> None:
+        """Empty space beyond the window sides `faces` (edge_exterior3d: the dense Laplace block of fem.bem_coupling on
+        their scalar trace dofs, refused above max_boundary_dofs of them, None: bem_coupling.MAX_BOUNDARY_DOFS, or the
+        free host memory; built at the next assembly, once). The other sides are infinite planes by images, one per axis
+        at most: insulation (B along the plane) or perfect magnetic conductor (B normal to it). An external field is
+        applied at infinity. Any material may lie on the faces, a solid conductor carries no current through them. No
+        mirror plane and no other condition there; once per physics; not beside infinite elements, a periodic / sector
+        condition, displacement current, an applied H or a thin layer / impedance boundary on an outer face."""
+        label = self._label()
+        if self._exterior is not None:
+            raise ValueError(f'{label}: one BEM exterior per physics (select all of its faces in one feature)')
+        if self._infinite is not None:
+            raise ValueError(f'{label}: a BEM exterior and infinite elements are two open boundaries; keep one')
+        if self.periodic_faces:
+            raise ValueError(f'{label}: a BEM exterior beside a periodic / sector condition is not supported (it '
+                             'images the other window faces as infinite planes, which a periodic cell has not)')
+        if self.displacement:
+            raise ValueError(f'{label}: a BEM exterior is quasi-static empty space (no displacement current, no '
+                             'radiation) and needs displacement_current off')
+        exterior = EdgeExterior3D(label, self.domain.mesh, self.order, faces, self._side_faces, max_boundary_dofs,
+                                  dtype=self.value_dtype)
+        taken = [face for face in exterior.faces if face in self.mirror_faces]
+        if taken:
+            raise ValueError(f"{label}: the BEM exterior faces {', '.join(taken)} are model mirror planes (open space "
+                             'must lie beyond them)')
+        positions = np.searchsorted(self.outer_faces, exterior.mesh_faces)
+        if self._face_kind[positions].any():
+            raise ValueError(f'{label}: the BEM exterior faces already carry another face condition (open space must '
+                             'lie beyond them)')
+        self._face_kind[positions] = FACE_KINDS.index('perfect_magnetic_conductor')   # natural: the border adds n x H
+        self._exterior = exterior
+        self.bem_faces = frozenset(exterior.faces)
+        self._host_dirty = True
+
+    def exterior_stress_faces(self) -> tuple | None:
+        """(mesh faces, mu0) of the BEM exterior for the Maxwell-stress totals (SurfaceFaces.set_gaps): a body on an
+        exterior face takes the stress of the air outside, B_n and H_t continuous; None without an exterior."""
+        if self._exterior is None:
+            return None
+        faces = self._exterior.mesh_faces
+        return faces, np.full(faces.size, MU0)
+
+    def _refuse_exterior_positions(self, positions, kind) -> None:
+        """ValueError when a face condition selects a face of the BEM exterior."""
+        if self._exterior is not None and np.isin(self.outer_faces[positions], self._exterior.mesh_faces).any():
+            raise ValueError(f'{self._label()}: a {kind} condition selects faces of the BEM exterior (open space lies '
+                             'beyond them): no other face condition applies there')
+
+    def _exterior_planes(self) -> tuple:
+        """The image planes ((face, sign), ...) of the BEM exterior: the other window sides by their face kind
+        (insulation +1, perfect magnetic conductor -1). Refuses what no image plane or empty space can stand beside."""
+        label = self._label()
+        for term in self._surface_terms:
+            if term.faces.size:
+                raise ValueError(f"{label}: '{term.name}' lies on outer window faces beside a BEM exterior, whose "
+                                 'other window faces must be ideal planes (images): magnetic insulation or a '
+                                 'symmetry plane')
+        for conductor in self.conductors:
+            for side in (conductor.plus_face, conductor.minus_face):
+                if side in self.bem_faces:
+                    raise ValueError(f"{label}: solid conductor '{conductor.name}' has a terminal on the BEM exterior "
+                                     f'face {side}, but no current leaves into the open space beyond it: end the '
+                                     'conductor on insulating planes, or close it inside the model')
+        self._exterior.check_coils(self.coils, self.edge_map)
+        self._exterior.check_sheets(self._surface_terms, self.edge_map)
+        signs = {FACE_KINDS.index('insulation'): 1.0, FACE_KINDS.index('perfect_magnetic_conductor'): -1.0}
+        planes = []
+        for face in FACES_3D:
+            if face in self.bem_faces:
+                continue
+            kinds = np.unique(self._face_kind[np.searchsorted(self.outer_faces, self._side_faces[face])])
+            if kinds.size != 1 or int(kinds[0]) not in signs:
+                found = ', '.join(FACE_KINDS[int(kind)] for kind in kinds)
+                raise ValueError(f'{label}: the window face {face} beside a BEM exterior is taken as an infinite '
+                                 'plane, which needs magnetic insulation / antisymmetry or perfect_magnetic_conductor '
+                                 f'/ symmetry on all of it, but it has {found}: use one of them or put {face} in the '
+                                 'exterior')
+            planes.append((face, signs[int(kinds[0])]))
+        return tuple(planes)
 
     # --- surface terms: impedance boundaries, thin layers (outer faces and interior sheets) ---------------------------
     def _impedance_term(self, name, conductor_mask=None, faces=(), sigma=5.8e7, mu_r=1.0, **fields) -> SurfaceTerm3D:
