@@ -157,7 +157,8 @@ _NEDELEC_SUMMARY = ('Turns the selected outer layer of the model into open space
                     'magnetic field of coils and conductors can spread out freely and the drawn region can be kept '
                     'small.')
 # features whose domain objects may not be part of the layer (validation; the solver refuses the elements at build)
-_AC_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'laminated_core', 'core_loss', 'impedance_boundary')
+_AC_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'moving_conductor', 'laminated_core', 'core_loss',
+                          'impedance_boundary')
 _TRANSIENT_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'moving_conductor', 'core_loss')
 
 

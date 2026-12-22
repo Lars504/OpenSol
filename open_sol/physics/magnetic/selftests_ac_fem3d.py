@@ -456,6 +456,69 @@ def _check_litz_ring(results_by_name):
     return checks.result(fill=fill, a_over_delta=radius / math.sqrt(2.0 / (omega * MU0 * _LITZ_SIGMA)))
 
 
+# ---- magnetic_ac_3d_moving_slab ----
+# A copper belt filling the window slides along x at v past an alternating H_z = H0 on its face x = 0 (H_t = 0 at
+# x = L): A = A_y(x), J_y = sigma (-j omega A - v A'), so -nu A'' + sigma v A' + j omega sigma A = 0, nu A'(0) = H0,
+# A'(L) = 0: exponents mu sigma v / 2 +- sqrt((mu sigma v / 2)^2 + j omega mu sigma). The mean force per area is the
+# magnetic pressure mu0 H0^2 / 4 at any speed; power through the face Re(E H*) / 2 = loss + v x force.
+_BELT_NAME = 'belt'
+_BELT_CELL = 2.5e-4                    # m, Kuhn cubes: element Peclet number 0.32
+_BELT_SIZE = (4e-3, 5e-4, 5e-4)        # m: 16 x 2 x 2 cubes
+_BELT_SPEED = 20.0                     # m/s: mu sigma v / 2 = 729 1/m beside 1 / delta = 479 1/m
+_BELT_FREQUENCY = 1e3                  # Hz
+_BELT_FIELD = 1e3                      # A/m
+_BELT_TOLERANCE = 1e-2
+
+
+def _belt_spec():
+    centre = {axis: 0.5 * size for axis, size in zip('xyz', _BELT_SIZE)}
+    return {_BELT_NAME: _ac_spec(
+        '3D eddy currents: copper belt sliding through an alternating field', _BELT_SIZE,
+        [FeatureSpec('free', 'perfect_magnetic_conductor', ['x_hi', 'z_lo', 'z_hi']),
+         FeatureSpec('walls', 'magnetic_insulation', ['y_lo', 'y_hi']),
+         FeatureSpec('applied', 'magnetic_field', ['x_lo'], {'H_x': 0.0, 'H_y': 0.0, 'H_z': _BELT_FIELD}),
+         FeatureSpec(_BELT_NAME, 'moving_conductor', ['copper_box'], {'velocity_x': _BELT_SPEED}),
+         FeatureSpec('centre_J', 'probe', ['centre_point'], {'component': 'J_abs'})],
+        _BELT_CELL, materials=[MaterialSpec('copper', properties={'sigma_dc': _SLAB_SIGMA},
+                                            selection=['copper_box'])],
+        geometry=[_box('copper_box', (0.0, 0.0, 0.0), _BELT_SIZE), GeometrySpec('centre_point', 'point', centre)],
+        settings={'frequency': _BELT_FREQUENCY, 'discretization': 'quadratic'})}
+
+
+def _belt_expected():
+    """(loss [W], force_x [N], |J| at x = L / 2 [A/m^2]) of the 1D solution over the window cross-section."""
+    omega, length = 2.0 * math.pi * _BELT_FREQUENCY, _BELT_SIZE[0]
+    drift = 0.5 * MU0 * _SLAB_SIGMA * _BELT_SPEED
+    root = cmath.sqrt(drift ** 2 + 1j * omega * MU0 * _SLAB_SIGMA)
+    grow, decay = drift + root, drift - root
+    # B = slope e^(decay x) + back e^(grow (x - L)): mu0 H0 at x = 0, 0 at x = L
+    slope = MU0 * _BELT_FIELD / (1.0 - cmath.exp((decay - grow) * length))
+    back = -slope * cmath.exp(decay * length)
+
+    def potential_and_flux(x):
+        first, second = slope * cmath.exp(decay * x), back * cmath.exp(grow * (x - length))
+        return first / decay + second / grow, first + second
+
+    area = _BELT_SIZE[1] * _BELT_SIZE[2]
+    force = 0.25 * MU0 * _BELT_FIELD ** 2 * area
+    given = 0.5 * (-1j * omega * potential_and_flux(0.0)[0] * _BELT_FIELD).real * area
+    potential, flux = potential_and_flux(0.5 * length)
+    return (given - _BELT_SPEED * force, force,
+            _SLAB_SIGMA * abs(-1j * omega * potential - _BELT_SPEED * flux))
+
+
+def _check_belt(results_by_name):
+    results = results_by_name[_BELT_NAME]
+    loss, force, current = _belt_expected()
+    table = results.result(_MAGNETIC, _BELT_NAME)
+    checks = SubChecks()
+    for name, value, expected in (('loss', table['loss'], loss), ('force_x', table['force_x'], force),
+                                  ('power', table['power'], _BELT_SPEED * force),
+                                  ('centre_J', last_value(results, _MAGNETIC, 'centre_J'), current)):
+        checks.add_relative(name, float(value), expected, _BELT_TOLERANCE)
+    return checks.result(peclet=float(table['peclet']))
+
+
 AC_FEM_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_ac_3d_coil_circuit',
@@ -557,4 +620,15 @@ AC_FEM_3D_SELFTEST_CASES = (
                      'winding volume (fill the solver\'s, read from the coil result); relative tolerance '
                      f'{_LITZ_TOLERANCE:g} (the O((a / delta)^4) series and the corner strand directions).'),
         specs=_litz_ring_spec, check=_check_litz_ring),
+    SelfTestCase(
+        name='magnetic_ac_3d_moving_slab',
+        label='Magnetic fields AC 3D: conductor sliding through an alternating field',
+        description=(f'A copper belt (sigma_dc {_SLAB_SIGMA:g} S/m) filling a {_BELT_SIZE[0] * 1e3:g} x '
+                     f'{_BELT_SIZE[1] * 1e3:g} x {_BELT_SIZE[2] * 1e3:g} mm window on {_BELT_CELL * 1e3:g} mm Kuhn '
+                     f'cubes (quadratic), moving_conductor along x at {_BELT_SPEED:g} m/s, magnetic_field H_z = '
+                     f'{_BELT_FIELD:g} A/m at {_BELT_FREQUENCY:g} Hz on x_lo, natural x_hi: the 1D convection-'
+                     "diffusion phasor -nu A'' + sigma v A' + j omega sigma A = 0. Result loss (power through the face "
+                     '- v x force), force_x (mu0 H0^2 / 4 x the cross-section), power (v x force) and the |J| probe '
+                     f'at the centre (sigma |-j omega A - v B|); relative tolerance {_BELT_TOLERANCE:g}.'),
+        specs=_belt_spec, check=_check_belt),
 )

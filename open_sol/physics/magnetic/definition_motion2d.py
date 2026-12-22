@@ -1,5 +1,5 @@
 """Model-layer definition of the 2D 'moving_conductor' feature of magnetic_fields_transient and magnetic_fields_ac on
-triangles (solver side: motion2d; the 3D feature: definition_transient3d): its FeatureType (moving_conductor_feature_2d),
+triangles (solver side: motion2d; the 3D feature: definition_motion3d): its FeatureType (moving_conductor_feature_2d),
 validation, scalar names and the memory / time items with the LU factor cost the motion term brings. Imports no cupy
 at module level."""
 from ...core import time_estimate as te
@@ -45,14 +45,15 @@ def _plain_zero(params, key) -> bool:
 
 
 def motion_term_features(physics_spec) -> list:
-    """The enabled moving_conductor features that add a motion term (motion2d.MovingConductor2D.still False): a still
+    """The enabled moving_conductor features (2D or 3D) that add a motion term (the regions' `still` False): a still
     one (speed 0 for a rotation, velocity 0 for a translation, as plain numbers) adds none, so the solvers keep a
     symmetric factor and build only its output parts (motion2d.still_parts); a value that is not a plain number counts
     as moving (upper bound)."""
     moving = []
     for feature in moving_features(physics_spec):
         params = feature.params if isinstance(feature.params, dict) else {}
-        keys = ('speed',) if params.get('motion', 'translation') == 'rotation' else ('velocity_x', 'velocity_y')
+        keys = (('speed',) if params.get('motion', 'translation') == 'rotation'
+                else ('velocity_x', 'velocity_y', 'velocity_z'))   # (a 2D feature has no velocity_z: reads 0)
         if not all(_plain_zero(params, key) for key in keys):
             moving.append(feature)
     return moving

@@ -50,7 +50,7 @@ conditions (NedelecMagnetics3D.add_periodic_condition, Nedelec degree 1): the so
 roots (MasterSlaveReduction P: operators P^T K P through _reduced, free-set vectors P^T through _solve_vector,
 states P y through _prolong; _n_unknowns the reduced count), cached operators included; a layer must stretch alike
 across the cut (InfiniteElementMap.check_symmetry), a moving region on a cut must move alike on both sides
-(_check_periodic_motion), no external field. Energies, losses and coils count every copy
+(motion3d.refuse_unrepeated_motion), no external field. Energies, losses and coils count every copy
 (MirrorTotals.sector_factor); the Lorentz force / torque and a moving region's power / axis torque stay those of the
 drawn window (mirror planes only unfold them). Thin layers (outer faces and interior sheets) and fitted impedance
 boundaries (NedelecMagnetics3D surface terms: geometry, refusals and the one-time Nedelec dof split along interior
@@ -120,8 +120,9 @@ from .lorentz3d import rule_positions
 from .materials import (CONDUCTIVITY_3D_ARRAYS, JA_INITIAL_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA,
                         MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_3D_ARRAYS, PERMITTIVITY_3D_ARRAYS, REMANENCE_3D_ARRAYS,
                         SATURATION_ARRAY, check_vacuum_winding)
-from .motion3d import (RPM, element_peclet, lorentz_axis_torque, moving_conductor, refuse_mirror_misfit,
-                       refuse_variant_region, streamline_blocks, velocity_blocks)
+from .motion3d import (RPM, check_peclet, lorentz_axis_torque, moving_conductor, refuse_mirror_misfit,
+                       refuse_unrepeated_motion, refuse_variant_region, streamline_blocks, touched_sides,
+                       velocity_blocks)
 from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
 from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NAMES, POST_CHUNK, NedelecMagnetics3D,
                                SurfaceTerm3D)
@@ -155,7 +156,6 @@ ENERGY_NAMES = ('energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mech
                 'electric_energy')   # displacement_current: (1/2) int eps |dA/dt|^2 dV (stored, a term of the balance)
 RESIDUAL_DECREASE = 1e-4    # sufficient decrease of the residual-norm line search (hysteretic models)
 FIELD_ROUNDING = 1e-12      # round-off of a JA field H = B / mu0 - M relative to B / mu0 (the Newton residual floor)
-PERIODIC_MOTION_RTOL = 1e-9  # |v(T x) - R v(x)| / max |v| of a moving region on a periodic cut (_check_periodic_motion)
 HARMONIC_FIELDS = ('B_x', 'B_y', 'B_z', 'H_x', 'H_y', 'H_z', 'J_x', 'J_y', 'J_z')   # harmonic_analysis field choices
 HARMONIC_FIELD_NAMES = ('harmonic_dc', 'harmonic_amplitude', 'harmonic_phase')       # its renderer fields
 _SIGNAL_UNITS = {'current': 'A', 'voltage': 'V', 'flux_linkage': 'Wb', 'power': 'W', 'axis_torque': 'N m'}
@@ -1027,13 +1027,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
 
     def _touched_sides(self, mask) -> set:
         """Window sides an element of a bool window mask has a face on."""
-        mesh = self.domain.mesh
-        touched = set()
-        for side in FACES_3D:
-            owners = mesh.face_elements[self._side_faces[side], 0]
-            if mask[owners[owners >= 0]].any():
-                touched.add(side)
-        return touched
+        return touched_sides(self.domain.mesh, self._side_faces, mask)
 
     def work_counters(self) -> dict:
         counters = {'solves': self.n_steps, 'newton_iterations': self._newton_iterations}
@@ -1075,7 +1069,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         """NedelecMagnetics3D.add_periodic_condition (Nedelec degree 1, before coils and conductors; beside an
         infinite-element layer its stretch must repeat across the cut): the step operator, loads, ports and Newton
         state run on the class roots (x_free = P y). Refused beside external fields (a uniform field is no periodic
-        image of itself); a moving conductor reaching a cut is checked at the build (_check_periodic_motion)."""
+        image of itself); a moving conductor reaching a cut is checked at the build (motion3d)."""
         if self.external_fields:
             raise ValueError(f"{self._label()}: periodic condition {condition.name!r} cannot join the external fields "
                              f"{', '.join(item.name for item in self.external_fields)} (they hold the cut faces; a "
@@ -2925,7 +2919,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             touched = self._body_touched(region.name)
             if mirror:
                 refuse_mirror_misfit(region, touched & set(mirror), self._label())
-            self._check_periodic_motion(region, elements, touched)
+            refuse_unrepeated_motion(region, self.domain.mesh.points[np.unique(self.domain.mesh.tets[elements])],
+                                     self._periodic_conditions, touched, self._label())
             if region.check_invariance:
                 refuse_variant_region(self.domain, replace(region, mask=moving), elements, self.outer_faces,
                                       self._touched_sides(moving), sigma_eddy[elements],
@@ -2945,24 +2940,10 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         """The region's largest element Peclet number at its current speed: above max_peclet a ValueError without
         stabilization; with it a warning once per region (finalize_warnings at the build, runtime_warnings when a
         dynamic region speeds up past it)."""
-        elements = region.elements
-        region.peclet = float(element_peclet(self.domain.mesh, elements, region, self._motion_initial[elements],
-                                             region.sigma).max())
-        if region.peclet <= region.max_peclet:
-            return
-        if region.stabilization == 'none':
-            raise ValueError(f"{self._label()}: moving conductor '{region.name}': the element Peclet number mu sigma "
-                             f'|v| h / 2 reaches {region.peclet:.3g} > max_peclet {region.max_peclet:g} (the '
-                             'Galerkin motion term oscillates there; a dynamic region: at its trial speed): refine '
-                             "the mesh in the region, lower the speed, set stabilization 'streamline' or raise "
-                             'max_peclet knowingly')
-        if region.name in self._peclet_warned:
-            return
-        self._peclet_warned.add(region.name)
-        self.runtime_warnings.append(
-            f"{self._label()}: moving conductor '{region.name}': the element Peclet number reaches {region.peclet:.3g} "
-            f'> max_peclet {region.max_peclet:g}: the streamline term changes the answer there by O(h) (first order '
-            'upwinding); refine the mesh in the region for accuracy')
+        warning = check_peclet(region, self.domain.mesh, self._motion_initial[region.elements], self._label())
+        if warning is not None and region.name not in self._peclet_warned:
+            self._peclet_warned.add(region.name)
+            self.runtime_warnings.append(warning)
 
     def _assemble_motion(self) -> None:
         """Sum the moving regions' motion terms into _velocity_data / _velocity_matrix (a dynamic region's unit-speed C
@@ -2989,31 +2970,6 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._operator_key = None
         self._voltage_responses = None
         self._drop_operator_cache()   # (kept per-position operators beside a sliding interface hold the old C)
-
-    def _check_periodic_motion(self, region, elements, touched) -> None:
-        """ValueError when moving region `region` (window elements `elements`, on window sides `touched`) reaches a
-        face of a periodic / sector condition and its velocity field does not repeat across the cut: the image across
-        the cut moves too (it is the same conductor), so v(T x) = R v(x) must hold at its nodes x (T the condition's
-        map, R its rotation). A translation passes a translation cut, and a rotation cut only along its axis; a
-        rotation passes a sector about the same axis only."""
-        if not self._periodic_conditions:
-            return
-        points = self.domain.mesh.points[np.unique(self.domain.mesh.tets[elements])]
-        velocity = region.velocity_at(points)
-        scale = float(np.linalg.norm(velocity, axis=1).max()) if points.size else 0.0
-        if scale == 0.0:
-            return
-        for condition, _, _ in self._periodic_conditions:
-            if not touched & set(condition.faces):
-                continue
-            symmetry = condition.symmetry
-            misfit = np.linalg.norm(region.velocity_at(symmetry.points(points)) - symmetry.vectors(velocity), axis=1)
-            if misfit.max() > PERIODIC_MOTION_RTOL * scale:
-                raise ValueError(f"{self._label()}: moving conductor '{region.name}' reaches a face of periodic "
-                                 f'condition {condition.name!r} but its {region.motion} is not repeated by the cut '
-                                 f'(|v(T x) - R v(x)| up to {misfit.max():.3g} m/s of {scale:.3g} m/s): a translation '
-                                 'needs a translation cut (or a velocity along the sector axis), a rotation a sector '
-                                 'about its own axis')
 
     # --- operator -------------------------------------------------------------------
     def _bordered_matrix(self, reduced, scale):

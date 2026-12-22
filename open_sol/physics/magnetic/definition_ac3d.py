@@ -40,6 +40,8 @@ from .definition_ac import (AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM, EPS_DC_HE
                             nonlinear_material_issues, nonlinear_memory_items, nonlinear_setting_issues,
                             nonlinear_time_estimate, saturating_material_names)
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
+from .definition_motion2d import lu_factor_scale, lu_not_estimated, motion_term_features, moving_features
+from .definition_motion3d import MOVING_CONDUCTOR_AC_3D, moving_memory_items_3d, moving_scalar_names_3d
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
@@ -65,8 +67,9 @@ _ELECTRODE_FEATURES = frozenset({'magnetic_insulation', 'antisymmetry'})   # n x
 # face features a 'window_face' coil terminal side is judged by: the outer faces of a surface term (impedance boundary,
 # thin layer) are perfect_magnetic_conductor numerics (nedelec_common3d._claim_surface_faces), so no terminal side
 _TERMINAL_SIDE_FEATURES = NEDELEC_FACE_FEATURES | {'impedance_boundary', 'thin_layer'}
-# The 'linear' job: one complex symmetric factor per operator (circuit.RecycledFactor: LDL^T); Automatic on the gpu
-# backend with nvmath-python a double cuDSS factor, else host SuperLU (or the host direct back ends of the 2D type).
+# The 'linear' job: one complex symmetric factor per operator (circuit.RecycledFactor: LDL^T; an LU with a moving
+# conductor's motion term); Automatic on the gpu backend with nvmath-python a double cuDSS factor, else host SuperLU (or
+# the host direct back ends of the 2D type).
 MAGNETIC_AC_3D_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                         setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
                                         auto_back_ends={TETRAHEDRON_MESH: 'cudss'})
@@ -579,11 +582,12 @@ def conductor_potential_step(conductors, back_end, creates=()) -> MethodStep:
                  ('G', "the conductor's DC conductance (1 / G its DC resistance)")))
 
 
-def ac3d_teaching(frequency, conductors) -> dict:
+def ac3d_teaching(frequency, conductors, moving=False) -> dict:
     """Teaching fields of the magnetic_fields_ac_3d solve method ('method', 'fields'): the eddy-current equation of
-    the vector potential on edge elements with the gauge term, the solid conductors' applied field, the losses and
-    the Lorentz force density."""
+    the vector potential on edge elements with the gauge term, the solid conductors' applied field, the motion term of
+    moving conductors (moving), the losses and the Lorentz force density."""
     applied = r' - \sigma V_{k} \nabla \phi_{0, k}' if conductors else ''
+    applied += r' + \sigma \mathbf{v} \times \mathbf{B}' if moving else ''
     symbols = ((r'\mathbf{A}', 'complex amplitude of the magnetic vector potential (on the mesh edges)'),
                (r'\nu', 'reluctivity, 1 / (vacuum permeability times relative permeability) per axis; complex with a '
                         'magnetic loss'),
@@ -600,6 +604,9 @@ def ac3d_teaching(frequency, conductors) -> dict:
         symbols += (('V_{k}', 'terminal voltage of solid conductor k; a set current or a circuit makes it one more '
                               'unknown'),
                     (r'\phi_{0, k}', 'terminal potential of conductor k (1 on its plus face, 0 on its minus face)'))
+    if moving:
+        symbols += ((r'\mathbf{v}', 'set velocity of a moving conductor (0 elsewhere): crossing the field, it feels an '
+                                    'extra electric field v x B; the matrix is then no longer symmetric'),)
     method = dict(equation=(r'\nabla \times \left( \nu \nabla \times \mathbf{A} \right) + \mathrm{j} \omega \sigma '
                             r'\mathbf{A} + \alpha \mathbf{A} &= \mathbf{J}_{c}' + applied + r' \\ \mathbf{B} &= '
                             r'\nabla \times \mathbf{A}, \quad \delta = \sqrt{\frac{2}{\omega \mu \sigma}}'),
@@ -719,6 +726,7 @@ def _create(ctx, physics_spec, values):
 
 _N_FIELDS = len(AC_3D_FIELD_NAMES)
 _POINT_VALUES = 14   # complex128 rule-point values of one post-processing chunk (A, B, E, J, densities; uncalibrated)
+_MOTION_POINT_VALUES = 5   # moving conductors: E + v x B, v x B, the current and B of the moving rows, positions, force
 _CSR_COPIES = 5      # complex host CSR copies (solver_ac_fem3d._OperatorParts): the full S = K + alpha M and
 #                      M(sigma), one's free rows while it is eliminated, the kept free blocks of S and M(sigma) and
 #                      the per-frequency sum (the full ones are freed as they are eliminated: an upper figure)
@@ -739,14 +747,16 @@ def _memory_estimate(settings_values, mesh, context):
     elements = int(mesh.n_elements)
     entries = int(round(_ROW_ENTRIES[order] * dofs))
     local = _LOCAL_DOFS[order]
+    moving = bool(motion_term_features(context.physics_spec))   # a motion term: nonsymmetric, an LU
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
-                                          'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries)
+                                          'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries,
+                                          symmetric=not moving)
     displacement = bool(settings_values.get(DISPLACEMENT_SETTING))
     copies = _CSR_COPIES + (_DISPLACEMENT_CSR_COPIES if displacement else 0)
     built_items = (('host matrices (complex128 CSR copies: the kept frequency-independent parts and their sum)',
                     copies * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('streamed assembly: one chunk of curl and mass blocks (complex128) and the kept slot map',
-                    nedelec_stream_bytes(elements, local, 2 + int(displacement))),
+                    nedelec_stream_bytes(elements, local, 2 + int(displacement) + int(moving))),
                    ('Nedelec dof maps, A and loads (host)', INT64_BYTES * (local + 6) * elements
                     + 4 * COMPLEX128_BYTES * dofs),
                    ('element results and materials (host float64 / complex128)',
@@ -762,11 +772,13 @@ def _memory_estimate(settings_values, mesh, context):
         conductor_items = (('solid-conductor potentials, couplings and the bordered matrix (host)',
                             3 * conductors * FLOAT64_BYTES * dofs + complex_coupling
                             + (COMPLEX128_CSR_ENTRY_BYTES * entries if rows else 0) + 3 * FLOAT64_BYTES * elements),)
+    point_values = _POINT_VALUES + (_MOTION_POINT_VALUES if moving_features(context.physics_spec) else 0)
     shown_item = ('rule-point values of one post-processing chunk (complex128)',
-                  _POINT_VALUES * 3 * 11 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
+                  point_values * 3 * 11 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
     fields_item = (f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements)
     built_items += nonlinear_memory_items(settings_values, context, elements, 3)
     built_items += displacement_memory_items(settings_values, elements, 3)
+    built_items += moving_memory_items_3d(context.physics_spec, elements, entries, order, local)
     if _interior_sheets(context.physics_spec):   # _split_sheets: the split map's own element dofs (one per physics)
         built_items += (('interior thin layers: split Nedelec dof map (int64 element dofs)',
                          INT64_BYTES * local * elements),)
@@ -778,7 +790,7 @@ def _memory_estimate(settings_values, mesh, context):
                          'the cross reluctivities (complex128)',
                          (3 * local * local + 2 * 9 * _TANGENT_POINTS) * FLOAT64_BYTES * min(elements, POST_CHUNK)
                          + 3 * COMPLEX128_BYTES * elements),)
-    cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, dimensions=3)
+    cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, dimensions=3, symmetric=not moving)
     if conductors:
         from ...model.schema import solver_backend
         from ...solvers.sparse_direct import expected_back_end
@@ -795,8 +807,9 @@ def _memory_estimate(settings_values, mesh, context):
                                      'factor': [label for label, _ in factor_items] + cudss.pop('factor'),
                                      'solve': cudss.pop('solve'), 'fields': [shown_item[0], fields_item[0]]}, True,
                                     _OPERATOR_PROPERTY_NAMES,
-                                    teaching=ac3d_teaching(float(settings_values['frequency']), conductors),
-                                    before=before)
+                                    teaching=ac3d_teaching(float(settings_values['frequency']), conductors,
+                                                           moving),
+                                    before=before, symmetric=not moving)
     return MemoryEstimate.from_items((fields_item,),
                                      host_items=factor_items + built_items + conductor_items + (shown_item,),
                                      methods=(method,), **cudss)
@@ -840,6 +853,8 @@ def _time_estimate(settings_values, mesh, context):
     host = {} if on_cudss else {'backend': 'cpu'}
     # one field solve per circuit port column and operator
     ports = circuit_port_count(context.physics_spec, _DEVICE_FEATURES)
+    scale = lu_factor_scale(context.physics_spec, context, unknowns)   # moving conductors: an LU
+    host.update({'factor_scale': scale} if scale != 1.0 else {})
     linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns, value_bytes=16,
                                  dimensions=3, solves=solves + ports * (solves if rebuilds else 1.0),
                                  solves_kind=kind, per_step=False,
@@ -857,7 +872,10 @@ def _time_estimate(settings_values, mesh, context):
         ('litz windings: the strand directions (one curl T pass at the coil) and their tensor curl blocks (two '
          'tangent-block calls per winding element and build, beside the assembly)',)
         if any(feature.enabled and feature.type == 'coil' and feature.params.get('winding') == 'litz'
-               for feature in context.physics_spec.features) else ())
+               for feature in context.physics_spec.features) else ()) + (
+        ("moving conductors: the motion term's blocks (one curl and one vector basis per moving element, beside the "
+         'assembly) and the force and power totals of every solve',)
+        if moving_features(context.physics_spec) else ()) + lu_not_estimated(context.physics_spec, context)
     nonlinear = nonlinear_time_estimate(settings_values, context, unknowns, _ROW_ENTRIES[order] * unknowns, 3, solves,
                                         kind)
     return te.combine((te.TimeEstimate(not_estimated=not_estimated), linear, nonlinear))
@@ -866,7 +884,8 @@ def _time_estimate(settings_values, mesh, context):
 def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current), then <coil>_<key> per enabled coil
     feature, <conductor>_<key> and
-    <conductor>_loss per enabled solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss."""
+    <conductor>_loss per enabled solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss, the
+    moving conductors' (moving_scalar_names_3d)."""
     names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values)]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
@@ -875,7 +894,7 @@ def _scalar_outputs(settings_values, physics_spec):
             names.extend(f'{feature.name}_{key}' for key in _CONDUCTOR_COLUMNS)
         elif feature.enabled and feature.type in ('impedance_boundary', 'thin_layer'):
             names.append(f'{feature.name}_loss')
-    return tuple(names + core_loss_scalar_names(physics_spec))
+    return tuple(names + core_loss_scalar_names(physics_spec) + moving_scalar_names_3d(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -946,11 +965,12 @@ _CONDUCTOR_DESCRIPTION = (
     'external_circuit feature naming the conductor. sigma_dc > 0 on every axis in every element; not on a coil or '
     "another conductor. Result 'table': one row [feature, " + ', '.join(_CONDUCTOR_COLUMNS) + '] of the latest solve '
     '(also scalars <feature>_<key>): Z = V / I -> resistance, inductance Im Z / omega, power Re(V I*) / 2 = loss + '
-    'the magnetic loss of its field (exactly); loss = int sigma |E|^2 / 2 dV over the conductor (part of q_eddy and '
-    'eddy_loss); extras dc_resistance, current_factor, voltage_factor. Mirror planes: voltage, current and results '
-    'belong to the unfolded conductor; reaching a symmetry plane joins its image in parallel (current_factor 2), a '
-    'terminal on an antisymmetry plane joins its image in series (voltage_factor 2); reaching an antisymmetry plane '
-    'elsewhere, a terminal on a symmetry plane or both terminals on mirror planes are errors.')
+    'the magnetic loss of its field (exactly; + the loss and mechanical power of moving conductors); loss = int '
+    'sigma |E|^2 / 2 dV over the conductor (part of q_eddy and eddy_loss); extras dc_resistance, current_factor, '
+    'voltage_factor. Mirror planes: voltage, current and results belong to the unfolded conductor; reaching a '
+    'symmetry plane joins its image in parallel (current_factor 2), a terminal on an antisymmetry plane joins its '
+    'image in series (voltage_factor 2); reaching an antisymmetry plane elsewhere, a terminal on a symmetry plane or '
+    'both terminals on mirror planes are errors.')
 _IMPEDANCE_DESCRIPTION = (
     'Leontovich surface impedance of a good conductor (conductivity sigma, relative_permeability mu_r) whose skin '
     'depth delta is small against its size and radius of curvature: E_t = Z_s n x H, Z_s = (1 + j) / (sigma delta), '
@@ -972,9 +992,9 @@ _THIN_LAYER_DESCRIPTION = (
     'are dropped): an interior sheet with the tangential A doubled across it (one value per side) and the exact '
     'two-port nu gamma [[coth, -csch], [-csch, coth]](gamma d) between the two sides; where the sheet ends inside the '
     'domain its rim keeps one tangential A (continuous across the rim). It may not touch coils (their winding or '
-    'opening), solid conductors, impedance-boundary conductors or infinite elements, reach a periodic cut or meet '
-    'another sheet at an edge (three sides). The element fields (B, J, probes) show each element its own side. Result '
-    'table [feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss (not in eddy_loss; '
+    'opening), solid or moving conductors, impedance-boundary conductors or infinite elements, reach a periodic cut or '
+    'meet another sheet at an edge (three sides). The element fields (B, J, probes) show each element its own side. '
+    'Result table [feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss (not in eddy_loss; '
     'magnetic_3d_heat_induction puts it into the element beside each outer face, half into each element beside an '
     'interior face).')
 _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated at the point, one sample per solve '
@@ -982,19 +1002,23 @@ _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated 
 _SCALARS_HELP = (
     'energy [J]: time-averaged magnetic energy (1/4) Re int B* . nu B dV plus that of the thin_gap features; '
     'eddy_loss [W]: time-averaged ohmic loss int sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors '
-    '(windings excluded); magnetic_loss [W]: (omega / 2) Im int B* . nu B dV (mu_dc_loss); with '
-    'displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 dV over the conducting elements (not in '
-    'energy); each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
+    '(windings excluded; E + v x B in moving conductors); magnetic_loss [W]: (omega / 2) Im int B* . nu B dV '
+    '(mu_dc_loss); with displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 dV over the conducting '
+    'elements (not in energy); each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
     + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
     + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; per enabled impedance_boundary / thin_layer '
     '<feature>_loss [W] (not in eddy_loss, but in the heat of magnetic_3d_heat_induction; its energy is in energy); '
+    'with moving_conductor features mechanical_power [W]: the time average of int v . (J x B) dV over them (the '
+    "field's work rate on them: negative for a drag), and per feature <feature>_power, _loss, _force_x .. _torque_z "
+    '[N, N m] and, rotating, _axis_torque [N m] as its table result; '
     + CORE_LOSS_SCALARS_HELP + ' [W].')
 _PHYSICS_DESCRIPTION = (
     '3D quasi-static time-harmonic magnetic fields (eddy currents) by the vector potential: curl(nu curl A) + j omega '
     'sigma_dc A = J_coil, nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis, phasors exp(+j omega t) of peak amplitude, '
     'E = -j omega A (no electric scalar potential: the eddy currents close inside each conductor; a conductor cut by '
     'the window face sees n x A = 0 there), except in solid_conductor features (E = -j omega A - V grad phi0, with '
-    'terminals; driven by a voltage, a current or an external circuit). Edge (Nedelec first kind) elements of degree '
+    'terminals; driven by a voltage, a current or an external circuit) and moving_conductor features (a prescribed '
+    'velocity v: J = sigma_dc (E + v x B)). Edge (Nedelec first kind) elements of degree '
     '2 (quadratic) or 1 on affine tetrahedra (setting discretization); in insulators A is fixed by a small '
     'regularisation (setting gauge_regularization). Setting displacement_current: sigma_dc + j omega eps0 eps_dc where '
     'sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused). B, J '
@@ -1003,12 +1027,12 @@ _PHYSICS_DESCRIPTION = (
     'field q_core). Outer faces default to magnetic insulation; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
     'faces are model mirror planes (totals, coils and conductors unfolded; parity sectors are refused), and so are '
     "other physics' mirror planes, with the parity of this physics' face kind there. One complex symmetric LDL^T per "
-    'operator, bordered by one row per current- or circuit-driven solid conductor, through the linear solver '
-    '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); a material change recycles '
-    'the old factor by GMRES. Saturating materials (setting ac_nonlinearity): linear at mu_dc by default; '
-    'effective_curve gives each one the effective permeability of its curve at the local peak |B| (fixed point; no '
-    'harmonics); small_signal linearises about the static field of a magnetostatics_3d physics on the same '
-    'tetrahedra, solved first in the same stationary study (full differential permeability tensor).')
+    'operator (an LU with a moving conductor), bordered by one row per current- or circuit-driven solid conductor, '
+    'through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); a '
+    'material change recycles the old factor by GMRES. Saturating materials (setting ac_nonlinearity): linear at '
+    'mu_dc by default; effective_curve gives each one the effective permeability of its curve at the local peak |B| '
+    '(fixed point; no harmonics); small_signal linearises about the static field of a magnetostatics_3d physics on '
+    'the same tetrahedra, solved first in the same stationary study (full differential permeability tensor).')
 _PHYSICS_SUMMARY = ('Alternating magnetic fields with eddy currents in 3D: skin effect, induction losses, coil and '
                     'busbar impedances on tetrahedron meshes.')
 
@@ -1126,7 +1150,9 @@ _FEATURES = (
                 validate=_validate_thin_layer, memory_estimate=_thin_layer_memory, memory_estimate_context=True,
                 grids=_GRIDS),
     thin_gap_feature_3d('Harmonic: energy is the time average d nu int |B_n|^2 dS / 4 (peak phasors), mean_B_n '
-                        'averages the peak |B_n|.'),
+                        'averages the peak |B_n|. Refused inside a moving_conductor (a gap on its surface is '
+                        'allowed).'),
+    MOVING_CONDUCTOR_AC_3D,
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=AC_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_AC_3D_FIELD_INFOS[name].label)

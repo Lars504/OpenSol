@@ -79,7 +79,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   terminals, time_steps, factorise, solve, fields: a change of the step loop, Newton or the post-processing changes
   its texts and item lists). Both book the cuDSS factor on the 3D fill law (`cudss_ldlt_items(dimensions=3)`) with
   the bordered conductor rows in the unknowns (`bordered_conductor_rows`), the transient one an LU
-  (`symmetric=False`, as RecycledFactor) with moving conductors; the conductor's terminal-potential Cholesky is the
+  (`symmetric=False`, as RecycledFactor) with moving conductors, as the AC one; the conductor's
+  terminal-potential Cholesky is the
   solid_conductor feature's host item (`conductor_memory_3d`; nothing on cuDSS, where it leaves the device before the
   field factor exists). The planar magnetic_fields_transient declares no
   solve method yet (the flow shows its plain item tables).
@@ -412,7 +413,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `periodic_layers = True`: an infinite-element layer may sit beside the cut if its stretch commutes with the
   symmetry (`InfiniteElementMap.check_symmetry` at the tied edges' midpoints, `_check_layer_periodic`, both add
   orders: a cartesian layer not stretching the cut faces, a radial one about the rotation axis). A moving region
-  reaching a cut must satisfy v(T x) = R v(x) at its nodes (`_check_periodic_motion`, build). Lorentz force / torque
+  reaching a cut must satisfy v(T x) = R v(x) at its nodes (`motion3d.refuse_unrepeated_motion`, build
+  of both 3D A types). Lorentz force / torque
   and motion power / axis torque stay per drawn window (only mirror planes unfold them: `reached_planes`).
 - Self-tests (`selftests_periodic_symmetry.py`): the full model's mesh is the sector mesh copied by the symmetry (nodes merged,
   copy 0 first, elements copy-major) with materials and currents copied by sign, so sector vs full agree to round-off
@@ -525,11 +527,31 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   kind, a new input of K or M joins the keys, never a value read only at the first build. Surface terms are rebuilt
   per frequency and summed by pattern_sum (their own pattern). Not yet a pencil (`factorize_pencil`): the factor
   still goes through RecycledFactor's factorize_host (cuDSS plan / host-direct analysis reused by `previous=`).
+- Moving conductors (`add_moving_conductor`; the model and the checks shared with transient 3D: `motion3d`, features
+  `definition_motion3d`): the steady state at a prescribed constant speed, J = sigma (E + v x B). The motion part of
+  `_OperatorParts` is the real -C + streamline (x 1 at every frequency), kept while the build's `_MotionBinding` is
+  the same object: a sweep or the effective_curve loop neither reassembles nor rechecks it, and a new thing
+  `_check_motion` reads must join its key or `holds`. `_bind_motion` switches `RecycledFactor.symmetric` (LU while a
+  region moves; every region still: LDL^T, loss / force / torque reported, power 0) and drops a factor of the other
+  kind. A new use of the operator may assume its complex symmetry only while `self._factor.symmetric`; the conductor
+  borders, circuit ports, `impedance_matrix` and P^T K P solve no transposed system, so they hold either way
+  (Z itself is then not symmetric).
+  - Readers go through `_driving_field` (E + v x B): J, q_eddy, Lorentz force; the displacement current, the
+    electric energy and the terminal quantities keep the lab E. A new reader of the conduction current must use it.
+  - Re(V I*) / 2 of the drives = eddy_loss + magnetic_loss + mechanical_power is exact on the post-processing rule
+    (2 x order); the streamline term is real and symmetric, so it is in none of them. `HarmonicTotals` sums the drawn
+    totals, `harmonic_scalars` unfolds each region over the planes it reaches; mechanical_power x
+    window_mirror_factor.
+  - Refused (validation `AC_3D_SHARED_FEATURES`, build `_check_motion`): a coil, solid conductor, laminated core,
+    core_loss region, impedance conductor, infinite layer, another mover; elements beside a thin layer; a thin gap
+    inside. Allowed with a warning: small_signal (the magnetostatics_3d bias holds no motional currents), mu_dc_loss
+    (lab frequency). The Peclet number uses the initial permeability.
 - Solid conductors (feature solid_conductor, `ACSolidConductor3D`): terminals are window sides (insulation or
   antisymmetry, the conductor's faces there); phi0 is solved once on G^T M_sigma G (`_bind_conductor`, real Cholesky,
   released), g = G phi0, c = M_sigma g. A rows K a + j omega M_sigma a + alpha M a + V c = f; current I = j omega c . a
   + V G_c. Current / circuit drive borders the system with q = V / (j omega) (A column j omega c[free], border row
-  [j omega c^T, j omega G_c]): complex SYMMETRIC, so the same LDL^T path; voltage drive is the load -V c. The held
+  [j omega c^T, j omega G_c]): complex SYMMETRIC (without a mover), so the same LDL^T path; voltage drive is
+  the load -V c. The held
   dofs enter the current through j omega c[fixed] . fixed values. The Poynting identity Re(V I*) / 2 = conductor loss
   + its magnetic loss is exact (the gauge term is real and only moves Im). A circuit port of a conductor: column
   1 / current_factor on its border row, voltage scale j omega current_factor voltage_factor. `_bind_conductors`
@@ -548,8 +570,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   unlike the 2D types, whose solid-coil current is the drawn part's. Every total (`_energies`, `_totals`, core loss
   through `set_totals(..., window_mirror_factor)`) is drawn-part internally and multiplied by
   `window_mirror_factor` in `scalars()`: a new total or a new energy (e.g. hysteresis) must go the same way.
-- `lorentz_force_density()` -> (f_x, f_y, f_z) element means of Re(J x B*) / 2 (coil + eddy + conductor J) from the
-  solution_state data only (A, conductor voltages, circuit currents).
+- `lorentz_force_density()` -> (f_x, f_y, f_z) element means of Re(J x B*) / 2 (J: coil, eddy, conductor, sigma v x B)
+  from the solution_state data only (A, conductor voltages, circuit currents).
 - `magnetic_stress_fields()` -> ((B_x, B_y, B_z), (H_x, H_y, H_z)) complex64 PEAK phasors (exp(+j omega t)), element
   means of the latest solve, H = nu B with the solve's complex nu; raises before a solve.
 - Heat: magnetic_3d_heat_induction (`coupling/definitions_acdc.py`) sums the state fields q_eddy + q_magnetic and
@@ -1062,7 +1084,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `lorentz_scalars`: totals per coil, conductor and moving region and of the window (`lorentz_*`) about the model
   origin, unfolded over the mirror planes each body reaches (`core.body_totals.unfold_totals`: the image under
   x' = L x + t has F' = L F, M' = det(L) L M + t x F'; two planes on one axis raise).
-- Moving conductors (`motion3d`, feature moving_conductor): Eulerian only, J = sigma (E + v x B) with a prescribed
+- Moving conductors (`motion3d`, feature moving_conductor; Params, motion text, apply and the validation shared with
+  magnetic_fields_ac_3d in `definition_motion3d`, the refusal functions in `motion3d`): Eulerian only, J =
+  sigma (E + v x B) with a prescribed
   rigid translation or rotation; the operator gains -C, C_ij = int sigma (v x curl W_j) . W_i (nonsymmetric:
   `RecycledFactor(symmetric=False)`, LU; Newton uses the residual search). The conductor must be invariant under its
   motion: `refuse_variant_region` checks it coarsely (feature param check_invariance, default on). It moves the
@@ -1399,7 +1423,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   transient (1/2) a^T K a in `energy` (not w_mag), its right-point work (a - a_old)^T K a in `_publish` (so
   energy_balance_error closes). Refused (base `_gap_dofs`, `add_thin_gap`): faces not interior to the window,
   beside an unsolved element (impedance conductor, beyond the infinite layer), on the infinite layer, on an interior
-  thin_layer, on a dof split (sliding surface, interior sheet edges); transient: inside a moving conductor (a gap on
+  thin_layer, on a dof split (sliding surface, interior sheet edges); inside a moving conductor (a gap on
   its surface is allowed); curved faces (fem helper). Validation refuses a sheet on an outer face (mirror planes
   included). Mirror planes and periodic cuts may cut the gap (the operator reductions include it; energies x
   window_mirror_factor).
@@ -1910,7 +1934,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   H(t), one two-period run per order; its flux error is the gauge current in the air layers, proportional to the gauge,
   not the time step), `selftests_transient3d_motion.py` (a square bar spinning in a transverse field: the low-Rm drag
   torque -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance; and the
-  streamline term at the function level, no run).
+  streamline term at the function level, no run). `magnetic_ac_3d_moving_slab` (selftests_ac_fem3d): a belt filling the
+  window slides past an alternating field: 1D convection-diffusion phasor, force mu0 H0^2 / 4 per area at any speed,
+  loss = face power - v x force (sign and size of the motion term, of v x B in J and of the power).
 - Anisotropic mu_dc / sigma_dc at field level (equal components cannot see an axis swap; in the 2D A_z form nu_yy
   multiplies dA / dx): `magnet_fem_infinite_anisotropic_cylinder` and its magnetic_fields_ac twin (selftests_infinite:
   mu_dc_xx 4, mu_dc_yy 20 in an oblique B0; the axes decouple, B_in,i = 2 mu_ii / (mu_ii + 1) B0_i; the AC twin is

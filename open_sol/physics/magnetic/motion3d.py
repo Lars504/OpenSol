@@ -1,4 +1,4 @@
-"""Prescribed motion of conductors in magnetic_fields_transient_3d (Eulerian form): a moving region's conductor carries
+"""Moving conductors of magnetic_fields_transient_3d and magnetic_fields_ac_3d (Eulerian form): a moving region carries
 J = sigma (E + v x B) with v(r) a prescribed rigid translation v0 or rotation omega a x (r - c) (a the unit axis through
 c), never moved mesh. The step operator gains -C, C_ij = int sigma (v x curl W_j) . W_i dV (nonsymmetric: an LU
 factor), the Lorentz totals carry the drag force / torque and the mechanical power P = int v . (J x B) dV (the work the
@@ -19,13 +19,21 @@ and the streamline diffusion int tau (v . grad) W . (v . grad) A becomes int cur
 v v^T) / |v|_max^2: extra reluctivity on the B components across v (in a 2D-like field A_z with v along x it is exactly
 the scalar streamline diffusion nu_a d^2 A_z / dx^2). nu_a = xi(Pe) sigma |v|_max h / 2, xi(Pe) = coth Pe - 1 / Pe
 (the 1D optimal upwind weight; ~ Pe / 3 for small Pe, so a resolved mesh is barely touched). It is symmetric (a
-stored-energy-like term, not in the physical energy): the solver books its work dA . K_a A_n+1 as numerical
-dissipation; the physical J, loss and power keep the Galerkin form. numpy only."""
+stored-energy-like term, not in the physical energy): the transient solver books its work dA . K_a A_n+1 as numerical
+dissipation; the physical J, loss and power keep the Galerkin form.
+
+Harmonic form (magnetic_fields_ac_3d: the steady state of a conductor moving at constant speed through a field at the
+angular frequency omega; peak phasors, exp(+j omega t)): the same real blocks -C + streamline join the complex operator
+unscaled, J = sigma (-j omega A + v x B), and the totals are time averages (HarmonicTotals): force density Re(J x B*) /
+2, loss |J|^2 / (2 sigma), power v . Re(J x B*) / 2. Testing the discrete equation with A* gives Re(V I*) / 2 of the
+drives = eddy loss + magnetic loss + mechanical power exactly on the shared rule; the real symmetric streamline term
+adds only j omega x real there (reactive), so it enters no loss or power. numpy only."""
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
+from ...core.body_totals import force_and_moment, reached_planes, totals_scalars, unfold_totals
 from ...core.constants import FACES_3D, MU0
 from ...fem.assembly3d import nedelec_curl_tangent_blocks_3d, rule_values_3d
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, piola_vectors_3d, tetrahedron_geometry
@@ -42,6 +50,7 @@ PARALLEL_TOLERANCE = 1e-9      # |component| / |vector| treated as zero by the m
 # along v; both signs (a region leaving the window on one side is tested by the inverse motion)
 INVARIANCE_ANGLES = (0.7, -0.7, 1.1, -1.1)
 INVARIANCE_SHIFTS = (0.5, -0.5, 0.21, -0.21)
+PERIODIC_MOTION_RTOL = 1e-9    # |v(T x) - R v(x)| / max |v| of a moving region on a periodic cut
 TENSOR_TOLERANCE = 1e-6        # relative misfit of a rotating region's sigma / mu from alpha I + beta a a^T
 STABILIZATIONS = ('none', 'streamline')
 DYNAMICS = ('prescribed', 'dynamic')
@@ -57,7 +66,8 @@ class MovingConductor3D:
     follows it; max_iterations trial speeds per step, angle_tolerance [rad]), None for a prescribed speed. Build data:
     elements (its conducting elements), sigma (their (m, 3) diagonal conductivity), peclet (the largest element Peclet
     number at the current speed); power [W]: int v . (J x B) dV of the drawn region at the latest step, work [J] its
-    cumulative dt sum."""
+    cumulative dt sum. magnetic_fields_ac_3d (time averages of the drawn region at the latest solve): power, loss [W],
+    force [N] and moment [N m] (3,) about the origin, touched: the window sides the region reaches."""
     name: str
     mask: np.ndarray
     motion: str
@@ -76,6 +86,15 @@ class MovingConductor3D:
     peclet: float = math.nan
     power: float = 0.0
     work: float = 0.0
+    loss: float = 0.0
+    force: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    moment: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    touched: frozenset = frozenset()
+
+    @property
+    def still(self) -> bool:
+        """Speed 0 or v = 0: no motion term."""
+        return self.speed == 0.0 if self.motion == 'rotation' else not np.any(self.velocity)
 
     @property
     def angular_velocity(self) -> np.ndarray:
@@ -94,6 +113,12 @@ class MovingConductor3D:
     def axis_torque(self, force, moment) -> float:
         """Torque [N m] about the rotation axis of totals (int f dV, int r x f dV about the origin)."""
         return float(self.axis @ (np.asarray(moment) - np.cross(self.centre, force)))
+
+    def rigid_power(self, force, moment) -> float:
+        """int v . f dV [W] of those totals: v0 . F of a translation, omega x the axis torque of a rotation."""
+        if self.motion == 'translation':
+            return float(self.velocity @ np.asarray(force))
+        return self.speed * RPM * self.axis_torque(force, moment)
 
 
 def moving_conductor(name, mask, motion, velocity, axis, centre, speed, max_peclet, label,
@@ -133,6 +158,25 @@ def element_peclet(mesh, elements, region, permeability, sigma) -> np.ndarray:
     longest = np.sqrt(np.einsum('mec,mec->me', edges, edges).max(axis=1))
     speeds = np.linalg.norm(region.velocity_at(corners), axis=2).max(axis=1)
     return 0.5 * MU0 * permeability * sigma.max(axis=1) * speeds * longest
+
+
+def check_peclet(region, mesh, permeability, label) -> str | None:
+    """Sets region.peclet, the largest element Peclet number of its conducting elements (region.elements / sigma;
+    permeability their (m,) initial relative mu) at its current speed. Above max_peclet: ValueError without
+    stabilization, with it the text of a warning is returned (None below)."""
+    region.peclet = float(element_peclet(mesh, region.elements, region, permeability, region.sigma).max())
+    if region.peclet <= region.max_peclet:
+        return None
+    prefix = f"{label}: moving conductor '{region.name}'"
+    if region.stabilization == 'none':
+        trial = '' if region.mechanics is None else ' at its trial speed'
+        raise ValueError(f'{prefix}: the element Peclet number mu sigma |v| h / 2 reaches {region.peclet:.3g}{trial} > '
+                         f'max_peclet {region.max_peclet:g} (the Galerkin motion term oscillates there): refine the '
+                         "mesh in the region, lower the speed, set stabilization 'streamline' or raise max_peclet "
+                         'knowingly')
+    return (f'{prefix}: the element Peclet number reaches {region.peclet:.3g} > max_peclet {region.max_peclet:g}: the '
+            'streamline term changes the answer there by O(h) (first order upwinding); refine the mesh in the region '
+            'for accuracy')
 
 
 def velocity_blocks(dofs, sigma, elements, region, degree) -> np.ndarray:
@@ -215,6 +259,96 @@ def lorentz_axis_torque(dofs, values, rate, region, degree) -> float:
     return torque
 
 
+def motional_field(regions, owners, positions, flux) -> np.ndarray:
+    """(m, q, 3) v x B [V/m] (dtype of flux) at the rule points `positions` (m, q, 3) of moving elements: owners (m,)
+    the index into `regions` per element, flux (m, q, 3) B there."""
+    motional = np.zeros_like(flux)
+    for index in np.unique(owners):
+        if not regions[index].still:
+            rows = owners == index
+            motional[rows] = np.cross(regions[index].velocity_at(positions[rows]), flux[rows])
+    return motional
+
+
+class HarmonicTotals:
+    """Time-averaged loss, force, moment and power of the moving regions of one harmonic solve (drawn window), summed
+    over element chunks (add) and written to the regions (store)."""
+
+    def __init__(self, regions):
+        self._regions = regions
+        self._loss = np.zeros(len(regions))
+        self._force = np.zeros((len(regions), 3))
+        self._moment = np.zeros((len(regions), 3))
+
+    def add(self, owners, current, flux, loss, positions, weights) -> None:
+        """Moving elements of one chunk: owners (m,) region indices, current (m, q, 3) the conduction current density
+        sigma (E + v x B) and flux B (peak phasors) at `positions`, loss (m,) [W] per element, weights (m, q)."""
+        density = 0.5 * np.real(np.cross(current, np.conj(flux)))
+        for index in np.unique(owners):
+            rows = owners == index
+            force, moment = force_and_moment(density[rows], positions[rows], weights[rows])
+            self._force[index] += force
+            self._moment[index] += moment
+            self._loss[index] += float(loss[rows].sum())
+
+    def store(self) -> None:
+        for region, loss, force, moment in zip(self._regions, self._loss, self._force, self._moment):
+            region.loss, region.force, region.moment = float(loss), force.copy(), moment.copy()
+            region.power = region.rigid_power(force, moment)
+
+
+def harmonic_scalars(regions, mirror_faces, window) -> dict:
+    """Per region <name>_power [W] (int v . (J x B) dV: the field's work rate on the conductor, < 0 for a drag), _loss
+    [W] (int |J|^2 / (2 sigma) dV), _force_x .. _torque_z [N, N m] and, for a rotation, _axis_torque [N m] (time
+    averages), each with its images joined over the model mirror planes the region reaches (region.touched)."""
+    values = {}
+    for region in regions:
+        planes = reached_planes(mirror_faces, region.touched, window) if mirror_faces else []
+        copies = 2.0 ** len(planes)
+        force, moment = unfold_totals(region.force, region.moment, planes)
+        values[f'{region.name}_power'] = copies * region.power
+        values[f'{region.name}_loss'] = copies * region.loss
+        values.update(totals_scalars(region.name, force, moment))
+        if region.motion == 'rotation':
+            values[f'{region.name}_axis_torque'] = region.axis_torque(force, moment)
+    return values
+
+
+def touched_sides(mesh, side_faces, mask) -> set:
+    """Window sides (FACES_3D) an element of the host bool mask has a face on; side_faces: {side: mesh faces}."""
+    touched = set()
+    for side in FACES_3D:
+        owners = mesh.face_elements[side_faces[side], 0]
+        if mask[owners[owners >= 0]].any():
+            touched.add(side)
+    return touched
+
+
+def refuse_unrepeated_motion(region, points, conditions, touched, label) -> None:
+    """ValueError when the region (mesh nodes `points` (p, 3) of its conducting elements, on window sides `touched`)
+    reaches a face of a periodic / sector condition (conditions: NedelecMagnetics3D._periodic_conditions) and its
+    velocity field does not repeat across the cut: the image across the cut moves too (it is the same conductor), so
+    v(T x) = R v(x) must hold at its nodes x (T the condition's map, R its rotation). A translation passes a translation
+    cut, and a rotation cut only along its axis; a rotation passes a sector about the same axis only."""
+    if not conditions or not len(points):
+        return
+    velocity = region.velocity_at(points)
+    scale = float(np.linalg.norm(velocity, axis=1).max())
+    if scale == 0.0:
+        return
+    for condition, _, _ in conditions:
+        if not touched & set(condition.faces):
+            continue
+        symmetry = condition.symmetry
+        misfit = np.linalg.norm(region.velocity_at(symmetry.points(points)) - symmetry.vectors(velocity), axis=1)
+        if misfit.max() > PERIODIC_MOTION_RTOL * scale:
+            raise ValueError(f"{label}: moving conductor '{region.name}' reaches a face of periodic condition "
+                             f'{condition.name!r} but its {region.motion} is not repeated by the cut (|v(T x) - R '
+                             f'v(x)| up to {misfit.max():.3g} m/s of {scale:.3g} m/s): a translation needs a '
+                             'translation cut (or a velocity along the sector axis), a rotation a sector about its own '
+                             'axis')
+
+
 def refuse_mirror_misfit(region, reached, label) -> None:
     """ValueError when the region reaches a model mirror plane (reached: window sides) its motion does not map onto
     itself: a translation needs v parallel to the plane, a rotation an axis normal to it (the image of a spin about an
@@ -273,9 +407,9 @@ def refuse_variant_region(domain, region, elements, side_faces, touched, sigma, 
     the region reaches (touched: it runs on through them). A rotating region's per-axis sigma (m, 3) and permeability
     (rows, 3) (pass the linear / J_s elements only: a bh_curve ignores mu_dc) must be alpha I + beta a a^T within
     TENSOR_TOLERANCE. Elements: its window elements. The spatial distribution of sigma / mu inside it is not checked."""
-    rotating = region.motion == 'rotation'
-    if (region.speed == 0.0) if rotating else not np.any(region.velocity):
+    if region.still:
         return
+    rotating = region.motion == 'rotation'
     prefix = f"{label}: moving conductor '{region.name}'"
     if rotating:
         for name, values in (('sigma_dc', sigma), ('mu_dc', permeability)):

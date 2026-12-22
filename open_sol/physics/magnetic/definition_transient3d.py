@@ -70,6 +70,8 @@ from .definition_sliding3d import (MOTION_ITERATIONS_GUESS, ROTOR_ENERGY_SUFFIXE
                                   SLIDING_FEATURE_TYPE, rotor_motion_params, rotor_motion_values, sliding_positions,
                                   sliding_scalar_suffixes, whole_circuit_steps)
 from .definition_curie import CURIE_PARAMS, curie_issues
+from .definition_motion3d import (INVARIANCE_PARAM_3D, MOTION_DESCRIPTION_3D, apply_motion_3d, motion_issues_3d,
+                                  motion_params_3d)
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
@@ -373,12 +375,7 @@ def _apply_moving_conductor(ctx, solver, feature_spec, values, selection):
     dynamics = {'dynamics': values['dynamics']}
     if values['dynamics'] == 'dynamic':
         dynamics.update(rotor_motion_values(ctx, values), angle_tolerance=values['angle_tolerance'])
-    return solver.add_moving_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['motion'],
-                                       tuple(values[f'velocity_{axis}'] for axis in 'xyz'),
-                                       tuple(values[f'axis_{axis}'] for axis in 'xyz'),
-                                       tuple(values[f'centre_{axis}'] for axis in 'xyz'), values['speed'],
-                                       values['max_peclet'], bool(values['check_invariance']),
-                                       stabilization=values['stabilization'], **dynamics)
+    return apply_motion_3d(ctx, solver, feature_spec, values, selection, **dynamics)
 
 
 def _dynamic_moving(feature) -> bool:
@@ -408,20 +405,11 @@ def _moving_result(session, solver, region, feature_spec, options):
 
 
 def _validate_moving(vctx, physics_spec, feature_spec, values):
-    """A zero rotation axis (literal values); a core_loss sharing an object with it (or 'all'); dynamics 'dynamic': a
+    """motion_issues_3d (a zero rotation axis, a core_loss sharing an object with it); dynamics 'dynamic': a
     translation, a load_torque expression error, a periodic condition, an external circuit / external field or
     another dynamic rotor beside it (errors)."""
     path = feature_path(physics_spec, feature_spec)
-    issues = []
-    selections = {feature.name: set(entities) for feature, entities
-                  in enabled_feature_entities(vctx, physics_spec, ('moving_conductor', CORE_LOSS_FEATURE))}
-    own = selections.get(feature_spec.name, set())
-    for feature in _enabled(physics_spec, CORE_LOSS_FEATURE):
-        other = selections.get(feature.name, set())
-        if own and other and (own & other or 'all' in own | other):
-            issues.append(Issue('error', path, f"core_loss '{feature.name}' shares objects with this moving conductor: "
-                                               'its elements see the lab-frame B, not the waveform of the moving iron '
-                                               '(a rotor in a sliding_interface sees its own frame)'))
+    issues = motion_issues_3d(vctx, physics_spec, feature_spec, values, (CORE_LOSS_FEATURE,))
     if values.get('dynamics') == 'dynamic':
         if values.get('motion') != 'rotation':
             issues.append(Issue('error', path, "dynamics 'dynamic' needs motion 'rotation' (a translating conductor's "
@@ -439,11 +427,6 @@ def _validate_moving(vctx, physics_spec, feature_spec, values):
         if rotors:
             issues.append(Issue('error', path, f"dynamics 'dynamic' beside the dynamic rotor(s) {', '.join(rotors)}: "
                                                'one equation of motion per physics'))
-    if values.get('motion') != 'rotation':
-        return issues
-    axis = [values.get(f'axis_{axis}') for axis in 'xyz']
-    if all(isinstance(value, (int, float)) for value in axis) and not any(axis):
-        issues.append(Issue('error', path, 'the rotation axis (axis_x, axis_y, axis_z) is zero: give its direction'))
     return issues
 
 
@@ -1450,21 +1433,7 @@ _CONDUCTOR_DESCRIPTION = (
     'antisymmetry plane joins its image in series (voltage_factor 2); reaching an antisymmetry plane elsewhere, a '
     'terminal on a symmetry plane or both terminals on mirror planes are errors.')
 _MOVING_DESCRIPTION = (
-    'Prescribed rigid motion of the selected conducting domains, Eulerian (the mesh does not move): J = sigma_dc (E + '
-    'v x B) there, v = the velocity (translation) or omega x (r - centre) about the axis through centre at speed '
-    '(rotation, right-handed about +axis). Valid only where the conductor is invariant under its own motion: a body '
-    'of revolution spinning about its own axis (a disc, a drum), a bar or plate translating along a direction in which '
-    'it and its conductivity do not change inside the window (an induction brake, a conveyor plate, a linear motor '
-    'secondary). The build checks this coarsely (check_invariance, on by default): the region\'s boundary faces moved '
-    'by test rotations about the axis (0.7 and 1.1 rad, both ways) or shifts along v (0.21 and 0.5 of its length '
-    'along v, both ways) must land within about one element of the region or leave the window through a side the '
-    'region reaches (it runs on beyond it); a rotating region\'s per-axis sigma_dc and mu_dc must be isotropic across '
-    'the axis. A misfit below about one element, and the spatial distribution of sigma / mu inside the region, are '
-    'not checked. Turn the check off only for a snapshot of a non-invariant body at low magnetic Reynolds number. '
-    'The element Peclet number mu sigma '
-    '|v| h / 2 (h the longest edge, mu the initial permeability) must stay <= max_peclet (default 1; Galerkin '
-    "oscillates beyond), else the build refuses; with stabilization 'streamline' an artificial reluctivity across v "
-    '(the streamline diffusion of A, first order) damps the oscillation and max_peclet only warns. dynamics '
+    MOTION_DESCRIPTION_3D + 'dynamics '
     "'dynamic' (rotation): the speed from J d omega/dt = T_em - T_load(t, omega, theta) - b omega (moving_band "
     'conventions), each step a secant on the speed with one factorisation per trial; scalars <feature>_speed [rpm], '
     '_angle [deg], _kinetic_energy, _friction_energy, _load_energy, _motion_dissipation [J] (the field\'s work on '
@@ -1665,41 +1634,7 @@ _FEATURES = (
                 memory_estimate_context=True,
                 grids=_GRIDS),
     FeatureType('moving_conductor', 'Moving conductor', 'domain_condition', 'domain', result_kind='table',
-                params=(Param('motion', 'choice', 'translation', label='Motion', choices=('translation', 'rotation'),
-                              choice_labels=(('translation', 'Translation'), ('rotation', 'Rotation about an axis')),
-                              help="'translation': a uniform velocity; 'rotation': a spin about the axis through "
-                                   'centre.',
-                              tip='Whether the conductor slides or spins.'),
-                        *(Param(f'velocity_{axis}', 'float', 0.0, label=f'Velocity {axis}', unit='m/s',
-                                visible_if=(('motion', ('translation',)),), help='Of the translation.',
-                                tip=f'Speed of the conductor along {axis}.') for axis in 'xyz'),
-                        *(Param(f'axis_{axis}', 'float', 1.0 if axis == 'z' else 0.0, label=f'Axis direction {axis}',
-                              unit='1', visible_if=(('motion', ('rotation',)),),
-                              help='Rotation axis direction (normalised; right-handed spin about it).',
-                              tip=f'{axis} component of the rotation axis direction.') for axis in 'xyz'),
-                        *(Param(f'centre_{axis}', 'float', 0.0, label=f'Axis point {axis}', unit='m',
-                                visible_if=(('motion', ('rotation',)),), help='A point on the rotation axis.',
-                                tip=f'{axis} of a point on the rotation axis.') for axis in 'xyz'),
-                        Param('speed', 'float', 0.0, label='Speed', unit='rpm', visible_if=(('motion', ('rotation',)),),
-                              help='Prescribed rotation speed, right-handed about the axis direction.',
-                              tip='Rotation speed in revolutions per minute.'),
-                        Param('max_peclet', 'float', 1.0, label='Largest Peclet number', unit='1', min=0.0,
-                              min_exclusive=True,
-                              help="stabilization 'none': the build refuses an element with mu sigma |v| h / 2 above "
-                                   "it (Galerkin oscillates beyond 1); 'streamline': above it the build warns (the "
-                                   'artificial term grows like Pe: an O(h) change of the answer there).',
-                              tip='Mesh-fineness limit for the motion term; refine the mesh rather than raising it.'),
-                        Param('stabilization', 'choice', 'none', label='Stabilization',
-                              choices=('none', 'streamline'),
-                              choice_labels=(('none', 'None (refuse coarse elements)'),
-                                             ('streamline', 'Streamline (artificial reluctivity)')),
-                              help="'streamline': a first-order upwind-type artificial reluctivity nu_a = xi(Pe) "
-                                   'sigma |v|_max h / 2 (xi = coth Pe - 1 / Pe) on the B components across v, the '
-                                   'tensor nu_a (|v|^2 I - v v^T) / |v|_max^2 per rule point: in a 2D-like field it is '
-                                   'exactly the streamline diffusion of A along v. Inconsistent (first order where Pe '
-                                   '> 1), its work joins numerical_dissipation; no SUPG for edge elements.',
-                              tip='Lets the moving conductor run on meshes too coarse for its speed, at some loss of '
-                                  'accuracy there.'),
+                params=(*motion_params_3d('its work joins numerical_dissipation'),
                         Param('dynamics', 'choice', 'prescribed', label='Speed from',
                               choices=('prescribed', 'dynamic'),
                               choice_labels=(('prescribed', 'Prescribed speed'),
@@ -1717,13 +1652,7 @@ _FEATURES = (
                               min_exclusive=True, visible_if=(('dynamics', ('dynamic',)),),
                               help='dt x the change of the trial speed ending the per-step speed loop.',
                               tip='Accuracy of the rotor angle in each step; keep the default.'),
-                        Param('check_invariance', 'bool', True, label='Check invariance',
-                              help='The build refuses a region visibly not invariant under its motion (its boundary '
-                                   'moved by test rotations / shifts must stay within about one element of it, a '
-                                   "rotating region's sigma_dc / mu_dc must be isotropic across the axis). Off only "
-                                   'for a snapshot of a non-invariant body (e.g. a square bar spinning) at low '
-                                   'magnetic Reynolds number: the result is that of the drawn instant.',
-                              tip='Refuse conductors that change shape as they move; turn off only knowingly.')),
+                        INVARIANCE_PARAM_3D),
                 summary='Moves a conductor (a spinning disc, a sliding plate) through the field and reports the drag '
                         'force, torque and power at every step.',
                 description=_MOVING_DESCRIPTION, apply=_apply_moving_conductor, result=_moving_result,

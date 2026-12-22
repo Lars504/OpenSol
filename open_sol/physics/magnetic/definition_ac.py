@@ -693,6 +693,8 @@ def nonlinear_time_estimate(settings_values, context, unknowns, nnz, dimensions,
         return te.TimeEstimate()
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
     count = float(extra) * static_solves
+    scale = lu_factor_scale(context.physics_spec, context, unknowns)   # moving conductors: an LU
+    host.update({'factor_scale': scale} if scale != 1.0 else {})
     return context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16, dimensions=dimensions,
                                solves=count, solves_kind='guess' if kind == 'exact' else kind, per_step=False,
                                factorizations=count, factorizations_kind='guess' if kind == 'exact' else kind,
