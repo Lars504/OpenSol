@@ -1,5 +1,6 @@
-"""The 'bem_exterior' features of magnetostatics (planar, triangles: BEM_EXTERIOR_2D), magnetic_fields_ac and
-magnetic_fields_transient (the same, closed at a return distance: BEM_EXTERIOR_AC_2D, BEM_EXTERIOR_TRANSIENT_2D),
+"""The 'bem_exterior' features of magnetostatics (triangles, planar or axisymmetric: BEM_EXTERIOR_2D),
+magnetic_fields_ac and magnetic_fields_transient (planar triangles, closed at a return distance: BEM_EXTERIOR_AC_2D,
+BEM_EXTERIOR_TRANSIENT_2D),
 magnetostatics_3d (tetrahedra: BEM_EXTERIOR_3D), magnetic_fields_ac_3d (tetrahedra: BEM_EXTERIOR_AC_3D) and
 magnetic_fields_transient_3d (tetrahedra: BEM_EXTERIOR_TRANSIENT_3D): open space (air) beyond the selected window faces
 without an air mesh, by the FEM-BEM exterior of fem.bem_coupling (solver side set_bem_exterior of MagneticFEMPhysics /
@@ -45,8 +46,8 @@ def _faces_of(spec, physics_spec, feature_type) -> set:
 def exterior_faces(spec, physics_spec, feature) -> tuple:
     """(exterior faces, plane faces) of a bem_exterior feature: its selected window faces (none selected: every one
     that carries no face feature and is no model mirror plane) and the other window faces
-    (infinite planes by images)."""
-    window = surface_faces(spec.is_3d)
+    (infinite planes by images); axisymmetric without the axis x_lo."""
+    window = surface_faces(spec.is_3d, is_axisymmetric(physics_spec.settings))
     selected = selected_entities(spec, feature.selection) & set(window)
     if not selected:
         selected = set(window) - _conditioned_faces(spec, physics_spec)
@@ -71,21 +72,22 @@ def _apply(ctx, solver, feature_spec, values, selection):
 
 # ---- validation ----
 def _issues(vctx, physics_spec, feature_spec, values):
-    """Planar in 2D; one open boundary per physics; an exterior face carries no face feature, mirror plane or coil
-    terminals; the window faces left out are infinite planes, one per axis, and an external field runs along those that
-    are no mirror plane (mirror planes: external_field's own rule)."""
+    """One open boundary per physics; axisymmetric: the cylinder x_hi belongs to the exterior (the axis is a selection
+    error of the type); an exterior face carries no face feature, mirror plane or coil terminals; the window faces left
+    out are infinite planes, one per axis, and an external field runs along those that are no mirror plane (mirror
+    planes: external_field's own rule)."""
     path = feature_path(physics_spec, feature_spec)
     physics_type = vctx.registry.physics_type(physics_spec.type)
-    if not vctx.spec.is_3d and is_axisymmetric(vctx.values(physics_type.settings, physics_spec.settings)):
-        return [Issue('error', path, 'the open exterior needs planar geometry: the axisymmetric vector potential obeys '
-                                     'another equation than the boundary elements solve; use infinite_elements or a '
-                                     'larger window')]
     issues = one_open_boundary_issues(physics_spec, feature_spec, path)
     faces, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
     if not faces:
         return issues + [Issue('error', path, 'no outer face is left for the open exterior: every one is a mirror '
                                               'plane or carries another face feature')]
     issues.extend(opposite_plane_issues(planes, path))
+    if is_axisymmetric(physics_spec.settings) and 'x_hi' not in faces:
+        issues.append(Issue('error', path, 'the cylinder x_hi (r = r_max) lies outside the exterior faces: in '
+                                           'axisymmetric geometry it is no mirror plane that boundary elements could '
+                                           'image. Add x_hi to the selection (and remove a face feature from it)'))
     mirrors = mirror_faces(vctx.spec, physics_spec.name)
     on_mirror = [face for face in faces if face in mirrors]
     if on_mirror:
@@ -125,6 +127,15 @@ def _issues(vctx, physics_spec, feature_spec, values):
 _ONE_SIDED_FEATURES = ('thin_layer', 'impedance_boundary')
 
 
+def _planar_issues(vctx, physics_spec, feature_spec) -> list:
+    """The refusal of an axisymmetric magnetic_fields_ac / magnetic_fields_transient ([] planar and in 3D); its build
+    twins: the solvers' set_bem_exterior."""
+    if not is_axisymmetric(physics_spec.settings):
+        return []
+    from .system_fem import AXISYMMETRIC_EXTERIOR_REFUSAL   # host only (no cupy)
+    return [Issue('error', feature_path(physics_spec, feature_spec), AXISYMMETRIC_EXTERIOR_REFUSAL)]
+
+
 def _harmonic_issues(vctx, physics_spec, feature_spec, values):
     """_issues plus the rules of the time-harmonic and transient types: quasi-static (displacement_current off), no
     one-sided sheet / impedance condition on an outer face."""
@@ -148,8 +159,11 @@ def _harmonic_issues(vctx, physics_spec, feature_spec, values):
 
 
 def _ac_issues(vctx, physics_spec, feature_spec, values):
-    """_harmonic_issues plus a return distance outside the circle about the unfolded window (without an insulation
-    plane, whose image returns every current; system_fem.closed_exterior checks it again)."""
+    """Planar only; _harmonic_issues plus a return distance outside the circle about the unfolded window (without an
+    insulation plane, whose image returns every current; system_fem.closed_exterior checks it again)."""
+    refused = _planar_issues(vctx, physics_spec, feature_spec)
+    if refused:
+        return refused
     issues = _harmonic_issues(vctx, physics_spec, feature_spec, values)
     path = feature_path(physics_spec, feature_spec)
     faces, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
@@ -194,6 +208,9 @@ def _applied_field_issues(vctx, physics_spec, feature_spec, feature, axes) -> li
 def _transient_issues(vctx, physics_spec, feature_spec, values):
     """_ac_issues plus the applied fields' rules (layers, conductors and a moving band that reach the exterior faces:
     the build, MagneticTransientFEMPhysics._bind_exterior)."""
+    refused = _planar_issues(vctx, physics_spec, feature_spec)
+    if refused:
+        return refused
     issues = _ac_issues(vctx, physics_spec, feature_spec, values)
     for feature in physics_spec.features:
         if feature.enabled:
@@ -270,89 +287,95 @@ def exterior_build_time(settings_values, mesh, context, shapes, complex_operator
         return te.TimeEstimate()
     faces, planes = exterior_faces(context.spec, context.physics_spec, features[0])
     return exterior_time(faces, planes, mesh, element_order(settings_values) if order is None else order,
-                         complex_operator=complex_operator)
+                         ring=is_axisymmetric(context.physics_spec.settings), complex_operator=complex_operator)
 
 
 # ---- the features ----
 _SUMMARY = ('Open space around the model without meshing the air: the magnetic field leaves the selected outer faces '
             'as if air continued forever, so the drawn region can end close to, or right at, the magnets and iron.')
 _DESCRIPTION_2D = (
-    'FEM-BEM coupling (fem.bem_coupling), triangles and planar geometry only (an axisymmetric A_phi obeys another '
-    'equation: validation error): beyond the selected outer faces lies unbounded air (mu_r = 1), whose vector '
-    'potential is solved exactly by boundary elements on those faces and enters the matrix as one dense symmetric '
-    'block on the face dofs (no extra unknowns; 8 n^2 bytes, refused beyond max_boundary_dofs or the free host '
-    'memory). None selected: every outer face without a magnetic_insulation or symmetry feature that is no model '
-    'mirror plane. An alternative to infinite_elements without a layer to mesh: the faces may lie directly on magnets, '
-    'coils and linear or saturating iron. The outer faces left out are infinite planes by images, at most one per '
-    'axis: magnetic insulation (A = 0, also a face without a feature; the image currents are opposite) or symmetry '
-    '(equal image currents). Without an insulation plane A_z is defined up to a constant: it is reported as 0 at '
-    'infinity, or at 1 m distance when the drawn currents have a net sum (A = -mu0 I ln(r / 1 m) / (2 pi) far away, '
-    'mirror images counted in I); a fixed_potential region sets the level instead, and then carries no net current '
-    '(with a net coil current <coil>_inductance then counts from the held value, inductance_matrix still from 1 m). '
-    'The net current of coils, current_source and coupled currents is allowed: the fields are exact, but the energy '
-    'per metre of such a line grows with the logarithm of the distance, so energy, flux linkages and inductances count '
-    'the field out to 1 m (a run warning); a go and return pair is free of that. external_field is applied at infinity '
-    '(A -> B_x y - B_y x, from the lower window corner or an insulation / symmetry plane) and no outer face is held: '
-    'it must run along an insulation plane and cross a symmetry plane at right angles. Totals: the energy includes the '
-    'field outside (with external_field the energy of the scattered field there), so energy = flux_linkage current / 2 '
-    'of one coil holds over all space. force_calculation: a body on an exterior face takes the stress of the air just '
-    'outside it, but no fixed_potential region there. Fields are shown in the drawn window only. Not with '
-    'infinite_elements, periodic conditions or rectangular cells; one per physics.')
-_DESCRIPTION_AC_2D = (
-    'FEM-BEM coupling (fem.bem_coupling), triangles and planar geometry only (an axisymmetric A_phi obeys another '
-    'equation: validation error): beyond the selected outer faces lies unbounded quasi-static air (mu_r = 1, no '
-    'current, no radiation), whose vector potential is solved exactly by boundary elements on those faces. The block '
-    'is that of magnetostatics: real, symmetric, the same at every frequency, built once per geometry (8 n^2 bytes on '
-    'the face dofs, refused beyond max_boundary_dofs or the free host memory), so a frequency sweep with a reused '
-    'build and the nonlinear loop pay only the sparse factorisation. None selected: every outer face without a '
-    'magnetic_insulation or symmetry feature that is no model mirror plane. An alternative to infinite_elements '
-    'without a layer to mesh: the faces may lie directly on conductors, coils and iron. The outer faces left out are '
+    'FEM-BEM coupling (fem.bem_coupling), triangles only, planar or axisymmetric: beyond the selected outer faces '
+    'lies unbounded air (mu_r = 1), whose vector potential is solved exactly by boundary elements on those faces and '
+    'enters the matrix as one dense symmetric block on the face dofs (no extra unknowns; 8 n^2 bytes, refused beyond '
+    'max_boundary_dofs or the free host memory). None selected: every outer face without a magnetic_insulation or '
+    'symmetry feature that is no model mirror plane. An alternative to infinite_elements without a layer to mesh: '
+    'the faces may lie directly on magnets, coils and linear or saturating iron. The outer faces left out are '
     'infinite planes by images, at most one per axis: magnetic insulation (A = 0, also a face without a feature; the '
-    'image currents are opposite) or symmetry (equal image currents). Net current: it is an outcome of the solve '
-    '(voltage-driven, circuit and induced currents included) and returns at return_distance R, where A = 0 (far field '
-    'A = -mu0 I ln(r / R) / (2 pi), mirror images counted in I); scalars exterior_current_re / _im [A, peak] with all '
-    'images. Voltages, inductances and energy then depend on R as ln R (a run warning); models whose currents add up '
-    'to zero, and those with an insulation plane, do not depend on R. A passive conductor (sigma_dc without a coil) '
-    'counts as connected to that return at both ends, so it picks up a net current: a bar with open ends is a solid '
-    'coil with current 0. A fixed_potential region holds A against the potential at R and may carry a net current. '
-    'external_field is applied at infinity (A -> B_x (y - c_y) - B_y (x - c_x), c the centre of the window or an '
-    'insulation / symmetry plane) and no outer face is held: it must run along an insulation plane and cross a '
-    'symmetry plane at right angles. Totals: energy includes the field outside, out to R (with external_field the '
-    'energy of the scattered field there), so V I* / 2 of one coil = its losses + 2 j omega energy holds over all '
-    'space; eddy_loss is unchanged (the outside has none). force_calculation: a body on an exterior face takes the '
-    'stress of the air just outside it, but no fixed_potential region there. Not on the exterior faces: thin_layer '
-    'ends, impedance_boundary conductors (one element layer of air between), moving conductors that would run through '
-    'them. Not with displacement_current, infinite_elements, periodic conditions, one-sided thin_layer / '
-    'impedance_boundary on an outer face or rectangular cells; one per physics. Fields are shown in the drawn window '
-    'only.')
+    'image currents are opposite) or symmetry (equal image currents). Without an insulation plane A_z is defined up '
+    'to a constant: it is reported as 0 at infinity, or at 1 m distance when the drawn currents have a net sum (A = '
+    '-mu0 I ln(r / 1 m) / (2 pi) far away, mirror images counted in I); a fixed_potential region sets the level '
+    'instead, and then carries no net current (with a net coil current <coil>_inductance then counts from the held '
+    'value, inductance_matrix still from 1 m). The net current of coils, current_source and coupled currents is '
+    'allowed: the fields are exact, but the energy per metre of such a line grows with the logarithm of the '
+    'distance, so energy, flux linkages and inductances count the field out to 1 m (a run warning); a go and return '
+    'pair is free of that. external_field is applied at infinity (A -> B_x y - B_y x, from the lower window corner '
+    'or an insulation / symmetry plane) and no outer face is held: it must run along an insulation plane and cross a '
+    'symmetry plane at right angles. Totals: the energy includes the field outside (with external_field the energy '
+    'of the scattered field there), so energy = flux_linkage current / 2 of one coil holds over all space. '
+    'force_calculation: a body on an exterior face takes the stress of the air just outside it, but no '
+    'fixed_potential region there. Axisymmetric (A_phi of ring currents, ring boundary elements with complete '
+    'elliptic integrals): the exterior always contains x_hi, and y_lo / y_hi are open or image planes (insulation: '
+    'opposite image rings; symmetry: equal ones, e.g. half a solenoid); the axis x_lo is neither, and the window '
+    'must start at r = 0. Every ring current closes on itself, so there is no net current and no 1 m distance: A is '
+    '0 at infinity, and energy, flux linkages and inductances count all space. external_field is axial (B_y only: '
+    'A_phi -> B_y r / 2). Fields are shown in the drawn window only. Not with infinite_elements, periodic conditions '
+    'or rectangular cells; one per physics.')
+_DESCRIPTION_AC_2D = (
+    'FEM-BEM coupling (fem.bem_coupling), triangles and planar geometry only (axisymmetric: magnetostatics alone has '
+    'the open exterior; validation error here): beyond the selected outer faces lies unbounded quasi-static air '
+    '(mu_r = 1, no current, no radiation), whose vector potential is solved exactly by boundary elements on those '
+    'faces. The block is that of magnetostatics: real, symmetric, the same at every frequency, built once per '
+    'geometry (8 n^2 bytes on the face dofs, refused beyond max_boundary_dofs or the free host memory), so a '
+    'frequency sweep with a reused build and the nonlinear loop pay only the sparse factorisation. None selected: '
+    'every outer face without a magnetic_insulation or symmetry feature that is no model mirror plane. An '
+    'alternative to infinite_elements without a layer to mesh: the faces may lie directly on conductors, coils and '
+    'iron. The outer faces left out are infinite planes by images, at most one per axis: magnetic insulation (A = 0, '
+    'also a face without a feature; the image currents are opposite) or symmetry (equal image currents). Net '
+    'current: it is an outcome of the solve (voltage-driven, circuit and induced currents included) and returns at '
+    'return_distance R, where A = 0 (far field A = -mu0 I ln(r / R) / (2 pi), mirror images counted in I); scalars '
+    'exterior_current_re / _im [A, peak] with all images. Voltages, inductances and energy then depend on R as ln R '
+    '(a run warning); models whose currents add up to zero, and those with an insulation plane, do not depend on R. '
+    'A passive conductor (sigma_dc without a coil) counts as connected to that return at both ends, so it picks up a '
+    'net current: a bar with open ends is a solid coil with current 0. A fixed_potential region holds A against the '
+    'potential at R and may carry a net current. external_field is applied at infinity (A -> B_x (y - c_y) - B_y (x '
+    '- c_x), c the centre of the window or an insulation / symmetry plane) and no outer face is held: it must run '
+    'along an insulation plane and cross a symmetry plane at right angles. Totals: energy includes the field '
+    'outside, out to R (with external_field the energy of the scattered field there), so V I* / 2 of one coil = its '
+    'losses + 2 j omega energy holds over all space; eddy_loss is unchanged (the outside has none). '
+    'force_calculation: a body on an exterior face takes the stress of the air just outside it, but no '
+    'fixed_potential region there. Not on the exterior faces: thin_layer ends, impedance_boundary conductors (one '
+    'element layer of air between), moving conductors that would run through them. Not with displacement_current, '
+    'infinite_elements, periodic conditions, one-sided thin_layer / impedance_boundary on an outer face or '
+    'rectangular cells; one per physics. Fields are shown in the drawn window only.')
 _DESCRIPTION_TRANSIENT_2D = (
-    'FEM-BEM coupling (fem.bem_coupling), triangles and planar geometry only (an axisymmetric A_phi obeys another '
-    'equation: validation error): beyond the selected outer faces lies unbounded quasi-static air (mu_r = 1, no '
-    'current, no radiation), whose vector potential is solved exactly by boundary elements on those faces. The block '
-    'is that of magnetostatics: real, symmetric, constant in time, built once per geometry (8 n^2 bytes on the face '
-    'nodes, refused beyond max_boundary_dofs or the free host memory); it joins the stiffness of every step like an '
-    'infinite-element layer, so the time scheme, the Newton loop and the reuse of the factor are unchanged. None '
-    'selected: every outer face without another face feature that is no model mirror plane. An alternative to '
-    'infinite_elements without a layer to mesh: the faces may lie directly on conductors, coils, permanent magnets and '
-    'linear, saturating or hysteretic iron. The outer faces left out are infinite planes by images, at most one per '
-    'axis: magnetic insulation (A = 0, also a face without a feature; the image currents are opposite), symmetry or '
-    'perfect_magnetic_conductor (equal image currents). Net current: it is an outcome of every step (voltage-driven, '
-    'circuit and induced currents included) and returns at return_distance R, where A = 0 (far field A = -mu0 I ln(r / '
-    'R) / (2 pi), mirror images counted in I); scalar exterior_current [A] with all images. Voltages, flux linkages '
-    'and energies then depend on R as ln R (a run warning); models whose currents add up to zero, and those with an '
-    'insulation plane, do not depend on R. A passive conductor (sigma_dc without a feature) counts as connected to '
-    'that return at both ends, so it picks up a net current while the field changes: a bar with open ends is a '
-    'solid_conductor of current 0. external_field is applied at infinity with its waveform (A -> f(t) (B_x (y - c_y) - '
-    'B_y (x - c_x)), c the centre of the window or an insulation / even plane) and no outer face is held: it must run '
-    'along an insulation plane and cross a symmetry / perfect_magnetic_conductor plane at right angles. Energy: '
-    'magnetic_energy includes the field outside, out to R (with external_field the energy of the scattered field '
-    'there); the bookkeeping stays exact (energy_balance_error). moving_band: inside the window, one element layer off '
-    'the exterior faces. force_calculation: a body on an exterior face takes the stress of the air just outside it. '
-    'Not on the exterior faces: thin_layer ends, impedance_boundary conductors (one element layer of air between), '
-    'moving conductors that would run through them. Not with displacement_current, magnetic_field, infinite_elements, '
-    'periodic conditions (so no linear_moving_band) or a one-sided thin_layer / impedance_boundary on an outer face; '
-    'one per physics. Periodic steady state: the block is the same at every harmonic, external_field acts with the '
-    'harmonics of its waveform (a ramped start is ignored). Fields are shown in the drawn window only.')
+    'FEM-BEM coupling (fem.bem_coupling), triangles and planar geometry only (axisymmetric: magnetostatics alone has '
+    'the open exterior; validation error here): beyond the selected outer faces lies unbounded quasi-static air '
+    '(mu_r = 1, no current, no radiation), whose vector potential is solved exactly by boundary elements on those '
+    'faces. The block is that of magnetostatics: real, symmetric, constant in time, built once per geometry (8 n^2 '
+    'bytes on the face nodes, refused beyond max_boundary_dofs or the free host memory); it joins the stiffness of '
+    'every step like an infinite-element layer, so the time scheme, the Newton loop and the reuse of the factor are '
+    'unchanged. None selected: every outer face without another face feature that is no model mirror plane. An '
+    'alternative to infinite_elements without a layer to mesh: the faces may lie directly on conductors, coils, '
+    'permanent magnets and linear, saturating or hysteretic iron. The outer faces left out are infinite planes by '
+    'images, at most one per axis: magnetic insulation (A = 0, also a face without a feature; the image currents are '
+    'opposite), symmetry or perfect_magnetic_conductor (equal image currents). Net current: it is an outcome of '
+    'every step (voltage-driven, circuit and induced currents included) and returns at return_distance R, where A = '
+    '0 (far field A = -mu0 I ln(r / R) / (2 pi), mirror images counted in I); scalar exterior_current [A] with all '
+    'images. Voltages, flux linkages and energies then depend on R as ln R (a run warning); models whose currents '
+    'add up to zero, and those with an insulation plane, do not depend on R. A passive conductor (sigma_dc without a '
+    'feature) counts as connected to that return at both ends, so it picks up a net current while the field changes: '
+    'a bar with open ends is a solid_conductor of current 0. external_field is applied at infinity with its waveform '
+    '(A -> f(t) (B_x (y - c_y) - B_y (x - c_x)), c the centre of the window or an insulation / even plane) and no '
+    'outer face is held: it must run along an insulation plane and cross a symmetry / perfect_magnetic_conductor '
+    'plane at right angles. Energy: magnetic_energy includes the field outside, out to R (with external_field the '
+    'energy of the scattered field there); the bookkeeping stays exact (energy_balance_error). moving_band: inside '
+    'the window, one element layer off the exterior faces. force_calculation: a body on an exterior face takes the '
+    'stress of the air just outside it. Not on the exterior faces: thin_layer ends, impedance_boundary conductors '
+    '(one element layer of air between), moving conductors that would run through them. Not with '
+    'displacement_current, magnetic_field, infinite_elements, periodic conditions (so no linear_moving_band) or a '
+    'one-sided thin_layer / impedance_boundary on an outer face; one per physics. Periodic steady state: the block '
+    'is the same at every harmonic, external_field acts with the harmonics of its waveform (a ramped start is '
+    'ignored). Fields are shown in the drawn window only.')
 _DESCRIPTION_3D = (
     'FEM-BEM coupling (fem.bem_coupling), tetrahedra only: beyond the selected outer faces lies unbounded air (mu_r = '
     '1), whose reduced scalar potential is solved exactly by boundary elements on those faces and enters the matrix as '

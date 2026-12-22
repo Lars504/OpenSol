@@ -695,8 +695,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   measure / 2). The FEM-BEM exterior's ring operators (module header): `cosine=True` threads Maue's cos(phi) kernel
   f1 through the same tiers (galerkin_rows only; never the H-matrix or electrostatics_bem), and the ring double layer
   swaps roles (outer rule on the SOURCE panel, ring_integrals of the target, `on_panel` principal value for the self
-  pair). The ring field's remainder keeps a ln rho / r curvature term integrated by Gauss as it is (near points, DL
-  self pairs): a tighter field needs its subtraction (the coefficient (4 r' / R+^2) grad_x R+), not a finer rule.
+  pair). The A_phi trace (`vector_potential=True`: trace_mass, surface_curls, double_layer_rows) is not the scalar
+  one: `cosine=True` with field is the curl form -(1 / r) grad(r f1), its trace functions are linear in r u over the
+  swept area (`_potential_shapes`; exactly 0 at an axis corner), and its far pairs need `axis_moments` (f1 ~ r at the
+  axis, which the centroid rule misses at any distance). The scalar (mode 0) ring field's remainder keeps a ln
+  rho / r curvature term integrated by Gauss as it is (near points, DL self pairs): a tighter field needs its
+  subtraction (the coefficient (4 r' / R+^2) grad_x R+), not a finer rule.
 
 - H-matrix (`bem_hmatrix.py`; electrostatics_bem method 'aca' only, the FEM-BEM exterior stays dense): everything
   inside is in cluster order (`ClusterTree.order`), products and `solve` take / return panel order. Blocks are stored
@@ -730,6 +734,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   with the cosine kernel (a second Galerkin pass per set), the block divided by RING_ANGLE (per radian like the FEM's
   x r integrals; `ExteriorBlock.axisymmetric`, set_exterior_block refuses a mismatch). x_lo on the axis (`on_axis`)
   is neither a side nor a plane: callers leave it out of both; planes z = const only.
+- A_phi of ring currents (`exterior_surface(axisymmetric=True, vector_potential=True)`; module header): the same D from
+  the pair (u, (1 / r) d(r u)/dn), so the FEM side must be the curl form of A_phi, not a scalar Laplacian; V takes the
+  cosine kernel f1 and W the plain mean (swapped against the scalar trace). Always anchored, never neutral: ring
+  currents have no net-current far field, so a return distance or a gauge has no meaning there.
 - Symmetric Costabel coupling: D = W + B^T V^-1 B per unit exterior coefficient, B = M / 2 - K (P0 test, P1 trial on
   the window-face trace; P2 faces split at their chord midpoints, so the hats sit on the P2 dofs: a variational
   crime). The block is SPD (3D) / PSD with D 1 = 0 projected (planar 2D zero net flux gauge, V shifted by ln R0 of

@@ -149,7 +149,7 @@ from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
 from .superconductor import SUPERCONDUCTOR_RULE_DEGREE, SuperconductorRegion, SuperconductorTerms
 from .surface_impedance_fit import DEFAULT_POLES, admittance_scale, fit_sqrt_admittance
-from .system_fem import closed_exterior, closed_net_current, exterior_incident
+from .system_fem import AXISYMMETRIC_EXTERIOR_REFUSAL, closed_exterior, closed_net_current, exterior_incident
 from .thin_layers import LAYER_BACKINGS, ThinGap, ThinLayer, interface_edges, window_edge_sides
 from .transient_harmonics import HARMONIC_FIELDS, HarmonicRecorder
 from .transient_homogenization import (DEFAULT_LAMINATION_MODES, DEFAULT_LITZ_F_MAX, DEFAULT_LITZ_F_MIN,
@@ -1259,9 +1259,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         from ...fem.bem_coupling import MAX_BOUNDARY_DOFS
         label = self._label()
         if self.axisymmetric:
-            raise ValueError(f'{label}: a BEM exterior needs planar geometry: the axisymmetric A_phi obeys no Laplace '
-                             'equation of the ring kernels (its operator has the extra term A / r^2); use infinite '
-                             'elements or a larger window')
+            raise ValueError(f'{label}: {AXISYMMETRIC_EXTERIOR_REFUSAL}')
         if self.n_steps:
             raise ValueError(f'{label}: a BEM exterior must exist before the first step')
         if self.bem_faces:

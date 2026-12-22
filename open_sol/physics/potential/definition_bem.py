@@ -14,6 +14,7 @@ from ...core.model_check import model_check_of
 from ...fem.bem_hmatrix import (ACA_BATCH_VALUES, CG_MAX_ITERATIONS, CG_TOLERANCE_FACTOR, ETA, LEAF_SIZE,
                                  aca_rank_model, near_leaf_count, values_per_panel)
 from ...fem.bem_laplace import CHUNK_VALUES, FAR_FACTOR, NEAR_FACTOR, RING_RULE_POINTS, RULE_POINTS, TOUCH_FACTOR
+from ...model.definition_bem_exterior import elliptic_parts
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, EXPORT_CLASH_NOTE, apply_matrix_marker,
                                          axisymmetric_issues, geometry_param, is_axisymmetric, numpy_calls,
                                          validate_points_inside)
@@ -63,12 +64,10 @@ _CG_CALLS_PER_CLUSTER = 3
 _RECOMPRESS_FLOPS = 4.0
 _NEAR_CHUNK_CALLS = 30
 # Axisymmetric ring panels (fem.bem_laplace module header): every kernel value is a complete elliptic integral (scipy
-# ellipkm1; the field also ellipe), priced as _ELLIPTIC_PER_BESSEL of a te.BesselFunctions argument (the 'bessel' curve
-# evaluates the four cephes functions J0, J1, Y0, Y1 per argument; K and E are cephes polynomial / logarithm forms of
-# similar cost each; uncalibrated): the far entries (dense: the lower triangle, aca: the generated values), the listed
-# pairs per tier (RING_RULE_POINTS: outer points x the 'ring' inner rule), the field sums (two per point and panel);
-# an inner ring integral streams ~_RING_ARRAYS float64 arrays per inner point.
-_ELLIPTIC_PER_BESSEL = 0.25
+# ellipkm1; the field also ellipe), priced by model.definition_bem_exterior.elliptic_parts: the far entries (dense: the
+# lower triangle, aca: the generated values), the listed pairs per tier (RING_RULE_POINTS: outer points x the 'ring'
+# inner rule), the field sums (two per point and panel); an inner ring integral streams
+# ~_RING_ARRAYS float64 arrays per inner point.
 _RING_ARRAYS = 20
 
 
@@ -455,14 +454,6 @@ def _cg_iterations(panels, dimensions, tolerance) -> int:
     """A priori CG iterations of the block-Jacobi H-matrix solve (recipe above)."""
     kappa = max(panels / LEAF_SIZE, 1.0) ** (1.0 / (dimensions - 1))
     return max(1, math.ceil(0.5 * math.sqrt(kappa) * math.log(2.0 / (CG_TOLERANCE_FACTOR * tolerance))))
-
-
-def elliptic_parts(functions) -> tuple:
-    """() for no ring kernel values, else the te.BesselFunctions part of `functions` complete elliptic integrals
-    (recipe above; one numpy call per CHUNK_VALUES)."""
-    if not functions > 0.0:
-        return ()
-    return (te.BesselFunctions(_ELLIPTIC_PER_BESSEL * functions, launches=max(1, math.ceil(functions / CHUNK_VALUES))),)
 
 
 def _listed_work(panels, dimensions, ring) -> tuple:

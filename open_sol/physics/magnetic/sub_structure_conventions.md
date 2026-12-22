@@ -339,12 +339,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   boundary elements (a mean H over an iron slab read ~2x): self-tests read such fields at interior points ('at'),
   never region means. Held elements carry B / H / w_mag 0 (`active_elements`: an axisymmetric held psi / r
   interpolates to a spurious B), but the nodal display averages include them.
-- BEM exterior (magnetostatics, planar: `bem_exterior.BEM_EXTERIOR_2D`, `MagneticFEMSystem.set_bem_exterior`;
-  derivation in the header comment of `system_fem.py`): fem.bem_coupling's block at coefficient 1 / mu0, built in
-  `_constrain` and kept while the plane kinds repeat (A = 0 face -1, symmetry +1). Face kind 'exterior' = natural in
-  the FEM, no other condition, no Kelly term. Only the total H_t meets Gamma, so any material or remanence may lie on
-  it. Every place that sums energy, force or stiffness must include the block (W, R, `_with_constant_terms`, the Newton
-  tangent's constant data, `stored_energy`): the tangent check runs once with it.
+- BEM exterior (magnetostatics; planar here, axisymmetric below: `bem_exterior.BEM_EXTERIOR_2D`,
+  `MagneticFEMSystem.set_bem_exterior`; derivation in the header comment of `system_fem.py`): fem.bem_coupling's block
+  at coefficient 1 / mu0, built in `_constrain` and kept while the plane kinds repeat (A = 0 face -1, symmetry +1).
+  Face kind 'exterior' = natural in the FEM, no other condition, no Kelly term. Only the total H_t meets Gamma, so any
+  material or remanence may lie on it. Every place that sums energy, force or stiffness must include the block (W, R,
+  `_with_constant_terms`, the Newton tangent's constant data, `stored_energy`): the tangent check runs once with it.
 - Its net current I (the sum of the assembled J load, so every source counts) loads -I e on the trace; the coil matrix
   does the same per column. Level: without an odd plane A counts from 0 at 1 m distance (one trace dof is pinned
   during the solve, `_pin`, and the constant subtracted after it); a fixed_potential region keeps its value instead,
@@ -372,7 +372,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   periodic_steady_state takes the block at every order (`_blocks_matrix`) and anchors the dc order by it, an external
   field beside it included (periodic section). Refused besides the AC list: magnetic_field, periodic / sector
   conditions, infinite elements, a thin layer reaching an exterior face.
-- Axisymmetric A_phi is refused beside a BEM exterior: it is the azimuthal mode 1, the ring kernels hold mode 0.
+- Axisymmetric magnetostatics takes the vector-potential block of fem.bem_coupling (A_phi with (1 / r) d(r A)/dn, per
+  radian; header of `system_fem.py`): x_hi is always exterior, x_lo is neither side nor plane, planes z = const only.
+  No net current, pin, level or return distance exists there (dipole far field): energy and inductances count all
+  space. Applied field: g = B_z r / 2. magnetic_fields_ac and magnetic_fields_transient refuse axisymmetric with one
+  text (`system_fem.AXISYMMETRIC_EXTERIOR_REFUSAL`, validation and build): their block is the closed planar one.
 - cuDSS: Newton = one factor + ONE solve per step on a fixed pattern per constraint set (`_to_csr` and
   `tangent[free][:, free]` keep explicit zeros); plan reuse (`previous=`, keyed on the constraint revision) pays above
   ~2e5 dofs and in sweeps (Amdahl: host law / assembly / line search cap the gain at ~2x). Double only: cond ~ mu_r
@@ -2350,6 +2354,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   to round-off), a quarter bar magnet filling its window (both plane signs: mean B = B_r / 2, energy of all space) and
   the applied-field patch test on P1. `magnet_fem_tangent_check` covers the block in W / R / K_t and a Newton run with
   a net current. Tolerances uncalibrated.
+- `magnet_fem_ring_exterior_kernels` (function level: multipole energies of a sphere, both image signs, a loop inside a
+  cylinder) and `magnet_fem_bem_exterior_axisymmetric` (half a magnetised / permeable sphere): run the first after any
+  change of the ring kernels. Tolerances uncalibrated.
 - `magnet_ac_fem_bem_exterior` (`selftests_ac_fem.py`): half a voltage-driven solid square bar on a symmetry plane at
   low frequency (R, L from the self GMD to a return_distance that is not 1 m; net current = coil current and V I* / 2 =
   loss + 2 j omega energy to round-off: checks the closed block, rho_R and the outside energy) and a solid bar of

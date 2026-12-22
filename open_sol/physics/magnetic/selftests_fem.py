@@ -1,16 +1,17 @@
 """Self-tests of magnetostatics on triangle meshes (MagneticFEMPhysics): the finite-difference
 check of residual and tangent with a scripted Newton run, the planar current sheet, the axisymmetric uniform field,
 the coil pair, the remanent slab, the flux-driven saturating slab, the current-driven saturating sheets (J_s curve deep
-in saturation, tabulated curve), the BEM exterior (net-current wire, magnet, applied field), triangles vs the tensor
-grid on the iron C-core, and the 'iron_c_core_saturation' template. Every polynomial case is exact for P2 (the solution
-lies in the space); expectations are the continuous closed forms. Registered by definition_magnetostatics."""
+in saturation, tabulated curve), the BEM exterior (net-current wire, magnet, applied field; axisymmetric: its ring
+kernels, spheres), triangles vs the tensor grid on the iron C-core, and the 'iron_c_core_saturation' template. Every
+polynomial case is exact for P2 (the solution lies in the space); expectations are the continuous closed forms.
+Registered by definition_magnetostatics."""
 import math
 
 import numpy as np
 
 from ...core.constants import MU0, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import last_value, max_relative_error, scaled_worst_result
+from ...model.selftest_helpers import SubChecks, last_value, max_relative_error, scaled_worst_result
 from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec,
                            StudySpec, SweepSpec)
@@ -56,6 +57,16 @@ _SQUARE_GMD = 0.447049             # self geometric mean distance / side of a un
 _OPEN_MAGNET_SIDE = 0.5e-3         # m, the drawn quarter of a square bar magnet = the whole window
 _OPEN_APPLIED = (3e-4, -2e-4)      # T
 _OPEN_TOLERANCES = {'wire': 1e-3, 'magnet': 2e-2}   # relative
+# axisymmetric: function-level checks of the A_phi ring block, and a half sphere on the symmetry plane z = 0 (P2)
+_RING_CHORDS = 48                  # chords of the unit sphere's meridian (pole to pole)
+_RING_CELLS = 16                   # segments per unit length of the cylinder r = 1, |z| = 1
+_RING_LOOP = (0.5, 0.2)            # (r, z) of a coaxial current loop inside it
+_RING_TOLERANCE = 2e-2
+_BALL_RADIUS = 0.25e-3             # m
+_BALL_WINDOW = 0.35e-3             # m, r and z size of the window
+_BALL_ELEMENT = 5e-5               # m
+_BALL_PERMEABILITY = 100.0
+_BALL_TOLERANCE = 2e-2
 
 # ---- iron C-core (template, triangles vs tensor) ----
 IRON_C_CORE_LABEL = 'Iron C-core saturation'
@@ -252,6 +263,24 @@ def _bem_exterior_specs():
                                         {'B_x': _OPEN_APPLIED[0], 'B_y': _OPEN_APPLIED[1]})],
             derived_values=[_energy_value(), *extremes], size=_OPEN_WINDOW, element=_OPEN_ELEMENT,
             discretization='linear')}
+
+
+def _ring_exterior_specs():
+    """The upper half of a sphere on the axis and the symmetry plane z = 0 in a window 1.4 radii wide, open beyond x_hi
+    and y_hi: 'magnet' uniformly magnetised along z (mu 1), 'iron' permeable in a uniform axial field at infinity."""
+    opened = FeatureSpec('open', 'bem_exterior', [])
+    mirror = FeatureSpec('mirror', 'symmetry', ['y_lo'])
+    applied = FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': _APPLIED_FIELD})
+
+    def model(features, properties, derived_values=()):
+        return _fem_model(
+            'Self-test: axisymmetric BEM exterior on triangles (magnetostatics)', features,
+            materials=[MaterialSpec('ball', properties=properties, selection=['ball'])],
+            geometry=[GeometrySpec('ball', 'circle', {'cx': 0.0, 'cy': 0.0, 'r': _BALL_RADIUS})],
+            derived_values=[DerivedValueSpec('B_mean', 'B_y', ['ball'], 'mean'), *derived_values], axisymmetric=True,
+            size=(_BALL_WINDOW, _BALL_WINDOW), element=_BALL_ELEMENT)
+    return {'magnet': model([mirror, opened], {'remanence_y': _REMANENCE}, [_energy_value()]),
+            'iron': model([mirror, opened, applied], {'mu_dc': _BALL_PERMEABILITY})}
 
 
 def _table_iron():
@@ -455,6 +484,82 @@ def _check_bem_exterior(results_by_name):
                                applied=applied)
 
 
+def _check_ring_exterior(results_by_name):
+    """magnet: B = 2 B_r / 3 in the ball, int B^2 / (2 mu0) over all space = B_r^2 V / (3 mu0) (two thirds of it
+    inside), V the whole sphere (the scalar counts the mirror image); iron: B = 3 mu / (mu + 2) B0."""
+    flux = {name: _derived_value(results, 'B_mean') for name, results in results_by_name.items()}
+    energy = _derived_value(results_by_name['magnet'], 'W')
+    expected = {'magnet': 2.0 * _REMANENCE / 3.0,
+                'iron': 3.0 * _BALL_PERMEABILITY / (_BALL_PERMEABILITY + 2.0) * _APPLIED_FIELD}
+    energy_expected = _REMANENCE ** 2 * (4.0 / 3.0 * math.pi * _BALL_RADIUS ** 3) / (3.0 * MU0)
+    errors = {f'{name}_flux': abs(flux[name] / expected[name] - 1.0) for name in expected}
+    errors['magnet_energy'] = abs(energy / energy_expected - 1.0)
+    return scaled_worst_result(errors, dict.fromkeys(errors, _BALL_TOLERANCE), B_mean=flux, B_expected=expected,
+                               W=energy, W_expected=energy_expected)
+
+
+def _ring_block(points, planes=()):
+    """(ExteriorBlock at coefficient 1 of the A_phi trace, panel corners) of a meridian polyline points (n, 2) (r, z)
+    whose left normal points out; planes: image planes through z = 0 ('y_lo')."""
+    from ...fem.bem_coupling import ExteriorSurface, exterior_block, image_sets
+    from ...fem.bem_laplace import laplace_panels
+    corners = np.stack([points[:-1], points[1:]], axis=1)
+    corner_dofs = np.stack([np.arange(len(points) - 1), np.arange(1, len(points))], axis=1).astype(np.int64)
+    images = image_sets(corners, corner_dofs, planes, (0.0, 0.0, 1.0, 1.0), axisymmetric=True)
+    surface = ExteriorSurface(laplace_panels(corners, axisymmetric=True), corner_dofs,
+                              np.arange(len(points), dtype=np.int64), images, (), tuple(planes), vector_potential=True)
+    return exterior_block(surface, 1.0), corners
+
+
+def _check_ring_kernels(_results_by_name):
+    """Unit sphere: D u = l u for u = P_l^1(cos theta) (decaying like R^-(l + 1), -(1 / R) d(R u)/dR = l u), per radian
+    u^T D u = l int u^2 sin(theta) d(theta): 4 / 3 for u = sin (l = 1), 8 / 15 for u = sin cos (l = 2); the upper half
+    on the even (l = 1) or odd (l = 2) image plane: half of each. Cylinder with a coaxial loop inside: u^T D u against
+    int u t_out r ds of the loop's exact potential and field, t_out = -(1 / r) d(r u)/dn. Every block symmetric,
+    positive semidefinite and zero on the axis dofs."""
+    from ...fem.bem_laplace import ring_kernel
+    checks = SubChecks()
+
+    def check_shape(name, block, points):
+        scale = float(np.max(np.abs(block.unit)))
+        checks.add_error(f'{name} symmetric', float(np.max(np.abs(block.unit - block.unit.T))) / scale, 1e-12)
+        checks.add_error(f'{name} positive semidefinite',
+                         max(-float(np.linalg.eigvalsh(block.unit)[0]) / scale, 0.0), 1e-9)
+        checks.add_error(f'{name} axis rows 0', float(np.max(np.abs(block.unit[points[:, 0] == 0.0]))) / scale, 1e-12)
+        checks.add(f'{name} anchors', block.anchors and not block.neutral and block.axisymmetric)
+
+    angle = math.pi * np.arange(_RING_CHORDS + 1) / _RING_CHORDS   # from the upper pole down: the left normal is out
+    sphere = np.column_stack([np.sin(angle), np.cos(angle)])
+    sphere[[0, -1], 0] = 0.0
+    sphere[_RING_CHORDS // 2, 1] = 0.0
+    upper = sphere[:_RING_CHORDS // 2 + 1]
+    for name, points, planes, forms in (
+            ('sphere', sphere, (), {1: 4.0 / 3.0, 2: 8.0 / 15.0}),
+            ('half sphere on an even plane', upper, (('y_lo', 1.0),), {1: 2.0 / 3.0}),
+            ('half sphere on an odd plane', upper, (('y_lo', -1.0),), {2: 4.0 / 15.0})):
+        block, _ = _ring_block(points, planes)
+        for degree, form in forms.items():
+            trace = points[:, 0] if degree == 1 else points[:, 0] * points[:, 1]
+            checks.add_relative(f'{name} l = {degree}', trace @ block.unit @ trace, form, _RING_TOLERANCE)
+        check_shape(name, block, points)
+    t = np.linspace(0.0, 1.0, _RING_CELLS + 1)
+    side = np.linspace(1.0, -1.0, 2 * _RING_CELLS + 1)
+    cylinder = np.concatenate([np.column_stack([t, np.ones(t.size)]), np.column_stack([np.ones(side.size), side])[1:],
+                               np.column_stack([t[::-1], -np.ones(t.size)])[1:]])
+    block, corners = _ring_block(cylinder)
+    trace = ring_kernel(cylinder[:, 0], cylinder[:, 1], *_RING_LOOP, cosine=True)[0]
+    nodes, weights = np.polynomial.legendre.leggauss(3)
+    edge = corners[:, 1] - corners[:, 0]
+    points = corners[:, None, 0] + 0.5 * (nodes[None, :, None] + 1.0) * edge[:, None, :]
+    potential, field_r, field_z = ring_kernel(points[..., 0], points[..., 1], *_RING_LOOP, field=True, cosine=True)
+    outflow = -edge[:, 1, None] * field_r + edge[:, 0, None] * field_z   # t_out x length: the left normal (-t_z, t_r)
+    checks.add_relative('cylinder loop energy', trace @ block.unit @ trace,
+                        float(np.sum((potential * outflow * points[..., 0]) @ (0.5 * weights))), _RING_TOLERANCE,
+                        dofs=block.n_dofs, panels=block.panels)
+    check_shape('cylinder', block, cylinder)
+    return checks.result()
+
+
 def _check_vs_tensor(results_by_name):
     """B_gap of the linear C-core: triangles vs the graded tensor grid (relative)."""
     values = {name: _derived_value(results, 'B_gap') for name, results in results_by_name.items()}
@@ -523,8 +628,8 @@ def _newton_run(mesh, exterior=False):
 
 def _check_tangent(_results_by_name):
     """Finite differences of W and R against R . d and K_t d for P1 / P2, planar / axisymmetric, J_s curve / table, and
-    P2 planar with a BEM exterior in an applied field; the scripted Newton runs (A = 0 faces, BEM exterior) converge in
-    <= _NEWTON_MAX_STEPS with decreasing W and a quadratic tail. error = the
+    P2 with a BEM exterior in an applied field (planar, axisymmetric); the scripted Newton runs (A = 0 faces, BEM
+    exterior) converge in <= _NEWTON_MAX_STEPS with decreasing W and a quadratic tail. error = the
     largest derivative error over its tolerance + 1 per failed Newton sub-check; tolerance 1."""
     from ...fem.selftests_mesher import disc_mesh
     from .system_fem import MagneticFEMSystem
@@ -540,11 +645,13 @@ def _check_tangent(_results_by_name):
                 key = f"P{order}_{'axisymmetric' if axisymmetric else 'planar'}_{curve_kind}"
                 errors[f'{key}_residual'], errors[f'{key}_tangent'] = _derivative_errors(system, rng)
     reluctivity, remanence, curves, curve_index, _ = _tangent_materials(mesh, 'curve')
-    system = MagneticFEMSystem(mesh, 2, False, lambda: 'magnet_fem_tangent_check exterior')
-    system.set_materials(reluctivity, remanence, curves, curve_index)
-    system.set_bem_exterior(system.face_kinds)
-    system.set_external_field(0.5 * _TANGENT_FIELD, _TANGENT_FIELD)
-    errors['P2_planar_exterior_residual'], errors['P2_planar_exterior_tangent'] = _derivative_errors(system, rng)
+    for axisymmetric in (False, True):
+        system = MagneticFEMSystem(mesh, 2, axisymmetric, lambda: 'magnet_fem_tangent_check exterior')
+        system.set_materials(reluctivity, remanence, curves, curve_index)
+        system.set_bem_exterior(('x_hi', 'y_lo', 'y_hi') if axisymmetric else system.face_kinds)
+        system.set_external_field(0.0 if axisymmetric else 0.5 * _TANGENT_FIELD, _TANGENT_FIELD)
+        key = f"P2_{'axisymmetric' if axisymmetric else 'planar'}_exterior"
+        errors[f'{key}_residual'], errors[f'{key}_tangent'] = _derivative_errors(system, rng)
     failures, newton = 0, {}
     for name, exterior in (('faces', False), ('exterior', True)):
         converged, steps, residuals, energies = _newton_run(mesh, exterior)
@@ -659,6 +766,24 @@ FEM_SELFTEST_CASES = (
                      'box in an oblique field at infinity stays uniform and the outside adds no energy (1e-6). error = '
                      'the largest error over its tolerance; tolerance 1.'),
         specs=_bem_exterior_specs, check=_check_bem_exterior),
+    SelfTestCase(
+        name='magnet_fem_ring_exterior_kernels', label='Magnetostatics: ring boundary elements of the open exterior',
+        description=('Function level, no model: the exterior block of the azimuthal vector potential on ring panels. '
+                     f'Unit sphere of {_RING_CHORDS} chords: the energies of the first two multipoles (4 / 3 and 8 / '
+                     '15 per radian), whole and as half spheres on a symmetry (even) and an insulation (odd) image '
+                     'plane; a cylinder around a coaxial current loop: the energy of its field outside. Relative '
+                     f'{_RING_TOLERANCE:g} (uncalibrated). Every block symmetric, positive semidefinite, zero on the '
+                     'axis. error = the number of failed sub-checks.'),
+        specs=lambda: {}, check=_check_ring_kernels, backends=('cpu',)),
+    SelfTestCase(
+        name='magnet_fem_bem_exterior_axisymmetric', label='Magnetostatics on triangles: open space, spheres (r, z)',
+        description=('Axisymmetric bem_exterior on ~100 triangles (P2) per run: the upper half of a sphere on the '
+                     'symmetry plane z = 0, the open faces 0.4 radii away. Uniformly magnetised (mu 1): mean B = 2 B_r '
+                     '/ 3 and the energy of all space B_r^2 V / (3 mu0), a third of it outside the sphere; '
+                     f'mu {_BALL_PERMEABILITY:g} in an axial field B0 at infinity: mean B = 3 mu / (mu + 2) B0. '
+                     f'Relative {_BALL_TOLERANCE:g} (uncalibrated). error = the largest error over its tolerance; '
+                     'tolerance 1.'),
+        specs=_ring_exterior_specs, check=_check_ring_exterior),
     SelfTestCase(
         name='magnet_fem_vs_tensor', label='Magnetostatics: iron C-core on triangles vs rectangular cells',
         description=('The iron_c_core_saturation geometry with linear iron (mu_dc 4000) at I_coil = 1 A: B_gap (mean '

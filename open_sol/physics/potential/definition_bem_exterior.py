@@ -225,14 +225,13 @@ def _memory(values, n_selected_cells, mesh, context):
 
 def exterior_build_time(settings_values, mesh, context, shapes):
     """build_time_estimate part (model.definition_bem_exterior.exterior_time); axisymmetric: the ring panels' complete
-    elliptic integrals priced as electrostatics_bem's ring entries (definition_bem.elliptic_parts)."""
-    from .definition_bem import elliptic_parts
+    elliptic integrals priced as electrostatics_bem's ring entries."""
     features = enabled_exterior(context.physics_spec)
     if not features or mesh.kind not in GRIDS:
         return te.TimeEstimate()
     ring = is_axisymmetric(settings_values)
     faces, planes = exterior_faces(context.spec, features[0], ring)
-    return exterior_time(faces, planes, mesh, element_order(settings_values), ring, elliptic_parts)
+    return exterior_time(faces, planes, mesh, element_order(settings_values), ring)
 
 
 def with_exterior_build_time(build_time):

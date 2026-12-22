@@ -216,7 +216,8 @@ _SYMMETRY_DESCRIPTION = (
     'magnetic face feature on the face, another physics with mirror bc settings not mirroring the face, non-Cartesian '
     'domains, parity sectors. Does not anchor: with '
     'symmetry on all four faces add an external_field or fixed_potential. Axisymmetric: refused on x_lo (the axis) '
-    'and x_hi (the cylinder r = r_max has no mirror image). Beside a bem_exterior '
+    'and x_hi (the cylinder r = r_max has no mirror image: beside a bem_exterior that face is always open). Beside a '
+    'bem_exterior '
     'the outside is imaged too, and A counts from infinity without another anchor.')
 _EXTERNAL_FIELD_DESCRIPTION = (
     "Uniform applied flux density (B_x, B_y), selection 'all' only, one per physics: the outermost window cells are "
@@ -277,7 +278,7 @@ _SCALARS_HELP = (
     'external-field ring excluded, held-free faces count their free half cell; saturating: the secant value at the '
     'converged nu, W = I Lambda / 2, not the integral of w_mag, which is int H dB there; triangle mesh: the integral '
     'of H dB over the elements outside fixed_potential regions; with a bem_exterior plus the energy outside the '
-    'window: of the scattered field with an external_field, out to 1 m distance with a net current); '
+    'window: of the scattered field with an external_field, planar out to 1 m distance with a net current); '
     '<coil>_flux_linkage (Wb/m, Wb) and <coil>_inductance (H/m, H) of every enabled coil, as its table result.')
 _PHYSICS_DESCRIPTION = (
     '2D magnetostatics, finite volumes (Jacobi-PCG): -div(nu grad A) = J, nu = 1 / (mu0 mu_dc); planar A_z of '
@@ -286,7 +287,7 @@ _PHYSICS_DESCRIPTION = (
     'and H = nu (B - B_r) from the face fluxes averaged to the cell centres; w_mag = (nu_xx B_x^2 + nu_yy B_y^2) / 2, '
     'in saturating cells / elements (every mesh kind) the curve energy int_0^B H dB (per-axis J_s curves weighted by '
     'B_x^2, B_y^2 / |B|^2). '
-    'Outer faces default to magnetic insulation; open space beyond them: bem_exterior (planar triangle meshes, no air '
+    'Outer faces default to magnetic insulation; open space beyond them: bem_exterior (triangle meshes, no air '
     'mesh) or infinite_elements. mu_dc may depend on x, y and state fields (a stationary study '
     'iterates); saturation_polarization or bh_curve materials follow an anhysteretic B-H curve (settings nonlinear_*; '
     'study summary nonlinear_iterations; an unconverged loop warns). A time-dependent study re-solves only when mu_dc, '

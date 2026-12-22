@@ -2,8 +2,9 @@
 segments of axisymmetric (r, z) ring panels): the single-layer Galerkin matrix of constant panel densities (the lower
 triangle for electrostatics_bem's dense conductors, full row blocks, or listed entries for fem.bem_hmatrix; analytic
 inner integrals of near pairs, optional image panels of a grounded plane), its Cholesky solve, the potential / field
-sums of panel charges at points, and for P1 traces (the FEM-BEM exterior of fem.bem_coupling) the double layer of
-linear densities, the surface curls and the trace mass; host numpy (scipy inside functions)."""
+sums of panel charges at points, and for P1 traces (the FEM-BEM exterior of fem.bem_coupling; on rings also the
+azimuthal vector potential A_phi of ring currents) the double layer of linear densities, the surface curls and the trace
+mass; host numpy (scipy inside functions)."""
 # Kernels K = 1 / r (3D) and K = ln r (2D), r = |x - y|, R = x - y. Per panel j the integrals I_j(x) = int_j K dS_y and
 # F_j(x) = int_j R / r^d dS_y (3D: F = -grad_x I, 2D: F = +grad_x I) are analytic for every x off the panel's edges:
 #   3D (Wilton et al. 1984; the van Oosterom-Strackee solid angle; the same formulas as acoustics.bem3d): with the
@@ -57,6 +58,26 @@ linear densities, the surface curls and the trace mass; host numpy (scipy inside
 #     SOURCE panel j and ring_integrals of the TARGET panel i at its points (on the own panel the principal value
 #     drops the normal part of the subtracted 2D field, -n theta: on_panel); far pairs the centroid rule
 #     measure_i (int_j lambda_c dS) df/dn_y (ring_kernel with the points swapped: f is symmetric).
+# The same exterior for the azimuthal vector potential A_phi of coaxial ring currents ('vector_potential';
+# (Laplacian - 1 / r^2) A_phi = 0, the azimuthal mode 1 of 1 / |x - y|), in the pair (A_phi, B_t) that is continuous
+# across a surface without a sheet current, B_t = (1 / r) d(r A_phi)/dn = n_r B_z - n_z B_r (n the panel normal):
+#   single layer: a unit surface current on a ring panel has the potential f1 (mu0 / (4 pi) f1 x 2 pi r' is the mutual
+#     inductance of two coaxial rings per 2 pi r), so V is the Galerkin pass with f1 (cosine=True);
+#   double layer: k(x, y) = (1 / r') d(r' f1)/dn_y, the tangential field of the target ring at the source point:
+#     ring_kernel(cosine=True, field=True) returns F = -(1 / r) grad_x (r f1); with D as above and Q = D - E / 2 (series
+#     (pi / 4) m (3 / 8 + 3 m / 32 + 45 m^2 / 1024) for m <= RING_SERIES_M; no 1 / r, no cancellation at the axis)
+#       F_r = -(2 / pi) (r' E - 2 r Q) / (R+ R-^2),  F_z = (4 / pi) dz Q / (R+ R-^2).
+#     2 pi r' F = 2 (x - y) / rho^2 + e_r ln rho / r + bounded: ring_integrals subtracts the second logarithm too where
+#     the point lies at least a panel length off the axis (nearer to it 1 / r is no constant over the panel);
+#   hypersingular: <W u, v> = (1 / 4 pi) int int f B_n(u) B_n(v) dS dS with the surface flux density B_n(u) = (1 / r)
+#     d(r u)/ds of the trace (s along the corner order, n its left normal: B_n = n . curl(u e_phi)), so its kernel is
+#     the plain mean f (cosine=False): a potential jump u is a layer of magnetic charge B_n(u).
+# The trace on a panel is the one whose flux function psi = r A_phi is linear in the swept area a(s) = int_0^s r ds /
+# (r_c L): B_n is then constant per panel (surface_curls: the flux 2 pi (psi_1 - psi_0) through it / its area), the
+# corner functions are r_0 (1 - a) / r and r_1 a / r (_potential_shapes), exact for A_phi = r and 1 / r on a panel z =
+# const, linear on one r = const (O(h^2) from the FEM's trace between, equal at the corners), and a corner on the axis
+# (A_phi = 0 there) drops out by itself. f1 and F_z vanish like r at the axis, which the centroid rule misses however
+# far the pair is: the far entries take the panels' second radial moments (_axis_factors, corner_moments).
 import math
 from dataclasses import dataclass
 from functools import lru_cache
@@ -277,12 +298,10 @@ def segment_integrals(x, ends, field=False) -> tuple:
 
 def ring_kernel(x_r, x_z, y_r, y_z, field=False, cosine=False) -> tuple:
     """(f, F_r, F_z) of points (x_r, x_z) and rings of radius y_r at height y_z (arrays, broadcast): the mean inverse
-    distance f = 2 K(m) / (pi R+) and F = -grad_x f (module header; F_r, F_z None unless field); cosine: (f1, None,
-    None), the cos(phi) moment f1 instead of f (no field). Coincident points give inf / nan (callers list such pairs in
-    their analytic tiers)."""
+    distance f = 2 K(m) / (pi R+) and F = -grad_x f (module header; F_r, F_z None unless field); cosine: the cos(phi)
+    moment f1 instead of f and F = -(1 / x_r) grad_x (x_r f1), the curl form of the vector potential A_phi (header).
+    Coincident points give inf / nan (callers list such pairs in their analytic tiers)."""
     from scipy.special import ellipe, ellipkm1
-    if cosine and field:
-        raise ValueError('ring_kernel: the cosine moment has no field form')
     dz = x_z - y_z
     dz2 = dz * dz
     plus2 = (x_r + y_r) ** 2 + dz2
@@ -293,9 +312,15 @@ def ring_kernel(x_r, x_z, y_r, y_z, field=False, cosine=False) -> tuple:
     if cosine:
         m = np.clip(4.0 * x_r * y_r / plus2, 0.0, 1.0)
         series = m <= RING_SERIES_M
+        e = ellipe(m)
         moment = np.where(series, (0.125 / plus) * m * (1.0 + m * (0.75 + m * (75.0 / 128.0))),
-                          (2.0 / math.pi) * ((2.0 - m) * k - 2.0 * ellipe(m)) / (np.where(series, 1.0, m) * plus))
-        return moment, None, None
+                          (2.0 / math.pi) * ((2.0 - m) * k - 2.0 * e) / (np.where(series, 1.0, m) * plus))
+        if not field:
+            return moment, None, None
+        excess = np.where(series, 0.25 * math.pi * m * (0.375 + m * (3.0 / 32.0 + m * (45.0 / 1024.0))),
+                          (e - complement * k) / np.where(series, 1.0, m) - 0.5 * e)      # Q = D - E / 2
+        scale = (2.0 / math.pi) / (plus * minus2)
+        return moment, -scale * (y_r * e - 2.0 * x_r * excess), 2.0 * scale * dz * excess
     mean = (2.0 / math.pi) * k / plus
     if not field:
         return mean, None, None
@@ -314,8 +339,9 @@ def ring_integrals(x, ends, field=False, cosine=False, on_panel=False) -> tuple:
     """(I (p,), F (p, 2) or None) of ring panels ends (p, 2, 2) ((r, z) segments) at points x (p, 2) (r, z), paired:
     I = int_j 2 pi r' f ds' (the integral of 1 / |x - y| over the ring surface), F = -grad_x I, by subtracting the
     logarithm (module header): the remainder on the 'ring' rule, 2 x the 2D segment integrals of ln rho analytic.
-    cosine: I of the cos(phi) moment f1 (no field). on_panel: every point lies on its panel, F the principal value
-    (the normal part of the subtracted 2D field, -n theta with theta = +-pi there, dropped)."""
+    cosine: I of the cos(phi) moment f1, F = -(1 / r) grad (r I) (module header). on_panel: every point lies on its
+    panel, F the principal value (the normal part of the subtracted 2D field, -n theta with theta = +-pi there,
+    dropped)."""
     bary, weights = rule(2, 'ring')
     y = _points(bary, ends)                                              # (p, q, 2)
     side = ends[:, 1] - ends[:, 0]
@@ -332,9 +358,16 @@ def ring_integrals(x, ends, field=False, cosine=False, on_panel=False) -> tuple:
         normal = np.column_stack([-side[:, 1], side[:, 0]]) / length[:, None]
         log_field = log_field - _dot(log_field, normal)[:, None] * normal
     inverse = 2.0 / distance2
-    remainder = np.stack([(ring * f_r - separation[..., 0] * inverse) @ weights,
-                          (ring * f_z - separation[..., 1] * inverse) @ weights], axis=-1)
-    return single, remainder * length[:, None] + 2.0 * log_field
+    radial = ring * f_r - separation[..., 0] * inverse
+    curvature = None
+    if cosine:   # the second logarithm of the radial part, ln rho / r (module header)
+        curvature = np.where(x[:, 0] >= length, 1.0 / np.maximum(x[:, 0], length), 0.0)
+        radial -= (0.5 * curvature)[:, None] * np.log(distance2)
+    remainder = np.stack([radial @ weights, (ring * f_z - separation[..., 1] * inverse) @ weights], axis=-1)
+    total = remainder * length[:, None] + 2.0 * log_field
+    if curvature is not None:
+        total[:, 0] += curvature * log_single
+    return single, total
 
 
 def panel_integrals(x, corners, field=False, ring=False, cosine=False) -> tuple:
@@ -372,6 +405,24 @@ def _radial_weights(panels, index, points, weights):
     if not panels.axisymmetric:
         return np.broadcast_to(weights, points.shape[:2])
     return weights * points[..., 0] / panels.centroid[index, 0][:, None]
+
+
+def _potential_shapes(panels, index, bary) -> np.ndarray:
+    """(k, q, 2) corner functions r_c psi_c / r of an A_phi trace on ring panels `index` at the barycentrics (q, 2) of
+    interior points, psi = (1 - a, a) with the swept area fraction a (module header)."""
+    radius = panels.corners[index][:, :, 0]
+    start, end = radius[:, 0, None], radius[:, 1, None]
+    t = bary[None, :, 1]
+    local = start + (end - start) * t
+    area = t * (2.0 * start + (end - start) * t) / (start + end)
+    return np.stack([start * (1.0 - area) / local, end * area / local], axis=-1)
+
+
+def _axis_factors(panels) -> np.ndarray:
+    """(n,) int r^2 ds / (r_c^2 L) of ring panels: a kernel growing like r over the panel (f1 near the axis) against its
+    centroid rule (module header); 1 + O((L / r_c)^2) off the axis, below that rule's own error."""
+    start, end = panels.corners[:, 0, 0], panels.corners[:, 1, 0]
+    return (start * start + start * end + end * end) / (3.0 * panels.centroid[:, 0] ** 2)
 
 
 def _batches(count, per_pair):
@@ -426,11 +477,11 @@ def _self_integrals(panels, rows, cosine=False):
     return _analytic_pairs(panels, panels, rows, rows, 'self', cosine)
 
 
-def _pair_block(target, source, low, high, own, out, scale, counts, lower=True, cosine=False):
+def _pair_block(target, source, low, high, own, out, scale, counts, lower=True, cosine=False, axis_moments=False):
     """out (high - low, end) += scale x I(target rows low..high, source panels 0..end): far entries by the centroid
     rule, entries below FAR_FACTOR by their tier (module header); lower: end = high and only i >= j are listed (the
     rest stays the centroid rule), else end = every source panel and every near pair is listed. cosine: ring panels'
-    cos(phi) moment f1 in place of f."""
+    cos(phi) moment f1 in place of f; axis_moments: its centroid rule x _axis_factors of both panels."""
     dimensions = target.dimensions
     end = high if lower else source.count
     centroid_t, centroid_s = target.centroid[low:high], source.centroid[:end]
@@ -447,6 +498,9 @@ def _pair_block(target, source, low, high, own, out, scale, counts, lower=True, 
     del r2
     values *= target.measure[low:high, None]
     values *= source.measure[None, :end]
+    if axis_moments:
+        values *= _axis_factors(target)[low:high, None]
+        values *= _axis_factors(source)[None, :end]
     row_index = np.arange(low, high)
     listed = ratio2 < FAR_FACTOR * FAR_FACTOR
     if lower:
@@ -556,19 +610,23 @@ def galerkin_entries(panels, rows, columns, *, scale, image=None, shift=0.0, cou
     return out
 
 
-def galerkin_rows(target, source, low, high, *, own, counts=None, cosine=False) -> np.ndarray:
+def galerkin_rows(target, source, low, high, *, own, counts=None, cosine=False, axis_moments=False) -> np.ndarray:
     """C-ordered float64 (high - low, source.count) of the unit-kernel Galerkin integrals I_ij = int_i int_j K (K = 1 / r
     in 3D and on rings (f, measures 2 pi r ds), ln r in 2D) of target panels low..high against every source panel, all
     tiers listed (module header); own: the sources are the targets (their diagonal takes the 'self' tier). cosine
-    (ring panels only): the cos(phi) moment f1 (Maue's hypersingular kernel, module header). counts (dict, updated):
-    listed pairs per tier."""
+    (ring panels only): the cos(phi) moment f1 (Maue's hypersingular kernel, the single layer of A_phi: module header),
+    axis_moments with it: far pairs by the panels' second radial moments (A_phi). counts (dict, updated): listed pairs
+    per tier."""
     if target.axisymmetric != source.axisymmetric:
         raise ValueError('galerkin_rows: ring panels pair with ring panels only')
     if cosine and not target.axisymmetric:
         raise ValueError('galerkin_rows: the cosine kernel is a ring-panel kernel')
+    if axis_moments and not cosine:
+        raise ValueError('galerkin_rows: axis_moments belong to the cosine kernel (the plain mean is finite on the '
+                         'axis)')
     out = np.zeros((high - low, source.count))
     _pair_block(target, source, low, high, own, out, 1.0, {} if counts is None else counts, lower=False,
-                cosine=cosine)
+                cosine=cosine, axis_moments=axis_moments)
     return out
 
 
@@ -640,9 +698,16 @@ def _incidence(corner_dofs, n_dofs, weights):
                        (np.repeat(np.arange(n, dtype=np.int64), k), corner_dofs.ravel())), shape=(n, int(n_dofs)))
 
 
-def corner_moments(panels) -> np.ndarray:
+def corner_moments(panels, vector_potential=False) -> np.ndarray:
     """(n, k) int_j lambda_c dS of each panel corner: measure / k on flat panels, ring panels 2 pi L (2 r_c + r_o) / 6
-    (r_c the corner's radius, r_o the other end's: the ring area weights the outer end more)."""
+    (r_c the corner's radius, r_o the other end's: the ring area weights the outer end more); vector_potential (ring
+    panels): of the A_phi corner functions, 2 pi r_c L (r_c + 2 r_o) / (3 (r_c + r_o))."""
+    if vector_potential:
+        _require_rings(panels)
+        radius = panels.corners[:, :, 0]
+        other = radius[:, ::-1]
+        return ((2.0 * math.pi / 3.0) * panels.diameter[:, None] * radius * (radius + 2.0 * other)
+                / (radius + other))
     if panels.axisymmetric:
         radius = panels.corners[:, :, 0]
         scale = (math.pi / 3.0) * panels.diameter
@@ -652,17 +717,27 @@ def corner_moments(panels) -> np.ndarray:
     return np.repeat((panels.measure / k)[:, None], k, axis=1)
 
 
-def trace_mass(panels, corner_dofs, n_dofs):
+def _require_rings(panels) -> None:
+    if not panels.axisymmetric:
+        raise ValueError('the A_phi (vector_potential) trace needs ring panels')
+
+
+def trace_mass(panels, corner_dofs, n_dofs, vector_potential=False):
     """CSR (n, n_dofs) M_jc = int_j lambda_c dS (P0 test x P1 trial: corner_moments)."""
-    return _incidence(corner_dofs, n_dofs, corner_moments(panels))
+    return _incidence(corner_dofs, n_dofs, corner_moments(panels, vector_potential))
 
 
-def surface_curls(panels, corner_dofs, n_dofs) -> tuple:
+def surface_curls(panels, corner_dofs, n_dofs, vector_potential=False) -> tuple:
     """CSRs (n, n_dofs), one per component, of the surface curl of the P1 trace on each flat panel: 3D n x grad
     lambda_i = (c_{i+1} - c_{i+2}) / (2 A) (three components), 2D the tangential derivative d lambda / ds along the
     corner order (one: -1 / L, +1 / L; ring panels: the e_phi component of the 3D curl, module header). Constant per
-    panel; a trace constant on a panel set has curl 0."""
+    panel; a trace constant on a panel set has curl 0. vector_potential (ring panels, one component): B_n = (1 / r)
+    d(r A_phi)/ds, the flux 2 pi (r_1 u_1 - r_0 u_0) through the panel over its area (module header)."""
     corners = panels.corners
+    if vector_potential:
+        _require_rings(panels)
+        weights = 2.0 * math.pi * corners[:, :, 0] / panels.measure[:, None]
+        return (_incidence(corner_dofs, n_dofs, weights * np.array([-1.0, 1.0])),)
     if corners.shape[2] == 2:
         inverse = 1.0 / panels.diameter   # the length (a ring panel's measure is its ring area)
         return (_incidence(corner_dofs, n_dofs, np.stack([-inverse, inverse], axis=1)),)
@@ -672,18 +747,22 @@ def surface_curls(panels, corner_dofs, n_dofs) -> tuple:
     return tuple(_incidence(corner_dofs, n_dofs, curls[:, :, axis]) for axis in range(3))
 
 
-def double_layer_rows(target, source, source_dofs, n_dofs, low, high, *, own, counts=None) -> np.ndarray:
+def double_layer_rows(target, source, source_dofs, n_dofs, low, high, *, own, counts=None,
+                      vector_potential=False) -> np.ndarray:
     """C-ordered float64 (high - low, n_dofs): row i = int_{target i} sum_j int_{source j} lambda_c(y) (x - y).n_j /
     r^d dS_y dS_x summed into the trace dofs source_dofs[j, c] (P0 test, P1 trial, unit kernel: module comment above);
     far pairs (>= FAR_FACTOR) by the centroid rule (lambda = 1 / k), nearer ones by the 'touch' / 'near' rule on panel
     i x the analytic inner integral (linear_double_layer); own: the sources are the targets (their diagonal is 0, a
     panel sees itself in its plane). counts (dict, updated): listed pairs per tier ('dl_touch', 'dl_near'; ring panels
-    also 'dl_self'). Ring panels: _ring_double_layer_rows (unit kernel d/dn_y 1 / |x - y| over the ring surfaces)."""
+    also 'dl_self'). Ring panels: _ring_double_layer_rows (unit kernel d/dn_y 1 / |x - y| over the ring surfaces;
+    vector_potential: the kernel (1 / r') d(r' f1)/dn_y and the corner functions of an A_phi trace, module header)."""
     if target.axisymmetric != source.axisymmetric:
         raise ValueError('double_layer_rows: ring panels pair with ring panels only')
     counts = {} if counts is None else counts
+    if vector_potential:
+        _require_rings(source)
     if source.axisymmetric:
-        return _ring_double_layer_rows(target, source, source_dofs, n_dofs, low, high, own, counts)
+        return _ring_double_layer_rows(target, source, source_dofs, n_dofs, low, high, own, counts, vector_potential)
     dimensions, k = target.dimensions, source.corners.shape[1]
     source_dofs = np.asarray(source_dofs, dtype=np.int64)
     rows = high - low
@@ -737,14 +816,18 @@ def double_layer_rows(target, source, source_dofs, n_dofs, low, high, *, own, co
     return out
 
 
-def _ring_double_layer_rows(target, source, source_dofs, n_dofs, low, high, own, counts) -> np.ndarray:
+def _ring_double_layer_rows(target, source, source_dofs, n_dofs, low, high, own, counts,
+                            vector_potential=False) -> np.ndarray:
     """double_layer_rows of ring panels (module header): far pairs (>= FAR_FACTOR) measure_i x corner_moments x
     df/dn_y at the centroids; nearer ones -int_j lambda_c n_j . F_i(y) 2 pi r ds by the 'self' (own diagonal, F_i the
-    principal value), 'touch' or 'near' rule on the source panel j x ring_integrals of the target panel i."""
+    principal value), 'touch' or 'near' rule on the source panel j x ring_integrals of the target panel i.
+    vector_potential: f1 with its curl-form F, the A_phi corner functions, and in far pairs the second radial moments
+    (the target's _axis_factors; the axial part of F grows like r over the source: int lambda_c r dS / r_c = pi r_c' L,
+    r_c' the corner's radius)."""
     source_dofs = np.asarray(source_dofs, dtype=np.int64)
     rows = high - low
     normal = panel_normals(source)
-    moments = corner_moments(source)
+    moments = corner_moments(source, vector_potential)
     centroid_t = target.centroid[low:high]
     r2 = np.zeros((rows, source.count))
     for axis in range(2):
@@ -757,17 +840,26 @@ def _ring_double_layer_rows(target, source, source_dofs, n_dofs, low, high, own,
     with np.errstate(divide='ignore', invalid='ignore'):   # coincident centroids (listed: zeroed below)
         # f symmetric: F of the swapped points is -grad of the source ring coordinates, df/dn_y = -n_j . F
         _, swapped_r, swapped_z = ring_kernel(source.centroid[None, :, 0], source.centroid[None, :, 1],
-                                              centroid_t[:, 0, None], centroid_t[:, 1, None], True)
-        kernel = swapped_r * normal[None, :, 0]
-        del swapped_r
-        kernel += swapped_z * normal[None, :, 1]
-        del swapped_z
-        kernel *= -target.measure[low:high, None]
+                                              centroid_t[:, 0, None], centroid_t[:, 1, None], True, vector_potential)
+        swapped_r *= normal[None, :, 0]
+        swapped_z *= normal[None, :, 1]
+        far = -target.measure[low:high, None]
+        if vector_potential:
+            far = far * _axis_factors(target)[low:high, None]
+        else:
+            swapped_r += swapped_z
+            swapped_z = None
+        swapped_r *= far
     listed = ratio2 < FAR_FACTOR * FAR_FACTOR
-    kernel[listed] = 0.0
-    incidence = _incidence(source_dofs, n_dofs, moments)
-    out = np.ascontiguousarray((incidence.T @ kernel.T).T)
-    del kernel
+    swapped_r[listed] = 0.0
+    out = np.ascontiguousarray((_incidence(source_dofs, n_dofs, moments).T @ swapped_r.T).T)
+    del swapped_r
+    if vector_potential:
+        swapped_z *= far
+        swapped_z[listed] = 0.0
+        axial = math.pi * source.diameter[:, None] * source.corners[:, :, 0]
+        out += (_incidence(source_dofs, n_dofs, axial).T @ swapped_z.T).T
+    del swapped_z
     local, columns = np.nonzero(listed)
     del listed
     tier_ratio = np.sqrt(ratio2[local, columns])
@@ -790,10 +882,12 @@ def _ring_double_layer_rows(target, source, source_dofs, n_dofs, low, high, own,
             sources, targets = columns[index], local[index] + low
             y = _points(bary, source.corners[sources])                          # (m, q, 2)
             _, field = ring_integrals(y.reshape(-1, 2), np.repeat(target.corners[targets], q, axis=0), True,
-                                      on_panel=tier == 'self')
+                                      cosine=vector_potential, on_panel=tier == 'self')
             derivative = -np.einsum('mqd,md->mq', field.reshape(-1, q, 2), normal[sources])   # dI_i/dn_y
             quadrature = _radial_weights(source, sources, y, weights) * derivative
-            exact[index] = (quadrature @ bary) * source.measure[sources][:, None]
+            corner = (np.einsum('mq,mqc->mc', quadrature, _potential_shapes(source, sources, bary))
+                      if vector_potential else quadrature @ bary)
+            exact[index] = corner * source.measure[sources][:, None]
     flat = local[:, None] * int(n_dofs) + source_dofs[columns]
     out += np.bincount(flat.ravel(), weights=exact.ravel(), minlength=rows * int(n_dofs)).reshape(rows, int(n_dofs))
     return out

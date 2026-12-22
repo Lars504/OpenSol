@@ -10,6 +10,7 @@ from ..core.constants import FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ..fem.bem_coupling import (MAX_BOUNDARY_DOFS, exterior_bytes, exterior_flops, exterior_pair_bytes,
                                 exterior_ring_functions, factor_fill_bytes)
+from ..fem.bem_laplace import CHUNK_VALUES
 from .definition_helpers import numpy_calls
 from .definition_infinite import INFINITE_ELEMENTS_FEATURE
 from .definition_periodic import PERIODIC_FEATURE
@@ -24,6 +25,10 @@ BEM_EXTERIOR_SUMMARY = (
 _DOF_LIMIT = 50_000
 _FACE_AREA = math.sqrt(3.0) / 4.0   # x h^2: an equilateral face of edge h
 _COMPLEX_CSR_BYTES = 40              # B per block entry above float64: the five kept CSR copies' values as complex128
+# axisymmetric ring panels: a complete elliptic integral (scipy ellipkm1 / ellipe) as this share of a te.BesselFunctions
+# argument (the 'bessel' curve evaluates the four cephes functions J0, J1, Y0, Y1 per argument; K and E are cephes
+# polynomial / logarithm forms of similar cost each; uncalibrated)
+_ELLIPTIC_PER_BESSEL = 0.25
 _AXIS_FACE = 'x_lo'   # axisymmetric (r, z): the axis r = 0, no surface (neither an exterior face nor an image plane)
 
 MAX_BOUNDARY_PARAM = Param(
@@ -125,11 +130,19 @@ def exterior_memory(faces, planes, mesh, order=2, complex_operator=False) -> Mem
         ('BEM exterior block in the operator (CSR terms, slot maps, factor fill)', operator)))
 
 
-def exterior_time(faces, planes, mesh, order, ring=False, elliptic_parts=None, complex_operator=False):
+def elliptic_parts(functions) -> tuple:
+    """() for no ring kernel values, else the te.BesselFunctions part of `functions` complete elliptic integrals
+    (_ELLIPTIC_PER_BESSEL; one numpy call per CHUNK_VALUES)."""
+    if not functions > 0.0:
+        return ()
+    return (te.BesselFunctions(_ELLIPTIC_PER_BESSEL * functions, launches=max(1, math.ceil(functions / CHUNK_VALUES))),)
+
+
+def exterior_time(faces, planes, mesh, order, ring=False, complex_operator=False):
     """TimeEstimate of the build: the pair integrals (single / double layer, curl products over every image set), the
     dense Cholesky and Schur products, and the block's fill in the first factorisation (n^3 / 3); sizes guessed as
     exterior_memory. ring: axisymmetric ring panels, their complete elliptic integrals
-    (bem_coupling.exterior_ring_functions) priced by elliptic_parts(evaluations) and the cosine Galerkin pass.
+    (bem_coupling.exterior_ring_functions, elliptic_parts) and the second Galerkin pass.
     complex_operator: the block's fill factorised in complex128 (4 x the real flops)."""
     panels, dofs, n_sets = exterior_sizes(faces, planes, mesh, order)
     if not panels:

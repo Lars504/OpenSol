@@ -437,8 +437,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self.system.set_external_field(B_x, B_y, self.mirror_faces)
 
     def set_bem_exterior(self, faces, max_boundary_dofs=None) -> None:
-        """Unbounded air beyond the window faces `faces` (planar): MagneticFEMSystem.set_bem_exterior. After
-        set_mirror_faces; ValueError for a mirror plane among them."""
+        """Unbounded air beyond the window faces `faces` (planar; axisymmetric: x_hi and any y faces):
+        MagneticFEMSystem.set_bem_exterior. After set_mirror_faces; ValueError for a mirror plane among them."""
         opened = self._open_faces(faces)
         self.system.set_bem_exterior(faces, max_boundary_dofs)
         self.bem_faces = opened
@@ -561,8 +561,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     def coil_results(self, coil: FEMCoilRegion) -> dict:
         """current, turns (the drawn cross-section's), flux_linkage [Wb/m planar, Wb axisymmetric] = mirror_factor x
         turns / area * int A dA (x 2 pi r; its images on the mirror planes it reaches join it in series), inductance =
-        flux_linkage / current [H/m, H] (nan at zero current), mirror_factor. BEM exterior: A counts from 0 at 1 m
-        distance (system_fem header) unless a held region or an odd plane sets its level."""
+        flux_linkage / current [H/m, H] (nan at zero current), mirror_factor. Planar BEM exterior: A counts from 0 at 1
+        m distance (system_fem header) unless a held region or an odd plane sets its level."""
         if self.system.n_solves == 0:
             raise RuntimeError(f"{self._label()}: coil '{coil.name}' needs a solve first")
         integral, _ = self.system.region_integrals(coil.elements)
