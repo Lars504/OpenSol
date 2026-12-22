@@ -83,12 +83,15 @@ _DESCRIPTION = (
     'power [W] (the field\'s work rate on the rotor from the tie reaction, about torque x speed; it is the '
     'mechanical_power / _energy share of the energy balance); back-EMF in the coil voltages. Coils: a stator coil '
     'whose hole holds the rotor and rotor coils are supported (their drive field is moved off the other side by a '
-    'gradient), a winding on both sides is refused. An external circuit (prescribed motion only) steps with the field '
-    'over whole time_steps, each ending on a mesh position: linear, diode and transistor netlists run as they are; '
+    'gradient), a winding on both sides is refused. An external circuit (either motion) steps with the field '
+    'over whole time_steps, each ending on a mesh position (a dynamic rotor: every trial position solves field and '
+    'circuit together from the state before the step): linear, diode and transistor netlists run as they are; '
     'PULSE / PWM / PWL corners, a SIN delay and time-controlled switches must fall on multiples of time_step and a '
     'voltage-controlled switch may not cross its threshold inside a step (refused; with model_check '
     "'warning' each takes effect at the step end, up to one time_step off); adaptive_time_step is refused, and a step "
-    'whose Newton iteration fails stops the run (it cannot be shortened); at 0 rpm none of this applies. Refused: '
+    'whose Newton iteration fails stops the run (it is not shortened); at a prescribed 0 rpm none of this applies. A '
+    'rotor that turns less than one segment per time_step moves in jumps, its back-EMF comes as pulses of one step: '
+    'their time integral is right, diodes and voltage-controlled switches see the pulse. Refused: '
     'a second sliding interface, external fields, thin layers / impedance boundaries, a '
     'moving_conductor in the rotor, mirror planes containing the axis (only planes normal to it), infinite elements '
     'touching the rotor. Motion '
@@ -214,25 +217,22 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
 
 
 def _circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step) -> list:
-    """An enabled external_circuit beside the rotor (whole time_steps, each from one mesh position to the next): errors
-    for a dynamic rotor, adaptive steps and (overridable) source / time-controlled switch corners inside a time_step in
-    the study's first _CORNER_STEPS steps; a warning for voltage-controlled switches, whose crossings only the run
-    knows. Nothing more for a rotor at 0 rpm."""
+    """An enabled external_circuit beside the rotor (whole time_steps, each from one mesh position to another; the
+    solver's refusals: SlidingInterface3D.whole_steps_reason): errors for adaptive steps and (overridable) source /
+    time-controlled switch corners inside a time_step in the study's first _CORNER_STEPS steps; a warning for
+    voltage-controlled switches, whose crossings only the run knows. None for a prescribed rotor at 0 rpm."""
     circuit = next((feature for feature in physics_spec.features
                     if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE), None)
     if circuit is None:
         return []
-    if dynamic:
-        return [Issue('error', path, f"motion 'dynamic' cannot join external_circuit '{circuit.name}': its position "
-                                     'loop re-solves the step, which the circuit cannot retake; prescribe the speed or '
-                                     'drive the coils by current or voltage waveforms')]
-    if speed == 0.0:
+    if speed == 0.0 and not dynamic:
         return []
+    reason = ('the rotor moves by whole mesh positions, whose flux change in a shorter step is a larger voltage pulse '
+              'at the coils' if dynamic else 'a shorter step ends between the mesh positions of the turning rotor')
     issues = []
     if settings.get(ADAPTIVE_TIME_STEP_SETTING):
-        issues.append(Issue('error', path, f"adaptive_time_step beside external_circuit '{circuit.name}': shorter "
-                                           'steps end between the mesh positions of the turning rotor; switch it off '
-                                           'and choose time_step for the circuit'))
+        issues.append(Issue('error', path, f"adaptive_time_step beside external_circuit '{circuit.name}': "
+                                           f'{reason}; switch it off and choose time_step for the circuit'))
     params = circuit.params if isinstance(circuit.params, dict) else {}
     try:   # (without a netlist: the default one, no corners; one that does not parse is its own feature's error)
         coupled = FieldCircuit(params['netlist'], f"external_circuit '{circuit.name}'", reported_elsewhere())
@@ -258,9 +258,9 @@ def _circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_ste
         issues.extend(build_refusal_issues(
             vctx.spec, path, f"external_circuit '{circuit.name}' has {int(inside.sum())} source or switch corner(s) "
                              f'inside time steps (the first at t = {float(corners[inside][0]):.6g} s), but beside the '
-                             'turning rotor the circuit takes whole time_steps only (each ends on a mesh position): '
-                             'put the PULSE / PWM / PWL corners and the SIN delay on multiples of time_step, or refine '
-                             'time_step and segments together'))
+                             f'turning rotor the circuit takes whole time_steps only ({reason}): put the PULSE / PWM / '
+                             'PWL corners and the SIN delay on multiples of time_step, or refine time_step'
+                             + ('' if dynamic else ' and segments together')))
     return issues
 
 
@@ -322,12 +322,12 @@ def sliding_positions(physics_spec) -> tuple:
 
 
 def whole_circuit_steps(feature) -> bool:
-    """Whether an external circuit beside this sliding feature (None: none) takes whole time_steps only: a prescribed
-    rotor that turns (no landing or adaptive sub-steps; not a literal 0 rpm)."""
+    """Whether an external circuit beside this sliding feature (None: none) takes whole time_steps only (no
+    landing or adaptive sub-steps): a dynamic rotor, or a prescribed one that turns (not a literal 0 rpm)."""
     if feature is None:
         return False
     params = feature.params if isinstance(feature.params, dict) else {}
-    return params.get('speed', 0.0) != 0.0
+    return params.get('motion') == 'dynamic' or params.get('speed', 0.0) != 0.0
 
 
 def sliding_scalar_suffixes(feature) -> tuple:
@@ -362,8 +362,8 @@ SLIDING_FEATURE_TYPE = FeatureType(
                       'and load.'),
             Param('speed', 'float', 0.0, label='Speed', unit='rpm',
                   help='Prescribed rotation speed (dynamic: the initial speed); prescribed: speed x time_step must be '
-                       'a multiple of 60 / segments rpm s; beside an external_circuit its source corners must fall on '
-                       'whole time steps.',
+                       'a multiple of 60 / segments rpm s; beside an external_circuit the source corners must fall on '
+                       'whole time steps (either motion).',
                   tip='Rotor speed in revolutions per minute (its starting speed when it moves by its equation of '
                       'motion).'),
             *rotor_motion_params(_DYNAMIC, 'Trial mesh positions per step (each one field solve) before the run '

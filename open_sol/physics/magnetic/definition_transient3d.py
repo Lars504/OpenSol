@@ -1078,7 +1078,8 @@ def _memory_estimate(settings_values, mesh, context):
     if sliding is not None:   # one operator per distinct rotor position (+ the backward-Euler first step)
         operators = (positions + 1 if cache_positions and not _saturates(context)
                      and not linear_solver_cudss(context.solvers) else 1)
-        if operators > 1 and ports and not whole_circuit_steps(sliding):   # a standing rotor: sub-steps of several dt
+        # a standing rotor: sub-steps of several dt; a dynamic one: restarts at any of a few positions between its stops
+        if operators > 1 and ports and (_dynamic_sliding(sliding) or not whole_circuit_steps(sliding)):
             operators = max(operators, OPERATOR_CACHE_SIZE)
     if operators > 1:   # the further cached factors and their constant (data, bordered matrix) pairs
         factor_items += ((f'{operators - 1} further cached operators: factors and constant matrices (host float64; '

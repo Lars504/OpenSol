@@ -28,13 +28,18 @@ balance as mechanical energy. Torque: the Maxwell stress of the elements on both
 around it) is moved off it by a discrete gradient (drive_off_side: T - G psi, the same current and load), likewise a
 rotor coil's off the stator.
 
-External circuit (prescribed speed): field and circuit take the same whole time_steps, so every coupled solve stands on
-a mesh position and the port relations (columns P^T load, the operator P^T K P, cached per position) belong to it; the
-flux linkages load . A are in each coil's own dofs and carry over a position change. A source corner or a switch
-crossing inside a time_step cannot be landed on: between_positions refuses it (core.model_check overridden: it takes
-effect at the step end, CIRCUIT_SNAP_CONSEQUENCE). Not chosen: sub-steps with the
-rotor held at the nearest position: the whole flux change of a turn would fall into one sub-step, a voltage pulse of
-~ d(flux linkage) / dt_sub at the coil ports, unbounded as dt_sub -> 0, which fires diodes and switches.
+External circuit: field and circuit take the same whole time_steps, so every coupled solve stands on a mesh position and
+the port relations (columns P^T load, the operator P^T K P, cached per position) belong to it; the flux linkages load .
+A are in each coil's own dofs and carry over a position change. A source corner or a switch crossing inside a time_step
+cannot be landed on: between_positions refuses it (core.model_check overridden: it takes effect at the step end,
+CIRCUIT_SNAP_CONSEQUENCE). Not chosen: sub-steps with the rotor held at the nearest position: the whole flux change of a
+turn would fall into one sub-step, a voltage pulse of ~ d(flux linkage) / dt_sub at the coil ports, unbounded as dt_sub
+-> 0, which fires diodes and switches. A dynamic rotor is not step-locked, but its field too moves by whole pitches
+only: the sub-step holding such a move has the same pulse, so it takes whole time_steps as well (the pulse then stays at
+(one pitch) x d(flux linkage) / d(angle) / time_step). Its trial positions of a step each close the circuit anew from
+the committed circuit state (one stage, discarded with the trial); the torque in r(m) below is that of the coupled solve
+at the step end, so the back-EMF of the move acts on the current and the torque within the step. Switch crossings are
+judged on the accepted position only.
 
 Motion 'dynamic' (moving_band.RigidRotor: J d omega/dt = T_em - T_load(t, omega, theta) - b omega, backward Euler, the
 planar band's conventions, whole machine): the mechanical angle theta and speed omega are integrated continuously, the
@@ -181,6 +186,14 @@ class SlidingInterface3D:
         return whole
 
     @property
+    def whole_steps_reason(self) -> str:
+        """Why an external circuit beside the turning rotor takes whole time_steps only (refusal texts)."""
+        if self.dynamic:
+            return ('the rotor moves by whole mesh positions, whose flux change in a shorter step is a larger voltage '
+                    'pulse at the coils')
+        return 'a shorter step would end between the mesh positions of the turning rotor'
+
+    @property
     def turning(self) -> bool:
         """Whether the mesh position changes over time (a prescribed rotor at 0 rpm stands on one at every time)."""
         return self.dynamic or self.speed != 0.0
@@ -189,10 +202,11 @@ class SlidingInterface3D:
         """Refuse through the ModelCheck `check` an event of the external circuit (`what`) at `time` inside a
         time_step of the turning rotor; overridden, the caller moves it to the step end."""
         check.refuse(f"{label}: sliding interface '{self.name}': {what} at t = {time:.9g} s, inside a time step, but "
-                     'beside a turning rotor the circuit can step only from one mesh position of the rotor to the '
-                     'next (whole time_steps). Put the PULSE / PWM / PWL corners and the SIN delay on multiples of '
-                     'time_step (a period of whole steps), or refine time_step and segments together; a '
-                     'voltage-controlled switch cannot be placed ahead: use a time-controlled switch or a diode',
+                     f'beside a turning rotor the circuit takes whole time_steps only: {self.whole_steps_reason}. Put '
+                     'the PULSE / PWM / PWL corners, the SIN delay and the output times on multiples of time_step (a '
+                     'period of whole steps), or refine time_step'
+                     + ('' if self.dynamic else ' and segments together') + '; a voltage-controlled switch cannot be '
+                     'placed ahead: use a time-controlled switch or a diode',
                      CIRCUIT_SNAP_CONSEQUENCE, key=f"{label}: sliding interface '{self.name}': circuit events")
 
     def reachable(self) -> tuple:

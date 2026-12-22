@@ -35,6 +35,10 @@ rotor position).
   own voltage drive (both a Schur complement on the step operator, one through the circuit's port columns and cached
   responses, one through the solver's), with a salient rotor, so a port response kept from another position shows; three
   positions, the first one twice. A source corner between two positions: refused, overridden moved to the step end.
+- External circuit beside a dynamic rotor: the same pair of coils, the winding resistance of the circuit's half as large
+  and the other half a resistor of the netlist, so currents, torques and angles are equal by construction. A constant
+  driving load of one pitch of speed gain per step, which the first trial position (at the committed speed) does not
+  hold, makes the loop reject a coupled solve in the steps; the run from a restored state ends alike.
 - drive_off_side alone (a drive field moved off the rotor: zero there, every face circulation kept; refused when not
   curl-free there) and the refusals (not step-locked, a surface not meshed with the given segments, a conductor at the
   surface).
@@ -101,6 +105,9 @@ _CIRCUIT_SPEED = 60.0 * 8 / (_MACHINE_SEGMENTS * _STEP)   # rpm
 _CIRCUIT_MU, _CIRCUIT_SIGMA = 4.0, 5.8e7                  # rotor saliency; S/m of the winding (its R_dc)
 _CIRCUIT_VOLTAGE, _CIRCUIT_FREQUENCY, _CIRCUIT_PHASE = 5.0, 125.0, 30.0   # V, Hz, deg
 _CIRCUIT_TOLERANCE = 1e-6                                 # one linear system closed twice, direct solves
+# beside a dynamic rotor: k_e I ~ 0.01 N m turns this inertia by ~0.1 pitches in a step, the load by one
+_CIRCUIT_INERTIA, _CIRCUIT_STEPS = 4e-7, 3                # kg m^2; mesh positions 1, 3, 6 without the coil's torque
+_CIRCUIT_LOAD = 2.0 * math.pi / _MACHINE_SEGMENTS * _CIRCUIT_INERTIA / _STEP ** 2   # N m
 
 
 def _mesh(half=False):
@@ -623,17 +630,32 @@ def _check_machine(_):
                          warnings=opened['warnings'] + loaded['warnings'])
 
 
-def _circuit_run(properties, drive):
-    """(physics, coil currents [A], rotor torques [N m]) over _STEPS steps with the coil on the same sine voltage, its
-    own ('voltage') or a netlist's ('circuit')."""
+def _circuit_properties(mesh, sigma=_CIRCUIT_SIGMA):
+    """The PM rotor, salient (mu_r along its magnetisation), and the winding's conductivity [S/m]."""
+    properties = _properties(mesh, ring=False)
+    properties['mu_dc_xx'] = np.where(_polar(mesh.centroids())[0] < _MAGNET, _CIRCUIT_MU, 1.0).astype(np.float32)
+    winding = np.where(_winding(mesh, _COIL_STARTS[0]), sigma, 0.0).astype(np.float32)
+    properties.update({f'sigma_dc_{axis}': winding for axis in ('xx', 'yy', 'zz')})
+    return properties
+
+
+def _circuit_physics(mesh, properties, drive, resistance=None, **motion):
+    """The rotor and one coil on the sine voltage, its own ('voltage') or a netlist's ('circuit', through a resistor
+    [Ohm] when given), unfinalised."""
     from ...core.circuit import FieldCircuit
-    mesh = _machine_mesh()
-    physics = _physics(mesh, properties, segments=_MACHINE_SEGMENTS, speed=_CIRCUIT_SPEED)
+    physics = _physics(mesh, properties, segments=_MACHINE_SEGMENTS, **motion)
     physics.add_coil('coil', _winding(mesh, _COIL_STARTS[0]), 'z', _TURNS, _CIRCUIT_VOLTAGE, 'sine',
                      _CIRCUIT_FREQUENCY, _CIRCUIT_PHASE, drive=drive, path=_cut(_COIL_STARTS[0]))
     if drive == 'circuit':
+        device = 'X1 a 0 coil' if resistance is None else f'R1 a b {float(resistance)!r}\nX1 b 0 coil'
         physics.circuit = FieldCircuit(f'V1 a 0 SIN(0 {_CIRCUIT_VOLTAGE:g} {_CIRCUIT_FREQUENCY:g} 0 0 '
-                                       f'{_CIRCUIT_PHASE:g})\nX1 a 0 coil', 'sliding self-test')
+                                       f'{_CIRCUIT_PHASE:g})\n{device}', 'sliding self-test')
+    return physics
+
+
+def _circuit_run(mesh, properties, drive):
+    """(physics, coil currents [A], rotor torques [N m]) over _STEPS steps at the prescribed speed."""
+    physics = _circuit_physics(mesh, properties, drive, speed=_CIRCUIT_SPEED)
     scalars = [values for _, values in _run(physics)]
     return (physics, np.array([values['coil_current'] for values in scalars]),
             np.array([values['rotor_torque'] for values in scalars]))
@@ -644,12 +666,9 @@ def _check_circuit(_):
     from ...core.circuit import FieldCircuit
     from ...core.model_check import reported_elsewhere
     mesh = _machine_mesh()
-    properties = _properties(mesh, ring=False)
-    properties['mu_dc_xx'] = np.where(_polar(mesh.centroids())[0] < _MAGNET, _CIRCUIT_MU, 1.0).astype(np.float32)
-    sigma = np.where(_winding(mesh, _COIL_STARTS[0]), _CIRCUIT_SIGMA, 0.0).astype(np.float32)
-    properties.update({f'sigma_dc_{axis}': sigma for axis in ('xx', 'yy', 'zz')})
-    _, currents, torques = _circuit_run(properties, 'voltage')
-    physics, circuit_currents, circuit_torques = _circuit_run(properties, 'circuit')
+    properties = _circuit_properties(mesh)
+    _, currents, torques = _circuit_run(mesh, properties, 'voltage')
+    physics, circuit_currents, circuit_torques = _circuit_run(mesh, properties, 'circuit')
     checks = SubChecks()
     for name, values, reference in (('current', circuit_currents, currents), ('torque', circuit_torques, torques)):
         checks.add_error(name, float(np.abs(values - reference).max() / np.abs(reference).max()), _CIRCUIT_TOLERANCE,
@@ -663,6 +682,48 @@ def _check_circuit(_):
     moved = physics._sub_step_breakpoints(0.0, _STEP)
     checks.add('overridden_corner_at_step_end', np.array_equal(moved, [_STEP]), moved.tolist())
     return checks.result(currents=circuit_currents.tolist(), torques=circuit_torques.tolist())
+
+
+def _check_circuit_dynamic(_):
+    """Case G: the dynamic rotor beside a coil on a netlist's source and resistor against its own voltage drive."""
+    mesh = _machine_mesh()
+    motion = {'motion': 'dynamic', 'speed': 0.0, 'inertia': _CIRCUIT_INERTIA,
+              'load': lambda time, omega, theta: -_CIRCUIT_LOAD}
+    names = ('coil_current', 'rotor_torque', 'rotor_angle')
+    reference = _circuit_physics(mesh, _circuit_properties(mesh), 'voltage', **motion)
+    expected = np.array([[values[name] for name in names] for _, values in _run(reference, _CIRCUIT_STEPS)])
+    # twice the conductivity: half the winding resistance, the other half the netlist's resistor
+    physics = _circuit_physics(mesh, _circuit_properties(mesh, 2.0 * _CIRCUIT_SIGMA), 'circuit',
+                               0.5 * reference.coils[0].resistance, **motion)
+    records, saved = [], None
+    physics.finalize()
+    for index in range(_CIRCUIT_STEPS):
+        if index == 1:
+            saved = physics.solution_state()
+        physics.step(index * _STEP, _STEP)
+        records.append([physics.scalars()[name] for name in names])
+    values, scalars = np.array(records), physics.scalars()
+    checks = SubChecks()
+    for column, name in enumerate(names):
+        largest = float(np.abs(expected[:, column]).max())
+        checks.add_error(name, float(np.abs(values[:, column] - expected[:, column]).max()) / largest,
+                         _CIRCUIT_TOLERANCE, values=values[:, column].tolist(),
+                         reference=expected[:, column].tolist())
+    trials = [item.work_counters().get('motion_iterations', 0) for item in (physics, reference)]
+    checks.add('positions_rejected', trials[0] == trials[1] and trials[0] > _CIRCUIT_STEPS, trials)
+    checks.add('one_circuit_step_per_step', len(physics.circuit.history) == _CIRCUIT_STEPS,
+               len(physics.circuit.history))
+    checks.add_error('balance', abs(scalars['energy_balance_error']) / abs(scalars['energy']), _BALANCE_TOLERANCE)
+    physics.restore_solution(saved)
+    for index in range(1, _CIRCUIT_STEPS):
+        physics.step(index * _STEP, _STEP)
+    again = np.array([physics.scalars()[name] for name in names])
+    checks.add_error('restored', float((np.abs(again - values[-1]) / np.abs(expected).max(axis=0)).max()),
+                     _CIRCUIT_TOLERANCE)
+    checks.add('restored_history', len(physics.circuit.history) == _CIRCUIT_STEPS, len(physics.circuit.history))
+    physics.adaptive_time_step = True
+    checks.add_raises('refuses_adaptive_steps', physics.finalize)
+    return checks.result(positions=list(physics._sliding.angles), trials=trials, load=_CIRCUIT_LOAD)
 
 
 _NOTE = ('Polar slab of polar_prism_mesh (radii ' + ', '.join(f'{value / _MM:g}' for value in _RADII) + f' mm, '
@@ -765,6 +826,19 @@ TRANSIENT_3D_SLIDING_CASES = (
             'time step; a PULSE corner inside a step is refused, overridden moved to the step end. Linear elements, '
             'backward Euler.'),
         specs=lambda: {}, check=_check_circuit, max_wall_time=180.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_circuit_dynamic',
+        label='Magnetic fields transient 3D: external circuit beside a rotor turned by its equation of motion',
+        description=(
+            f'CPU, scripted: the slab, rotor and coil of the circuit case with motion dynamic (inertia '
+            f'{_CIRCUIT_INERTIA:g} kg m^2, a constant driving load that adds one segment per step to the speed), '
+            f'{_CIRCUIT_STEPS} steps from rest: the coil fed by a {_CIRCUIT_VOLTAGE:g} V sine source through '
+            'a resistor of a netlist against its own voltage drive with a winding of the same total resistance: '
+            f'currents, torques and rotor angles ({_CIRCUIT_TOLERANCE:g} of their peaks, uncalibrated), the same '
+            'number of trial positions, some of them rejected, one circuit step per time step, the field balance '
+            f'({_BALANCE_TOLERANCE:g}), the same end after a restored state; adaptive steps refused. Linear '
+            'elements, backward Euler.'),
+        specs=lambda: {}, check=_check_circuit_dynamic, max_wall_time=180.0),
     SelfTestCase(
         name='magnetic_transient_3d_sliding_rules',
         label='Magnetic fields transient 3D: sliding-interface coil drive field and refusals',

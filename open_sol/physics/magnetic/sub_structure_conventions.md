@@ -1321,14 +1321,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     the interpolated torque (`motion_between`: theta is not linear in the torque at a stop). theta is on the stop
     bitwise, the field on the nearest position: a stop off the multiples of the pitch only warns. In an interpolated
     step the reaction belongs to the interpolated torque, `<name>_torque` to the field's position.
-  - External circuit (prescribed rotor only): the sub-step loop takes exactly one sub-step per time_step, so every
+  - External circuit (either motion): the sub-step loop takes exactly one sub-step per time_step, so every
     coupled solve stands on a mesh position (`locked` in `_attempt` stays the last guard). Circuit corners on step
     ends restart as usual; a corner (`_sub_step_breakpoints`) or voltage-controlled crossing (`_sub_step_event`)
     inside a step goes through `between_positions` (core.model_check; overridden: at the step end),
     adaptive_time_step is refused and a failed Newton is final (`_sub_step_failed`). Also refused where a corner meets
     an intermediate mesh position (several segments per step): the BDF2 ratio cap would split the step after it off
     the positions. Never sub-step with the rotor held at the nearest position: the turn's whole flux change then falls
-    into one sub-step, a port voltage ~ d(lambda) / dt_sub. A rotor at 0 rpm (`turning` False) sub-steps freely.
+    into one sub-step, a port voltage ~ d(lambda) / dt_sub. A prescribed rotor at 0 rpm (`turning` False) sub-steps
+    freely.
     Port columns are P^T load and the responses belong to P^T K P, so both are keyed (c0 / dt, position) like the
     operators: a new cached port quantity takes that key. load . A is in the coil's own dofs: port flux linkages and
     histories need no transfer between positions. Sizes: `response_cache_size` positions x 2 with BDF2 (the step's and
@@ -1336,11 +1337,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     evicted first (`_recurring_operator`: plain LRU over a full cycle would miss at every position). Validation checks
     the corners of the first _CORNER_STEPS steps (`_circuit_issues`), the estimates drop the sub-step item
     (`whole_circuit_steps`).
-  - Refused: a circuit beside a dynamic rotor (its position loop re-solves the step), external
-    fields, thin layers / impedance boundaries (one dof split), a moving_conductor in the rotor, mirror planes not
-    normal to the axis (a plane
-    containing the axis would mirror the spin), a periodic sector about another axis or a
-    translation across the axis, infinite elements touching the rotor, rotor and stator sharing nodes off the surface.
+  - Circuit beside a dynamic rotor: not step-locked, but its field moves by whole pitches, so a shorter sub-step has the
+    same pulse: the same whole-step rules and refusals (`whole_steps_reason` holds both reasons). The position loop runs
+    inside `_attempt` (position None -> `_turning_step`, which returns the last trial's attempt with the motion in
+    `_slide_pending`), so the sub-step loop sees one attempt per step: every trial closes the same stage coefficients
+    from the committed circuit state and is `_discard`ed (pending stage, port currents) before the next; switching
+    events are judged on the accepted position only. Steps shorter than time_step come only from
+    the runner (output times off its multiples). The motion takes the coupled solve's step-end torque.
+  - Refused: external fields, thin layers / impedance boundaries (one dof split), a moving_conductor in the rotor,
+    mirror planes not normal to the axis (a plane containing the axis would mirror the spin), a periodic sector about
+    another axis or a translation across the axis, infinite elements touching the rotor, rotor and stator sharing nodes
+    off the surface.
   - Model meshes: only swept tetrahedra with `MeshSpec.polar_segments` (model sub file "Swept prism layers") yield
     the N-segment surface; builtin Kuhn cubes are not invariant under a quarter turn (their diagonals), the free swept
     footprint splits prisms by node-index keys and gmsh gives no equal segments. Validate (`_mesh_issues`) refuses
