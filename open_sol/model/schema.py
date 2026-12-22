@@ -613,6 +613,10 @@ class CouplingType:
     # heat_magnetic_curie): estimators count its operator rebuilds as for a state-dependent material property
     # (definition_helpers.material_follows_state)
     rewrites_materials: bool = False
+    # MaterialGrid arrays a material writer reads once and keeps (reference values, a stiffness, a check): a reused
+    # sweep build cannot repaint them (the next transfer would use the first value), so
+    # sweep_reuse._material_follows refuses a swept property that sets one while the coupling is enabled
+    kept_material_arrays: tuple = ()
     # scalars the TARGET solver's scalars() reports while an enabled coupling of this type targets it (derived values:
     # <target>_<name>, scalar_output_names; the MHD numbers of flow_currents_motional_emf); units and meaning in the
     # description

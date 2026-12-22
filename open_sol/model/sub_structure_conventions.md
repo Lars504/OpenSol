@@ -378,7 +378,8 @@ templates, describe. Current state, no changelog.
   `periodic_conditions(ctx, physics_spec)` is the one build-time list of a physics' conditions (the force feature
   reads sector copies from it).
 - force_calculation (body force / torque totals, `definition_force`): a type passes its stress-field reader
-  (solver -> (flux, intensity): electric (D, E), magnetic (B, H)) and texts to `force_feature_type`, wraps its
+  (solver -> (flux, intensity): electric (D, E), magnetic (B, H)), a `stress_gaps` reader when it has unmeshed thin
+  gaps (bound at the first evaluation, after every feature was applied) and texts to `force_feature_type`, wraps its
   scalar_outputs with `with_force_scalars(own, dims)` and appends `force_scalars_help(dims)`, never a copy. Its
   runtime `ForceTotal` reports the scalars itself: `solver_hooks.ScalarFeature.feature_scalars(solver)`, merged by
   `Session._physics_scalars` into the solver's `scalars()` (the one scalar read), so a new feature total needs no
@@ -499,7 +500,8 @@ templates, describe. Current state, no changelog.
 - Reused sweep builds (`SweepSpec.reuse_build`, `sweep_reuse.py`): `reuse_issues` lists what refuses it (validate
   `_check_sweep` reports them at their node paths, `_run_sweep` fails a refused spec through `_fail_sweep_setup`);
   what follows the sweep is a `Param.follows_parameters` feature value / physics setting of parameters only, or a
-  material value `_material_follows` accepts (every type reading it non-EM and the property `state_dependent`: the
+  material value `_material_follows` accepts (every type reading it non-EM and the property `state_dependent`, none of
+  its arrays in the `CouplingType.kept_material_arrays` of an enabled coupling: the
   "materials_changed of an array it reads re-solves" contract, coupling sub file). The first build gets
   `live_parameters` (builder.build keyword: a custom build callback must accept and pass `**options`, as api's
   `_BuildRecorder`); a flagged value's apply (a setting's: the create) sets its build value, then calls

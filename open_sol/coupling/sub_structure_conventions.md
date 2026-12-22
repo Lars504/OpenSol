@@ -26,7 +26,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   without a coupling never read each other, so the order within a chunk does not change a result.
   `study._run_harmonic_pulse` uses `advance_uncoupled` for its stride-1 solvers too. elastic_waves and em_fdtd_ez / _hz
   have it (physics/acoustics, physics/em sub files).
-- Initial transfer (opt-in, `CouplingTerm(initial_transfer=True)`; heat_currents_seebeck): a staggered coupling
+- Initial transfer (opt-in, a true `initial_transfer` attribute: `CouplingTerm(initial_transfer=True)` of
+  heat_currents_seebeck, the writer of heat_magnetic_curie): a staggered coupling
   first transfers after tick 0's steps, so its target's initial state and first step miss the source (a thermocouple
   read 0 EMF for one step). With the flag, `advance` at tick 0 (a fresh run or after `Session.reset_run_records`;
   study and scripts alike) runs `_initial_transfers` before any step: quasi-static sources solved at t
@@ -149,9 +150,13 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   writer like the magneto-elastic law ones: host float64 (n_properties, n_items) transfer values (relaxed /
   Anderson-mixed in a stationary loop with loss -> heat couplings), the Curie arrays and `magnetization_scale`
   allocated through `target_material_arrays`.
-  At most one per target and not beside another writer of mu_dc / remanence (validation error).
+  At most one per target and not beside another writer of mu_dc / remanence (validation error). Initial transfer: the
+  built arrays hold at T_ref, and every magnetic step before the first cadenced transfer would run at them.
   `CouplingType.rewrites_materials` (set here) makes `definition_helpers.material_follows_state` true for the target,
   so its estimators count the rebuilds / refactorisations a writer causes; a new material writer should set it.
+  A writer that reads arrays once (reference values, a law's stiffness) lists them in
+  `CouplingType.kept_material_arrays` (Curie, magnetostriction, Villari, magneto-elastic law): a swept property setting
+  one refuses `reuse_build`, since a repaint reaches the solvers, not the writer's kept values.
   Self-tests: `physics/magnetic/selftests_curie.py` (registered here; cases in the magnetic sub file "Curie law").
 - Thermoelectric (`definitions_thermoelectric.py`, weak forms in its header): heat_currents_seebeck (heat ->
   electric_currents 'temperature_gradient', allocates the `seebeck` array through `target_material_arrays`: no

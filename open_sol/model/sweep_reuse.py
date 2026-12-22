@@ -107,12 +107,13 @@ def _value_uses(spec, registry):
         for name, names in _param_uses(None if kind is None else kind.params, obj.params):
             yield ('geometry', obj.name), f'geometry object {obj.name!r} {name}', names, False, None
     state_names = state_field_names(spec, registry)
+    kept_arrays = _kept_material_arrays(spec, registry)
     for material in spec.materials:
         properties = material.properties if isinstance(material.properties, dict) else {}
         for name, raw in properties.items():
             names = value_names(raw)
             yield (('material', material.name), f'material {material.name!r} {name}', names,
-                   _material_follows(spec, registry, name, names, state_names), None)
+                   _material_follows(spec, registry, name, names, state_names, kept_arrays), None)
         yield ('material', material.name), f'material {material.name!r} dispersion', value_names(
             material.dispersion), False, None
     for mesh_spec in spec.meshes:
@@ -164,9 +165,22 @@ def _value_uses(spec, registry):
     yield ('study',), 'stored cut', value_names(spec.study.stored_cuts), False, None
 
 
-def _material_follows(spec, registry, name, names, state_names) -> bool:
+def _kept_material_arrays(spec, registry) -> frozenset:
+    """MaterialGrid arrays the enabled couplings read once and keep (CouplingType.kept_material_arrays)."""
+    arrays = set()
+    for coupling_spec in spec.couplings:
+        if coupling_spec.enabled:
+            try:
+                arrays.update(registry.coupling_type(coupling_spec.type).kept_material_arrays)
+            except KeyError:   # an unknown coupling type: reported by validate
+                continue
+    return frozenset(arrays)
+
+
+def _material_follows(spec, registry, name, names, state_names, kept_arrays) -> bool:
     """True when a reused build repaints material property `name` (builder._follow_material; x / y / z / t in it are
-    reported by reuse_issues): no state field in it, no 3D tensor mesh, and every type reading it declares it
+    reported by reuse_issues): no state field in it, no 3D tensor mesh, none of its arrays kept by a coupling
+    (kept_arrays: the Curie law would scale the first value's reference), and every type reading it declares it
     state_dependent (materials_changed re-reads the array) and is no EM type (index references, dispersive
     backgrounds and subpixel averages are taken from the build's permittivity)."""
     if not names.isdisjoint(state_names):
@@ -175,7 +189,8 @@ def _material_follows(spec, registry, name, names, state_names) -> bool:
         return False   # 3D tensor materials are painted per z-slab run: no region mask is kept
     for _, physics_type in known_physics(spec, registry):
         for param in physics_type.material_properties:
-            if param.name == name and (physics_type.family == 'em' or not param.state_dependent):
+            if param.name == name and (physics_type.family == 'em' or not param.state_dependent
+                                       or not kept_arrays.isdisjoint(param.expands_to)):
                 return False
     return True
 

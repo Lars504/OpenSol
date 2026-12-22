@@ -7,8 +7,8 @@ from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue, Param
 from ..physics.magnetic.magnetoelastic_writers import (CUBIC, ISOTROPIC, SYMMETRIES, MagnetoelasticPermeability,
                                                        MagnetoelasticStress)
-from ..physics.magnetic.materials import REMANENCE_3D_ARRAYS
-from ..physics.mechanics.materials import PRESTRESS_ARRAYS, PRESTRESS_ARRAYS_3D
+from ..physics.magnetic.materials import REMANENCE_3D_ARRAYS, SATURATION_ARRAY
+from ..physics.mechanics.materials import PRESTRESS_ARRAYS, PRESTRESS_ARRAYS_3D, STIFFNESS_ARRAYS
 from .index_terms import after_source_step, physics_and_type
 
 # = the physics.magnetic / physics.mechanics type names and the older writer couplings (not imported here)
@@ -98,7 +98,8 @@ MAGNETIC_SOLID_MAGNETOELASTIC = CouplingType(
     create=lambda ctx, spec, values, every: MagnetoelasticStress(*_arguments(ctx, spec, values, every,
                                                                             spec.source, spec.target)),
     validate=lambda vctx, spec, values: _validate(vctx, spec, values, spec.source, spec.target),
-    target_material_arrays=tuple(dict.fromkeys((*PRESTRESS_ARRAYS, *PRESTRESS_ARRAYS_3D))))
+    target_material_arrays=tuple(dict.fromkeys((*PRESTRESS_ARRAYS, *PRESTRESS_ARRAYS_3D))),
+    kept_material_arrays=(*PRESTRESS_ARRAYS, *PRESTRESS_ARRAYS_3D, *STIFFNESS_ARRAYS))   # its base, the law's C
 
 SOLID_MAGNETIC_MAGNETOELASTIC = CouplingType(
     BACKWARD_NAME, 'Magneto-elastic law: stress effect on the magnetic field (solid mechanics -> magnetostatics)',
@@ -119,7 +120,8 @@ SOLID_MAGNETIC_MAGNETOELASTIC = CouplingType(
     create=lambda ctx, spec, values, every: MagnetoelasticPermeability(*_arguments(ctx, spec, values, every,
                                                                                   spec.target, spec.source)),
     validate=lambda vctx, spec, values: _validate(vctx, spec, values, spec.target, spec.source),
-    target_material_arrays=REMANENCE_3D_ARRAYS)
+    target_material_arrays=REMANENCE_3D_ARRAYS,
+    kept_material_arrays=(*STIFFNESS_ARRAYS, SATURATION_ARRAY, 'ja_ms'))   # the law's C, the build check
 
 
 # ---- create (worker thread) ----

@@ -21,8 +21,10 @@ Law per item (parameters: the curie_* material arrays; reference values: the ite
 - Jiles-Atherton hysteresis (ja_ms > 0) under the law: refused (its parameters may not change during a run).
 
 The writer reads the reference values once, at its first write (the built material), like the magneto-elastic writers;
-its transfer value is one host float64 (n_properties, n_items) array, so the stationary loop's relaxation / Anderson
-mixing act on it; temperatures that are non-finite, <= 0 or above CURIE_MAX_TEMPERATURE raise."""
+in a time-dependent run that is the runner's initial transfer (initial_transfer), so the first magnetic step already
+runs at the heat's start temperature. Its transfer value is one host float64 (n_properties, n_items) array, so the
+stationary loop's relaxation / Anderson mixing act on it; temperatures that are non-finite, <= 0 or above
+CURIE_MAX_TEMPERATURE raise."""
 import numpy as np
 
 from ...core.backend import to_host
@@ -157,6 +159,7 @@ class CurieTemperatureWriter:
         self.target = target
         self.every = int(every)
         self.after_source_step = bool(after_source_step)
+        self.initial_transfer = True   # runner._initial_transfers: the built values hold at T_ref, not at the start T
         self.source_fields = frozenset({(source, TEMPERATURE_FIELD)})
         host_mask = np.asarray(to_host(mask), dtype=bool).reshape(-1) if mask is not None else None
         curie = np.asarray(to_host(materials.device_array(CURIE_TEMPERATURE)), dtype=np.float64).reshape(-1)

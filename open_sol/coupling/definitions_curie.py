@@ -6,8 +6,8 @@ definitions.register."""
 from ..model.definition_helpers import dynamic_material_values, evaluates_to, plain_number, selected_material_data
 from ..model.schema import CouplingType, Issue, Param
 from ..physics.magnetic.curie import SCALED_ARRAYS, CurieTemperatureWriter
-from ..physics.magnetic.materials import (CURIE_DEFAULT_REFERENCE_TEMPERATURE, CURIE_REFERENCE_TEMPERATURE,
-                                          CURIE_TEMPERATURE, CURIE_WRITTEN_ARRAYS)
+from ..physics.magnetic.materials import (CURIE_ARRAYS, CURIE_DEFAULT_REFERENCE_TEMPERATURE,
+                                          CURIE_REFERENCE_TEMPERATURE, CURIE_TEMPERATURE, CURIE_WRITTEN_ARRAYS)
 from .definitions import HEAT_TYPE_NAME
 from .index_terms import after_source_step
 
@@ -105,14 +105,17 @@ HEAT_MAGNETIC_CURIE = CouplingType(
                 'iteration with the new values. With a '
                 'loss coupling back into the heat (magnetic_heat_induction, magnetic_3d_heat_induction, '
                 'magnetic_transient_heat_loss, magnetic_heat_core_loss) the stationary study iterates the loop '
-                '(relaxation / Anderson act on the written values); a time-dependent study transfers after each heat '
-                'step (staggered: the magnetic step uses the latest temperature). Temperatures that are not finite, '
+                '(relaxation / Anderson act on the written values); a time-dependent study transfers the start '
+                'temperature before the first step (transient heat: its initial condition; steady heat is solved once '
+                'there) and then after each heat step (staggered: the magnetic step uses the latest temperature). '
+                'Temperatures that are not finite, '
                 '<= 0 or above 1e4 K raise. Refused beside Jiles-Atherton hysteresis, a state-dependent expression '
                 'of a scaled property in the same material, a second Curie coupling or another writer of the '
                 'permeability (Villari, magneto-elastic law) on the target.',
     create=_create_curie,
     validate=_validate_curie,
     target_material_arrays=CURIE_WRITTEN_ARRAYS,
+    kept_material_arrays=(*SCALED_ARRAYS, *CURIE_ARRAYS, 'ja_ms'),   # CurieTemperatureWriter._reference
     rewrites_materials=True)
 
 
