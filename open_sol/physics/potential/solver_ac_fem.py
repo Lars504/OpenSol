@@ -24,7 +24,8 @@ dielectric shells as the tangential term (G_s + j omega C_s) grad_t V . grad_t v
 tables, ElementDispersion of the arrays): DispersionHost, shared with the transient solver (which steps them as poles:
 dispersion_transient). A conductivity that depends on |E| (add_field_law: field_law_ac.ACFieldLaws): the host is built
 without it, its Newton iteration finds sigma_eff per element for the amplitude of the field, and the solve then runs on
-the operator with those values; without such a law nothing of it is touched."""
+the operator with those values; without such a law nothing of it is touched. Moving mesh (set_mesh_displacement:
+moving_geometry.MovingMeshHost): the small signal is solved on the deformed elements, standing still over a period."""
 import math
 from dataclasses import dataclass
 
@@ -61,6 +62,7 @@ from .field_law_ac import ACFieldLaws
 from .contact_layers import (AC_FILM_SCALAR_KEYS, ContactLayerHost, contact_layer_notes, contact_layer_warnings,
                              film_flux, film_jump, film_quadratic)
 from .shells import ShellHost
+from .moving_geometry import MovingMeshHost
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS,
                         CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, EXTERIOR_CURRENT_KEYS, NEGATIVE_EPS_INF_CONSEQUENCE,
@@ -734,7 +736,7 @@ class _HostSystem:
 
 
 class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, ContactLayerHost, ShellHost,
-                            DispersionHost, PhysicsSolver):
+                            DispersionHost, MovingMeshHost, PhysicsSolver):
     """-div(Y grad V) = 0, Y = sigma + j omega eps0 eps, at one frequency on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (window elements; dofs no window element
     touches are held at 0): host complex factor of the reduced system, GMRES on the old factor after an operator
@@ -777,6 +779,7 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
         self._init_contact_layers()  # films split self.dofs at create (contact_layers.ContactLayerHost)
         self._init_shells()          # current shells (shells.ShellHost): tangential terms, no renumbering
+        self._init_moving_mesh()     # moving mesh (moving_geometry.MovingMeshHost): self.dofs on the deformed view
         self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
         self._constraints = None     # PeriodicConstraints of the electrode ties + periodic pairs, None: rebuild
         self._split = ReducedSplit()   # free x free / free x held slot maps kept across re-assemblies
@@ -1161,7 +1164,7 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         """(DofMap, host values) of a renderer component: V nodal (re, im, abs), the rest per element (P0 map)."""
         if component in NODAL_FIELDS:
             parts = {'V_re': self.values.real, 'V_im': self.values.imag, 'V_abs': np.abs(self.values)}
-            return self.dofs, parts[component]
+            return self.reference_dofs, parts[component]
         if component in self._element_values:
             return self.element_map, self._element_values[component]
         if component in self.material_schema:
@@ -1173,8 +1176,8 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
 
     def solution_state(self, materials=False) -> dict:
         """Host copies of what the display, scalars and results read: V, the element fields and totals, the terminal,
-        ground and source phasors, the circuit currents; materials: the conductivity / permittivity arrays (always
-        with a field law, whose solve rewrites them)."""
+        ground and source phasors, the circuit currents, the displacement of a moving mesh; materials: the
+        conductivity / permittivity arrays (always with a field law, whose solve rewrites them)."""
         state = {'values': self.values.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'totals': dict(self._totals),
@@ -1182,12 +1185,13 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
                                for terminal in self.terminals],
                  'grounds': [ground.current for ground in self.grounds],
                  'sources': [(source.voltage, source.current) for source in self.sources],
-                 'infinity': self._infinity_current}
+                 'infinity': self._infinity_current, 'geometry': self._geometry_state()}
         if materials or self._field_laws is not None:
             state['materials'] = host_copies(self._material_arrays())
         return state
 
     def restore_solution(self, state) -> None:
+        self._restore_geometry(state.get('geometry'))
         self.values = state['values'].copy()
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         self._totals = dict(state['totals'])
@@ -1312,6 +1316,7 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         element touches; a class with a held member is held: propagate), the free dofs reduced onto their class roots
         (MasterSlaveReduction, pattern-stable P^T K_ff P: one column per floating terminal and periodic class) and the
         free x held coupling of the rhs (ReducedSplit gathers while pattern and held set repeat)."""
+        self._apply_mesh_displacement()   # first: everything below reads self.dofs
         self._check_sources()
         admittivity = self._admittivity()
         operator = self._stiffness(admittivity, self.window).tocsr()

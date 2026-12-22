@@ -62,6 +62,7 @@ from .definition_pyroelectric import (PYROELECTRIC_TRANSIENT_SLOT_DOC, pyroelect
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names,
                                         enabled_contact_layers)
+from .moving_geometry import moving_mesh_target
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 enabled_current_shells, with_shell_build_time)
 from .shells import SHELL_SCALAR_KEYS, SHELL_SCALAR_UNITS
@@ -722,7 +723,8 @@ def _memory_estimate(settings_values, mesh, context):
                                    ferro_vector=settings_values[FERRO_MODEL_SETTING] == 'vector', seebeck=seebeck,
                                    peltier_window=_peltier_coupled(context.spec, physics_spec), strained=strained,
                                    axisymmetric=is_axisymmetric(settings_values),
-                                   changing_permittivity=rebuilt_by_state(context, _PERMITTIVITY_NAMES),
+                                   changing_permittivity=(rebuilt_by_state(context, _PERMITTIVITY_NAMES)
+                                                          or moving_mesh_target(context)),
                                    pyroelectric_points=pyroelectric_points)
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
@@ -792,7 +794,8 @@ def _time_estimate(settings_values, mesh, context):
     takes over: as many iterations, a factorisation each); once per run the factorisations of
     the distinct step lengths (transient_solve_counts: the time_step operators, two per waveform / circuit corner, the
     stationary start) and the extra solves of the corner landings, the stationary start and the circuit port columns.
-    An operator following a state (sigma_dc of heat_T) rebuilds and refactorises once per step (a guess), a
+    An operator following a state (sigma_dc of heat_T) or a moving mesh rebuilds and refactorises once per step (a
+    guess), a
     piezoresistive target at most once per step (each transfer: the transform, the strained tensors, a rebuild and
     refactorisation); a Seebeck target recomputes its load at most once per step (each transfer) and adds it to every
     right-hand side; a Peltier source shares the heat window's grad phi pass (one of its own without the Joule
@@ -813,7 +816,8 @@ def _time_estimate(settings_values, mesh, context):
     counts = transient_solve_counts(0, time_scheme=settings_values['time_scheme'], breakpoints=corners,
                                     initial=settings_values['initial'],
                                     circuit_ports=circuit_port_count(physics_spec, ('terminal',)))
-    rebuilds = rebuilt_by_state(context, _OPERATOR_PROPERTY_NAMES)
+    moving = moving_mesh_target(context)
+    rebuilds = rebuilt_by_state(context, _OPERATOR_PROPERTY_NAMES) or moving
     csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
     points = _POST_POINTS[dimensions] * elements
     n_fields = len(transient_field_names(dimensions))
@@ -842,6 +846,13 @@ def _time_estimate(settings_values, mesh, context):
                               (te.HostStream(_CACHED_POST_PASSES * (1 + dimensions) * FLOAT64_BYTES * points
                                              + (2 + 4 * dimensions * int(peltier_window)) * FLOAT64_BYTES * elements),
                                numpy_calls(15 + 10 * int(peltier_window))), per_step=True),)
+    if moving:   # the charge states of the history points on both geometries, a rule cache each
+        points_kept = 2 if settings_values['time_scheme'] == 'bdf2' else 1
+        items += (te.TimeItem('moving mesh: element geometry and the history charges (per mesh transfer)', 'step', 1.0,
+                              'bounded', (te.HostStream(2 * (_GEOMETRY_PASSES + points_kept * _CACHED_POST_PASSES
+                                                             * (1 + dimensions)) * FLOAT64_BYTES * points),
+                                          numpy_calls(120 * max(int(math.ceil(elements / _POST_CHUNK)), 1))),
+                              per_step=True),)
     n_films = len(enabled_contact_layers(physics_spec))
     passes = reads + int(joule_window)
     if n_films and passes:   # ContactLayerHost._film_heat in _publish (per read), the Joule window: two bincounts, sum
@@ -1014,7 +1025,8 @@ _SCALARS_HELP = (
     'source power) dt, with pyroelectric materials plus the work - int E . dP dV of the heating; '
     'numerical_dissipation [J]: input - dissipated - change of electric + kinetic energy (the time '
     'scheme\'s own loss, >= 0 for backward Euler; with ferroelectrics also minus hysteresis_energy; with a '
-    'changing permittivity plus the work int E^2 d(eps0 eps) / 2 dV it takes up); '
+    'changing permittivity plus the work int E^2 d(eps0 eps) / 2 dV it takes up, on a moving mesh plus the mechanical '
+    'work of the field on the moving bodies, either sign); '
     'hysteresis_energy [J]: the polarisation work int int E . dP dV of ferroelectric materials since the start '
     '(trapezoid per step; after whole cycles the hysteresis loss, the loop area x volume; 0 without); per enabled '
     'terminal <terminal>_'
@@ -1066,7 +1078,9 @@ _PHYSICS_DESCRIPTION = (
     'circuit). T - T_ref from temperature_change features (waveforms) and heat_electric_pyroelectric; the initial '
     'state is screened (only changes from it drive currents), and a coupled temperature acts one transfer interval '
     'late (P runs linearly between two transfers, so the charge is exactly p dT). The field P is the ferroelectric '
-    'part only.')
+    'part only. On a moving mesh (moving_mesh_deformation) d/dt (C(x) V) + G(x) V = I with the charge moving with the '
+    'mesh nodes: an isolated electrode keeps its charge (V follows the gap), a held one draws the motional current '
+    'V dC/dt.')
 _PHYSICS_SUMMARY = ('Switching and relaxation transients of currents in conductors and lossy dielectrics: terminal '
                     'currents and voltages in time, with external circuits, in 2D and 3D.')
 

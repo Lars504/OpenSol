@@ -1,7 +1,7 @@
 """Coupling types of the moving mesh (physics/ale): solid_moving_mesh (solid_mechanics / solid_mechanics_3d ->
 moving_mesh: the solid displacement drives the mesh), moving_mesh_deformation (moving_mesh -> coefficient_form_pde,
-general_form_pde, weak_form_pde, electrostatics, electric_currents or heat: the target assembles on the deformed
-mesh), pde_solid_electrostatic_force
+general_form_pde, weak_form_pde, electrostatics, electric_currents, electric_currents_ac, electric_currents_transient
+or heat: the target assembles on the deformed mesh), pde_solid_electrostatic_force
 (coefficient_form_pde -> solid_mechanics: the Maxwell stress of an electric potential loads the solid's surface) and
 electrostatic_solid_force (electrostatics -> solid_mechanics / solid_mechanics_3d: the same with the electrostatics
 physics and its permittivity). Together they close the MEMS electrostatic actuation loop (the stationary study's
@@ -10,7 +10,7 @@ names a pseudo slot per hook so the one-writer rule still holds. Discovered and 
 import re
 
 from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..model.definition_helpers import is_axisymmetric
+from ..model.definition_helpers import is_axisymmetric, merged_materials
 from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue, Param
 from ..physics.ale.coupling import (ElectrostaticForceTraction, MaxwellStressTraction, MeshDeformationTransfer,
                                     SolidDisplacementTransfer)
@@ -23,12 +23,20 @@ MESH_TYPE_NAME = 'moving_mesh'               # = physics.ale.definition.TYPE_NAM
 PDE_TYPE_NAME = 'coefficient_form_pde'       # = physics.pde.definition.TYPE_NAME (not imported)
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'  # = physics.potential.definition.ELECTROSTATICS_TYPE_NAME
 CURRENTS_TYPE_NAME = 'electric_currents'     # = physics.potential.definition.CURRENTS_TYPE_NAME
+CURRENTS_AC_TYPE_NAME = 'electric_currents_ac'                 # = physics.potential.definition_ac
+CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'   # = physics.potential.definition_transient
 HEAT_TYPE_NAME = 'heat'                      # = physics.heat.definition.PHYSICS_TYPE_NAME
 GENERAL_PDE_TYPE_NAME = 'general_form_pde'   # = physics.pde.definition_forms.GENERAL_TYPE_NAME
 WEAK_PDE_TYPE_NAME = 'weak_form_pde'         # = physics.pde.definition_forms.WEAK_TYPE_NAME
 SOLID_TYPES = (SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME)
 DEFORMED_TYPES = (PDE_TYPE_NAME, GENERAL_PDE_TYPE_NAME, WEAK_PDE_TYPE_NAME, ELECTROSTATICS_TYPE_NAME,
-                  CURRENTS_TYPE_NAME, HEAT_TYPE_NAME)   # set_mesh_displacement
+                  CURRENTS_TYPE_NAME, CURRENTS_AC_TYPE_NAME, CURRENTS_TRANSIENT_TYPE_NAME,
+                  HEAT_TYPE_NAME)   # set_mesh_displacement
+# material properties of electric_currents_transient whose elements may move but not deform (= the refusals of
+# PotentialTransientFEMPhysics._check_deformed_materials; its field-dependent eps_dc is judged there only)
+_RIGID_PROPERTIES = ('relaxation_delta_eps', 'debye_poles', 'lorentz_poles', 'eps_dc_loss', 'drude_tau', 'ferro_ps',
+                     'pyroelectric_x', 'pyroelectric_y', 'pyroelectric_z', 'seebeck')
+_JOULE_COUPLINGS = ('currents_ac_heat_joule', 'currents_transient_heat_joule')   # = definitions_acdc
 _WEAK_BOUNDARY_FEATURE = 'weak_boundary'     # = physics.pde.definition_forms._BOUNDARY_FEATURE
 _RATE_NAME = re.compile(r'\b[uvw]t\b')       # first rates ut, vt, wt (= physics.pde time_derivative_names)
 SOLID_MESH_COUPLING = 'solid_moving_mesh'
@@ -43,10 +51,11 @@ _QUASI_STATIC_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY)
 _ELEMENT_MESHES = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 
 
-def _term(ctx, coupling_spec, every, source_field, transform):
+def _term(ctx, coupling_spec, every, source_field, transform, initial_transfer=False):
     return CouplingTerm(coupling_spec.source, source_field, coupling_spec.target, _HOOK_SLOTS[coupling_spec.type],
                         transform, every=every, name=coupling_spec.name,
-                        after_source_step=after_source_step(ctx, coupling_spec, every))
+                        after_source_step=after_source_step(ctx, coupling_spec, every),
+                        initial_transfer=initial_transfer)
 
 
 def _create_solid_mesh(ctx, coupling_spec, values, every):
@@ -54,7 +63,11 @@ def _create_solid_mesh(ctx, coupling_spec, values, every):
 
 
 def _create_deformation(ctx, coupling_spec, values, every):
-    return _term(ctx, coupling_spec, every, 'mesh_displacement', MeshDeformationTransfer(coupling_spec.name))
+    """The deformation term; into electric_currents_transient also before the first step of a run (initial_transfer), so
+    it starts charged on the mesh of the start time and the first mesh motion is not one from the drawn geometry."""
+    transient = ctx.spec.physics_by_name(coupling_spec.target).type == CURRENTS_TRANSIENT_TYPE_NAME
+    return _term(ctx, coupling_spec, every, 'mesh_displacement', MeshDeformationTransfer(coupling_spec.name),
+                 initial_transfer=transient)
 
 
 def _create_force(ctx, coupling_spec, values, every):
@@ -126,12 +139,48 @@ def _validate_solid_mesh(vctx, coupling_spec, values):
     return issues
 
 
+def _set(value) -> bool:
+    return value is not None and value != 0 and value != []
+
+
+def _moving_currents_issues(vctx, path, target, target_type):
+    """Warnings of an electric_currents_ac / _transient target: Joule heat into a heat physics on the drawn geometry;
+    transient: materials whose elements must not deform (the solver refuses them once they do), adaptive steps."""
+    issues = []
+    couplings = [coupling for coupling in vctx.spec.couplings if coupling.enabled]
+    deformed = {coupling.target for coupling in couplings if coupling.type == DEFORMATION_COUPLING}
+    heated = [coupling for coupling in couplings if coupling.type in _JOULE_COUPLINGS
+              and coupling.source == target.name and coupling.target not in deformed]
+    if heated:
+        issues.append(Issue('warning', path, f"coupling '{heated[0].name}' heats '{heated[0].target}' on the drawn "
+                                             'geometry with the loss per volume of the deformed elements: its total '
+                                             'heat is wrong by their change of volume'))
+    if target.type != CURRENTS_TRANSIENT_TYPE_NAME:
+        return issues
+    for material, properties, _ in merged_materials(vctx):
+        names = [name for name in _RIGID_PROPERTIES
+                 if material.selection and properties is not None and _set(properties.get(name))]
+        if names:
+            issues.append(Issue('warning', path, f"material '{material.name}' sets {', '.join(names)}: in "
+                                                 f"'{target.name}' its elements may move but not deform (the run "
+                                                 'stops once they do)'))
+    settings = vctx.values(target_type.settings, target.settings) or {}
+    if settings.get('adaptive_time_step'):
+        issues.append(Issue('warning', path, f"'{target.name}' has adaptive steps: the mesh moves once per study step, "
+                                             'so the whole motional current of a study step flows in its first '
+                                             'sub-step (a spike; the charge is right). Use fixed steps, or read the '
+                                             'charge'))
+    return issues
+
+
 def _validate_deformation(vctx, coupling_spec, values):
     """Shared triangle / tetrahedron mesh, quasi-static study; an electrostatics / electric_currents / heat target
-    is on its FEM solver there (tensor meshes have no set_mesh_displacement)."""
+    is on its FEM solver there (tensor meshes have no set_mesh_displacement); _moving_currents_issues."""
     path = ('coupling', coupling_spec.name)
     issues = _mesh_issues(vctx, path, _partners(vctx, coupling_spec)) + _study_issues(vctx, path)
-    target, _ = physics_and_type(vctx, coupling_spec.target)
+    target, target_type = physics_and_type(vctx, coupling_spec.target)
+    if target is not None and target.type in (CURRENTS_AC_TYPE_NAME, CURRENTS_TRANSIENT_TYPE_NAME):
+        issues += _moving_currents_issues(vctx, path, target, target_type)
     if target is not None and target.type == HEAT_TYPE_NAME and vctx.study_type == TIME_DEPENDENT_STUDY:
         issues.append(Issue('warning', path, f"transient heat '{target.name}' has no mesh-velocity (ALE) term: a "
                                              'mesh that moves after its first step stops the run (use '
@@ -205,8 +254,8 @@ SOLID_MOVING_MESH = CouplingType(
 MOVING_MESH_DEFORMATION = CouplingType(
     DEFORMATION_COUPLING, 'Deformed geometry (moving mesh -> PDE, electrostatics, currents, heat)', MESH_TYPE_NAME,
     DEFORMED_TYPES,
-    summary='Solves a coefficient / general / weak form PDE, electrostatics, electric currents or heat on the deformed '
-            'mesh of a moving mesh physics.',
+    summary='Solves a coefficient / general / weak form PDE, electrostatics, electric currents (also AC and transient) '
+            'or heat on the deformed mesh of a moving mesh physics.',
     description='Each transfer hands the moving mesh displacement to the target (set_mesh_displacement): its next '
                 'solve assembles on the displaced nodes (P2 edge nodes at the mean of their ends); fields stay on the '
                 'reference mesh numbering (nodal values move with the nodes). coefficient_form_pde: Dirichlet values '
@@ -216,7 +265,17 @@ MOVING_MESH_DEFORMATION = CouplingType(
                 'weak_form_pde: likewise, every ut read by a domain term is the rate at a fixed point ut - w . grad u '
                 '(utt terms and weak_boundary terms reading a rate refuse a moving mesh). electrostatics / '
                 'electric_currents / heat (FEM on triangles or tetrahedra): quasi-static re-assembly; transient heat '
-                'refuses mesh motion after its first step. Both physics share one mesh.',
+                'refuses mesh motion after its first step. electric_currents_ac: the small signal on the deformed '
+                'geometry, at rest over a period (no motional current V dC/dt at the mechanical frequency). '
+                'electric_currents_transient: d/dt (C(x) V) + G(x) V = I with the charge moving with the mesh nodes '
+                '(solids and insulating gas; not a conducting fluid flowing through its mesh): an isolated electrode '
+                'keeps its charge, a held one draws V dC/dt, exactly the change of its charge per step. The run '
+                'starts on the mesh of its start time; each step then uses one geometry, that of the last transfer '
+                '(one coupling step behind). Materials with dielectric dispersion, hysteresis, pyroelectric or '
+                'seebeck coefficients, an eps_dc of |E| and contact layers with a capacitance may move there but not '
+                'deform. Both currents types: prescribed current densities and the values per area of contact layers '
+                'and shells hold on the deformed area; the infinite-element layer, mirror planes (across), the axis '
+                'and the faces of a periodic sector must stay in place. Both physics share one mesh.',
     create=_create_deformation, validate=_validate_deformation, writes=_writes)
 
 PDE_SOLID_ELECTROSTATIC_FORCE = CouplingType(
@@ -265,10 +324,16 @@ def _selftest_cases():
     return ALE_CASES
 
 
+def _currents_selftest_cases():
+    """The SelfTestCases of AC and transient currents on a moving mesh (imported on the first registry.selftests())."""
+    from ..physics.potential.selftests_moving_currents import MOVING_CURRENTS_CASES
+    return MOVING_CURRENTS_CASES
+
+
 def register(registry, physics):
     """The couplings among those of moving_mesh, the deformed-mesh consumers and the solids that are registered, and
-    the selftest loader when moving_mesh, coefficient_form_pde, solid_mechanics, solid_mechanics_3d and
-    electrostatics all are."""
+    the selftest loaders: when moving_mesh, coefficient_form_pde, solid_mechanics, solid_mechanics_3d and
+    electrostatics all are; when moving_mesh, electric_currents_ac and electric_currents_transient are."""
     names = physics.names
     if MESH_TYPE_NAME in names and names & set(SOLID_TYPES):
         registry.register_coupling(SOLID_MOVING_MESH)
@@ -280,3 +345,5 @@ def register(registry, physics):
         registry.register_coupling(ELECTROSTATIC_SOLID_FORCE)
     if {SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME, MESH_TYPE_NAME, PDE_TYPE_NAME, ELECTROSTATICS_TYPE_NAME} <= names:
         registry.register_selftests(_selftest_cases)
+    if {MESH_TYPE_NAME, CURRENTS_AC_TYPE_NAME, CURRENTS_TRANSIENT_TYPE_NAME} <= names:
+        registry.register_selftests(_currents_selftest_cases)

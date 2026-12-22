@@ -9,11 +9,14 @@ tetrahedra): features and settings in `definition.py`, numerics in the `solver.p
   their own view (`fem.coefficient_pde.DeformedMesh`). Renderers keep the reference mesh.
 - Deformed-geometry consumers (moving_mesh_deformation targets): coefficient_form_pde, general_form_pde and
   weak_form_pde (one solver class tree: own view and geometry revision) and the FEM diffusion physics through `FEMDiffusionPhysicsCommon.set_mesh_displacement` (electrostatics,
-  electric_currents, heat on triangles / tetrahedra; fem sub file). The solids stay Lagrangian on the reference mesh
+  electric_currents, heat on triangles / tetrahedra; fem sub file); electric_currents_ac / _transient through
+  `potential/moving_geometry.MovingMeshHost` (potential sub file). The solids stay Lagrangian on the reference mesh
   (small displacement). A new consumer needs a `set_mesh_displacement` hook and a re-assembly keyed on the geometry;
   pressure_acoustics has none (frequency-domain stages and the acoustic system would all need it).
 - Transient consumers: the three PDE types add the ALE mesh-velocity term (pde sub file); transient heat raises
-  when the mesh moves after its first step (`_before_mesh_motion`); the potential physics are quasi-static.
+  when the mesh moves after its first step (`_before_mesh_motion`); electric_currents_transient conserves the charge
+  of its nodes (potential sub file; the only target with an initial transfer); the other potential physics are
+  quasi-static.
 - The couplings are hooks (transform calls the target, returns None), not source slots: see the coupling sub file.
 - Dimension: 2D / 3D vocabularies in `fields.py` (`field_infos(dimension)`); the type declares the union as
   output_fields. z names (dz, coupled_z, mesh_displacement_z, volume ratio) are 3D only and refused in 2D models.

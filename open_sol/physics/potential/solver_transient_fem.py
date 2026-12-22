@@ -15,6 +15,15 @@ one draws V dC/dt. The permittivity is constant over a study step and jumps betw
 steps restart after a relative change above time_tolerance, or any one step after a restart (_sub_steps). The energy
 balance then holds in numerical_dissipation also the work of the permittivity change (1/2 int E^2 d eps per volume).
 
+Moving mesh (set_mesh_displacement: moving_geometry.MovingMeshHost; the nodes move with the material): d/dt (C(x) phi)
++ G(x) phi = loads, C and G on the geometry handed over last, which holds for the whole step; a host rebuild on another
+geometry is another C and goes through the same charge defects, so an electrode of an open circuit keeps Q = C phi (its
+voltage follows the gap) and a held one draws V dC/dt, exactly Q_n+1 - Q_n per step. The element mean of D of a history
+point is carried along (ElementStretch.carried), so J_disp is the current of the moving charges. The mechanical work is
+in numerical_dissipation. The charge moves with the nodes: right for solids and for insulating gas, not for a conducting
+fluid that flows through its mesh. Elements whose polarisation or source is no nodal charge (_check_deformed_materials)
+may move but not deform.
+
 Terminals and grounds are electric_currents_ac's (solver_ac_fem module functions: claim_boundary, terminal_ties,
 terminal_partition, propagated_held): ground V = 0, a voltage terminal held at its level(t), a current / floating /
 circuit terminal ties its dofs to one floating unknown (fem.periodic_constraints class, shared with periodic pairs)
@@ -164,8 +173,10 @@ from ...solvers.sparse_direct import SparseDirectSolver
 from ..circuit_feature import MAX_TIME_TOLERANCE
 from ..magnetic.circuit import RecycledFactor, newton_reuse_tolerance
 from .boundary_currents import CurrentSourceHost, SourceRegion
-from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
+from .contact_layers import (TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic,
+                             is_zero)
 from .shells import ShellHost
+from .moving_geometry import RIGID, ElementStretch, MovingMeshHost
 from .dispersion_fit import fit_dispersion
 from .dispersion_transient import PoleState, pole_memory_items, transient_poles
 from .ferroelectric import (QUADRATIC_ROWS, FerroelectricTerm, FerroSubstepError, ferro_memory_items,
@@ -310,7 +321,8 @@ class _TransientHost:
     terminals with their reduced columns, the per-element sigma of G (0 on Drude elements), eps0 eps_inf and the static
     sigma_dc (n_elements, d), the assembly revision, the pole terms (dispersion_transient.TransientPoles, None
     without dispersion), the ferroelectric term, the full conductivity tensor of G (n_elements, d, d) with a
-    piezoresistive change (None: G is the diagonal sigma) and the Drude elements ((n_elements,) bool, None without).
+    piezoresistive change (None: G is the diagonal sigma), the Drude elements ((n_elements,) bool, None without) and
+    the dof map it was assembled on (its mesh: the geometry).
     Field-law elements: G and C hold 0 for the law's coefficient, sigma / permittivity the last solved values."""
     conduction: object
     capacitance: object
@@ -332,6 +344,7 @@ class _TransientHost:
     ferro: object = None   # ferroelectric.FerroelectricTerm, None without hysteresis
     tensor: object = None  # strained conductivity (n_elements, d, d) host float64, None: the diagonal sigma
     drude: object = None   # Drude conductors (n_elements,) bool, None without
+    dofs: object = None
 
     def conduction_current(self, elements, field) -> np.ndarray:
         """sigma E (m, d) of G's conductivity on `elements` for element-mean fields `field` (m, d)."""
@@ -360,7 +373,7 @@ class _Operator:
 
 
 class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, OpenBoundaryHost, ContactLayerHost,
-                                   ShellHost, DispersionHost, PhysicsSolver):
+                                   ShellHost, DispersionHost, MovingMeshHost, PhysicsSolver):
     """Time-domain electric currents (conduction + displacement) on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header.
     Model mirror planes: solver_ac_fem.MirrorHost."""
@@ -435,6 +448,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._field_names = transient_field_names(self.dimensions)
         self._init_contact_layers()  # films split self.dofs at create (contact_layers.ContactLayerHost)
         self._init_shells()          # current shells (shells.ShellHost): tangential terms, no renumbering
+        self._init_moving_mesh()     # moving mesh (moving_geometry.MovingMeshHost): self.dofs on the deformed view
         self._init_sources()         # prescribed currents (boundary_currents.CurrentSourceHost): TransientSource
         self.probes = []             # (FieldProbe, element, reference)
         self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
@@ -513,7 +527,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._lag_names = {}         # update name -> its elements, of those
         self._lagged_steps = 0       # study steps whose material values lagged by more than LAG_LIMIT
         self._largest_lag = 0.0
-        self._charge_jump = 0.0      # largest relative permittivity change since the last sub-steps (_carry_charge)
+        # largest relative change of permittivity or element shape since the last sub-steps (_carry_charge)
+        self._charge_jump = 0.0
         self._displacement_drift = None   # the last accepted step's element part of _charge_drift (J_disp)
         self._pyroelectric.reset()
         self._pyroelectric_rate = None    # the last accepted step's pyroelectric dP/dt (n_elements, d) (J_disp)
@@ -1110,7 +1125,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
     def fem_field(self, component) -> tuple:
         """(DofMap, host values) of a renderer component: V nodal, the rest per element (P0 map)."""
         if component in TRANSIENT_NODAL_FIELDS:
-            return self.dofs, self.values
+            return self.reference_dofs, self.values
         if component in self._element_values:
             self._publish()
             return self.element_map, self._element_values[component]
@@ -1128,8 +1143,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         terminal / ground / source / infinity currents, the loss and Peltier windows, the series length, the circuit
         snapshot and the records of the step recorders that keep one (recorder_state / restore_recorder);
         materials: the conductivity / permittivity (and allocated dispersion) arrays and the committed charge
-        (_charge_state: they may change during the run). A restore restarts the steps (backward Euler from the restored
-        phi, pole state and charge)."""
+        (_charge_state: they may change during the run; the charge on a moving mesh always, with its displacement). A
+        restore restarts the steps (backward Euler from the restored phi, pole state and charge)."""
         self._publish()
         poles = self._pole_state
         ferro = self._ferro_state
@@ -1159,15 +1174,22 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                              for ground in self.grounds],
                  'series_length': len(self._series.get('times', ())),
                  'circuit': None if self.circuit is None else self.circuit.snapshot(),
+                 'geometry': self._geometry_state(),
                  'recorders': {recorder.name: recorder.recorder_state() for recorder in self.step_recorders
                                if hasattr(recorder, 'recorder_state')}}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
-            if self._started:
-                state['charge'] = self._charge_state(self._host, *self._past[0][1:3], self._past[0][4])
+        if (materials or self._moving_mesh) and self._started:
+            charge, density = self._charge_state(self._host, *self._past[0][1:3], self._past[0][4])
+            if self._host.dofs is not self.dofs:   # restored and not stepped since
+                density = self._carried_density(density, self._stretch(self._host.dofs, self.dofs))
+            state['charge'] = (charge, density)
         return state
 
     def restore_solution(self, state) -> None:
+        if self._host is None and state.get('geometry') is not None:
+            self._ensure_host()   # the saved charge is taken over as a defect against a host
+        self._restore_geometry(state.get('geometry'))
         self._started = state['started']
         self.values = state['values'].copy()
         self._rate = state['rate'].copy()
@@ -1232,7 +1254,13 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         defect, charge = None, state.get('charge')
         if charge is not None and self._host is not None:   # relative to the present host, as every defect
             present = self._charge_state(self._host, self.values, self._pole_state)
-            defect = tuple(saved - held for saved, held in zip(charge, present))
+            density = charge[1]
+            if self._host.dofs is not self.dofs:   # the host is still on another geometry than the saved state
+                density = self._carried_density(density, self._stretch(self.dofs, self._host.dofs))
+            defect = (charge[0] - present[0], density - present[1])
+        elif charge is None and self._started and self._moving_mesh:
+            raise ValueError(f'{self._label()}: the saved state holds no charge, which a run on a moving mesh needs '
+                             '(it was saved before a mesh displacement was handed over)')
         self._pyroelectric.restore(state['pyroelectric']['drive'])
         self._pyroelectric_rate = None
         point = copied_point(state['pyroelectric']['point'])
@@ -1365,6 +1393,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         blocks
         (ReducedSplit slot maps kept while the pattern and the partition repeat); the kept operators are dropped (a new
         revision), the circuit's port responses forgotten; once started the history keeps its charge (_carry_charge)."""
+        self._apply_mesh_displacement()   # first: everything below reads self.dofs
         self._check_sources()
         sigma, permittivity, dc_sigma, poles, tensor, drude = self._coefficients()
         if self._infinite is not None:
@@ -1382,6 +1411,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                                    'changed): the committed polarisation states do not carry over; keep the time '
                                    'constants constant during the run')
         ferro = self._ferro_term(poles)
+        self._check_deformed_materials(poles, ferro)
         if self._started and self._host is not None:
             self._judge_lag(self._host, dc_sigma, permittivity)
         linear_sigma, linear_permittivity = sigma, permittivity
@@ -1409,7 +1439,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._host = _TransientHost(conduction, capacitance, constraints, reduction, reduction.reduce(conduction_free),
                                     reduction.reduce(capacitance_free), free, fixed, held, seed, tied,
                                     reduction.column_of(roots), sigma, permittivity, dc_sigma, self._revision, poles,
-                                    ferro, tensor, drude)
+                                    ferro, tensor, drude, self.dofs)
         if old is not None:
             self._carry_charge(old, self._host)
         self._drop_operators()
@@ -1419,7 +1449,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         if self.circuit is not None:
             self.circuit.operator_changed()
 
-    # --- internals: the charge of the history points under a changing permittivity -----------------------------------
+    # --- internals: the charge of the history points under a changing permittivity or geometry -----------------------
     def _charge_state(self, host, values, poles, defect=None) -> tuple:
         """(charge vector C phi + S^T K q of the Debye / Lorentz terms (n_dofs,), element means of D = eps0 eps_inf E +
         their P (n_elements, d; 0 off the window and in an infinite-element layer)) of a potential and PoleState (or
@@ -1427,7 +1457,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         own and are left out."""
         charge = host.capacitance @ values
         means = np.zeros((self.window.size, self.dimensions))
-        rules = self._rules()
+        rules = self._rules(host.dofs)
         for start in range(0, self.elements.size, POST_CHUNK):
             rows = slice(start, start + POST_CHUNK)
             ((_, gradient),), weights = rules.values((values,), rows)
@@ -1449,8 +1479,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         """The history points on a rebuilt host: each keeps the charge it was committed with, as its defect against
         the new host (charge and element-mean D: old - new _charge_state; the defects of earlier changes add up).
         Nothing while the capacitance and the polarisation strengths are the same (a conductivity change). Notes the
-        largest relative permittivity change of a window element (_charge_jump). An eps_dc law is left out of C and
-        keeps its charge itself (LawPoint)."""
+        largest relative change of permittivity or element shape in the window (_charge_jump). An eps_dc law is
+        left out of C and keeps its charge itself (LawPoint). On a new geometry, however small the change (the errors
+        of skipped ones would add up), the element means of D are carried along with the material."""
         change = np.abs(new.permittivity - old.permittivity)
         if new.poles is not None:   # the same terms and elements (_build_host)
             for term, before in zip(new.poles.terms, old.poles.terms):
@@ -1458,16 +1489,64 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                     change[term.elements] += np.abs(term.weight - before.weight)
         window = self.window
         jump = float((change[window] / old.permittivity[window]).max())
-        if jump == 0.0:
+        stretch = None if old.dofs is new.dofs else self._stretch(old.dofs, new.dofs)
+        if stretch is None and jump == 0.0:
             return
+        if stretch is not None and stretch.change > RIGID:
+            jump = max(jump, stretch.change)
         self._charge_jump = max(self._charge_jump, jump)
+        # every state on the old host first: one element rule cache per geometry
+        charges = [self._charge_state(old, point[1], point[2], point[4]) for point in self._past]
+        if stretch is not None:
+            charges = [(charge, self._carried_density(density, stretch)) for charge, density in charges]
         past = []
-        for time, values, poles, ferro, defect, pyroelectric, law in self._past:
-            before = self._charge_state(old, values, poles, defect)
+        for (time, values, poles, ferro, _, pyroelectric, law), before in zip(self._past, charges):
             after = self._charge_state(new, values, poles)
             past.append((time, values, poles, ferro, tuple(a - b for a, b in zip(before, after)), pyroelectric,
                          law))
         self._past = past
+
+    def _stretch(self, old, new) -> ElementStretch:
+        """The window elements' ElementStretch between the geometries of two dof maps."""
+        return ElementStretch(old.mesh, new.mesh, self.elements, self.axisymmetric)
+
+    def _carried_density(self, density, stretch) -> np.ndarray:
+        """Element means (n_elements, d) of D, 0 off the window, carried to the new geometry."""
+        carried = np.zeros_like(density)
+        carried[self.elements] = stretch.carried(density[self.elements])
+        return carried
+
+    def _check_deformed_materials(self, poles, ferro) -> None:
+        """Refuse (overridable) a moving mesh that deforms elements whose polarisation or drive is kept in another form
+        than a nodal charge: how it follows the strain is not modelled. Films with a capacitance likewise (their
+        reported current)."""
+        if self._displacement is None:
+            return
+        mesh = self.domain.mesh
+        cells = mesh.tets if self.dimensions == 3 else mesh.triangles
+        masks = []
+        if poles is not None:
+            masks.append(('a material with dielectric dispersion or Drude carriers', poles.elements_mask))
+        if ferro is not None:
+            masks.append(('a ferroelectric material', np.isin(np.arange(self.window.size), ferro.elements)))
+        if self._field_laws is not None and self._field_laws.permittivity_elements().size:
+            masks.append(('a material whose eps_dc depends on the field',
+                          np.isin(np.arange(self.window.size), self._field_laws.permittivity_elements())))
+        vector = pyroelectric_vector(self.domain.materials, self.dimensions, self._label(), self.window)
+        if vector is not None:
+            masks.append(('a pyroelectric material', vector.any(axis=1)))
+        if SEEBECK_ARRAY in self.domain.materials.property_names():
+            masks.append(('a material with a seebeck coefficient', self._host_material(SEEBECK_ARRAY) != 0.0))
+        for what, mask in masks:
+            self._refuse_strain(cells[mask & self.window], what,
+                                'its polarisation or thermoelectric drive is carried over as if it had not deformed: '
+                                'wrong by about the strain')
+        facets = mesh.faces if self.dimensions == 3 else mesh.edges
+        for layer in self.contact_layers:
+            if not is_zero(layer.capacitance):
+                self._refuse_strain(facets[layer.facets], f"contact layer '{layer.name}'",
+                                    'its reported current lacks the part of the changing film area (the terminal '
+                                    'currents hold it)')
 
     def _charge_drift(self, weight, weight_previous, dt):
         """The scheme history of the charge defects as currents, (w_n d_n + w_previous d_n-1) / dt: (load (n_dofs,),
@@ -2175,12 +2254,15 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._fields_dirty = True
 
     # --- internals: post-processing ------------------------------------------------------
-    def _rules(self) -> ElementRuleCache:
-        """The window elements' ElementRuleCache at the post-processing degree (geometry once per dof map: contact
-        layers replace the map at create)."""
+    def _rules(self, dofs=None) -> ElementRuleCache:
+        """The window elements' ElementRuleCache at the post-processing degree on the dof map `dofs` (None: the present
+        one); the last one is kept (geometry once per dof map: contact layers replace the map at create, a moving mesh
+        per displacement)."""
+        dofs = self.dofs if dofs is None else dofs
         cache = self._rule_cache
-        if cache is None or cache.dofs is not self.dofs or cache.elements is not self.elements:
-            cache = self._rule_cache = ElementRuleCache(self.dofs, self.elements, self._post_degree, self.dimensions,
+        if cache is None or cache.dofs is not dofs or cache.elements is not self.elements:
+            self._rule_cache = None   # freed before the new one
+            cache = self._rule_cache = ElementRuleCache(dofs, self.elements, self._post_degree, self.dimensions,
                                                         self.axisymmetric)
         return cache
 
@@ -2240,7 +2322,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             ferro = host.ferro
             means['P'][ferro.elements] = ferro.element_means(self._ferro_state.P)
             means['J_disp'][ferro.elements] += ferro.element_means(self._ferro_rate)
-        if self._displacement_drift is not None:   # a permittivity change since the history points
+        if self._displacement_drift is not None:   # a permittivity or geometry change since the history points
             means['J_disp'] -= self._displacement_drift
         if self._pyroelectric_rate is not None:   # p d(dT)/dt
             means['J_disp'] += self._pyroelectric_rate

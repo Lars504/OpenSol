@@ -288,6 +288,12 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
   (fem sub file "Diffusion systems on a moving mesh"); held fluxes / charges come from the deformed assembly.
   `operator_tensor()` (sigma or eps0 eps_dc of the last assembly) feeds electrostatic_solid_force.
+- Moving mesh in the AC and transient solvers (`moving_geometry.MovingMeshHost`): `set_mesh_displacement` only stores
+  the displacement; the next host build replaces `self.dofs` by a map on the deformed view (same numbering), so results
+  read after a run still belong to the geometry they were solved on. Whatever is cached per geometry must be keyed by
+  the `self.dofs` object or be reset in `_set_geometry` (film matrices, SourceRegion loads); display reads
+  `reference_dofs`. Self-tests: `selftests_moving_currents.py` (not covered: axisymmetric, films, shells, sources,
+  periodic cuts, circuits, the refusals, a restore on another geometry).
 - Tetrahedra: a voltage on an object that touches the window also holds the object's faces on the window planes, so
   draw conductors that meet the window as such (a coax outer conductor as 'window minus cylinder').
 - Direct back ends of the 'linear' role: `model.definition_helpers.CG_DIFFUSION_LINEAR_ROLE` /
@@ -586,7 +592,10 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   Adaptive steps run on the dt ladder (time_step / 2^k, core sub file "Time stepping"), so their few c0 / dt recur;
   without it every adaptive step would refactorise.
   A material change rebuilds G / C and drops every kept factor (circuit operator_changed()).
-- The history of a step is the charge, not the potential: when eps_dc / relaxation_delta_eps change during the run
+- The history of a step is the charge, not the potential (a moving mesh is another C and takes the same path: C on the
+  old geometry x phi_k, `_TransientHost.dofs` names it, element-mean D carried by `ElementStretch`; a polarisation kept
+  in another form must be refused in `_check_deformed_materials` or learn to follow the strain): when eps_dc /
+  relaxation_delta_eps change during the run
   `_carry_charge` keeps each `_past` point's charge defect against the new host (None while they are constant), which
   `_attempt`, `_finish` and `_publish` take into the right-hand side, the reactions and J_disp. Anything new that joins
   C (or replaces the host) must leave `_charge_state` complete, or an isolated electrode loses charge.

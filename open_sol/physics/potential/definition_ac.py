@@ -46,6 +46,7 @@ from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, MIRROR_SOURC
 from .definition_ferroelectric import ferroelectric_refusal
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
+from .moving_geometry import moving_mesh_target
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 with_shell_build_time)
 from .definition_matrices import (ADMITTANCE_MATRIX_FEATURE, admittance_matrix_feature, admittance_memory_items,
@@ -680,8 +681,10 @@ def _time_estimate(settings_values, mesh, context):
     post-processing and the matrix's reaction products are not estimated."""
     order = element_order(settings_values)
     unknowns = float(_unknowns(mesh, settings_values))
-    # a piezoresistive target re-assembles and refactorises per transfer, like an operator following a state
-    rebuilds = rebuilt_by_state(context, _OPERATOR_PROPERTY_NAMES) or piezoresistive_coupled(context)
+    # a piezoresistive target and a moving mesh re-assemble and refactorise per transfer, like an operator following a
+    # state
+    rebuilds = (rebuilt_by_state(context, _OPERATOR_PROPERTY_NAMES) or piezoresistive_coupled(context)
+                or moving_mesh_target(context))
     driven = coupling_target(context) or rebuilds
     solves, kind, _ = context.static_solves() if driven else (1.0, 'exact', None)
     columns = matrix_column_count(context.physics_spec)   # admittance_matrix: on the kept factor, no refactor
@@ -809,7 +812,9 @@ _PHYSICS_DESCRIPTION = (
     'amplitude) is solved here for a sinusoidal field: sigma(omega) becomes the describing function (4 / pi) '
     'int_0^(pi/2) sigma_dc(|E| sin t) sin^2 t dt per element (exact loss per period of that field, harmonics '
     'neglected; also what the sigma_dc fields then show; 0 Hz: sigma_dc(|E|)), by a Newton iteration with one real LU '
-    'of twice the size each. Symmetry faces (and mirror planes of other physics) unfold '
+    'of twice the size each. On a moving mesh (moving_mesh_deformation) it solves the small signal on the deformed '
+    'geometry, at rest over a period: the motional current of a bias voltage (V dC/dt at the mechanical frequency, a '
+    'condenser microphone) is not part of it. Symmetry faces (and mirror planes of other physics) unfold '
     'the results to the whole device.')
 _PHYSICS_SUMMARY = ('Alternating currents in conductors and lossy dielectrics: impedances, admittances, Joule and '
                     'dielectric losses and displacement currents in 2D and 3D, with frequency-dependent materials.')

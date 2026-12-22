@@ -95,7 +95,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (set_coupled_displacement / set_mesh_displacement / set_coupled_traction) and returns None, so nothing reaches
   inject_source; `writes()` still names one pseudo slot per hook so the one-overwriting-writer rule applies. Their
   endpoints are tuples (2D and 3D solids; the coefficient / general / weak form PDEs, electrostatics,
-  electric_currents and heat as deformed-mesh targets), registered when any accepted type is.
+  electric_currents, electric_currents_ac / _transient and heat as deformed-mesh targets), registered when any accepted
+  type is. Into electric_currents_transient the deformation is an initial transfer (it starts on the mesh of t0).
   electrostatic_solid_force reads the solid's `solid_elements`, set by its first assembly: validation requires the
   solid listed before the electrostatics (list = step order).
 - Transient loss heat (`definitions_acdc.py`): magnetic_transient_heat_loss (planar) and
