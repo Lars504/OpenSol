@@ -16,7 +16,8 @@ amplitudes, single columns from mode-monitor results, and passivity / reciprocit
 # are not de-embedded to a common plane unless the solver says so (`phase_reference`).
 # Measured columns: a solver that excites one port per run (one mode_source) measures one column; the other columns
 # are NaN and `measured` marks the excited one(s). A full matrix is a port sweep: one run per excited port, joined by
-# merge_columns (same frequencies, ports and normalisation; every column measured by exactly one part).
+# merge_columns (same frequencies, ports and normalisation; every column measured by exactly one part), or one study
+# that excites every port in turn and measures the incoming and outgoing waves at all ports (sparameters_from_waves).
 # Result entries (sparameter_result; read back by sparameters_from_result, api Results.sparameters / network):
 # 'frequency' (f,) [Hz], 'wavelength' (f,) [m], 's_re' / 's_im' (f, n, n), 'labels' (port names), 'port_modes',
 # 'reference_planes', 'normalization', 'references' (n,) [ohm] (nominal for 'power'), 'measured_ports' (n,) bool,
@@ -271,6 +272,65 @@ def mode_monitor_column(frequency, monitor_series, outward, source_port, ports, 
                        tuple(index == int(source_port) for index in range(count)), phase_reference, text)
 
 
+def sparameters_from_waves(frequency, incoming, outgoing, valid, ports, modes, reference_planes, measured=None,
+                           phase_reference='', source='') -> tuple:
+    """(SParameters, diagnostics) of a port sweep that measured both waves at every port in every run: incoming /
+    outgoing (f, n, n) = power-normalised a_i / b_i (port i, run j = excited port j), valid (f, n) bool (run j has
+    signal at that frequency), measured (n,) bool of the runs done (None = all).
+    Every run done: S solves B = S A per frequency, so what other ports send back in (an imperfect termination) is
+    taken out; with a run missing A is not known: S_ij = b_ij / a_jj of the measured columns. Frequencies (any order)
+    that are not valid or not finite in EVERY measured run are dropped from all columns (counted in `source`);
+    ValueError when none is left or A is singular.
+    diagnostics (numpy): 'power_sum' (f, n) = sum_i |S_ij|^2 (NaN column: not measured), 'reciprocity_residual' (f,)
+    = max |S - S^T| / max |S| (complete matrices of > 1 port, else None), 'termination_residual' (f,) = the largest
+    |a_ij / a_jj|, i != j, 'dropped' (k,) = the dropped frequencies [Hz]."""
+    frequency = np.asarray(frequency, dtype=np.float64).reshape(-1)
+    incoming, outgoing = (np.asarray(waves, dtype=np.complex128) for waves in (incoming, outgoing))
+    count = len(ports)
+    shape = (frequency.size, count, count)
+    if incoming.shape != shape or outgoing.shape != shape:
+        raise ValueError(f'sparameters_from_waves: waves must be {shape} (frequency, port, run), got {incoming.shape} '
+                         f'and {outgoing.shape}')
+    columns = np.array([True] * count if measured is None else [bool(flag) for flag in measured])
+    if columns.shape != (count,) or not np.any(columns):
+        raise ValueError(f'sparameters_from_waves: measured needs {count} flags with at least one True')
+    valid = np.asarray(valid, dtype=bool)
+    if valid.shape != (frequency.size, count):
+        raise ValueError(f'sparameters_from_waves: valid must be {(frequency.size, count)}, got {valid.shape}')
+    keep = (np.all(valid[:, columns], axis=1) & np.all(np.isfinite(incoming[:, :, columns]), axis=(1, 2))
+            & np.all(np.isfinite(outgoing[:, :, columns]), axis=(1, 2)))
+    if not np.any(keep):
+        raise ValueError('sparameters_from_waves: no frequency where every excitation has signal (move the source '
+                         'wavelength into the measured band or raise its bandwidth)')
+    order = np.flatnonzero(keep)[np.argsort(frequency[keep], kind='stable')]
+    a, b = incoming[order], outgoing[order]
+    diagonal = np.einsum('fjj->fj', a)
+    if np.any(diagonal[:, columns] == 0.0):
+        raise ValueError('sparameters_from_waves: an excited port has no incoming wave at its own reference plane')
+    s = np.full(a.shape, np.nan + 0j)
+    if np.all(columns):
+        try:   # B = S A  <=>  A^T S^T = B^T
+            s = np.swapaxes(np.linalg.solve(np.swapaxes(a, 1, 2), np.swapaxes(b, 1, 2)), 1, 2)
+        except np.linalg.LinAlgError as error:
+            raise ValueError('sparameters_from_waves: the incoming waves of the excitations are linearly dependent '
+                             '(two ports measure the same mode)') from error
+    else:
+        s[:, :, columns] = b[:, :, columns] / diagonal[:, None, columns]
+    relative = np.abs(a[:, :, columns] / diagonal[:, None, columns])
+    relative[:, np.flatnonzero(columns), np.arange(int(columns.sum()))] = 0.0
+    reciprocity = None
+    if np.all(columns) and count > 1:
+        largest = np.max(np.abs(s), axis=(1, 2))
+        difference = np.max(np.abs(s - np.swapaxes(s, 1, 2)), axis=(1, 2))
+        reciprocity = np.divide(difference, largest, out=np.zeros_like(largest), where=largest > 0.0)
+    dropped = np.sort(frequency[~keep])
+    text = source + (f' ({dropped.size} frequencies outside the source spectrum dropped)' if dropped.size else '')
+    result = SParameters(frequency[order], s, tuple(ports), tuple(modes), tuple(reference_planes), 'power', None,
+                         tuple(columns.tolist()), phase_reference, text)
+    return result, {'power_sum': np.sum(np.abs(s) ** 2, axis=1), 'reciprocity_residual': reciprocity,
+                    'termination_residual': np.max(relative, axis=(1, 2)), 'dropped': dropped}
+
+
 # ---- results ----
 def sparameter_result(sp, export_name=None, version='2.0', data_format='RI', frequency_unit='GHz') -> dict:
     """Feature-result dict of an SParameters (module header 'Result entries'); export_name (a plain file stem, e.g.
@@ -410,6 +470,6 @@ def frequency_of_wavelength(wavelength) -> np.ndarray:
 
 __all__ = ['SParameters', 'NORMALIZATIONS', 'NOMINAL_REFERENCE', 'SPARAMETER_FORMAT_VERSION', 'reciprocity_defect',
            'passivity_excess', 'unitarity_defect', 'column_power_excess', 'power_normalized', 'merge_columns',
-           'mode_monitor_column', 'sparameter_result', 'has_sparameters', 'sparameters_from_result',
-           'label_mode_number', 'touchstone_comments', 'touchstone_of', 'write_sparameters', 'from_touchstone',
-           'read_sparameters', 'frequency_of_wavelength']
+           'mode_monitor_column', 'sparameters_from_waves', 'sparameter_result', 'has_sparameters',
+           'sparameters_from_result', 'label_mode_number', 'touchstone_comments', 'touchstone_of', 'write_sparameters',
+           'from_touchstone', 'read_sparameters', 'frequency_of_wavelength']

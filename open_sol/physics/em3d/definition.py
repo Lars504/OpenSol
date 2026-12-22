@@ -17,8 +17,8 @@ from ...model.definition_resonance import resonance_monitor_feature
 from ...model.expressions import ExpressionError, referenced_names
 from ...model.geometry import expand_entities
 from ...core.renderer import FieldInfo
-from ...model.schema import (FREQUENCY_DOMAIN_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue,
-                             Param, PhysicsType, array_owner, feature_path)
+from ...model.schema import (FREQUENCY_DOMAIN_STUDY, PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements,
+                             FeatureType, Issue, Param, PhysicsType, array_owner, feature_path)
 from ..em.definition_common import (EM_FAMILY, FLUX_PARAMS, POINT_SOURCE_SIGN, _monitor_wavelengths,
                                     _q_accum_referenced, background_permittivity, boundary_settings_params,
                                     em_material_params, make_pole,
@@ -36,6 +36,7 @@ from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_cor
                                    box_face_spectra_memory, domain_sizes, face_types, flux_box_sharers,
                                    nearest_window_edge, plane_cells, plane_edge_message, resolved_spectrum_precision,
                                    spectra_memory, window_axes)
+from .definition_sparameters3d import SPARAMETER_FEATURE, n_swept_ports
 from .engine3d import _INDEX_CHUNK_CELLS, COMPONENT_AXES, STEP_GRAPHS   # the chunk the estimate books
 from .harmonic3d import ENERGY_CHUNK_CELLS
 from .monitors3d import DFT_PLANE_QUANTITY, SPECTRUM_BLOCK_SAMPLES, dft_plane_result, flux_result
@@ -54,7 +55,7 @@ _FIELD_LAUNCH_WEIGHT = 3
 # one E pair launch of ~15 arguments; pec_domain none)
 _FEATURE_LAUNCHES = {'flux_plane': 5, 'flux_box': 30, 'far_field': 30, 'mode_monitor': 5, 'mode_source': 3,
                      'plane_wave_source': 10, 'dft_plane': 4, 'pec_domain': 0, 'gaussian_beam_source': 3,
-                     'focused_beam_source': 3}
+                     'focused_beam_source': 3, 'sparameters': 3}   # sparameters: one port source at a time
 _DEFAULT_FEATURE_LAUNCHES = 2
 _POLE_LAUNCHES = 2                     # per field set with poles: one drive + one correction kernel per pole (three
                                        # components each, kernels3d pole section; one pole assumed)
@@ -195,6 +196,10 @@ def _bloch_issues(vctx, physics_spec, settings_values, path):
             issues.append(Issue('info', feature_issue_path, f'the {feature.type} solves its port mode at the Bloch k '
                                                             "of its plane's transverse periodic axes (the Bloch mode "
                                                             'the lattice holds)'))
+        elif feature.type == 'sparameters':
+            issues.append(Issue('error', feature_issue_path, 'S-parameters of mode ports need Bloch k = 0 (the matrix '
+                                                             'of +k relates to the -k one, not to itself); set the '
+                                                             'bloch_k values to 0'))
         elif feature.type == 'dipole_source':
             issues.append(Issue('info', feature_issue_path, 'with Bloch k != 0 the dipole drives the real field set '
                                                             'only: every period image repeats it with the Bloch phase '
@@ -561,7 +566,8 @@ _FEATURES = (
                             'staircased; sources, ports, poles and the stability check keep the cell mask.',
                 summary='Makes the selected objects perfect metal.',
                 apply=_apply_pec, validate=_validate_pec, memory_estimate=_pec_memory),
-) + SOURCE_FEATURES + BEAM_FEATURES   # plane wave, mode ports, far field (definition_sources3d); beams (_beam3d)
+# plane wave, mode ports, far field (definition_sources3d); beams (_beam3d); the ports of a port_sweep study
+) + SOURCE_FEATURES + BEAM_FEATURES + (SPARAMETER_FEATURE,)
 
 
 # ---- physics validation and memory ----
@@ -591,9 +597,19 @@ def _half_storage_issues(vctx, physics_spec, settings_values, path):
     return issues
 
 
+def _port_sweep_issues(vctx, physics_spec, path):
+    """A port_sweep study solving this physics without an enabled sparameters feature (nothing to excite)."""
+    if vctx.study_type != PORT_SWEEP_STUDY or not vctx.spec.study.solves(physics_spec.name) or any(
+            feature.enabled and feature.type == SPARAMETER_FEATURE.name for feature in physics_spec.features):
+        return []
+    return [Issue('error', path, f"the {PORT_SWEEP_STUDY} study excites the ports of an 'sparameters' feature: add one "
+                                 'to this physics, with a mode_monitor per port')]
+
+
 def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     return (_validate_z_faces(settings_values, path)
+            + _port_sweep_issues(vctx, physics_spec, path)
             + list(_VALIDATE_EM(vctx, physics_spec, settings_values))
             + _half_storage_issues(vctx, physics_spec, settings_values, path)
             + _bloch_issues(vctx, physics_spec, settings_values, path))
@@ -709,6 +725,18 @@ def _numpy_twin_ops(settings_values, mesh, n_sets):
 
 
 def _time_estimate(settings_values, mesh, context):
+    """_step_estimate; in a port_sweep study its steps as totals over the pulses, one per port (each a guess below
+    max_duration, as the harmonic FDTD pulse of model.time_estimate)."""
+    estimate = _step_estimate(settings_values, mesh, context)
+    max_duration = context.count('max_duration')
+    if context.study.type != PORT_SWEEP_STUDY or not max_duration or not math.isfinite(estimate.dt_limit):
+        return estimate
+    from ...model.time_estimate import HARMONIC_PULSE_FRACTION_GUESS
+    limit = max(n_swept_ports(context), 1) * max_duration / estimate.dt_limit
+    return estimate.with_steps(HARMONIC_PULSE_FRACTION_GUESS * limit, 'guess', steps_limit=limit)
+
+
+def _step_estimate(settings_values, mesh, context):
     """Explicit 3D Yee engine: per Courant step (mesh dt) its arrays (fields, uint16 index, CPML slabs, poles, loss
     accumulators) and its features' streamed once in the counted launches; on the cpu backend without numba also the
     numpy field twins' passes over the grid and the CPML slabs."""
@@ -877,7 +905,7 @@ EM_FDTD_3D = PhysicsType(
                   _Q_ACCUM_INFO),
     output_fields=tuple(EMRenderer3D.field_infos.values()),
     source_slots=source_slot_docs(_SLOT_ARRAYS),
-    supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY),
+    supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY, PORT_SWEEP_STUDY),
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 50e-15}},
     uses_dispersion=True,
     create=_create,
@@ -922,11 +950,12 @@ def _selftest_cases():
     from .selftests_fem_surface3d import FEM_SURFACE_3D_CASES
     from .selftests_materials import MATERIAL_CASES
     from .selftests_mirror3d import MIRROR_3D_CASES
+    from .selftests_port_sweep3d import PORT_SWEEP_3D_CASES
     from .selftests_resonance3d import RESONANCE_3D_CASES
     from .selftests_sheets3d import SHEETS_3D_CASES
     from .selftests_sources3d import SOURCE_CASES
     fdtd_cases = (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES,
-                  *BLOCH_3D_CASES)
+                  *BLOCH_3D_CASES, *PORT_SWEEP_3D_CASES)
     return (*(case for case in fdtd_cases if case.name not in PARITY_ONLY_CASES), *EM3D_BACKEND_SELFTEST_CASES,
             *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES, *FEM_DRIVEN_3D_CASES,
             *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_SURFACE_3D_CASES, *FEM_FAR_FIELD_3D_CASES,

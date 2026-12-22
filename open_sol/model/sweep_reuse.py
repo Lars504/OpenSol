@@ -6,12 +6,13 @@ import dataclasses
 from ..core.constants import TETRAHEDRON_MESH
 from .expressions import COORDINATE_NAMES, ExpressionError, evaluate_scalar, referenced_names
 from .geometry import GEOMETRY_KINDS
-from .schema import (OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, Issue, known_physics, refusal_issue,
+from .schema import (OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY, Issue, known_physics, refusal_issue,
                      state_field_names)
 from .solver_hooks import RerunSolver
 
 _KEPT = 'kept'   # _value_uses: a value that would follow, but a coupling keeps the first one
-REUSE_REFUSED_STUDIES = (TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY)   # their run state is no rerun of a kept build
+# their run state is no rerun of a kept build
+REUSE_REFUSED_STUDIES = (TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY, PORT_SWEEP_STUDY)
 # Param kinds whose values are numbers / expressions (the others hold names or choices)
 _EXPRESSION_KINDS = frozenset({'float', 'int', 'float_list', 'points', 'table', 'expression'})
 # keys of free-form spec dicts (meshes, domain, material entries) that hold names or choices, never expressions

@@ -12,6 +12,9 @@ one cell layer, the one-sided TFSF ModeSource3D, the ModeMonitor3D decomposition
 # solver drops: a mode reaching a pec / pmc face is approximate there. A plane (PlaneFlux3D) reads E averaged across it (cos(beta_d D/2) of the centre field) and
 # H on it, so a mode of solver power 1 W reads cos(omega dt/2) cos(beta_d D/2) W of discrete flux: the source scales by
 # its inverse at f0 (a P W source reads P on flux planes), the monitor reports that flux-equivalent power.
+# Transverse range (one guide of several on a plane): `span` = port_span's cell ranges per local axis; the mode is
+# solved on those cells only, a cut side is a natural end (no PML, no periodic wrap) one cell outside the range, a side
+# that is not cut keeps the full plane's boundary. The mode must have decayed at a cut side (_CUT_WARN_FRACTION).
 import cmath
 import hashlib
 import math
@@ -36,6 +39,7 @@ MODE_TABLE_COLUMNS = ('mode_number', 'n_eff', 'n_eff_imag', 'loss_db_per_cm', 't
 MODE_TABLE_UNITS = ('1', '1', '1', 'dB/cm', '1', 'm^2', '1', '')
 _TRACKING_WARN_OVERLAP = 0.9   # monitor: a followed mode overlapping its neighbour frequency's below this warns
 _PML_WARN_FRACTION = 1e-2      # a selected mode with more of its energy in the transverse PML warns
+_CUT_WARN_FRACTION = 1e-2      # a mode whose transverse E at a cut side exceeds this part of its peak warns
 _PARTNER_BETA_RTOL = 1e-4      # monitor under Bloch k_t: |beta(-k_t) - beta(k_t)| / |beta| above this warns
 _NOT_SOLVED = 'mode not solved yet: finalize or step first'
 AXIS_PERMITTIVITY = ('eps_xx', 'eps_yy', 'eps_r')   # MaterialGrid array of E_x / E_y / E_z (eps_r if not allocated)
@@ -88,6 +92,28 @@ def _plane(array, normal_axis, index):
     return plane.T if normal_axis == 1 else plane
 
 
+def port_span(edge_ranges, normal_axis, shape, window):
+    """Transverse cell ranges of a port restricted to edge_ranges {grid axis: (first, last) cell edge}: ((start, stop,
+    lo cut, hi cut) of u, the same of v), or None when no side is cut (the whole plane). A side is cut when its edge
+    lies inside `window` (per axis (first, last) window edge); a cut side keeps one cell beyond its edge (the plane
+    monitor samples the face on the edge), any other side reaches the end of the grid."""
+    spans = []
+    for axis in port_axes(normal_axis):
+        first, last = edge_ranges.get(axis) or window[axis]
+        if not window[axis][0] <= first < last <= window[axis][1]:
+            raise ValueError(f'port range along {AXES[axis]}: edges {first} to {last} must ascend inside the physical '
+                             f'window (edges {window[axis][0]} to {window[axis][1]})')
+        cut_lo, cut_hi = first > window[axis][0], last < window[axis][1]
+        spans.append((max(int(first) - 1, 0) if cut_lo else 0,
+                      min(int(last) + 1, int(shape[axis])) if cut_hi else int(shape[axis]), cut_lo, cut_hi))
+    return tuple(spans) if any(cut_lo or cut_hi for _, _, cut_lo, cut_hi in spans) else None
+
+
+def _span_cells(span):
+    """(u, v) cell slices of a port_span (None: every cell)."""
+    return (slice(None), slice(None)) if span is None else tuple(slice(start, stop) for start, stop, _, _ in span)
+
+
 @dataclass(frozen=True)
 class _PortBoundary:
     """2D boundary view of the port plane read by cross_section_modes / operators (faces: BCType or None = natural
@@ -120,21 +146,25 @@ class _PortBoundary:
                 float(self.bloch_ky) * float(period_y) if self.bloch_y else 0.0)
 
 
-def port_boundary(config, normal_axis):
+def port_boundary(config, normal_axis, span=None):
     """_PortBoundary of the BoundaryConfig3D faces of the two transverse axes (pec / pmc -> natural ends; mirrors as
     the cross-section mirrors: the same plane, the ghost cell's inner face, and E parity, so the mode is the whole
     mirrored mode and its power the unfolded one; a periodic axis carries its Bloch k, so the mode is the Bloch mode
-    the engine's wrap holds)."""
+    the engine's wrap holds). span (port_span): a cut side is a natural end; an axis with a cut side is not periodic
+    (its other side then ends there too)."""
     faces, sides = {}, {}
-    for local, axis in zip(('x', 'y'), port_axes(normal_axis)):
-        for side in ('lo', 'hi'):
+    cuts = [(False, False)] * 2 if span is None else [(cut_lo, cut_hi) for _, _, cut_lo, cut_hi in span]
+    for local, axis, cut in zip(('x', 'y'), port_axes(normal_axis), cuts):
+        for side, side_cut in zip(('lo', 'hi'), cut):
             face_type = getattr(config, f'{AXES[axis]}_{side}')
+            if side_cut or (any(cut) and face_type == 'periodic'):
+                face_type = None
             faces[f'{local}_{side}'] = {'cpml': BCType.CPML, 'periodic': BCType.PERIODIC,
                                         'symmetric': BCType.SYMMETRIC,
                                         'antisymmetric': BCType.ANTISYMMETRIC}.get(face_type)
             sides[f'{local}_{side}'] = face_type == 'cpml'
     u, v = port_axes(normal_axis)
-    periodic_u, periodic_v = config.periodic(AXES[u]), config.periodic(AXES[v])
+    periodic_u, periodic_v = (config.periodic(AXES[axis]) and not any(cut) for axis, cut in zip((u, v), cuts))
     return _PortBoundary(**faces, cpml_sides=sides, cpml_npml=int(config.cpml_npml), cpml_order=int(config.cpml_order),
                          cpml_sigma_factor=float(config.cpml_sigma_factor),
                          cpml_kappa_max=float(config.cpml_kappa_max), cpml_alpha_max=float(config.cpml_alpha_max),
@@ -229,24 +259,33 @@ def _materials_digest(materials) -> bytes:
 
 
 def solve_port_modes(physics, normal_axis, layer, omega, n_modes, start_vector=None, warm_guard=False,
-                     reverse_bloch=False):
+                     reverse_bloch=False, span=None):
     """CrossSectionSolve of the layer at the FDTD numerical frequency of omega (materials at omega); within one
     calibration round (physics.port_mode_solves) ports whose layers hold equal materials share one solve per omega;
     warm_guard: a random share joins start_vector (cross_section_modes.solve_prepared_modes, E5); reverse_bloch: the
-    modes at the opposite transverse Bloch k (the biorthogonal partners of ModeMonitor3D)."""
+    modes at the opposite transverse Bloch k (the biorthogonal partners of ModeMonitor3D); span (port_span): the modes
+    of those transverse cells only (arrays of their shape)."""
     engine = physics.engine
     u, v = port_axes(normal_axis)
     widths = (engine.widths[u], engine.widths[v])
     pml_dx = max(float(max(axis_widths[0], axis_widths[-1])) for axis_widths in widths)
+    cells = _span_cells(span)
+    widths = tuple(axis_widths[axis_cells] for axis_widths, axis_cells in zip(widths, cells))
     numerical_omega = 2.0 / engine.dt * math.sin(0.5 * float(omega) * engine.dt)
     materials = port_materials(physics, normal_axis, layer, omega)
+    if span is not None:
+        deltas = materials.eps_point_deltas
+        materials = CrossSectionMaterials(
+            *(getattr(materials, name)[cells] for name in ('eps_xx', 'eps_yy', 'eps_zz', 'mu', 'pec')),
+            eps_point_deltas=None if deltas is None else tuple(delta[cells] for delta in deltas))
     solves = getattr(physics, 'port_mode_solves', None)
     # same normal axis = same transverse widths and boundary; omega to 12 digits (a source f0 and a monitor frequency
     # from wavelengths may differ in the last bits); the start vector only seeds Arnoldi
-    key = (int(normal_axis), f'{float(omega):.12e}', int(n_modes), _materials_digest(materials), bool(reverse_bloch))
+    key = (int(normal_axis), f'{float(omega):.12e}', int(n_modes), _materials_digest(materials), bool(reverse_bloch),
+           span)
     if solves is not None and key in solves:
         return solves[key]
-    boundary = port_boundary(engine.config, normal_axis)
+    boundary = port_boundary(engine.config, normal_axis, span)
     if reverse_bloch:
         boundary = replace(boundary, bloch_kx=-boundary.bloch_kx, bloch_ky=-boundary.bloch_ky)
     # no 'eigen' role (em3d sub file): a private host SuperLU runtime, its Arnoldi on the device on the gpu backend
@@ -270,9 +309,15 @@ def _check_mode_number(mode_number):
     return int(mode_number)
 
 
-def _mode_warnings(label, mode, mode_number):
-    """Warnings for a selected mode that sits largely in the transverse PML or carries no forward power."""
+def _mode_warnings(label, mode, mode_number, span=None):
+    """Warnings for a selected mode that sits largely in the transverse PML, reaches a cut side of its span or carries
+    no forward power."""
     warnings = []
+    cut_fraction = _cut_side_fraction(mode, span)
+    if cut_fraction > _CUT_WARN_FRACTION:
+        warnings.append(f'{label}: mode {mode_number} still has {cut_fraction:.1%} of its peak transverse E at a cut '
+                        f'side of the transverse range (above {_CUT_WARN_FRACTION:.0%}): widen the range (a '
+                        'neighbouring guide must stay outside), else the launch and the amplitudes are approximate')
     if mode.pml_fraction > _PML_WARN_FRACTION:
         warnings.append(f'{label}: mode {mode_number} has {mode.pml_fraction:.1%} of its energy in the transverse PML '
                         f'(a cladding / radiation mode, or a plane too small for the guide)')
@@ -280,6 +325,16 @@ def _mode_warnings(label, mode, mode_number):
         warnings.append(f'{label}: mode {mode_number} carries no forward power (n_eff = {complex(mode.n_eff):.4g}: '
                         f'evanescent or backward)')
     return warnings
+
+
+def _cut_side_fraction(mode, span) -> float:
+    """Largest transverse |E| on the cut sides of a port_span / its peak (0 without a cut side)."""
+    if span is None:
+        return 0.0
+    magnitude = np.sqrt(np.abs(mode.ex) ** 2 + np.abs(mode.ey) ** 2)
+    rows = [np.take(magnitude, index, axis=axis) for axis, (_, _, cut_lo, cut_hi) in enumerate(span)
+            for index, cut in ((0, cut_lo), (-1, cut_hi)) if cut]
+    return max(float(np.max(row)) for row in rows) / float(np.max(magnitude))
 
 
 def plane_coefficients(engine, normal_axis, cell, h_layer, origin=(0, 0), extents=None) -> dict:
@@ -333,9 +388,10 @@ def plane_pair_launch(fields, incident, coefficients, kind, normal_axis, label, 
 
 class ModeSource3D:
     """One-sided TFSF plane launching `power` [W] of mode `mode_number` along +-normal from cell layer `cell` (total
-    field from it downstream); the interface face (scattered side) is the lo face of the cell ('positive') or its hi face."""
+    field from it downstream); the interface face (scattered side) is the lo face of the cell ('positive') or its hi
+    face. span (port_span): the mode of, and the launch over, those transverse cells only (None: the whole plane)."""
 
-    def __init__(self, physics, normal_axis, cell, direction, mode_number, temporal, power, label):
+    def __init__(self, physics, normal_axis, cell, direction, mode_number, temporal, power, label, span=None):
         if direction not in MODE_DIRECTIONS:
             raise ValueError(f'{label} direction must be one of {MODE_DIRECTIONS}, got {direction!r}')
         if not hasattr(temporal, 'quadrature'):
@@ -351,6 +407,9 @@ class ModeSource3D:
         self.mode_number = _check_mode_number(mode_number)
         self.temporal = temporal
         self.power = float(power)
+        self.span = span
+        self._origin = (0, 0) if span is None else (span[0][0], span[1][0])
+        self._extents = None if span is None else tuple(stop - start for start, stop, _, _ in span)
         self._sign = 1.0 if direction == 'positive' else -1.0
         self.h_layer = self.cell - 1 if direction == 'positive' else self.cell   # the interface face layer
         widths = physics.engine.widths[self.normal_axis]
@@ -373,15 +432,15 @@ class ModeSource3D:
         planes of the four corrections."""
         if self.mode is None or engine.n_step == 0:
             self._solve(engine)
-        self._coefficients = plane_coefficients(engine, self.normal_axis, self.cell, self.h_layer)
+        self._coefficients = plane_coefficients(engine, self.normal_axis, self.cell, self.h_layer, self._origin,
+                                                self._extents)
         self._launches = {}   # new coefficient planes (and incident planes after a solve): rebuilt at the next step
 
     def _solve(self, engine):
         d = self.normal_axis
-        u, v = port_axes(d)
         # E5: a re-solve (a later run's first step) starts from the last solve's modes (random share: missed modes)
         solve = solve_port_modes(self.physics, d, self.cell, self._omega, max(self.mode_number + 2, 4),
-                                 start_vector=self.modes or None, warm_guard=bool(self.modes))
+                                 start_vector=self.modes or None, warm_guard=bool(self.modes), span=self.span)
         if len(solve.modes) < self.mode_number:
             raise ValueError(f'{self.label}: the port plane has {len(solve.modes)} modes, mode_number '
                              f'{self.mode_number} does not exist (enlarge the plane or pick a lower mode)')
@@ -393,6 +452,7 @@ class ModeSource3D:
         e_u, e_v = amplitude * mode.ex, amplitude * mode.ey
         h_u, h_v = h_scale * mode.hx, h_scale * mode.hy
         widths = engine.widths[d]
+        u, v = port_axes(d)
         inverse_h, inverse_e = 1.0 / self.spacing, 1.0 / float(widths[self.cell])
         sign = self._sign
         corrections = (('h' + AXES[u], self.h_layer, 'db', -sign * inverse_h * e_v),
@@ -403,7 +463,8 @@ class ModeSource3D:
                            engine.xp.ascontiguousarray(engine.xp.asarray(np.real(values), dtype=DTYPE)),
                            engine.xp.ascontiguousarray(engine.xp.asarray(np.imag(values), dtype=DTYPE)))
                           for component, layer, key, values in corrections]
-        self.warnings = (list(solve.info.get('warnings', [])) + _mode_warnings(self.label, mode, self.mode_number)
+        self.warnings = (list(solve.info.get('warnings', []))
+                         + _mode_warnings(self.label, mode, self.mode_number, self.span)
                          + _quadrature_warnings(self.temporal, self.label))
         self.modes, self.mode, self.beta = solve.modes, mode, beta
 
@@ -427,7 +488,8 @@ class ModeSource3D:
 
     def _pair_launch(self, fields, kind):
         """(grid, block, fixed args) of the pair launch of `kind` (its two corrections share one layer)."""
-        return plane_pair_launch(fields, self._incident, self._coefficients, kind, self.normal_axis, self.label)
+        return plane_pair_launch(fields, self._incident, self._coefficients, kind, self.normal_axis, self.label,
+                                 self._origin)
 
     def mode_table(self):
         """Rows per solved mode (MODE_TABLE_COLUMNS); ValueError before the solve."""
@@ -445,12 +507,15 @@ class ModeSource3D:
 
 class ModeMonitor3D:
     """Forward / backward amplitudes of mode `mode_number` on the cell-edge plane `edge` along normal_axis over the
-    physical window (PlaneFlux3D spectra); modes solved per frequency at finalize, followed outward by overlap."""
+    physical window (PlaneFlux3D spectra), or over the edge ranges `bounds` of a span (port_span, None: the whole
+    plane); modes solved per frequency at finalize, followed outward by overlap."""
 
-    def __init__(self, physics, normal_axis, edge, bounds, frequencies, mode_number, label):
+    def __init__(self, physics, normal_axis, edge, bounds, frequencies, mode_number, label, span=None):
         engine = physics.engine
+        self.span = span
         self.physics = physics
         self.label = label
+        self.feature_name = None   # name of its model feature (definition_sources3d; port_sweep3d finds it by that)
         self.normal_axis = int(normal_axis)
         self.edge = int(edge)
         self.mode_number = _check_mode_number(mode_number)
@@ -497,19 +562,19 @@ class ModeMonitor3D:
         middle = order[position]
         n_modes = max(self.mode_number + 2, 4)
         selected = [None] * self.frequencies.size
-        solve = solve_port_modes(self.physics, self.normal_axis, self.edge, omegas[middle], n_modes)
+        solve = solve_port_modes(self.physics, self.normal_axis, self.edge, omegas[middle], n_modes, span=self.span)
         if len(solve.modes) < self.mode_number:
             raise ValueError(f'{self.label}: the plane has {len(solve.modes)} modes, mode_number {self.mode_number} '
                              f'does not exist (enlarge the plane or pick a lower mode)')
         selected[middle] = solve.modes[self.mode_number - 1]
         warnings = list(solve.info.get('warnings', [])) + _mode_warnings(self.label, selected[middle],
-                                                                          self.mode_number)
+                                                                          self.mode_number, self.span)
         doubtful = []
         for neighbours in (order[position + 1:], order[:position][::-1]):
             reference = selected[middle]
             for index in neighbours:
                 candidates = solve_port_modes(self.physics, self.normal_axis, self.edge, omegas[index], n_modes,
-                                              start_vector=reference).modes
+                                              start_vector=reference, span=self.span).modes
                 overlaps = [mode_overlap(reference, candidate) for candidate in candidates]
                 if not overlaps:
                     raise ValueError(f'{self.label}: no mode found at {C0 / self.frequencies[index]:.4g} m')
@@ -526,7 +591,7 @@ class ModeMonitor3D:
         # the unconjugated overlaps pair a +k_t field with the -k_t mode (a periodic product; biorthogonal for
         # reciprocal media): under a transverse Bloch phase every frequency solves its partner of equal beta
         self.test_modes = selected
-        if port_boundary(self.physics.engine.config, self.normal_axis).has_bloch_phase:
+        if port_boundary(self.physics.engine.config, self.normal_axis, self.span).has_bloch_phase:
             self.test_modes = [self._partner_mode(omega, mode, n_modes, warnings)
                                for omega, mode in zip(omegas, selected)]
         self.warnings = warnings
@@ -535,7 +600,7 @@ class ModeMonitor3D:
         """The -k_t mode of equal beta (reciprocity) to `mode` at omega; a warning when the closest differs by more
         than _PARTNER_BETA_RTOL."""
         candidates = solve_port_modes(self.physics, self.normal_axis, self.edge, omega, n_modes,
-                                      reverse_bloch=True).modes
+                                      reverse_bloch=True, span=self.span).modes
         if not candidates:
             raise ValueError(f'{self.label}: no mode found at the opposite Bloch k (wavelength '
                              f'{2.0 * math.pi * C0 / omega:.4g} m)')
@@ -589,6 +654,9 @@ class ModeMonitor3D:
         u, v = port_axes(self.normal_axis)
         local = {u: ('ex', 'hx'), v: ('ey', 'hy')}
         rows = {pair['face_axis']: pair['face_slice'], pair['cell_axis']: pair['cell_slice']}
+        if self.span is not None:   # grid cells -> the span's own cells
+            rows = {axis: slice(rows[axis].start - start, rows[axis].stop - start)
+                    for axis, (start, _, _, _) in zip((u, v), self.span)}
         samples = []
         for name in (local[pair['e_axis']][0], local[pair['h_axis']][1]):
             values = getattr(mode, name)[rows[u], rows[v]]

@@ -252,8 +252,9 @@ type's vocabulary and refusals are in its help texts and validation.
   em_fdfd_bor, em_fdtd_bor): built only from the mode monitors' own results (fraction_* / phase_*, through
   `session.feature_result`), so it follows whatever normalisation those use; a new mode-port type with those series
   only appends `sparameters_feature()`. One run = the column of the one mode_source; validation twins the result's
-  refusals (ports text, monitors, source launching inward, same mode number). em_fdtd_3d mode monitors give fractions
-  without phases: not wired (open). EME imports EXPORT_PARAMS / SPARAMETERS from here for its own feature.
+  refusals (ports text, monitors, source launching inward, same mode number). em_fdtd_3d has its own feature of the
+  same name (all columns in one port_sweep study, phases at the monitor planes: em3d sub file "Port sweep"). It and EME
+  import parse_ports / EXPORT_PARAMS / SPARAMETERS from here.
 
 ## em_fdtd_ez / _hz on triangles / cuDSS: decision (nothing implemented)
 - Decision: tensor Yee only, as em_fdtd_3d (em3d sub file "em_fdtd_3d on tetrahedra / cuDSS"); `grids =

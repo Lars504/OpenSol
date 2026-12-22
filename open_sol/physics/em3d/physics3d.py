@@ -22,7 +22,7 @@ from .engine3d import COMPONENT_AXES, MAX_MATERIAL_IDS, FDTDEngine3D
 from .gaussian_beam3d import (BEAM_PROFILES, MIRROR_BEAM_CONSEQUENCE, PERIODIC_BEAM_CONSEQUENCE, BeamSource3D,
                               beam_frame, mirror_issue)
 from .harmonic3d import HarmonicAccumulator3D
-from .mode_ports3d import MODE_DIRECTIONS, ModeMonitor3D, ModeSource3D, axis_permittivity, port_axes
+from .mode_ports3d import (MODE_DIRECTIONS, ModeMonitor3D, ModeSource3D, axis_permittivity, port_axes, port_span)
 from .monitors3d import DFTPlane3D, FluxBox3D, PlaneFlux3D, point_probe
 from .near_to_far3d import NearToFar3D
 from .renderer3d import EMRenderer3D
@@ -176,6 +176,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         self.fields = self.engine.fields
         self.sources = []
         self.monitors = []
+        self.port_sweep = None         # port_sweep3d.PortSweep3D of an sparameters feature (its sources join `sources`)
         self._flux_boxes = {}          # (edge bounds, frequencies) -> FluxBox3D shared by flux boxes and far fields
         self.dispersive_regions = []   # [(pole, window slices, cropped bool mask)]
         self.finalize_warnings = []
@@ -225,7 +226,10 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
 
     def finalize(self):
         """Material index, stability check (ValueError naming the stable courant_factor), source calibration, DFT
-        sample interval and the half_storage field scale (before the first step only)."""
+        sample interval and the half_storage field scale (before the first step only); a port sweep's sources join
+        `sources` first."""
+        if self.port_sweep is not None:
+            self.port_sweep.bind()
         if self.engine.n_step == 0:
             self._set_field_scale()
         # plus the plane-wave outline / port mode notes of this calibration
@@ -385,6 +389,27 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
 
     def select_harmonic_frequency(self, index):
         self.harmonic.select(index)
+
+    # ---- port_sweep study (model.study_port_sweep.PortSweepSolver): one pulse per port of port_sweep3d ----
+    def _swept_ports(self):
+        if self.port_sweep is None:
+            raise ValueError("em_fdtd_3d: a port_sweep study needs an enabled 'sparameters' feature naming the ports")
+        return self.port_sweep
+
+    def begin_port_sweep(self):
+        return self._swept_ports().begin()
+
+    def start_port_excitation(self, index):
+        return self._swept_ports().start(index)
+
+    def port_field_energy(self):
+        return self._swept_ports().field_energy()
+
+    def finish_port_excitation(self, index, record):
+        self._swept_ports().finish(index, record)
+
+    def end_port_sweep(self):
+        return self._swept_ports().end()
 
     # ---- materials ----
     def add_dispersive(self, pole, window, mask):
@@ -619,9 +644,10 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         return source
 
     def add_mode_source(self, normal, position, direction='positive', mode_number=1, power=1.0, wavelength=None,
-                        frequency=None, bandwidth=0.3, waveform='gaussian'):
+                        frequency=None, bandwidth=0.3, waveform='gaussian', transverse_ranges=None):
         """Guided mode of `power` W launched along +-normal from the cell layer containing `position` [m] (total field
-        from it downstream), solved on the whole grid cross-section of that layer at the carrier wavelength."""
+        from it downstream), solved on the whole grid cross-section of that layer at the carrier wavelength, or on its
+        part transverse_ranges = {'x' | 'y' | 'z': (start, stop) [m] or None}."""
         self._require_single('a mode source')
         self._require_cartesian('a mode source')
         if normal not in AXES:
@@ -639,8 +665,9 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
             raise ValueError(f'mode source at {normal} = {position:.4g} m: its interface face lies on the window edge '
                              f'(inside a CPML layer or on the wall); move it at least one cell inside')
         temporal = _make_temporal(waveform, _resolve_frequency(wavelength, frequency), bandwidth)
+        _, span = self.port_ranges(axis, transverse_ranges)
         source = ModeSource3D(self, axis, cell, direction, mode_number, temporal, power,
-                              f'mode source ({normal} = {position:.4g} m)')
+                              f'mode source ({normal} = {position:.4g} m)', span)
         self.sources.append(source)
         self._materials_dirty = True
         return source
@@ -699,9 +726,27 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         self._materials_dirty = True
         return source
 
-    def add_mode_monitor(self, normal, position, mode_number=1, wavelengths=None, frequencies=None):
+    def port_ranges(self, normal_axis, transverse_ranges):
+        """({grid axis: (first, last) cell edge}, mode_ports3d.port_span) of a mode port's transverse_ranges = {'x' |
+        'y' | 'z': (start, stop) [m] or None} (None: the whole plane), each end at its nearest window edge."""
+        edges = {}
+        for name, limits in (transverse_ranges or {}).items():
+            axis = AXES.index(name)
+            if limits is None:
+                continue
+            if axis == normal_axis:
+                raise ValueError(f'a mode port normal to {name} takes no transverse range along {name}')
+            if len(limits) != 2 or not float(limits[0]) < float(limits[1]):
+                raise ValueError(f'the transverse range along {name} must be (start, stop) [m] with start < stop, got '
+                                 f'{limits!r}')
+            edges[axis] = tuple(self._nearest_edge(axis, limit) for limit in limits)
+        return edges, port_span(edges, normal_axis, self.engine.shape, self._window_edges())
+
+    def add_mode_monitor(self, normal, position, mode_number=1, wavelengths=None, frequencies=None,
+                         transverse_ranges=None):
         """Forward / backward power of mode `mode_number` through the cell-edge plane nearest `position` [m] along
-        `normal` across the physical window (modes solved per frequency at finalize)."""
+        `normal` across the physical window, or its part transverse_ranges = {'x' | 'y' | 'z': (start, stop) [m] or
+        None} (modes solved per frequency at finalize)."""
         self._require_single('a mode monitor')
         self._require_cartesian('a mode monitor')
         if normal not in AXES:
@@ -710,8 +755,11 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         edge = self._nearest_edge(axis, position)
         bounds = list(self._window_edges())
         bounds[axis] = (edge, edge)
+        edge_ranges, span = self.port_ranges(axis, transverse_ranges)
+        for transverse, edge_range in edge_ranges.items():
+            bounds[transverse] = edge_range
         monitor = ModeMonitor3D(self, axis, edge, bounds, _resolve_frequencies(wavelengths, frequencies), mode_number,
-                                f'mode monitor ({normal} = {position:.4g} m)')
+                                f'mode monitor ({normal} = {position:.4g} m)', span)
         self.monitors.append(monitor)
         self._materials_dirty = True
         return monitor

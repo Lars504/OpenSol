@@ -121,6 +121,20 @@ class SpectrumStore:
         self._copied = None
         np.add(self._total, self._staging, out=self._total)
 
+    def reset(self) -> None:
+        """Zero spectra, in place (the launch views stay valid), for a new pulse from zero fields (port_sweep3d); a
+        copy in flight is waited for and discarded. `folds` keeps counting the work."""
+        if self.precision == 'double':
+            for array in self.arrays:
+                array.fill(0)
+            return
+        if self._copied is not None:
+            self._copied.synchronize()
+            self._copied = None
+        self._block.fill(0)
+        self._total.fill(0)
+        self._samples = 0
+
     def host(self) -> tuple:
         """Per spectrum the host complex128 total ('double': one transfer each, as the arrays are; 'mixed': the host
         total plus the current device block, one transfer, the block left as it is). Arrays the caller must not
@@ -419,6 +433,15 @@ class DFTPlane3D:
 
     def flush(self) -> None:
         self._batch.flush()
+
+    def reset(self) -> None:
+        """Zero spectra, in place (batched samples dropped with them), for a new pulse from zero fields."""
+        self._batch.flush()
+        for array in self._spectra.values():
+            array.fill(0)
+        for _, own, wrapped in self._wrapped.values():
+            own.fill(0)
+            wrapped.fill(0)
 
     @property
     def spectra(self) -> dict:

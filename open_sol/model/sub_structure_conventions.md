@@ -634,6 +634,10 @@ templates, describe. Current state, no changelog.
 - Stress stiffening (`solver_hooks.PrestressSolver`): a study eigen- or harmonic-solving solids calls
   `study._solve_static_states(runner, solved, with_loads, emit)` right after its background stage (with_loads False
   only in frequency_response: its loads are the drive).
+- Port sweep (`study_port_sweep`; its Protocol `PortSweepSolver` lives there): one build, one pulse per port with the
+  stop rule of `study._run_harmonic_pulse` (change both together). The solver zeroes its own state between pulses, so
+  the study is in `sweep_reuse.REUSE_REFUSED_STUDIES`. The physics prices its own steps over all pulses
+  (em3d `definition._time_estimate`): `time_estimate._with_study_steps` knows no step count for this study.
 - Linear buckling (`study_buckling`, `solver_hooks.BucklingSolver`): the hook solves its own static state inside
   `solve_buckling` (no `_solve_static_states` call), the eigen phases of the memory estimate are reused.
 - Periodic steady state (`study_periodic`, `solver_hooks.PeriodicSteadyStateSolver`; the harmonic balance of

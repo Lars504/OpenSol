@@ -498,6 +498,15 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   copies them to `finalize_warnings`, later recalibrations to `runtime_warnings`); a `temporal` joins the shared
   S(omega). Sources / ports read materials through the engine tables (re-quantised values), never the MaterialGrid.
   Monitors' `calibrate` runs after the sources' (mode monitors solve there).
+- Transverse range of a mode port (`range_x` / `_y` / `_z` -> `EMPhysics3D.port_ranges` -> `mode_ports3d.port_span`):
+  mode arrays then cover the span's cells only: index them through `ModeMonitor3D._mode_samples` / `_span_cells`,
+  never by grid cells. A plane without a range that cuts two guides gives supermodes.
+- Port sweep (`port_sweep3d.PortSweep3D`, feature `definition_sparameters3d`, study model `study_port_sweep`; header:
+  waves, S = B A^-1): the feature makes one ModeSource3D per port from its monitor in `EMPhysics3D.finalize`; all are
+  in `sources` only while modes are solved, then one at a time. `reset_engine` / `reset_monitor` list every array that
+  carries state from step to step and zero it in place (the step graphs hold the arrays): new engine state (a psi, a
+  pole array, an accumulator) or a new kind of monitor joins them, else the second column holds a rest of the first
+  (S12 != S21 in the `em3d_port_sweep_strip` self-test is the symptom).
 - Feature validate mirrors every build-time placement refusal of physics3d on the MeshEstimate
   (`definition_sources3d.window_axes` / `nearest_window_edge` / `plane_edge_message` / `box_edge_issues`): a new
   refusal in physics3d gets its validate twin.

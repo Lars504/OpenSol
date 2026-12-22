@@ -1,5 +1,7 @@
 """Model features of em_fdtd_3d for plane waves, mode ports and far fields (B2 part 2): params, apply, results,
 validation and memory estimates, plus the mesh placement checks definition.py shares; it appends SOURCE_FEATURES."""
+import math
+
 import numpy as np
 
 from ...core.constants import FACES_3D
@@ -21,6 +23,7 @@ from .tfsf3d import PLANE_WAVE_DIRECTIONS
 _EDGE_TOLERANCE = 1e-9   # relative to the domain size: a coordinate this close to an edge lies on it
 # stepper precisions of the TFSF / mode-port features: their kernels add float32 corrections in physical units
 _FLOAT32_FIELDS = ('single',)
+_CUT_MARGIN_CELLS = 1   # cells a cut side of a mode port keeps beyond its edge (mode_ports3d.port_span)
 # label part of the complex64 device blocks of spectrum_precision mixed (spectra_memory; definition._time_estimate
 # prices their folds from these memory items)
 SPECTRUM_BLOCK_ITEM = 'spectrum blocks'
@@ -48,11 +51,23 @@ _NORMAL_PARAM = Param('normal', 'choice', 'z', label='Propagation axis', choices
                       choice_labels=(('x', 'Along x'), ('y', 'Along y'), ('z', 'Along z')),
                       tip='Axis along which the guide runs; the port plane is perpendicular to it.',
                       help='Normal of the port plane (the waveguide axis); the plane spans the whole grid '
-                           'cross-section (PML included) and must cut a straight guide.')
+                           'cross-section (PML included) unless range_x / range_y / range_z cut it, and must cut a '
+                           'straight guide.')
 _POSITION_PARAM = Param('position', 'float', 0.0, label='Plane position', unit='m',
                         tip='Coordinate of the port plane along its axis, from the lower domain edge.',
                         help='Plane coordinate along the normal: a source takes the containing cell (its first '
                              'total-field layer), a monitor the nearest cell edge.')
+# optional transverse part of a port plane (one guide of several on it): three axes, the normal's own hidden
+TRANSVERSE_RANGE_PARAMS = tuple(
+    Param(f'range_{axis}', 'float_list', None, label=f'Extent along {axis}', unit='m', optional=True,
+          visible_if=(('normal', tuple(other for other in AXES if other != axis)),),
+          tip=f'Start and end of the port plane along {axis}. Leave empty for the whole cross-section; give it when '
+              'several guides cross the plane, so that the port sees only its own guide.',
+          help=f'[start, stop] [m] along {axis} (each at its nearest cell edge; null: the whole cross-section): the '
+               'mode is solved, launched and measured on this part of the plane only. A cut side is a natural end of '
+               'the mode solve: the mode must have decayed there (the build warns above 1 % of the peak E) and '
+               'neighbouring guides must lie outside. Ignored along the normal.')
+    for axis in AXES)
 _MODE_NUMBER_HELP = ('Mode rank in descending Re(beta^2) of the cross-section solve: 1 = fundamental; near-degenerate '
                      'pairs of symmetric guides (square cores, fibres) come back as arbitrary mixtures: make the '
                      'cross-section asymmetric to select one.')
@@ -85,7 +100,7 @@ _MODE_SOURCE_PARAMS = (
           tip='Power carried by the launched mode. Fields grow with its square root, so 1 is the usual choice.',
           help='Mode power as a flux plane on the guide reads it at the source wavelength (discrete Yee flux; cw: '
                'time average after the ramp, gaussian: at the envelope peak).'),
-)
+) + TRANSVERSE_RANGE_PARAMS
 _MODE_MONITOR_PARAMS = (
     _NORMAL_PARAM,
     _POSITION_PARAM,
@@ -96,7 +111,8 @@ _MODE_MONITOR_PARAMS = (
 ) + spectral_params(5, 'Each wavelength costs a cross-section mode solve at build (host scipy) and four complex128 '
                        'window planes (stepper spectrum_precision mixed: complex64 on the device, totals in host '
                        'RAM); 3-11 typical.',
-                    'Each wavelength adds a mode calculation at the start; 3 to 11 is typical.')
+                    'Each wavelength adds a mode calculation at the start; 3 to 11 is typical.'
+                    ) + TRANSVERSE_RANGE_PARAMS
 _FAR_FIELD_PARAMS = spectral_params(5, 'Each wavelength stores four complex128 spectra on the six box faces (64 B '
                                        'per face cell; stepper spectrum_precision mixed: 32 B of complex64 on the '
                                        'device, totals in host RAM).',
@@ -160,15 +176,23 @@ def _apply_plane_wave(ctx, solver, feature_spec, values, selection):
                                  amplitude=values['amplitude'], **source_time_kwargs(values))
 
 
+def transverse_ranges(values) -> dict:
+    """{axis: [start, stop] [m] or None} of the two axes across a mode feature's normal."""
+    return {axis: values[f'range_{axis}'] or None for axis in AXES if axis != values['normal']}
+
+
 def _apply_mode_source(ctx, solver, feature_spec, values, selection):
     return solver.add_mode_source(values['normal'], values['position'], direction=values['direction'],
                                   mode_number=values['mode_number'], power=values['power'],
-                                  **source_time_kwargs(values))
+                                  transverse_ranges=transverse_ranges(values), **source_time_kwargs(values))
 
 
 def _apply_mode_monitor(ctx, solver, feature_spec, values, selection):
-    return solver.add_mode_monitor(values['normal'], values['position'], mode_number=values['mode_number'],
-                                   wavelengths=_monitor_wavelengths(values))
+    monitor = solver.add_mode_monitor(values['normal'], values['position'], mode_number=values['mode_number'],
+                                      wavelengths=_monitor_wavelengths(values),
+                                      transverse_ranges=transverse_ranges(values))
+    monitor.feature_name = feature_spec.name   # an sparameters feature names its ports by their monitors
+    return monitor
 
 
 def _apply_far_field(ctx, solver, feature_spec, values, selection):
@@ -336,6 +360,53 @@ def _validate_plane_wave(vctx, physics_spec, feature_spec, values):
     return issues
 
 
+def range_edges(axis_data, limits):
+    """(first, last) grid cell edge of a transverse range [start, stop] [m] (None: the whole window), as
+    EMPhysics3D.port_ranges."""
+    edges, first, last = axis_data
+    if limits is None:
+        return first, last + 1
+    return tuple(nearest_window_edge(axis_data, limit) for limit in limits)
+
+
+def _range_issues(values, path, sizes, axes) -> list:
+    """Errors of a mode feature's transverse ranges: two ascending values [m] in the domain spanning >= 3 cells."""
+    issues = []
+    for name, limits in transverse_ranges(values).items():
+        if limits is None:
+            continue
+        axis = AXES.index(name)
+        if len(limits) != 2 or not limits[0] < limits[1]:
+            issues.append(Issue('error', path, f'range_{name} must be [start, stop] [m] with start < stop, got '
+                                               f'{list(limits)}'))
+        elif sizes is not None and not (limits[0] >= -_EDGE_TOLERANCE * sizes[axis]
+                                        and limits[1] <= (1.0 + _EDGE_TOLERANCE) * sizes[axis]):
+            issues.append(Issue('error', path, f'range_{name} = [{limits[0]:.6g}, {limits[1]:.6g}] m reaches outside '
+                                               f'the domain [0, {sizes[axis]:.6g}] m'))
+        elif axes is not None:
+            first, last = range_edges(axes[axis], limits)
+            if last - first < 3:
+                issues.append(Issue('error', path, f'range_{name} spans {last - first} cells: a mode needs its guide '
+                                                   'and the field around it in the range (at least 3 cells)'))
+    return issues
+
+
+def port_cell_counts(values, mesh) -> tuple:
+    """(n_u, n_v) cells of a mode feature's port solve: the whole grid plane, less its transverse ranges (each about
+    its share of the axis: exact counts need the built edges)."""
+    axis = AXES.index(values['normal'])
+    counts = [int(mesh.nx), int(mesh.ny), int(mesh.nz)]
+    axes = window_axes(mesh)
+    if axes is not None:
+        for name, limits in transverse_ranges(values).items():
+            if limits is not None and len(limits) == 2:
+                index = AXES.index(name)
+                first, last = range_edges(axes[index], limits)
+                counts[index] = min(max(last - first, 1) + 2 * _CUT_MARGIN_CELLS + sum(
+                    mesh.npml_sides.get(f'{name}_{side}', 0) for side in ('lo', 'hi')), counts[index])
+    return counts[(axis + 1) % 3], counts[(axis + 2) % 3]
+
+
 def _validate_mode_feature(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = wavelength_range_issues(values, path) if 'wavelength_start' in values else []
@@ -347,6 +418,7 @@ def _validate_mode_feature(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, f"the port normal {values['normal']} is a periodic axis: a mode port needs "
                                            f'a guide ending in absorbing faces'))
     sizes = domain_sizes(vctx)
+    issues += _range_issues(values, path, sizes, window_axes(vctx.mesh))
     if sizes is not None and not 0.0 <= values['position'] <= sizes[axis]:
         issues.append(Issue('error', path, f"position {values['position']:.6g} m lies outside the domain along "
                                            f"{values['normal']} [0, {sizes[axis]:.6g}] m"))
@@ -367,8 +439,7 @@ def _validate_mode_feature(vctx, physics_spec, feature_spec, values):
             if message is not None:
                 issues.append(Issue('error', path, f'the monitor plane {message}'))
     if vctx.mesh is not None:
-        counts = (int(vctx.mesh.nx), int(vctx.mesh.ny), int(vctx.mesh.nz))
-        issue = size_issue_for(counts[(axis + 1) % 3], counts[(axis + 2) % 3])
+        issue = size_issue_for(*port_cell_counts(values, vctx.mesh))
         if issue is not None:
             issues.append(Issue(issue[0], path, issue[1]))
     return issues
@@ -412,7 +483,7 @@ def _plane_wave_memory(values, n_selected_cells, mesh):
 
 def _mode_source_memory(values, n_selected_cells, mesh):
     """8 incident planes (re / im of 4 corrections) + 3 live coefficient planes; the host factor of the solve."""
-    cells = plane_cells(mesh, AXES.index(values['normal']), window=False)
+    cells = math.prod(port_cell_counts(values, mesh))
     return MemoryEstimate.from_items((('mode source planes (11 x float32)', 11 * FLOAT32_BYTES * cells),),
                                      build_extra=4 * FLOAT32_BYTES * cells,
                                      host_items=(('cross-section mode solve (SuperLU factor)', host_lu_bytes(2 * cells)),))
@@ -446,10 +517,10 @@ def spectra_memory(what, n_wavelengths, cells, context, approximate=False, host_
 
 
 def _mode_monitor_memory(values, n_selected_cells, mesh, context):
-    axis = AXES.index(values['normal'])
     n_wavelengths = int(values['n_wavelengths'])
-    full = plane_cells(mesh, axis, window=False)
-    return spectra_memory('plane', n_wavelengths, plane_cells(mesh, axis, window=True), context, host_items=(
+    full = math.prod(port_cell_counts(values, mesh))
+    window = min(plane_cells(mesh, AXES.index(values['normal']), window=True), full)
+    return spectra_memory('plane', n_wavelengths, window, context, host_items=(
         ('cross-section mode solves (SuperLU factor, one at a time)', host_lu_bytes(2 * full)),
         (f'followed modes ({n_wavelengths} x 8 complex128 planes)', n_wavelengths * 8 * COMPLEX128_BYTES * full)))
 
