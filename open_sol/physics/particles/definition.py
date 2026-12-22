@@ -110,13 +110,14 @@ _SETTINGS = (
           choice_labels=(('boris', 'Boris (fixed step)'), ('adaptive', 'Adaptive step')),
           help="'boris': relativistic Boris leapfrog at the fixed time_step (energy exact in a pure B, E x B drift "
                "exact, gyro-phase error (omega dt)^3 / 12 per step); 'adaptive': Dormand-Prince 5(4) with a step per "
-               'particle to the tolerance (energy drifts with the tolerance in a pure B).',
+               'particle to the tolerance, at most a quarter of its element (the smallest height) per step so that no '
+               'wall or element is jumped (energy drifts with the tolerance in a pure B).',
           tip='How the equations of motion are stepped; the fixed-step method conserves energy in magnetic fields.'),
     Param('time_step', 'float', 0.0, min=0.0, label='Time step', unit='s',
           help='Step of the Boris push (adaptive: the first step); 0 = automatic: the least of max_time, 1 / '
                'steps_per_gyration of the shortest gyration period 2 pi m / (|q| B_max) and a quarter of a small '
                'element (10th percentile of the free element sizes) over the top speed (start energy plus |q| times '
-               'the electric potential span). A step longer than a thin wall can jump it.',
+               'the electric potential span). A Boris step longer than a thin wall can jump it.',
           tip='Time per step; zero chooses it from the fields, the mesh and the particle speed.'),
     Param('steps_per_gyration', 'int', 32, min=4, max=1_000_000, label='Steps per gyration',
           help='Automatic time step: steps per gyration period at the largest |B| (Boris radius error ~ (2 pi / '
@@ -130,8 +131,9 @@ _SETTINGS = (
           help='Particles still flying at this time end there (status flying).',
           tip='How long each particle is followed at most.'),
     Param('max_steps', 'int', 100_000, min=1, max=10 ** 9, label='Maximum steps',
-          help='Integrator rounds per trace at most (Boris: steps; adaptive: accepted steps per particle); particles '
-               'still flying end with status max_steps.', tip='Upper limit of steps per particle.'),
+          help='Integrator rounds per trace at most (Boris: steps; adaptive: accepted steps and wall contacts per '
+               'particle, about 5 or more per element crossed); particles still flying end with status max_steps and a '
+               'warning gives their number.', tip='Upper limit of steps per particle.'),
     Param('wall_interaction', 'choice', 'stop', choices=INTERACTIONS, label='Wall interaction',
           choice_labels=(('stop', 'Absorb (stop)'), ('specular', 'Reflect like a mirror'),
                          ('diffuse', 'Reflect diffusely')),

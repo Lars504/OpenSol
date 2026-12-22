@@ -8,7 +8,8 @@ feature texts in definition.py.
 - `tracer.py`: the engine on plain host numpy (no model, no domain): `trace_particles` over any ParticleFields
   object. `solver.py`: `MeshParticleFields` (the triangle / tetrahedron provider over `fem.field_samplers`),
   `ChargedParticlePhysics`, the release / wall runtimes. `definition.py`: the `charged_particle_tracing` type.
-  `selftests.py`: one case, three runs (planar, axisymmetric, tetrahedra) plus a gpu variant of the planar run.
+  `selftests.py`: uniform fields (planar, axisymmetric, tetrahedra; a gpu variant of the planar run) and walls (curved
+  mirror, obstacle and dwell time of adaptive steps).
 - The package sorts before `potential` / `magnetic`: source type names are literals in definition.py, never imports.
 
 ## Sources
@@ -34,9 +35,12 @@ feature texts in definition.py.
   non-free one or the mesh boundary. A face between two free elements is never a wall, so a `particle_wall` whose faces all
   lie between free elements raises at finalize (`_check_walls`: no thin walls, no counting planes). Wall index 0 = window / unclaimed (setting
   `wall_interaction`); face claims (particle_wall) beat element claims (particle_obstacle).
-- Wall identification at a crossing uses the straight element's barycentric coordinates (`MeshParticleFields.wall`):
-  on curved P2 boundaries the normal is the chord's; fine for counting and specular / diffuse reflection at mesh
-  resolution.
+- Wall identification at a crossing uses the straight element's barycentric coordinates (`MeshParticleFields.wall`): the
+  normal is that of the surface `locate` ends the free region at, in the crossing point (triangles: the P2 edge with a
+  quadratic-geometry source; tetrahedra: the P2 face of a mesh with mid-edge nodes; else straight). Never a chord's
+  normal beside a curved locate: a grazing particle would be reflected into the wall again at every step.
+- The adaptive step is capped per particle at TRANSIT_FRACTION of `element_height` (its error test sees neither walls
+  nor elements between the stages); keep the cap in any new integrator, dwell time and wall hits rest on it.
 - Weights: a release's `current` is shared equally by its particles with the sign of the charge; wall currents and the
   `space_charge` field sum these weights (charge flow x dwell time / element volume: planar per metre of depth,
   axisymmetric whole rings, `ring_angle`). The fields do not see the space charge (no self-consistent iteration).

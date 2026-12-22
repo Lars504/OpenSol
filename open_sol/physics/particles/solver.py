@@ -22,8 +22,8 @@ from ...fem.field_samplers import (ElementLinearVectorSampler, ElementVectorSamp
                                    MagneticFluxSampler, locate_points)
 from ...fem.sampling import Location
 from .tracer import (AXISYMMETRIC, FLYING, INTERACTIONS, INVALID_START, MAX_STEPS, METHODS, PLANAR, SPACE,
-                     STATUS_NAMES, STEP_UNDERFLOW, STOPPED, around_axis, azimuth, kinetic_energy, momentum_per_mass,
-                     plane_to_space, to_plane, trace_particles)
+                     STALL_CONTACTS, STATUS_NAMES, STEP_UNDERFLOW, STOPPED, TRANSIT_FRACTION, around_axis, azimuth,
+                     kinetic_energy, momentum_per_mass, plane_to_space, to_plane, trace_particles)
 
 TYPE_NAME = 'charged_particle_tracing'
 ELECTRIC_SOURCE_KINDS = ('electrostatics', 'currents')   # FEM potential solver kinds read as E = -grad V
@@ -39,8 +39,9 @@ FIELD_INFOS = {
 }
 DEFAULT_WALL = 0          # wall index of the window edge and every boundary no wall / obstacle feature claims
 START_OFFSET = 1e-9       # x the window diagonal: boundary releases start this far inside the free region
-TRANSIT_FRACTION = 0.25   # automatic step: at most this fraction of a small element crossed per step at top speed
+# automatic step: at most TRANSIT_FRACTION (tracer) of a small element crossed per step at top speed
 SIZE_PERCENTILE = 10.0    # the 'small element' of the automatic step: this percentile of the free element sizes
+_FOOT_ITERATIONS = 5      # Gauss-Newton steps to a crossing's parameters on its curved face (it lies on it)
 _AXES = {PLANAR: ('x', 'y'), AXISYMMETRIC: ('r', 'z'), SPACE: ('x', 'y', 'z')}
 _END_AXES = {PLANAR: ('x', 'y', 'z'), AXISYMMETRIC: ('r', 'z', 'phi'), SPACE: ('x', 'y', 'z')}
 
@@ -93,9 +94,9 @@ class MeshParticleFields:
     V from a LagrangeGradientSampler, B from a MagneticFluxSampler (triangles) or the magnetic source's flux_sampler()
     (tetrahedra: ElementVectorSampler / ElementLinearVectorSampler); either may be None (absent: 0). free: host bool
     per element where particles fly; face_wall / element_wall: wall index per mesh edge (2D) / face (3D) and per
-    element (-1: unclaimed)."""
+    element (-1: unclaimed); element_height: _element_heights(mesh)."""
 
-    def __init__(self, domain, frame, free, electric, magnetic, face_wall, element_wall):
+    def __init__(self, domain, frame, free, electric, magnetic, face_wall, element_wall, element_height):
         mesh = domain.mesh
         self.domain = domain
         self.frame = frame
@@ -111,6 +112,7 @@ class MeshParticleFields:
         self.orders = tuple(sorted({int(sampler.geometry_order) for sampler in samplers}, reverse=True)) or (2,)
         self.face_wall = face_wall
         self.element_wall = element_wall
+        self.element_height = element_height
         if self.dimensions == 2:
             self._vertices, self._faces, self._face_elements = mesh.triangles, mesh.element_edges, mesh.edge_elements
         else:
@@ -141,7 +143,9 @@ class MeshParticleFields:
     def wall(self, element, plane) -> tuple:
         """(wall index, unit normal out of the free element) of the closed face nearest a crossing point: barycentric
         coordinates of the straight element; among its faces towards the mesh boundary or a non-free element the
-        smallest one (any face when none is closed: a crossing found in the next element of a curved edge)."""
+        smallest one (any face when none is closed: a crossing found in the next element of a curved edge). The normal
+        is that of the surface locate() uses, at the point: the P2 edge with a quadratic-geometry source, the P2 face
+        of a mesh with mid-edge nodes, else the straight one."""
         element = np.asarray(element, dtype=np.int64)
         nodes = self.domain.mesh.points[self._vertices[element]]                      # (k, d + 1, d)
         inverse = np.linalg.inv(np.transpose(nodes[:, 1:] - nodes[:, :1], (0, 2, 1)))  # rows: grad lambda_1..d
@@ -162,6 +166,11 @@ class MeshParticleFields:
         wall = self.face_wall[face]
         wall = np.where(wall >= 0, wall, np.where(claimed >= 0, claimed, DEFAULT_WALL))
         normal = -gradients[rows, local]
+        if self.dimensions == 3 or self.orders[0] == 2:   # (one 3D locator, on the mesh's own geometry)
+            curved = (_curved_edge_normals(self.domain.mesh, face, plane) if self.dimensions == 2
+                      else _curved_face_normals(self.domain.mesh, element, local, plane))
+            if curved is not None:   # turned out of the element as the straight face's
+                normal = curved * np.where(np.einsum('kc,kc->k', curved, normal) < 0.0, -1.0, 1.0)[:, None]
         return wall, normal / np.linalg.norm(normal, axis=1, keepdims=True)
 
 
@@ -394,6 +403,7 @@ class ChargedParticlePhysics(PhysicsSolver):
             size = np.cbrt(volume)
         self.element_volume = volume
         self.element_size = float(np.percentile(size[self.free], SIZE_PERCENTILE))
+        self.element_height = _element_heights(mesh)
         starts, momenta, weights = [], [], []
         offset = 0
         for index, release in enumerate(self.releases):
@@ -714,7 +724,7 @@ class ChargedParticlePhysics(PhysicsSolver):
         else:
             magnetic = magnetic_input
         fields = MeshParticleFields(self.domain, self.frame, self.free, electric, magnetic, self.face_wall,
-                                    self.element_wall)
+                                    self.element_wall, self.element_height)
         top_momentum = self._top_momentum(electric_input)
         dt = self.time_step if self.time_step > 0.0 else self.automatic_step(top_momentum, magnetic)
         started = time.perf_counter()
@@ -731,8 +741,28 @@ class ChargedParticlePhysics(PhysicsSolver):
         if invalid:
             self.runtime_warnings.append(f'{invalid} particle(s) start outside the free region and were not traced '
                                          '(status invalid_start)')
+        unfinished = trace.status == MAX_STEPS
+        if unfinished.any():
+            times = trace.end_time[unfinished]
+            boris = '' if self.integrator != 'boris' else (
+                f' (at this step, {dt:.3g} s, max_time takes {math.ceil(self.max_time / dt):,}) or lengthen the time '
+                'step')
+            self.runtime_warnings.append(
+                f'{np.count_nonzero(unfinished)} of {trace.n_particles} particle(s) were cut at max_steps '
+                f'{self.max_steps:,} before max_time {self.max_time:g} s (status max_steps, at t = {times.min():.3g} '
+                f'to {times.max():.3g} s): their end points, the absorbed fractions and the dwell time are '
+                f'incomplete; shorten max_time or raise max_steps{boris}')
+        stuck = int(trace.counters['stuck_particles'])
+        if stuck:
+            ending = 'ended there, status step_underflow' if self.integrator == 'adaptive' else 'traced on'
+            self.runtime_warnings.append(
+                f'{stuck} particle(s) stuck at a reflecting wall ({STALL_CONTACTS} reflections in a row without '
+                f'moving; {ending}): a corner narrower than the step or a force pressing them on the wall; refine the '
+                "mesh there, shorten the time step or let that wall 'stop' them")
         underflow = int(np.count_nonzero(trace.status == STEP_UNDERFLOW))
-        if underflow:
+        if self.integrator == 'adaptive':
+            underflow -= stuck   # ended with this status
+        if underflow > 0:
             self.runtime_warnings.append(f'{underflow} particle(s) stopped at the smallest adaptive step (status '
                                          'step_underflow): loosen the tolerance or shorten the time step')
         density = np.where(self.element_volume > 0.0, trace.dwell_charge / np.maximum(self.element_volume, 1e-300),
@@ -812,6 +842,101 @@ class ChargedParticlePhysics(PhysicsSolver):
         return self.element_map
 
 
+# ---- element and wall geometry ----
+def _element_heights(mesh) -> np.ndarray:
+    """(n_elements,) smallest height [m] of each straight element: 2 area / longest edge (triangles), 3 volume /
+    largest face (tetrahedra)."""
+    if hasattr(mesh, 'triangles'):
+        corners = mesh.points[mesh.triangles]
+        edges = np.roll(corners, -1, axis=1) - corners
+        twice_area = np.abs(edges[:, 0, 0] * edges[:, 1, 1] - edges[:, 0, 1] * edges[:, 1, 0])
+        return twice_area / np.sqrt(np.einsum('nkc,nkc->nk', edges, edges).max(axis=1))
+    corners = mesh.points[mesh.tets]
+    twice_face = np.zeros(len(corners))
+    for a, b, c in ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2)):
+        area = np.cross(corners[:, b] - corners[:, a], corners[:, c] - corners[:, a])
+        twice_face = np.maximum(twice_face, np.sqrt(np.einsum('nc,nc->n', area, area)))
+    six_volume = np.abs(np.einsum('nc,nc->n', area, corners[:, 3] - corners[:, 0]))   # area: of the face 0, 1, 2
+    return six_volume / twice_face
+
+
+def _curved_edge_normals(mesh, edges, points) -> np.ndarray:
+    """(k, 2) normals (either sign, not normalised) of the P2 edges at points (k, 2) on them: x(t) = first + t linear +
+    t^2 quadratic, t by Gauss-Newton from the chord's foot."""
+    first, second = mesh.points[mesh.edges[edges, 0]], mesh.points[mesh.edges[edges, 1]]
+    middle = mesh.midside_points[edges]
+    linear, quadratic = 4.0 * middle - 3.0 * first - second, 2.0 * (first + second) - 4.0 * middle
+    chord = second - first
+    t = np.einsum('kc,kc->k', points - first, chord) / np.einsum('kc,kc->k', chord, chord)
+    for _ in range(_FOOT_ITERATIONS):
+        t = np.clip(t, 0.0, 1.0)[:, None]
+        tangent = linear + 2.0 * t * quadratic
+        rest = points - first - t * (linear + t * quadratic)
+        t = t[:, 0] + np.einsum('kc,kc->k', rest, tangent) / np.einsum('kc,kc->k', tangent, tangent)
+    tangent = linear + 2.0 * np.clip(t, 0.0, 1.0)[:, None] * quadratic
+    return np.column_stack([tangent[:, 1], -tangent[:, 0]])
+
+
+def _curved_face_normals(mesh, element, local, points):
+    """(k, 3) normals (either sign, not normalised) of the P2 faces `local` (fem.elements3d.LOCAL_FACES) of tetrahedra
+    `element` at points (k, 3) on them: x(w) = sum w_i (2 w_i - 1) P_i + 4 sum w_i w_j M_ij, the barycentric w by
+    Gauss-Newton from the straight face's foot; None without mid-edge nodes (straight faces)."""
+    if mesh.edge_midpoints is None:
+        return None
+    nodes, middles = _face_nodes(mesh, element, local)   # (k, 3, 3) corners, mid-edge nodes (0, 1), (0, 2), (1, 2)
+
+    def foot(first, second, rest):
+        """Least-squares (a, b) of rest = a first + b second."""
+        ff, fs, ss = (np.einsum('kc,kc->k', a, b) for a, b in ((first, first), (first, second), (second, second)))
+        fr, sr = np.einsum('kc,kc->k', first, rest), np.einsum('kc,kc->k', second, rest)
+        determinant = ff * ss - fs * fs
+        return np.column_stack([(ss * fr - fs * sr) / determinant, (ff * sr - fs * fr) / determinant])
+
+    def tangents(w):
+        """dx/dw_1 and dx/dw_2 at w_0 = 1 - w_1 - w_2."""
+        partial = (4.0 * w - 1.0)[:, :, None] * nodes
+        for index, (a, b) in enumerate(_FACE_PAIRS):
+            partial[:, a] += 4.0 * w[:, b, None] * middles[:, index]
+            partial[:, b] += 4.0 * w[:, a, None] * middles[:, index]
+        return partial[:, 1] - partial[:, 0], partial[:, 2] - partial[:, 0]
+
+    def barycentric(pair):
+        w = np.maximum(np.column_stack([1.0 - pair.sum(axis=1), pair]), 0.0)
+        return w / w.sum(axis=1, keepdims=True)
+
+    w = barycentric(foot(nodes[:, 1] - nodes[:, 0], nodes[:, 2] - nodes[:, 0], points - nodes[:, 0]))
+    for _ in range(_FOOT_ITERATIONS):
+        first, second = tangents(w)
+        w = barycentric(w[:, 1:] + foot(first, second, points - _face_map(w, nodes, middles)))
+    return np.cross(*tangents(w))
+
+
+_FACE_PAIRS = ((0, 1), (0, 2), (1, 2))   # corner pairs of a face's mid-edge nodes
+
+
+def _face_nodes(mesh, element, local) -> tuple:
+    """(corners (k, 3, 3), mid-edge nodes (k, 3, 3) per _FACE_PAIRS or None) of the faces `local` of tetrahedra."""
+    from ...fem.elements3d import LOCAL_EDGES, LOCAL_FACES
+    local_nodes = np.asarray(LOCAL_FACES, dtype=np.int64)[local]
+    corners = mesh.points[np.take_along_axis(np.asarray(mesh.tets[element], dtype=np.int64), local_nodes, axis=1)]
+    if mesh.edge_midpoints is None:
+        return corners, None
+    slots = np.full((4, 4), -1, dtype=np.int64)   # local node pair -> local edge
+    for index, (a, b) in enumerate(LOCAL_EDGES):
+        slots[a, b] = slots[b, a] = index
+    edges = np.column_stack([mesh.element_edges[element, slots[local_nodes[:, a], local_nodes[:, b]]]
+                             for a, b in _FACE_PAIRS]).astype(np.int64)
+    return corners, mesh.edge_midpoints[edges]
+
+
+def _face_map(w, corners, middles) -> np.ndarray:
+    """(k, 3) points of the P2 faces at barycentric w (k, 3): sum w_i (2 w_i - 1) P_i + 4 w_i w_j M_ij."""
+    point = np.einsum('nk,nkc->nc', w * (2.0 * w - 1.0), corners)
+    for index, (a, b) in enumerate(_FACE_PAIRS):
+        point += (4.0 * w[:, a] * w[:, b])[:, None] * middles[:, index]
+    return point
+
+
 # ---- surface sampling ----
 def _edge_points(mesh, edges, rng) -> tuple:
     """(points (n, 2), unit normals (n, 2), either sign) at uniform parameters on mesh edges, on the P2 edge (the
@@ -828,24 +953,13 @@ def _edge_points(mesh, edges, rng) -> tuple:
 def _face_points(mesh, faces, element, rng) -> tuple:
     """(points (n, 3), unit normals (n, 3) of the straight face, either sign) uniform on mesh faces (barycentric
     square-root rule) of the elements holding them, on the P2 face map when the mesh has mid-edge nodes."""
-    from ...fem.elements3d import LOCAL_EDGES, LOCAL_FACES
     count = len(faces)
     local = np.argmax(np.asarray(mesh.element_faces[element], dtype=np.int64) == faces[:, None], axis=1)
-    local_nodes = np.asarray(LOCAL_FACES, dtype=np.int64)[local]                      # (n, 3)
-    nodes = np.take_along_axis(np.asarray(mesh.tets[element], dtype=np.int64), local_nodes, axis=1)
-    corners = mesh.points[nodes]                                                     # (n, 3, 3)
+    corners, middles = _face_nodes(mesh, element, local)
     draw = rng.random((count, 2))
     root = np.sqrt(draw[:, 0])
     weights = np.column_stack([1.0 - root, root * (1.0 - draw[:, 1]), root * draw[:, 1]])
-    point = np.einsum('nk,nkc->nc', weights, corners)
-    if mesh.edge_midpoints is not None:   # P2 face: sum w_i (2 w_i - 1) P_i + 4 w_i w_j M_ij
-        slots = np.full((4, 4), -1, dtype=np.int64)   # local node pair -> local edge
-        for index, (a, b) in enumerate(LOCAL_EDGES):
-            slots[a, b] = slots[b, a] = index
-        point = np.einsum('nk,nkc->nc', weights * (2.0 * weights - 1.0), corners)
-        for a, b in ((0, 1), (0, 2), (1, 2)):
-            slot = slots[local_nodes[:, a], local_nodes[:, b]]
-            edges = np.asarray(mesh.element_edges[element, slot], dtype=np.int64)
-            point += (4.0 * weights[:, a] * weights[:, b])[:, None] * mesh.edge_midpoints[edges]
+    point = (np.einsum('nk,nkc->nc', weights, corners) if middles is None
+             else _face_map(weights, corners, middles))
     normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     return point, normal / np.linalg.norm(normal, axis=1, keepdims=True)
