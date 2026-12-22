@@ -46,8 +46,8 @@ and right-point work from its mapped curl matrix (_layer_curl); source-free line
 layer is lifted as in AC 3D: the held potential A0 (about the layer centre) on the inner-region dofs, the layer reading
 x - g (_layer_values, g = _layer_lift at the committed time), the load int_inner curl W . H0 - the natural-face part +
 (K + M)_layer g (_infinite_background) and the boundary work of the lift in the bookkeeping. Periodic / sector
-conditions (NedelecMagnetics3D.add_periodic_condition, Nedelec degree 1): the solve's unknowns are the tie classes'
-roots (MasterSlaveReduction P: operators P^T K P through _reduced, free-set vectors P^T through _solve_vector,
+conditions (NedelecMagnetics3D.add_periodic_condition; degree 2: _tie_classes): the solve's unknowns are the tie
+classes' roots (MasterSlaveReduction P: operators P^T K P through _reduced, free-set vectors P^T through _solve_vector,
 states P y through _prolong; _n_unknowns the reduced count), cached operators included; a layer must stretch alike
 across the cut (InfiniteElementMap.check_symmetry), a moving region on a cut must move alike on both sides
 (motion3d.refuse_unrepeated_motion), no external field. Energies, losses and coils count every copy
@@ -1067,15 +1067,54 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._host_dirty = True
 
     def add_periodic_condition(self, condition) -> None:
-        """NedelecMagnetics3D.add_periodic_condition (Nedelec degree 1, before coils and conductors; beside an
-        infinite-element layer its stretch must repeat across the cut): the step operator, loads, ports and Newton
-        state run on the class roots (x_free = P y). Refused beside external fields (a uniform field is no periodic
-        image of itself); a moving conductor reaching a cut is checked at the build (motion3d)."""
+        """NedelecMagnetics3D.add_periodic_condition (before coils and conductors; beside an infinite-element layer its
+        stretch must repeat across the cut): the step operator, loads, ports and Newton state run on the class roots
+        (x_free = P y). Degree 2: the same edge pairs with two dofs each plus the 2 x 2 ties of the cut faces' own dofs
+        (_tie_classes); an interior thin layer beside it is refused at the build. Refused beside external fields (a
+        uniform field is no periodic image of itself); a moving conductor reaching a cut is checked at the build
+        (motion3d)."""
         if self.external_fields:
             raise ValueError(f"{self._label()}: periodic condition {condition.name!r} cannot join the external fields "
                              f"{', '.join(item.name for item in self.external_fields)} (they hold the cut faces; a "
                              'uniform field is no periodic image of itself)')
-        super().add_periodic_condition(condition)
+        if self.order == 1:
+            super().add_periodic_condition(condition)
+            return
+        if self.dofs.copy_origin is not None:
+            raise ValueError(f'{self._label()}: add the periodic condition {condition.name!r} before the first build '
+                             '(the dof map is split there)')
+        # the base class pairs the edges (_periodic_pairs, _periodic_conditions: mesh edges at either degree), checks
+        # and counts the condition on the degree-1 map; _tie_classes expands the pairs to this map
+        order, dofs = self.order, self.dofs
+        self.order, self.dofs = 1, self.edge_map
+        try:
+            super().add_periodic_condition(condition)
+        finally:
+            self.order, self.dofs = order, dofs
+        self._periodic = self._tie_classes()
+
+    def _tie_classes(self):
+        """PeriodicConstraints of the periodic / sector conditions on self.dofs (no condition: no ties), originals
+        only (a rotor's surface copies are attached per position): the edge pairs of _periodic_pairs; degree 2: each
+        pair's two dofs and, attached, the cut faces' dofs by the 2 x 2 matrix of the image's node order
+        (fem.periodic_constraints.nedelec_degree_2_ties)."""
+        from ...fem.periodic_constraints import PeriodicConstraints, nedelec_degree_2_ties
+        n_dofs = self.dofs.n_dofs
+        if not self._periodic_pairs:
+            empty = np.zeros(0, dtype=np.int64)
+            return PeriodicConstraints(n_dofs, empty, empty, np.zeros(0), label=self._label)
+        if self.order == 1:
+            return PeriodicConstraints(n_dofs, *(np.concatenate(parts) for parts in zip(*self._periodic_pairs)),
+                                       label=self._label)
+        edge_ties, face_ties = zip(*(nedelec_degree_2_ties(
+            self.domain.mesh, self._side_faces[condition.source_face],
+            np.concatenate([self._side_faces[face] for face in condition.destination_faces]), pairs, condition.sign,
+            f'{self._label()} periodic condition {condition.name!r}')
+            for (condition, _, _), pairs in zip(self._periodic_conditions, self._periodic_pairs)))
+        classes = PeriodicConstraints(n_dofs, *(np.concatenate(parts) for parts in zip(*edge_ties)), label=self._label)
+        destination, source, sign, second = zip(*face_ties)
+        return classes.attached(np.concatenate(destination), np.concatenate(source), np.concatenate(sign),
+                                [np.concatenate(parts) for parts in zip(*second)])
 
     def add_coil(self, name, mask, axis, turns, amplitude=1.0, waveform='constant', frequency=0.0, phase=0.0,
                  fill_factor=1.0, drive='current', path=None, winding='uniform', strands=1, strand_diameter=0.0,
@@ -2033,6 +2072,11 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         dofs along interior sheets; _bind_surfaces), their blocks a pattern group each after the nonlinear chunks."""
         if self._sliding is not None:   # first: the dof split and the coils' moved drive fields
             self._bind_sliding()
+        interior = any(term.interior is not None for term in self._surface_terms)
+        if interior and self.order == 2 and self._periodic is not None:
+            # _split_sheets re-ties and checks the split map by mesh edges (= dofs at degree 1 only)
+            raise ValueError(f"{self._label()}: interior thin layers beside a periodic / sector condition need "
+                             "discretization 'linear' (the sheet's dof split keeps no degree-2 ties)")
         self._check_coil_terminals()
         sheet_groups = []   # interior sheet trace dofs: the pattern couples their two sides
         if self._surface_terms:
@@ -2258,7 +2302,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         backward-Euler steps after a start or circuit corner, _recurring_operator); each coil once: its drive field
         moved off the other side (drive_off_side) and its load on the split map."""
         from ...fem.interface_layers import split_dof_map_3d
-        from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints
+        from ...fem.periodic_constraints import MATCH_TOLERANCE
         sliding, label, mesh = self._sliding, self._label(), self.domain.mesh
         own = f"{label}: sliding interface '{sliding.name}'"
         if self._surface_terms:
@@ -2290,9 +2334,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             split = sliding.bind(mesh, solved, self.order, self.dofs.n_dofs, sector, tolerance, label)
             self.dofs = split_dof_map_3d(self.dofs, split)
             self._split_done = True   # the map holds copies now (no second split)
-            pairs = ([np.concatenate(parts) for parts in zip(*self._periodic_pairs)] if self._periodic_pairs
-                     else [np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros(0)])
-            self._slide_base = PeriodicConstraints(self.dofs.n_dofs, *pairs, label=self._label)
+            self._slide_base = self._tie_classes()
             if self._periodic is not None:
                 self._periodic = self._slide_base
             if self._infinite is not None:

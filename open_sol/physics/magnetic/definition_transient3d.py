@@ -628,9 +628,17 @@ def _surface_conflicts(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_thin_layer_3d(vctx, physics_spec, feature_spec, values):
-    """definition_ac3d's interior-sheet conflicts plus _surface_conflicts."""
-    return (_validate_thin_layer(vctx, physics_spec, feature_spec, values)
-            + _surface_conflicts(vctx, physics_spec, feature_spec, values))
+    """definition_ac3d's interior-sheet conflicts plus _surface_conflicts; an interior sheet (selected objects) beside a
+    periodic_condition on quadratic elements (the build refuses it: its dof split keeps no degree-2 ties)."""
+    issues = (_validate_thin_layer(vctx, physics_spec, feature_spec, values)
+              + _surface_conflicts(vctx, physics_spec, feature_spec, values))
+    settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
+    if (settings.get('discretization', 'quadratic') != 'linear' and _enabled(physics_spec, PERIODIC_FEATURE)
+            and any(name not in FACES_3D for name in (feature_spec.selection or ()))):
+        issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                            'an interior thin layer beside a periodic_condition needs linear elements '
+                            "(discretization 'linear')"))
+    return issues
 
 
 _THIN_LAYER_DESCRIPTION = (
@@ -1109,7 +1117,9 @@ def _memory_estimate(settings_values, mesh, context):
                  (3 * externals + 2) * FLOAT64_BYTES * dofs),
                 ('infinite-element layer gauge matrix (float64 CSR, an upper figure)',
                  FLOAT64_CSR_ENTRY_BYTES * entries))
-    if _enabled(context.physics_spec, PERIODIC_FEATURE):   # union-find classes, P (one entry per dof), P^T K P
+    # union-find classes, P (one entry per dof; quadratic: a second one in part of the cut faces' rows, not counted),
+    # P^T K P
+    if _enabled(context.physics_spec, PERIODIC_FEATURE):
         built_items += (('periodic tie map: classes, P and the reduced operator with its slot map (host)',
                          _TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
                          + (FLOAT64_CSR_ENTRY_BYTES + INT64_BYTES) * entries),)
@@ -1536,7 +1546,7 @@ _PHYSICS_DESCRIPTION = (
     'the scheme). Outer faces default to magnetic insulation; symmetry (n x H = 0) '
     'and antisymmetry (n x A = 0) faces are model mirror planes (energies, coils and conductors unfolded; parity '
     "sectors are refused), and so are other physics' mirror planes, with the parity of this physics' face kind there. "
-    'Periodic / antiperiodic conditions (periodic_condition, linear elements) tie opposite faces or sector cuts, '
+    'Periodic / antiperiodic conditions (periodic_condition) tie opposite faces or sector cuts, '
     'beside infinite elements too; totals count every copy. '
     'One real symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu '
     'backend with nvmath-python, else host SuperLU; LU with moving conductors). Moving conductors (moving_conductor): '

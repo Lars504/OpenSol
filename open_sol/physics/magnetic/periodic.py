@@ -20,7 +20,7 @@ __all__ = ('PERIODIC_FEATURE', 'PERIODICITIES', 'PeriodicCondition', 'apply_peri
            'h_periodic_feature_type', 'periodic_condition', 'periodic_faces', 'periodic_feature_type',
            'periodic_mesh_axes', 'spec_window', 'validation_conditions')
 
-_NEDELEC_TYPES = ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')   # vector-potential types: degree 1 only
+_LINEAR_ONLY_TYPES = ('magnetic_fields_ac_3d',)   # Nedelec types whose ties are degree 1 only (transient 3D: 1 and 2)
 
 _DESCRIPTION = (
     'Periodic or antiperiodic continuation across a pair of outer faces: the potential on the selected (destination) '
@@ -42,12 +42,12 @@ _SUMMARY = ('Repeats the field of one domain edge on another, unchanged or rever
 
 
 def _condition_issues(vctx, physics_spec, condition, path):
-    """Nedelec (vector potential) elements tie edge dofs by +-1 at degree 1 only."""
+    """magnetic_fields_ac_3d ties Nedelec edge dofs by +-1 at degree 1 only."""
     settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
-    if physics_spec.type in _NEDELEC_TYPES and settings.get('discretization', 'quadratic') != 'linear':
-        return [Issue('error', path, "a periodic condition on Nedelec (vector potential) elements needs "
-                                     "discretization 'linear': degree-2 face dofs of a rotated side map by "
-                                     '2 x 2 blocks, not by +-1 ties')]
+    if physics_spec.type in _LINEAR_ONLY_TYPES and settings.get('discretization', 'quadratic') != 'linear':
+        return [Issue('error', path, f"a periodic condition in {physics_spec.type} needs discretization 'linear': "
+                                     'its ties are +-1 edge identifications (degree-2 face dofs of a rotated side map '
+                                     'by 2 x 2 blocks)')]
     return []
 
 

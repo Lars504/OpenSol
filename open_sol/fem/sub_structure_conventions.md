@@ -422,7 +422,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Matching never guesses: an image farther than MATCH_TOLERANCE x the longest window side, two images on one point, or
   a destination point that is no image raises. Nedelec-1 pairs also need the two faces triangulated as images (Kuhn
   boxes: a quarter turn about z with equal x / y cells or a translation pair; a half turn of a face onto itself does
-  not, its diagonals flip). Periodic conditions do not map degree-2 Nedelec face dofs (callers refuse).
+  not, its diagonals flip). Degree-2 pairs are derived from the degree-1 ones (`nedelec_degree_2_ties`: edge ties
+  for the constructor, face ties for `attached`; of a half turn of a boundary onto itself one face of each pair); a
+  face that is its own image (it straddles the axis) raises. Its callers: the transient 3D A type; the others refuse
+  degree 2.
   `nedelec_edge_pairs` takes
   triangle meshes too (2D Whitney edges); a uniform field held beside tied faces is judged by `uniform_image_misfit`
   (sign R v = v), the one rule of its callers.
@@ -430,7 +433,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   sliding interface's per-position ties): destinations must be untied, distinct and no source; the result keeps no
   reduction (each position builds its own P and slot map). `second` adds one more term per destination, for the 2 x 2
   tie of a face's two degree-2 Nedelec dofs under a node permutation (`nedelec_face_ties`: entries 0 / +-1; one row
-  has two entries unless the face's highest node maps to the image's highest): those dofs must stay free, and code
+  has two entries unless the face's highest node maps to the image's highest): such a dof and its sources must be
+  free together or all held at 0. `attached` may be applied again on top (cut faces below, a rotor position above),
+  but a tie that ends on a two-term row raises (one second term per row holds no chain). `restricted` refuses second
+  terms. Code
   reading `column` / `sign` directly misses them (use restrict, restrict_absolute, prolong, prolongation).
 - `prism_layers.polar_prism_mesh` (= `polar_footprint` + `arrow_prism_mesh`) splits prisms by per-prism keys from
   edge arrows (inner -> outer, angle k -> k + 1, box node -> box corner), not by global node order: the global min-key

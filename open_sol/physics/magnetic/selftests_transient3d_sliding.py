@@ -14,7 +14,11 @@ rotor position).
 - Quadratic elements on a coarser slab (16 cells): the same rotor and ring after two steps against one solve of the
   un-split mesh (no sliding interface) with the magnetisation turned by the rotor angle: the stator B and the rotor B
   turned to the lab agree to round-off only if every edge and face dof tie is right (across the angular numbering's
-  wrap the turn reverses edges and permutes face nodes); torque, tie work and balance as above.
+  wrap the turn reverses edges and permutes face nodes); torque, tie work and balance as above. Its 180 deg
+  antiperiodic half model, the nodes numbered at random (every face permutation, on the cut too), gives the same B,
+  energy and torque.
+- The quadratic half model's composed ties alone (sector cut + rotor position, no solve): the dofs of an antiperiodic
+  linear A, turned into the rotor frame on the rotor, satisfy them at positions before, across and beyond the cut.
 - The same rotor and ring with motion 'dynamic' (a pendulum J theta'' = -A sin theta from 45 deg at rest): the field's
   mesh position within half a pitch of the integrated angle, each step's speed change against the closed-form torque
   near the integrated angle, the swing towards 0 and the field balance.
@@ -60,6 +64,8 @@ _STATIC_WORK = 1e-6                     # |mechanical_energy| / energy of the lo
 _QUADRATIC_RADII = tuple(value * _MM for value in (0.0, 10.0, 14.0, 18.0, 22.0, 25.0))
 _QUADRATIC_SEGMENTS = 16
 _UNSPLIT_TOLERANCE = 1e-7               # re-tied against un-split B: one discrete problem, two direct solves
+_TIE_POSITIONS = (1, 5, 7, 8, 13)       # of 2 x 8: wrapped faces from 1 on, 8 = one whole sector (sign -1)
+_TIE_TOLERANCE = 1e-12                  # x the largest dof: exactly represented fields, rotated coordinates
 _INERTIA = 3e-6                         # kg m^2: the pendulum swings ~3 pitches in _STEPS steps from 45 deg
 # machine outputs: 24 cells (three coils 8 cells = 120 deg apart, sides 6 cells = 90 deg apart), three segments per step
 _MACHINE_SEGMENTS = 24
@@ -278,8 +284,60 @@ def _check_quadratic(_):
     expected = amplitude * (math.cos(angles[1]) - math.cos(angles[0]))   # int T dtheta
     checks.add_error('tie_work', abs(work - expected) / abs(expected), _WORK_TOLERANCE, work=work, expected=expected)
     checks.add_error('balance', abs(scalars['energy_balance_error']) / abs(scalars['energy']), _BALANCE_TOLERANCE)
+    half_mesh = _quadratic_half_mesh()
+    half_records = _run(_physics(half_mesh, _properties(half_mesh, ring=True), half=True,
+                                 segments=_QUADRATIC_SEGMENTS, initial_angle=45.0, gauge_window=mesh,
+                                 speed=60.0 / (_QUADRATIC_SEGMENTS * _STEP), discretization='quadratic'), steps=2)
+    image = _match(half_mesh.centroids(), centroids)
+    half_flux, half_scalars = half_records[-1]
+    checks.add_error('half_model_field', float(np.abs(half_flux - flux[image]).max()) / scale, _UNSPLIT_TOLERANCE)
+    for name in ('energy', 'rotor_torque'):
+        checks.add_relative(f'half_model_{name}', half_scalars[name], scalars[name], _UNSPLIT_TOLERANCE)
+    checks.add_error('half_model_tie_work', abs(half_scalars['mechanical_energy'] - scalars['mechanical_energy'])
+                     / abs(scalars['energy']), _UNSPLIT_TOLERANCE)
+    checks.add_error('half_model_balance', abs(half_scalars['energy_balance_error']) / abs(scalars['energy']),
+                     _BALANCE_TOLERANCE)
     return checks.result(torque_amplitude=amplitude, torques=[values['rotor_torque'] for _, values in records],
-                         elements=int(mesh.n_elements))
+                         elements=[int(mesh.n_elements), int(half_mesh.n_elements)])
+
+
+def _quadratic_half_mesh():
+    from ...fem.prism_layers import polar_prism_mesh
+    from ...fem.selftests_periodic_constraints import renumbered_mesh
+    return renumbered_mesh(polar_prism_mesh(_QUADRATIC_RADII, _QUADRATIC_SEGMENTS, (0.0, _HEIGHT),
+                                            cells=_QUADRATIC_SEGMENTS // 2), 5)
+
+
+def _check_sector_ties(_):
+    """The composed ties of the quadratic half model at _TIE_POSITIONS against interpolated fields (no solve)."""
+    from ...fem.dofs3d import nedelec_dofs_3d
+    from ...fem.periodic_constraints import SymmetryMap
+    from ...fem.selftests_periodic_constraints import linear_field_dofs, tie_error
+    mesh = _quadratic_half_mesh()
+    physics = _physics(mesh, _properties(mesh, ring=False), half=True, segments=_QUADRATIC_SEGMENTS,
+                       speed=60.0 / (_QUADRATIC_SEGMENTS * _STEP), discretization='quadratic')
+    physics._bind_sliding()
+    sliding, unsplit = physics._sliding, nedelec_dofs_3d(mesh, 2)
+    rotor_dofs = np.unique(physics.dofs.element_dofs[sliding.rotor])
+    # A(-x, -y, z) = -R_180 A(x): A_x, A_y even (constant + z), A_z odd (x, y)
+    constant = np.array([0.3, -1.1, 0.0])
+    matrix = np.array([[0.0, 0.0, 0.8], [0.0, 0.0, -0.5], [1.2, 0.7, 0.0]]) / _OUTER
+
+    def split_values(turn):   # A in axes turned by `turn`: R^T A(R x)
+        values = linear_field_dofs(unsplit, turn.T @ constant, turn.T @ matrix @ turn)
+        return np.concatenate([values, values[sliding.origins]])
+
+    checks = SubChecks()
+    stator = split_values(np.eye(3))
+    checks.add('period', sliding.period == _QUADRATIC_SEGMENTS, sliding.period)
+    for position in _TIE_POSITIONS:
+        values = stator.copy()
+        turn = SymmetryMap('rotation', angle=position * sliding.pitch, centre=(0.0, 0.0, 0.0), axis=2).matrix()
+        values[rotor_dofs] = split_values(turn)[rotor_dofs]
+        constraints = physics._slide_base.attached(*sliding.pairs(position, 'sliding self-test'))
+        error, second = tie_error(constraints, values)
+        checks.add_error(f'ties_at_{position}', error, _TIE_TOLERANCE, second_terms=second)
+    return checks.result(dofs=int(physics.dofs.n_dofs))
 
 
 def _check_drive_and_refusals(_):
@@ -541,8 +599,21 @@ TRANSIENT_3D_SLIDING_CASES = (
             f'({_UNSPLIT_TOLERANCE:g} of max |B|: every edge and face dof tie, also where the turn permutes the '
             f'nodes); the Maxwell-stress torque per step and the tie work of step 2 against the closed form with the '
             f'magnet\'s polygon area ({_TORQUE_TOLERANCE:g}, {_WORK_TOLERANCE:g}), the balance '
-            f'({_BALANCE_TOLERANCE:g}). Backward Euler, insulation on z, the outer cylinder an ideal iron boundary.'),
+            f'({_BALANCE_TOLERANCE:g}); a 180 deg antiperiodic half model with randomly numbered nodes gives the same '
+            f'B, energy, torque and tie work ({_UNSPLIT_TOLERANCE:g}; its gauge mass scaled to the full window\'s). '
+            'Backward Euler, insulation on z, the outer cylinder an ideal iron boundary.'),
         specs=lambda: {}, check=_check_quadratic, max_wall_time=60.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_sector_ties',
+        label='Magnetic fields transient 3D: composed quadratic ties of a rotor in an antiperiodic sector',
+        description=(
+            'CPU, scripted, no solve: the 180 deg antiperiodic half slab of the quadratic case, its nodes numbered at '
+            'random. The degree-2 dofs of an antiperiodic linear A (in rotor axes on the rotor) equal their values '
+            'composed from the tie class roots, sector cut and rotor position together, at the positions '
+            + ', '.join(str(value) for value in _TIE_POSITIONS) + f' of {_QUADRATIC_SEGMENTS} (within a sector: part '
+            f'of the surface wrapped with -1; beyond one: turned by a whole sector), {_TIE_TOLERANCE:g} of the '
+            'largest dof.'),
+        specs=lambda: {}, check=_check_sector_ties, max_wall_time=30.0),
     SelfTestCase(
         name='magnetic_transient_3d_sliding_dynamic',
         label='Magnetic fields transient 3D: dynamic sliding rotor swinging in a stator magnet field',

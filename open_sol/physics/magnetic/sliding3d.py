@@ -13,7 +13,9 @@ dofs are the image face's through the 2 x 2 matrix of its node order (fem.period
 entries 0 / +-1, the identity where the turn keeps the node order), so P_m has rows with two entries. A periodic /
 antiperiodic sector about the axis wraps the copies turned beyond the cut onto its start with the condition's sign, and
 each whole sector the rotor has turned multiplies by that sign: the position pattern repeats after N (full model), N_s
-(periodic sector of N_s segments) or 2 N_s (antiperiodic) segments.
+(periodic sector of N_s segments) or 2 N_s (antiperiodic) segments. The sector's own ties (start cut to end cut, stator
+and rotor side) are the base classes, the same at every position: a copy on a cut joins its stator edge's class; the
+faces of the cuts (degree 2: 2 x 2 ties too) are never surface faces, so no tie chains through a row with two entries.
 
 Frames: the rotor is the drawn mesh in its own frame (Lagrangian). Its eddy currents are J = -sigma dA'/dt of its own
 dofs (no v x B term), its magnets and windings move with it, its element fields, probes and Lorentz density are shown

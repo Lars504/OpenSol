@@ -1,8 +1,9 @@
 """Self-tests of fem.periodic_constraints (CPU, specs() empty, check({}) builds everything directly): the union-find
 classes with parities (chains, a class forced to zero, propagated fixed values, disagreeing values refused), the
 master-slave reduction P^T K P / P^T r / P y against explicit sparse products (real and complex, pattern reuse), the
-snapped quarter turn, and the Nedelec-1 edge pairing of a Kuhn box under a quarter turn about z and a translation
-(dof_dst = orientation x dof_src of exactly represented fields; a wrong shift refused). error = number of failed
+snapped quarter turn, the Nedelec-1 edge pairing of a Kuhn box under a quarter turn about z and a translation
+(dof_dst = orientation x dof_src of exactly represented fields; a wrong shift refused), and the degree-2 edge and face
+ties of that quarter turn on a randomly renumbered box (every node order of a face). error = number of failed
 sub-checks (tolerance 0), values in details."""
 import math
 
@@ -202,6 +203,70 @@ def _check_edge_pairs(checks):
         mesh, on_face, on_face, half_turn, tolerance, 'half turn'), 'triangulated differently')
 
 
+def renumbered_mesh(mesh, seed):
+    """The mesh with its nodes in random order: tied faces then meet in every node permutation."""
+    from .mesh3d import build_tetrahedron_mesh
+    order = np.random.default_rng(seed).permutation(mesh.n_points)
+    return build_tetrahedron_mesh(mesh.points[order], np.argsort(order)[mesh.tets], window=mesh.window)
+
+
+def linear_field_dofs(dofs, constant, matrix) -> np.ndarray:
+    """Degree-2 Nedelec dofs (unsplit map) of the field constant + matrix x, exact: the skew part lies in degree 1, the
+    symmetric part is the gradient of the P2 potential x . S x / 2."""
+    from .dofs3d import lagrange_dofs_3d, nedelec_degree_prolongation, nedelec_gradient_matrix
+    symmetric, skew = 0.5 * (matrix + matrix.T), 0.5 * (matrix - matrix.T)
+    points = lagrange_dofs_3d(dofs.mesh, 2).dof_points()
+    potential = 0.5 * np.einsum('nc,cd,nd->n', points, symmetric, points)
+    return (nedelec_degree_prolongation(dofs) @ _whitney(dofs.mesh, lambda at: constant + at @ skew.T)
+            + nedelec_gradient_matrix(dofs) @ potential)
+
+
+def tie_error(constraints, values) -> tuple:
+    """(relative misfit of the dof values against P x their class roots, second terms used) of all free dofs."""
+    fixed = constraints.propagate(np.full(constraints.n_dofs, np.nan))
+    free = np.flatnonzero(np.isnan(fixed))
+    reduction = constraints.reduction(free)
+    fixed[free] = reduction.prolong(reduction.masters(values[free]))
+    return _relative(fixed, values), 0 if reduction.second is None else int(reduction.second[0].size)
+
+
+def _check_degree_2_ties(checks):
+    """The quarter turn y_lo -> x_lo on a renumbered box: linear fields E(R x) = sign R E(x) satisfy the edge and face
+    ties; held rows, a chain through a two-term row."""
+    from .dofs3d import nedelec_dofs_3d
+    from .mesh3d import window_faces
+    from .periodic_constraints import PeriodicConstraints, SymmetryMap, nedelec_degree_2_ties, nedelec_edge_pairs
+    mesh = renumbered_mesh(_box_mesh(), _SEED)
+    dofs = nedelec_dofs_3d(mesh, 2)
+    quarter = SymmetryMap('rotation', angle=0.5 * math.pi, centre=(0.0, 0.0, 0.0), axis=2)
+    destination, source, orientation = nedelec_edge_pairs(mesh, _plane_edges(mesh, 1, 0.0), _plane_edges(mesh, 0, 0.0),
+                                                          quarter, 1e-7 * _BOX_SIDE, 'quarter turn')
+    # M R = +- R M: the periodic field of _check_edge_pairs, a traceless symmetric in-plane M turns into -M
+    fields = {1.0: [[0.7, -1.3, 0.0], [1.3, 0.7, 0.0], [0.0, 0.0, -0.4]],
+              -1.0: [[0.7, -1.3, 0.0], [-1.3, -0.7, 0.0], [0.0, 0.0, 0.0]]}
+    for sign, matrix in fields.items():
+        edge_ties, face_ties = nedelec_degree_2_ties(
+            mesh, window_faces(mesh, 'y_lo'), window_faces(mesh, 'x_lo'), (destination, source, sign * orientation),
+            sign, 'quarter turn')
+        constraints = PeriodicConstraints(dofs.n_dofs, *edge_ties).attached(*face_ties)
+        error, second = tie_error(constraints, linear_field_dofs(dofs, np.zeros(3), np.array(matrix)))
+        name = 'periodic' if sign > 0.0 else 'antiperiodic'
+        checks.add_error(f'degree_2_{name}_ties', error, _EDGE_TOLERANCE)
+        checks.add(f'degree_2_{name}_second_terms', second > 0, second)
+    held = np.full(dofs.n_dofs, np.nan)
+    held[np.concatenate(face_ties[:2])] = 0.0   # whole faces at 0: their rows drop out
+    value = constraints.propagate(held)
+    checks.add('held_faces_drop_out', constraints.reduction(np.flatnonzero(np.isnan(value))).second is None)
+    row = face_ties[3][0][:1]
+    held[:] = np.nan
+    held[row] = 0.0
+    value = constraints.propagate(held)
+    _raises(checks, 'half_held_face_refused', lambda: constraints.reduction(np.flatnonzero(np.isnan(value))),
+            'tied to two others')
+    fresh = np.setdiff1d(np.arange(dofs.n_dofs), constraints.tied)[:1]
+    _raises(checks, 'chained_tie_refused', lambda: constraints.attached(fresh, row, 1.0), 'chain')
+
+
 def _check_periodic_constraints(_):
     checks = SubChecks()
     _check_classes(checks)
@@ -209,13 +274,14 @@ def _check_periodic_constraints(_):
     _check_reduction(checks)
     _check_symmetry_map(checks)
     _check_edge_pairs(checks)
+    _check_degree_2_ties(checks)
     return checks.result()
 
 
 PERIODIC_CONSTRAINTS_SELFTEST_CASES = (
     SelfTestCase(
         name='fem_periodic_constraints',
-        label='FEM periodic constraints: classes, master-slave reduction, edge pairing',
+        label='FEM periodic constraints: classes, master-slave reduction, edge and face pairing',
         description=(
             'CPU checks of fem.periodic_constraints: a chain x1 = x0, x2 = -x1 and a loop forcing x4 = -x3 = -x4 '
             '(zero class), propagated fixed values, prolongation satisfying every pair; refused: disagreeing fixed '
@@ -229,7 +295,10 @@ PERIODIC_CONSTRAINTS_SELFTEST_CASES = (
             f'{_BOX_CELLS} x {_BOX_CELLS} x 2 Kuhn box: a quarter turn about z (y_lo onto x_lo) of E = M x with M '
             'commuting with the rotation, and a translation (x_lo onto x_hi) of a constant E: dof_dst = orientation x '
             f'dof_src ({_EDGE_TOLERANCE:g}); refused: a half shift, a half turn of y_lo onto itself (the Kuhn diagonals '
-            'have no image edge). error = number of failed sub-checks, tolerance 0.'),
+            'have no image edge). Degree 2 on the box with randomly numbered nodes: a periodic and an antiperiodic '
+            f'linear field satisfy the edge and 2 x 2 face ties of the quarter turn ({_EDGE_TOLERANCE:g}); faces held '
+            'whole drop out; refused: a half-held face, a tie chained through a two-term row. error = number of failed '
+            'sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_periodic_constraints,
         max_wall_time=60.0),

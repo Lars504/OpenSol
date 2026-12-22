@@ -5,7 +5,8 @@ master-slave elimination x = P x_r: PeriodicConstraints ties every dof to +-1 x 
 pair: periodic +1, antiperiodic -1; a class forced to x = -x is zero), propagates fixed values through the classes,
 restricts them to a subset numbering (an assembly's active dofs) and gives the MasterSlaveReduction of a free set
 (pattern-stable P^T K P, P^T r, P y, the column of a dof); nedelec_face_ties: the 2 x 2 tie of a face's two degree-2
-Nedelec dofs under a map, whose rows with two entries go to `attached` as second terms; electrode_pairs: +1 ties of
+Nedelec dofs under a map, whose rows with two entries go to `attached` as second terms; nedelec_degree_2_ties: the
+degree-2 ties (edge pairs, face ties) of two boundaries from their degree-1 edge pairs; electrode_pairs: +1 ties of
 equipotential electrodes (floating conductors); uniform_image_misfit: whether a uniform field is its own image. Host
 numpy, scipy inside functions."""
 # P has one entry +-1 per row (every free dof stands for its class root), so P^T K P is a scatter of K's entries onto
@@ -198,6 +199,53 @@ def nedelec_face_ties(images) -> tuple:
     return np.where(direct, own, last), np.where(direct, parity, -parity), direct & (last < 2), last, -parity
 
 
+def nedelec_degree_2_ties(mesh, source_faces, destination_faces, edge_pairs, sign, label) -> tuple:
+    """Degree-2 Nedelec ties (dofs numbered by fem.dofs3d) of a field mapped as E(T x) = sign R E(x) between two tied
+    boundaries, from their degree-1 pairs edge_pairs = (destination edges, source edges, orientation x sign)
+    (nedelec_edge_pairs): (edge ties, face ties). Edge ties: (destination, source, +-1) pairs for PeriodicConstraints (a
+    reversed image swaps the edge's two dofs, L_lo W and L_hi W, x -1). Face ties: (dofs, image dofs, +-1, second terms)
+    for PeriodicConstraints.attached: each SOURCE face's two dofs by those of its image face (nedelec_face_ties; that
+    way round no 2 x 2 matrix is inverted); of a boundary mapped onto itself (a half turn) one face of each pair.
+    ValueError when a source face has no image face, a face is its own image or a self map does not return after two
+    turns."""
+    from .mesh3d import _unique_rows
+    destination_edges, source_edges, relative = (np.asarray(part) for part in edge_pairs)
+    source_faces = np.unique(np.asarray(source_faces, dtype=np.int64))
+    destination_faces = np.unique(np.asarray(destination_faces, dtype=np.int64))
+    pair = np.array([[0, 1]], dtype=np.int64)
+    forward = relative * float(sign) > 0.0
+    slots = np.where(forward[:, None], pair, pair[:, ::-1])
+    edge_ties = ((2 * destination_edges[:, None] + pair).ravel(), (2 * source_edges[:, None] + slots).ravel(),
+                 np.repeat(relative, 2))
+    ends = mesh.edges[destination_edges].astype(np.int64)
+    image_of = np.full(mesh.n_points, -1, dtype=np.int64)
+    image_of[mesh.edges[source_edges]] = np.where(forward[:, None], ends, ends[:, ::-1])
+    images = image_of[mesh.faces[source_faces]]   # image nodes of the ascending nodes (every node ends a paired edge)
+    rows = np.concatenate([mesh.faces[destination_faces].astype(np.int64), np.sort(images, axis=1)])
+    _, row_id = _unique_rows(rows)
+    face_at = np.full(len(rows), -1, dtype=np.int64)
+    face_at[row_id[:destination_faces.size]] = destination_faces
+    image_faces = face_at[row_id[destination_faces.size:]]
+    if ((image_faces < 0).any() or np.unique(image_faces).size != image_faces.size
+            or image_faces.size != destination_faces.size):
+        raise ValueError(f'{label}: the source boundary faces do not map one to one onto the destination faces: the '
+                         'two boundaries are triangulated differently')
+    if (image_faces == source_faces).any():
+        raise ValueError(f'{label}: {int((image_faces == source_faces).sum())} boundary faces are their own image '
+                         "(they straddle the rotation axis), which ties a face's degree-2 dofs to each other: mesh a "
+                         'line of edges along the axis, or use linear elements')
+    position = np.minimum(np.searchsorted(source_faces, image_faces), max(source_faces.size - 1, 0))
+    mutual = source_faces[position] == image_faces   # images that are source faces too: a boundary onto itself
+    if (image_faces[position[mutual]] != source_faces[mutual]).any():
+        raise ValueError(f'{label}: a boundary mapped onto itself must return after two turns (a half turn)')
+    keep = ~mutual | (source_faces < image_faces)
+    first, base = (2 * (mesh.n_edges + faces[keep])[:, None] for faces in (source_faces, image_faces))
+    own, own_sign, two, other, other_sign = nedelec_face_ties(images[keep])
+    dofs = first + pair
+    return edge_ties, (dofs.ravel(), (base + own).ravel(), float(sign) * own_sign.ravel(),
+                       (dofs[two], (base + other)[two], float(sign) * other_sign[two]))
+
+
 class PeriodicConstraints:
     """Classes of dofs tied by pairs x_dst = sign x_src (union-find with parities, built once per pair set): every tied
     dof = sign_of x its class root; a class whose pairs force x = -x (an antiperiodic dof on a rotation axis, a corner
@@ -297,6 +345,11 @@ class PeriodicConstraints:
         held = np.isfinite(class_value)
         members = tied[order][held]
         value[members] = self.sign_of[order][held] * class_value[held]
+        if self._second is not None:   # a row held by its class (its first term) needs a second term of 0
+            rows, others, _ = self._second
+            if (np.isfinite(value[rows]) & (np.abs(value[others]) > tolerance)).any():
+                raise ValueError(f'{self.label()}: a dof tied to two others (a degree-2 Nedelec face dof) is held '
+                                 'beside a non-zero held value: only zero values can be held there')
         return value
 
     def restricted(self, ids) -> 'PeriodicConstraints':
@@ -330,8 +383,10 @@ class PeriodicConstraints:
         union-find pass: a per-position re-tie, e.g. the rotor-side copies of a sliding interface onto stator edges,
         physics/magnetic/sliding3d). Each destination must be untied here, given once and no source; the new object
         starts without a kept reduction. second: (dst, src, weight) of further terms x_dst += weight x_src, at most one
-        per destination (nedelec_face_ties); those dofs and their sources must stay free (reduction raises
-        otherwise)."""
+        per destination (nedelec_face_ties); such a dof and its sources are free together or all held at 0
+        (reduction raises otherwise). These constraints may hold second terms already (the face ties of a sector cut
+        below the per-position ties of a rotor): kept, but no new tie may end on a dof that has one, nor attach a
+        source of one (ValueError: one second term per row holds no longer chain)."""
         destination = np.asarray(destination, dtype=np.int64).ravel()
         source = np.asarray(source, dtype=np.int64).ravel()
         sign = np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)
@@ -345,8 +400,6 @@ class PeriodicConstraints:
         if (np.unique(destination).size != destination.size or np.isin(destination, self.tied).any()
                 or np.isin(destination, source).any()):
             raise ValueError(f'{self.label()}: attached destinations must be distinct, untied and no source')
-        if self._second is not None:
-            raise ValueError(f'{self.label()}: attach to the base constraints, not to ones with second terms')
         if second is not None:
             rows, others, weight = (np.asarray(part).ravel() for part in second)
             if not rows.size == others.size == weight.size:
@@ -356,6 +409,13 @@ class PeriodicConstraints:
                 raise ValueError(f'{self.label()}: second terms need distinct attached destinations and sources that '
                                  'are not attached')
             second = (rows.astype(np.int64), others.astype(np.int64), weight.astype(np.float64)) if rows.size else None
+        if self._second is not None:
+            rows, others, _ = self._second
+            if (np.isin(source, rows).any() or np.isin(destination, others).any()
+                    or (second is not None and np.isin(second[1], rows).any())):
+                raise ValueError(f'{self.label()}: attached ties chain through a dof that is tied to two others')
+            second = self._second if second is None else tuple(
+                np.concatenate(parts) for parts in zip(self._second, second))
         root_full, sign_full = self._root_full.copy(), self._sign_full.copy()
         zero_full = np.zeros(self.n_dofs, dtype=bool)
         zero_full[self.tied[self.zero_of]] = True
@@ -392,15 +452,17 @@ class PeriodicConstraints:
             raise ValueError(f'{self.label()}: {int(zero_free.sum())} dofs of a zero (antiperiodic) class are free: '
                              'propagate the fixed values first')
         second = None
-        if self._second is not None:
+        if self._second is not None and free.size:
             destination, source, weight = self._second
             roots = self._root_full[source]
-            rows = np.minimum(np.searchsorted(free, destination), max(free.size - 1, 0))
-            columns = np.minimum(np.searchsorted(masters, roots), max(masters.size - 1, 0))
-            if not free.size or (free[rows] != destination).any() or (masters[columns] != roots).any():
-                raise ValueError(f'{self.label()}: a dof tied to two others (a degree-2 Nedelec face dof), or one of '
-                                 'those, is not free (fixed or inactive)')
-            second = (rows, columns, weight * self._sign_full[source])
+            rows = np.minimum(np.searchsorted(free, destination), free.size - 1)
+            columns = np.minimum(np.searchsorted(masters, roots), masters.size - 1)
+            open_rows = free[rows] == destination
+            if (open_rows != (masters[columns] == roots)).any():
+                raise ValueError(f'{self.label()}: a dof tied to two others (a degree-2 Nedelec face dof) is free but '
+                                 'one of those is not (fixed or inactive), or the reverse')
+            if open_rows.any():   # (rows held whole, at 0: faces of elements outside the solve)
+                second = (rows[open_rows], columns[open_rows], (weight * self._sign_full[source])[open_rows])
         reduction = MasterSlaveReduction(free, column.astype(np.int64), self._sign_full[free], position, self.label,
                                          second)
         self._reduction = (free.copy(), reduction)

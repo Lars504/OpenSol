@@ -67,8 +67,8 @@ _DESCRIPTION = (
     "'warning' the field takes the mesh position nearest the angle at each step end (torque and induced voltage then "
     "ripple with that rounding). At each position the rotor-side surface edges are tied to "
     'the stator edges they lie on (a permutation of the edge dofs with orientation signs; quadratic elements: also the '
-    'surface faces, by a 2 x 2 map of their two dofs; linear elements in a periodic / antiperiodic '
-    'sector about the same axis: wrapped with its sign): the rotor stiffness is assembled once, a linear model keeps '
+    'surface faces, by a 2 x 2 map of their two dofs; in a periodic / antiperiodic sector about the same axis, linear '
+    'or quadratic: wrapped with its sign): the rotor stiffness is assembled once, a linear model keeps '
     'one factorisation per distinct position (cache_factors; period / gcd(segments per step, period) positions, the '
     'period N, N_s or 2 N_s for a full model, a periodic or an antiperiodic sector of N_s segments), a saturating one '
     'refactorises per Newton iteration as without. Rotor eddy currents are computed in the rotor frame (Lagrangian: J '

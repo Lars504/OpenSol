@@ -391,7 +391,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Refused: an external field (a uniform field is no antiperiodic image and is held on the cut faces), the moving band
   beside a translation (it needs the one rotational sector condition: "Sector band" below; the linear_moving_band
   is the opposite: exactly one translation along its motion, "Linear band"), axisymmetric models
-  except a z translation, a PML ring on a cut face, Nedelec degree 2 (face dofs would map by 2 x 2 blocks).
+  except a z translation, a PML ring on a cut face, Nedelec degree 2 in the AC 3D type (transient 3D ties it, below).
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
   periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D, transient 2D, H 2D, H 3D;
   transient 3D allows it: `periodic_layers`, below) or beside thin layers / gaps /
@@ -445,6 +445,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   operator through `_reduced` (P^T K P of the pattern's free block, before the border; cached c0 / dt operators hold
   the reduced matrix, and a build drops them), states back through `_prolong`; sizes are `_n_unknowns`, never
   `self._free.size`. A conductor on a cut is refused (before the conductors), external fields both orders.
+  Degree 2 (`_tie_classes`, the one builder of its classes): `_periodic_pairs` / `_periodic_conditions` hold mesh
+  EDGES at either degree (the base method runs on the degree-1 map), never dof ids: ids of the solve map come from
+  `self._periodic` only. Interior thin layers beside a cut need degree 1 (`_split_sheets` re-ties by edge ids).
   `periodic_layers = True`: an infinite-element layer may sit beside the cut if its stretch commutes with the
   symmetry (`InfiniteElementMap.check_symmetry` at the tied edges' midpoints, `_check_layer_periodic`, both add
   orders: a cartesian layer not stretching the cut faces, a radial one about the rotation axis). A moving region
@@ -1220,8 +1223,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   - Degree-2 ties: a reversed edge image swaps the edge's two dofs (L_lo W, L_hi W) with sign -1; a face's two dofs
     map by the 2 x 2 matrix of its node permutation (`fem.periodic_constraints.nedelec_face_ties`), whose rows with
     two entries are the `second` terms of `attached`. On a polar mesh the node order changes only where the turn
-    crosses the angular numbering's wrap. Sectors stay linear (add_periodic_condition refuses degree 2). The torque
-    integrates the linear B on the surface faces (STRESS_DEGREE).
+    crosses the angular numbering's wrap. The torque integrates the linear B on the surface faces (STRESS_DEGREE).
+  - Sector: `_slide_base` = `_tie_classes` on the split map (cut ties of both sides, with the cut faces' second terms
+    at degree 2), each position attached on top. Surface dofs on the cuts are edges (+-1 classes); cut faces are never
+    surface faces, so the two sets of 2 x 2 ties cannot chain (`attached` raises if they did).
   - Operators are keyed (c0 / dt, position): a linear model with cache_factors keeps one factor per distinct position
     (period / gcd(segments per step, period), + 1 for the restart steps; period N, N_s or 2 N_s) and the position's
     reduction (P plus its
