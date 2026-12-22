@@ -2,8 +2,9 @@
 by Lagrange P1 / P2 (fem.diffusion3d) with C = mu_dc per axis; the drive w = mu0 T + B_r / mu_dc enters as the gradient
 load int grad v . mu w (coil T as Nedelec-1 edge integrals, coils3d), symmetry (u = 0) / insulation faces, ideal-iron
 held elements, a uniform external field on the window faces' dofs, a corner anchor, a saturation loop on ln mu per
-element; energy, coil flux linkage and the coils' Lorentz force / torque (body_totals) by exact quadrature. State per
-element (D12), phi_m nodal."""
+element, Newton on the convex co-energy with nonlinear magnets (magnet_newton3d); energy, coil flux linkage and the
+coils' Lorentz force / torque (body_totals) by exact quadrature. State per element (D12), phi_m nodal."""
+import copy
 import math
 from dataclasses import dataclass
 
@@ -33,10 +34,13 @@ from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETI
 from .materials import (MAGNETIC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS,
                         SATURATION_ARRAY, check_vacuum_layer)
 from .lorentz3d import rule_positions
+from .magnet_law import MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays
+from .magnet_newton3d import CurveRegion, MagnetRegion, NonlinearMagnets3D
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, curve_energy_density, nonlinear_set,
-                         run_saturation_loop, saturation_curve_terms, saturation_permeability, tabulated_curve_terms,
+                         run_saturation_loop, saturation_coenergy_terms, saturation_curve_terms,
+                         saturation_permeability, tabulated_coenergy_terms, tabulated_curve_terms,
                          tabulated_reluctivity)
 from .solver3d import REMEDY_TEXT_3D
 from .thin_layers import sheet_stiffness_3d
@@ -71,9 +75,10 @@ class CoilRegionFEM3D:
 
 class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     """magnetostatics_3d on a fem.domain3d.TetrahedronDomain: div(mu (w - grad u)) = 0 by Lagrange elements of `order`
-    (2 quadratic, 1 linear); one direct solve per change (a saturation loop when an element saturates); B = mu (w -
-    grad u), H = (B - B_r) / (mu0 mu) per element (means), 0 in held elements; energy and coil results of the model
-    unfolded over its mirror planes (set_mirror_faces)."""
+    (2 quadratic, 1 linear); one direct solve per change (a saturation loop when an element saturates, a Newton loop
+    with nonlinear magnets, whose demagnetisation is committed after it); B = mu (w - grad u), H = (B - B_r) / (mu0 mu)
+    per element (means), 0 in held elements; energy and coil results of the model unfolded over its mirror planes
+    (set_mirror_faces)."""
 
     name = 'magnetic'
     type_label = 'magnetostatics_3d'
@@ -94,7 +99,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             label=lambda: f"{self.type_label} '{self.name}' saturation", physics=lambda: self.name,
             task='finding the permeability that matches the field (iron saturating along its B-H curve)',
             quantity='largest change of ln(permeability) between iterations')
-        self.runtime_warnings = []      # append-only (unconverged saturation loops)
+        self._newton = NonlinearMagnets3D(nonlinear_tolerance, nonlinear_max_iterations, RULE_DEGREE, POST_CHUNK,
+                                          lambda: f"{self.type_label} '{self.name}'")   # with nonlinear magnets
+        self.runtime_warnings = []      # append-only (unconverged saturation / Newton loops)
         self.finalize_warnings = []
         mesh = domain.mesh
         self.coils = []
@@ -143,6 +150,11 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._source_dirty = True
         self._saturation_stale = True
         self._log_permeability_state = None
+        self._magnet = None          # magnet_law.MagnetLaw: its caps persist across re-solves of this build
+        self._magnet_elements = np.zeros(0, dtype=np.int64)   # sorted elements of its rows (free ones)
+        self._magnet_stale = True    # bind the magnets before the next assembly / solve
+        self._solved_magnet = None   # (the law as solved, row per element or -1): what the shown fields were read with
+        self._start_known = False    # system.values hold a start for Newton before the first solve
 
     def finalize(self) -> None:
         """Assemble once (fails early on a non-positive permeability or an unanchored region); warns on slivers."""
@@ -151,6 +163,10 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
     def materials_changed(self, names) -> None:
         names = set(names)
+        if names & (PERMEABILITY_3D_ARRAYS | set(REMANENCE_3D_ARRAYS) | {SATURATION_ARRAY} | set(MAGNET_ARRAYS)):
+            self._magnet_stale = True   # a parameter change (temperature) keeps the demagnetisation
+        if names.intersection(MAGNET_ARRAYS):
+            self._source_dirty = True
         if PERMEABILITY_3D_ARRAYS & names:
             self.system.operator_dirty = True
         if names.intersection(REMANENCE_3D_ARRAYS):
@@ -167,10 +183,15 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                           self._record_probes)
 
     def _re_solve(self):
-        """The saturation loop when an element saturates, else assembly (when dirty) and one direct solve."""
+        """The Newton loop with nonlinear magnets, the saturation loop when an element saturates, else assembly (when
+        dirty) and one direct solve."""
+        if self._magnet_stale:
+            self._bind_magnets()
         if self._saturation_stale:
             self._refresh_saturation()
-        if self._nonlinear is not None:
+        if self._magnet is not None:
+            self._solve_magnets()
+        elif self._nonlinear is not None:
             self._solve_saturated()
         else:
             if self.system.operator_dirty:
@@ -197,18 +218,28 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     def solution_state(self, materials=False) -> dict:
         """Host copies of what lagrange_field reads: the unknown u (phi_m; also the next solve's start), the per-element
         fields and, while elements saturate, the assembled mu (mu_eff); the solve's (mu, coil T) of flux_sampler by
-        reference (both replaced, never written in place); materials: mu_dc_xx / _yy / _zz."""
+        reference (both replaced, never written in place); the nonlinear magnets' caps; materials: mu_dc_xx / _yy /
+        _zz."""
         state = {'values': self.system.values.copy(),
                  'element_values': {name: values.copy() for name, values in self._values.items()},
                  'assembled': (self._assembled.copy() if self._nonlinear is not None and self._assembled is not None
                                else None),
-                 'flux_drive': self._flux_drive}
+                 'flux_drive': self._flux_drive,
+                 'magnet_caps': None if self._magnet is None else self._magnet.cap.copy()}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
 
     def restore_solution(self, state) -> None:
-        """Write a solution_state back (u in place; the per-element dict and the assembled mu are replaced per solve)."""
+        """Write a solution_state back (u in place; the per-element dict and the assembled mu are replaced per solve).
+        ValueError when its nonlinear magnets are not this build's."""
+        caps = state.get('magnet_caps')
+        if caps is not None and (self._magnet is None or caps.shape != self._magnet.cap.shape):
+            raise ValueError(f"{self.type_label} '{self.name}': the saved state and this build differ in their "
+                             'nonlinear magnets')
+        if caps is not None:
+            self._magnet.cap = caps.copy()
+        self._start_known = True
         write_host_into(self.system.values, state['values'])
         self._values = {name: values.copy() for name, values in state['element_values'].items()}
         if state['assembled'] is not None:
@@ -296,8 +327,15 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         return unfold_totals(force, moment, planes)
 
     def work_counters(self) -> dict:
-        """The saturation loop's counters once it ran, else {}."""
-        return self.picard.work_counters() if self.picard.n_runs else {}
+        """The counters of the saturation loop and of the magnets' Newton loop (nonlinear_runs / _iterations /
+        _unconverged, Newton also _backtracks) once one ran, else {}."""
+        counters = self.picard.work_counters() if self.picard.n_runs else {}
+        newton = self._newton
+        if newton.n_runs:
+            for key, count in (('runs', newton.n_runs), ('iterations', newton.total_iterations),
+                               ('unconverged', newton.n_unconverged), ('backtracks', newton.total_backtracks)):
+                counters[f'nonlinear_{key}'] = counters.get(f'nonlinear_{key}', 0) + count
+        return counters
 
     # --- magnetics API (set_face_bc: BCSide('neumann', 0) = insulation, the default; ('dirichlet', 0) = symmetry) ---
     def add_ideal_iron(self, mask, potential=0.0) -> None:
@@ -306,6 +344,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         element_mask = self.element_mask(mask) & self.system.window_elements
         self.system.add_held(element_mask, MU0 * float(potential))
         self._held |= element_mask
+        self._magnet_stale = True   # a held magnet element has no field
         self._source_dirty = True
 
     def set_external_field(self, B_x: float, B_y: float, B_z: float) -> None:
@@ -386,6 +425,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         if mapping.outside.any():
             self.system.add_held(mapping.outside, 0.0)
             self._held |= mapping.outside
+            self._magnet_stale = True
         self._background = None
         self.system.operator_dirty = True
         self._source_dirty = True
@@ -478,10 +518,14 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._source_dirty = True
 
     def reset_records(self) -> None:
-        """RerunSolver (reused sweep build): clear the probe series; the next run re-solves when an input changed (the
-        factor kept while the operator holds, the saturation loop from the last value's ln mu state)."""
+        """RerunSolver (reused sweep build): clear the probe series and take the nonlinear magnets back to their virgin
+        caps (a fresh build's state: the next step re-solves); the next run re-solves when an input changed (the factor
+        kept while the operator holds, the saturation loop from the last value's ln mu state, Newton from its u)."""
         for probe, *_ in self.probes:
             probe.clear()
+        if self._magnet is not None and (self._magnet.cap < 1.0).any():
+            self._magnet.reset()
+            self._source_dirty = True
 
     def add_thin_layer(self, name: str, faces, thickness: float, mu_r: float) -> None:
         """Thin magnetic sheet (thickness [m], mu_r) on interior mesh faces (object interfaces): its tangential flux
@@ -591,7 +635,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             return False
         self._bh_curves.append((element_mask, curve))
         self._log_permeability_state = None
-        self._saturation_stale = True
+        self._saturation_stale = self._magnet_stale = True
         self.system.operator_dirty = True
         return True
 
@@ -608,7 +652,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                 'energy': self.field_energy(), 'mirror_factor': coil.mirror_factor}
 
     def inductance_matrix(self) -> tuple:
-        """(coil names, L [n, n] in H) on the operator of the last solve (saturating: its secant mu, frozen): per coil
+        """(coil names, L [n, n] in H) on the operator of the last solve (saturating: its secant mu, frozen; nonlinear
+        magnets: their recoil permeability at its mean H, one more assembly, _frozen_magnets): per coil
         j one direct re-solve with the gradient load of unit current in j alone (held potentials and the external
         field subtracted by one solve without drive; no remanence), L_ij = mirror_factor_i int T_i / I . B_j dV over the
         free elements (coil_results' unfolding: a coil's images join it in series). Symmetric to the solver tolerance
@@ -625,6 +670,16 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         active = np.flatnonzero(system.active)
         count = len(self.coils)
         matrix = np.zeros((count, count))
+        magnets = None
+        if self._magnet is not None:
+            magnets = self._frozen_magnets()
+            system.assemble(magnets)
+
+        def flux_of(chunk, field):   # mu_r . field of the frozen operator
+            if magnets is None:
+                return self._assembled[chunk][:, None, :] * field
+            return np.einsum('mab,mqb->mqa', magnets[chunk], field)
+
         try:
             system.solve(None, extra_load=None)
             base = system.values.copy()
@@ -634,15 +689,14 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                     chunk = active[start:start + POST_CHUNK]
                     field, _, _ = rule_values_3d(self.edge_map, driven.per_ampere, chunk, RULE_DEGREE)
                     load += assemble_lagrange_gradient_load_3d(
-                        system.full, MU0 * self._assembled[chunk][:, None, :] * field, elements=chunk,
-                        degree=RULE_DEGREE)
+                        system.full, MU0 * flux_of(chunk, field), elements=chunk, degree=RULE_DEGREE)
                 system.solve(None, extra_load=load)
                 response = system.values - base
                 for start in range(0, free.size, POST_CHUNK):
                     chunk = free[start:start + POST_CHUNK]
                     _, gradient, weights = rule_values_3d(system.full, response, chunk, RULE_DEGREE)
                     field, _, _ = rule_values_3d(self.edge_map, driven.per_ampere, chunk, RULE_DEGREE)
-                    flux = self._assembled[chunk][:, None, :] * (MU0 * field - gradient)
+                    flux = flux_of(chunk, MU0 * field - gradient)
                     for i, coil in enumerate(self.coils):
                         own = field if i == j else rule_values_3d(self.edge_map, coil.per_ampere, chunk,
                                                                   RULE_DEGREE)[0]
@@ -653,10 +707,22 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         factors = np.array([coil.mirror_factor for coil in self.coils])
         return tuple(coil.name for coil in self.coils), factors[:, None] * matrix
 
+    def _frozen_magnets(self) -> np.ndarray:
+        """(n_elements, 3, 3) relative permeability of the last solve with the nonlinear magnets on their recoil lines:
+        mu_dc across the easy axis, 1 + dL / dH / mu0 along it at the element mean H (= mu_dc without
+        magnet_saturation)."""
+        law, elements = self._magnet, self._magnet_elements
+        tensor = coefficient_tensor_3d(*self._assembled.T)
+        field = np.stack([self._values[f'H_{axis}'][elements] for axis in _AXES], axis=1)
+        slope = law.reversible(np.einsum('nc,nc->n', field, law.axis), np.arange(law.size))[1]
+        tensor[elements] += (slope / MU0 - law.susceptibility)[:, None, None] * (law.axis[:, :, None]
+                                                                                * law.axis[:, None, :])
+        return tensor
+
     def field_energy(self, totals=None) -> float:
         """Energy [J] = int sum_c B_c^2 / (2 mu0 mu_c) dV over the free elements (held excluded; with remanence the
-        energy of B alone; saturating: the secant value), times window_mirror_factor (the images on the model mirror
-        planes)."""
+        energy of B alone; saturating: the secant value; nonlinear magnets: int w dV of their law, w = int H . dB from
+        the remanent state), times window_mirror_factor (the images on the model mirror planes)."""
         return self.window_mirror_factor * self._energy
 
     def add_probe_at(self, point, component: str = 'B_abs') -> FieldProbe:
@@ -685,7 +751,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     def _build_flux_sampler(self):
         """flux_sampler's sampler: corners = mean B + mu (X_k - mean_k X_k), X = mu0 T - grad u at the four reference
         corners (B_r, constant per element, stays in the means; the corner mean of a linear field is its element
-        mean)."""
+        mean). Nonlinear magnets (J not linear): the recoil slope about the mean, so the means hold there too."""
         mean = np.column_stack([self._values[f'B_{axis}'] for axis in _AXES])
         assembled, coil_dofs = self._flux_drive
         system = self.system
@@ -734,6 +800,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
     def seed_warm_start(self, fields) -> tuple:
         self.system.values[...] = fields['values']
+        self._start_known = True
         self._state['phi_m'][...] = self.xp.asarray(self.system.centroid_values() / MU0, dtype=DTYPE)
         self._source_dirty = True
         return ('phi_m',)
@@ -752,18 +819,24 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         """Assembly with C = mu_dc per axis (exp of the loop state in saturating elements); full=False (later
         saturation iterations) skips the anchor / external-field update and the mu_dc read."""
         if full:
-            self._update_constraints()
-            self._check_coil_terminals()
-            self._read_permeability()
-            if self._infinite is not None:
-                self._check_infinite_layer()
-            self._check_sheet_drives()
-            self._coil_field_cache = {}
+            self._prepare_assembly()
         coefficients = self._permeability.copy()
         if self._log_permeability_state is not None:
             coefficients[self._nonlinear] = np.exp(self._log_permeability_state)[:, None]
         self.system.assemble(coefficient_tensor_3d(*coefficients.T))
         self._assembled = coefficients
+
+    def _prepare_assembly(self):
+        """What precedes the first assembly after a change: constraints, mu_dc, the magnets' law and the checks."""
+        self._update_constraints()
+        self._check_coil_terminals()
+        self._read_permeability()
+        if self._magnet_stale:
+            self._bind_magnets()
+        if self._infinite is not None:
+            self._check_infinite_layer()
+        self._check_sheet_drives()
+        self._coil_field_cache = {}
 
     def _update_constraints(self):
         """Re-impose the external field (wins shared dofs) and hold the window node nearest the window's lower corner
@@ -814,6 +887,110 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             return None
         count = self.domain.mesh.n_elements
         return np.stack([np.zeros(count) if component is None else component for component in components], axis=1)
+
+    def _bind_magnets(self):
+        """The nonlinear magnets (magnet_coercivity > 0 in a free window element): a MagnetLaw of their remanence,
+        isotropic mu_dc (recoil), coercivity, knee width and J_s; the caps persist while the element set stays (a new
+        set: virgin). Raises beside a saturating curve, without a remanence or with mu_dc differing between axes."""
+        self._magnet_stale = False
+        label = f"{self.type_label} '{self.name}'"
+        elements = np.zeros(0, dtype=np.int64)
+        coercivity = self._host_material(MAGNET_COERCIVITY)
+        if coercivity is not None:
+            window = self.system.window_elements
+            if not np.isfinite(coercivity[window]).all():
+                raise ValueError(f'{label}: magnet_coercivity must be finite in every window element')
+            elements = np.flatnonzero((coercivity > 0.0) & window & ~self._held)
+        previous = self._magnet
+        if not np.array_equal(elements, self._magnet_elements):
+            previous = None
+            self.system.operator_dirty = True   # the linear / saturation path assembles other coefficients
+        self._magnet_elements = elements
+        if not elements.size:
+            self._magnet = self._solved_magnet = None
+            return
+        saturation = self._host_material(SATURATION_ARRAY)
+        if ((saturation is not None and (saturation[elements] > 0.0).any())
+                or any(mask[elements].any() for mask, _ in self._bh_curves)):
+            raise ValueError(f'{label}: magnet_coercivity beside saturation_polarization or a bh_curve in one element: '
+                             'give the magnet one law (magnet_saturation saturates it)')
+        self._read_permeability()
+        permeability = self._permeability[elements]
+        if (np.ptp(permeability, axis=1) > 1e-12 * permeability[:, 0]).any():
+            raise ValueError(f'{label}: a nonlinear magnet needs an isotropic mu_dc (its recoil permeability)')
+        remanence = self._remanence()
+        if remanence is None:
+            raise ValueError(f'{label}: magnet_coercivity needs a remanence (it sets the easy axis)')
+        optional = [self._host_material(name) for name in (MAGNET_KNEE_WIDTH, MAGNET_SATURATION)]
+        optional = [np.zeros(elements.size) if values is None else values[elements] for values in optional]
+        self._magnet = magnet_law_from_arrays(remanence[elements], permeability[:, 0], coercivity[elements], *optional,
+                                              previous=previous, label=f'{label} magnet')
+
+    def _solve_magnets(self):
+        """Newton (magnet_newton3d) with the nonlinear magnets and, beside them, the saturating elements; then the
+        fields of that solve (its caps) and the magnets' irreversible demagnetisation (caps at each element's lowest H
+        along the easy axis over the rule points)."""
+        self._prepare_assembly()
+        law, elements, system = self._magnet, self._magnet_elements, self.system
+        base = self._permeability.copy()   # mu_r = 1 where the regions carry the polarisation J
+        base[elements] = 1.0
+        remanence = self._remanence()
+        remanence[elements] = 0.0
+        coil_dofs = self._coil_dofs() if self.coils else None
+
+        def coil_field(region_elements):
+            if coil_dofs is None:
+                return None
+            return np.concatenate([self._coil_field(coil_dofs, region_elements[start:start + POST_CHUNK])
+                                   for start in range(0, region_elements.size, POST_CHUNK)])
+
+        magnets = MagnetRegion(elements, law, coil_field(elements))
+        regions, curves = [magnets], None
+        if self._nonlinear is not None:
+            base[self._nonlinear] = 1.0
+            rows = np.flatnonzero(~self._held[self._nonlinear])
+            if rows.size:
+                curves = CurveRegion(self._nonlinear[rows], lambda strength: self._curve_coenergy(rows, strength),
+                                     coil_field(self._nonlinear[rows]))
+                regions.append(curves)
+        coefficients = coefficient_tensor_3d(*base.T)
+        if not self._newton.solve(system, regions, lambda: system.assemble(coefficients),
+                                  lambda: self._drive_load(base, remanence),
+                                  started=system.n_solves > 0 or self._start_known):
+            self.runtime_warnings.append(self._newton.last_warning)
+        assembled = self._permeability.copy()
+        if self._nonlinear is not None:
+            strength = np.zeros(self._nonlinear.size)
+            if curves is not None:
+                strength[rows] = curves.strength
+            self._log_permeability_state = self._saturated_log_permeability(strength)
+            assembled[self._nonlinear] = np.exp(self._log_permeability_state)[:, None]
+        self._assembled = assembled
+        lookup = np.full(self.domain.mesh.n_elements, -1, dtype=np.int64)
+        lookup[elements] = magnets.rows
+        self._solved_magnet = (copy.copy(law), lookup)   # shallow: the law replaces its arrays, never writes them
+        self._update_fields()
+        law.commit(law.caps_after(magnets.rows, magnets.along))
+
+    def _curve_coenergy(self, rows, field_strength) -> tuple:
+        """(secant mu, differential mu [H/m], co-energy [J/m^3]) of the saturating elements self._nonlinear[rows] at
+        |H| = field_strength: the curves of _saturated_log_permeability, H-indexed with their slope and integral."""
+        terms = saturation_coenergy_terms(field_strength, self._permeability[self._nonlinear[rows], 0],
+                                          self._saturation[rows], np)
+        for compact, curve in self._compact_curves:
+            selected = np.flatnonzero(compact[rows])
+            if selected.size:
+                scale = None if self._magnetization_scale is None else self._magnetization_scale[rows][selected]
+                for values, tabulated in zip(terms, tabulated_coenergy_terms(field_strength[selected], curve, np,
+                                                                             scale)):
+                    values[selected] = tabulated
+        return terms
+
+    def _magnet_polarization(self, law, rows, linear_flux, permeability) -> tuple:
+        """(P (m, q, 3) = B - mu0 mu_dc H [T], H (m, q, 3) [A/m]) of nonlinear magnet rows at mu0 mu_dc H =
+        linear_flux (m, q, 3), mu_dc = permeability (m, 3): what the remanence is in a linear magnet."""
+        field = linear_flux / (MU0 * permeability[:, None, :])
+        return law.field_terms(rows, field, tangent=False)[0] - (linear_flux - MU0 * field), field
 
     def _refresh_saturation(self):
         """The saturating window elements (J_s > 0 or a B-H curve: saturation.nonlinear_set, which refuses curve / J_s
@@ -867,7 +1044,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
         def propose(log_permeability, full):   # the state itself, read by _assemble through the attribute
             self._assemble(full=full)
-            self.system.solve(None, extra_load=self._drive_load())   # fields and linkages once, after the loop
+            self.system.solve(None, extra_load=self._drive_load(self._assembled, self._remanence()))
+            # (the fields and linkages once, after the loop)
             field_strength = self._saturating_flux_rms() / (MU0 * np.exp(log_permeability))
             return self._saturated_log_permeability(field_strength)
 
@@ -905,15 +1083,15 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
     def _solve_once(self):
         """One solve on the assembled operator with the drive's gradient load, then the fields and scalars."""
-        self.system.solve(None, extra_load=self._drive_load())
+        self.system.solve(None, extra_load=self._drive_load(self._assembled, self._remanence()))
         self._update_fields()
 
-    def _drive_load(self):
-        """int grad v . (mu0 mu T + B_r) dV over the active elements (None without a coil or remanence)."""
+    def _drive_load(self, permeability, remanence):
+        """int grad v . (mu0 mu T + B_r) dV over the active elements at mu = permeability (n_elements, 3) and B_r =
+        remanence (n_elements, 3) or None (None without a coil or remanence)."""
         background = None
         if self._infinite is not None and self._applied is not None:
             background = self._background_load()
-        remanence = self._remanence()
         if not self.coils and remanence is None:
             return background
         system = self.system
@@ -926,23 +1104,30 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         for start in range(0, elements.size, POST_CHUNK):
             chunk = elements[start:start + POST_CHUNK]
             coil_field = self._coil_field(coil_dofs, chunk)
-            vector = MU0 * self._assembled[chunk][:, None, :] * coil_field
+            vector = MU0 * permeability[chunk][:, None, :] * coil_field
             if remanence is not None:
                 vector = vector + remanence[chunk][:, None, :]
             load += assemble_lagrange_gradient_load_3d(system.full, vector, elements=chunk, degree=RULE_DEGREE)
         return load if background is None else load + background
 
     def _chunk_flux(self, chunk, coil_dofs, remanence) -> tuple:
-        """(B (m, q, 3) = mu (mu0 T - grad u) + B_r, rule weights (m, q), mu (m, 3), B_r (m, 3)) of the last solve on
-        an element chunk."""
+        """(B (m, q, 3) = mu (mu0 T - grad u) + B_r, rule weights (m, q), mu (m, 3), B_r (m, 1 or q, 3)) of the last
+        solve on an element chunk; in nonlinear magnets B_r is B - mu0 mu_dc H of their law at each point."""
         system = self.system
         _, gradient, weights = rule_values_3d(system.full, system.values, chunk, RULE_DEGREE)
         mu = self._assembled[chunk]   # (m, 3)
         flux = -mu[:, None, :] * gradient
         if coil_dofs is not None:
             flux += MU0 * mu[:, None, :] * self._coil_field(coil_dofs, chunk)
-        residual = np.zeros((chunk.size, 3)) if remanence is None else remanence[chunk]
-        flux += residual[:, None, :]
+        residual = np.zeros((chunk.size, 1, 3)) if remanence is None else remanence[chunk][:, None, :]
+        if self._solved_magnet is not None:
+            law, lookup = self._solved_magnet
+            rows = lookup[chunk]
+            kept = np.flatnonzero(rows >= 0)
+            if kept.size:
+                residual = np.broadcast_to(residual, flux.shape).copy()
+                residual[kept] = self._magnet_polarization(law, rows[kept], flux[kept], mu[kept])[0]
+        flux += residual
         return flux, weights, mu, residual
 
     def _saturating_flux_rms(self):
@@ -993,8 +1178,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     def _update_fields(self):
         """Per free element at the rule points: B = mu (mu0 T - grad u) + B_r; element means of B, H = (B - B_r) / (mu0
         mu), w_mag = B^2 / (2 mu0 mu) (saturating elements: int_0^B H dB of their curves per point, _saturated_energy;
-        the energy scalar stays the secant W = I Lambda / 2), B_abs = |mean B|, B_rms; the energy and each coil's
-        linkage int T / I . B dV;
+        the energy scalar stays the secant W = I Lambda / 2; nonlinear magnets: their law's w = H . B - int_0^H B . dH
+        in both), B_abs = |mean B|, B_rms; the energy and each coil's linkage int T / I . B dV;
         phi_m at the centroids; 0 in held / shell elements. Copies the float32 state."""
         system = self.system
         count = self.domain.mesh.n_elements
@@ -1012,18 +1197,23 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         for chunk, flux, weights, mu, residual in self._field_chunks(coil_dofs, self._remanence()):
             volume = weights.sum(axis=1)
             mean_flux = np.einsum('mqc,mq->mc', flux, weights) / volume[:, None]
-            field_strength = (mean_flux - residual) / (MU0 * mu)
+            mean_residual = (residual[:, 0] if residual.shape[1] == 1
+                             else np.einsum('mqc,mq->mc', residual, weights) / volume[:, None])
+            field_strength = (mean_flux - mean_residual) / (MU0 * mu)
             for axis, name in enumerate(_AXES):
                 values[f'B_{name}'][chunk] = mean_flux[:, axis]
                 values[f'H_{name}'][chunk] = field_strength[:, axis]
             values['B_abs'][chunk] = np.linalg.norm(mean_flux, axis=1)
             # B^2 / (2 mu0 mu): the density of the energy scalar below (as 2D; B . H / 2 differs inside magnets), the
             # curves' int_0^B H dB on saturating elements
-            values['w_mag'][chunk] = np.einsum('mqc,mqc,mc,mq->m', flux, flux, 0.5 / (MU0 * mu), weights) / volume
+            stored = np.einsum('mqc,mqc,mc,mq->m', flux, flux, 0.5 / (MU0 * mu), weights)
+            if self._solved_magnet is not None:
+                self._magnet_energy(chunk, flux, residual, weights, mu, stored)
+            values['w_mag'][chunk] = stored / volume
             if saturated is not None:
                 self._saturated_energy(chunk, saturated[chunk], flux, weights, volume, values['w_mag'])
             values['B_rms'][chunk] = np.sqrt(np.einsum('mqc,mqc,mq->m', flux, flux, weights) / volume)
-            energy += float(np.einsum('mqc,mqc,mc,mq->', flux, flux, 0.5 / (MU0 * mu), weights))
+            energy += float(stored.sum())
             self._coil_linkages(chunk, flux, weights, coil_linkages, coil_forces)
         if self._infinite is not None:
             energy += self._layer_energy()
@@ -1040,6 +1230,19 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
         if MAGNETIC_3D_PERMEABILITY_NAME in self._state:
             self._state[MAGNETIC_3D_PERMEABILITY_NAME][...] = xp.asarray(self._assembled.mean(axis=1), dtype=DTYPE)
+
+    def _magnet_energy(self, chunk, flux, residual, weights, mu, stored) -> None:
+        """stored (m,) [J] of the chunk's nonlinear magnet elements = int w dV of their law, w = H . B - int_0^H B . dH
+        (0 at the remanent state; dw / dB = H; the 2D triangle solver's density)."""
+        law, lookup = self._solved_magnet
+        rows = lookup[chunk]
+        kept = np.flatnonzero(rows >= 0)
+        if not kept.size:
+            return
+        field = (flux[kept] - residual[kept]) / (MU0 * mu[kept][:, None, :])
+        coenergy = law.field_terms(rows[kept], field, tangent=False)[2]
+        density = (np.einsum('mqc,mqc->mq', field, flux[kept] - 0.5 * MU0 * field) - coenergy)
+        stored[kept] = np.einsum('mq,mq->m', density, weights[kept])
 
     def _saturated_energy(self, chunk, rows, flux, weights, volume, w_mag) -> None:
         """w_mag[chunk] of the chunk's saturating elements (rows >= 0: their rows among self._nonlinear) = the element
@@ -1112,7 +1315,11 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                 flux = -mu * gradient[0]
                 if coil_dofs is not None:
                     flux = flux + MU0 * mu * evaluate_nedelec_3d(self.edge_map, coil_dofs, elements, point)[0][0]
-                if remanence is not None:
+                row = -1 if self._solved_magnet is None else int(self._solved_magnet[1][element])
+                if row >= 0:   # flux is mu0 mu_dc H so far
+                    flux = flux + self._magnet_polarization(self._solved_magnet[0], np.array([row]),
+                                                            flux[None, None, :], mu[None, :])[0][0, 0]
+                elif remanence is not None:
                     flux = flux + remanence[element]
                 value = float(np.linalg.norm(flux))
             probe.record_value(np.float32(value), time, replace_same_time)

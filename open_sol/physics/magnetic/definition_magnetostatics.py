@@ -905,15 +905,16 @@ def with_solve_method(estimate, method) -> MemoryEstimate:
 
 
 def magnetostatics_solve_method(estimate, settings_values, context, *, words, unknowns, unknowns_text, row_entries,
-                                newton, sources=(), loop=(), fields=(), fem_order=0, dimensions=2):
+                                newton, sources=(), loop=(), fields=(), fem_order=0, dimensions=2, magnets=False):
     """SolveMethod of a magnetostatics / magnetostatics_3d solve (fem.diffusion.diffusion_solve_method over the
     estimate) with the saturation loop when a material saturates: tensor / tetrahedra a fixed point on ln nu (3D: ln
-    mu; saturation.run_saturation_loop, Anderson or damped Picard), triangles Newton (newton=True); each round
+    mu; saturation.run_saturation_loop, Anderson or damped Picard), triangles and (magnets=True) tetrahedra with
+    nonlinear magnets (magnet_newton3d) Newton (newton=True); each round
     assembles, prepares the solver and solves again, the fields once after it. sources / loop / fields: labels of the
     estimate's own items the drive, the loop and the post-processing create (diffusion_item_groups places them by kind
     only); fem_order / dimensions: as diffusion_solve_method (0: finite-volume cells)."""
     from ...model.schema import solver_backend
-    iterations = saturation_iterations(settings_values, context)
+    iterations = saturation_iterations(settings_values, context, magnets)
     method = diffusion_solve_method(
         estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
         unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=iterations is not None,
@@ -951,6 +952,23 @@ def magnetostatics_solve_method(estimate, settings_values, context, *, words, un
                                              'density (the slope of the B-H curve)'),
                          ('s', 'step length: shortened until the magnetic energy falls (line search)')),
                 diagram='newton')
+            if dimensions == 3:   # the scalar potential of magnetostatics_3d
+                title = 'Correct the magnet operating points and solve again (Newton)'
+                text = (f'Each Newton step assembles the matrix with the slope of the magnet (and iron) curves at the '
+                        f'latest field and solves for a correction: at most {limit - 1} steps, about {guess - 1} '
+                        f'expected, until the correction is below {tolerance:g}. Afterwards a magnet driven past its '
+                        'knee keeps the lost magnetisation.')
+                teaching = dict(
+                    equation=(r'\mathbf{K}_{t}\left( \mathbf{u}_{m} \right) \delta \mathbf{u} &= \mathbf{f} - '
+                              r'\mathbf{r}\left( \mathbf{u}_{m} \right) \\ \mathbf{u}_{m+1} &= \mathbf{u}_{m} + s '
+                              r'\, \delta \mathbf{u}'),
+                    symbols=((r'\mathbf{u}_{m}', 'the scalar potential at every node after step m'),
+                             (r'\mathbf{r}\left( \mathbf{u}_{m} \right)', 'the flux that potential drives out of each '
+                                                                          'node, with the magnet and iron curves'),
+                             (r'\mathbf{f}', 'the coils, linear magnets and applied field (right-hand side)'),
+                             (r'\mathbf{K}_{t}', 'tangent matrix: the slope dB/dH of the curves at the latest field'),
+                             ('s', 'step length: shortened until the magnetic co-energy falls (line search)')),
+                    diagram='newton')
         else:
             anderson = settings_values.get('nonlinear_method') in ('auto', 'anderson')
             title = ('Update the permeabilities and solve again '
@@ -1034,12 +1052,15 @@ def kept_preconditioner_bytes(window_cells, entries_per_row, value_bytes, contex
 SATURATION_ITERATIONS_GUESS = 15   # run-time estimate: saturation loop solves (calibrate from the physics counters)
 
 
-def saturation_iterations(settings_values, context):
+def saturation_iterations(settings_values, context, magnets=False):
     """(guess, limit) of the saturation loop's solves when a material saturates (saturation_polarization or a
-    bh_curve), else None (one linear solve); shared by magnetostatics_3d."""
+    bh_curve), else None (one linear solve); shared by magnetostatics_3d, whose nonlinear magnets (magnets True:
+    magnet_coercivity set on tetrahedra) run Newton steps and a start solve instead."""
+    limit = int(settings_values['nonlinear_max_iterations'])
+    if magnets:
+        return min(NEWTON_ITERATIONS_GUESS, limit) + 1, limit + 1
     if not (context.material_sets(SATURATION_ARRAY) or _bh_curve_material_count(context.spec) > 0):
         return None
-    limit = int(settings_values['nonlinear_max_iterations'])
     return min(SATURATION_ITERATIONS_GUESS, limit), limit
 
 

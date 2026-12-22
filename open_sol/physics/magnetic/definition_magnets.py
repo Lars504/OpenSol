@@ -1,7 +1,7 @@
 """Model-layer vocabulary of the nonlinear magnet law (magnet_law.py), the initial Jiles-Atherton magnetisation and the
 'superconductor' feature (superconductor.py): the material Params shared by magnetostatics (triangles),
-magnetic_fields_transient and magnetic_fields_transient_3d (one Param object per name, so the types agree), their
-material rules and the feature. Imports no cupy."""
+magnetostatics_3d (tetrahedra), magnetic_fields_transient and magnetic_fields_transient_3d (one Param object per name,
+so the types agree), their material rules and the feature. Imports no cupy."""
 from ...model.definition_helpers import evaluates_to
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .magnet_law import KNEE_FRACTION, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION
@@ -13,16 +13,17 @@ _TEMPERATURE_TEXT = (
     'the same mesh, e.g. 1.2 * (1 - 0.0012 * (heat_T - 293.15))): the law takes the new value at the next solve or '
     'step and keeps the irreversible demagnetisation reached so far.')
 _MAGNET_HELP = (
-    'Nonlinear permanent magnet (magnetostatics on triangles, magnetic_fields_transient, magnetic_fields_transient_3d) '
-    'where magnet_coercivity > 0, beside its remanence B_r (the easy axis) and an isotropic mu_dc (the recoil '
+    'Nonlinear permanent magnet (magnetostatics on triangles, magnetostatics_3d on tetrahedra, '
+    'magnetic_fields_transient, magnetic_fields_transient_3d) where magnet_coercivity > 0, beside its remanence B_r '
+    '(the easy axis) and an isotropic mu_dc (the recoil '
     'permeability): along the axis J(H) = J_a min(tanh((H + H_k) / H_w), m) + L(H), L the reversible part (mu0 '
     '(mu_dc - 1) H, saturating to magnet_saturation - B_r when set), J_a and H_k from J(0) = B_r and J(-H_ci) = 0; '
     'across it B = mu0 mu_dc H. A field past the knee lowers m irreversibly (committed after each converged solve / '
     'accepted step; no remagnetisation), so the magnet returns on a lower recoil line. The state is kept across '
     're-solves and time steps of one build and starts virgin at each build (every sweep value builds anew), '
     'reset_records and a changed magnet element set (refused during a run). Not beside saturation_polarization, a '
-    'bh_curve or ja_ms; tensor meshes refuse it; magnetostatics_3d, the AC and H types and magnetostrictive_vibration '
-    'do not use it (validation error, a warning for a library magnet: set 0 on the material).')
+    'bh_curve or ja_ms; tensor meshes refuse it; the AC and H types and magnetostrictive_vibration do not use it '
+    '(validation error, a warning for a library magnet: set 0 on the material).')
 MAGNET_PARAMS = (
     Param(MAGNET_COERCIVITY, 'float', None, label='Intrinsic coercivity', unit='A/m', min=0.0, optional=True,
           field_dependent=True, state_dependent=True, expands_to=(MAGNET_COERCIVITY,),
@@ -59,11 +60,9 @@ JA_INITIAL_PARAMS = JA_INITIAL_3D_PARAMS[:2]
 
 # PhysicsType.ignored_material_properties of the magnetic types without the magnet law: model validation
 # (check_materials) warns about a set magnet_coercivity, a user's or a library magnet's (ndfeb_n42, smco_2_17). One
-# clause each, after '<type> does not use it: '; the remanence the magnet keeps differs per type.
-_MAGNET_LAW_TYPES = 'magnetostatics on triangles, magnetic_fields_transient and magnetic_fields_transient_3d'
-IGNORED_MAGNET_LAW_LINEAR_RECOIL = {MAGNET_COERCIVITY: (
-    'this type has no nonlinear magnet law, so the magnet acts as a linear recoil magnet (mu_dc and the remanence set '
-    f'on the material) that never demagnetises; the law runs in {_MAGNET_LAW_TYPES}')}
+# clause, after '<type> does not use it: '.
+_MAGNET_LAW_TYPES = ('magnetostatics on triangles, magnetostatics_3d on tetrahedra, magnetic_fields_transient and '
+                     'magnetic_fields_transient_3d')
 IGNORED_MAGNET_LAW_NO_REMANENCE = {MAGNET_COERCIVITY: (
     'this type has neither the nonlinear magnet law nor a remanence, so the magnet acts as a linear material of '
     f'permeability mu_dc (its recoil permeability); the law runs in {_MAGNET_LAW_TYPES}')}
@@ -141,7 +140,7 @@ def magnet_refusal_issues(materials, parameters, type_label, reason):
     materials: (material, properties) pairs."""
     return [Issue('error', ('material', material.name),
                   f"material '{material.name}' sets {MAGNET_COERCIVITY}: {type_label} has no nonlinear magnet law "
-                  f'({reason}); remove it or use magnetostatics on a triangle mesh or a transient type'
+                  f'({reason}); remove it or use a type and mesh with the law ({_MAGNET_LAW_TYPES})'
                   f'{library_magnet_note(material, properties)}')
             for material, properties in materials if _positive(properties, MAGNET_COERCIVITY, parameters)]
 

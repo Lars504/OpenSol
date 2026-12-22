@@ -21,7 +21,7 @@ from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATIO
                                          element_order, enabled_feature_entities, evaluates_to, face_conflicts,
                                          held_object_conflicts, linear_solver_direct, linear_solver_mixed,
                                          linear_solver_multigrid, linear_solver_precision, mirror_feature_issues,
-                                         point_cells,
+                                         on_tetrahedra, point_cells,
                                          reports_model_checks, single_precision_contrast_issues,
                                          validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
@@ -33,7 +33,7 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
 from ...solvers.roles import resolved_precision
 from .coils_general3d import coil_path, coil_path_params
 from .definition_curie import CURIE_PARAMS, curie_issues
-from .definition_magnets import IGNORED_MAGNET_LAW_LINEAR_RECOIL
+from .definition_magnets import MAGNET_PARAMS, magnet_material_issues, magnet_refusal_issues
 from .definition_magnetostatics import (CURVE_ENERGY_ARRAYS, USE_LIBRARY_CURVE, _ANDERSON_STATE_ARRAYS, _BH_CURVE,
                                         _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
@@ -46,6 +46,7 @@ from .definition_magnetostatics import (CURVE_ENERGY_ARRAYS, USE_LIBRARY_CURVE, 
                                         matrix_feature_count, mirror_plane_issues, saturation_iterations,
                                         with_solve_method)
 from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PROBE_COMPONENTS
+from .magnet_law import MAGNET_COERCIVITY
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .body_force import MAGNETOSTATICS_3D_FORCE_FEATURE
@@ -66,6 +67,10 @@ def _without_newton(param):
         return param
     return replace(param, choices=tuple(choice for choice in param.choices if choice != 'newton'),
                    choice_labels=tuple(entry for entry in param.choice_labels if entry[0] != 'newton'),
+                   help=param.help + ' magnetostatics_3d with a nonlinear magnet (magnet_coercivity, tetrahedra): '
+                                     'always Newton on the convex co-energy, the saturating materials included; '
+                                     'nonlinear_tolerance and nonlinear_max_iterations hold for it, this setting and '
+                                     'nonlinear_relaxation are unused.',
                    tip='How the saturation iteration is driven.\n\nKeep Automatic: repeated solves sped up by '
                        'Anderson acceleration.')
 
@@ -90,7 +95,8 @@ _MU_COMPONENT_TIP = ("Static relative permeability along {axis} of a material th
 _REMANENCE_HELP = (
     'Remanent flux density B_r along the axis in its name, of a permanent magnet: B = mu0 mu_dc H + B_r, entered '
     'as face drives B_r / mu_dc (exact for a uniformly magnetised region). Typical: NdFeB 1.2 - 1.4 T with mu_dc '
-    '1.05, SmCo 1.0 T, ferrite 0.4 T with mu_dc 1.1. Unset = 0.')
+    '1.05, SmCo 1.0 T, ferrite 0.4 T with mu_dc 1.1. Unset = 0. With magnet_coercivity: the remanence and easy axis '
+    'of the nonlinear magnet law.')
 _REMANENCE_TIP = ('Built-in magnetisation of a permanent magnet along {axis}, as a flux density.\n\n'
                   'Typical: neodymium magnets about 1.3.')
 _SATURATION_HELP = (
@@ -114,6 +120,7 @@ _MATERIAL_PROPERTIES = (
                        positive=True),
     _BH_CURVE,   # the 2D Param (rows [H, B]); isotropic, mu_dc ignored in its cells
     USE_LIBRARY_CURVE,
+    *MAGNET_PARAMS,   # the nonlinear magnet law (definition_magnets; tetrahedra only)
     *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 MAGNETOSTATICS_3D_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: magnetic_fields_ac_3d reuses the Params
@@ -184,7 +191,8 @@ _SCALARS_HELP = (
     'their image). energy [J]: field energy of the free cells, the sum over faces of B_n^2 / (2 mu0 mu_face) times '
     'the face volume (held cells and the external-field ring excluded, held-free faces count their free half cell; '
     'with remanence the energy of B alone; saturating: the secant value; tetrahedra: exact integrals of the element '
-    'fields); <coil>_flux_linkage [Wb] and <coil>_inductance [H] of every enabled coil, as its table result; '
+    'fields, nonlinear magnets int H . dB from their remanent state); <coil>_flux_linkage [Wb] and '
+    '<coil>_inductance [H] of every enabled coil, as its table result; '
     '<coil>_force_x / _y / _z [N] and <coil>_torque_x / _y / _z [N m]: the Lorentz force int J x B dV on the coil '
     'current (its own J, the total B; no magnetisation force) and its moment int r x (J x B) dV about the model origin '
     '(about a point p: torque - p x force); tensor mesh from the cell-centre J and B, tetrahedra by exact quadrature. '
@@ -203,7 +211,10 @@ _PHYSICS_DESCRIPTION = (
     'Cartesian): phi_m elements (setting discretization) on affine tetrahedra, sparse direct solver (Automatic: cuDSS '
     'on the gpu backend with nvmath-python, else host SuperLU; one factorisation per saturation iteration); B, H, '
     'w_mag, J and mu_eff are element means; field derived values are not available there yet (use probes and the coil '
-    'table).')
+    'table). Permanent magnets with magnet_coercivity (tetrahedra only; the tensor mesh refuses them) follow the '
+    'nonlinear law with a knee and irreversible demagnetisation: Newton on the convex co-energy (one factorisation per '
+    'step, saturating materials included), the demagnetisation kept over the re-solves of a time-dependent study and '
+    'virgin at every sweep value; w_mag there is H . B - int_0^H B dH.')
 _PHYSICS_SUMMARY = ('Static magnetic fields of coils, permanent magnets, magnetic (also saturating) materials and an '
                     'applied field in 3D, by the magnetic scalar potential. Gives the flux density, the field energy '
                     'and coil inductances.')
@@ -427,7 +438,28 @@ def _saturation_issues(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', material.name), f"material '{material.name}' sets "
                                 f'{SATURATION_ARRAY} with different mu_dc_xx / mu_dc_yy / mu_dc_zz: the saturating '
                                 'curve is isotropic; give one mu_dc'))
+        issues.extend(magnet_material_issues(material, properties, parameters, REMANENCE_3D_ARRAYS,
+                                             _PERMEABILITY_NAMES[1:]))
     return issues
+
+
+def _magnet_issues(vctx, physics_spec, settings_values):
+    """Selected materials with magnet_coercivity > 0: refused on a tensor mesh (as 2D magnetostatics); tetrahedra: a
+    warning for an explicit nonlinear_method (Newton runs)."""
+    materials = _selected_material_properties(vctx.spec)
+    if not on_tetrahedra(vctx, physics_spec):
+        if not reports_model_checks(vctx, physics_spec, MAGNETOSTATICS_3D_TYPE_NAME):
+            return []
+        return magnet_refusal_issues(materials, vctx.parameters, 'magnetostatics_3d on a tensor mesh',
+                                     'the finite-volume solver has no stateful magnet')
+    method = (settings_values or {}).get('nonlinear_method', 'auto')
+    names = [material.name for material, properties in materials
+             if evaluates_to(properties.get(MAGNET_COERCIVITY), vctx.parameters, lambda value: value > 0.0)]
+    if method not in TENSOR_NONLINEAR_METHODS or not names:
+        return []
+    return [Issue('warning', ('physics', physics_spec.name),
+                  f"nonlinear_method '{method}' is unused: the nonlinear magnet(s) {', '.join(names)} "
+                  f"({MAGNET_COERCIVITY}) run Newton; use 'auto'")]
 
 
 def _single_precision_coil_issues(vctx, physics_spec, path):
@@ -455,8 +487,9 @@ def _validate_external_field(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_magnetostatics_3d(vctx, physics_spec, settings_values):
-    """At most one external field; CG limit / direct size, face, mirror-plane (mirror_plane_issues) and held-object
-    conflicts, the coil precision warning (else the single-precision mu contrast warning), the saturation rules."""
+    """At most one external field, the magnet-law rules; CG limit / direct size, face, mirror-plane
+    (mirror_plane_issues) and held-object conflicts, the coil precision warning (else the single-precision mu contrast
+    warning), the saturation rules."""
     path = ('physics', physics_spec.name)
     issues = curie_issues(vctx, physics_spec)
     n_external = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'external_field')
@@ -471,6 +504,7 @@ def _validate_magnetostatics_3d(vctx, physics_spec, settings_values):
     issues.extend(coil_issues or single_precision_contrast_issues(vctx, physics_spec, path, _PERMEABILITY_NAMES,
                                                                   'mu_dc'))
     issues.extend(_saturation_issues(vctx, physics_spec, settings_values))
+    issues.extend(_magnet_issues(vctx, physics_spec, settings_values))
     return issues
 
 
@@ -523,9 +557,11 @@ _HELD_POTENTIAL = HeldValues(feature_types=frozenset({'symmetry', 'ideal_iron'})
 
 def _time_estimate(settings_values, mesh, context):
     """The 3D DiffusionSystem recipe on the window voxels, times the saturation loop; tetrahedra: the recipe at the
-    Lagrange unknowns with their CSR entries per row (fem.diffusion3d, uncalibrated), plus n + 1 solves per
-    inductance_matrix result on the kept factor."""
-    iterations = saturation_iterations(settings_values, context)
+    Lagrange unknowns with their CSR entries per row (fem.diffusion3d, uncalibrated), Newton steps and the start solve
+    with nonlinear magnets, plus n + 1 solves per inductance_matrix result on the kept factor (nonlinear magnets: a
+    factorisation of the frozen operator too)."""
+    magnets = mesh.kind == TETRAHEDRON_MESH and context.material_sets(MAGNET_COERCIVITY)
+    iterations = saturation_iterations(settings_values, context, magnets)
     if mesh.kind == TETRAHEDRON_MESH:
         order = element_order(settings_values)
         unknowns = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
@@ -535,7 +571,8 @@ def _time_estimate(settings_values, mesh, context):
         matrices, coils = matrix_feature_count(context.physics_spec), coil_count(context.physics_spec)
         if not (matrices and coils):
             return estimate
-        return te.combine((estimate, inductance_matrix_solves(context, unknowns, entries, matrices * (coils + 1), 0,
+        return te.combine((estimate, inductance_matrix_solves(context, unknowns, entries, matrices * (coils + 1),
+                                                               matrices if magnets else 0,
                                                                dimensions=3, held=_HELD_POTENTIAL)))
     return diffusion_time_estimate(context, math.prod(mesh.window_axis_cells), 3, iterations=iterations,
                                    every_step=False, held=_HELD_POTENTIAL)
@@ -546,20 +583,28 @@ def _time_estimate(settings_values, mesh, context):
 # rule temporaries (P2 gradients (q, 10, 3), T, B, H at 4 points)
 _FEM_ELEMENT_FLOATS = 12 + 9 + 6
 _FEM_BLOCK_BYTES = 2048
+# MagnetRegion / CurveRegion of magnet_newton3d per element (an upper figure, all elements): float64 per rule point (H,
+# its step, T, J (3 each), dJ/dH (9), weight, H_par and evaluation temporaries); the tangent term's element blocks (n^2)
+# and its CSR (at most the operator's entries, FLOAT64 value + int32 column)
+_NEWTON_POINT_VALUES = 3 * 4 + 9 + 2 + 20
+_NEWTON_RULE_POINTS = 4
+_CSR_ENTRY_BYTES = FLOAT64_BYTES + 4
 
 
 def _tetrahedra_memory_estimate(settings_values, mesh, context):
     """MagneticFEMPhysics3D: fem_diffusion_estimate_3d (float32 element state, nodal values, operator / factor) plus
-    the host element arrays, one post-processing block and the saturation loop over at most every element."""
+    the host element arrays, one post-processing block and the saturation loop or (nonlinear magnets) the Newton
+    regions over at most every element."""
     from .solver_fem3d import COIL_FIELD_CACHE_BYTES, POST_CHUNK   # lazy: the solver imports cupy
     elements = int(mesh.n_elements)
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     coils = any(feature.type == 'coil' for feature in features)
     saturation = context.material_sets(SATURATION_ARRAY) or _bh_curve_material_count(context.spec) > 0
+    magnets = bool(context.material_sets(MAGNET_COERCIVITY))
     n_fields = len(MAGNETIC_3D_FIELD_NAMES) + len(MAGNETIC_3D_CURRENT_NAMES) * int(coils) + int(saturation)
     system = fem_diffusion_estimate_3d(mesh, element_order(settings_values), element_fields=n_fields,
                                        direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
-                                       cudss=cudss_back_end(context.solvers), refactorizes=bool(saturation),
+                                       cudss=cudss_back_end(context.solvers), refactorizes=bool(saturation or magnets),
                                        precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
     loop_arrays = int(saturation) * (_SATURATION_ARRAYS + (
         _ANDERSON_STATE_ARRAYS if settings_values.get('nonlinear_method') in ('auto', 'anderson') else 0))
@@ -572,18 +617,26 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                   # total T at 4 rule points x 3 components per element, kept across the saturation iterations up to
                   # the cap
                   ('coil T rule values (saturation cache, host)',
-                   int(coils and saturation) * min(4 * 3 * FLOAT64_BYTES * elements, COIL_FIELD_CACHE_BYTES)))
+                   int(coils and (saturation or magnets)) * min(4 * 3 * FLOAT64_BYTES * elements,
+                                                                COIL_FIELD_CACHE_BYTES)))
+    order = element_order(settings_values)
+    unknowns = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    row_entries = lagrange_entries_per_dof(mesh, order)
+    if magnets:
+        local = 10 if order == 2 else 4
+        loop_items += (('nonlinear magnet law, tangent blocks and tangent term (host, all elements counted)',
+                        FLOAT64_BYTES * (_NEWTON_POINT_VALUES * _NEWTON_RULE_POINTS + local * local) * elements
+                        + int(_CSR_ENTRY_BYTES * row_entries * unknowns)),)
     own = MemoryEstimate.from_items(host_items=(
         ('element results, materials and edge dofs (host)', _FEM_ELEMENT_FLOATS * FLOAT64_BYTES * elements),
         post_item) + loop_items)
     estimate = combine((own, system))
-    order = element_order(settings_values)
     return with_solve_method(estimate, magnetostatics_solve_method(
-        estimate, settings_values, context, words=_WORDS_3D, unknowns=int(mesh.n_nodes) + (
-            int(mesh.n_edges) if order == 2 else 0),
+        estimate, settings_values, context, words=_WORDS_3D, unknowns=unknowns,
         unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
-        row_entries=lagrange_entries_per_dof(mesh, order), newton=False,
-        loop=tuple(label for label, _ in loop_items), fields=(post_item[0],), fem_order=order, dimensions=3))
+        row_entries=row_entries, newton=magnets,
+        loop=tuple(label for label, _ in loop_items), fields=(post_item[0],), fem_order=order, dimensions=3,
+        magnets=magnets))
 
 
 # what the magnetostatics_3d solve method says (reduced scalar potential; coils through their source field T)
@@ -779,7 +832,6 @@ MAGNETOSTATICS_3D = PhysicsType(
     features=_FEATURES,
     grids=_GRIDS,   # tetrahedra: MagneticFEMPhysics3D (solver_fem3d.py)
     material_properties=_MATERIAL_PROPERTIES,
-    ignored_material_properties=dict(IGNORED_MAGNET_LAW_LINEAR_RECOIL),
     material_schema=dict(MAGNETIC_3D_SCHEMA),
     optional_material_schema=dict(OPTIONAL_MAGNETIC_3D_SCHEMA),
     state_fields=_FIELD_INFOS,
@@ -806,9 +858,10 @@ def _selftest_cases():
     from .selftests_coils3d import COILS_3D_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_infinite import INFINITE_3D_CASES
+    from .selftests_magnet_materials import MAGNETOSTATICS_3D_MAGNET_CASES
     from .selftests_thin_layers import THIN_LAYER_3D_CASES
     return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES, *INFINITE_3D_CASES, *THIN_LAYER_3D_CASES,
-            *COILS_3D_SELFTEST_CASES, *BODY_FORCE_3D_SELFTEST_CASES)
+            *COILS_3D_SELFTEST_CASES, *BODY_FORCE_3D_SELFTEST_CASES, *MAGNETOSTATICS_3D_MAGNET_CASES)
 
 
 def register(registry):

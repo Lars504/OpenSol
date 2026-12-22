@@ -223,6 +223,20 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   model origin) unfold over the mirror planes the coil reaches (`CoilRegion*.touched`).
 - Bias source of the AC small-signal solves (`bias_reluctivity`): the tensor from B-indexed curve terms at the
   element's B_rms, while the loop itself is H-indexed: both are the same curve, so at the fixed point they agree.
+- Nonlinear magnets (`magnet_newton3d.py`, `_solve_magnets`): any free element with magnet_coercivity > 0 switches the
+  whole physics from the linear / Anderson path to Newton on G(u) = u . K0 u / 2 - f0 . u + mu0 int int J . dH dV, the
+  saturating elements included (same discrete problem as the loop: one |H|_rms per element, so their tangent has a
+  rank-one part). K0 has mu_r = 1 in the nonlinear elements (never 0: it must stay in `system.active`); the tangent
+  rest is the one `system.extra_terms` entry `TANGENT_TERM`, removed after the solve, so the operator left behind is
+  a tangent without a name: whoever needs an operator afterwards assembles its own (`_frozen_magnets` of
+  inductance_matrix). nonlinear_tolerance / _max_iterations hold, nonlinear_method / _relaxation do not.
+- After that solve `_assembled` holds mu_dc in the magnets and the secant mu in the iron; the magnets' P = B - mu0
+  mu_dc H plays the remanence, per rule point, in `_chunk_flux` (its B_r return is (m, 1 or q, 3)) and the probes. The
+  shown fields are the solve's, read through `_solved_magnet` (a shallow copy of the law before the commit): never
+  read `_magnet` for them, its caps are already the next solve's. `flux_sampler` takes P's variation inside an element
+  at the recoil slope. w_mag and the energy scalar of a magnet are both int H . dB from the remanent state.
+- The law binds in `_prepare_assembly` / `_re_solve` while `_magnet_stale` (materials_changed, held elements, a new
+  bh_curve); held magnet elements are no rows of it.
 - cuDSS (unmeasured): saturation refactors per iteration (15-50), so plan reuse (`CudssFactorization.refactorize`) is
   the win; cudss_mixed and the mixed host back ends are risky at mu contrasts 1e3-1e5 (measure single_residual on an
   iron-core model first).
@@ -1580,20 +1594,25 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the arrays are `materials.py` optional schemas, appended there by `.update`). An element is a nonlinear magnet where
   `magnet_coercivity` > 0: it needs a remanence (the easy axis) and an isotropic mu_dc (the recoil permeability), never
   beside saturation_polarization / bh_curve / ja_ms (validation and the solvers refuse). Tensor magnetostatics refuses
-  it in validation (also a library value, naming its opt-out: `library_magnet_note`). magnetostatics_3d, the AC and H
-  types and magnetostrictive_vibration do not list the Params; they declare `PhysicsType.ignored_material_properties`
-  (`IGNORED_MAGNET_LAW_LINEAR_RECOIL` / `_NO_REMANENCE`: what the magnet does there), so model validation warns about a
-  set magnet_coercivity, a user's or a library magnet's (ndfeb_n42, smco_2_17), saying what the type computes instead;
-  the opt-out is magnet_coercivity 0. A new magnetic type without the law declares one of them (no per-type check of
-  its own).
+  it in validation, 2D and magnetostatics_3d alike (`magnet_refusal_issues`; also a library value, naming its opt-out:
+  `library_magnet_note`). The AC and H types and magnetostrictive_vibration do not list the Params; they declare
+  `PhysicsType.ignored_material_properties` (`IGNORED_MAGNET_LAW_NO_REMANENCE`: what the magnet does there), so model
+  validation warns about a set magnet_coercivity, a user's or a library magnet's (ndfeb_n42, smco_2_17), saying what
+  the type computes instead; the opt-out is magnet_coercivity 0. A new magnetic type without the law declares it (or a
+  text of its own; no per-type check).
 - Law (MagnetLaw): along the axis J = J_a min(tanh((H + H_k) / H_w), m) + L(H), across it B = mu0 mu_rec H; B-indexed
   (H(B) by a bracketed Newton per point, RuntimeError if it fails), w(B) = H B - int_0^H B dH exact for the frozen
-  caps, so energy Armijo (magnetostatics, 3D) and the residual search (2D transient) both hold. evaluate never changes
-  the caps; the solvers commit them after an accepted solve / step (caps_after + commit; caps never rise).
-- Where the caps live: per ELEMENT in magnetostatics (constitutive is also called at nodal and edge points: one row per
-  element, the commit takes the element's lowest H over its quadrature points, other points move to the recoil line);
+  caps, so energy Armijo (magnetostatics, 3D) and the residual search (2D transient) both hold. The scalar potential
+  of magnetostatics_3d reads the same curve H-indexed (`field_terms`: J, dJ/dH, int J . dH, no inversion): a new term
+  of the law goes into `polarization` / `reversible` / `polarization_coenergy`, which both forms use. evaluate and
+  field_terms never change the caps; the solvers commit them after an accepted solve / step (caps_after + commit; caps
+  never rise).
+- Where the caps live: per ELEMENT in magnetostatics and magnetostatics_3d (2D: constitutive is also called at nodal
+  and edge points: one row per element, the commit takes the element's lowest H over its quadrature points, other
+  points move to the recoil line);
   per RULE POINT in both transient types (rows (m, q): the commit leaves H at the accepted B, so the energy balance
-  closes). The magnets' remanence is part of the law: magnetostatics zeroes their rows of the linear remanence load,
+  closes). The magnets' remanence is part of the law: magnetostatics (2D and 3D) zeroes their rows of the linear
+  remanence load,
   the transient types give them curve index MAGNET (-4, not LINEAR), 3D `_bind_remanence` skips them.
 - Energy: a commit changes w at the accepted B without work. The 2D transient adds the jump to magnetic_energy and
   takes it off hysteresis_energy (and rewrites `_last_energy` of the magnets); the 3D one passes `hysteresis_work -
@@ -1978,11 +1997,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   1e4 iron's energy). The transient case compares with the AC inductance of the same mesh and checks the balance.
   The core runs are degree 1 only: the degree-2 normal-curl table is pinned exactly by fem_nedelec_faces3d_terms
   (against the owners' volume curls), which a uniform held field cannot do (its A0 has no degree-2 part).
-- `selftests_magnet_materials.py` (definition_magnetostatics, definition_transient, definition_transient3d): the
+- `selftests_magnet_materials.py` (definition_magnetostatics, definition3d, definition_transient,
+  definition_transient3d): the
   magnet law against an independent scalar reference (no run); exact layouts so the magnets meet closed forms: a
   magnet layer under an applied tangential H between PMC sides (uniform H: demagnetisation and recoil, 2D and 3D), a
   transversely magnetised cylinder (uniform interior field: the load line B = -mu0 N H, N from the far box, 1e-2), H = 0
-  with all faces PMC (B = B_r(T)), and the superconducting slab (heavy) against a 1D H-formulation solution of
+  with all faces PMC (B = B_r(T)), magnet, gap and saturating layer in series between two phi_m = 0 faces (H constant
+  per layer: exact for P1 on one column of cubes; built directly, since a time-dependent study needs a physics that
+  steps), and the superconducting slab (heavy) against a 1D H-formulation solution of
   the same power law: never Bean's closed form, flux creep at n = 30 puts the loss well above it.
 - `selftests_h_formulation.py` (definition_h): a round superconducting wire with an AC transport current (heavy)
   against a 1D power-law solution in the enclosed current u(r) and against Norris (looser: at E ~ E_c the power law

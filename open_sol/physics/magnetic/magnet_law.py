@@ -1,5 +1,7 @@
-"""Nonlinear permanent-magnet law with irreversible demagnetisation (host numpy, B-indexed for the Newton solvers):
-triangle magnetostatics (system_fem), magnetic_fields_transient (2D) and magnetic_fields_transient_3d.
+"""Nonlinear permanent-magnet law with irreversible demagnetisation (host numpy): B-indexed (evaluate) for the
+vector-potential Newton solvers of triangle magnetostatics (system_fem), magnetic_fields_transient (2D) and
+magnetic_fields_transient_3d, H-indexed (field_terms) for the scalar potential of magnetostatics_3d on tetrahedra
+(magnet_newton3d).
 
 Per magnet element the easy axis e = B_r / |B_r| (the remanence arrays), along it the intrinsic polarisation
 
@@ -23,7 +25,11 @@ remagnetisation: m never rises (reset: a new build, reset_records, a changed mag
 H(B) inverts the strictly increasing B_par(H_par) (slope >= mu0) by a bracketed Newton per point; the tangent dH / dB =
 (I - e e^T) / (mu0 mu_rec) + e e^T / (dB_par / dH_par) takes the recoil slope at the cap (the stiffer side, as the JA
 first pass); the energy density w(B) = H_par B_par - int_0^H_par B_par dH + |B_perp|^2 / (2 mu0 mu_rec) (closed form;
-dw / dB = H, zero at H = 0, the remanent state) is exact for the frozen cap, so Newton's energy line search holds."""
+dw / dB = H, zero at H = 0, the remanent state) is exact for the frozen cap, so Newton's energy line search holds.
+
+H-indexed the same curve needs no inversion: J(H), dJ / dH and the co-energy int_0^H J . dH (convex in H: dJ / dH >= 0)
+in closed form, across the axis J_perp = mu0 chi H_perp; both directions share the parameters, the caps and
+caps_after."""
 import math
 
 import numpy as np
@@ -161,6 +167,10 @@ class MagnetLaw:
 
     def coenergy(self, field, rows, cap=None):
         """int_0^H_par B_par dH (the complementary energy density along the axis) at H_par = field for the caps."""
+        return 0.5 * MU0 * field * field + self.polarization_coenergy(field, rows, cap)
+
+    def polarization_coenergy(self, field, rows, cap=None):
+        """int_0^H_par J dH (coenergy without the vacuum part mu0 H^2 / 2) at H_par = field for the caps."""
         cap = np.clip(self._column(self.cap if cap is None else np.asarray(cap, dtype=np.float64), rows, field),
                       -_CAP_LIMIT, 1.0)
         amplitude, knee, width = (self._column(values, rows, field) for values in (self.amplitude, self.knee,
@@ -174,8 +184,7 @@ class MagnetLaw:
                                                                        0.0)
 
         _, _, reversible = self.reversible(field, rows)
-        return (0.5 * MU0 * field * field + amplitude * (knee_integral(field) - knee_integral(np.zeros_like(field)))
-                + reversible)
+        return amplitude * (knee_integral(field) - knee_integral(np.zeros_like(field))) + reversible
 
     def field_along(self, flux, rows, cap=None):
         """H_par [A/m] with B_par(H_par) = flux (B_par [T], any shape broadcast against rows' trailing axes) for the
@@ -233,6 +242,27 @@ class MagnetLaw:
             stiffness = (transverse[..., None, None] * (identity - outer)
                          + (1.0 / (MU0 + slope))[..., None, None] * outer)
         return field, stiffness, energy, field_along
+
+    def field_terms(self, rows, field, tangent=True, cap=None) -> tuple:
+        """The H-indexed law at rule-point fields (m, q, c) [A/m], rows (m,): (J (m, q, c) = B - mu0 H [T], dJ / dH (m,
+        q, c, c) [H/m] symmetric or None, co-energy density int_0^H J . dH (m, q) [J/m^3], H_par (m, q)) for the caps
+        (None: the state). At the cap the recoil slope (polarization)."""
+        field = np.asarray(field, dtype=np.float64)
+        rows = np.asarray(rows, dtype=np.int64)[:, None]                       # (m, 1): the element's row
+        axis = self.axis[rows]                                                 # (m, 1, c)
+        along = np.einsum('mqc,mqc->mq', field, np.broadcast_to(axis, field.shape))
+        across = field - along[..., None] * axis
+        transverse = MU0 * self.susceptibility[rows]                           # (m, 1)
+        value, slope = self.polarization(along, rows, cap)
+        polarization = value[..., None] * axis + transverse[..., None] * across
+        coenergy = (self.polarization_coenergy(along, rows, cap)
+                    + 0.5 * transverse * np.einsum('mqc,mqc->mq', across, across))
+        stiffness = None
+        if tangent:
+            outer = axis[..., :, None] * axis[..., None, :]                    # (m, 1, c, c)
+            stiffness = (transverse[..., None, None] * (np.eye(field.shape[-1]) - outer)
+                         + slope[..., None, None] * outer)
+        return polarization, stiffness, coenergy, along
 
     def caps_after(self, rows, field_along) -> np.ndarray:
         """The caps (n,) after accepting H_par (m, q) at rule points: the state's lowered to tanh((H + H_k) / H_w)

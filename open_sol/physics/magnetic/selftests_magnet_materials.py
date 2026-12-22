@@ -2,18 +2,21 @@
 superconductor (superconductor.py): the law itself against an independent scalar construction (no run), a magnetised
 cylinder in magnetostatics on its 2D load line, irreversible demagnetisation by a reverse pulse in
 magnetic_fields_transient (2D) and magnetic_fields_transient_3d against the recoil-line construction, B_r(T) of a
-temperature expression at two temperatures, a pre-magnetised Jiles-Atherton layer in 3D against the scalar model
-started from the same state, and the AC loss of a superconducting slab against a 1D power-law solution. Registered by
-definition_magnetostatics, definition_transient and definition_transient3d (the case tuples below)."""
+temperature expression at two temperatures, a magnet layer in series with a gap and a saturating layer in
+magnetostatics_3d (Newton on the scalar potential) past the knee and on its recoil line, a pre-magnetised
+Jiles-Atherton layer in 3D against the scalar model started from the same state, and the AC loss of a superconducting
+slab against a 1D power-law solution. Registered by definition_magnetostatics, definition3d, definition_transient and
+definition_transient3d (the case tuples below)."""
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, float32_value
+from ...model.selftest_helpers import SubChecks, float32_value, last_value
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import MAGNETOSTATICS_TYPE_NAME
 from .selftests_3d import _box
+from .selftests_fem3d import _fem_spec as _spec_static_3d
 from .selftests_transient import _scalar_value as _scalar_2d
 from .selftests_transient import _spec as _spec_2d
 from .selftests_transient3d import _SLAB_RANGE, _series, _slab_features
@@ -75,13 +78,15 @@ class _Reference:
 # ---- magnet_law_curve (no run) ----
 _LAW_TOLERANCE = 1e-12          # J(0), J(-H_ci), knee parameters, recoil intercept: bisection / float64 round-off
 _LAW_INVERSION_TOLERANCE = 1e-9   # H(B(H)) - H over H_ci
+_LAW_INVERSE_TOLERANCE = 1e-9   # B(H(B)), dB/dH . dH/dB and the energies of the B- and H-indexed forms of one law
 _LAW_FD_TOLERANCE = 1e-5        # tangent and dw/dB against central differences (step 1e-6 T)
 
 
 def _check_law(results_by_name):
     """MagnetLaw (2 and 3 components) against _Reference: J(0) = B_r, J(-H_ci) = 0, J_a / H_k, the inversion H(B), the
     tangent and dw / dB = H against central differences (virgin and lowered caps, a saturating reversible part), the
-    recoil line after a commit, a parameter change keeping the caps."""
+    H-indexed form (field_terms) as its inverse, the recoil line after a commit, a parameter change keeping the
+    caps."""
     import numpy as np
     from .magnet_law import MagnetLaw
     reference = _Reference()
@@ -120,6 +125,14 @@ def _check_law(results_by_name):
                                                       - field[..., component]).max() / np.abs(field).max()))
     checks.add_error('tangent', tangent_error, _LAW_FD_TOLERANCE)
     checks.add_error('energy_gradient', energy_error, _LAW_FD_TOLERANCE)
+    polarization, stiffness, coenergy, _ = oblique.field_terms(rows2, field)
+    checks.add_error('field_indexed_flux', float(np.abs(MU0 * field + polarization - points).max()
+                                                 / np.abs(points).max()), _LAW_INVERSE_TOLERANCE)
+    product = (MU0 * np.eye(3) + stiffness) @ tangent
+    checks.add_error('field_indexed_tangent', float(np.abs(product - np.eye(3)).max()), _LAW_INVERSE_TOLERANCE)
+    legendre = (np.einsum('mqc,mqc->mq', field, points - 0.5 * MU0 * field) - coenergy)
+    checks.add_error('field_indexed_energy', float(np.abs(legendre - energy).max() / np.abs(energy).max()),
+                     _LAW_INVERSE_TOLERANCE)
     pulse = -0.9 * values[2]
     caps = law.caps_after(rows, np.array([[pulse]]))
     law.commit(caps)
@@ -177,6 +190,126 @@ def _check_load_line(results_by_name):
     checks.add_relative('load_line_slope', measured_B / (MU0 * measured_H), -(1.0 - _LL_FACTOR) / _LL_FACTOR,
                         _LL_TOLERANCE)
     return checks.result(knee_term=reference.knee_term(field))
+
+
+# ---- magnetostatics_3d_magnet_series ----
+# layers along z between two phi_m = 0 faces (int H dz = 0), insulated sides: B_z uniform, H constant per layer (P1
+# exact); lengths in cells: the magnet, the gap (its mu_dc rises from 1 to _SR_CLOSED) and a saturating layer
+_SR_CELL = 1e-3                              # m, Kuhn cubes
+_SR_LENGTHS = (1, 3, 1)
+_SR_CLOSED = 4.0
+_SR_IRON = {'mu_dc': 20.0, 'saturation_polarization': 0.4}
+_SR_NEWTON = 1e-11                           # nonlinear_tolerance of the direct build
+_SR_TOLERANCE = 1e-8                         # float64 element fields, direct solves (reference: float32 parameters)
+_SR_PROBE_TOLERANCE = 1e-6                   # float32 probe samples of the model run
+_SR_KNEE_LIMIT = 0.9                         # the first operating point must lie well past the knee
+
+
+def _bisected(function, low, high) -> float:
+    """Root of an increasing scalar function in [low, high]."""
+    for _ in range(100):
+        middle = 0.5 * (low + high)
+        low, high = (low, middle) if function(middle) > 0.0 else (middle, high)
+    return 0.5 * (low + high)
+
+
+def _series_point(reference, gap_permeability, cap=1.0) -> tuple:
+    """(B, H magnet, H iron) of the layers: L_m H_m(B) + L_g B / (mu0 mu_g) + L_i H_i(B) = 0, H_m from the scalar magnet
+    law with the cap, H_i from B = mu0 H + J_s a H / (1 + a H)."""
+    polarization = float32_value(_SR_IRON['saturation_polarization'])
+    slope = MU0 * (_SR_IRON['mu_dc'] - 1.0) / polarization
+
+    def iron_field(flux):
+        return _bisected(lambda field: MU0 * field + polarization * slope * field / (1.0 + slope * field) - flux,
+                         0.0, flux / MU0)
+
+    def magnet_field(flux):
+        return _bisected(lambda field: reference.flux(field, cap) - flux, -3.0 * reference.coercivity,
+                         reference.coercivity)
+
+    def circulation(flux):
+        return (_SR_LENGTHS[0] * magnet_field(flux) + _SR_LENGTHS[1] * flux / (MU0 * gap_permeability)
+                + _SR_LENGTHS[2] * iron_field(flux))
+
+    flux = _bisected(circulation, 0.0, reference.remanence)
+    return flux, magnet_field(flux), iron_field(flux)
+
+
+def _series_spec():
+    side, tops = 2 * _SR_CELL, [_SR_CELL * sum(_SR_LENGTHS[:count]) for count in range(4)]
+    geometry = [_box('magnet', (0.0, 0.0, 0.0), (side, side, tops[1])),
+                _box('iron', (0.0, 0.0, tops[2]), (side, side, tops[3])),
+                GeometrySpec('probe_point', 'point', {'x': 0.7e-3, 'y': 0.9e-3, 'z': 0.4 * _SR_CELL})]
+    features = [FeatureSpec('faces', 'symmetry', ['z_lo', 'z_hi']),
+                FeatureSpec('probe', 'probe', ['probe_point'], {'component': 'B_abs'})]
+    return _spec_static_3d('Magnet past its knee in series with a gap and a saturating layer (3D)',
+                           (side, side, tops[3]), features,
+                           [MaterialSpec('ndfeb', properties=_properties('z'), selection=['magnet']),
+                            MaterialSpec('iron', properties=dict(_SR_IRON), selection=['iron'])],
+                           geometry, _SR_CELL, 'linear', {'nonlinear_tolerance': 1e-9})
+
+
+def _check_series(results_by_name):
+    """The model run's probe, then a direct build of one column of cubes (no study: a gap closed between two solves):
+    past the knee, on the recoil line after the gap closed, and virgin again after reset_records; B and H of the magnet
+    and iron elements against the 1D circuit (_series_point)."""
+    import numpy as np
+    from ...core.fv_diffusion import BCSide
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import structured_box_mesh
+    from .selftests_periodic_symmetry import _assign
+    from .solver_fem3d import MagneticFEMPhysics3D
+    reference = _Reference()
+    checks = SubChecks()
+    first = _series_point(reference, 1.0)
+    checks.add('past_the_knee', reference.knee_term(first[1]) < _SR_KNEE_LIMIT, reference.knee_term(first[1]))
+    checks.add_error('run_flux', abs(last_value(results_by_name['run'], _PHYSICS, 'probe') - first[0]) / first[0],
+                     _SR_PROBE_TOLERANCE)
+    edges = np.array([0.0, _SR_CELL])
+    mesh = structured_box_mesh(edges, edges, _SR_CELL * np.arange(sum(_SR_LENGTHS) + 1))
+    layer = np.searchsorted(np.cumsum(_SR_LENGTHS) * _SR_CELL, mesh.centroids()[:, 2])   # 0 magnet, 1 gap, 2 iron
+
+    def by_layer(*values):
+        return np.asarray(values, dtype=np.float32)[layer]
+
+    def permeability(gap):
+        values = by_layer(_MAGNET['mu_dc'], gap, _SR_IRON['mu_dc'])
+        return {name: values for name in ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')}
+
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    physics = MagneticFEMPhysics3D(domain, order=1, nonlinear_tolerance=_SR_NEWTON)
+    _assign(domain, {**permeability(1.0), 'remanence_z': by_layer(_MAGNET['remanence'], 0.0, 0.0),
+                     'magnet_coercivity': by_layer(_MAGNET['coercivity'], 0.0, 0.0),
+                     'magnet_knee_width': by_layer(_MAGNET['width'], 0.0, 0.0),
+                     'saturation_polarization': by_layer(0.0, 0.0, _SR_IRON['saturation_polarization'])})
+    for face in ('z_lo', 'z_hi'):
+        physics.set_face_bc(face, BCSide('dirichlet', value=0.0))
+    physics.finalize()
+
+    def compare(name, expected):
+        flux, magnet, iron = expected
+        fields = physics.solution_state()['element_values']
+        checks.add_error(f'{name}_flux', float(np.abs(fields['B_z'] - flux).max()) / flux, _SR_TOLERANCE)
+        checks.add_error(f'{name}_magnet_field', float(np.abs(fields['H_z'][layer == 0] - magnet).max()) / abs(magnet),
+                         _SR_TOLERANCE)
+        checks.add_error(f'{name}_iron_field', float(np.abs(fields['H_z'][layer == 2] - iron).max()) / iron,
+                         _SR_TOLERANCE)
+
+    physics.step()
+    compare('knee', first)
+    for name, values in permeability(_SR_CLOSED).items():
+        domain.materials.assign(name, None, values)
+    physics.materials_changed(set(permeability(_SR_CLOSED)))
+    physics.step()
+    recoil = _series_point(reference, _SR_CLOSED, cap=reference.knee_term(first[1]))
+    compare('recoil', recoil)
+    physics.reset_records()
+    physics.step()
+    virgin = _series_point(reference, _SR_CLOSED)
+    compare('virgin', virgin)
+    checks.add('converged', not physics.runtime_warnings, len(physics.runtime_warnings))
+    return checks.result(flux=[first[0], recoil[0], virgin[0]], knee_term=reference.knee_term(first[1]),
+                         newton_steps=physics.work_counters()['nonlinear_iterations'])
 
 
 # ---- magnetic_transient_magnet_demagnetization (2D) and _3d ----
@@ -470,7 +603,8 @@ MAGNETOSTATICS_MAGNET_CASES = (
                      f'by bisection; {_MAGNET_TEXT}): J(0) = B_r, J(-H_ci) = 0 and J_a / H_k ({_LAW_TOLERANCE:g}), the '
                      f'inversion H(B(H)) over -1.5 .. 0.5 H_ci ({_LAW_INVERSION_TOLERANCE:g} H_ci), the 3 x 3 tangent '
                      'and dw/dB = H of an oblique 3-component magnet with a saturating reversible part (virgin and '
-                     f'lowered caps) against central differences ({_LAW_FD_TOLERANCE:g}), the recoil intercept J_a '
+                     f'lowered caps) against central differences ({_LAW_FD_TOLERANCE:g}), the H-indexed form of '
+                     f'magnetostatics_3d as its inverse ({_LAW_INVERSE_TOLERANCE:g}), the recoil intercept J_a '
                      'tanh((H1 + H_k) / H_w) after a commit at H1 = -0.9 H_ci, and a parameter change keeping the '
                      'cap.'),
         specs=lambda: {}, check=_check_law),
@@ -485,6 +619,20 @@ MAGNETOSTATICS_MAGNET_CASES = (
                      'sets the operating point H + N J(H) / mu0 = 0 (knee term ~0.9). Mean B_x and H_x of the magnet '
                      f'and their ratio against the reference, tolerance {_LL_TOLERANCE:g}.'),
         specs=lambda: {'run': _load_line_spec()}, check=_check_load_line),
+)
+
+MAGNETOSTATICS_3D_MAGNET_CASES = (
+    SelfTestCase(
+        name='magnetostatics_3d_magnet_series',
+        label='Magnetostatics 3D: nonlinear magnet past its knee, recoil and saturating iron in series',
+        description=(f'magnetostatics_3d on {_SR_CELL * 1e3:g} mm Kuhn cubes (linear elements) between two symmetry '
+                     f'faces: a magnet layer ({_MAGNET_TEXT}, along z), a gap and a saturating layer ({_SR_IRON}), '
+                     f'{_SR_LENGTHS} cubes long. B is uniform and int H dz = 0, so L_m H_m(B) + L_g B / (mu0 mu_g) + '
+                     'L_i H_i(B) = 0 with the scalar curves (bisection; the elements hold it exactly). The run\'s '
+                     f'B_abs probe ({_SR_PROBE_TOLERANCE:g}, float32); on a direct build of one column B and H of the '
+                     f'layers ({_SR_TOLERANCE:g}) past the knee, on the recoil line after the gap closed to mu_dc '
+                     f'{_SR_CLOSED:g}, and virgin again after reset_records.'),
+        specs=lambda: {'run': _series_spec()}, check=_check_series),
 )
 
 TRANSIENT_MAGNET_CASES = (

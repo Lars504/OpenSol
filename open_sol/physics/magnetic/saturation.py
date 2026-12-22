@@ -128,14 +128,16 @@ def saturation_coenergy_terms(field_strength, relative_permeability, saturation_
     return secant, differential, coenergy
 
 
-def tabulated_coenergy_terms(field_strength, curve, xp):
+def tabulated_coenergy_terms(field_strength, curve, xp, scale=None):
     """(secant mu = B / H, differential mu_d = dB / dH [H/m], co-energy W = int_0^H B dH [J/m^3]) at |H| =
     field_strength (>= 0, float64) of a BHCurve, H-indexed (the H formulations: the table's own direction, no
     inversion): B linear between the nodes, beyond the last node B_n + mu0 (H - H_n); W quadratic per segment from the
     node co-energies H_k B_k - w_k (the Legendre partners of node_energies: exact for the piecewise-linear table). mu_d
     is the segment slope; within KINK_BAND of a node above H = 0 the larger adjacent slope (as tabulated_curve_terms:
     the points of one uniform field must not straddle the kink with different tangents); at H = 0 the secant is the
-    first segment's B_1 / H_1. No Curie scale (the H types take no heat_magnetic_curie coupling)."""
+    first segment's B_1 / H_1. scale (broadcast to field_strength; None = 1: the H types, which take no
+    heat_magnetic_curie coupling): the Curie law's magnetisation scale at the same H, B = mu0 H + s (B_table - mu0 H)
+    (the curve of scaled_tabulated_curve_terms)."""
     nodes_h, nodes_b = curve.field_strength, curve.flux_density
     count = nodes_h.shape[0]
     slopes = 1.0 / curve.segment_slopes                                       # dB / dH per segment
@@ -155,6 +157,11 @@ def tabulated_coenergy_terms(field_strength, curve, xp):
     differential = xp.where(at_node, node_slopes[nearest], xp.where(beyond, MU0, slope))
     positive = field_strength > 0.0
     secant = xp.where(positive, flux / xp.where(positive, field_strength, 1.0), 1.0 / curve.initial_reluctivity)
+    if scale is not None:
+        vacuum = 0.5 * MU0 * field_strength * field_strength
+        secant = MU0 + scale * (secant - MU0)
+        differential = MU0 + scale * (differential - MU0)
+        coenergy = vacuum + scale * (coenergy - vacuum)
     return secant, differential, coenergy
 
 

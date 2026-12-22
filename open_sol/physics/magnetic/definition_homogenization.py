@@ -139,7 +139,9 @@ def inductance_matrix_feature(grids, planar=False, memory_estimate=None) -> Feat
                 'single precision, at least 100 x an iterative tolerance) the run warns: the entries carry solver '
                 'errors of that size.')
     else:
-        text = ' L_ij = flux linkage of coil i per ampere in coil j [H]. Tetrahedra only.'
+        text = (' L_ij = flux linkage of coil i per ampere in coil j [H]. Tetrahedra only. Nonlinear magnets '
+                '(magnet_coercivity) count with their recoil permeability (the operator is assembled and factorised '
+                'once more).')
     return FeatureType(
         'inductance_matrix', 'Inductance matrix', 'monitor', None, result_kind='table',
         params=(_length_param('inductance matrix'),) if planar else (),
