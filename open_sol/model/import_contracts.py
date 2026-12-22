@@ -226,9 +226,10 @@ CONTRACTS = (
     Contract('quantum_pure', 'open_sol.quantum (the Gaussian quantum numerics) imports only itself and core: never '
              'physics, model, api, gui or io', importers=tree('quantum'), only=tree('quantum', 'core'),
              skip=SELFTEST_MODULES),
-    Contract('quantum_module_level', 'open_sol.quantum imports only core.constants and itself at module level (numpy '
-             'there, scipy inside functions): the package imports light', importers=tree('quantum'), scope='module',
-             only=('core.constants',) + tree('quantum')),
+    Contract('quantum_module_level', 'open_sol.quantum imports only core.constants, core.model_check (standard library '
+             'only) and itself at module level (numpy there, scipy inside functions): the package imports light',
+             importers=tree('quantum'), scope='module',
+             only=('core.constants', 'core.model_check') + tree('quantum')),
     Contract('quantum_importers', 'open_sol.quantum is imported only through model.quantum_seam (the one caller; '
              'selftests modules may compare against it)', importers=('*',), never=tree('quantum'),
              skip=tree('quantum') + ('model.quantum_seam',) + SELFTEST_MODULES),
@@ -275,8 +276,8 @@ CONTRACTS = (
              '(standard library only) and itself at module level (open_sol.materials inside functions: it imports '
              'physics.em)', importers=tree('quantum_well'), scope='module',
              only=('core.constants', 'core.model_check') + tree('quantum_well'), skip=SELFTEST_MODULES),
-    Contract('quantum_well_importers', 'open_sol.quantum_well is imported by no package module but selftests modules (a '
-             'model seam feeding it would become its one caller here)', importers=('*',), never=tree('quantum_well'),
+    Contract('quantum_well_importers', 'open_sol.quantum_well is imported by no package module but selftests modules '
+             '(a model seam feeding it would become its one caller here)', importers=('*',), never=tree('quantum_well'),
              skip=tree('quantum_well') + SELFTEST_MODULES),
     Contract('laser_pure', 'open_sol.laser (laser rate equations and travelling waves on plain numbers) imports only '
              'itself and core: a gain map of open_sol.quantum_well is handed to it as an object (its selftests module '
@@ -328,10 +329,11 @@ CONTRACTS = (
     Contract('mesh_study_on_demand', "mesh_study is imported only inside __main__'s mesh-study handler",
              importers=('*',), never=tree('mesh_study'), skip=tree('mesh_study'),
              allowed=(('__main__', 'mesh_study.*', 'function'),)),
-    Contract('selftests_module_level', 'selftests modules import only core.constants, model.spec / schema / '
-             'selftest_helpers and sibling selftests modules at module level (physics inside their checks)',
+    Contract('selftests_module_level', 'selftests modules import only core.constants / model_check, model.spec / schema '
+             '/ selftest_helpers and sibling selftests modules at module level (physics inside their checks)',
              importers=SELFTEST_MODULES, scope='module',
-             only=('core.constants', 'model.spec', 'model.schema', 'model.selftest_helpers', *SELFTEST_MODULES)),
+             only=('core.constants', 'core.model_check', 'model.spec', 'model.schema', 'model.selftest_helpers',
+                   *SELFTEST_MODULES)),
     Contract('selftests_lazy', 'get_registry imports no selftests module: definitions import their cases inside a '
              'selftest loader (registry.register_selftests), never at module level or in register(), except the '
              'TEMPLATE_SOURCES that hold templates', importers=('*',), scope='registration', never=SELFTEST_MODULES,
