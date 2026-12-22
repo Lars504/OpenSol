@@ -3,16 +3,18 @@
 magnetic_fields_ac on the same mesh (round-off), saturating (planar and axisymmetric) and two-tone against long BDF2
 runs of the time-dependent study (harmonic tables of the coil voltage, the loss per period); a linear coil in an
 external circuit on a periodic cell, a thin conducting sheet and a laminated core with a litz coil against
-magnetic_fields_ac per harmonic. Specs built fresh; registered by definition_transient."""
+magnetic_fields_ac per harmonic; a nonlinear magnet cycled past its knee against its load line. Specs built
+fresh; registered by definition_transient."""
 import cmath
 import math
 
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import MU0, TRIANGLE_MESH
 from ...model.schema import (GLOBAL_DERIVED_OPERATION, PERIODIC_STEADY_STATE_STUDY, STATIONARY_STUDY,
                              TIME_DEPENDENT_STUDY, SelfTestCase)
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
+from .selftests_magnet_materials import _MAGNET, _properties, _Reference, _bisected
 
 TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'   # = definition_transient.MAGNETIC_TRANSIENT_TYPE_NAME (not imported)
 AC_TYPE_NAME = 'magnetic_fields_ac'
@@ -423,6 +425,73 @@ def _check_homogenized(results_by_name):
     return checks.result(stack_loss=stack, proximity_loss=proximity, ohmic_loss=ohmic)
 
 
+# ---- magnetic_periodic_magnet_recoil ----
+# A magnet (along y) beside air under a held mean flux density B0(t) = _MR_MEAN + B_a sin(w t + _MR_PHASE) (external
+# field B_y, symmetry on the y faces: A = -B0 x on x_lo / x_hi): B is uniform per layer (P1 exact) and H_y the same in
+# both, so share B_m(H) + (1 - share) mu0 H = B0(t), a load line at every instant
+_MR_WINDOW, _MR_ELEMENT = (4e-3, 1e-3), 0.5e-3     # m
+_MR_SHARE = 0.5                                    # magnet share of the width
+_MR_MEAN = 0.65                                    # T: H_y ~ +4e4 A/m of a virgin magnet
+_MR_AMPLITUDES = {'knee': 0.75, 'mild': 0.05}      # T: H_low past the knee (H_k ~ 5e5 A/m), ~10 knee widths above it
+_MR_PHASE = 10.0                                   # deg: the lowest instant falls between the 16 time samples
+_MR_FREQUENCY = 50.0                               # Hz (nothing conducts: any)
+_MR_TOLERANCE = 1e-8            # P1 exact, Newton to _NEWTON, float32 parameters in the reference
+_MR_LOST = 0.1                  # 'knee' must cost more than this share of B_r ...
+_MR_KEPT = 1e-6                 # ... 'mild' less than this one (the tail of the knee term: 1 - tanh(~10))
+
+
+def _recoil_model(amplitude):
+    width, height = _MR_WINDOW
+    features = [FeatureSpec('cut', 'symmetry', ['y_lo', 'y_hi']),
+                FeatureSpec('applied', 'external_field', ['all'],
+                            {'B_x': 0.0, 'B_y': amplitude, 'waveform': 'sine', 'frequency': _MR_FREQUENCY,
+                             'phase': _MR_PHASE, 'offset': _MR_MEAN / amplitude}),
+                *(FeatureSpec(f'magnet_{component[0]}', 'probe', ['centre'], {'component': component})
+                  for component in ('B_y', 'H_y')),
+                FeatureSpec('harmonics', 'harmonic_analysis', [], {'period': 0.0, 'n_harmonics': 2, 'field': 'B_y'})]
+    return ModelSpec(
+        title=f'Periodic steady state: magnet on its recoil line ({amplitude:g} T alternating)',
+        domain=DomainSpec(size_x=width, size_y=height),
+        geometry=[GeometrySpec('magnet', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _MR_SHARE * width, 'y1': height}),
+                  GeometrySpec('centre', 'point', {'x': 0.27 * width, 'y': 0.52 * height})],
+        materials=[MaterialSpec('ndfeb', properties=_properties('y'), selection=['magnet'])],
+        physics=[PhysicsSpec(_PHYSICS, TRANSIENT_TYPE_NAME, features=features,
+                             settings={'time_step': 1.0 / (_MR_FREQUENCY * _STEPS_PER_PERIOD)})],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_MR_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=PERIODIC_STEADY_STATE_STUDY, settings={
+            'period': 0.0, 'highest_order': 2, 'harmonics': 'auto', 'n_samples': 1, 'newton_tolerance': _NEWTON,
+            'newton_max_iterations': 40}))
+
+
+def _check_recoil(results_by_name):
+    """Mean, fundamental and order 2 of B_y and H_y in the magnet against the load line on the recoil line through the
+    lowest instant's point of the virgin curve."""
+    checks = SubChecks()
+    reference = _Reference()
+    permeability = MU0 * (1.0 + reference.chi)
+    line = _MR_SHARE * permeability + (1.0 - _MR_SHARE) * MU0   # dB0 / dH on a recoil line
+    caps = {}
+    for case, amplitude in _MR_AMPLITUDES.items():
+        lowest = _bisected(lambda field, _low=_MR_MEAN - amplitude: _MR_SHARE * reference.flux(field)
+                           + (1.0 - _MR_SHARE) * MU0 * field - _low, -3.0 * _MAGNET['coercivity'],
+                           3.0 * _MAGNET['coercivity'])
+        caps[case] = cap = reference.knee_term(lowest)
+        intercept = reference.amplitude * cap
+        mean, alternating = (_MR_MEAN - _MR_SHARE * intercept) / line, amplitude / line
+        for component, scale, expected in (
+                ('B', reference.remanence, (permeability * mean + intercept, permeability * alternating, 0.0)),
+                ('H', reference.coercivity, (mean, alternating, 0.0))):
+            measured = [abs(value) for value in _phasors(results_by_name[case], f'magnet_{component}')]
+            for order, value in enumerate(expected):   # the table's order 0 is |mean|
+                checks.add_error(f'{case}_{component}_order_{order}', abs(measured[order] - abs(value)) / scale,
+                                 _MR_TOLERANCE, measured=measured[order], expected=abs(value))
+    lost = {case: 1.0 - reference.amplitude * cap / reference.remanence for case, cap in caps.items()}
+    checks.add_bound('knee_loses_remanence', lost['knee'], _MR_LOST, at_least=True)
+    checks.add_bound('mild_keeps_remanence', lost['mild'], _MR_KEPT)
+    return checks.result(caps=caps)
+
+
 _LAYOUT_TEXT = (f'a 1D cut ({_WINDOW[0] * 1e3:g} x {_WINDOW[1] * 1e3:g} mm, {_ELEMENT * 1e3:g} mm triangles, symmetry '
                 f'on the y faces, x_hi natural: a symmetry plane beside magnetic_fields_ac, else a perfect magnetic '
                 f'conductor) of an iron slab 0 < x < {_IRON * 1e3:g} mm (mu_dc {_MU:g}, sigma_dc '
@@ -507,4 +576,21 @@ PERIODIC_SELFTEST_CASES = (
         specs=lambda: {'periodic': _homogenized_model(), **{f'ac_{order}': _homogenized_model(order)
                                                             for order in (1, 3)}},
         check=_check_homogenized),
+    SelfTestCase(
+        name='magnetic_periodic_magnet_recoil',
+        label='Periodic steady state: demagnetising magnet on its load line and recoil line',
+        description=('periodic_steady_state (harmonic balance, orders 0 to 2, 16 samples per period) of '
+                     f'magnetic_fields_transient: a magnet (B_r {_MAGNET["remanence"]:g} T, mu_dc '
+                     f'{_MAGNET["mu_dc"]:g}, magnet_coercivity {_MAGNET["coercivity"]:g} A/m, magnet_knee_width '
+                     f'{_MAGNET["width"]:g} A/m, along y) over {_MR_SHARE:g} of the width of a '
+                     f'{_MR_WINDOW[0] * 1e3:g} x {_MR_WINDOW[1] * 1e3:g} mm window ({_MR_ELEMENT * 1e3:g} mm '
+                     f'triangles), air beside it, external_field B_y = {_MR_MEAN:g} T + B_a sin(w t + {_MR_PHASE:g} '
+                     'deg) (its lowest instant falls between the time samples). B is uniform per layer and H_y common '
+                     '(P1 exact): a load line at every instant. The lowest instant on the virgin curve fixes the '
+                     'recoil line, on which the cycle is a pure sine: mean, fundamental and order 2 of B_y and H_y '
+                     f'in the magnet within {_MR_TOLERANCE:g} of B_r / H_ci, for B_a = {_MR_AMPLITUDES["knee"]:g} T '
+                     f'(past the knee: more than {100.0 * _MR_LOST:g} % of B_r lost) and '
+                     f'{_MR_AMPLITUDES["mild"]:g} T (the magnet stays virgin to {_MR_KEPT:g}).'),
+        specs=lambda: {case: _recoil_model(amplitude) for case, amplitude in _MR_AMPLITUDES.items()},
+        check=_check_recoil),
 )

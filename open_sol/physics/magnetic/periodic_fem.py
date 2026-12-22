@@ -31,8 +31,30 @@ block to K and its rotor-stator coupling as an exact shift between time orders (
 corrects the preconditioner by Woodbury on the band amplitudes). A linear model reduces order by order to
 magnetic_fields_ac's system (one Newton step, one GMRES iteration on the exact preconditioner; a turning band couples
 the orders, its preconditioner stays exact). An infinite-element layer's constant blocks join K (the solver's
-_blocks_matrix) and its force and energy come with _constitutive. Refused: Jiles-Atherton hysteresis (a
-path-dependent H(B): run the time-dependent study to its periodic steady state), demagnetizing magnets,
+_blocks_matrix) and its force and energy come with _constitutive.
+
+Nonlinear magnets (magnet_law, magnet_coercivity): once the drive has cycled, each rule point moves on one recoil line
+J = J_a m + L(H), whose cap m the cycle itself fixes: m = min(m_start, tanh((H_low + H_k) / H_w)), H_low the lowest H
+along the easy axis over the period, m_start the committed cap the solve starts from. H(B) is monotone, so H_low
+belongs to the lowest B_par(t), found on the trigonometric polynomial itself (harmonic_balance.period_minimum), not on
+the samples: its error is that of the harmonic truncation. m is thus an explicit, Lipschitz function of the unknown
+waveform and the equations hold it exactly. Not done: outer passes that solve at a frozen cap, commit and solve again;
+each books for good what an unconverged cycle loses (its truncation error, its way back up through the knee).
+- Tangent: on the recoil line dH(t) = (dB_par(t) - share dB_par(t_low)) / (mu0 + L'(t)) (MagnetLaw.cycle_caps; share 0
+  where m_start holds): a part per sample like the saturating points', and a coupling of every order to t_low whose
+  force is a dc one (magnet_saturation aside). The dc block takes the along-axis tangent x (1 - share), so the
+  block-diagonal preconditioner is off by a triangular part only (a second GMRES iteration in an otherwise linear
+  model).
+- Newton is semismooth there (t_low may jump between equal minima). The first step solves the magnets on the recoil
+  lines of m_start, extended below their knees (at A = 0 the law itself would read them as reversed); a drive that
+  stays above the knee is then done. Every iterate starts again from m_start and nothing is committed before
+  convergence, so a poor iterate leaves no trace; the line search and the iteration limit raise as for the saturating
+  laws.
+- Meaning: no point has lost more than its own steady cycle demands. For one uniform magnet without eddy currents the
+  lowest point is the static load line's, m is unique and the least demagnetised state consistent with the cycle. A
+  switch-on whose transient overshoots the steady cycle loses more (step it in time).
+
+Refused: Jiles-Atherton hysteresis (a path-dependent H(B): run the time-dependent study to its periodic steady state),
 superconductors, a dynamic moving band, nonlinear circuit elements (D / S / M / Q), expression waveforms, an external
 field beside infinite elements (its lift moves with time); a ramped start is ignored (a transient). Thin layers
 beside periodic ties stay refused by the solver's layout (_bind_surfaces), saturating laws in laminated cores / litz
@@ -53,7 +75,8 @@ from ...solvers.cudss_factor import release_factor
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .harmonic_balance import (AFT, RealPacking, at_time, base_frequency, gmres, kept_orders, mean_product,
-                               source_fundamental, source_spectrum, spectrum_orders, time_points, waveform_spectrum)
+                               period_minimum, source_fundamental, source_spectrum, spectrum_orders, time_points,
+                               waveform_spectrum)
 from .homogenization import litz_strand_resistivity
 from .periodic_band import WOODBURY_LIMIT, PeriodicBand, band_requirement, band_tone
 from .solver_transient_fem import FIELD_ROUNDING, MIN_STEP, RESIDUAL_DECREASE, TRANSIENT_FIELD_NAMES
@@ -79,13 +102,24 @@ class PeriodicOutcome:
     summary: str
 
 
+@dataclass(frozen=True, eq=False)
+class _MagnetCycle:
+    """The nonlinear magnets on the recoil lines of one iterate's cycle, per law row (r,): their caps, share =
+    d(J_a m) / d(lowest B_par), the phasors exp(j k omega0 t_low) (n_orders, r) of the lowest point and the harmonics
+    (n_orders, r) of the along-axis tangent 1 / (mu0 + dL/dH)."""
+    caps: np.ndarray
+    share: np.ndarray
+    phasors: np.ndarray
+    reluctivity: np.ndarray
+
+
 @dataclass(eq=False)
 class _State:
     """Harmonic state at the unknowns u (n_orders, field + border + circuit): full nodal harmonics A (held values
     included), the internal-force harmonics F, the residual (n_orders, size), the norms of its field + border rows and
-    of its circuit rows with the sizes of their terms (scale, circuit_scale), the saturating points' tangents per
-    sample (n_time, c, q, 3: xx, xy, yy; None without saturating elements) and the stored energy per depth per sample
-    (n_time,)."""
+    of its circuit rows with the sizes of their terms (scale, circuit_scale), the saturating and nonlinear-magnet
+    points' tangents per sample (n_time, c, q, 3: xx, xy, yy; None without such elements), the stored energy per depth
+    per sample (n_time,) and the magnets' cycle (None without nonlinear magnets)."""
     unknowns: np.ndarray
     A: np.ndarray
     F: np.ndarray
@@ -96,6 +130,7 @@ class _State:
     circuit_scale: float
     tangents: np.ndarray
     energies: np.ndarray
+    magnet: _MagnetCycle = None
 
     @property
     def relative(self) -> float:
@@ -154,9 +189,6 @@ class PeriodicSteadyState:
             raise ValueError(f'{label}: Jiles-Atherton hysteresis in a periodic steady-state study: harmonic balance '
                              'needs single-valued B-H laws (H of a hysteretic element depends on the path); run the '
                              'time-dependent study with a harmonic_analysis (stop_at_steady_state) instead')
-        if solver._magnet is not None:
-            raise ValueError(f'{label}: a magnet with irreversible demagnetization (magnet_coercivity) in a periodic '
-                             'steady-state study: its state depends on the history; run the time-dependent study')
         if solver._infinite is not None and solver.external is not None:
             raise ValueError(f"{label}: external_field '{solver.external.name}' beside infinite elements in a periodic "
                              'steady-state study: the applied field at infinity moves the layer lift with time, which '
@@ -226,7 +258,7 @@ class PeriodicSteadyState:
         drive_orders = {order for *_, orders in spectra for order in orders if order > 0}
         drive_orders |= {order for spectrum in source_spectra for order in spectrum if order > 0}
         dc_needed = (any(0 in orders for *_, orders in spectra) or any(0 in spectrum for spectrum in source_spectra)
-                     or solver._linear_remanence is not None)
+                     or solver._linear_remanence is not None or solver._magnet is not None)
         self.band = None if solver.band is None else PeriodicBand(solver, self.base, label)
         band_even = self.band is not None and self.band.odd_shift
         if band_even and harmonics == 'odd':
@@ -409,9 +441,9 @@ class PeriodicSteadyState:
                 * mass).astype(np.complex128)
 
     def _bind_operators(self) -> None:
-        """K of the linear elements, the eddy mass, the saturating points' curl map G (rows: point x component,
-        columns: the saturating elements' dofs), the per-order surface blocks and matrices S_k (dc real), the circuit's
-        G + j omega_k C and source rows S s_k."""
+        """K of the linear elements, the eddy mass, the curl map G of the saturating and nonlinear-magnet points (in
+        this order; rows: point x component, columns: their elements' dofs), the per-order surface blocks and matrices
+        S_k (dc real), the circuit's G + j omega_k C and source rows S s_k, the magnets' operators."""
         import scipy.sparse   # lazy (the module imports without scipy)
         solver = self.solver
         n_dofs = solver.dofs.n_dofs
@@ -439,7 +471,8 @@ class PeriodicSteadyState:
             self.circuit_ops = np.zeros((self.orders.size, 0, 0), dtype=np.complex128)
             self.source_rows = np.zeros((self.orders.size, 0), dtype=np.complex128)
         self._bind_dispersive()
-        positions = solver._curve_positions
+        self._bind_magnets()
+        positions = np.concatenate((solver._curve_positions, solver._magnet_positions))
         self.curve = positions.size > 0
         if not self.curve:
             return
@@ -454,6 +487,31 @@ class PeriodicSteadyState:
                                             shape=(count * points * 2, self.curve_dofs.size))
         self.curl_transpose = self.curl.T.tocsr()
         self.curve_weights = solver._weights[positions]            # (c, q)
+
+    def _bind_magnets(self) -> None:
+        """The nonlinear magnets (solver._magnet, one law row per rule point): the map from nodal A to B along the easy
+        axis at their points and its transpose (forces along the axis), the axis products (xx, xy, yy), the weights;
+        dc_only: only the dc block changes between Newton steps (no saturating curve, no magnet_saturation: the recoil
+        slope is constant and the caps act on the dc force alone)."""
+        import scipy.sparse
+        solver = self.solver
+        law = solver._magnet
+        self.magnets = law is not None
+        self.magnet_loss = None
+        self.dc_only = self.magnets and not solver._curve_positions.size and not law._saturating.any()
+        if not self.magnets:
+            return
+        positions, rows = solver._magnet_positions, solver._magnet_rows
+        axis = law.axis[rows]                                                                  # (m, q, 2)
+        along = np.einsum('mqc,mqcn->mqn', axis, solver._operator[positions])
+        columns = np.broadcast_to(solver._local_dofs[positions][:, None, :], along.shape)
+        self.magnet_rows = rows.ravel()
+        self.magnet_flux = scipy.sparse.csr_matrix(
+            (along.ravel(), (np.repeat(np.arange(rows.size), along.shape[2]), columns.ravel())),
+            shape=(rows.size, solver.dofs.n_dofs))
+        self.magnet_force = self.magnet_flux.T.tocsr()
+        self.magnet_axes = np.stack([axis[..., 0] ** 2, axis[..., 0] * axis[..., 1], axis[..., 1] ** 2], axis=-1)
+        self.magnet_weights = solver._weights[positions].ravel()
 
     def _bind_dispersive(self) -> None:
         """The laminated cores and litz windings (solver._dispersive) per kept order: their exact complex reluctivities
@@ -560,9 +618,11 @@ class PeriodicSteadyState:
                 out[position] = operator @ A[position]
         return out
 
-    def _evaluate(self, unknowns) -> _State:
-        """Samples of A over one period, the transient solver's _constitutive at each (forces, the saturating points'
-        tangents, energies), the force harmonics and the residual."""
+    def _evaluate(self, unknowns, start=False) -> _State:
+        """Samples of A over one period, the transient solver's _constitutive at each (forces, the saturating and
+        magnet points' tangents, energies; the magnets on the recoil lines of this waveform), the force harmonics and
+        the residual. start: the nonlinear magnets on the lines of the committed caps instead, without a knee (the
+        first Newton step; its energies are not meaningful)."""
         solver = self.solver
         A = self._full(unknowns)
         samples = self.aft.samples(A)
@@ -573,17 +633,38 @@ class PeriodicSteadyState:
         if self.curve:
             count, points = self.curve_weights.shape
             tangents = np.empty((n_time, count, points, 3))
+        magnet = caps = None
+        if self.magnets:
+            law, rows = solver._magnet, self.magnet_rows
+            flux = (self.magnet_flux @ A.T).T
+            flux_samples = self.aft.samples(flux)
+            lowest, phasors = period_minimum(flux, self.orders, flux_samples)
+            caps, share = law.cycle_caps(rows, lowest)
+            reluctivity = np.empty((n_time, lowest.size))
+            if start:   # J = J_a m + L(H) at every H: the law at the cap -1 (no knee left), B less J_a (1 + m)
+                share = np.zeros_like(share)
+                reversed_caps, shift = -np.ones_like(law.cap), law.amplitude[rows] * (1.0 + law.cap[rows])
+        curves = solver._curve_positions.size
         for n in range(n_time):
-            evaluation = solver._constitutive(samples[n])
+            evaluation = solver._constitutive(samples[n], magnet_caps=caps)
             forces[n] = evaluation.force
             energies[n] = float(evaluation.energy.sum()) + evaluation.layer_energy   # (+ an infinite-element layer)
             if self.dispersive:   # less the dc-law energy of the dispersive elements: theirs comes per order
                 energies[n] -= float(evaluation.energy[self.dispersive_positions].sum())
-            if tangents is not None:
+            if curves:
                 tangent = evaluation.curve_tangent
-                tangents[n, ..., 0] = tangent[..., 0, 0]
-                tangents[n, ..., 1] = 0.5 * (tangent[..., 0, 1] + tangent[..., 1, 0])
-                tangents[n, ..., 2] = tangent[..., 1, 1]
+                tangents[n, :curves, :, 0] = tangent[..., 0, 0]
+                tangents[n, :curves, :, 1] = 0.5 * (tangent[..., 0, 1] + tangent[..., 1, 0])
+                tangents[n, :curves, :, 2] = tangent[..., 1, 1]
+            if self.magnets:
+                along = evaluation.magnet_along
+                if start:
+                    line = law.field_along(flux_samples[n] - shift, rows, cap=reversed_caps)
+                    forces[n] += self.magnet_force @ (self.magnet_weights * (line - along.ravel()))
+                    along = line.reshape(along.shape)
+                reluctivity[n], tangents[n, curves:] = self._recoil_tangent(along)
+        if self.magnets:
+            magnet = _MagnetCycle(caps, share, phasors, self.aft.harmonics(reluctivity))
         self.counters['aft_evaluations'] += n_time
         F = self.aft.harmonics(forces)
         rates = self.slopes[:, None] * A
@@ -622,11 +703,24 @@ class PeriodicSteadyState:
                              + float(np.linalg.norm(np.einsum('kij,kj->ki', self.circuit_ops,
                                                               unknowns[:, self.n_fb:]))))
         return _State(unknowns, A, F, residual, self._norm(residual[:, :self.n_fb]), scale,
-                      self._norm(residual[:, self.n_fb:]), circuit_scale, tangents, energies)
+                      self._norm(residual[:, self.n_fb:]), circuit_scale, tangents, energies, magnet)
+
+    def _recoil_tangent(self, along) -> tuple:
+        """(1 / (mu0 + dL/dH) (r,) along the axis, dH/dB (m, q, 3: xx, xy, yy)) of the magnet points on their recoil
+        lines at H_par = along (m, q). Not the tangent of MagnetLaw.evaluate: at the sample that touches the knee
+        round-off would decide which side's slope it takes, and the knee's part is _MagnetCycle.share."""
+        law, rows = self.solver._magnet, self.solver._magnet_rows
+        reluctivity = 1.0 / (MU0 + law.reversible(along, rows)[1])
+        transverse = 1.0 / (MU0 * law.recoil[rows])
+        tangent = (reluctivity - transverse)[..., None] * self.magnet_axes
+        tangent[..., 0] += transverse
+        tangent[..., 2] += transverse
+        return reluctivity.ravel(), tangent
 
     def _jacobian(self, state, change) -> np.ndarray:
         """J change (n_orders, size) at `state`: K_lin + j k omega0 M + S_k per order, the saturating points'
-        dH/dB(t) through the AFT, the border rows, the port loads and the circuit rows."""
+        dH/dB(t) (and the nonlinear magnets') through the AFT, the magnets' cap change with their lowest B_par, the
+        border rows, the port loads and the circuit rows."""
         free = self.free
         dA = np.zeros((self.orders.size, self.solver.dofs.n_dofs), dtype=np.complex128)
         dA[:, free] = self._prolong(change[:, :self.n_field])
@@ -650,6 +744,11 @@ class PeriodicSteadyState:
             field *= self.curve_weights[None, :, :, None]
             forces = (self.curl_transpose @ field.reshape(n_time, -1).T).T          # (n, d)
             rows[:, self.curve_dofs] += self.aft.harmonics(forces)
+        if self.magnets:   # dH = -share dB_par(t_low) / (mu0 + dL/dH) along the axis at every instant
+            magnet = state.magnet
+            change_low = ((self.magnet_flux @ dA.T).T * magnet.phasors).real.sum(axis=0)
+            field = magnet.reluctivity * (magnet.share * change_low * self.magnet_weights)
+            rows -= (self.magnet_force @ field.T).T
         if self.port_coils:
             rows -= self._port_currents(change) @ self.port_loads
         drives = self._drives(change)
@@ -671,22 +770,39 @@ class PeriodicSteadyState:
         circuit, its Schur complement on the circuit rows (_circuit_schur). A refresh refactorises each order's factor
         in place (previous=: the cuDSS plan / MUMPS-PARDISO analysis of the unchanged pattern reused, the operators
         summed by pattern_sum so the pattern never depends on the values); SuperLU factors are dropped before their
-        order is factorised again (no second factor alive)."""
+        order is factorised again (no second factor alive). Nonlinear magnets: the dc block has their caps' share in it
+        (module header); with dc_only (_bind_magnets) a refresh refactorises that order alone."""
         solver = self.solver
         blocks = solver._linear_blocks.copy()
+
+        def assembled():
+            matrix = solver._blocks_matrix(blocks).tocsr()
+            return matrix if self.band is None else pattern_sum([matrix, self.band.fixed])
+
+        def add_tangent(positions, block, values):   # values (m, q, 3): xx, xy, yy
+            tangent = np.empty(values.shape[:-1] + (2, 2))
+            tangent[..., 0, 0], tangent[..., 0, 1], tangent[..., 1, 1] = values[..., 0], values[..., 1], values[..., 2]
+            tangent[..., 1, 0] = values[..., 1]
+            blocks[positions] += curl_tangent_blocks([block], [tangent])[0]
+
+        curves = solver._curve_positions.size
         if self.curve:
             mean = state.tangents.mean(axis=0)
-            tangent = np.empty(mean.shape[:-1] + (2, 2))
-            tangent[..., 0, 0], tangent[..., 0, 1], tangent[..., 1, 1] = mean[..., 0], mean[..., 1], mean[..., 2]
-            tangent[..., 1, 0] = mean[..., 1]
-            blocks[solver._curve_positions] += curl_tangent_blocks([solver._curve_block], [tangent])[0]
-        stiffness = solver._blocks_matrix(blocks).tocsr()
-        if self.band is not None:
-            stiffness = pattern_sum([stiffness, self.band.fixed])
+            if curves:
+                add_tangent(solver._curve_positions, solver._curve_block, mean[:curves])
+            if self.magnets:
+                add_tangent(solver._magnet_positions, solver._magnet_block, mean[curves:])
+        stiffness = dc_stiffness = assembled()
+        if self.magnets:   # (order 0 is always kept beside magnets)
+            shared = -(state.magnet.share * state.magnet.reluctivity[0].real).reshape(solver._magnet_rows.shape)
+            add_tangent(solver._magnet_positions, solver._magnet_block, shared[..., None] * self.magnet_axes)
+            dc_stiffness = assembled()
         host = solver.host_solver
         for position, slope in enumerate(self.slopes):
             dc = bool(self.orders[position] == 0)
-            terms = [stiffness] if dc else [stiffness, slope * self.mass]
+            if self.dc_only and not dc and position in self._factors:
+                continue
+            terms = [dc_stiffness] if dc else [stiffness, slope * self.mass]
             if self.surface_ops[position] is not None:
                 terms.append(self.surface_ops[position])
             if self.dispersive:   # the laminated cores' and litz windings' D_k (no element block of their own here)
@@ -798,12 +914,13 @@ class PeriodicSteadyState:
 
     def solve(self) -> PeriodicOutcome:
         """Newton on the harmonic residual from A = the held harmonics (the first step, on the factors of the rest
-        tangent, solves the linearised problem), GMRES on the AFT Jacobian with the block-diagonal mean-tangent
-        preconditioner (refactorised after the first step and whenever GMRES needed > REFRESH_ITERATIONS), a
-        residual-norm line search (halving down to MIN_STEP: then RuntimeError); converged when the field + border
-        residual is <= newton_tolerance x the size of its terms (forces, eddy and surface terms, loads, port loads,
-        conductor currents) and the circuit residual likewise of its terms (hypot of both relative residuals), or at
-        the rounding floor. The circuit rows [V] enter GMRES and the line search x the field / circuit scale ratio of
+        tangent, solves the linearised problem, nonlinear magnets on the lines they start from), GMRES on the AFT
+        Jacobian with the block-diagonal mean-tangent preconditioner (refactorised after the first step and whenever
+        GMRES needed > REFRESH_ITERATIONS), a residual-norm line search (halving down to MIN_STEP: then RuntimeError);
+        converged when the field + border residual is <= newton_tolerance x the size of its terms (forces, eddy and
+        surface terms, loads, port loads, conductor currents) and the circuit residual likewise of its terms (hypot of
+        both relative residuals), or at the rounding floor. Then the nonlinear magnets' caps are committed
+        (_commit_magnets). The circuit rows [V] enter GMRES and the line search x the field / circuit scale ratio of
         the step's start (State.weight)."""
         solver = self.solver
         log = active_log()
@@ -817,11 +934,15 @@ class PeriodicSteadyState:
             'GMRES, right-preconditioned by one direct factor per harmonic', 'relative GMRES residual',
             nested=True)
         packing = self.packing
-        state = self._evaluate(np.zeros((self.orders.size, self.size), dtype=np.complex128))
+        start = self.magnets   # the first step beside nonlinear magnets (_evaluate)
+        state = self._evaluate(np.zeros((self.orders.size, self.size), dtype=np.complex128), start)
         self._factorize(state)
         last_gmres = 0
         iteration = 0
         while True:
+            if start and (iteration == 1 or state.relative <= self.tolerance or state.at_floor()):
+                start = False   # from here on the magnets' own law
+                state = self._evaluate(state.unknowns)
             relative = state.relative
             if log is not None:
                 log.add(newton_stream, iteration, relative)
@@ -854,11 +975,11 @@ class PeriodicSteadyState:
             merit = state.merit(weight)
             floor = FIELD_ROUNDING * math.hypot(state.scale, weight * state.circuit_scale)
             step = 1.0
-            trial = self._evaluate(state.unknowns + change)
+            trial = self._evaluate(state.unknowns + change, start)
             while trial.merit(weight) > (1.0 - RESIDUAL_DECREASE * step) * merit + floor and step > MIN_STEP:
                 step *= 0.5
                 self.counters['line_search_steps'] += 1
-                trial = self._evaluate(state.unknowns + step * change)
+                trial = self._evaluate(state.unknowns + step * change, start)
             if trial.merit(weight) > merit + floor:
                 self._release()
                 raise RuntimeError(f'{solver._label()}: the harmonic-balance line search found no decrease down to '
@@ -867,10 +988,21 @@ class PeriodicSteadyState:
             state = trial
         self._release()
         self.relative_residual = state.relative
+        if self.magnets:
+            self._commit_magnets(state.magnet)
         self._publish(state, iteration)
         labels = tuple(f't = {self._sample_time(number):.6g} s ({number} / {self.n_samples} of the period)'
                        for number in range(1, self.n_samples + 1))
         return PeriodicOutcome(labels, self.summary())
+
+    def _commit_magnets(self, cycle) -> None:
+        """Accept the converged cycle's caps (every later _constitutive call of the results reads them) and keep the
+        loss of remanence against the state before, relative to B_r: magnet_loss = (largest, volume mean)."""
+        law = self.solver._magnet
+        before = law.remanent_polarization()
+        law.commit(cycle.caps)
+        loss = (before - law.remanent_polarization()) / law.remanence
+        self.magnet_loss = (float(loss.max()), float(np.average(loss[self.magnet_rows], weights=self.magnet_weights)))
 
     # --- results -----------------------------------------------------------------------------------------------
     def _sample_time(self, number) -> float:
@@ -1341,7 +1473,8 @@ class PeriodicSteadyState:
         return (f'harmonic balance on {self.orders.size} orders of {self.base:.6g} Hz (highest '
                 f'{int(self.orders.max())}), {self.aft.n_time} time samples per period, '
                 f"{counters['newton_iterations']} Newton iterations, {counters['gmres_iterations']} GMRES iterations, "
-                f"{counters['preconditioner_refreshes']} preconditioner set-ups ({self.orders.size} factors each), "
+                f"{counters['preconditioner_refreshes']} preconditioner set-ups ({self.orders.size} factors each"
+                + (', from the second on the dc one alone' if self.dc_only else '') + '), '
                 f'relative residual {self.relative_residual:.2e}; eddy loss '
                 f'{self.solver.window_mirror_factor * self.loss:.6g} W (period mean)'
                 + (f', surface loss {self.solver.window_mirror_factor * self.surface_loss:.6g} W'
@@ -1351,4 +1484,6 @@ class PeriodicSteadyState:
                 + (f", external circuit '{self.circuit.label}' ({self.n_circuit} unknowns per order)"
                    if self.circuit is not None else '')
                 + (f', {self.n_field} tied unknowns' if self.reduction is not None else '')
+                + (f'; nonlinear magnets: the cycle demagnetises them by up to {100.0 * self.magnet_loss[0]:.3g} % of '
+                   f'B_r (volume mean {100.0 * self.magnet_loss[1]:.3g} %)' if self.magnet_loss is not None else '')
                 + (self._band_summary() if self.band is not None and self.results is not None else ''))

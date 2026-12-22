@@ -392,7 +392,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
   periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D, transient 2D, H 2D, H 3D;
   transient 3D allows it: `periodic_layers`, below) or beside thin layers / gaps /
-  impedance boundaries on triangles; a periodic_steady_state study beside demagnetizing magnets or superconductors
+  impedance boundaries on triangles; a periodic_steady_state study beside superconductors
   (validation and `periodic_fem._refuse`; periodic ties are solved there); the coil impedance matrix beside thin
   layers or periodic ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC
   and transient triangles); external fields or moving conductors beside thin layers / impedance boundaries
@@ -929,9 +929,23 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   summed by `pattern_sum`, never chained `+`, or a value-dependent pattern replans cuDSS / MUMPS / PARDISO. Not a
   pencil: the mean tangent changes K itself, and S_k / D_k / the border differ per order.
 - The nonlinearity is the transient solver's own `_constitutive` at each AFT sample (no copy of the B-H laws): a law
-  added there works here if single-valued. Jiles-Atherton, demagnetizing magnets, superconductors, a dynamic moving
-  band, nonlinear circuit elements (D / S / M / Q) and expression waveforms are refused (solver and definition_periodic);
-  ramps and circuit IC= are ignored.
+  added there works here if single-valued. Jiles-Atherton, superconductors, a dynamic moving band, nonlinear circuit
+  elements (D / S / M / Q) and expression waveforms are refused (solver and definition_periodic); ramps and circuit IC=
+  are ignored.
+- Nonlinear magnets (magnet_coercivity): the cap of each rule point is a function of the iterate's own waveform (the
+  recoil line through its lowest B_par over the period, or the committed cap where that is lower), so it is solved
+  inside the Newton loop (periodic_fem module header: derivation, tangent, meaning). Do not turn it into passes at
+  frozen caps with a commit in between: a cap never rises again, so whatever an unconverged cycle loses stays lost.
+  The first Newton step has the magnets on the lines of their committed caps without a knee (`_evaluate(start=True)`:
+  at A = 0 the law would read them as reversed). Pass the iterate's caps as `_constitutive(..., magnet_caps=)`; the
+  law's own caps change once, in `_commit_magnets` before `_publish`, and every later evaluation reads those. The
+  lowest point is refined between the samples (`period_minimum`), so shown samples between the AFT times stay on the
+  recoil line too. The rotor of a moving band keeps its elements in its own frame, so a cap stays with its material
+  point. The jump of w at the commit is not booked: the scalars are per period of the steady cycle, whose magnets lose
+  nothing (hysteresis_energy 0).
+- `solve_periodic_steady_state` starts A from rest but takes the caps of earlier solves and steps of the same build over
+  its `reset_records` (a second solve is idempotent: the cap already is the cycle's); an explicit reset_records or a
+  new build makes them virgin. A failed solve leaves them as they were.
 - Unknowns per order: [solve's field unknowns (`_n_unknowns`: the tie roots with periodic ties) | conductor border |
   circuit MNA x]. Field rows go through P^T (`_restrict`), values back through P (`_prolong`); held dofs stay in A
   (`_full`). Factors per order are `_reduced_block` (P^T K P) of K + S_k + j k omega0 M, bordered like the transient.
@@ -2173,7 +2187,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   else a perfect magnetic conductor, so the coil's terminal voltage and the window totals share the y planes' factor 4
   and (1/2) Re(V I*) of the transient table equals the eddy_loss total. Linear: HB against magnetic_fields_ac
   'linear' P1 at round-off; saturating / two-tone: HB against BDF2 400 steps per period (heavy), run just long enough
-  that the analysed last period starts >= 10 slowest slab time constants (1 ms) in.
+  that the analysed last period starts >= 10 slowest slab time constants (1 ms) in. The nonlinear magnet: a magnet
+  layer beside air under a held mean B (external_field with a dc offset, symmetry on the y faces) has one uniform H and
+  so a load line at every instant (exact on any mesh; the scalar law from `selftests_magnet_materials._Reference`).
 - Case sizes: a 1D layout (symmetry or PMC faces across it) keeps its transverse extent at two element rows (every
   column carries the same discrete solution; totals scale with that extent); a run whose field is exact in its
   elements (a thin feature in air, a homogenized region, a uniform field) or a check that holds on any mesh (sector vs

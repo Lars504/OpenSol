@@ -931,7 +931,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
     def solve_periodic_steady_state(self, options):
         """PeriodicSteadyStateSolver (the periodic_steady_state study): the periodic steady state of the drives by
         harmonic balance (periodic_fem.PeriodicSteadyState; options: its keyword arguments, PERIODIC_OPTIONS) from
-        rest; -> its PeriodicOutcome (one label per stored sample of the period)."""
+        rest, but nonlinear magnets keep the demagnetisation of earlier solves and steps (reset_records makes them
+        virgin) and leave with that of the solved cycle; -> its PeriodicOutcome (one label per stored sample of the
+        period)."""
         from .periodic_fem import PeriodicSteadyState   # lazy: only the periodic study needs it
         if self.displacement:
             raise ValueError(f'{self._label()}: displacement_current beside the periodic_steady_state study: the '
@@ -940,8 +942,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             raise ValueError(f"{self._label()}: moving conductor(s) {', '.join(r.name for r in self.moving)} beside "
                              'the periodic_steady_state study: the harmonic balance does not take the motion term '
                              '(step in time, or use magnetic_fields_ac for a sinusoidal steady state)')
+        magnet = self._magnet
+        caps = None if magnet is None else magnet.cap
         self.reset_records()
         self._build_linear()
+        if magnet is not None and self._magnet is magnet:   # (a changed magnet element set starts virgin)
+            magnet.cap = caps
         self._periodic = PeriodicSteadyState(self, **options)
         try:
             return self._periodic.solve()
@@ -2849,12 +2855,13 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             return self.values[self.dofs.element_dofs].mean(axis=1)
         return self._element_values[name]
 
-    def _constitutive(self, values, lift=None) -> _Evaluation:
+    def _constitutive(self, values, lift=None, magnet_caps=None) -> _Evaluation:
         """B, H, energies, tangents and the internal force at nodal A (_Evaluation). Linear elements H = diag(nu) (B -
         B_r); saturating points H = nu(|B|) B, D = nu I + (nu_d - nu) e e^T; hysteretic elements H = H_JA(mean B - B_r)
         from the accepted state (trial, not accepted), constant over the element. An infinite-element layer adds K_layer
         r to the force and 1/2 r . K_layer r as layer_energy, r = _layer_values(values, lift) (the reduced field beside
-        an external field; lift None: the step's trial lift, else the committed one)."""
+        an external field; lift None: the step's trial lift, else the committed one). magnet_caps: the nonlinear
+        magnets' caps instead of the committed ones (None; the harmonic balance's iterate)."""
         local = values[self._local_dofs]
         flux = np.einsum('wqcn,wn->wqc', self._operator, local)
         mean_flux = np.einsum('wcn,wn->wc', self._mean_operator, local)
@@ -2896,8 +2903,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         magnet_tangent = magnet_along = None
         positions = self._magnet_positions
         if positions.size:
-            H[positions], magnet_tangent, density, magnet_along = self._magnet.evaluate(self._magnet_rows,
-                                                                                         flux[positions])
+            H[positions], magnet_tangent, density, magnet_along = self._magnet.evaluate(
+                self._magnet_rows, flux[positions], cap=magnet_caps)
             energy[positions] = np.einsum('wq,wq->w', self._weights[positions], density)
         dispersive = None
         if self._dispersive:   # the affine law of the step (outside one: the dc reluctivity), in-step states

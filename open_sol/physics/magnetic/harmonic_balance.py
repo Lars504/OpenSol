@@ -3,8 +3,9 @@ spectra of the waveforms.Waveform kinds and of the external circuits' sources (c
 PULSE, PWM in their steady periodic state, truncated at the highest kept order), the base frequency of commensurate
 tones, the kept harmonic orders, the
 alternating frequency-time transform (AFT: harmonics <-> equally spaced samples over one period by real FFTs), the
-real packing of the complex harmonic unknowns and a restarted right-preconditioned GMRES on real vectors (the
-harmonic Jacobian is only real-linear: the nonlinearity couples A_k with conj(A_m)).
+lowest value of a harmonic series over a period, the real packing of the complex harmonic unknowns and a restarted
+right-preconditioned GMRES on real vectors (the harmonic Jacobian is only real-linear: the nonlinearity couples A_k
+with conj(A_m)).
 
 Convention (as magnetic_fields_ac): x(t) = X_0 + Re sum_k>0 X_k exp(j k omega0 t), peak phasors, omega0 = 2 pi f0;
 the harmonic_analysis tables' C_k equal X_k (sine amplitude |X_k|, sine phase angle(j X_k))."""
@@ -18,6 +19,7 @@ COMMENSURATE_TOLERANCE = 1e-9   # relative mismatch of a tone against a whole mu
 MIN_TIME_POINTS = 16        # automatic AFT samples per period: at least this many ...
 OVERSAMPLING = 4            # ... and the power of two >= OVERSAMPLING x the highest kept order (aliasing of the
                             # saturating law's harmonics into the kept ones stays below the truncation)
+MINIMUM_ITERATIONS = 6      # points tried by period_minimum around the lowest sample (Newton: quadratic convergence)
 GMRES_RESTART = 30          # Krylov vectors per GMRES cycle (each a real vector of the whole harmonic unknown)
 SPECTRUM_FLOOR = 1e-12      # circuit-source harmonics below this x the largest are exact zeros (the even orders of a
                             # half-wave symmetric pulse train come out at round-off)
@@ -270,6 +272,37 @@ def at_time(harmonics, orders, omega, time) -> np.ndarray:
     """Real values at `time` [s] of harmonics (n_orders, ...) on `orders` of the base angular frequency omega."""
     phases = np.exp(1j * omega * float(time) * np.asarray(orders, dtype=np.float64))
     return np.real(np.tensordot(phases, harmonics, axes=(0, 0)))
+
+
+def period_minimum(harmonics, orders, samples) -> tuple:
+    """(minimum (n,), phasors (n_orders, n)) over one period of the real series sum_k Re(X_k exp(j k theta)) with
+    harmonics (n_orders, n) on `orders`, from its equally spaced samples (n_time, n): the lowest sample, refined between
+    its two neighbours by the parabola through the three and Newton on the derivative of the trigonometric polynomial
+    itself (MINIMUM_ITERATIONS; a point replaces the best one only when it is lower), so the minimum does not depend on
+    where the samples fall (but for two almost equal minima: the one with the lowest sample is taken).
+    phasors = exp(j k theta) at the minimum: Re(sum_k dX_k phasors_k) is its first-order
+    change (theta is stationary there)."""
+    count = samples.shape[0]
+    spacing = 2.0 * math.pi / count
+    columns = np.arange(samples.shape[1])
+    first = samples.argmin(axis=0)
+    lowest = samples[first, columns]
+    left, right = samples[first - 1, columns], samples[(first + 1) % count, columns]
+    bend = left - 2.0 * lowest + right
+    start = first * spacing
+    best = start.copy()
+    angle = start + 0.5 * spacing * np.where(bend > 0.0, (left - right) / np.where(bend > 0.0, bend, 1.0), 0.0)
+    order = 1j * np.asarray(orders, dtype=np.float64)[:, None]
+    for _ in range(MINIMUM_ITERATIONS):
+        terms = harmonics * np.exp(order * angle)
+        value = terms.real.sum(axis=0)
+        lower = value < lowest
+        lowest, best = np.where(lower, value, lowest), np.where(lower, angle, best)
+        slope, curvature = (order * terms).real.sum(axis=0), (order * order * terms).real.sum(axis=0)
+        convex = curvature > 0.0
+        angle = np.clip(angle - np.where(convex, slope / np.where(convex, curvature, 1.0), 0.0), start - spacing,
+                        start + spacing)
+    return lowest, np.exp(order * best)
 
 
 def mean_product(first, second, orders) -> float:

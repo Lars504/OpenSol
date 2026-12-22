@@ -21,7 +21,10 @@ _MAGNET_HELP = (
     'across it B = mu0 mu_dc H. A field past the knee lowers m irreversibly (committed after each converged solve / '
     'accepted step; no remagnetisation), so the magnet returns on a lower recoil line. The state is kept across '
     're-solves and time steps of one build and starts virgin at each build (every sweep value builds anew), '
-    'reset_records and a changed magnet element set (refused during a run). Not beside saturation_polarization, a '
+    'reset_records and a changed magnet element set (refused during a run). In a periodic_steady_state study of '
+    'magnetic_fields_transient every point settles on the recoil line through the lowest H of its own steady cycle '
+    '(or stays on the one it starts from, if that is lower); a start-up transient that overshoots the cycle would '
+    'demagnetise more. Not beside saturation_polarization, a '
     'bh_curve or ja_ms; tensor meshes refuse it; the AC and H types and magnetostrictive_vibration do not use it '
     '(validation error, a warning for a library magnet: set 0 on the material).')
 MAGNET_PARAMS = (

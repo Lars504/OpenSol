@@ -276,6 +276,19 @@ class MagnetLaw:
         np.minimum.at(caps, rows.reshape(-1), reached.reshape(-1))
         return caps
 
+    def cycle_caps(self, rows, lowest) -> tuple:
+        """The state of a steady cycle whose lowest B_par [T] is `lowest` (r,) at the law rows `rows` (r,), without
+        changing the state (periodic_fem): (caps (n,) of caps_after at the H_par of that point on the state's curve,
+        share (r,) = d(J_a m) / d(lowest B_par)): with s = J_a (1 - m^2) / H_w the knee slope there, share = s / (mu0 +
+        dL/dH + s) where the cycle lowers the cap, 0 where the state's cap holds."""
+        rows = np.asarray(rows, dtype=np.int64)
+        field = self.field_along(lowest, rows)
+        caps = self.caps_after(rows[:, None], field[:, None])
+        reached = caps[rows]
+        slope = np.where(reached < self.cap[rows],
+                         self.amplitude[rows] * (1.0 - reached * reached) / self.width[rows], 0.0)
+        return caps, slope / (MU0 + self.reversible(field, rows)[1] + slope)
+
     def commit(self, caps) -> None:
         """Accept new caps (never above the state's: no remagnetisation)."""
         caps = np.asarray(caps, dtype=np.float64)

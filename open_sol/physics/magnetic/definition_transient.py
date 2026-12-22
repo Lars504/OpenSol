@@ -1019,7 +1019,9 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor,
                                              ports=circuit_coils, circuit_size=periodic_circuit_size(context),
                                              surface_entries=16.0 * interior + 4.0 * one_sided, band=periodic_band,
-                                             homogenized_elements=homogenized_elements(context, mesh))
+                                             homogenized_elements=homogenized_elements(context, mesh),
+                                             magnet_points=(points if context.material_sets(MAGNET_PARAMS[0].name)
+                                                            else 0))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES,
                                       value_bytes=COMPLEX128_BYTES if periodic_study else FLOAT64_BYTES,
                                       symmetric=not moving)
