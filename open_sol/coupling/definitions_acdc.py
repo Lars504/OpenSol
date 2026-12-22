@@ -3,8 +3,8 @@ solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), currents
 (electric_currents_transient Joule loss averaged over the transfer window), magnetic_3d_heat_induction
 (magnetic_fields_ac_3d q_eddy + q_magnetic + its surface-term loss) and magnetic_transient_heat_loss
 (magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_transient_3d_heat_loss,
-magnetic_h_transient_heat_loss / magnetic_h_transient_3d_heat_loss (the E . J loss of the H-formulation types, 2D
-plus the Jiles-Atherton hysteresis loss, averaged over the transfer window), magnetic_heat_core_loss
+magnetic_h_transient_heat_loss / magnetic_h_transient_3d_heat_loss (the E . J loss of the H-formulation types plus the
+Jiles-Atherton hysteresis loss, averaged over the transfer window), magnetic_heat_core_loss
 (q_core of the core_loss features of magnetic_fields_ac / _ac_3d / _transient / _transient_3d); transforms
 physics/magnetic/loss_couplings.py; discovered and registered by definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
@@ -278,13 +278,14 @@ MAGNETIC_H_TRANSIENT_HEAT_LOSS = CouplingType(
 MAGNETIC_H_TRANSIENT_3D_HEAT_LOSS = CouplingType(
     H_3D_LOSS_NAME, 'Conductor and superconductor loss (magnetic fields H formulation 3D -> heat)',
     MAGNETIC_H_3D_TYPE_NAME, HEAT_TYPE_NAME,
-    summary='Turns the resistive and superconductor losses of the 3D H-formulation field, averaged over the time since '
-            'the previous transfer, into a heat source of the heat physics. It adds up with the other heating '
-            'couplings of that heat physics.',
+    summary='Turns the resistive, superconductor and hysteresis losses of the 3D H-formulation field, averaged over '
+            'the time since the previous transfer, into a heat source of the heat physics. It adds up with the other '
+            'heating couplings of that heat physics.',
     description=_H_LOSS_TEXT.replace('Per element', 'Per tetrahedron', 1) + HEAT_SOURCE_SUM_TEXT
-                + ' Its integral over the drawn window is the gain of loss_energy over the window / its length / the '
-                'window mirror factor (loss_energy counts the mirror images and the periodic copies; the heat source '
-                'only the drawn part), less the share of an infinite-element layer. A DC transport current through a '
+                + ' Its integral over the drawn window is the gain of loss_energy + hysteresis_energy (the hysteresis '
+                'loss of materials with ja_ms, not in q_loss) over the window / its length / the window mirror factor '
+                '(the energies count the mirror images and the periodic copies; the heat source only the drawn part), '
+                'less the share of an infinite-element layer. A DC transport current through a '
                 'crossing conductor heats it with I^2 R once the field has settled (the air beside it carries a '
                 'parallel share of the current, about (rho_conductor / rho_air) x (air area / conductor area)).'
                 + _H_WINDOW_TEXT,

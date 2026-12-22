@@ -94,8 +94,13 @@ magnetic moment that of the unfolded window, a region's totals x 2 per plane it 
 magnetisation that of the joined region. A conductor lying against an even plane joins its image in parallel (the
 feature current is the joined conductor's, the drawn part carries current / 2 per plane, one voltage); one reaching an
 odd plane raises unless it is a ring cut by it (Rings, above). Not here: anisotropic saturation (J_s with differing
-mu_dc axes raises), hysteresis (ja_ms > 0 is refused; h_hysteresis runs in 2D) and the nonlinear magnet law (no ja_* /
-magnet_* properties), curved elements (raise).
+mu_dc axes raises), the nonlinear magnet law (no magnet_* properties), curved elements (raise).
+Elements with ja_ms > 0 follow the Jiles-Atherton law driven by H (h_hysteresis.HystereticMass, at the points of the
+degree-2 rule in place of mu_dc; hysteresis_model 'component' along x, y, z or 'vector'), joined with the saturating
+ones in _saturable: one pattern group, one point term in the residual, tangent, line search and b. Every evaluation of a
+step integrates from the accepted state, which only _accept moves on. The per-step functional and its exact minimum
+exist with the component model alone (h_hysteresis: Newton step of the solver). The loss is the scalar hysteresis_energy
+(loss_energy, cycle_loss and q_loss stay E . J), part of the heat port. The state and its bookkeeping: h_common.
 The external field is held as n x H whatever the material on the face: a saturable element there is well defined (its B
 is B(H), not the B0 of the feature).
 
@@ -155,17 +160,18 @@ V / mu0 is not in it.
 Energy per accepted step: input = dt h_held^T R_held (the work of the held boundary field, the transport drives
 included) + dt V I of every ring with a conductor feature (an external field that enters as a load, beside an
 infinite-element layer or along periodic cuts: + its input, _newton's `layer`), loss = dt sum |K| E . J, magnetic W =
-(1/2) h^T M h + the saturable points' int H dB = H . B - W(H) (not mu H^2 / 2; beside the lift + _lift_stored),
+(1/2) h^T M h + the saturable points' int H dB = H . B - W(H) (not mu H^2 / 2; hysteretic ones: the state function of
+h_hysteresis, the rest of H . dB being hysteresis_energy; beside the lift + _lift_stored),
 numerical dissipation h^T (c0 b - b_hist) - dW (backward Euler, linear, constant mu: (1/2) dh^T M dh; it also holds the
 energy int (1/2) H^2 dmu a changing permeability exchanges with its cause; beside the lift + the layer's work of the
 reduced field); a changing remanence adds the work that magnetises the magnet to the input (h_common);
-energy_balance_error = input - W - loss - dissipation = -dt h_free^T r_free (the Newton residual).
+energy_balance_error = input - W - loss - hysteresis - dissipation = -dt h_free^T r_free (the Newton residual).
 
 Heat port (take_loss_power, coupling magnetic_h_transient_3d_heat_loss): every accepted sub-step adds dt x its element
 density E . J (the q_loss of the step, the same elements as loss_energy: air_resistivity elements included) to a window
 that take_loss_power hands out as its mean and restarts; the infinite-element layer and beyond read 0 (the exterior).
 Its integral over the window elements (x window_mirror_factor) is the gain of loss_energy over the window / its length,
-less the layer's share.
+less the layer's share, plus that of hysteresis_energy.
 
 External circuit (solver.circuit = core.circuit.FieldCircuit; conductors of drive 'circuit' are its X elements, the
 current of the joined conductor the circuit unknown): steps follow the circuit's step control (_advance: landing on its
@@ -217,11 +223,12 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import patch_labels
-from .h_common import (CONVERGED, DEFAULT_MAGNET_RAMP_TIME, MAGNET_STARTS, RETRY, HTransientBase, NewtonExits,
-                       check_conducting, row_labels)
+from .h_common import (CONVERGED, DEFAULT_MAGNET_RAMP_TIME, HYSTERESIS_ENERGY, MAGNET_STARTS, RETRY, HTransientBase,
+                       NewtonExits, check_conducting, row_labels)
 from .h_formulation import (ALPHA_MAX, CLOSURE_TOLERANCE, CONDUCTOR_DRIVES, DEFAULT_AIR_RESISTIVITY,
                             DEFAULT_TIME_TOLERANCE, ENERGY_NAMES, INSULATED_RETURN, LINE_SEARCH_ITERATIONS,
                             LINE_SEARCH_TOLERANCE, refuse_hidden_surfaces)
+from .h_hysteresis import HYSTERESIS_MODELS
 from .h_saturation import SaturableMass, saturating_elements
 from .materials import MAGNETIC_AC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
@@ -242,8 +249,6 @@ AXIS_PART = 1e-3                             # a given ring_axis along which the
 RING_NOISE = 1e-12                           # x sum |h| over a ring's section rim: its current's round-off
 PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 CONDUCTIVITY_NAMES = ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz')
-# consequence of an overridden ja_ms > 0 (= definition_h3d)
-NO_HYSTERESIS = 'the material is computed without hysteresis, by its mu_dc (or saturation curve) alone'
 ASSEMBLY_CHUNK = 50_000                      # window elements per mass / linear-curl block stack of the build
 LAYER_CHUNK = 10_000                         # infinite-element layer elements per rule-point stack of its mapped blocks
 # outer face kinds (set_insulation / set_perfect_magnetic_conductor / set_symmetry; the last call on a face wins)
@@ -265,9 +270,10 @@ _P_BA, _P_BB = _MOMENTS[np.ix_(_B, _A)], _MOMENTS[np.ix_(_B, _B)]
 # element-mean B (p, 3)) or None without them, the conductors' circuit currents before the attempt (restored when it is
 # dropped: _discard), the factor f(t) of an external field that enters as a load (beside infinite elements, along
 # periodic cuts; 0 without), its (input, work) corrections of the energy bookkeeping or None, the permanent magnets'
-# (s L, its history combination, s) or None (h_common._magnet_terms)
+# (s L, its history combination, s) or None (h_common._magnet_terms), the hysteretic elements' (end state, loss per
+# element [J]) or None
 _HStep3 = namedtuple('_HStep3', 'time dt values flux_history scale current field critical held_power currents voltages '
-                                'iterations saturable saved lift layer magnet')
+                                'iterations saturable saved lift layer magnet hysteresis')
 
 
 @dataclass(eq=False)
@@ -364,7 +370,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
     def __init__(self, domain, time_step: float, air_resistivity: float = DEFAULT_AIR_RESISTIVITY,
                  nonlinear_tolerance: float = 1e-6, nonlinear_max_iterations: int = 50, host_solver=None,
                  time_scheme='backward_euler', adaptive_time_step=False, time_tolerance=DEFAULT_TIME_TOLERANCE,
-                 magnet_start=MAGNET_STARTS[0], magnet_ramp_time=DEFAULT_MAGNET_RAMP_TIME):
+                 magnet_start=MAGNET_STARTS[0], magnet_ramp_time=DEFAULT_MAGNET_RAMP_TIME,
+                 hysteresis_model=HYSTERESIS_MODELS[0]):
         if not (math.isfinite(time_step) and time_step > 0.0):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
         if not (math.isfinite(air_resistivity) and air_resistivity > 0.0):
@@ -373,6 +380,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             raise ValueError(f'{self.type_label}: needs nonlinear_tolerance > 0 and nonlinear_max_iterations >= 1')
         if time_scheme not in H3_TIME_SCHEMES:
             raise ValueError(f'{self.type_label}: time_scheme must be one of {H3_TIME_SCHEMES}, got {time_scheme!r}')
+        self._set_hysteresis_model(hysteresis_model)
         self.time_step = float(time_step)
         self.air_resistivity = float(air_resistivity)
         self.tolerance = float(nonlinear_tolerance)
@@ -472,7 +480,10 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         self._noticed_revision = None   # operator revision last announced to the circuit (its response cache key)
         self._solve_reference = 0.0   # max |h| of the iterate: the kept-factor reuse scale of a coupled solve
         self._bh_curves = []          # (host bool mesh-element mask, saturation.BHCurve), later wins
-        self._saturable = None        # h_saturation.SaturableMass of the saturating elements (build), None: linear mu
+        # h_saturation.SaturableMass of the saturating elements (build), None: linear mu; with hysteretic elements the
+        # h_hysteresis.JoinedMass of both, whose last part is _hysteresis (it holds the accepted Jiles-Atherton state)
+        self._saturable = None
+        self._hysteresis = None
         self._built = False
         self._pattern = None
         self._constant = None         # (scale key, data) of (c0 / dt) M + the linear curl term
@@ -491,9 +502,10 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         self._newton_iterations = 0
         self._line_search_evaluations = 0
         self._peak = 0.0              # largest |h| of the accepted steps (adaptive atol)
-        self._energies = {name: 0.0 for name in ENERGY_NAMES}
+        self._energies = {name: 0.0 for name in (*ENERGY_NAMES, HYSTERESIS_ENERGY)}
+        self._rest_hysteresis()
         self._loss_times, self._loss_totals = [], []   # accepted step times and the cumulative window loss then
-        # heat port (take_loss_power): E . J energy density [J/m^3] per window element since the last call, its time
+        # heat port (take_loss_power): loss density [J/m^3] per window element since the last call, its time
         self._loss_energy = np.zeros(self.elements.size)
         self._loss_time = 0.0
         self._lift_factor = 0.0       # f of the committed step where the external field is a load (0 at rest)
@@ -511,6 +523,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             self.circuit.reset()
 
     def materials_changed(self, names) -> None:
+        self._ja_changed(names)
         if set(names) & {*self.material_schema, SATURATION_ARRAY, *self.remanence_arrays}:
             self._built = False
 
@@ -529,12 +542,12 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         return state
 
     def take_loss_power(self, out) -> bool:
-        """Heat-coupling port (magnetic_h_transient_3d_heat_loss): write the mean loss density E . J [W/m^3] per element
-        since the last call (the element density of every accepted sub-step, dt-weighted: rho |J|^2 of the normal
-        conductors, the E-J power-law loss of the superconductors, the air_resistivity loss of every other window
-        element, as loss_energy counts them; 0 off the window and in an infinite-element layer and beyond it, the
-        exterior) into out ((n_elements,) on the backend), then restart the window; False (out untouched) when no step
-        was accepted since. Each call restarts the window: one reader per physics."""
+        """Heat-coupling port (magnetic_h_transient_3d_heat_loss): write the mean loss density [W/m^3] per element
+        since the last call (E . J of every accepted sub-step, dt-weighted: rho |J|^2 of the normal conductors, the E-J
+        power-law loss of the superconductors, the air_resistivity loss of every other window element, as loss_energy
+        counts them, plus the hysteresis loss of hysteretic elements; 0 off the window and in an infinite-element layer
+        and beyond it, the exterior) into out ((n_elements,) on the backend), then restart the window; False (out
+        untouched) when no step was accepted since. Each call restarts the window: one reader per physics."""
         if not self._loss_time > 0.0:
             return False
         mean = np.zeros(self.window.size)
@@ -583,9 +596,10 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         raise KeyError(f"{self._label()} has no field '{component}'")
 
     def scalars(self) -> dict:
-        """Energies [J] (input_energy, magnetic_energy, loss_energy, numerical_dissipation, energy_balance_error),
-        loss_power [W] of the latest step, cycle_loss [J] of the window over the last whole common drive period (0
-        before one), magnetic_moment_x / _y / _z [A m^2] of the window (1/2 int (r - c) x J dV about the window centre,
+        """Energies [J] (input_energy, magnetic_energy, loss_energy, hysteresis_energy: the loss of the Jiles-Atherton
+        elements beside the ohmic loss_energy, numerical_dissipation, energy_balance_error), loss_power [W] of the
+        latest step, cycle_loss [J] of the window over the last whole common drive period (of loss_energy; 0 before
+        one), magnetic_moment_x / _y / _z [A m^2] of the window (1/2 int (r - c) x J dV about the window centre,
         air currents included; beside an infinite-element layer the modelled region's only, the energies include the
         layer); per superconductor / conductor <name>_loss [W], _energy [J], _cycle_loss [J],
         _magnetization_x / _y / _z [A/m] (1/2 int (r - r_c) x J dV / V about its centroid); per conductor _current [A]
@@ -602,7 +616,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         window = self.window_mirror_factor
         values = {name: window * value for name, value in self._energies.items()}
         values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - values['loss_energy']
-                                          - values['numerical_dissipation'])
+                                          - values[HYSTERESIS_ENERGY] - values['numerical_dissipation'])
         period = common_period(self._drive_waveforms())
         values['cycle_loss'] = window * cycle_energy(self._loss_times, self._loss_totals, period)
         moment = self._unfolded_moment(np.arange(self.elements.size), self._window_centre, self.mirror_faces)
@@ -628,6 +642,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                  'lift_factor': self._lift_factor, 'flux': self._flux.copy(),
                  'remanent': None if self._remanent is None else self._remanent.copy(),
                  'energies': dict(self._energies),
+                 'hysteresis': self._hysteresis_state(),
                  'loss_record': (list(self._loss_times), list(self._loss_totals)),
                  'loss_window': (self._loss_energy.copy(), self._loss_time),
                  'mean_flux': self._mean_flux.copy(), 'element_current': self._element_current.copy(),
@@ -647,6 +662,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         regions = (*self.superconductors, *self.conductors)
         if len(state['regions']) != len(regions) or state['values'].shape != self.values.shape:
             raise ValueError(f'{self._label()}: the saved state and this run differ in their dofs or regions')
+        self._restore_hysteresis(state)
         self.values = state['values'].copy()
         self.time, self.n_steps, self._peak = state['time'], state['n_steps'], state['peak']
         self._lift_factor = state.get('lift_factor', 0.0)
@@ -966,12 +982,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                                  'model a stabiliser as its own domain (a normal conductor beside it)')
             superconducting[region.positions] = True
         self._mu = MU0 * mu
-        if ('ja_ms' in self.domain.materials.property_names()   # (allocated when another physics of the model reads it)
-                and (self._host_material('ja_ms') > 0.0).any()):
-            model_check_of(self.domain).refuse(
-                f'{self._label()}: a material sets ja_ms, but the 3D H formulation has no hysteresis model',
-                NO_HYSTERESIS)
         self._saturable = self._bind_saturable(mu)
+        self._bind_hysteresis(self._hidden)
         self._bind_infinite(mu, conducting.any(axis=1))
         conducting[self._hidden] = False   # the layer and beyond are air (_bind_infinite)
         self._rho = np.where(conducting, 1.0 / np.where(conducting, sigma, 1.0), self.air_resistivity)
@@ -1077,8 +1089,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
 
     def _bind_saturable(self, mu):
         """SaturableMass of the saturating window elements (J_s > 0 with mu_dc > 1, isotropic; bh_curve masks), None
-        without one: the Whitney functions W_ab = L_a grad L_b - L_b grad L_a at the 4 points of the degree-2 rule
-        (exact for the Whitney mass), weights 6 |K| w_q. Those in the infinite-element layer or beyond it are refused,
+        without one, at the points of _mass_points. Those in the infinite-element layer or beyond it are refused,
         overridden they stay the layer's linear air."""
         polarization = (self._host_material(SATURATION_ARRAY)
                         if SATURATION_ARRAY in self.domain.materials.property_names() else None)
@@ -1093,14 +1104,18 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             positions, curve_index = positions[~hidden], curve_index[~hidden]
         if positions.size == 0:
             return None
+        return SaturableMass(positions, self._element_dofs[positions], *self._mass_points(positions), mu[positions, 0],
+                             np.zeros(positions.size) if polarization is None else polarization[positions],
+                             curve_index, [curve for _, curve in tables], self._label())
+
+    def _mass_points(self, positions) -> tuple:
+        """(Whitney functions W_ab = L_a grad L_b - L_b grad L_a (p, 4, 6, 3), weights 6 |K| w_q (p, 4)) at the points
+        of the degree-2 rule, exact for the Whitney mass, of the elements at `positions`."""
         rule = tetrahedron_rule(2)
         lam = np.column_stack([1.0 - rule.points.sum(axis=1), rule.points])   # (q, 4) barycentric (symmetric rule)
         grads = self._grads[positions]
         basis = (lam[None, :, _A, None] * grads[:, None, _B, :] - lam[None, :, _B, None] * grads[:, None, _A, :])
-        weights = 6.0 * self._volume[positions, None] * rule.weights[None, :]
-        return SaturableMass(positions, self._element_dofs[positions], basis, weights, mu[positions, 0],
-                             np.zeros(positions.size) if polarization is None else polarization[positions],
-                             curve_index, [curve for _, curve in tables], self._label())
+        return basis, 6.0 * self._volume[positions, None] * rule.weights[None, :]
 
     def _face_conditions(self) -> None:
         """Per outer face: its mirror-plane sign (0 off the planes), whether it lies on a periodic cut, natural
@@ -1989,6 +2004,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                 voltages[index] = emf * conductor.series
                 held_power += emf * float(currents[index])
         saturable = self._saturable_step(magnetic)
+        hysteresis = self._pending_hysteresis(magnetic)
         layer = None
         if self._cut_load is not None:   # the applied field's input through the periodic cuts
             layer = (dt * rate * float(self._cut_load @ values), 0.0)
@@ -2002,7 +2018,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             supplied = lift * weighted - dt * rate * lift * self._lift_energy + dt * (lift * curl + rate * boundary)
             layer = (-supplied, -(dt * rate * reduced + lift * weighted))
         return _HStep3(time, dt, values, flux_history, scale, current, electric, critical, held_power, currents,
-                       voltages, iterations, saturable, saved, lift, layer, magnet)
+                       voltages, iterations, saturable, saved, lift, layer, magnet, hysteresis)
 
     def _coupled_step(self, values, residual, time, dt, coefficients, matrix, revision) -> np.ndarray:
         """Newton step (n_dofs: the held edges' moves included) of the linearised field with the external circuit
@@ -2106,10 +2122,11 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
 
     def _line_search(self, update, solution, free_residual, current, electric, scale, critical, time,
                      magnetic=None) -> float:
-        """Exact minimum of the convex Phi along the update: safeguarded 1D Newton on dPhi/dalpha = slope0 + alpha
-        (dh^T (c0/dt) M dh + sum |K| dJ . diag(rho) dJ) + sum_sc |K| dJ . (E(J + alpha dJ) - E(J)) + (c0/dt) sum_q w_q
-        dH . (B(H + alpha dH) - B(H)) (the saturable points: the co-energy W along the direction), the bracket grown
-        to ALPHA_MAX; bisection as h_formulation._line_search (rtsafe)."""
+        """Exact minimum of the convex Phi along the update (with the vector Jiles-Atherton law, which has no potential,
+        the point where the residual along the update vanishes: h_hysteresis): safeguarded 1D Newton on dPhi/dalpha =
+        slope0 + alpha (dh^T (c0/dt) M dh + sum |K| dJ . diag(rho) dJ) + sum_sc |K| dJ . (E(J + alpha dJ) - E(J))
+        + (c0/dt) sum_q w_q dH . (B(H + alpha dH) - B(H)) (the saturable and hysteretic points: the co-energy W along
+        the direction), the bracket grown to ALPHA_MAX; bisection as h_formulation._line_search (rtsafe)."""
         slope0 = float(solution @ free_residual)
         if not slope0 < 0.0:
             raise FieldNotConverged(f'{self._label()}: the Newton update is no descent direction at t = {time:.9g} s '
@@ -2200,11 +2217,12 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         energies['input_energy'] += step.dt * step.held_power + supplied
         energies['loss_energy'] += step.dt * power
         energies['loss_power'] = power
+        self._loss_energy += step.dt * density   # the heat port's window (the infinite-element layer zeroed on take)
+        work -= self._accept_hysteresis(step.hysteresis, self._volume)
         energies['numerical_dissipation'] += work - (energy_new - energy_old)
         energies['magnetic_energy'] = energy_new
         self._loss_times.append(step.time)
         self._loss_totals.append(energies['loss_energy'])
-        self._loss_energy += step.dt * density   # the heat port's window (the infinite-element layer zeroed on take)
         self._loss_time += step.dt
         for region in self.superconductors:
             loss = float(self._volume[region.positions] @ density[region.positions])

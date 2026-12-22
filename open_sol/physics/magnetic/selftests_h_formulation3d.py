@@ -28,6 +28,9 @@ transient; the refusals of bodies that are no single ring.
 Case eight, scripted on a few hundred tetrahedra: a permanent magnet beside iron and copper against the linear elements
 of magnetostatics_3d on the same mesh (the static start is the same discrete field), kept by the steps, as an
 antiperiodic quarter too, and as the end state of a ramped remanence.
+Case nine, scripted on 48 tetrahedra: Jiles-Atherton iron with an oblique cyclic H held on every face (vector model)
+against the scalar reference of the 2D case, a step repeated after restore_solution; the 3-component law alone on the
+rotated path of the 2-component one.
 Registered by definition_h3d (H3D_SELFTEST_CASES)."""
 import cmath
 import math
@@ -951,6 +954,105 @@ def _check_magnets(_):
     return checks.result(elements=box[0].n_elements)
 
 
+# ---- case nine: Jiles-Atherton iron (the law, drive, reference and tolerances of selftests_h_formulation._LOOP_*) ----
+_LOOP_CUBES, _LOOP_CUBE = 2, 1e-3                     # Kuhn cubes per axis, m
+_LOOP_DIRECTION = (2 / 7, 3 / 7, 6 / 7)               # of H, a unit vector
+_LOOP_NORMAL = (3 / 7, -6 / 7, 2 / 7)                 # across it: the plane of the law-alone path
+_LOOP_ROUND = 1e-6                                    # a step repeated from its saved state (the Newton tolerance)
+_LOOP_RAMP_STEPS, _LOOP_TURN_STEPS = 4, 24            # the law alone: a ramp to 5 ja_a, then one turn
+_LOOP_LAW_TOLERANCE = 1e-9                            # M and loss of the turned path: round-off
+_LOOP_TANGENT_TOLERANCE = 1e-5                        # its tangent: central differences of step 1e-4
+
+
+def _oblique_law_errors(law) -> dict:
+    """The 3-component Jiles-Atherton law (h_hysteresis, no field) on a ramp and one turn in the oblique plane of
+    _LOOP_DIRECTION and _LOOP_NORMAL against the 2-component law on the same path in the plane: largest differences of M
+    and the loss per step (relative to the largest), of the in-plane tangent; and after the first step from rest the
+    whole tangent against (dM / dH) u u^T + (|M| / |H|) (I - u u^T) of the scalar law."""
+    from .h_hysteresis import DirectJilesAtherton
+    parameters = [np.array([value]) for value in law.values()]
+    space, plane, scalar = (DirectJilesAtherton(*parameters, count, f'{count} components') for count in (3, 2, 1))
+    frame = np.array([_LOOP_DIRECTION, _LOOP_NORMAL])                    # (2, 3), rows orthonormal
+    angles = np.linspace(0.0, 2.0 * math.pi, _LOOP_TURN_STEPS + 1)[1:]
+    path = np.concatenate([np.linspace(0.0, 1.0, _LOOP_RAMP_STEPS + 1)[1:, None] * np.array([[1.0, 0.0]]),
+                           np.stack([np.cos(angles), np.sin(angles)], axis=1)]) * 5.0 * law['ja_a']
+    first = scalar.evaluate(path[:1, :1])
+    along = np.outer(frame[0], frame[0])
+    expected = (scalar.tangent(first)[0, 0, 0] * along
+                + first.magnetisation[0, 0] / path[0, 0] * (np.eye(3) - along))
+    rows = []
+    for index, point in enumerate(path):
+        flat, turned = plane.evaluate(point[None]), space.evaluate((point @ frame)[None])
+        tangents = plane.tangent(flat)[0], space.tangent(turned)[0]
+        if index == 0:
+            rest = float(np.abs(tangents[1] - expected).max() / np.abs(expected).max())
+        losses = float(plane.dissipated(flat)[0]), float(space.dissipated(turned)[0])
+        rows.append((np.abs(turned.magnetisation[0] - flat.magnetisation[0] @ frame).max(),
+                     np.abs(flat.magnetisation).max(), abs(losses[1] - losses[0]), abs(losses[0]),
+                     np.abs(frame @ tangents[1] @ frame.T - tangents[0]).max(), np.abs(tangents[0]).max()))
+        plane.accept(flat.state)
+        space.accept(turned.state)
+    largest = np.max(rows, axis=0)
+    return {'M': float(largest[0] / largest[1]), 'loss': float(largest[2] / largest[3]),
+            'tangent': float(largest[4] / largest[5]), 'tangent_from_rest': rest}
+
+
+def _check_hysteresis_loop(_):
+    """H held on every face of a hysteretic box along _LOOP_DIRECTION, H_m sin from rest over a quarter and a whole
+    period (vector model): B after every step, stored energy + hysteresis loss = int H dB, the loop area, the balance,
+    the last step repeated after restore_solution; the 3-component law alone (_oblique_law_errors)."""
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import structured_box_mesh
+    from .h_formulation3d import MagneticHTransientFEMPhysics3D
+    from .selftests_h_formulation import (_LOOP_AIR_RESISTIVITY, _LOOP_ENERGY_TOLERANCE, _LOOP_FIELD,
+                                          _LOOP_FLUX_TOLERANCE, _LOOP_LAW, _LOOP_QUARTER, _LOOP_STEP, _loop_reference)
+    from .selftests_periodic_symmetry import _assign
+    from .waveforms import Waveform
+    mesh = structured_box_mesh(*[_LOOP_CUBE * np.arange(_LOOP_CUBES + 1)] * 3)
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    physics = MagneticHTransientFEMPhysics3D(domain, _LOOP_STEP, air_resistivity=_LOOP_AIR_RESISTIVITY,
+                                             nonlinear_tolerance=1e-9, hysteresis_model='vector')
+    ones = np.ones(mesh.n_elements, dtype=np.float32)
+    _assign(domain, {**{name: ones for name in _CELL_MU_ARRAYS},
+                     **{f'sigma_dc_{axis}': 0.0 * ones for axis in ('xx', 'yy', 'zz')},
+                     **{name: value * ones for name, value in _LOOP_LAW.items()}})
+    period, steps = 4 * _LOOP_QUARTER * _LOOP_STEP, 5 * _LOOP_QUARTER
+    physics.add_external_field('applied', *(MU0 * _LOOP_FIELD * part for part in _LOOP_DIRECTION), waveform=Waveform(
+        'expression', function=lambda time: math.sin(2.0 * math.pi * time / period), text='sin(2 pi t / period)'))
+    physics.finalize()
+    fluxes, works = _loop_reference([_LOOP_FIELD * math.sin(0.5 * math.pi * index / _LOOP_QUARTER)
+                                     for index in range(1, steps + 1)])
+    largest = max(abs(value) for value in fluxes)
+    area, volume = works[-1] - works[_LOOP_QUARTER - 1], (_LOOP_CUBES * _LOOP_CUBE) ** 3
+    checks = SubChecks()
+
+    def advance(index):
+        physics.step(index * _LOOP_STEP, _LOOP_STEP)
+        return np.stack([physics._element_values[name] for name in ('B_x', 'B_y', 'B_z')], axis=1)
+
+    error = 0.0
+    for index in range(steps):
+        if index == steps - 1:   # the last step twice: the restored attempt leaves no trace
+            saved = physics.solution_state()
+            once = advance(index)
+            physics.restore_solution(saved)
+        values = advance(index)
+        error = max(error, float(np.abs(values - fluxes[index] * np.array(_LOOP_DIRECTION)).max()) / largest)
+        if index == _LOOP_QUARTER - 1:
+            first = physics.scalars()['hysteresis_energy']
+    scalars = physics.scalars()
+    checks.add_error('B', error, _LOOP_FLUX_TOLERANCE)
+    checks.add_error('int_H_dB', abs(scalars['magnetic_energy'] + scalars['hysteresis_energy'] - works[-1] * volume)
+                     / (area * volume), _LOOP_ENERGY_TOLERANCE)
+    checks.add_relative('loop_area', scalars['hysteresis_energy'] - first, area * volume, _LOOP_ENERGY_TOLERANCE)
+    checks.add_error('energy_balance', abs(scalars['energy_balance_error']) / (area * volume), _BALANCE_TOLERANCE)
+    checks.add_error('repeated_step', float(np.abs(values - once).max()) / largest, _LOOP_ROUND)
+    for name, value in _oblique_law_errors(_LOOP_LAW).items():
+        checks.add_error(f'law_alone_{name}', value,
+                         _LOOP_TANGENT_TOLERANCE if 'tangent' in name else _LOOP_LAW_TOLERANCE)
+    return checks.result(loop_area_J_per_m3=area)
+
+
 H3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h3d_slab_and_uniform_field',
@@ -1137,4 +1239,19 @@ H3D_SELFTEST_CASES = (
             f'{_MAGNET_SLOW:g} mu0 sigma width^2): the same end state ({_MAGNET_RAMP_TOLERANCE:g}), a loss in the '
             f'copper, |energy_balance_error| / magnetic_energy <= {_BALANCE_TOLERANCE:g}.'),
         specs=lambda: {}, check=_check_magnets),
+    SelfTestCase(
+        name='magnetic_h3d_hysteresis_loop',
+        label='Magnetic fields, H formulation 3D: Jiles-Atherton hysteresis in an oblique cyclic uniform field',
+        description=(
+            f'magnetic_fields_h_transient_3d, scripted (CPU), {6 * _LOOP_CUBES ** 3} tetrahedra of the iron of '
+            'magnetic_h_hysteresis_loop (no conductor), hysteresis_model vector, its cyclic H held on every face along '
+            '(2, 3, 6) / 7, a quarter and a whole period from rest. After every step B of every element against the '
+            'separate scalar integration of that case; at the end magnetic_energy + hysteresis_energy = int H dB of '
+            'the whole path and the gain of hysteresis_energy from peak to peak = the loop area (the tolerances of '
+            f'that case), |energy_balance_error| / loop area <= {_BALANCE_TOLERANCE:g}; the last step repeated after '
+            f'restore_solution gives the same B (relative {_LOOP_ROUND:g}). The 3-component law alone on a ramp and '
+            f'one turn of H ({_LOOP_TURN_STEPS} steps, 5 ja_a) in an oblique plane against the 2-component law on the '
+            f'same path in its plane: M and the loss per step (relative {_LOOP_LAW_TOLERANCE:g}), the in-plane '
+            f'tangent ({_LOOP_TANGENT_TOLERANCE:g}); after the first step from rest the tangent across H is M / H.'),
+        specs=lambda: {}, check=_check_hysteresis_loop),
 )

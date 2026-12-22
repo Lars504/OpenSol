@@ -45,8 +45,7 @@ from .definition_transient import _MATERIAL_PROPERTIES as _TRANSIENT_MATERIAL_PR
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_H_2D, has_infinite_elements
-from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS,
-                        SATURATION_ARRAY)
+from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, h_periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_H_FIELD_INFOS
 from .superconductor import SUPERCONDUCTOR_FEATURE
@@ -70,6 +69,21 @@ NEWTON_ITERATIONS_GUESS = 6      # Newton iterations per step with superconducto
 LINE_SEARCH_EVALUATIONS_GUESS = 4   # law evaluations per line search (uncalibrated)
 JA_INCREMENTS_GUESS = 6          # increments of H per Jiles-Atherton evaluation (h_hysteresis.INCREMENT; uncalibrated)
 _HYSTERESIS_MODELS = ('component', 'vector')         # = h_hysteresis.HYSTERESIS_MODELS
+
+
+def h_hysteresis_param(axes, axes_help, paths) -> Param:
+    """The setting hysteresis_model of an H type: its axes in the label and the help, the path integrations per vector
+    tangent (a number word)."""
+    return Param(
+        'hysteresis_model', 'choice', _HYSTERESIS_MODELS[0], label='Hysteresis model', choices=_HYSTERESIS_MODELS,
+        choice_labels=(('component', f'Separately along {axes}'), ('vector', 'Vector (rotating fields)')),
+        help=f"Jiles-Atherton materials only (ja_ms > 0). 'component': the law along {axes_help} "
+             'independently, exact for fields along one axis (a field at an angle magnetises more easily than one '
+             "along an axis); 'vector': anhysteretic and irreversible magnetisation as vectors (isotropic, with a "
+             f'rotational hysteresis loss; {paths} path integrations per Newton tangent instead of one). Both agree '
+             'for fields along one axis.',
+        tip='How the hysteresis model treats fields that change direction. Choose the vector model for rotating '
+            'fields; only used by materials with hysteresis.')
 
 
 # ---- settings ----
@@ -157,15 +171,7 @@ _SETTINGS = (
           help='A step that has not converged by then is retaken at a quarter of its length (the run stops only when '
                'the step falls below 1e-9 time_step).',
           tip='Most Newton iterations per step before the step is retaken shorter.'),
-    Param('hysteresis_model', 'choice', _HYSTERESIS_MODELS[0], label='Hysteresis model', choices=_HYSTERESIS_MODELS,
-          choice_labels=(('component', 'Separately along x and y'), ('vector', 'Vector (rotating fields)')),
-          help="Jiles-Atherton materials only (ja_ms > 0). 'component': the law along x and y (axisymmetric r and z) "
-               'independently, exact for fields along one axis (a field at an angle magnetises more easily than one '
-               "along an axis); 'vector': anhysteretic and irreversible magnetisation as vectors (isotropic, with a "
-               'rotational hysteresis loss; three path integrations per Newton tangent instead of one). Both agree '
-               'for fields along one axis.',
-          tip='How the hysteresis model treats fields that change direction. Choose the vector model for rotating '
-              'fields; only used by materials with hysteresis.'),
+    h_hysteresis_param('x and y', 'x and y (axisymmetric r and z)', 'three'),
     *H_MAGNET_SETTINGS,
 )
 
@@ -200,11 +206,11 @@ H_REMANENCE_HELP = (
     '0.4 T. Unset = 0.')
 _JA_HELP = (
     'Jiles-Atherton hysteresis driven by H, the unknown of this type: B(H) is integrated along the change of H of each '
-    'step at the points of the Whitney mass, from the demagnetised state (setting hysteresis_model: along x and y '
+    'step at the points of the Whitney mass, from the demagnetised state (setting hysteresis_model: along {axes} '
     'separately, or the vector model). An element is hysteretic where ja_ms > 0 and then ignores mu_dc; it may conduct '
     '(sigma_dc). Not beside saturation_polarization, a bh_curve or a remanence in the same material, nor inside an '
     'infinite-element layer; permanent magnets in the same model need magnet_start ramped. Not changeable during a '
-    'run. The parameters mean the same as in magnetic_fields_transient. ')
+    'run. The parameters mean the same as in {transient_type}. ')
 _JA_HELPS = {
     'ja_ms': 'Ms: mu0 Ms is the saturation polarisation (electrical steel ~1.6e6, ferrite ~3e5). Needs ja_a, ja_k > 0 '
              'in the same material; ja_c and ja_alpha default to 0.',
@@ -214,7 +220,21 @@ _JA_HELPS = {
     'ja_c': 'c in [0, 1): reversible share of the magnetisation change.',
     'ja_alpha': 'alpha in [0, 1): inter-domain coupling of the effective field He = H + alpha M.'}
 _NO_JA_INITIAL = ('the hysteretic material of this type starts demagnetised (H = 0, M = 0); an initial magnetisation '
-                  'runs in magnetic_fields_transient')
+                  'runs in {transient_type}')
+
+
+def h_ja_properties(axes, transient_type) -> tuple:
+    """The ja_* material properties of an H type (its axes in words, the A-formulation type with the same law)."""
+    text = _JA_HELP.format(axes=axes, transient_type=transient_type)
+    return tuple(replace(_named(_TRANSIENT_MATERIAL_PROPERTIES, name), help=text + _JA_HELPS[name])
+                 for name in JA_PARAMETERS)
+
+
+def h_ignored_ja_initial(params, transient_type) -> dict:
+    """ignored_material_properties of the initial magnetisation Params."""
+    return {param.name: _NO_JA_INITIAL.format(transient_type=transient_type) for param in params}
+
+
 _REMANENCE_AXES = {'remanence_x': ('x (axisymmetric: radial)', 'x (away from the axis in axisymmetric models)'),
                    'remanence_y': ('y (axisymmetric: along the axis z)', 'y (along the axis in axisymmetric models)')}
 _MATERIAL_PROPERTIES = (
@@ -227,15 +247,14 @@ _MATERIAL_PROPERTIES = (
               tip=f'Built-in magnetisation of a permanent magnet along {plain}, as a flux density.\n\n'
                   'Typical: neodymium magnets about 1.3.')
       for name, (axis, plain) in _REMANENCE_AXES.items()),
-    *(replace(_named(_TRANSIENT_MATERIAL_PROPERTIES, name), help=_JA_HELP + _JA_HELPS[name])
-      for name in JA_PARAMETERS),
+    *h_ja_properties('x and y', 'magnetic_fields_transient'),
 )
 
 
 def h_optional_schema(remanence_names) -> dict:
-    """saturation_polarization and the type's remanence arrays: allocated only when a material sets them (the solvers
-    read them when present)."""
-    return {name: (0.0, (name,)) for name in (SATURATION_ARRAY, *remanence_names)}
+    """saturation_polarization, the type's remanence arrays and the Jiles-Atherton parameters: allocated only when a
+    material sets them (the solvers read them when present)."""
+    return {name: (0.0, (name,)) for name in (SATURATION_ARRAY, *remanence_names, *JA_PARAMETERS)}
 
 
 def h_saturates(properties, parameters) -> bool:
@@ -292,7 +311,7 @@ def h_magnet_issues(vctx, physics_spec, type_name, remanence_names, settings_val
     return issues
 
 
-def _hysteresis_issues(vctx, physics_spec, settings_values) -> list:
+def h_hysteresis_issues(vctx, physics_spec, type_name, remanence_names, settings_values) -> list:
     """Materials with ja_ms > 0, once per model: errors for a missing ja_a / ja_k, a saturating curve or a remanence
     beside it; per physics an error for magnets 'magnetized' at the start beside them (the build raises as well)."""
     parameters = vctx.parameters
@@ -301,7 +320,7 @@ def _hysteresis_issues(vctx, physics_spec, settings_values) -> list:
     if not hysteretic:
         return []
     issues = []
-    if reports_model_checks(vctx, physics_spec, MAGNETIC_H_TYPE_NAME):
+    if reports_model_checks(vctx, physics_spec, type_name):
         for material, properties in hysteretic:
             path = ('material', material.name)
             missing = [name for name in ('ja_a', 'ja_k') if properties.get(name) in (None, 0, 0.0)]
@@ -314,12 +333,12 @@ def _hysteresis_issues(vctx, physics_spec, settings_values) -> list:
                                                    f'({SATURATION_ARRAY} or {BH_CURVE_PROPERTY}): the hysteresis '
                                                    'model saturates itself (remove the curve)'
                                                    f'{library_curve_note(material, properties)}'))
-            if h_magnetised(properties, parameters, REMANENCE_ARRAYS):
+            if h_magnetised(properties, parameters, remanence_names):
                 issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms and a remanence: permanent "
-                                                   f'magnets are linear in {MAGNETIC_H_TYPE_NAME} (B = mu0 mu_dc H + '
-                                                   'B_r); remove one of them'))
+                                                   f'magnets are linear in {type_name} (B = mu0 mu_dc H + B_r); '
+                                                   'remove one of them'))
     magnets = [material.name for material, properties in selected
-               if h_magnetised(properties, parameters, REMANENCE_ARRAYS)]
+               if h_magnetised(properties, parameters, remanence_names)]
     if magnets and (settings_values or {}).get('magnet_start', 'magnetized') == 'magnetized':
         issues.append(Issue('error', ('physics', physics_spec.name),
                             f"magnet_start 'magnetized' with the magnets {', '.join(magnets)} beside the hysteretic "
@@ -387,6 +406,40 @@ def _hysteretic_fraction(context, mesh) -> float:
     if not context.material_sets('ja_ms'):
         return 0.0
     return painted_fraction(mesh, possible_material_names(context.spec, _sets_ja))
+
+
+def h_hysteresis_method(spec, settings_values) -> str:
+    """The hysteresis sentence of the method text ('' without a hysteretic material)."""
+    names = [material.name for material, properties, _ in selected_material_data(spec) if _sets_ja(properties)]
+    if not names:
+        return ''
+    model = 'vector' if (settings_values or {}).get('hysteresis_model') == 'vector' else 'component-wise'
+    return (f' Hysteresis of {", ".join(names)}: the {model} Jiles-Atherton model, integrated along the change of H of '
+            'each step.')
+
+
+def h_hysteresis_memory_items(context, mesh, element_values, element_indices=0) -> tuple:
+    """Host item of the hysteretic elements (element_values float64, element_indices int64 each); () without them."""
+    hysteretic = int(math.ceil(_hysteretic_fraction(context, mesh) * int(mesh.n_elements)))
+    if not hysteretic:
+        return ()
+    return (('hysteretic elements: Whitney functions, Jiles-Atherton states and increments (host float64)',
+             (element_values * FLOAT64_BYTES + element_indices * INT64_BYTES) * hysteretic),)
+
+
+def h_hysteresis_time_items(settings_values, context, mesh, iterations, increment_bytes, turned_paths,
+                            counter) -> tuple:
+    """The Jiles-Atherton evaluations per Newton iteration, JA_INCREMENTS_GUESS increments each: the residual, the
+    line search and the vector tangent's turned_paths; increment_bytes per model, element and increment; () without
+    hysteretic elements."""
+    hysteretic = _hysteretic_fraction(context, mesh) * float(mesh.n_elements)
+    if not hysteretic:
+        return ()
+    model = 'vector' if settings_values.get('hysteresis_model') == 'vector' else 'component'
+    evaluations = 1.0 + LINE_SEARCH_EVALUATIONS_GUESS + (turned_paths if model == 'vector' else 0.0)
+    return (te.TimeItem('Jiles-Atherton evaluations', 'iteration', iterations * evaluations * JA_INCREMENTS_GUESS,
+                        'guess', (te.HostStream(increment_bytes[model] * hysteretic),
+                                  numpy_calls(_JA_INCREMENT_NUMPY_CALLS)), per_step=True, counter=counter),)
 
 
 # ---- feature callbacks ----
@@ -486,7 +539,7 @@ def _validate_h(vctx, physics_spec, settings_values):
     axisymmetric axis rules; at most one external field; a transport current beside a face feature on a face that is
     no mirror plane (magnetic_insulation: the build's overridable refusal; not beside infinite elements: no held line
     field there), or between two mirror planes on one axis (errors); the saturation and magnet material
-    rules (h_saturation_issues, h_magnet_issues, _hysteresis_issues); scipy; a cusolver_qr node; the host direct size
+    rules (h_saturation_issues, h_magnet_issues, h_hysteresis_issues); scipy; a cusolver_qr node; the host direct size
     limits; the
     air-resistivity conditioning (warning)."""
     path = ('physics', physics_spec.name)
@@ -495,7 +548,7 @@ def _validate_h(vctx, physics_spec, settings_values):
     issues = face_conflicts(vctx, physics_spec, _FACE_FEATURES, path)
     issues.extend(h_saturation_issues(vctx, physics_spec, MAGNETIC_H_TYPE_NAME, ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')))
     issues.extend(h_magnet_issues(vctx, physics_spec, MAGNETIC_H_TYPE_NAME, REMANENCE_ARRAYS, settings_values))
-    issues.extend(_hysteresis_issues(vctx, physics_spec, settings_values))
+    issues.extend(h_hysteresis_issues(vctx, physics_spec, MAGNETIC_H_TYPE_NAME, REMANENCE_ARRAYS, settings_values))
     issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, axisymmetric, choose_text=_CHOOSE_PARITY))
     mirrors = mirror_faces(vctx.spec, physics_spec.name)
     if axisymmetric:
@@ -669,10 +722,7 @@ def _memory_estimate(settings_values, mesh, context):
     if saturable:
         built_items += (('saturable elements: Whitney functions, weights and curve terms at the points (host float64)',
                          SATURABLE_ELEMENT_VALUES_2D * FLOAT64_BYTES * saturable),)
-    hysteretic = int(math.ceil(_hysteretic_fraction(context, mesh) * elements))
-    if hysteretic:
-        built_items += (('hysteretic elements: Whitney functions, Jiles-Atherton states and increments (host float64)',
-                         _HYSTERETIC_ELEMENT_VALUES * FLOAT64_BYTES * hysteretic),)
+    built_items += h_hysteresis_memory_items(context, mesh, _HYSTERETIC_ELEMENT_VALUES)
     built_items += h_magnet_memory_items(context, REMANENCE_ARRAYS, dofs, elements)
     ports = _circuit_ports(context)
     if ports:   # core.circuit.FieldCircuit: responses per port and operator (LRU), the tangent's unmasked held columns
@@ -785,14 +835,7 @@ def _time_estimate(settings_values, mesh, context):
                         counter=('solvers', context.name, 'counters', 'line_search_evaluations')),
             te.TimeItem('saturable points: stored energy and flux of the step', 'step', 1.0, 'exact',
                         (te.HostStream(_SATURABLE_LAW_BYTES * saturable), numpy_calls(12)), per_step=True)))
-    hysteretic = _hysteretic_fraction(context, mesh) * elements
-    if hysteretic:   # evaluations: the residual, the line search, the vector tangent's two turned paths
-        model = 'vector' if settings_values.get('hysteresis_model') == 'vector' else 'component'
-        evaluations = 1.0 + LINE_SEARCH_EVALUATIONS_GUESS + (2.0 if model == 'vector' else 0.0)
-        items.append(te.TimeItem('Jiles-Atherton evaluations', 'iteration',
-                                 iterations * evaluations * JA_INCREMENTS_GUESS, 'guess',
-                                 (te.HostStream(_JA_INCREMENT_BYTES[model] * hysteretic),
-                                  numpy_calls(_JA_INCREMENT_NUMPY_CALLS)), per_step=True, counter=counter))
+    items.extend(h_hysteresis_time_items(settings_values, context, mesh, iterations, _JA_INCREMENT_BYTES, 2.0, counter))
     if has_infinite_elements(context.physics_spec):   # (its elements stay priced as FEM elements: an upper bound)
         items.append(te.TimeItem('infinite-element layer: mapped mass and curl weights', 'setup', 1.0, 'exact',
                                  (te.HostStream(_LAYER_BYTES_PER_ELEMENT * elements), numpy_calls(40)),
@@ -869,11 +912,7 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                   if h_saturates(properties, parameters)]
     curves = (f' Saturation of {", ".join(saturating)} enters the Newton loop as the co-energy of its B-H curve.'
               if saturating else '')
-    hysteretic = [material.name for material, properties, _ in selected_material_data(spec) if _sets_ja(properties)]
-    if hysteretic:
-        model = 'vector' if (settings_values or {}).get('hysteresis_model') == 'vector' else 'component-wise'
-        curves += (f' Hysteresis of {", ".join(hysteretic)}: the {model} Jiles-Atherton model, integrated along the '
-                   'change of H of each step.')
+    curves += h_hysteresis_method(spec, settings_values)
     curves += h_magnet_method(spec, settings_values, parameters, REMANENCE_ARRAYS)
     return (f'Lowest-order edge (Whitney) elements on triangles for the in-plane magnetic field{ring}, {scheme} in '
             'time with a Newton loop per step on the superconductors, saturating and hysteretic materials and one '
@@ -1089,10 +1128,9 @@ MAGNETIC_FIELDS_H_TRANSIENT = PhysicsType(
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     ignored_material_properties={**IGNORED_MAGNET_LAW_LINEAR_REMANENCE, **IGNORED_CURIE,
-                                 **{param.name: _NO_JA_INITIAL for param in JA_INITIAL_PARAMS}},
+                                 **h_ignored_ja_initial(JA_INITIAL_PARAMS, 'magnetic_fields_transient')},
     material_schema=dict(MAGNETIC_AC_SCHEMA),
-    optional_material_schema={**h_optional_schema(REMANENCE_ARRAYS),
-                              **{name: OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA[name] for name in JA_PARAMETERS}},
+    optional_material_schema=h_optional_schema(REMANENCE_ARRAYS),
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     supported_studies=(TIME_DEPENDENT_STUDY,),

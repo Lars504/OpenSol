@@ -170,11 +170,10 @@ from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
-from .h_common import (CONVERGED, DEFAULT_MAGNET_RAMP_TIME, MAGNET_STARTS, RETRY, HTransientBase, NewtonExits,
-                       check_conducting, row_labels)
-from .h_hysteresis import HYSTERESIS_MODELS, HystereticMass, JoinedMass
+from .h_common import (CONVERGED, DEFAULT_MAGNET_RAMP_TIME, HYSTERESIS_ENERGY, MAGNET_STARTS, RETRY, HTransientBase,
+                       NewtonExits, check_conducting, row_labels)
+from .h_hysteresis import HYSTERESIS_MODELS
 from .h_saturation import SaturableMass, saturating_elements
-from .hysteresis import JA_PARAMETERS
 from .materials import MAGNETIC_AC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
 from .renderer import MAGNETIC_H_FIELD_INFOS
@@ -198,7 +197,6 @@ CLOSURE_TOLERANCE = 1e-9                     # circulation of a closed held prof
 FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 RING_GAUSS_POINTS = 6                        # Gauss-Legendre points per held edge of the axisymmetric loop field
 ENERGY_NAMES = ('input_energy', 'magnetic_energy', 'loss_energy', 'loss_power', 'numerical_dissipation')
-HYSTERESIS_ENERGY = 'hysteresis_energy'      # beside ENERGY_NAMES (2D: the 3D type has no hysteresis)
 # local Whitney edge k runs from node A[k] to node B[k] (fem.mesh: local edge k = nodes (k + 1, k + 2))
 _A, _B = np.array([1, 2, 0]), np.array([2, 0, 1])
 
@@ -321,10 +319,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             raise ValueError(f'{self.type_label}: needs nonlinear_tolerance > 0 and nonlinear_max_iterations >= 1')
         if time_scheme not in H_TIME_SCHEMES:
             raise ValueError(f'{self.type_label}: time_scheme must be one of {H_TIME_SCHEMES}, got {time_scheme!r}')
-        if hysteresis_model not in HYSTERESIS_MODELS:
-            raise ValueError(f'{self.type_label}: hysteresis_model must be one of {HYSTERESIS_MODELS}, got '
-                             f'{hysteresis_model!r}')
-        self.hysteresis_model = hysteresis_model
+        self._set_hysteresis_model(hysteresis_model)
         self.time_step = float(time_step)
         self.thickness = float(thickness)
         self.air_resistivity = float(air_resistivity)
@@ -433,8 +428,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._lift_factor = 0.0       # f of the committed step where the external field is a load (0 at rest)
         self._flux = np.zeros(self.dofs.n_dofs)   # b of the committed step (h_common.HTransientBase)
         self._energies = {name: 0.0 for name in (*ENERGY_NAMES, HYSTERESIS_ENERGY)}
-        if self._hysteresis is not None:
-            self._hysteresis.law.reset()
+        self._rest_hysteresis()
         # heat port (take_loss_power): loss density [J/m^3] per window element since the last call, its time
         self._loss_energy = np.zeros(self.elements.size)
         self._loss_time = 0.0
@@ -451,11 +445,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             self.circuit.reset()
 
     def materials_changed(self, names) -> None:
-        if set(names) & set(JA_PARAMETERS):
-            if self.n_steps:
-                raise ValueError(f'{self._label()}: Jiles-Atherton parameters cannot change during a run (the '
-                                 'hysteresis state would lose its meaning)')
-            self._built = False
+        self._ja_changed(names)
         if set(names) & {*self.material_schema, SATURATION_ARRAY, *self.remanence_arrays}:
             self._built = False
             self._linear_key = None
@@ -567,7 +557,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
                  'lift_factor': self._lift_factor, 'flux': self._flux.copy(),
                  'remanent': None if self._remanent is None else self._remanent.copy(),
                  'energies': dict(self._energies),
-                 'hysteresis': None if self._hysteresis is None else self._hysteresis.law.state,   # (never in place)
+                 'hysteresis': self._hysteresis_state(),
                  'loss_window': (self._loss_energy.copy(), self._loss_time),
                  'mean_flux': self._mean_flux.copy(),
                  'element_current': self._element_current.copy(),
@@ -587,16 +577,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         regions = (*self.superconductors, *self.conductors)
         if len(state['regions']) != len(regions) or state['values'].shape != self.values.shape:
             raise ValueError(f'{self._label()}: the saved state and this run differ in their dofs or regions')
-        hysteresis = state.get('hysteresis')
-        if hysteresis is not None and self._hysteresis is None and not self._built:
-            self._build()   # binds the hysteretic elements the state belongs to
-        if hysteresis is None and self._hysteresis is not None and state['n_steps'] == 0:   # saved before the build
-            self._hysteresis.law.reset()
-        elif ((hysteresis is None) != (self._hysteresis is None)
-              or (hysteresis is not None and hysteresis.field.shape != self._hysteresis.law.state.field.shape)):
-            raise ValueError(f'{self._label()}: the saved state and this run differ in their hysteretic elements')
-        if hysteresis is not None:
-            self._hysteresis.law.accept(hysteresis)
+        self._restore_hysteresis(state)
         self.values = state['values'].copy()
         self.time, self.n_steps, self._peak = state['time'], state['n_steps'], state['peak']
         self._lift_factor = state.get('lift_factor', 0.0)
@@ -924,7 +905,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             self._mass_blocks[self._layer_positions] = MU0 * self._layer_mass_unit
             self._mass_blocks[self._beyond_positions] = 0.0
         self._saturable = self._bind_saturable(mu_xx, mu_yy)
-        self._bind_hysteresis()
+        self._bind_hysteresis(self._hidden_positions)
         if self._saturable is not None:   # their magnetic term is the quadrature one: M holds the linear elements only
             self._mass_blocks[self._saturable.positions] = 0.0
         self._mass = blocks_csr(self.dofs, self._rows, self._mass_blocks).tocsr()
@@ -1048,40 +1029,6 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         if self.axisymmetric:
             weights = weights * (self._corner_radius[positions] @ lam.T)   # x r at the points
         return basis, weights
-
-    def _bind_hysteresis(self) -> None:
-        """_hysteresis: the HystereticMass of the window elements with ja_ms > 0 at the points of the Whitney mass
-        (their mu_dc is unused), joined with the saturating elements in _saturable; None without one. Once stepped it is
-        kept with its state (the ja_* arrays may not change: materials_changed). ValueError beside a saturating curve;
-        elements in the infinite-element layer or beyond it are refused, overridden they are air."""
-        names = self.domain.materials.property_names()
-        if not self.n_steps:
-            self._hysteresis = None
-            strength = self._host_material('ja_ms') if 'ja_ms' in names else np.zeros(self.elements.size)
-            if not np.isfinite(strength).all():
-                raise ValueError(f'{self._label()}: ja_ms must be finite in every window element')
-            if (strength[self._hidden_positions] > 0.0).any():
-                model_check_of(self.domain).refuse(
-                    f'{self._label()}: a hysteretic material (ja_ms) reaches the infinite-element layer or the '
-                    'elements beyond it: the layer is linear air; keep it inside', 'the part in the layer or beyond '
-                    'it is taken as air: the field it would draw outside the modelled region is missing')
-                strength[self._hidden_positions] = 0.0
-            positions = np.flatnonzero(strength > 0.0)
-            if positions.size:
-                parameters = [self._host_material(name)[positions] if name in names else np.zeros(positions.size)
-                              for name in JA_PARAMETERS]
-                self._hysteresis = HystereticMass(positions, self._element_dofs[positions],
-                                                  *self._mass_points(positions), parameters, self.hysteresis_model,
-                                                  f'{self._label()} Jiles-Atherton')
-        if self._hysteresis is None:
-            return
-        positions = self._hysteresis.positions
-        saturating = (SATURATION_ARRAY in names and (self._host_material(SATURATION_ARRAY)[positions] > 0.0).any())
-        if saturating or (self._saturable is not None and np.isin(positions, self._saturable.positions).any()):
-            raise ValueError(f'{self._label()}: an element has both ja_ms and a saturation (saturation_polarization or '
-                             'bh_curve): the hysteresis model saturates itself, remove the curve')
-        parts = (self._hysteresis,) if self._saturable is None else (self._saturable, self._hysteresis)
-        self._saturable = JoinedMass(parts)
 
     def _bind_mirror_masks(self) -> None:
         """Dof masks of the even (+1: H_t = 0 held) and odd (-1: natural) model mirror planes."""
@@ -1659,7 +1606,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         voltages = self.depth * (self._conductor_profiles @ reactions - multipliers)
         held_power = float(values[self._held] @ reactions)
         saturable = self._saturable_step(magnetic)
-        hysteresis = None if self._hysteresis is None else self._hysteresis.pending(magnetic[1].parts[-1])
+        hysteresis = self._pending_hysteresis(magnetic)
         self._check_net_current(currents, time)
         layer = None
         if self._cut_load is not None:   # the applied field's input through the periodic cuts
@@ -1875,13 +1822,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         energies['loss_energy'] += step.dt * power
         energies['loss_power'] = power
         self._loss_energy += step.dt * density   # the heat port's window (the infinite-element layer zeroed on take)
-        if step.hysteresis is not None:   # commit the Jiles-Atherton trial; its loss leaves the work H . dB
-            state, lost = step.hysteresis
-            self._hysteresis.law.accept(state)
-            positions = self._hysteresis.positions
-            self._loss_energy[positions] += lost / self._weight[positions]
-            work -= float(lost.sum())
-            energies[HYSTERESIS_ENERGY] += float(lost.sum())
+        work -= self._accept_hysteresis(step.hysteresis, self._weight)
         energies['numerical_dissipation'] += work - (energy_new - energy_old)
         energies['magnetic_energy'] = energy_new
         self._loss_time += step.dt

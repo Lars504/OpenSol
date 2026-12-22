@@ -1,7 +1,8 @@
 """Model-layer definition of the 'magnetic_fields_h_transient_3d' physics type (3D H formulation of time-domain
 magnetics on tetrahedra, with model mirror planes, periodic / sector conditions and an infinite-element layer: E-J
 power-law superconductors, normal conductors, transport currents through conductors crossing the window or closed
-rings, a uniform applied field, linear permanent magnets (settings, texts and checks shared with definition_h);
+rings, a uniform applied field, linear permanent magnets, saturating and hysteretic iron (settings, texts and checks
+shared with definition_h);
 settings, materials, features, validation, estimates, scalars) and its selftest loader; registered through
 definition.py. The create builds MagneticHTransientFEMPhysics3D (h_formulation3d.py) with the model mirror faces and
 the periodic conditions (periodic.py: h_periodic_feature_type(three_d=True)); conductors take drive 'current' or
@@ -21,11 +22,9 @@ from ...model.definition_force import force_scalars_help, force_time_items, with
 from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_refusal_issues,
                                          enabled_feature_entities, face_conflicts,
                                          linear_solver_cudss, material_follows_state, mirror_feature_issues,
-                                         numpy_calls, plain_number, reports_model_checks, selected_material_data,
-                                         validate_points_inside)
+                                         numpy_calls, plain_number, selected_material_data, validate_points_inside)
 from ...model.geometry import resolve_geometry
-from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
-                             refusal_issue)
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
@@ -40,10 +39,12 @@ from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, _winding_may_re
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
 from .definition_curie import IGNORED_CURIE
 from .definition_h import (H_BH_CURVE_HELP, H_MAGNET_SETTINGS, H_REMANENCE_HELP, H_SATURATION_HELP, add_h_bh_curves,
-                           h_magnet_issues, h_magnet_memory_items, h_magnet_method, h_magnet_missing,
-                           h_optional_schema, h_saturable_fraction, h_saturates, h_saturation_issues)
+                           h_hysteresis_issues, h_hysteresis_memory_items, h_hysteresis_method, h_hysteresis_param,
+                           h_hysteresis_time_items, h_ignored_ja_initial, h_ja_properties, h_magnet_issues,
+                           h_magnet_memory_items, h_magnet_method, h_magnet_missing, h_optional_schema,
+                           h_saturable_fraction, h_saturates, h_saturation_issues)
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
-from .definition_magnets import IGNORED_MAGNET_LAW_LINEAR_REMANENCE, superconductor_feature
+from .definition_magnets import IGNORED_MAGNET_LAW_LINEAR_REMANENCE, JA_INITIAL_3D_PARAMS, superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .infinite_elements import INFINITE_ELEMENTS_H_3D, has_infinite_elements
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
@@ -59,10 +60,6 @@ _FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor',
 _TIME_SCHEMES = ('backward_euler', 'bdf2')           # = h_formulation3d.H3_TIME_SCHEMES (that module imports cupy)
 _AIR_RESISTIVITY = 1.0                               # Ohm m, = h_formulation.DEFAULT_AIR_RESISTIVITY
 _CONDITIONING_LIMIT = 1e12   # rho_air dt / (mu0 dx_min^2): curl over mass scale of the tangent above which we warn
-_HYSTERESIS_TYPES = ('use magnetic_fields_h_transient (2D) or magnetic_fields_transient_3d, or remove the ja_* '
-                     'properties')
-# = h_formulation3d.NO_HYSTERESIS (that module imports cupy)
-_NO_HYSTERESIS = 'the material is computed without hysteresis, by its mu_dc (or saturation curve) alone'
 _RING_AXES = ('auto', 'x', 'y', 'z')                 # = h_formulation3d.RING_AXES
 _REGION_KEYS = ('loss', 'energy', 'cycle_loss', 'magnetization_x', 'magnetization_y', 'magnetization_z')
 # = h_formulation3d.H3_PROBE_COMPONENTS (the element fields)
@@ -117,12 +114,14 @@ _SETTINGS = (
           max=1e-2,
           help='Largest edge change of a full Newton step relative to max |h| that ends a step (a linear model solves '
                'each step once). Each iteration takes the exact minimum of the convex step functional along the '
-               'Newton direction (line search).',
+               'Newton direction (line search; with hysteresis_model vector, which has no functional, the point where '
+               'the residual along that direction vanishes).',
           tip='Accuracy of each nonlinear step; keep the default.'),
     Param('nonlinear_max_iterations', 'int', 50, label='Newton iteration limit', unit='1', min=1,
           help='A step that has not converged by then is retaken at a quarter of its length (the run stops only when '
                'the step falls below 1e-9 time_step).',
           tip='Most Newton iterations per step before the step is retaken shorter.'),
+    h_hysteresis_param('x, y and z', 'x, y and z', 'five'),
     *H_MAGNET_SETTINGS,
 )
 
@@ -135,6 +134,7 @@ _MATERIAL_PROPERTIES = (
     *(param for param in MAGNETOSTATICS_3D_MATERIAL_PROPERTIES if param.name == 'use_library_curve'),
     *(replace(param, help=H_REMANENCE_HELP.format(axis=param.name[-1]))
       for param in MAGNETOSTATICS_3D_MATERIAL_PROPERTIES if param.name in REMANENCE_3D_ARRAYS),
+    *h_ja_properties('x, y and z', 'magnetic_fields_transient_3d'),
 )
 
 
@@ -268,19 +268,15 @@ def _validate_h3d(vctx, physics_spec, settings_values):
     conductor that crosses the window (rings are free of these rules) beside a face
     feature on a face that is no mirror plane (magnetic_insulation: the build's overridable refusal), or between two
     mirror planes on one axis (errors); scipy; a cusolver_qr node; the host direct size limits; the air-resistivity
-    conditioning (warning); the saturation and magnet material rules (definition_h.h_saturation_issues,
-    h_magnet_issues); ja_ms (hysteresis runs in the 2D type: an overridable refusal, as the build's)."""
+    conditioning (warning); the saturation, magnet and hysteresis material rules (definition_h.h_saturation_issues,
+    h_magnet_issues, h_hysteresis_issues)."""
     path = ('physics', physics_spec.name)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = face_conflicts(vctx, physics_spec, _FACE_FEATURES, path)
     issues.extend(h_saturation_issues(vctx, physics_spec, MAGNETIC_H3D_TYPE_NAME, _PERMEABILITY_NAMES))
     issues.extend(h_magnet_issues(vctx, physics_spec, MAGNETIC_H3D_TYPE_NAME, REMANENCE_3D_ARRAYS, settings_values))
-    if reports_model_checks(vctx, physics_spec, MAGNETIC_H3D_TYPE_NAME):
-        issues.extend(refusal_issue(vctx.spec, ('material', material.name),
-                                    f"material '{material.name}' sets ja_ms: {MAGNETIC_H3D_TYPE_NAME} has no "
-                                    f'hysteresis model; {_HYSTERESIS_TYPES}', _NO_HYSTERESIS)
-                      for material, properties, _ in selected_material_data(vctx.spec)
-                      if properties.get('ja_ms') not in (None, 0, 0.0))
+    issues.extend(h_hysteresis_issues(vctx, physics_spec, MAGNETIC_H3D_TYPE_NAME, REMANENCE_3D_ARRAYS,
+                                      settings_values))
     issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, choose_text=_CHOOSE_PARITY))
     mirrors = mirror_faces(vctx.spec, physics_spec.name)
     driven = _driven(vctx, physics_spec)
@@ -350,7 +346,8 @@ def _create(ctx, physics_spec, values):
                                             adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
                                             time_tolerance=values[TIME_TOLERANCE_SETTING],
                                             magnet_start=values['magnet_start'],
-                                            magnet_ramp_time=values['magnet_ramp_time'])
+                                            magnet_ramp_time=values['magnet_ramp_time'],
+                                            hysteresis_model=values['hysteresis_model'])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)   # edge ties and copy factor (checked at the build)
     add_h_bh_curves(ctx, solver)
@@ -414,6 +411,10 @@ _RING_SEARCH_BYTES = 800
 # the line-search change (5 x 12), |H|, mu, mu_d, W (4 x 4), the tangent's weighted functions and projections (72 + 24),
 # blocks (36), forces (6), a line-search trial's terms (12 + 16)
 SATURABLE_ELEMENT_VALUES_3D = 326
+# float64 per hysteretic element (h_hysteresis.HystereticMass, 4 points): the point arrays above (84), 12 component rows
+# (vector: 4 rows of 3 x 3 matrices, alike) x the parameters, accepted and trial states and the arrays of one increment
+# (~70), a pass's point fields, tangent functions and blocks (~300); its pattern slots: 36 int64
+_HYSTERETIC_ELEMENT_VALUES = 1250
 # periodic ties (fem.periodic_constraints, counted from the code): per edge the union-find classes (root, sign, the
 # full-length root / sign maps, the class order of propagate) and the reduction's free ids, columns, signs, masters,
 # P^T r / P y temporaries: 9 x 8 B + 1 (bool); per tangent entry the P^T K P slot map and its keys (int64 x 2), the
@@ -430,11 +431,12 @@ def _memory_estimate(settings_values, mesh, context):
     ring with a prescribed current (_drawn_rings) its section and response, the search of the rings' sections, the
     element results, with superconductors or saturable materials the kept-factor CG vectors
     (circuit.kept_factor_krylov_item), the saturable elements' point arrays (definition_h.h_saturable_fraction of the
-    elements: SATURABLE_ELEMENT_VALUES_3D), with circuit-driven conductors the external circuit's port columns and
-    responses over the edges and held edges (core.circuit.response_cache_bytes, RESPONSE_CACHE_SIZE operators) and the
-    tangent's held rows (CSR, _held_edges x the row entries), beside a periodic_condition the tie classes, P and the
-    reduced tangent P^T K P with its slot map (_TIE_DOF_BYTES / _TIE_ENTRY_BYTES; the factor counted on all edges: an
-    upper figure); device: the float32 element fields (uncalibrated)."""
+    elements: SATURABLE_ELEMENT_VALUES_3D) and the hysteretic ones' states (_HYSTERETIC_ELEMENT_VALUES), with
+    circuit-driven conductors the external circuit's port columns and responses over the edges and held edges
+    (core.circuit.response_cache_bytes, RESPONSE_CACHE_SIZE operators) and the tangent's held rows (CSR, _held_edges x
+    the row entries), beside a periodic_condition the tie classes, P and the reduced tangent P^T K P with its slot map
+    (_TIE_DOF_BYTES / _TIE_ENTRY_BYTES; the factor counted on all edges: an upper figure); device: the
+    float32 element fields (uncalibrated)."""
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
@@ -474,6 +476,7 @@ def _memory_estimate(settings_values, mesh, context):
     if saturable:
         built_items += (('saturable elements: Whitney functions, weights and curve terms at the points (host float64)',
                          SATURABLE_ELEMENT_VALUES_3D * FLOAT64_BYTES * saturable + 36 * INT64_BYTES * saturable),)
+    built_items += h_hysteresis_memory_items(context, mesh, _HYSTERETIC_ELEMENT_VALUES, 36)
     built_items += h_magnet_memory_items(context, REMANENCE_3D_ARRAYS, dofs, elements)
     ports = _circuit_ports(context)
     if ports:   # core.circuit.FieldCircuit: columns and responses [dh; nu] per port and operator (LRU), the held rows
@@ -505,6 +508,9 @@ _ACCEPT_NUMPY_CALLS = 120
 _SATURABLE_ITERATION_BYTES = 8 * (72 + 5 * 12 + 6 * 4) + 8 * (2 * 72 + 24 + 2 * 36) + 36 * 8 * 2
 _SATURABLE_LAW_BYTES = 8 * (72 + 4 * 12 + 6 * 4)   # one line-search evaluation: the trial field, terms, two sums
 _SATURABLE_NUMPY_CALLS = 40
+# per hysteretic element and increment of H (3 Newton passes on He, 4 points): 12 component rows of ~70 values, 4 vector
+# rows of ~450 (3 x 3 matrices)
+_JA_INCREMENT_BYTES = {'component': 8 * 3 * 12 * 70, 'vector': 8 * 3 * 4 * 450}
 # an infinite-element layer: per element of its one setup pass the 14 rule points x ~62 float64 (Whitney functions,
 # F, F^-1, the two mapped tensor factors, the points) and the scatter of its mapped blocks; per Newton iteration the
 # lift's offset J (3 float64 per element), the mapped law rho_air T J / |K| (12 float64 per element, booked on all
@@ -528,9 +534,9 @@ _CG_NUMPY_CALLS = 10
 
 
 def _nonlinear(context) -> bool:
-    """Superconductors or a saturating material (Newton per step)."""
-    return bool(_enabled(context, SUPERCONDUCTOR_FEATURE)) or bool(context.material_sets(SATURATION_ARRAY)
-                                                                   or context.material_sets(BH_CURVE_PROPERTY))
+    """Superconductors, a saturating or a hysteretic material (Newton per step)."""
+    return bool(_enabled(context, SUPERCONDUCTOR_FEATURE)) or any(
+        context.material_sets(name) for name in (SATURATION_ARRAY, BH_CURVE_PROPERTY, 'ja_ms'))
 
 
 def _kept_factor_reuse(settings_values, context) -> bool:
@@ -542,11 +548,12 @@ def _kept_factor_reuse(settings_values, context) -> bool:
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Per time step (dt_limit = time_step): with superconductors or saturable materials NEWTON_ITERATIONS_GUESS
-    Newton iterations (the saturable elements' point evaluations, tangent blocks and line-search terms on
-    definition_h.h_saturable_fraction of the elements), each a tangent assembly (with superconductors all elements as
-    superconducting: an upper figure), two residual passes and one solve (on a
-    recyclable host factor about one factorisation per step and CG re-solves on the kept factor:
+    """Per time step (dt_limit = time_step): with superconductors or saturable or hysteretic materials
+    NEWTON_ITERATIONS_GUESS Newton iterations (the saturable elements' point evaluations, tangent blocks and
+    line-search terms on definition_h.h_saturable_fraction of the elements; the Jiles-Atherton evaluations of the
+    hysteretic ones, definition_h.h_hysteresis_time_items, their forces and blocks not counted), each a tangent
+    assembly (with superconductors all elements as superconducting: an upper figure), two residual passes and one solve
+    (on a recyclable host factor about one factorisation per step and CG re-solves on the kept factor:
     circuit.kept_factor_newton_work; on cuDSS a factorisation each), a line search of LINE_SEARCH_EVALUATIONS_GUESS
     law evaluations; a linear model one solve per step on a factor kept while c0 / dt holds (factorised once, twice
     with bdf2); the accepted step's energies and fields, and per transport conductor its held values and voltage (no
@@ -607,6 +614,7 @@ def _time_estimate(settings_values, mesh, context):
                         counter=('solvers', context.name, 'counters', 'line_search_evaluations')),
             te.TimeItem('saturable points: stored energy and flux of the step', 'step', 1.0, 'exact',
                         (te.HostStream(_SATURABLE_LAW_BYTES * saturable), numpy_calls(12)), per_step=True)))
+    items.extend(h_hysteresis_time_items(settings_values, context, mesh, iterations, _JA_INCREMENT_BYTES, 4.0, counter))
     if has_infinite_elements(context.physics_spec):   # (its elements stay priced as FEM elements: an upper bound)
         items.append(te.TimeItem('infinite-element layer: mapped mass and curl tensors', 'setup', 1.0, 'exact',
                                  (te.HostStream(_LAYER_BYTES_PER_ELEMENT * elements), numpy_calls(60)),
@@ -676,8 +684,9 @@ def _steps_in_time(settings_values):
 def _scalar_outputs(settings_values, physics_spec):
     """The energy bookkeeping, the window's cycle loss and magnetic moment, then per enabled superconductor / conductor
     <name>_loss, _energy, _cycle_loss, _magnetization_x / _y / _z, per conductor also _current and _voltage."""
-    names = ['input_energy', 'magnetic_energy', 'loss_energy', 'loss_power', 'numerical_dissipation',
-             'energy_balance_error', 'cycle_loss', 'magnetic_moment_x', 'magnetic_moment_y', 'magnetic_moment_z']
+    names = ['input_energy', 'magnetic_energy', 'loss_energy', 'hysteresis_energy', 'loss_power',
+             'numerical_dissipation', 'energy_balance_error', 'cycle_loss', 'magnetic_moment_x', 'magnetic_moment_y',
+             'magnetic_moment_z']
     for feature in physics_spec.features:
         if feature.enabled and feature.type in (SUPERCONDUCTOR_FEATURE, 'conductor'):
             names.extend(f'{feature.name}_{key}' for key in _REGION_KEYS)
@@ -693,10 +702,11 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                   if h_saturates(properties, parameters)]
     curves = (f' Saturation of {", ".join(saturating)} enters the Newton loop as the co-energy of its B-H curve.'
               if saturating else '')
+    curves += h_hysteresis_method(spec, settings_values)
     curves += h_magnet_method(spec, settings_values, parameters, REMANENCE_3D_ARRAYS)
     return (f'Lowest-order edge (Whitney) elements on tetrahedra for the magnetic field, {scheme} in time with a Newton '
-            'loop per step on the superconductors and saturating materials; transport currents held by the field on '
-            f'the outer faces.{curves}', [])
+            'loop per step on the superconductors, saturating and hysteretic materials; transport currents held by the '
+            f'field on the outer faces.{curves}', [])
 
 
 # ---- texts ----
@@ -806,15 +816,20 @@ _SCALARS_HELP = (
     'field entering through periodic cuts or infinite elements + the work that magnetises permanent magnets, -int H . '
     'dB_r dV (magnetised from the start: the energy of their static field); magnetic_energy = int H '
     'dB dV ((1/2) mu H^2 in linear elements and permanent magnets, '
-    'H . B - W(H) with W the co-energy in saturating ones); loss_energy = '
-    'int int E . J dV dt (superconductors, normal conductors and the air resistivity); '
+    'H . B - W(H) with W the co-energy in saturating ones; in hysteretic ones the recoverable part of the '
+    'Jiles-Atherton energy, a function of the state that returns after a closed loop); loss_energy = '
+    'int int E . J dV dt (superconductors, normal conductors and the air resistivity); hysteresis_energy = the '
+    'hysteresis loss of the Jiles-Atherton elements (ja_ms), never decreasing up to the integration error of the law, '
+    'over a closed loop the area int H . dB (in magnetic_fields_transient_3d the scalar of this name also holds the '
+    'stored part: the two agree over closed cycles), not part of loss_energy, loss_power, cycle_loss, q_loss or the '
+    'region losses, but of the heat handed to a heat physics; '
     'loss_power [W] at the latest step; numerical_dissipation = the algorithmic loss of the time scheme ((1/2) dH . mu '
     'dH per linear backward-Euler step) and, where mu_dc or the saturation changes during the run, the energy (1/2) '
     'H^2 dmu exchanged with what changes it; energy_balance_error = input_energy - magnetic_energy - loss_energy - '
-    'numerical_dissipation (the Newton residual). cycle_loss [J]: the window loss over the last whole common drive '
-    'period (0 before one); magnetic_moment_x / _y / _z [A m^2]: (1/2) int (r - c) x J dV over the window about its '
-    'centre (air currents included, the moment B_r V / mu0 of permanent magnets '
-    'not; of the unfolded window, nan with two mirror planes on one axis; beside '
+    'hysteresis_energy - numerical_dissipation (the Newton residual). cycle_loss [J]: the window loss (its '
+    'loss_energy) over the last whole common drive period (0 before one); magnetic_moment_x / _y / _z [A m^2]: (1/2) '
+    'int (r - c) x J dV over the window about its centre (air currents included, the moment B_r V / mu0 of '
+    'permanent magnets not; of the unfolded window, nan with two mirror planes on one axis; beside '
     'infinite_elements of the modelled region only, while the energies and losses include the layer). Per enabled '
     'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (x 2 per mirror plane the region '
     'reaches), _magnetization_x / _y / _z [A/m] (about its centroid, per volume, of the region joined with its images, '
@@ -841,13 +856,15 @@ _PHYSICS_DESCRIPTION = (
     'cycle, instantaneous loss and magnetisation per superconductor and conductor, transport voltages, the window '
     'magnetic moment, the energy balance, force and torque per selected body (force_calculation, per step: e.g. '
     'superconductor levitation). Permeability: linear (diagonal mu_dc) or saturating (saturation_polarization '
-    'or a bh_curve: isotropic anhysteretic B(H), Newton on the step co-energy). Linear permanent magnets '
+    'or a bh_curve: isotropic anhysteretic B(H), Newton on the step co-energy) or hysteretic (Jiles-Atherton, ja_ms '
+    'with ja_a, ja_k, ja_c, ja_alpha, driven by H; per component or as vectors: hysteresis_model). Linear permanent '
+    'magnets '
     '(remanence_x / _y / _z: B = mu0 mu_dc H + B_r): the run starts in their static field without currents (field '
     'cooled) or magnetises them over a ramp (magnet_start). Not supported: '
-    'hysteresis, demagnetisation of the magnets, curved elements; refused: tensor and triangle meshes.')
+    'demagnetisation of the magnets, curved elements; refused: tensor and triangle meshes.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D by the H formulation, for superconductors (E-J power law) and '
                     'conductors in an applied field or with transport currents: AC losses, magnetisation and voltages. '
-                    'Permanent magnets may stand beside them.')
+                    'Permanent magnets and iron with saturation or hysteresis may stand beside them.')
 
 _FEATURES = (
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
@@ -941,7 +958,8 @@ MAGNETIC_FIELDS_H_TRANSIENT_3D = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
-    ignored_material_properties={**IGNORED_MAGNET_LAW_LINEAR_REMANENCE, **IGNORED_CURIE},
+    ignored_material_properties={**IGNORED_MAGNET_LAW_LINEAR_REMANENCE, **IGNORED_CURIE,
+                                 **h_ignored_ja_initial(JA_INITIAL_3D_PARAMS, 'magnetic_fields_transient_3d')},
     material_schema=dict(MAGNETIC_AC_3D_SCHEMA),
     optional_material_schema=h_optional_schema(REMANENCE_3D_ARRAYS),
     state_fields=_FIELD_INFOS,

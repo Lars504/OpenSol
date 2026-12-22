@@ -1,8 +1,8 @@
 """Shared base of the H-formulation transient solvers (magnetic_fields_h_transient on triangles, h_formulation, and
 magnetic_fields_h_transient_3d on tetrahedra, h_formulation3d): HTransientBase (the step / sub-step driver over
 core.sub_steps.SubStepLoop, held values and drawn currents, the drive of an applied field along periodic cuts, the Kim
-J_c lag, the saturable terms, probes, counters) and NewtonExits, the one convergence rule of both Newton loops
-(h_formulation module docstring: max-norm and energy-norm exits; a coupled step ends only on the settled
+J_c lag, the saturable and hysteretic terms, probes, counters) and NewtonExits, the one convergence rule of both
+Newton loops (h_formulation module docstring: max-norm and energy-norm exits; a coupled step ends only on the settled
 circuit test) with its iteration-log stream. A subclass keeps its own discretisation, Newton loop body, operator and
 fields. check_conducting (a conductor of which only a part conducts: a warning through core.model_check) also serves the
 A-formulation transients solver_transient_fem and solver_transient_fem3d.
@@ -22,7 +22,7 @@ through the state the run starts from (magnet_start):
 B_r that changes during the run (heat_T, a parameter) keeps the committed b, so its dB_r/dt induces E as well.
 Energy: the stored density of a magnet is (1/2) mu H^2 = int H d(B - s B_r); the rest of H . dB, -h . (c0 R - R_hist)
 with R = s L (_magnetising_work: what magnetises the magnet), counts as input, so the energy balance stays exact.
-Beside Jiles-Atherton iron (2D, h_hysteresis) only 'ramped' runs: the static start knows no field history. A
+Beside Jiles-Atherton iron (h_hysteresis) only 'ramped' runs: the static start knows no field history. A
 magnetized start books its stored energy as input: the work of an infinitely slow ramp without currents (h . b = 0 along
 it)."""
 import math
@@ -39,6 +39,8 @@ from ...core.sub_steps import FieldNotConverged, SubStepLoop, check_step_control
 from ...core.time_stepping import bdf_local_error, error_norm
 from ...fem.assembly import scatter_local
 from .circuit import RecycledFactor
+from .hysteresis import JA_PARAMETERS
+from .materials import SATURATION_ARRAY
 from .saturation import bh_curve
 from .waveforms import Waveform
 
@@ -46,6 +48,7 @@ CONVERGED = 'converged'   # NewtonExits: the step's Newton loop ends
 RETRY = 'retry'           # NewtonExits: a coupled step takes another iteration (only the circuit test may end it)
 MAGNET_STARTS = ('magnetized', 'ramped')   # what permanent magnets do at the start of a run (module header)
 DEFAULT_MAGNET_RAMP_TIME = 1e-2   # s, 'ramped' (= definition_h)
+HYSTERESIS_ENERGY = 'hysteresis_energy'    # scalar beside h_formulation.ENERGY_NAMES
 SPAN_TOLERANCE = 1e-6     # x the longest held-edge extent [m]: a held edge shorter along an axis is normal to it
 
 
@@ -166,8 +169,8 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
     methods read (conductors, superconductors, external, circuit, probes, _held / profiles, _history, _flux, _mass,
     _saturable, _mean_flux, _element_values, counters) and _build / _attempt / _accept, for periodic conditions also
     _periodic_conditions, _translations, _natural_on, _cut_integral, _through_bodies and THROUGH_BODIES_REMEDY; for
-    permanent magnets (module header) remanence_arrays, _mean_operator, _set_fields, _edge_ends, _tied_edges and
-    _static_search.
+    hysteretic elements _mass_points and _tied_edges; for permanent magnets (module header) remanence_arrays,
+    _mean_operator, _set_fields, _edge_ends, _tied_edges and _static_search.
 
     History: [(t, h, lift factor, b, s L)] newest first, b = M h + sum_q w_q W . B(H_q) + s L (n_dofs) the flux
     functional int B . W_e dV of the committed step under the permeability it was solved with (_flux: the latest), s L
@@ -176,7 +179,7 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
 
     long_step = SUB_STEPS   # every step runs the sub-step loop, also without a circuit
     remanence_arrays = ()   # material arrays of B_r per axis (subclass)
-    _hysteresis = None      # h_hysteresis.HystereticMass, a part of _saturable (2D; its state survives a rebuild)
+    _hysteresis = None      # h_hysteresis.HystereticMass, the last part of _saturable (its state survives a rebuild)
 
     def finalize(self) -> None:
         """Materials, regions, held edges, conductor constraints and the operator pattern now (bad inputs fail before
@@ -330,6 +333,108 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         mass = self._saturable
         return (mass.stored_energy(field, terms), scatter_local(self.values.size, mass.dofs, forces),
                 mass.mean_flux(terms))
+
+    # --- Jiles-Atherton hysteresis (h_hysteresis) ---------------------------------------------------------------------
+    def _set_hysteresis_model(self, model) -> None:
+        from .h_hysteresis import HYSTERESIS_MODELS   # lazy: h_common also serves the A-formulation transients
+        if model not in HYSTERESIS_MODELS:
+            raise ValueError(f'{self.type_label}: hysteresis_model must be one of {HYSTERESIS_MODELS}, got {model!r}')
+        self.hysteresis_model = model
+
+    def _bind_hysteresis(self, hidden) -> None:
+        """_hysteresis: the HystereticMass of the window elements with ja_ms > 0 at the points of the Whitney mass
+        (_mass_points; their mu_dc is unused), joined with the saturating elements in _saturable; None without one. Once
+        stepped it is kept with its state (the ja_* arrays may not change: _ja_changed). ValueError beside a saturating
+        curve; elements in the infinite-element layer or beyond it (hidden: their positions or mask) are refused,
+        overridden they are air. After _bind_saturable."""
+        from .h_hysteresis import HystereticMass, JoinedMass   # lazy: as _set_hysteresis_model
+        names = self.domain.materials.property_names()
+        if not self.n_steps:
+            self._hysteresis = None
+            strength = self._host_material('ja_ms') if 'ja_ms' in names else np.zeros(self.elements.size)
+            if not np.isfinite(strength).all():
+                raise ValueError(f'{self._label()}: ja_ms must be finite in every window element')
+            if (strength[hidden] > 0.0).any():
+                model_check_of(self.domain).refuse(
+                    f'{self._label()}: a hysteretic material (ja_ms) reaches the infinite-element layer or the '
+                    'elements beyond it: the layer is linear air; keep it inside', 'the part in the layer or beyond '
+                    'it is taken as air: the field it would draw outside the modelled region is missing')
+                strength[hidden] = 0.0
+            positions = np.flatnonzero(strength > 0.0)
+            if positions.size:
+                parameters = [self._host_material(name)[positions] if name in names else np.zeros(positions.size)
+                              for name in JA_PARAMETERS]
+                self._hysteresis = HystereticMass(positions, self._element_dofs[positions],
+                                                  *self._mass_points(positions), parameters, self.hysteresis_model,
+                                                  f'{self._label()} Jiles-Atherton')
+        if self._hysteresis is None:
+            return
+        positions = self._hysteresis.positions
+        saturating = (SATURATION_ARRAY in names and (self._host_material(SATURATION_ARRAY)[positions] > 0.0).any())
+        if saturating or (self._saturable is not None and np.isin(positions, self._saturable.positions).any()):
+            raise ValueError(f'{self._label()}: an element has both ja_ms and a saturation (saturation_polarization or '
+                             'bh_curve): the hysteresis model saturates itself, remove the curve')
+        turned = any(condition.symmetry.kind == 'rotation' and abs(math.sin(2.0 * condition.symmetry.angle)) > 1e-9
+                     for condition, *_ in self._tied_edges())
+        if turned and self.hysteresis_model == 'component':
+            model_check_of(self.domain).warn(
+                f"{self._label()}: hysteresis_model 'component' beside a rotational sector whose angle is no multiple "
+                'of 90 deg', 'the law along the coordinate axes is another one in the turned copies, so the sector is '
+                "no part of one full model; use hysteresis_model 'vector' (isotropic)",
+                key=(self.name, 'component hysteresis in a sector'))
+        parts = (self._hysteresis,) if self._saturable is None else (self._saturable, self._hysteresis)
+        self._saturable = JoinedMass(parts)
+
+    def _ja_changed(self, names) -> None:
+        """materials_changed: Jiles-Atherton arrays rebind before the first step, a ValueError after it."""
+        if set(names) & set(JA_PARAMETERS):
+            if self.n_steps:
+                raise ValueError(f'{self._label()}: Jiles-Atherton parameters cannot change during a run (the '
+                                 'hysteresis state would lose its meaning)')
+            self._built = False
+
+    def _rest_hysteresis(self) -> None:
+        """The demagnetised state (_rest)."""
+        if self._hysteresis is not None:
+            self._hysteresis.law.reset()
+
+    def _hysteresis_state(self):
+        """The accepted JAFieldState for solution_state (its arrays are never written in place); None without
+        hysteretic elements."""
+        return None if self._hysteresis is None else self._hysteresis.law.state
+
+    def _restore_hysteresis(self, state) -> None:
+        """restore_solution: the _hysteresis_state of the solution state `state`; ValueError when its hysteretic
+        elements are not this run's. Before n_steps is restored (an unbuilt solver binds its elements here)."""
+        hysteresis = state.get('hysteresis')
+        if hysteresis is not None and self._hysteresis is None and not self._built:
+            self._build()   # binds the hysteretic elements the state belongs to
+        if hysteresis is None and self._hysteresis is not None and state['n_steps'] == 0:   # saved before the build
+            self._hysteresis.law.reset()
+        elif ((hysteresis is None) != (self._hysteresis is None)
+              or (hysteresis is not None and hysteresis.field.shape != self._hysteresis.law.state.field.shape)):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their hysteretic elements')
+        if hysteresis is not None:
+            self._hysteresis.law.accept(hysteresis)
+
+    def _pending_hysteresis(self, magnetic):
+        """Of the converged _magnetic: the hysteretic elements' (end state, loss per element [J per depth unit]) for
+        _accept_hysteresis; None without them."""
+        return None if self._hysteresis is None else self._hysteresis.pending(magnetic[1].parts[-1])
+
+    def _accept_hysteresis(self, pending, measure) -> float:
+        """Commits the Jiles-Atherton trial of an accepted step: the state, its loss into hysteresis_energy and the heat
+        port's window (measure: the element weights); returns that loss, which leaves the work H . dB (0 without
+        hysteretic elements)."""
+        if pending is None:
+            return 0.0
+        state, lost = pending
+        self._hysteresis.law.accept(state)
+        positions = self._hysteresis.positions
+        self._loss_energy[positions] += lost / measure[positions]
+        total = float(lost.sum())
+        self._energies[HYSTERESIS_ENERGY] += total
+        return total
 
     def _drive_rate(self, time, scale, lift_history) -> tuple:
         """(f, BDF rate of f) of the external field when it enters as a load (the lift of an infinite-element layer, the

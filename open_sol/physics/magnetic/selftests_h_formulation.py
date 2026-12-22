@@ -550,7 +550,10 @@ _MAGNET_TOLERANCE = 1e-6                           # relative: direct solves, wh
 # magnetic_h_hysteresis_loop: ja_ms, ja_a, ja_k [A/m], ja_c, ja_alpha (feedback alpha Ms / (3 a) = 0.53); H = H_m sin
 _LOOP_LAW = dict(ja_ms=1.6e6, ja_a=100.0, ja_k=100.0, ja_c=0.1, ja_alpha=1e-4)
 _LOOP_FIELD = 1000.0                               # A/m: H_m, 10 a and 10 k: the loop closes from the first peak on
-_LOOP_QUARTER, _LOOP_STEP = 3, 1e-4                # steps per quarter period, s (air eddy time ~ 1e-8 s)
+_LOOP_QUARTER, _LOOP_STEP = 3, 1e-4                # steps per quarter period, s
+# Ohm m: B' ~ 1 T / _LOOP_STEP over the 2 mm window drives eddy fields B' L^2 / (8 rho) ~ 0.05 A/m, x dB / dH ~ 1e-2
+# T m/A: ~1e-4 of max |B| (_DRIVE_AIR_RESISTIVITY would leave ~1e-2)
+_LOOP_AIR_RESISTIVITY = 0.1
 _LOOP_REFERENCE = 4000                             # midpoint increments of the reference per H_m
 _LOOP_FLUX_TOLERANCE = 1e-3                        # relative to max |B|: the law's increments (0.05 a, second order)
 _LOOP_ENERGY_TOLERANCE = 2e-3                      # relative to the loop area: the same, and what the loop leaves open
@@ -911,7 +914,8 @@ def _check_hysteresis_loop(_):
             ('planar_vector', (0.8, 0.6), side * side, dict(hysteresis_model='vector')),
             ('axisymmetric_component', (0.0, 1.0), math.pi * side ** 3, dict(axisymmetric=True))):
         flux = tuple(MU0 * _LOOP_FIELD * part for part in direction)
-        physics = _scripted_run(mesh, properties, None, flux, drive, _LOOP_STEP, 0, nonlinear_tolerance=1e-9, **options)
+        physics = _scripted_run(mesh, properties, None, flux, drive, _LOOP_STEP, 0, nonlinear_tolerance=1e-9,
+                                air_resistivity=_LOOP_AIR_RESISTIVITY, **options)
         error, first = 0.0, 0.0
         for index in range(steps):
             if index == steps - 1:   # the last step twice: the rejected / restored attempt leaves no trace

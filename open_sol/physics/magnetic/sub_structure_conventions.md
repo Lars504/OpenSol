@@ -1953,21 +1953,25 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   a table beside J_s (refuse_curve_conflicts); no Curie properties exist in these types. The
   external field is held as H_t (n x H) whatever the face material, so saturable elements on held faces are well
   defined (the feature's B is mu0 x the applied H, not the B there).
-- Hysteresis (2D only; `h_hysteresis`, its header holds the equations): the Jiles-Atherton law of the A types driven by
-  H at the points of the Whitney mass, elements with ja_ms > 0. `_saturable` is then a `JoinedMass` (its last part is
-  `_hysteresis`), so whatever serves the saturable elements serves them; a new method of `SaturableMass` that the
-  solver calls must exist on `HystereticMass` and `JoinedMass` too (shared geometry: `PointMass`).
-  - Every evaluation is a trial from the accepted state; only `_accept` commits (`_HStep.hysteresis`). State arrays are
-    never written in place: `solution_state` keeps references. The bound object survives rebuilds after the first
+- Hysteresis (both H types; `h_hysteresis`, its header holds the equations; state, restore and accept in `h_common`,
+  settings, texts, checks and estimate items `definition_h.h_hysteresis_*` / `h_ja_properties`): the Jiles-Atherton law
+  of the A types driven by H at the points of the Whitney mass (`_mass_points`), elements with ja_ms > 0. `_saturable`
+  is then a `JoinedMass` (its last part is `_hysteresis`), so whatever serves the saturable elements
+  serves them; a new method of `SaturableMass` that the solver calls must exist on `HystereticMass` and `JoinedMass` too
+  (shared geometry: `PointMass`).
+  - Every evaluation is a trial from the accepted state; only `_accept` commits (the step's `hysteresis`). State arrays
+    are never written in place: `solution_state` keeps references. The bound object survives rebuilds after the first
     step, so ja_* changes during a run raise.
   - No co-energy: magnetic_energy holds the state function W, the scalar `hysteresis_energy` the dissipated rest (>= 0;
     the A types' scalar of that name is the whole int H dB of these elements). It is not in loss_energy, q_loss or the
     region losses, but in the heat port. Both leave the work H . dB, so the balance stays the Newton residual.
   - The component model still has a convex step potential; the vector model has none: the line search finds the zero of
     the residual along the update, the tangent is symmetrised and floored. Never judge its convergence on an energy.
+  - The component model follows the coordinate axes: in a rotational sector whose angle is no multiple of 90 deg the
+    turned copies obey another law (the build warns); the vector model is isotropic.
   - Refused (ValueError and validation error): beside a saturating curve or a remanence in one element, magnets with
     magnet_start 'magnetized', ja_alpha ja_ms / 3 >= ja_a (final here: B(H) folds back; the B-driven types may override
-    it). In the infinite-element layer: overridable. 3D: ja_ms > 0 is an overridable refusal (`NO_HYSTERESIS`).
+    it). In the infinite-element layer: overridable.
     ja_initial_m_* is an ignored property.
 - The BDF history of both H types is of B: `_flux` / `_history[k][3]` keep each accepted step's flux functional b = M h
   + the saturable points' part, taken with that step's curves. Never rebuild it from an old h with the current M: a
@@ -1997,8 +2001,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   least-squares one of the converged residual.
 - Heat port `take_loss_power(out)` (both H types; couplings magnetic_h_transient_heat_loss / _3d_heat_loss in
   coupling/definitions_acdc): `_accept` adds dt x the element density E . J (the `density` that loss_energy weights:
-  air_resistivity elements included, so the heat integral equals the loss_energy gain; 2D plus the hysteresis loss, the
-  gain of hysteresis_energy) to `_loss_energy` (per window
+  air_resistivity elements included, so the heat integral equals the loss_energy gain; plus the hysteresis loss, the gain
+  of hysteresis_energy) to `_loss_energy` (per window
   element) and `_loss_time`; the take writes the mean, zeroes the infinite-element layer and beyond (`_hidden_positions`
   / 3D `_hidden`: the exterior), restarts. The window is saved / restored with the solution state. A new loss term must
   enter `density` (or the window beside it), else heat and loss_energy disagree. Two-way: a sigma_dc / mu_dc expression
@@ -2019,7 +2023,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (dof = mesh edge, lower -> higher node, no signs: tets keep ascending nodes); J = curl H per element; B / H are
   element means of the Whitney field ((grad L_b - grad L_a) / 4).
 - Periodic / sector conditions: bullet in "Periodic / sector conditions" (free-set reduction: `_reduced` / `_solve`).
-- Scope: linear diagonal mu or isotropic saturation (bullet "Saturation" of the 2D type), straight elements (curved raises), no PML shell use (window elements only; a hole in
+- Scope: linear diagonal mu, isotropic saturation or hysteresis (bullets of the 2D type), straight elements (curved raises), no PML shell use (window elements only; a hole in
   the window boundary raises).
 - No gauge: rho_air in every non-conducting element makes (c0 / dt) M + curl^T rho curl SPD, and the gradient part of
   h is fixed by the discrete div(mu H) the steps conserve (0 from rest). A constant applied field therefore relaxes to
@@ -2345,7 +2349,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   a transient, the refusals of a block, a two-hole plate and a voltage on a crossing bar. An eighth, scripted
   (`magnetic_h3d_permanent_magnet`, 288 tetrahedra): a magnet beside iron and copper, element B against
   magnetostatics_3d order 1 on the same mesh (the same discrete field), as a box, an antiperiodic quarter and the end of
-  a ramp.
+  a ramp. A ninth, scripted (`magnetic_h3d_hysteresis_loop`, 48 tetrahedra): the 2D loop case along an oblique direction
+  with the vector model, and the 3-component law alone on a turned path of the 2-component one (no solver run covers a
+  rotating field, the component model in 3D or hysteresis beside conductors, magnets, sectors or a circuit).
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in

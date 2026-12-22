@@ -1,5 +1,5 @@
-"""Jiles-Atherton hysteresis of the 2D H formulation (h_formulation.py): the law driven by H (B(H), no inversion) and
-its magnetic term at the points of the Whitney mass. Host numpy, vectorised over rows.
+"""Jiles-Atherton hysteresis of both H formulations (h_formulation.py, h_formulation3d.py): the law driven by H (B(H),
+no inversion) and its magnetic term at the points of the Whitney mass. Host numpy, vectorised over rows.
 
 The law is the one of hysteresis.py / vector_hysteresis.py (Jiles-Atherton, vector form of Bergqvist: the same Ms, a, k,
 c, alpha), written in the effective field He = H + alpha M:
@@ -10,7 +10,7 @@ c, alpha), written in the effective field He = H + alpha M:
 One component: |chi| <= k max dMan / dHe holds along every path from rest, so alpha X <= alpha Ms / (3 a) < 1 (the
 parameter rule of hysteresis.py, final here: beyond it B(H) is multivalued). The vector law has no such bound in
 strongly rotating fields: a path that reaches alpha X = 1 raises. hysteresis_model 'component': one row per point and
-axis (a diagonal tangent); 'vector': one row of two components per point.
+axis (a diagonal tangent); 'vector': one row of two (triangles) or three (tetrahedra) components per point.
 
 Integration (DirectJilesAtherton): the straight path from the accepted H to the new one, in increments of INCREMENT
 max(a, |He| / 2) (1 - alpha X) and one remainder (their lengths depend on the states passed, not on the end: B(H) is
@@ -44,7 +44,7 @@ from ...core.constants import MU0
 from ...core.sub_steps import FieldNotConverged
 from .h_saturation import PointMass
 from .hysteresis import JilesAtherton, langevin
-from .vector_hysteresis import TURN_STEP, _anhysteretic
+from .vector_hysteresis import TURN_STEP, _across_directions, _anhysteretic
 
 HYSTERESIS_MODELS = ('component', 'vector')   # = definition_h (its choices)
 INCREMENT = 0.05          # largest |dHe| per increment / max(a, |He| / 2): Man linear over it, ~1e-4 Ms
@@ -93,10 +93,17 @@ def _inverse_langevin(ratio):
 
 
 def _solved(stiffness, label) -> np.ndarray:
-    """Inverse (n, d, d) of I - alpha X (d 1 or 2); FieldNotConverged where it is not positive."""
+    """Inverse (n, d, d) of I - alpha X (d 1, 2 or 3); FieldNotConverged where an eigenvalue has no positive real part
+    (d 2: determinant and trace; d 3: also trace x sum of the principal minors - determinant, Routh-Hurwitz)."""
     if stiffness.shape[1] == 1:
         determinant = smallest = stiffness[:, 0, 0]
         adjugate = np.ones_like(stiffness)
+    elif stiffness.shape[1] == 3:
+        first, second, third = stiffness[:, 0], stiffness[:, 1], stiffness[:, 2]
+        adjugate = np.stack((np.cross(second, third), np.cross(third, first), np.cross(first, second)), axis=2)
+        determinant = _dot(first, adjugate[:, :, 0])
+        trace, minors = np.einsum('nii->n', stiffness), np.einsum('nii->n', adjugate)
+        smallest = np.minimum(np.minimum(determinant, trace), trace * minors - determinant)
     else:
         determinant = stiffness[:, 0, 0] * stiffness[:, 1, 1] - stiffness[:, 0, 1] * stiffness[:, 1, 0]
         smallest = np.minimum(determinant, stiffness[:, 0, 0] + stiffness[:, 1, 1])
@@ -147,8 +154,9 @@ def _relaxation(k, gap, rise, move, jacobian) -> tuple:
 
 
 class DirectJilesAtherton:
-    """H-driven Jiles-Atherton law of n rows of `components` (1 or 2) field components, parameters (n,) each, from the
-    demagnetised state; holds the accepted JAFieldState (never written in place: solution states keep references)."""
+    """H-driven Jiles-Atherton law of n rows of `components` (1, 2 or 3) field components, parameters (n,) each, from
+    the demagnetised state; holds the accepted JAFieldState (never written in place: solution states keep
+    references)."""
 
     def __init__(self, ms, a, k, c, alpha, components, label):
         ms, a, k, c, alpha = (np.asarray(value, dtype=np.float64).reshape(-1) for value in (ms, a, k, c, alpha))
@@ -246,9 +254,9 @@ class DirectJilesAtherton:
         return susceptibility @ _solved(self._identity - alpha[:, :, None] * susceptibility, self.label)
 
     def tangent(self, trial) -> np.ndarray:
-        """Symmetric dM / dH (n, d, d) >= 0 of a trial: one component the exact derivative; two: along the path the last
-        increment's derivative (exact), across it central differences of the integrated law (turning H turns the whole
-        path: vector_hysteresis), symmetrised, negative eigenvalues 0."""
+        """Symmetric dM / dH (n, d, d) >= 0 of a trial: one component the exact derivative; more: along the path the
+        last increment's derivative (exact), along the d - 1 directions across it central differences of the integrated
+        law (turning H turns the whole path: vector_hysteresis), symmetrised, negative eigenvalues 0."""
         if self.components == 1:
             return np.maximum(trial.slope, 0.0)
         matrices = trial.slope.copy()
@@ -257,14 +265,15 @@ class DirectJilesAtherton:
         moved = np.flatnonzero(distance > 0.0)
         if moved.size:
             along = change[moved] / distance[moved][:, None]
-            across = np.stack((-along[:, 1], along[:, 0]), axis=1)
             shift = TURN_STEP * np.maximum(distance[moved], INCREMENT * self.parameters[1][moved, 0])[:, None]
             field = trial.state.field[moved]
-            forward = self.evaluate(field + shift * across, moved).magnetisation
-            backward = self.evaluate(field - shift * across, moved).magnetisation
-            turned = (forward - backward) / (2.0 * shift)
-            matrices[moved] = (np.einsum('nij,nj->ni', matrices[moved], along)[:, :, None] * along[:, None, :]
-                               + turned[:, :, None] * across[:, None, :])
+            slopes = np.einsum('nij,nj->ni', matrices[moved], along)[:, :, None] * along[:, None, :]
+            for across in _across_directions(along):
+                forward = self.evaluate(field + shift * across, moved).magnetisation
+                backward = self.evaluate(field - shift * across, moved).magnetisation
+                turned = (forward - backward) / (2.0 * shift)
+                slopes += turned[:, :, None] * across[:, None, :]
+            matrices[moved] = slopes
         values, vectors = np.linalg.eigh(0.5 * (matrices + np.swapaxes(matrices, 1, 2)))
         return np.einsum('nik,nk,njk->nij', vectors, np.maximum(values, 0.0), vectors)
 
@@ -299,8 +308,10 @@ class HystereticMass(PointMass):
         if model not in HYSTERESIS_MODELS:
             raise ValueError(f'{label}: hysteresis_model must be one of {HYSTERESIS_MODELS}, got {model!r}')
         super().__init__(positions, dofs, basis, weights)
-        self.components = 1 if model == 'component' else 2
-        rows = weights.shape[1] * (2 // self.components)   # per element
+        axes = basis.shape[-1]
+        self.components = 1 if model == 'component' else axes
+        self._identity = np.eye(axes)
+        rows = weights.shape[1] * (axes // self.components)   # per element
         self.law = DirectJilesAtherton(*(np.repeat(np.asarray(values, dtype=np.float64), rows)
                                          for values in parameters), self.components, label)
 
@@ -309,10 +320,10 @@ class HystereticMass(PointMass):
         return HystereticPoints(MU0 * (field + trial.magnetisation.reshape(field.shape)), trial)
 
     def _slopes(self, slope, field_shape) -> np.ndarray:
-        """dB / dH from dM / dH rows: (p, q, 2) diagonal (component) or (p, q, 2, 2)."""
+        """dB / dH from dM / dH rows: (p, q, axes) diagonal (component) or (p, q, axes, axes)."""
         if self.components == 1:
             return MU0 * (1.0 + slope.reshape(field_shape))
-        return MU0 * (np.eye(2) + slope.reshape(*field_shape, 2))
+        return MU0 * (self._identity + slope.reshape(*field_shape, field_shape[-1]))
 
     def tangent(self, terms) -> np.ndarray:
         """sum_q w_q W_i . dB/dH W_j (p, k, k), symmetric positive (unscaled: x c0 / dt by the caller)."""
@@ -323,7 +334,7 @@ class HystereticMass(PointMass):
         return np.einsum('pqid,pqjd->pij', weighted, self.basis)
 
     def _summed(self, density) -> np.ndarray:
-        """Per element sum_q w_q x the density of its rows [J per depth unit]."""
+        """Per element sum_q w_q x the density of its rows [J per depth unit / J]."""
         return np.einsum('pq,pq->p', self.weights, density.reshape(*self.weights.shape, -1).sum(axis=2))
 
     def stored_energy(self, field, terms) -> float:
@@ -339,7 +350,7 @@ class HystereticMass(PointMass):
         return first, float(np.einsum('pq,pqd,pqd->', self.weights, change, moved))
 
     def pending(self, terms) -> tuple:
-        """(end state, hysteresis loss per element [J per depth unit]) of a solved step, for accept."""
+        """(end state, hysteresis loss per element [J per depth unit / J]) of a solved step, for accept."""
         return terms.trial.state, self._summed(self.law.dissipated(terms.trial))
 
 
