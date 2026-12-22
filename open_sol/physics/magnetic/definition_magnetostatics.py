@@ -539,7 +539,9 @@ def _curve_material_issues(material, properties, parameters, remanence_names, pe
                                         for name in remanence_names):
         issues.append(Issue('error', path, f"material '{material.name}' sets "
                                            f"{BH_CURVE_PROPERTY if tabulated else SATURATION_ARRAY} and a "
-                                           'remanence: a saturating permanent magnet is not modelled (remove one)'
+                                           'remanence, which only the nonlinear magnet law combines: replace it by '
+                                           'magnet_coercivity and magnet_saturation (triangle and tetrahedron meshes), '
+                                           'or remove one'
                                            f'{library_curve_note(material, properties)}'))
     if not tabulated:
         return issues

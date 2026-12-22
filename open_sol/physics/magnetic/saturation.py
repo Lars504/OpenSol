@@ -334,7 +334,9 @@ def refuse_curve_conflicts(label, item, curve_and_polarization=False, saturating
                          'curve per material)')
     if saturating_remanence:
         raise NotImplementedError(f'{label}: {article} {item} sets both a saturation (saturation_polarization or '
-                                  'bh_curve) and a remanence (a saturating permanent magnet is not modelled)')
+                                  'bh_curve) and a remanence, which only the nonlinear magnet law combines: give the '
+                                  'magnet magnet_coercivity and magnet_saturation instead (triangle and tetrahedron '
+                                  'meshes)')
 
 
 def nonlinear_set(xp, saturating, curve_masks, remanent, label, item, previous=None):
