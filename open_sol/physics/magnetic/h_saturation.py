@@ -9,9 +9,10 @@ field minimises, besides the linear elements' (c0 / 2 dt) h^T M h - h^T M hist /
     Phi_mag(h) = (1 / dt) sum_q w_q [c0 W(H_q) - B_hist,q . H_q],
 
 W the co-energy density int_0^|H| B dH (dW/dH = B(H) = mu(|H|) H; convex for a monotone curve), B_hist = w_n B(H_n) +
-w_prev B(H_n-1) the BDF history of B, not of H (variable BDF2 differences the flux density). B_hist is re-evaluated
-from the kept h of those steps (the curve is single-valued, so no per-point B is stored). Gradient (local forces)
-sum_q w_q W_k . (c0 B - B_hist) / dt; tangent (c0 / dt) sum_q w_q W_i . D W_j with D = dB/dH = mu I + (mu_d - mu) n n^T
+w_prev B(H_n-1) the BDF history of B, not of H (variable BDF2 differences the flux density). It enters only as sum_q
+w_q W_k . B_hist,q, so the solvers keep that dof vector of each committed step (h_common: with the curve the step was
+solved with, so a changed curve conserves B). Gradient (local forces) sum_q w_q W_k . (c0 B - B_hist) / dt; tangent
+(c0 / dt) sum_q w_q W_i . D W_j with D = dB/dH = mu I + (mu_d - mu) n n^T
 (n = H / |H|, mu the secant, mu_d the differential permeability: SPD while both are > 0); the stored magnetic energy
 int H dB = H . B - W per point (not mu H^2 / 2). The curves: saturation.saturation_coenergy_terms (the J_s curve of
 the initial mu_dc, closed form) and saturation.tabulated_coenergy_terms (bh_curve tables, H-indexed), exact where the
@@ -104,10 +105,6 @@ class SaturableMass:
     def stored_energy(self, field, terms) -> float:
         """int H dB = sum_q w_q (H . B - W) [J per depth unit / J]."""
         return float(np.einsum('pq,pq->', self.weights, np.einsum('pqd,pqd->pq', field, terms.flux) - terms.coenergy))
-
-    def work(self, field, point_forces) -> float:
-        """sum_q w_q H . v_q of point vectors v (the magnetic part of h^T r)."""
-        return float(np.einsum('pq,pqd,pqd->', self.weights, field, point_forces))
 
     def mean_flux(self, terms) -> np.ndarray:
         """Element means of B (p, d) (weighted by the point weights: axisymmetric r-weighted, as the P0 fields)."""

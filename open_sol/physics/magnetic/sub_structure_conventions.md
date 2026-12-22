@@ -236,6 +236,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   step), taken beside the body, so magnets, held iron, anisotropic and nonlinear material (the step's constitutive H)
   need no special case; AC values are time averages. The coil Lorentz totals (`<coil>_force_*`) are a separate,
   unchanged path. Planar 2D totals are per unit depth in every type (the thickness setting does not scale them).
+- Thin gaps: the parts beside a thin_gap are drawn touching, so force_calculation and the Maxwell force coupling take
+  the stress in the gap at each part's own side (B_n of both elements, H_n = B_n / (mu0 mu_gap), the part's own H_t)
+  through `thin_layers.gap_stress_faces(solver)`, which reads the solver's gap list (`_GAP_LISTS`; a solver with
+  add_thin_gap keeping it elsewhere raises). Self-tests: `magnet_thin_gap_force` (all five types with the feature),
+  `magnetoelastic_thin_gap_pull` (registered by coupling/definitions_magnetoelastic). A body directly on other iron
+  without a gap reads that iron's stress: no pull, stated in the feature description.
 - H types (`magnetic_force_feature(..., h_formulation=True)`: own description): the element means of the Whitney H and
   B = mu H (saturating elements the point mean of B(H)) of the accepted step, recorded in `_accept` after
   `_set_fields`; they are no MagneticStressSolver (no magneto-elastic coupling reads them). Their element fields read
@@ -356,7 +362,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   dof vectors and only the factor sees P^T K P: every factor solve goes through `_solve` (restrict, prolong), never
   `self._factor.solve` directly. Rules (validation `_h_condition_issues`, the build again): an external field only
   when sign R B0 = B0 (`fem.periodic_constraints.uniform_image_misfit`: any field across a periodic translation, a
-  half-turn antiperiodic sector, else 0; not refused outright as in the A types, whose A holds the cut); no transport
+  half-turn antiperiodic sector, else 0; not refused outright as in the A types, whose A holds the cut; a component
+  that no held edge carries, every face along it being a cut, enters both H types as the load of the E jump on a
+  translation cut, `h_common._bind_cut_drive` / `_cut_load`, on a cut no conducting region crosses, else ValueError:
+  the ties alone force E periodic and would drop it silently. Several bodies that run through the cell along the jump
+  of E, all of them in 2D, need their own zero net current, `_through_bodies`: joined at infinity inside the cell but
+  not across the seam they would make the loss depend on the seam); no transport
   current (current not 0 or drive circuit: the held line-current profile would need the infinite row / ring of
   copies; isolated conductors stay); an edge tied to minus itself raises (no zero classes: mesh a node at a half
   turn's centre). Totals: window x copies, a region reaching a cut x copies (one off the cuts: one copy),
@@ -1279,7 +1290,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   A closed sheet (a tube) links its inside to the outside only through its layer matrix: any connectivity / anchor
   check takes the operator with `_surface_matrices` added, never the curl matrix alone.
   Copies follow their originals into the constraints (`extended_constraints`); sheets may not touch held regions or
-  impedance conductors (one side held only), gaps may not lie on a sheet.
+  impedance conductors (one side held only), gaps may not lie on a sheet or on an impedance conductor's outline (its
+  excluded elements hold B = 0, and the gap stress averages B_n of both sides).
 - Impedance conductors (objects) leave the solve: zero stiffness / sigma_eddy, in `host.held`, dofs only they touch
   held at 0 (`_SurfaceLayout.inactive`); coils on them raise. Outer-face terms make the face natural (`_claim_faces`)
   and refuse insulation / external_field there at build. An impedance conductor cannot be driven (no coil or terminal on
@@ -1644,13 +1656,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   quantity that read M for the magnetic part now needs the point term too: the residual (`_magnetic` forces), the
   tangent (2D `_tangent` blocks, 3D its own pattern group, the last one), the line search (`line_terms`: the curve along
   the direction, relative to alpha = 0 since slope0 already holds it), the stored energy (H . B - W, not h^T M h / 2)
-  and the work in `_accept`, the element B (point mean) of the fields and of Kim's J_c. The BDF history is of B:
-  `_flux_history` re-evaluates B(H) of the kept h of the last two steps (single-valued curve: no per-point B state to
-  save or restore). `_nonlinear` means superconductors or saturation (3D: `_superconducting` for the power-law parts).
+  and the flux b in `_accept`, the element B (point mean) of the fields and of Kim's J_c. `_nonlinear` means
+  superconductors or saturation (3D: `_superconducting` for the power-law parts).
   Refused: J_s beside differing mu_dc axes (build ValueError, validation error via `definition_h.h_saturation_issues`),
   a table beside J_s (refuse_curve_conflicts); no hysteresis / remanence / Curie properties exist in these types. The
   external field is held as H_t (n x H) whatever the face material, so saturable elements on held faces are well
   defined (the feature's B is mu0 x the applied H, not the B there).
+- The BDF history of both H types is of B: `_flux` / `_history[k][3]` keep each accepted step's flux functional b = M h
+  + the saturable points' part, taken with that step's curves. Never rebuild it from an old h with the current M: a
+  changed mu_dc / J_s would lose H dmu/dt. It is part of the solution state.
 - Energies per depth inside, x depth (thickness / 2 pi) x the window mirror factor in `scalars`; the balance error is
   dt (-lambda . I - h_free . r_free): it measures the Newton residual outside span C, so keep the multiplier the
   least-squares one of the converged residual.
@@ -1759,8 +1773,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   1e-6-magnetic, not exactly air; self-tests compare against that.
 - After a write the writer calls `materials_changed` on EVERY solver whose domain holds the same MaterialGrid (not
   only the coupling target): each magnetic solver marks its saturation / effective curves / operator stale for the
-  Curie arrays. The time-dependent runner applies couplings after the solvers step, so the first magnetic step runs
-  at the reference values.
+  Curie arrays. The writer is an `initial_transfer` coupling (coupling sub file): the first magnetic step of a
+  time-dependent run already sees the heat's start temperature, whatever the cadence.
 - Targets: the six A / scalar-potential types (`MAGNETIC_TYPE_NAMES` of the coupling). The H-formulation types and
   magnetostrictive_vibration have no law: their `ignored_material_properties` carry `definition_curie.IGNORED_CURIE`
   (a user-set curie_temperature > 0 is a validation error unless another present type reads it; curie_temperature 0
@@ -1913,6 +1927,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   one source), a copper strip two triangles wide (half the 3D cell: the Delaunay probe element's centroid sits off the
   centre) filling the window between x_lo -> x_hi periodic faces (3 cells) and y faces holding the stepped external
   field; probe, loss_power x cells and the balance (P^T r = 0 on the ties) on 120 linear steps.
+  `magnetic_h_periodic_applied_field` and `magnetic_h_permeability_history` (scripted, a few triangles): eddy losses at
+  uniform dB/dt, exact on structured right triangles (centroid values of a linear E), for the E-jump drive and for a
+  permeability changing at constant H; the first also runs a 2D half-turn sector against its full model.
 - `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks
@@ -1929,7 +1946,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`magnetic_h3d_periodic_slab_step`, the 3D twin of `magnetic_h_periodic_slab_step`): copper filling a 2 x 2 x 32
   cube window (half the A case's cube), x and y periodic (3 x 2 copies), the stepped field on the z faces against the
   slab series (probe, loss x 6, balance); plus a scripted half-turn antiperiodic sector (a Kuhn half box mirrored
-  across the y_lo midpoint) against its full model (element B / J, energies). A sixth case
+  across the y_lo midpoint) against its full model (element B / J, energies), and the 3D twins of the two scripted 2D
+  loss checks (`_cell_ratios`; the plate crosses the y cut, so the jump must go on the x cut). A sixth case
   (`magnetic_h3d_infinite_elements`): the mu 10 block of `magnetic_ac_3d_infinite_elements` in a constant B_x inside
   the cartesian layer, 4 backward-Euler steps of rho_air dt / (mu0 h^2) ~ 1e7, B_abs probes against magnetostatics_3d
   'linear' with the same mesh and layer (the DC limit: equal up to relaxation and round-off), the truncated window

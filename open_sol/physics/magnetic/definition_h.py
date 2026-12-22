@@ -423,7 +423,8 @@ _CSR_COPIES = 4          # host CSR copies: mass, the tangent, its blocks_csr su
 # mu, rho, mean B, J (1 + 1 + 1 + 2 + 2 + 1 + 2 + 1), the tangent blocks and their product temporaries (2 x 9), the
 # law's E, dE/dJ and the line-search trial (6)
 _ELEMENT_VALUES = 94
-_DOF_VECTORS = 14        # float64 per dof: h, history (4 kept), held / free / face masks, update, residuals, products
+# float64 per dof: h, history of h and b (4 kept), held / free / face masks, update, residuals, products
+_DOF_VECTORS = 18
 _ELEMENT_RESULTS = _N_FIELDS + 4   # host float64 per mesh element: the fields, the material reads, the heat loss window
 # float64 per saturable element (h_saturation.SaturableMass at the axisymmetric 6 points, the planar 3 booked alike):
 # Whitney functions at the points (36), weights (6), mu / J_s / dofs (5); one Newton pass: point H, B, direction, B
@@ -567,8 +568,7 @@ def _time_estimate(settings_values, mesh, context):
                         iterations * LINE_SEARCH_EVALUATIONS_GUESS, 'guess',
                         (te.HostStream(_SATURABLE_LAW_BYTES * saturable), numpy_calls(12)), per_step=True,
                         counter=('solvers', context.name, 'counters', 'line_search_evaluations')),
-            # per step: the B history (2 with bdf2), the old and new stored energies
-            te.TimeItem('saturable points: B history and stored energies', 'step', 4.0 if bdf2 else 3.0, 'exact',
+            te.TimeItem('saturable points: stored energy and flux of the step', 'step', 1.0, 'exact',
                         (te.HostStream(_SATURABLE_LAW_BYTES * saturable), numpy_calls(12)), per_step=True)))
     if has_infinite_elements(context.physics_spec):   # (its elements stay priced as FEM elements: an upper bound)
         items.append(te.TimeItem('infinite-element layer: mapped mass and curl weights', 'setup', 1.0, 'exact',
@@ -679,7 +679,11 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     '(magnetic insulation as the mirror of another physics); two odd planes on one axis with a field along them are '
     'refused (validation error; the build raises). Beside a periodic_condition the field must be its own image (sign '
     'x the rotated B0 = B0: any field with a periodic translation or an antiperiodic half turn, else 0); the cut faces '
-    'are tied, not held. Beside infinite_elements the field is applied at infinity: the layer carries the reduced '
+    'are tied, not held: a component along the cut that no other face carries (B_y with x periodic) enters by the jump '
+    'of E across it (its mean over the cell is B0 f), refused at the build when a conducting region crosses that cut '
+    'or more than one conducting body has no conductor feature of its own (current 0). A component that no face '
+    'carries because all faces along it have a feature is refused. Beside infinite_elements the field is applied at '
+    'infinity: the layer carries the reduced '
     'field (total minus B0 f / mu0, lifted onto its inner edges) and a load on its inner surface keeps B . n '
     'continuous; magnetic_insulation and perfect_magnetic_conductor faces (mirror planes beside the layer) must then '
     'suit B0 as above (the build raises).')
@@ -724,11 +728,14 @@ _PROBE_DESCRIPTION = 'An element value (B, H, J_z, E_z, q_loss or J_ratio) at th
 _SCALARS_HELP = (
     'Energy bookkeeping (cumulative, J, for the thickness; axisymmetric whole rings; with model mirror planes x 2 per '
     'plane: the images count): input_energy = sum dt (V I of the conductors + the work of the held boundary field '
-    'h_held . R_held); magnetic_energy = int H dB dV ((1/2) mu H^2 in linear elements, H . B - W(H) with W the '
+    'h_held . R_held + that of an applied field entering through a periodic cut or infinite elements); '
+    'magnetic_energy = int H dB dV ((1/2) mu H^2 in linear elements, H . B - W(H) with W the '
     'co-energy in saturating ones); loss_energy = int int E . J dV dt (superconductors, '
     'normal conductors and the air resistivity); loss_power [W] at the latest step; numerical_dissipation = the '
-    'algorithmic loss of the time scheme ((1/2) dH . mu dH per linear backward-Euler step); energy_balance_error = '
-    'input_energy - magnetic_energy - loss_energy - numerical_dissipation (the Newton residual); all x the copies '
+    'algorithmic loss of the time scheme ((1/2) dH . mu dH per linear backward-Euler step) and, where mu_dc or the '
+    'saturation changes during the run, the energy (1/2) H^2 dmu exchanged with what changes it; '
+    'energy_balance_error = input_energy - magnetic_energy - loss_energy - numerical_dissipation (the '
+    'Newton residual); all x the copies '
     '(cells or sectors) of a periodic_condition. Per enabled '
     'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (the loss over the last whole '
     'common period of the drive waveforms, 0 before one; x 2 per mirror plane the region reaches; x the periodic '
