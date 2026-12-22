@@ -18,7 +18,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`definition_h3d.py`, tetrahedra; the magnetostatics_3d mu_dc, J_s and bh_curve and AC 3D sigma_dc Params, the
   `INFINITE_ELEMENTS_H_3D` feature of `infinite_elements.py`), then
   magnetostrictive_vibration
-  (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params). Both transient
+  (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params), then
+  magnetostrictive_vibration_3d (`definition_vibration3d.py`, tetrahedra; the 2D type's settings, materials and
+  `COIL_DRIVE_PARAMS`, the AC 3D validation and coil helpers). Both transient
   types also register `definition_machine`'s machine_outputs / machine_series (rotating-machine post-processing).
   `selftests_coupled.py` is registered by coupling/definitions_magnetic, `selftests_curie.py` by
   coupling/definitions_curie (the six Curie Params live in `definition_curie.py`, added to the material Params of the
@@ -164,7 +166,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   of every physics on the domain that has one, refuses it when a present magnetic type reads it but no physics there
   takes it, and refuses a curve-less material over earlier curve cells (curves are never removed).
 - Types that read mu_dc but not the curve say so in validation for any merged bh_curve: magnetic_fields_ac /
-  _ac_3d with ac_nonlinearity 'none', magnetostrictive_vibration (tanh law of J_s). A new such type does the same.
+  _ac_3d with ac_nonlinearity 'none', magnetostrictive_vibration(_3d) (tanh law of J_s). A new such type does the same.
 - `use_library_curve` (`definition_magnetostatics.USE_LIBRARY_CURVE`, a 'bool' merge directive: materials sub file
   "Table opt-outs") is declared by every type that reads or warns about bh_curve (a new one adds it beside its curve
   Param); merged properties never hold it, so code keeps testing only `properties.get(BH_CURVE_PROPERTY)`. Messages
@@ -317,7 +319,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (perfect_magnetic_conductor) offers, P1: its three plate positions are geometry lines in all runs (the plate moved by
   material and body selection) so the coil's P1 error is one function and cancels in the energy difference; the
   central difference times Rt(b - h) Rt(b + h) / Rt(b)^2 is dW'/db exactly (W' affine in 1 / Rt). Types without
-  force_calculation (magnetostrictive_vibration) are refused by validation (unknown feature type), never read as
+  force_calculation (magnetostrictive_vibration(_3d)) are refused by validation (unknown feature type), never read as
   zero.
 
 ## Triangle meshes (MagneticFEMPhysics, MagneticACFEMPhysics)
@@ -1327,6 +1329,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   linear Villari denominator in (0, VILLARI_MIN_DENOMINATOR). A negative diagonal or a denominator <= 0 always raises.
 
 ## magnetostrictive_vibration (MagnetostrictiveVibrationPhysics, `solver_vibration.py` + `vibration_system.py`)
+- Shared with the 3D type: `vibration_common.VibrationStudies` (bias Newton, K(omega), coil elimination, impedances,
+  study hooks; written on x = [u (n_vector); A (n_potential)] of `self.system`, dimension-specific parts as hooks) and
+  `vibration_system.MagnetoelasticFields` / `tangent_blocks` (law evaluation and integrals over `block_states(x)`).
+  Mixing, eigenfrequencies and TONES live in `solver_vibration.py` only; a change to a hook needs both solvers.
 - One self-contained monolithic (u, A) system on the window triangles (unknowns: u interleaved 2 n, then A n on one
   Lagrange map), not a coupling of the magnetic and solid types: the bias Newton, the harmonic operator and the
   mixing source all differentiate the SAME energy (magnetoelastic_law), so the bias tangent is the small-signal
@@ -1365,6 +1371,30 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the coil's own drive is 0 (V = 0 would give -R). Motional = impedance - impedance_blocked: u held at 0, a second
   factorisation per frequency (setting blocked_impedance), its coils loaded with the currents solved in the free run
   (no second elimination), so Z_blocked with several coils does not depend on the drive kind either.
+
+## magnetostrictive_vibration_3d (MagnetostrictiveVibrationPhysics3D, `solver_vibration3d.py` + `vibration_system3d.py`)
+- The 2D type's law, signs, row scaling, coil drives and impedances (section above) on tetrahedra: u Lagrange P1 / P2,
+  A Nedelec degree 1 / 2, both numbered over the whole mesh (u off the solid and A off the window are held). Space,
+  faces, coil load and mirror planes are `nedelec_common3d.NedelecMagnetics3D`'s; MRO: VibrationStudies first.
+- Unset outer faces are magnetic insulation (every 3D A type), unlike the 2D type's natural faces.
+- Gauge: alpha int A . W, alpha = gauge_regularization nu0 / L^2, on every element in the residual, the tangent AND the
+  harmonic magnetic part (one without the other breaks Newton or the linearisation); not in bias_energy. The law sees
+  curl A only and every load is orthogonal to gradients (coils: int T . curl W), so results do not depend on it. The
+  Newton step test measures A by sqrt(int |curl A|^2): its gauge part is round-off no step reduces.
+- One FixedPatternCsr for the static tangent and the six harmonic parts, solid and void elements as two block shapes
+  (void: no u rows); `set_layout` rebuilds it only when the solid or the held set changes. Element data are recomputed
+  per chunk, never stored.
+- The bias Newton starts from the external field's A0 on the free dofs too (`_bias_start`): from A = 0 inside, its flux
+  crowds into the elements at the faces, deep in saturation.
+- Mirror planes carry two parities: the plane sign (`core.mirror`) is that of tangential A, but the strain is even in B,
+  so u_n = 0 and u unfolds as on a +1 plane on both kinds. Every mechanical FieldInfo sets `plane_signs`
+  (`vibration_fields3d._MECHANICAL_PLANES`); a new one must too.
+- `vibration_fields3d.py` holds names, probe units and fields free of solver imports (nedelec_common3d loads cupy
+  through core.monitors): the definition imports it, never the solver, at module level.
+- Not built: eigenfrequency and two_tone_mixing (2D type), infinite elements, bem_exterior, periodic conditions, solid
+  conductors (validation: unknown feature type or study); curved elements (refused at build).
+- Self-test: the 2D driven rod turned along z (`selftests_vibration._tip_theory`), 48 quadratic tetrahedra; the
+  constant-H run has no insulation face, so the gauge term alone fixes A there.
 
 ## Infinite elements (`infinite_elements.py` feature, `fem/infinite_elements.py` map)
 - `infinite_elements.py` holds the magnetic texts, the external-field centring rule (every layer kind centred on the
@@ -2028,9 +2058,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Curie arrays. The writer is an `initial_transfer` coupling (coupling sub file): the first magnetic step of a
   time-dependent run already sees the heat's start temperature, whatever the cadence.
 - Targets: the six A / scalar-potential types (`MAGNETIC_TYPE_NAMES` of the coupling). The H-formulation types and
-  magnetostrictive_vibration have no law: their `ignored_material_properties` carry `definition_curie.IGNORED_CURIE`
-  (a curie_temperature > 0, a user's or a library entry's, is a validation warning; curie_temperature 0 is the
-  opt-out). A new magnetic type either reads the Curie arrays or lists it.
+  magnetostrictive_vibration(_3d) have no law: their `ignored_material_properties` carry
+  `definition_curie.IGNORED_CURIE` (a curie_temperature > 0, a user's or a library entry's, is a validation warning;
+  curie_temperature 0 is the opt-out). A new magnetic type either reads the Curie arrays or lists it.
 - Self-tests (`selftests_curie.py`, uniform T from a heat physics with one held face, the cheapest feed): magnetostatics
   core and transient magnet on triangles, magnetic_fields_ac induction slab on P2 triangles (boundary-layer rows on
   the slab face resolve the 76 um skin below T_c, the 200 um slice elements the 1.6 mm one above; R_s / X_s against

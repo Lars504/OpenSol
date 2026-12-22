@@ -5,7 +5,8 @@ one Lagrange P1 / P2 dof map of the window elements, coupled through a magneto-e
 static residual / tangent (Newton about the bias), the bias tangent split into elastic, coupling and magnetic parts,
 the inertia and eddy-current masses on one fixed pattern (so the harmonic operator of every frequency is a sum of
 data arrays), the second-order (mixing) source of two first-order states and the loads of coils, applied fields and
-tractions. Host numpy / scipy; integrals per unit depth x `depth` (planar) or whole rings (axisymmetric, 2 pi r)."""
+tractions; MagnetoelasticFields and tangent_blocks also serve the 3D system (vibration_system3d). Host numpy / scipy;
+integrals per unit depth x `depth` (planar) or whole rings (axisymmetric, 2 pi r)."""
 # Unknowns x = [u (2 n, interleaved 2 d + component); A (n)] over the n scalar dofs. Point state per quadrature point
 # in the law's Voigt frame (xx, yy, zz, yz, xz, xy; engineering shear; B (x, y, z)): planar plane strain eps = (e_xx,
 # e_yy, 0, 0, 0, g_xy), B = (B_x, B_y, 0); axisymmetric (r, z, phi) -> (x, y, z): eps = (e_rr, e_zz, e_tt, 0, 0, g_rz),
@@ -24,6 +25,7 @@ from ...fem.assembly import _element_groups, _to_csr, append_blocks, assemble_ed
 from ...fem.dofs import lagrange_dofs
 from ...fem.elasticity import strain_operator, vector_dofs
 from ...fem.elements import REFERENCE_VERTICES, element_geometry, lagrange_basis, physical_gradients
+from ...fem.fixed_pattern import scatter_add
 from ...fem.magnetostatics import curl_operator
 from ...fem.mesher import window_inset
 
@@ -123,9 +125,11 @@ class VibrationBlock:
 
 @dataclass(frozen=True, eq=False)
 class PointStates:
-    """Law-frame states of one block: eps (m, q, 6), B (m, q, 3) (real or complex)."""
+    """Law-frame states of one block: eps (m, q, 6), B (m, q, 3) (real or complex); A (m, q, 3) in 3D (its gauge
+    term), None in 2D."""
     eps: np.ndarray
     B: np.ndarray
+    A: np.ndarray = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -169,69 +173,33 @@ def _summed(matrices, coefficients):
     return scipy.sparse.csr_matrix((data, first.indices, first.indptr), shape=first.shape)
 
 
-class VibrationSystem:
-    """Dof map, quadrature blocks and per-element laws of the coupled (u, A) system (module header). laws: list of
-    MagnetoelasticLaw objects, law_index (n_mesh_elements,) int64 position in laws per element (window elements
-    only)."""
+def tangent_blocks(weights, strain, curl, stiffness, coupling, reluctivity) -> tuple:
+    """(K_uu = S^T C S (m, a, a), K_uA = S^T G Q (m, a, b), K_AA = Q^T N Q (m, b, b)) summed over the rule points:
+    weights (m, q), strain S (m, q, k, a), curl Q (m, q, c, b), C (m, q, k, k), G (m, q, k, c), N (m, q, c, c);
+    strain None (elements without a solid): (None, None, K_AA)."""
+    m = len(weights)
 
-    def __init__(self, mesh, window_elements, order, axisymmetric, depth, label):
-        self.mesh = mesh
-        self.label = label
-        self.axisymmetric = bool(axisymmetric)
-        self.depth = RING if self.axisymmetric else float(depth)
-        self.order = int(order)
-        self.axis_tolerance = window_inset(mesh.window)   # points this close to r = 0 lie on the axis
-        self.dofs = lagrange_dofs(mesh, self.order, elements=window_elements)
-        self.n_scalar = int(self.dofs.n_dofs)
-        self.n_unknowns = 3 * self.n_scalar
-        self.rows = AXISYMMETRIC_STRAIN_ROWS if self.axisymmetric else PLANAR_STRAIN_ROWS
-        degree = AXISYMMETRIC_DEGREE if self.axisymmetric else max(2 * self.order, 2)
-        blocks = []
-        for positions, rule in _element_groups(self.dofs, degree):
-            elements = self.dofs.elements[positions]
-            geometry = element_geometry(mesh, elements, rule.points, self.dofs.geometry_order)
-            values, reference_gradients = lagrange_basis(self.order, rule.points)
-            gradients = physical_gradients(reference_gradients, geometry.inverse)
-            weights = rule.weights[None, :] * geometry.determinant
-            weights = weights * (RING * geometry.points[..., 0] if self.axisymmetric else self.depth)
-            scalar = self.dofs.element_dofs[positions]
-            blocks.append(VibrationBlock(
-                elements, scalar, np.concatenate([vector_dofs(scalar), 2 * self.n_scalar + scalar], axis=1), weights,
-                geometry.points, values, strain_operator(values, gradients, geometry.points, self.axisymmetric),
-                curl_operator(values, gradients, geometry.points, self.axisymmetric)))
-        self.blocks = tuple(blocks)
-        self.laws = []
-        self.law_index = None
+    def stacked(operator):
+        return operator.reshape(m, -1, operator.shape[-1])
+    test_curl = stacked(curl * weights[:, :, None, None]).transpose(0, 2, 1)
+    K_aa = test_curl @ stacked(np.matmul(reluctivity, curl))
+    if strain is None:
+        return None, None, K_aa
+    test_strain = stacked(strain * weights[:, :, None, None]).transpose(0, 2, 1)
+    return test_strain @ stacked(np.matmul(stiffness, strain)), test_strain @ stacked(np.matmul(coupling, curl)), K_aa
 
-    # ---- index helpers ----
-    def u_index(self, scalar_dofs, component) -> np.ndarray:
-        return 2 * np.asarray(scalar_dofs, dtype=np.int64) + int(component)
 
-    def a_index(self, scalar_dofs) -> np.ndarray:
-        return 2 * self.n_scalar + np.asarray(scalar_dofs, dtype=np.int64)
+class MagnetoelasticFields:
+    """What the 2D and 3D systems share: the laws per element and the integrals over point states. The class gives
+    mesh, label, elements (window elements), n_unknowns, block_states(x) -> iterable of (block, PointStates) (block:
+    elements (m,), weights (m, q), local (m, n)) and _internal_local(block, state, sigma, field) -> (m, n)."""
 
     def set_laws(self, laws, law_index):
         self.laws = list(laws)
         self.law_index = np.asarray(law_index, dtype=np.int64)
-        missing = self.law_index[self.dofs.elements] < 0
+        missing = self.law_index[self.elements] < 0
         if missing.any():
             raise ValueError(f'{self.label}: {int(missing.sum())} window element(s) have no material law')
-
-    # ---- point states ----
-    def point_states(self, x) -> list:
-        """PointStates per block of a system vector x (3 n; real or complex)."""
-        x = np.asarray(x)
-        u = x[:2 * self.n_scalar]
-        a = x[2 * self.n_scalar:]
-        states = []
-        for block in self.blocks:
-            m, q = block.weights.shape
-            eps = np.zeros((m, q, VOIGT), dtype=x.dtype)
-            eps[..., self.rows] = np.einsum('mqki,mi->mqk', block.strain, u[block.local[:, :block.strain.shape[-1]]])
-            flux = np.zeros((m, q, 3), dtype=x.dtype)
-            flux[..., FLUX_ROWS] = np.einsum('mqci,mi->mqc', block.curl, a[block.scalar])
-            states.append(PointStates(eps, flux))
-        return states
 
     def _groups(self, block):
         """[(law, bool (m,) element selection)] of the laws present in a block."""
@@ -263,32 +231,10 @@ class VibrationSystem:
             return sigma, field, stiffness, coupling, reluctivity
         return sigma, field
 
-    # ---- residual and tangent ----
-    def _internal_local(self, block, sigma, field) -> np.ndarray:
-        """(m, 3 n) int S^T sigma, int Q^T H of a block."""
-        rows = list(self.rows)
-        forces = np.einsum('mq,mqki,mqk->mi', block.weights, block.strain, sigma[..., rows])
-        fluxes = np.einsum('mq,mqci,mqc->mi', block.weights, block.curl, field[..., list(FLUX_ROWS)])
-        return np.concatenate([forces, fluxes], axis=1)
-
-    def _tangent_parts(self, block, stiffness, coupling, reluctivity):
-        """(K_uu (m, 2n, 2n), K_uA (m, 2n, n), K_AA (m, n, n)) of a block's tangents."""
-        rows = list(self.rows)
-        flux_rows = list(FLUX_ROWS)
-        m, q = block.weights.shape
-        C = stiffness[:, :, rows][:, :, :, rows]
-        G = coupling[:, :, rows][:, :, :, flux_rows]
-        N = reluctivity[:, :, flux_rows][:, :, :, flux_rows]
-        weighted_strain = (block.strain * block.weights[:, :, None, None]).reshape(m, -1, block.strain.shape[-1])
-        weighted_curl = (block.curl * block.weights[:, :, None, None]).reshape(m, -1, block.curl.shape[-1])
-        K_uu = weighted_strain.transpose(0, 2, 1) @ np.matmul(C, block.strain).reshape(m, -1, block.strain.shape[-1])
-        K_ua = weighted_strain.transpose(0, 2, 1) @ np.matmul(G, block.curl).reshape(m, -1, block.curl.shape[-1])
-        K_aa = weighted_curl.transpose(0, 2, 1) @ np.matmul(N, block.curl).reshape(m, -1, block.curl.shape[-1])
-        return K_uu, K_ua, K_aa
-
     @staticmethod
     def _square(K_uu=None, K_ua=None, K_aa=None, n_vector=0, n_scalar=0, count=0):
-        """(m, 3 n, 3 n) local blocks with the given parts (others zero: one pattern for every part)."""
+        """(m, n, n) local blocks (n = n_vector + n_scalar) with the given parts (others zero: one pattern for every
+        part)."""
         local = np.zeros((count, n_vector + n_scalar, n_vector + n_scalar))
         if K_uu is not None:
             local[:, :n_vector, :n_vector] = K_uu
@@ -299,6 +245,127 @@ class VibrationSystem:
             local[:, n_vector:, n_vector:] = K_aa
         return local
 
+    def residual(self, x, loads) -> np.ndarray:
+        """R = F_int(x) - loads at a real state x (line search: no tangent)."""
+        internal = np.zeros(self.n_unknowns)
+        for block, state in self.block_states(x):
+            sigma, field = self._law_values(block, state, False)
+            scatter_add(internal, block.local, self._internal_local(block, state, sigma, field))
+        return internal - loads
+
+    def energy(self, x) -> float:
+        """Free energy int psi dV of a real state x."""
+        total = 0.0
+        for block, state in self.block_states(x):
+            m, q = block.weights.shape
+            for law, selection in self._groups(block):
+                density = law.energy(state.eps[selection].reshape(-1, VOIGT), state.B[selection].reshape(-1, 3))
+                total += float(np.sum(block.weights[selection] * np.asarray(density).reshape(-1, q)))
+        return total
+
+    def element_means(self, x) -> tuple:
+        """(eps (n_mesh, 6), B (n_mesh, 3)) volume means per window element of a system vector x (0 elsewhere)."""
+        x = np.asarray(x)
+        eps = np.zeros((self.mesh.n_elements, VOIGT), dtype=x.dtype)
+        flux = np.zeros((self.mesh.n_elements, 3), dtype=x.dtype)
+        for block, state in self.block_states(x):
+            total = block.weights.sum(axis=1)[:, None]
+            eps[block.elements] = np.einsum('mq,mqk->mk', block.weights, state.eps) / total
+            flux[block.elements] = np.einsum('mq,mqk->mk', block.weights, state.B) / total
+        return eps, flux
+
+    def element_law_means(self, x) -> tuple:
+        """(sigma (n_mesh, 6), H (n_mesh, 3)) volume means per window element of the law at a real state x."""
+        sigma = np.zeros((self.mesh.n_elements, VOIGT))
+        field = np.zeros((self.mesh.n_elements, 3))
+        for block, state in self.block_states(np.asarray(x, dtype=np.float64)):
+            values, h = self._law_values(block, state, False)
+            total = block.weights.sum(axis=1)[:, None]
+            sigma[block.elements] = np.einsum('mq,mqk->mk', block.weights, values) / total
+            field[block.elements] = np.einsum('mq,mqk->mk', block.weights, h) / total
+        return sigma, field
+
+
+class VibrationSystem(MagnetoelasticFields):
+    """Dof map, quadrature blocks and per-element laws of the coupled (u, A) system (module header). laws: list of
+    MagnetoelasticLaw objects, law_index (n_mesh_elements,) int64 position in laws per element (window elements
+    only)."""
+
+    def __init__(self, mesh, window_elements, order, axisymmetric, depth, label):
+        self.mesh = mesh
+        self.label = label
+        self.axisymmetric = bool(axisymmetric)
+        self.depth = RING if self.axisymmetric else float(depth)
+        self.order = int(order)
+        self.axis_tolerance = window_inset(mesh.window)   # points this close to r = 0 lie on the axis
+        self.dofs = lagrange_dofs(mesh, self.order, elements=window_elements)
+        self.n_scalar = int(self.dofs.n_dofs)
+        self.elements = self.dofs.elements
+        self.n_vector, self.n_potential = 2 * self.n_scalar, self.n_scalar
+        self.n_unknowns = 3 * self.n_scalar
+        self.rows = AXISYMMETRIC_STRAIN_ROWS if self.axisymmetric else PLANAR_STRAIN_ROWS
+        degree = AXISYMMETRIC_DEGREE if self.axisymmetric else max(2 * self.order, 2)
+        blocks = []
+        for positions, rule in _element_groups(self.dofs, degree):
+            elements = self.dofs.elements[positions]
+            geometry = element_geometry(mesh, elements, rule.points, self.dofs.geometry_order)
+            values, reference_gradients = lagrange_basis(self.order, rule.points)
+            gradients = physical_gradients(reference_gradients, geometry.inverse)
+            weights = rule.weights[None, :] * geometry.determinant
+            weights = weights * (RING * geometry.points[..., 0] if self.axisymmetric else self.depth)
+            scalar = self.dofs.element_dofs[positions]
+            blocks.append(VibrationBlock(
+                elements, scalar, np.concatenate([vector_dofs(scalar), 2 * self.n_scalar + scalar], axis=1), weights,
+                geometry.points, values, strain_operator(values, gradients, geometry.points, self.axisymmetric),
+                curl_operator(values, gradients, geometry.points, self.axisymmetric)))
+        self.blocks = tuple(blocks)
+        self.laws = []
+        self.law_index = None
+
+    # ---- index helpers ----
+    def u_index(self, scalar_dofs, component) -> np.ndarray:
+        return 2 * np.asarray(scalar_dofs, dtype=np.int64) + int(component)
+
+    def a_index(self, scalar_dofs) -> np.ndarray:
+        return 2 * self.n_scalar + np.asarray(scalar_dofs, dtype=np.int64)
+
+    # ---- point states ----
+    def point_states(self, x) -> list:
+        """PointStates per block of a system vector x (3 n; real or complex)."""
+        x = np.asarray(x)
+        u = x[:2 * self.n_scalar]
+        a = x[2 * self.n_scalar:]
+        states = []
+        for block in self.blocks:
+            m, q = block.weights.shape
+            eps = np.zeros((m, q, VOIGT), dtype=x.dtype)
+            eps[..., self.rows] = np.einsum('mqki,mi->mqk', block.strain, u[block.local[:, :block.strain.shape[-1]]])
+            flux = np.zeros((m, q, 3), dtype=x.dtype)
+            flux[..., FLUX_ROWS] = np.einsum('mqci,mi->mqc', block.curl, a[block.scalar])
+            states.append(PointStates(eps, flux))
+        return states
+
+    def block_states(self, x):
+        """Iterable of (block, PointStates)."""
+        return zip(self.blocks, self.point_states(x))
+
+    # ---- residual and tangent ----
+    def _internal_local(self, block, state, sigma, field) -> np.ndarray:
+        """(m, 3 n) int S^T sigma, int Q^T H of a block."""
+        rows = list(self.rows)
+        forces = np.einsum('mq,mqki,mqk->mi', block.weights, block.strain, sigma[..., rows])
+        fluxes = np.einsum('mq,mqci,mqc->mi', block.weights, block.curl, field[..., list(FLUX_ROWS)])
+        return np.concatenate([forces, fluxes], axis=1)
+
+    def _tangent_parts(self, block, stiffness, coupling, reluctivity):
+        """(K_uu (m, 2n, 2n), K_uA (m, 2n, n), K_AA (m, n, n)) of a block's tangents."""
+        rows = list(self.rows)
+        flux_rows = list(FLUX_ROWS)
+        C = stiffness[:, :, rows][:, :, :, rows]
+        G = coupling[:, :, rows][:, :, :, flux_rows]
+        N = reluctivity[:, :, flux_rows][:, :, :, flux_rows]
+        return tangent_blocks(block.weights, block.strain, block.curl, C, G, N)
+
     def residual_and_tangent(self, x, loads):
         """(R = F_int(x) - loads (3 n,), the full tangent CSR) at a real state x."""
         states = self.point_states(x)
@@ -306,19 +373,11 @@ class VibrationSystem:
         rows, cols, values = [], [], []
         for block, state in zip(self.blocks, states):
             sigma, field, stiffness, coupling, reluctivity = self._law_values(block, state, True)
-            internal += scatter_local(self.n_unknowns, block.local, self._internal_local(block, sigma, field))
+            internal += scatter_local(self.n_unknowns, block.local, self._internal_local(block, state, sigma, field))
             K_uu, K_ua, K_aa = self._tangent_parts(block, stiffness, coupling, reluctivity)
             append_blocks(rows, cols, values, block.local,
                           self._square(K_uu, K_ua, K_aa, K_uu.shape[1], K_aa.shape[1], len(block.elements)))
         return internal - loads, _to_csr(rows, cols, values, (self.n_unknowns, self.n_unknowns))
-
-    def residual(self, x, loads) -> np.ndarray:
-        """R = F_int(x) - loads at a real state x (line search: no tangent)."""
-        internal = np.zeros(self.n_unknowns)
-        for block, state in zip(self.blocks, self.point_states(x)):
-            sigma, field = self._law_values(block, state, False)
-            internal += scatter_local(self.n_unknowns, block.local, self._internal_local(block, sigma, field))
-        return internal - loads
 
     def bias_tangent(self, x, loss_factor, density, conductivity) -> BiasTangent:
         """BiasTangent at the bias state x; loss_factor, density, conductivity per mesh element (float64)."""
@@ -371,7 +430,7 @@ class VibrationSystem:
                 field[selection] = np.asarray(h2, dtype=np.complex128).reshape(count, q, 3)
             if not (sigma.any() or field.any()):
                 continue
-            result += scatter_local(self.n_unknowns, block.local, self._internal_local(block, sigma, field))
+            result += scatter_local(self.n_unknowns, block.local, self._internal_local(block, state, sigma, field))
         return result
 
     # ---- loads ----
@@ -399,28 +458,6 @@ class VibrationSystem:
         return result
 
     # ---- outputs ----
-    def element_means(self, x) -> tuple:
-        """(eps (n_mesh, 6), B (n_mesh, 3)) volume means per window element of a system vector x (0 elsewhere)."""
-        x = np.asarray(x)
-        eps = np.zeros((self.mesh.n_elements, VOIGT), dtype=x.dtype)
-        flux = np.zeros((self.mesh.n_elements, 3), dtype=x.dtype)
-        for block, state in zip(self.blocks, self.point_states(x)):
-            total = block.weights.sum(axis=1)[:, None]
-            eps[block.elements] = np.einsum('mq,mqk->mk', block.weights, state.eps) / total
-            flux[block.elements] = np.einsum('mq,mqk->mk', block.weights, state.B) / total
-        return eps, flux
-
-    def element_law_means(self, x) -> tuple:
-        """(sigma (n_mesh, 6), H (n_mesh, 3)) volume means per window element of the law at a real state x."""
-        sigma = np.zeros((self.mesh.n_elements, VOIGT))
-        field = np.zeros((self.mesh.n_elements, 3))
-        for block, state in zip(self.blocks, self.point_states(np.asarray(x, dtype=np.float64))):
-            values, h = self._law_values(block, state, False)
-            total = block.weights.sum(axis=1)[:, None]
-            sigma[block.elements] = np.einsum('mq,mqk->mk', block.weights, values) / total
-            field[block.elements] = np.einsum('mq,mqk->mk', block.weights, h) / total
-        return sigma, field
-
     def node_values(self, x, node) -> dict:
         """{u_x, u_y, A, B_x, B_y} of a system vector at a mesh node (B: the mean over the window elements at the
         node of B at that corner; axisymmetric axis corners take the A / r -> dA/dr limit)."""

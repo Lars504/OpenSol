@@ -26,8 +26,8 @@ from .definition_curie import IGNORED_CURIE
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, library_curve_note
 from .materials import BH_CURVE_PROPERTY, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY
-from .solver_vibration import (COIL_DRIVES, FIELD_INFOS, MAGNETOSTRICTION_ARRAYS, MATERIAL_SCHEMA, PROBE_QUANTITIES,
-                               TONES, TYPE_NAME)
+from .solver_vibration import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_QUANTITIES, TONES, TYPE_NAME
+from .vibration_common import COIL_DRIVES, MAGNETOSTRICTION_ARRAYS
 
 _OUTER_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _ENTRIES_PER_NODE = {1: 3 * 3 * 7, 2: 3 * 3 * 19}   # (u_x, u_y, A) x 3 x neighbouring Lagrange dofs (P1 / P2)
@@ -79,10 +79,39 @@ _TONE_PARAM = Param('tone', 'choice', 'all', label='Tone', choices=TONES,
                     choice_labels=(('all', 'Every solve'), ('tone_1', 'Mixing tone 1'), ('tone_2', 'Mixing tone 2')),
                     help="Which small-signal solve this drive belongs to: 'all' drives every first-order solve "
                          "(frequency, frequency_response and both mixing tones); 'tone_1' / 'tone_2' only that tone of "
-                         'two_tone_mixing (and the plain small-signal solves too).',
+                         'two_tone_mixing (and the plain small-signal solves too). A voltage-driven coil stays closed '
+                         'through its resistance in the solves of another tone.',
                     tip='Which mixing tone the small-signal part drives.')
 _PHASE_PARAM = Param('phase', 'float', 0.0, label='Phase', unit='deg',
                      help='Phase of the small-signal phasor (exp(+j omega t)).', tip='Phase of the small signal.')
+# public: the bias current and small-signal drive of a coil, shared with magnetostrictive_vibration_3d
+COIL_DRIVE_PARAMS = (
+    Param('current_bias', 'float', 0.0, label='DC bias current', unit='A',
+          help='Static current of the bias state.', tip='DC current that sets the bias.'),
+    Param('drive', 'choice', 'current', label='Small-signal drive', choices=COIL_DRIVES,
+          choice_labels=(('current', 'Current'), ('voltage', 'Voltage')),
+          help="'current': the small-signal current is given; 'voltage': a source voltage behind "
+               'the series resistance, V = R I + j omega (flux linkage), the solve finds I '
+               '(several such coils couple). The DC bias is a current either way.',
+          tip='Whether the small AC part of the coil is given as a current or as a voltage.'),
+    Param('current', 'float', 0.0, label='Small-signal current', unit='A',
+          visible_if=(('drive', ('current',)),),
+          help='Amplitude of the small-signal current phasor (0: the coil is an open-circuit '
+               'pick-up: its voltage is the response).',
+          tip='Amplitude of the AC current.'),
+    Param('voltage', 'float', 0.0, label='Small-signal voltage', unit='V',
+          visible_if=(('drive', ('voltage',)),),
+          help='Amplitude of the source voltage phasor of the unfolded coil (a mirrored coil: both '
+               'halves in series). 0: the coil is closed through its resistance and carries the '
+               'current the vibration induces.',
+          tip='Amplitude of the AC voltage applied to the coil and its series resistance.'),
+    Param('resistance', 'float', 0.0, label='Series resistance', unit='Ohm', min=0.0,
+          visible_if=(('drive', ('voltage',)),),
+          help='Winding plus source resistance of the unfolded coil, in series with the source '
+               'voltage; not part of the reported impedance. 0: an ideal source on a lossless '
+               'winding (refused when the coil has no flux linkage of its own).',
+          tip='Resistance of the winding and the source together.'),
+)
 _LAMBDA_TIP = 'Typical: Terfenol-D about 1e-3, Galfenol 2e-4, nickel -3.3e-5, iron -7e-6.'
 _MATERIAL_PROPERTIES = (
     YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, DENSITY_PARAM, LOSS_PROPERTIES[0],
@@ -276,32 +305,7 @@ _FEATURES = (
                               help='Stranded turns of the drawn coil section (uniform J = N I / area); a coil reaching '
                                    'a mirror plane adds its image in series (mirror_factor).',
                               tip='Number of turns in the drawn coil cross-section.'),
-                        Param('current_bias', 'float', 0.0, label='DC bias current', unit='A',
-                              help='Static current of the bias state.', tip='DC current that sets the bias.'),
-                        Param('drive', 'choice', 'current', label='Small-signal drive', choices=COIL_DRIVES,
-                              choice_labels=(('current', 'Current'), ('voltage', 'Voltage')),
-                              help="'current': the small-signal current is given; 'voltage': a source voltage behind "
-                                   'the series resistance, V = R I + j omega (flux linkage), the solve finds I '
-                                   '(several such coils couple). The DC bias is a current either way.',
-                              tip='Whether the small AC part of the coil is given as a current or as a voltage.'),
-                        Param('current', 'float', 0.0, label='Small-signal current', unit='A',
-                              visible_if=(('drive', ('current',)),),
-                              help='Amplitude of the small-signal current phasor (0: the coil is an open-circuit '
-                                   'pick-up: its voltage is the response).',
-                              tip='Amplitude of the AC current.'),
-                        Param('voltage', 'float', 0.0, label='Small-signal voltage', unit='V',
-                              visible_if=(('drive', ('voltage',)),),
-                              help='Amplitude of the source voltage phasor of the unfolded coil (a mirrored coil: both '
-                                   'halves in series). 0: the coil is closed through its resistance and carries the '
-                                   'current the vibration induces; so it does in solves of another tone.',
-                              tip='Amplitude of the AC voltage applied to the coil and its series resistance.'),
-                        Param('resistance', 'float', 0.0, label='Series resistance', unit='Ohm', min=0.0,
-                              visible_if=(('drive', ('voltage',)),),
-                              help='Winding plus source resistance of the unfolded coil, in series with the source '
-                                   'voltage; not part of the reported impedance. 0: an ideal source on a lossless '
-                                   'winding (refused when the coil has no flux linkage of its own).',
-                              tip='Resistance of the winding and the source together.'),
-                        _PHASE_PARAM, _TONE_PARAM),
+                        *COIL_DRIVE_PARAMS, _PHASE_PARAM, _TONE_PARAM),
                 summary='A stranded coil with a DC bias current and a small AC part driven by a current or a voltage.',
                 description="Result 'xy' versus frequency: impedance (induced voltage / I of the unfolded coil, "
                             'without any resistance), impedance_blocked (u held at 0 at the same coil currents, '
@@ -389,6 +393,19 @@ _FEATURES = (
 
 
 # ---- validation ----
+def ignored_curve_issues(vctx, physics_spec, type_name) -> list:
+    """Warning per selected material with a B-H table (both vibration types: a library table reaches every magnetic
+    type), reported once per model."""
+    if not reports_model_checks(vctx, physics_spec, type_name):
+        return []
+    return [Issue('warning', ('material', material.name),
+                  f"material '{material.name}' has a {BH_CURVE_PROPERTY}, which {type_name} '{physics_spec.name}' "
+                  f'ignores: its magnetisation is the tanh law of {SATURATION_ARRAY} with mu_dc the initial '
+                  f'permeability{library_curve_note(material, properties)}')
+            for material, properties, _ in selected_material_data(vctx.spec)
+            if properties.get(BH_CURVE_PROPERTY) is not None]
+
+
 def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = []
@@ -406,14 +423,7 @@ def _validate(vctx, physics_spec, settings_values):
     if vctx.study_type not in (STATIONARY_STUDY, FREQUENCY_RESPONSE_STUDY, EIGENFREQUENCY_STUDY):
         issues.append(Issue('error', path, f'{TYPE_NAME} runs stationary, frequency_response and eigenfrequency '
                                            f'studies, not {vctx.study_type}'))
-    if reports_model_checks(vctx, physics_spec, TYPE_NAME):   # a library B-H table reaches every magnetic type
-        for material, properties, _ in selected_material_data(vctx.spec):
-            if properties.get(BH_CURVE_PROPERTY) is not None:
-                issues.append(Issue('warning', ('material', material.name),
-                                    f"material '{material.name}' has a {BH_CURVE_PROPERTY}, which {TYPE_NAME} "
-                                    f"'{physics_spec.name}' ignores: its magnetisation is the tanh law of "
-                                    f'{SATURATION_ARRAY} with mu_dc the initial permeability'
-                                    f'{library_curve_note(material, properties)}'))
+    issues.extend(ignored_curve_issues(vctx, physics_spec, TYPE_NAME))
     return issues
 
 
@@ -494,8 +504,8 @@ MAGNETOSTRICTIVE_VIBRATION = PhysicsType(
                 'Rayleigh damping, and two_tone_mixing products. frequency_response: one coupled solve per '
                 'frequency (coil impedance, blocked and motional impedance, probes). eigenfrequency: the undamped '
                 'coupled modes about the bias without eddy currents, every coil open (the magnetic dofs condensed '
-                'exactly). Coils take a DC bias current and a small-signal current or voltage. Not here: 3D, geometric '
-                'nonlinearity, Maxwell stress in air, magnetic hysteresis.',
+                'exactly). Coils take a DC bias current and a small-signal current or voltage. Not here: geometric '
+                'nonlinearity, Maxwell stress in air, magnetic hysteresis; 3D: magnetostrictive_vibration_3d.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

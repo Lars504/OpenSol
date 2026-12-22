@@ -1,0 +1,440 @@
+"""magnetostrictive_vibration_3d on a tetrahedron mesh (MagnetostrictiveVibrationPhysics3D): small vibrations of a
+magnetostrictive structure about a static magnetic bias, the 3D counterpart of solver_vibration. One monolithic (u, A)
+system (vibration_system3d: Lagrange P1 / P2 displacement, Nedelec degree 1 / 2 vector potential); the studies (bias by
+Newton, linearised response with eddy currents, inertia and losses, current- and voltage-driven coils, blocked
+impedance) are vibration_common.VibrationStudies, the edge-element space, outer faces, coil load and mirror planes
+nedelec_common3d.NedelecMagnetics3D. Studies: stationary (bias, then the response at the frequency setting) and
+frequency_response. Host numpy / scipy, factors through the 'linear' sparse_direct role."""
+# Outer faces are magnetic insulation (n x A = 0) unless a feature says otherwise, as in every 3D A type (the 2D
+# vibration type leaves them natural). Coil windings carry no eddy current (stranded). Held unknowns: u where no solid
+# element touches (E = 0 everywhere around) and on the supports, A on the insulation faces (0, or A0 = B x (r - c) / 2
+# of an external field: bias and small signal) and off the window.
+# Mirror planes: symmetry holds u_n = 0 and n x H = 0 (A_t even), antisymmetry u_n = 0 and n x A = 0 (A_t odd). The
+# strain is even in (B_bias, b) taken together, so u mirrors alike on both.
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from ...core.backend import to_host
+from ...core.constants import FACES_3D, MU0, TETRAHEDRON_MESH
+from ...core.harmonic_probe import HarmonicProbeRecord
+from ...fem.elasticity3d import assemble_face_traction_3d
+from ...fem.elements3d import lagrange_basis_3d
+from ...fem.mesh3d import sliver_warnings
+from ...fem.renderer3d import LagrangeSampleRenderer
+from ...fem.sampling3d import evaluate_nedelec_3d
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS
+from .coils_general3d import coil_per_ampere, open_terminal
+from .nedelec_common3d import AXES, FACE_KINDS, PERMEABILITY_NAMES, NedelecMagnetics3D
+from .vibration_common import DISCRETIZATIONS, OPTIONAL_ARRAYS, VibrationCoil, VibrationStudies
+from .vibration_fields3d import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_UNITS, STRESS_ROWS, TYPE_NAME
+from .vibration_system3d import VibrationSystem3D
+
+_PLANE_KIND = {1: 'perfect_magnetic_conductor', -1: 'insulation'}   # face kind of a mirror plane by the sign of A_t
+_SUPPORT_TOLERANCE = 1e-9   # basis values below this do not reach a located point
+
+
+@dataclass(eq=False)
+class VibrationCoil3D(VibrationCoil):
+    """VibrationCoil on tetrahedra: linkage = int T . curl W per ampere over the Nedelec dofs (area unused, NaN) and
+    the terminal faces of an open path (coils_general3d.open_terminal; None: closed)."""
+    terminal: tuple = None
+
+
+@dataclass(eq=False)
+class VibrationProbe3D:
+    """A located point: its element, reference coordinates and Lagrange basis values there; quantity and record of a
+    vibration_probe (None: a bias probe)."""
+    name: str
+    element: int
+    reference: np.ndarray
+    basis: np.ndarray
+    quantity: str = None
+    record: HarmonicProbeRecord = None
+
+
+class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
+    """Coupled magnetostrictive small-signal solver (module header) on the window elements of a TetrahedronDomain."""
+
+    type_label = TYPE_NAME
+    material_schema = dict(MATERIAL_SCHEMA)
+    value_dtype = np.complex128
+    permeability_names = PERMEABILITY_NAMES
+
+    def __init__(self, domain, *, discretization='quadratic', gauge_regularization=1e-6, frequency=0.0,
+                 rayleigh_alpha=0.0, rayleigh_beta=0.0, nonlinear_tolerance=1e-8, nonlinear_max_iterations=30,
+                 blocked_impedance=True, linear_solver=None):
+        if domain.grid_kind != TETRAHEDRON_MESH:
+            raise ValueError(f'{TYPE_NAME} needs a tetrahedron mesh, got {domain.grid_kind} (triangles: '
+                             'magnetostrictive_vibration)')
+        if discretization not in DISCRETIZATIONS:
+            raise ValueError(f"{TYPE_NAME}: discretization must be one of {', '.join(DISCRETIZATIONS)}, got "
+                             f'{discretization!r}')
+        self._check_settings((('gauge_regularization', gauge_regularization),
+                              ('nonlinear_tolerance', nonlinear_tolerance)),
+                             (('frequency', frequency), ('rayleigh_alpha', rayleigh_alpha),
+                              ('rayleigh_beta', rayleigh_beta)))
+        if linear_solver is None:
+            raise ValueError(f"{TYPE_NAME}: the 'linear' solver role runtime is required (the build hands it over)")
+        self.discretization = discretization
+        self.gauge_regularization = float(gauge_regularization)
+        self.frequency = float(frequency)
+        self.rayleigh_alpha = float(rayleigh_alpha)
+        self.rayleigh_beta = float(rayleigh_beta)
+        self.nonlinear_tolerance = float(nonlinear_tolerance)
+        self.nonlinear_max_iterations = int(nonlinear_max_iterations)
+        self.blocked_impedance = bool(blocked_impedance)
+        self.linear_solver = linear_solver
+        self.prepare(domain)
+
+    # --- PhysicsSolver contract ---------------------------------------------
+    def prepare(self, domain) -> None:
+        self.conductors = []
+        self._prepare_space(domain, DISCRETIZATIONS[self.discretization])
+        self.system = VibrationSystem3D(domain.mesh, self.elements, self.dofs, self.order, self._label())
+        self._reset_studies()
+        n_vector, n_faces = self.system.n_vector, self.outer_faces.size
+        self._supported = np.zeros(n_vector, dtype=bool)           # u components the features hold at 0
+        self._traction_bias = np.zeros(n_vector)
+        self._traction_ac = np.zeros(n_vector, dtype=np.complex128)
+        self._support_faces = []                                   # (text, mesh faces) of the fixed / roller features
+        self._loaded_faces = []                                    # (text, mesh faces) of the boundary loads
+        self._field_bias = np.zeros((n_faces, 3))                  # applied H of the magnetic_field faces
+        self._field_ac = np.zeros((n_faces, 3), dtype=np.complex128)
+        self._external = None                                      # (B bias (3,), B amplitude (3,), phase factor)
+        self._start_potential = None                               # A0 of the bias external field on every dof
+        self._solid = None                                         # bool (n_elements,): elements with E > 0
+        self._solid_dofs = None                                    # bool (n_scalar,): Lagrange dofs of the solid
+        self._element_values = {}                                  # NedelecMagnetics3D's display store: unused
+        self.finalize_warnings = []
+
+    def finalize(self) -> None:
+        """Checks of the faces, coil terminals and mirror planes, then the laws, holds, loads and pattern (_bind); the
+        bias is solved by the first study call."""
+        self._check_mirror_face_kinds()
+        self._check_coil_terminals()
+        self._check_mirror_supports()
+        self._bind()
+        self.finalize_warnings = sliver_warnings(self.domain.mesh)
+        self._finalized = True
+
+    def materials_changed(self, names) -> None:
+        if set(names) & (set(self.material_schema) | set(OPTIONAL_ARRAYS)):
+            if self._finalized:
+                self._bind()
+            self._invalidate_bias()
+
+    def _bind(self) -> None:
+        """Material laws, the solid elements, held unknowns and their values, loads; the pattern is rebuilt when the
+        solid or the holds changed."""
+        self._set_laws()
+        self._conductivities()   # its checks
+        system, mesh, label = self.system, self.domain.mesh, self._label()
+        solid = self.window & (self._material_values('youngs_modulus') > 0.0)
+        if not solid.any():
+            raise ValueError(f'{label}: no window element has youngs_modulus > 0 (nothing vibrates)')
+        solid_dofs = np.zeros(system.n_scalar, dtype=bool)
+        solid_dofs[system.lagrange.element_dofs[solid].ravel()] = True
+        self._check_solid_faces(solid)
+        held = np.zeros(system.n_unknowns, dtype=bool)
+        held[:system.n_vector] = self._supported | np.repeat(~solid_dofs, 3)
+        held[system.n_vector + self._held_dofs()] = True
+        free = ~held
+        if not (solid_dofs & free[:system.n_vector].reshape(-1, 3).any(axis=1)).any():
+            raise ValueError(f'{label}: every displacement of the solid is held (nothing vibrates)')
+        self._held_bias[:] = 0.0
+        self._held_ac[:] = 0.0
+        self._apply_external_field()
+        self._load_bias[:] = 0.0
+        self._load_ac[:] = 0.0
+        self._load_bias[:system.n_vector] = self._traction_bias
+        self._load_ac[0, :system.n_vector] = self._traction_ac
+        self._add_face_loads()
+        for coil in self.coils:
+            self._load_bias[self._potential] += coil.current_bias * coil.linkage
+            self._load_ac[0, self._potential] += coil.current * coil.linkage
+        n_free = int(free.sum())
+        self.linear_solver.hint_unknowns(n_free)
+        if self.linear_solver.back_end not in CUDSS_BACK_ENDS and n_free > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
+            raise ValueError(f'{label}: {n_free:,} free unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of '
+                             'the host direct solver: coarsen the mesh, use linear elements or run on the gpu with '
+                             'cuDSS')
+        if (system.pattern is None or not np.array_equal(held, self._held)
+                or not np.array_equal(solid, self._solid)):
+            self._held, self._solid, self._solid_dofs = held, solid, solid_dofs
+            self._factor = self._blocked_factor = None   # factors of the old pattern
+            system.set_layout(solid, free, self.gauge_regularization / (MU0 * self._diagonal ** 2))
+        for probe in self.probes:
+            if not probe.quantity.startswith('B_') and not self._on_solid(probe):
+                raise ValueError(f"{label}: probe '{probe.name}' of {probe.quantity} does not lie on the solid "
+                                 f'(youngs_modulus > 0; element centroid {mesh.centroids()[probe.element]} m): there '
+                                 'is no displacement there')
+
+    def _check_solid_faces(self, solid) -> None:
+        """ValueError for a support without any face on the solid and for a load with a face off it."""
+        pairs = self.domain.mesh.face_elements
+        def on_solid(faces):
+            sides = pairs[faces]
+            return ((sides >= 0) & solid[np.maximum(sides, 0)]).any(axis=1)
+        for text, faces in self._support_faces:
+            if not on_solid(faces).any():
+                raise ValueError(f'{self._label()}: {text} touches no solid element (youngs_modulus > 0)')
+        for text, faces in self._loaded_faces:
+            off = int((~on_solid(faces)).sum())
+            if off:
+                raise ValueError(f'{self._label()}: {text}: {off} of its {faces.size} faces have no solid element '
+                                 '(youngs_modulus > 0) beside them, their load would act on nothing: select the '
+                                 'faces of the solid object')
+
+    def _check_mirror_supports(self) -> None:
+        """ValueError unless u_n = 0 is held on every model mirror plane (another physics may have set the plane)."""
+        for face in self.mirror_faces:
+            dofs = self.system.lagrange.face_dofs(self._side_faces[face])
+            if not self._supported[3 * dofs + AXES.index(face[0])].all():
+                raise ValueError(f'{self._label()}: {face} is a model mirror plane but its normal displacement is '
+                                 'free: set a symmetry or antisymmetry feature (or a roller) of this physics there')
+
+    def _apply_external_field(self) -> None:
+        """Bias and small-signal A0 of the external field on the insulation faces' dofs."""
+        if self._external is None:
+            return
+        held = self.dofs.face_dofs(self.outer_faces[self._face_kind == 0])
+        if not held.size:
+            raise ValueError(f'{self._label()}: an external_field acts through the magnetic insulation faces, but '
+                             'every outer face carries another condition')
+        bias, amplitude, phase = self._external
+        index = self.system.n_vector + held
+        self._start_potential = None
+        if bias.any():
+            self._start_potential = self._applied_potential_dofs(bias)
+            self._held_bias[index] = self._start_potential[held]
+        if amplitude.any():
+            self._held_ac[0, index] = phase * self._applied_potential_dofs(amplitude)[held]
+
+    def _add_face_loads(self) -> None:
+        """-int W . (n x H) dS of the magnetic_field faces, one assembly per distinct (bias, small signal) pair."""
+        rows = np.flatnonzero(self._face_kind == FACE_KINDS.index('magnetic_field'))
+        if not rows.size:
+            return
+        given = np.concatenate([self._field_bias[rows], self._field_ac[rows].real, self._field_ac[rows].imag], axis=1)
+        values, groups = np.unique(given, axis=0, return_inverse=True)
+        groups = np.asarray(groups).reshape(-1)
+        for index, value in enumerate(values):
+            selected = rows[groups == index]
+            if value[:3].any():
+                self._load_bias[self._potential] += self._field_face_load(selected, value[:3])
+            if value[3:].any():
+                self._load_ac[0, self._potential] += self._field_face_load(selected, value[3:6] + 1j * value[6:])
+
+    def renderer(self):
+        return LagrangeSampleRenderer(self, self.name, FIELD_INFOS, lambda: self._shown_label)
+
+    # --- features --------------------------------------------------------------
+    def set_boundary(self, faces, kind, field_bias=(0.0, 0.0, 0.0), field=(0.0, 0.0, 0.0), phase_deg=0.0) -> None:
+        """Magnetic condition on outer window faces (mesh faces; a later call wins shared faces): 'insulation' (n x A =
+        0, or n x A0 of the external field), 'perfect_magnetic_conductor' (n x H = 0) or 'magnetic_field' (n x H = n x
+        (field_bias + Re(field e^{j phase} e^{j omega t})) [A/m])."""
+        positions = self._face_positions(faces, kind)
+        bias = np.asarray(field_bias, dtype=np.float64).reshape(3)
+        amplitude = np.asarray(field, dtype=np.float64).reshape(3) * np.exp(1j * math.radians(float(phase_deg)))
+        if not (np.isfinite(bias).all() and np.isfinite(amplitude).all()):
+            raise ValueError(f'{self._label()}: the applied H must be finite, got {field_bias} and {field}')
+        applied = kind == 'magnetic_field'
+        self._face_kind[positions] = FACE_KINDS.index(kind)
+        self._field_bias[positions] = bias if applied else 0.0
+        self._field_ac[positions] = amplitude if applied else 0.0
+        self._invalidate_bias()
+
+    def set_external_field(self, field_bias, field, phase_deg=0.0) -> None:
+        """Uniform applied flux density [T], bias and small signal: n x A = n x A0 on every insulation face."""
+        bias = np.asarray(field_bias, dtype=np.float64).reshape(3)
+        amplitude = np.asarray(field, dtype=np.float64).reshape(3)
+        if not (np.isfinite(bias).all() and np.isfinite(amplitude).all()):
+            raise ValueError(f'{self._label()}: the external field must be finite, got {field_bias} and {field}')
+        if self._external is not None:
+            raise ValueError(f'{self._label()}: one external field per physics')
+        self._external = (bias, amplitude, np.exp(1j * math.radians(float(phase_deg))))
+        self._invalidate_bias()
+
+    def add_coil(self, name, mask, axis, turns, current_bias, current, phase_deg, drive='current', voltage=0.0,
+                 resistance=0.0, path=None) -> VibrationCoil3D:
+        """Stranded coil around `axis` on the masked winding elements (coils3d; path: coils_general3d.CoilPath or None):
+        J = turns I curl(T per ampere), DC bias current and the small-signal drive of _coil_drive. set_mirror_faces
+        first (its images join in series)."""
+        if int(turns) != turns:
+            raise ValueError(f"{self._label()}: coil '{name}' needs a whole number of turns, got {turns!r}")
+        if axis not in AXES:
+            raise ValueError(f"{self._label()}: coil '{name}': axis must be 'x', 'y' or 'z', got {axis!r}")
+        if any(coil.name == name for coil in self.coils):
+            raise ValueError(f"{self._label()}: duplicate coil name '{name}'")
+        current, voltage, resistance = self._coil_drive(name, turns, current, phase_deg, drive, voltage, resistance)
+        mesh = self.domain.mesh
+        winding = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        per_ampere, _ = coil_per_ampere(mesh, winding, axis, int(turns), f"coil '{name}'", self.domain.locate, path)
+        factor = self._coil_mirror_factor(name, self._coil_touched_faces(winding, per_ampere), closed_winding=True)
+        return self._register_coil(VibrationCoil3D(
+            name, winding, int(turns), math.nan, float(current_bias), current, self.tones[0], drive, voltage,
+            resistance, linkage=self._curl_load(per_ampere), mirror_factor=factor,
+            terminal=open_terminal(mesh, per_ampere, path)))
+
+    def add_fixed(self, name, faces) -> None:
+        """u = 0 on mesh faces (outer or object faces)."""
+        faces = np.asarray(faces, dtype=np.int64)
+        dofs = self.system.lagrange.face_dofs(faces)
+        self._supported[(3 * dofs[:, None] + np.arange(3)).ravel()] = True
+        self._support_faces.append((f"fixed '{name}'", faces))
+        self._invalidate_bias()
+
+    def add_roller(self, name, face, kind='roller') -> None:
+        """u_n = 0 on a window side ('x_lo', ...)."""
+        if face not in FACES_3D:
+            raise ValueError(f'{self._label()}: {kind} acts on outer faces only, got {face!r}')
+        faces = self._side_faces[face]
+        self._supported[3 * self.system.lagrange.face_dofs(faces) + AXES.index(face[0])] = True
+        if kind == 'roller':
+            self._support_faces.append((f"roller '{name}' on {face}", faces))
+        self._invalidate_bias()
+
+    def add_mirror_plane(self, name, face, sign) -> None:
+        """symmetry (sign +1: n x H = 0) / antisymmetry (-1: n x A = 0) feature on a window side, with u_n = 0."""
+        if self.mirror_faces.get(face) != sign:
+            raise ValueError(f'{self._label()}: face {face} is no model mirror plane of sign {sign:+d} (internal: '
+                             'core.mirror MIRROR_FEATURES)')
+        self.add_roller(name, face, kind='mirror plane')
+        self.set_boundary(self._side_faces[face], _PLANE_KIND[sign])
+
+    def add_boundary_load(self, name, faces, traction_bias, traction, phase_deg) -> None:
+        """Traction t = traction_bias + Re(traction e^{j phase} e^{j omega t}) [Pa] on mesh faces of the solid."""
+        faces = np.unique(np.asarray(faces, dtype=np.int64))
+        values = np.asarray([traction_bias, traction], dtype=np.float64)
+        if not np.isfinite(values).all():
+            raise ValueError(f"{self._label()}: boundary_load '{name}' needs finite tractions, got {values}")
+        lagrange = self.system.lagrange
+        self._traction_bias += assemble_face_traction_3d(lagrange, faces, values[0])
+        self._traction_ac += (np.exp(1j * math.radians(float(phase_deg)))
+                              * assemble_face_traction_3d(lagrange, faces, values[1]))
+        self._loaded_faces.append((f"boundary_load '{name}'", faces))
+        self._invalidate_bias()
+
+    def _located(self, name, point) -> tuple:
+        """(element, reference (3,), Lagrange basis (n,)) of a point [m] in a window element."""
+        elements, reference = self.domain.locate(np.asarray(point, dtype=np.float64).reshape(1, 3))
+        element = int(elements[0])
+        if element < 0 or not self.window[element]:
+            raise ValueError(f"{self._label()}: probe '{name}' at {tuple(float(value) for value in point)} m lies "
+                             'outside the window elements')
+        basis, _ = lagrange_basis_3d(self.order, reference[:1], gradients=False)
+        return element, np.array(reference[0]), basis[0]
+
+    def add_probe(self, name, point, quantity) -> VibrationProbe3D:
+        if quantity not in PROBE_UNITS:
+            raise ValueError(f"{self._label()}: probe quantity must be one of {', '.join(PROBE_UNITS)}, got "
+                             f'{quantity!r}')
+        probe = VibrationProbe3D(name, *self._located(name, point), quantity,
+                                 HarmonicProbeRecord(quantity, unit=PROBE_UNITS[quantity], label=f'{name} {quantity}'))
+        self.probes.append(probe)
+        return probe
+
+    def add_bias_probe(self, name, point) -> VibrationProbe3D:
+        probe = VibrationProbe3D(name, *self._located(name, point))
+        self.bias_probes.append(probe)
+        return probe
+
+    # --- hooks of VibrationStudies ----------------------------------------------
+    def _bias_start(self) -> np.ndarray:
+        """The held values and, in an external field, its uniform B everywhere: from A = 0 inside, the whole flux of the
+        first iterate would crowd into the elements at the window faces, deep in saturation."""
+        x = super()._bias_start()
+        if self._start_potential is not None:
+            potential = x[self._potential]   # a view
+            free = ~self._held[self._potential]
+            potential[free] = self._start_potential[free]
+        return x
+
+    def _newton_system(self, x, loads, free) -> tuple:
+        return self.system.residual_and_tangent(x, loads)   # its pattern holds the free mask
+
+    def _linearised_operator(self, x) -> tuple:
+        sigma = self._conductivities()
+        for coil in self.coils:
+            sigma[coil.elements] = 0.0   # stranded winding
+        held = np.flatnonzero(self._held & (self._held_ac != 0.0).any(axis=0))
+        parts, held_parts = self.system.bias_operator(x, self._material_values('mechanical_loss_factor'),
+                                                      self._material_values('rho'), sigma, held)
+        return np.flatnonzero(~self._held), held, parts, held_parts
+
+    def _state_norms(self, x) -> tuple:
+        """|u| and sqrt(int |B|^2): the gauge part of A carries round-off that no Newton step reduces."""
+        return np.linalg.norm(x[:self.system.n_vector]), self.system.flux_norm(x[self._potential])
+
+    def _window_mirror_factor(self) -> float:
+        return self.window_mirror_factor
+
+    def _probe_value(self, x, omega, probe) -> complex:
+        kind, axis = probe.quantity.split('_')
+        if kind == 'B':
+            return complex(self._flux_at(x, probe)[AXES.index(axis)])
+        value = self._displacement_at(x, probe)[AXES.index(axis)]
+        return complex(1j * omega * value if kind == 'velocity' else value)
+
+    # --- point values --------------------------------------------------------------
+    def _on_solid(self, probe) -> bool:
+        """Every Lagrange dof with a value at the probe point belongs to the solid."""
+        reached = np.abs(probe.basis) > _SUPPORT_TOLERANCE
+        return bool(self._solid_dofs[self.system.lagrange.element_dofs[probe.element][reached]].all())
+
+    def _displacement_at(self, x, probe) -> np.ndarray:
+        dofs = self.system.lagrange.element_dofs[probe.element]
+        return probe.basis @ x[3 * dofs[:, None] + np.arange(3)]
+
+    def _flux_at(self, x, probe) -> np.ndarray:
+        _, curls = evaluate_nedelec_3d(self.dofs, x[self._potential], np.array([probe.element]),
+                                       probe.reference[None, :])
+        return curls[0]
+
+    def bias_values(self, probe) -> dict:
+        """Static bias {u_x, u_y, u_z, B_x, B_y, B_z} at a bias probe (u NaN off the solid)."""
+        self._ensure_bias()
+        u = self._displacement_at(self._bias, probe) if self._on_solid(probe) else np.full(3, np.nan)
+        flux = self._flux_at(self._bias, probe)
+        return {**{f'u_{axis}': float(u[index]) for index, axis in enumerate(AXES)},
+                **{f'B_{axis}': float(flux[index]) for index, axis in enumerate(AXES)}}
+
+    # --- outputs -----------------------------------------------------------------------
+    def _ensure_outputs(self) -> dict:
+        """{P0 field: (n_elements,) float64} of the shown phasor and the bias."""
+        if self._outputs is None:
+            system = self.system
+            bias = np.zeros(system.n_unknowns) if self._bias is None else self._bias
+            _, flux = system.element_means(self._shown)
+            _, bias_flux = system.element_means(bias)
+            sigma, field_h = system.element_law_means(bias)
+            outputs = {'B_abs': np.sqrt((np.abs(flux) ** 2).sum(axis=1)),
+                       'bias_B_abs': np.sqrt((bias_flux ** 2).sum(axis=1))}
+            for index, axis in enumerate(AXES):
+                outputs[f'B_{axis}'] = flux[:, index].real
+                outputs[f'bias_B_{axis}'] = bias_flux[:, index]
+                outputs[f'bias_H_{axis}'] = field_h[:, index]
+            for name, (row, _) in STRESS_ROWS.items():
+                outputs[f'bias_stress_{name}'] = sigma[:, row]
+            self._outputs = outputs
+        return self._outputs
+
+    def lagrange_field(self, component) -> tuple:
+        """(DofMap3D, host float64 values) of a renderer component: displacements on the Lagrange map (0 off the
+        solid), the rest per element."""
+        if component not in FIELD_INFOS:
+            raise KeyError(f"{self._label()} has no field '{component}'")
+        lagrange, n_vector = self.system.lagrange, self.system.n_vector
+        if component == 'u_abs':
+            u = self._shown[:n_vector].reshape(-1, 3)
+            return lagrange, np.sqrt((np.abs(u) ** 2).sum(axis=1))
+        if component.startswith('bias_u_'):
+            source = np.zeros(self.system.n_unknowns) if self._bias is None else self._bias
+        elif component.startswith('u_'):
+            source = self._shown.imag if component.endswith('_im') else self._shown.real
+        else:
+            return self.element_map, self._ensure_outputs()[component]
+        return lagrange, source[:n_vector][AXES.index(component.removesuffix('_im')[-1])::3]

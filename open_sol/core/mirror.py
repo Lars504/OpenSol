@@ -42,7 +42,8 @@ FACE_FEATURE_SIGNS = {**{type_name: ({'symmetry': 1, 'magnetic_insulation': -1},
                                            'magnetic_fields_h_transient_3d')},
                       **{type_name: ({'symmetry': 1, 'perfect_magnetic_conductor': 1, 'antisymmetry': -1,
                                       'magnetic_insulation': -1}, -1)
-                         for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
+                         for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d',
+                                           'magnetostrictive_vibration_3d')},
                       'magnetostatics_3d': ({'symmetry': -1, 'magnetic_insulation': 1}, 1),
                       'membrane': ({'symmetry': 1, 'antisymmetry': -1, 'clamped': -1, 'simply_supported': -1}, 1),
                       # magnetostrictive_vibration: symmetry (u_n = 0, n x H = 0: A even), every unset face natural
@@ -56,7 +57,8 @@ FACE_FEATURE_SIGNS = {**{type_name: ({'symmetry': 1, 'magnetic_insulation': -1},
 # magnetic_insulation stay plain faces, signed only for planes of other physics).
 MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
                    **{type_name: {'symmetry': 1, 'antisymmetry': -1}
-                      for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
+                      for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d',
+                                        'magnetostrictive_vibration_3d')},
                    **{type_name: {'symmetry': 1} for type_name in (
                        'heat', 'electric_currents', 'electrostatics', 'electric_currents_ac',
                        'electric_currents_transient', 'drift_diffusion', 'magnetostatics',

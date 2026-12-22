@@ -830,7 +830,7 @@ _MATERIAL_NOTES = (
     'library B-H table in this model (a merge directive: the material is then linear at mu_dc or follows the other '
     'law it sets). A type '
     'that ignores a curve the merged material has says so in validation (magnetic_fields_ac with ac_nonlinearity '
-    '"none", magnetostrictive_vibration).',
+    '"none", magnetostrictive_vibration, magnetostrictive_vibration_3d).',
     'eps_r is isotropic; eps_xx, eps_yy, eps_zz are components written after it (a component wins): the E_z types '
     '(em_fdtd_ez, em_fdfd_ez) see eps_zz (their eps_r array), the H_z types (em_fdtd_hz, em_fdfd_hz) eps_xx and '
     'eps_yy, em_modes all three.',
