@@ -35,6 +35,8 @@ from .definition_ac import EPS_DC_TIP, MAGNETIC_AC_MATERIAL_PROPERTIES, displace
 from .definition_band_travel import (LINEAR_TRAVEL_LIMITS, TRAVEL_DESCRIPTION, TRAVEL_SCALARS_HELP, add_travel_result,
                                      travel_issues, travel_keywords, travel_params, travel_scalar_names)
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
+from .bem_exterior import (BEM_EXTERIOR_TRANSIENT_2D, enabled_exterior, exterior_build_time, exterior_solve_text,
+                           exterior_trace_dofs)
 from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
@@ -745,9 +747,9 @@ _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfe
 def _validate_transient(vctx, physics_spec, settings_values):
     """Face conflicts, the mirror planes (mirror_plane_issues: no magnetic_field on any plane), a moving band beside a
     plane, a rotating one axisymmetric, the axisymmetric axis rules, one external field and no natural face condition
-    on the faces it holds (not beside infinite elements: the field is applied at infinity, the build checks those
-    faces), the material rules (once per model), displacement_current (transient_displacement_issues), scipy, a
-    cusolver_qr node (error), the host direct size limits."""
+    on the faces it holds (not beside infinite elements or a bem_exterior: the field is applied at infinity, the build
+    and that feature check those faces), the material rules (once per model), displacement_current
+    (transient_displacement_issues), scipy, a cusolver_qr node (error), the host direct size limits."""
     path = ('physics', physics_spec.name)
     axisymmetric = is_axisymmetric(settings_values)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
@@ -779,7 +781,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
                                            'most one per physics (each holds the same window edge)'))
-    if externals and not has_infinite_elements(physics_spec):   # (beside a layer: applied at infinity)
+    # beside a layer or a BEM exterior: applied at infinity
+    if externals and not has_infinite_elements(physics_spec) and not enabled_exterior(physics_spec):
         held = [face for face in _OUTER_FACES
                 if face not in mirrors and not (axisymmetric and face == 'x_lo')]
         for feature, entities in enabled_feature_entities(vctx, physics_spec, _NATURAL_FACE_FEATURES):
@@ -1210,7 +1213,9 @@ def _time_estimate(settings_values, mesh, context):
     external circuit the steps are counted at time_step plus the item 'external circuit sub-steps' (its breakpoint
     landings and adaptive steps, each priced as one step: circuit_feature.circuit_substep_item); switching events and
     retakes are not estimated. An infinite-element layer's elements stay priced as FEM elements (an upper bound of
-    its one constant CSR product per evaluation; its build-time blocks are one pass like the FEM elements')."""
+    its one constant CSR product per evaluation; its build-time blocks are one pass like the FEM elements'). A BEM
+    exterior: its build (exterior_build_time), one product per evaluation, its entries in the operator and n^3 / 3
+    flops of its fill per further factorisation."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     axisymmetric = is_axisymmetric(settings_values)
@@ -1273,7 +1278,8 @@ def _time_estimate(settings_values, mesh, context):
                               (te.HostStream(_BAND_FIELD_BYTES * basis),
                                te.DenseFlops(_BAND_FIELD_FLOPS * basis, host=True), numpy_calls(80)),
                               per_step=True)]
-    operator_entries = entries + band_entries
+    trace_dofs = exterior_trace_dofs(mesh, context)   # nodes of a BEM exterior's dense block
+    operator_entries = entries + band_entries + trace_dofs ** 2
     csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
     fem_points = fem_elements * points_per_element
     curve_points = saturating * fem_points
@@ -1301,6 +1307,9 @@ def _time_estimate(settings_values, mesh, context):
                                          + csr_entry_bytes * entries),
                            numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)),
                           per_step=True)]
+    if trace_dofs:
+        items.append(te.TimeItem('BEM exterior block products', 'evaluation', evaluations, evaluations_kind,
+                                 (te.HostStream(csr_entry_bytes * trace_dofs ** 2), numpy_calls(6)), per_step=True))
     if nonlinear:   # the residual norms of each Newton iteration (the current and the full step's)
         items.append(te.TimeItem('residual norms of the line search', 'solve', 2.0 * iterations, 'guess',
                                  (te.HostStream(_RESIDUAL_BYTES_PER_DOF * unknowns + csr_entry_bytes
@@ -1379,11 +1388,16 @@ def _time_estimate(settings_values, mesh, context):
                                  factor_scale=FEM_FILL_FACTOR * lu_factor_scale(context.physics_spec, context,
                                                                                 unknowns),
                                  solve_scale=FEM_FILL_FACTOR, **({} if on_cudss else {'backend': 'cpu'}))
+    if trace_dofs and changing:   # (the first factorisation's fill: exterior_build_time)
+        items.append(te.TimeItem('BEM exterior block in the factorisation', 'factorisation',
+                                 changed_operators * (REFACTORED_SHARE_GUESS if recycled else 1.0), 'guess',
+                                 (te.DenseFlops(trace_dofs ** 3 / 3.0, host=True),), per_step=not condensed))
     missing = tuple(label for label, present in (
         ('core-loss windows', any(feature.type == 'core_loss' for feature in features)),
         ('external circuit network solve', circuit_coils > 0)) if present) + lu_not_estimated(context.physics_spec,
                                                                                                  context)
-    estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
+    estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear,
+                           exterior_build_time(settings_values, mesh, context, None, order=1)))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
                                               context.count('duration'))
     return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
@@ -1398,15 +1412,16 @@ def _steps_in_time(settings_values):
 
 def _scalar_outputs(settings_values, physics_spec):
     """hysteresis_energy, eddy_energy, eddy_loss, the energy bookkeeping (electric_energy with displacement_current),
-    then <coil>_current / _voltage / _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled
-    solid_conductor, <band>_torque / _angle / _speed / _mechanical_work / _mechanical_power (+ _kinetic_energy /
-    _friction_energy / _load_energy of a dynamic rotor, travel_scalar_names with end stops or a spring) of an enabled
-    moving band (linear_moving_band: _force / _position for _torque / _angle), <feature>_steady / _steady_time /
-    _change of a harmonic_analysis, <feature>_loss per core_loss, then the outputs of each enabled machine_outputs
-    (definition_machine.machine_scalar_names)."""
+    exterior_current with a bem_exterior, then <coil>_current / _voltage / _flux_linkage per enabled coil,
+    <conductor>_current / _voltage per enabled solid_conductor, <band>_torque / _angle / _speed / _mechanical_work /
+    _mechanical_power (+ _kinetic_energy / _friction_energy / _load_energy of a dynamic rotor, travel_scalar_names
+    with end stops or a spring) of an enabled moving band (linear_moving_band: _force / _position for _torque /
+    _angle), <feature>_steady / _steady_time / _change of a harmonic_analysis, <feature>_loss per core_loss, then
+    the outputs of each enabled machine_outputs (definition_machine.machine_scalar_names)."""
     names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
              *(('electric_energy',) if settings_values.get(DISPLACEMENT_SETTING) else ()),
-             'numerical_dissipation', 'energy_balance_error']
+             'numerical_dissipation', 'energy_balance_error',
+             *(('exterior_current',) if enabled_exterior(physics_spec) else ())]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in ('current', 'voltage', 'flux_linkage'))
@@ -1433,7 +1448,7 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     unknown = ('the azimuthal vector potential (axisymmetric rings)' if is_axisymmetric(settings_values)
                else 'the out-of-plane vector potential')
     return (f'Linear finite elements on triangles for {unknown}, {scheme} in time with a Newton loop per step on the '
-            'saturating and hysteretic elements.', [])
+            'saturating and hysteretic elements.' + exterior_solve_text(physics_spec), [])
 
 
 # ---- texts ----
@@ -1478,7 +1493,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'error; the build raises naming the plane and component): normal to an even plane (symmetry), along an odd plane, '
     'and two odd planes on one axis with a field along them are refused. With an infinite_elements layer the field is '
     'applied at infinity instead (the total A held only on the insulation faces of the region inside the layer; '
-    'natural faces there must be crossed normally; see that feature).')
+    'natural faces there must be crossed normally; see that feature); so it is with a bem_exterior (no held face, c '
+    'the centre of the window or a plane), beside a moving_band too.')
 _COIL_DESCRIPTION = (
     'Stranded coil side on the selected domains: J = direction turns I(t) / S over the winding (S its cross-section; '
     'no eddy current there), I(t) the waveform x current (drive current) or set by an external_circuit feature naming '
@@ -1526,7 +1542,9 @@ _SCALARS_HELP = (
     'hysteresis_energy [J]: cumulative int H . dB dV over the hysteretic elements (stored plus dissipated; over closed '
     'cycles the hysteresis loss); eddy_energy [J]: cumulative ohmic loss int int sigma (g v - dA/dt)^2 dV dt of eddy '
     'currents and solid conductors; eddy_loss [W]: at the latest step; per enabled coil <coil>_current, _voltage, '
-    '_flux_linkage and per solid_conductor <conductor>_current, _voltage (terminal values of the joined images); a '
+    '_flux_linkage and per solid_conductor <conductor>_current, _voltage (terminal values of the joined images); with '
+    'a bem_exterior exterior_current [A]: the net current of the model with all its images at the latest step, which '
+    'returns at return_distance (0 beside an insulation plane; magnetic_energy then includes the field outside); a '
     'moving band\'s <band>_torque [N m] on the rotor about +z, <band>_angle [deg], <band>_speed [rpm], '
     '<band>_mechanical_work [J] (the field work on the rotor, sum E_band(A_n, theta_n) - E_band(A_n, theta_n+1) at '
     'frozen flux), <band>_mechanical_power [W] (torque x speed of the latest step), a dynamic rotor\'s '
@@ -1667,7 +1685,7 @@ _PHYSICS_DESCRIPTION = (
     'admittance). Homogenized windings and cores in time: laminated_core (sheet eddy currents by exact sheet modes) and '
     "coils with winding 'litz' (proximity and skin effect by auxiliary states). Setting displacement_current: eps0 "
     'eps_dc d2A/dt2 joins the eddy term (lossy dielectrics; the rate dA/dt a state of the scheme). Outer faces default '
-    'to magnetic insulation.')
+    'to magnetic insulation; open space beyond them: bem_exterior (planar, no air mesh) or infinite_elements.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D, flat or around an axis, with eddy currents, saturation, '
                     'magnetic hysteresis, permanent magnets, rotating and linear machines: B-H loops, losses, '
                     'torque, force, coils driven by waveforms or circuits, harmonics and the periodic steady state.')
@@ -1955,6 +1973,7 @@ _FEATURES = (
     periodic_feature_type(three_d=False),
     magnetic_force_feature(2, _GRIDS, transient=True),   # force_calculation per step (body_force)
     INFINITE_ELEMENTS_TRANSIENT_2D,
+    BEM_EXTERIOR_TRANSIENT_2D,
     machine_feature(_GRIDS, 'moving_band', True),
     machine_series_feature(_GRIDS, True),
     *TRANSIENT_SURFACE_FEATURES,

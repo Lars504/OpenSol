@@ -351,14 +351,26 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (NET_CURRENT_TOLERANCE). An applied field is a load (`_exterior_incident`), no face is held.
 - The same exterior in magnetic_fields_ac (`BEM_EXTERIOR_AC_2D`, `set_bem_exterior(return_distance=R)`): there the net
   current is an outcome (induced, voltage, circuit), so nothing may load or pin it. The block is closed instead: A = 0
-  at R gives D' = D + e e^T / rho_R (`_closed_exterior`), real, symmetric, positive definite, frequency-independent;
-  net current, energy: `closed_exterior_outcome`. The block joins the kept curl matrix of `_build_host` (a new frequency
-  or sigma reuses it). R must lie outside the circle about the unfolded window. The LEVEL of A is physical in AC
-  (E = -j omega A): a passive conductor draws a net current from the return at R, a bar with open ends is a solid coil
-  of current 0; the applied field's A is 0 on the window's centre, not its corner. Refused: displacement_current,
-  one-sided layers on any outer face, sheets / impedance conductors / moving conductors touching an exterior face.
-- Axisymmetric A_phi is refused beside a BEM exterior: it is the azimuthal mode 1, the ring kernels hold mode 0. The
-  transient type on triangles has no exterior.
+  at R gives D' = D + e e^T / rho_R (`system_fem.closed_exterior`), real, symmetric, positive definite,
+  frequency-independent; net current, energy: `closed_exterior_outcome`. The block joins the kept curl matrix of
+  `_build_host` (a new frequency or sigma reuses it). R must lie outside the circle about the unfolded window. The
+  LEVEL of A is physical in AC (E = -j omega A): a passive conductor draws a net current from the return at R, a
+  bar with open ends is a solid coil of current 0; the applied field's A is 0 on the window's centre, not its corner.
+  Refused: displacement_current, one-sided layers on any outer face, sheets / impedance conductors / moving
+  conductors touching an exterior face.
+- The same closed block in magnetic_fields_transient (`BEM_EXTERIOR_TRANSIENT_2D`,
+  `MagneticTransientFEMPhysics.set_bem_exterior`; header of `solver_transient_fem.py`): it takes the places of an
+  infinite-element layer (`_layer_matrix`, the lift g(t) of an external field, `_applied_load`; set in
+  `_bind_exterior`), so residual, tangent, line search, energy and balance hold it wherever they hold the layer: a new
+  term reads A there through `_layer_values`, never `values`. `_blocks_matrix` keeps an own sparsity pattern with the
+  dense block summed in once; the block is rebuilt only when the plane kinds change. Net current (circuit, voltage and
+  induced currents included) is an outcome of every step: nothing may load, pin or level the trace. Shared with the
+  other planar types: `closed_exterior`, `closed_net_current`, `exterior_incident` of `system_fem.py`. A moving band
+  may turn inside, beside an external field too (its load is a boundary integral), one element layer off the faces.
+  periodic_steady_state takes the block at every order (`_blocks_matrix`) and anchors the dc order by it, but refuses
+  an external field beside it. Refused besides the AC list: magnetic_field, periodic / sector conditions, infinite
+  elements, a thin layer reaching an exterior face.
+- Axisymmetric A_phi is refused beside a BEM exterior: it is the azimuthal mode 1, the ring kernels hold mode 0.
 - cuDSS: Newton = one factor + ONE solve per step on a fixed pattern per constraint set (`_to_csr` and
   `tangent[free][:, free]` keep explicit zeros); plan reuse (`previous=`, keyed on the constraint revision) pays above
   ~2e5 dofs and in sweeps (Amdahl: host law / assembly / line search cap the gain at ~2x). Double only: cond ~ mu_r
@@ -2255,6 +2267,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   low frequency (R, L from the self GMD to a return_distance that is not 1 m; net current = coil current and V I* / 2 =
   loss + 2 j omega energy to round-off: checks the closed block, rho_R and the outside energy) and a solid bar of
   current 0 filling the open window in an applied field (loss of a uniform B). Tolerances uncalibrated.
+- `magnetic_transient_bem_exterior` (`selftests_transient.py`): a coil pair, a conducting iron block on an exterior
+  face and an applied field at infinity: settled constant drives against magnetostatics (linear elements, same mesh),
+  a BDF2 sine run by its energy balance and the net current = the block's. Image planes, a moving band, circuits and
+  the periodic study beside the exterior have no case. Tolerances uncalibrated.
 - `magnet3d_fem_bem_exterior` (`selftests_fem3d.py`): an eighth of a mu_dc 1 cube magnet with the BEM exterior on its
   own faces (all three image planes, both signs): centre field 2/3 B_r and energy B_r^2 V / (3 mu0) by the cubic
   symmetry (2e-2, uncalibrated); the applied field at infinity over an empty P1 box (patch test, 1e-6). A coil's

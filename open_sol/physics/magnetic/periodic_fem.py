@@ -32,8 +32,9 @@ residual (the AFT force holds the dc law D_0 there, the model being linear in th
 block to K and its rotor-stator coupling as an exact shift between time orders (periodic_band.PeriodicBand, which also
 corrects the preconditioner by Woodbury on the band amplitudes). A linear model reduces order by order to
 magnetic_fields_ac's system (one Newton step, one GMRES iteration on the exact preconditioner; a turning band couples
-the orders, its preconditioner stays exact). An infinite-element layer's constant blocks join K (the solver's
-_blocks_matrix) and its force and energy come with _constitutive.
+the orders, its preconditioner stays exact). An infinite-element layer's constant blocks or a BEM exterior's dense one
+(real, the same at every order: no eddy current outside) join K (the solver's _blocks_matrix) and their force and
+energy come with _constitutive.
 
 Nonlinear magnets (magnet_law, magnet_coercivity): once the drive has cycled, each rule point moves on one recoil line
 J = J_a m + L(H), whose cap m the cycle itself fixes: m = min(m_start, tanh((H_low + H_k) / H_w)), H_low the lowest H
@@ -92,9 +93,9 @@ committed between iterates and the solver's own Jiles-Atherton state stays at re
 
 Refused: superconductors, a dynamic moving band, a circuit without a periodic drive (a self-oscillating one has no known
 period), expression waveforms, an external
-field beside infinite elements (its lift moves with time); a ramped start is ignored (a transient). Thin layers
-beside periodic ties stay refused by the solver's layout (_bind_surfaces), saturating laws in laminated cores / litz
-windings by its _bind_dispersive (as in the time-dependent study)."""
+field beside infinite elements or a BEM exterior (its lift moves with time); a ramped start is ignored (a transient).
+Thin layers beside periodic ties stay refused by the solver's layout (_bind_surfaces), saturating laws in laminated
+cores / litz windings by its _bind_dispersive (as in the time-dependent study)."""
 import math
 from dataclasses import dataclass, replace
 
@@ -245,10 +246,11 @@ class PeriodicSteadyState:
             raise ValueError(f'{label}: an initial Jiles-Atherton magnetisation (ja_initial_m_*) in a periodic '
                              'steady-state study: the steady cycle has forgotten the start state; remove it (a magnet: '
                              'a remanence or magnet_coercivity), or run the time-dependent study')
-        if solver._infinite is not None and solver.external is not None:
-            raise ValueError(f"{label}: external_field '{solver.external.name}' beside infinite elements in a periodic "
-                             'steady-state study: the applied field at infinity moves the layer lift with time, which '
-                             'the harmonic balance does not carry; run the time-dependent study')
+        if solver.external is not None and (solver._infinite is not None or solver.bem_faces):
+            raise ValueError(f"{label}: external_field '{solver.external.name}' beside "
+                             f"{'a BEM exterior' if solver.bem_faces else 'infinite elements'} in a periodic "
+                             'steady-state study: the applied field at infinity moves the lift of the open boundary '
+                             'with time, which the harmonic balance does not carry; run the time-dependent study')
         if solver.superconductors:
             raise ValueError(f'{label}: a superconductor (E-J power law) in a periodic steady-state study: harmonic '
                              'balance treats only the B-H law as nonlinear; run the time-dependent study')
@@ -455,11 +457,13 @@ class PeriodicSteadyState:
 
     def _check_dc(self, label) -> None:
         """A kept dc order needs the constant of A fixed: a held window dof (insulation, the axis, an external field,
-        a pinned tie class), the solver's pin, antiperiodic ties or an outer thin layer backed by insulation (A = 0
-        behind it; the dc of every other surface term leaves the constant free); ValueError otherwise."""
+        a pinned tie class), the solver's pin, a BEM exterior (A = 0 at its return distance or insulation plane),
+        antiperiodic ties or an outer thin layer backed by insulation (A = 0 behind it; the dc of every other surface
+        term leaves the constant free); ValueError otherwise."""
         solver = self.solver
         held = solver._held
         anchored = (bool(held[solver._local_dofs].any()) or self.free.size < int((~held).sum())
+                    or bool(solver.bem_faces)
                     or (solver._periodic_ties is not None and solver._periodic_ties.antiperiodic)
                     or any(kind == 'outer' and term.feature.backing == 'insulation'
                            for term, kind, _ in self.surface_parts))
@@ -1793,6 +1797,7 @@ class PeriodicSteadyState:
         solver._element_values = fields
         solver.values = values
         solver.time = time
+        solver.warn_net_current(fields['J_z'])
         xp = solver.xp
         for name in TRANSIENT_FIELD_NAMES:
             solver._state[name][...] = xp.asarray(fields[name], dtype=DTYPE)
@@ -1810,7 +1815,8 @@ class PeriodicSteadyState:
         litz coil <coil>_proximity_loss [W] (period means, exact per harmonic) with homogenized_loss_energy [J] (their
         loss per period), per litz coil <coil>_ohmic_loss [W] (period mean of Re(R_dc z(j omega_k)) |I_k|^2 / 2: R_dc
         and the exact strand skin effect); coil / conductor values of the shown sample; core-loss region totals; a
-        moving band's _torque (the period mean [N m], whole machine), _angle [deg] at the shown sample, _speed [rpm],
+        BEM exterior's exterior_current [A] of the shown sample; a moving band's _torque (the period mean [N m], whole
+        machine), _angle [deg] at the shown sample, _speed [rpm],
         _mechanical_work [J] per period and _mechanical_power [W] (mean torque x omega_m); the harmonic_analysis
         scalars."""
         solver = self.solver
@@ -1842,6 +1848,8 @@ class PeriodicSteadyState:
         for conductor in solver.conductors:
             values.update({f'{conductor.name}_current': conductor.terminal_current,
                            f'{conductor.name}_voltage': conductor.voltage})
+        if solver.bem_faces:
+            values['exterior_current'] = solver.exterior_current
         if self.band is not None:
             band = solver.band
             values.update({f'{band.name}_torque': self.band_torque, f'{band.name}_angle': math.degrees(band.theta),

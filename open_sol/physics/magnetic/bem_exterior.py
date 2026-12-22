@@ -1,8 +1,9 @@
-"""The 'bem_exterior' features of magnetostatics (planar, triangles: BEM_EXTERIOR_2D), magnetic_fields_ac (the same,
-closed at a return distance: BEM_EXTERIOR_AC_2D), magnetostatics_3d (tetrahedra: BEM_EXTERIOR_3D) and
-magnetic_fields_ac_3d (tetrahedra: BEM_EXTERIOR_AC_3D): open space (air) beyond the selected window faces without an
-air mesh, by the FEM-BEM exterior of fem.bem_coupling (solver side set_bem_exterior of MagneticFEMPhysics /
-MagneticACFEMPhysics / MagneticFEMPhysics3D / MagneticACFEMPhysics3D), over the shared parts of
+"""The 'bem_exterior' features of magnetostatics (planar, triangles: BEM_EXTERIOR_2D), magnetic_fields_ac and
+magnetic_fields_transient (the same, closed at a return distance: BEM_EXTERIOR_AC_2D, BEM_EXTERIOR_TRANSIENT_2D),
+magnetostatics_3d (tetrahedra: BEM_EXTERIOR_3D) and magnetic_fields_ac_3d (tetrahedra: BEM_EXTERIOR_AC_3D): open space
+(air) beyond the selected window faces without an air mesh, by the FEM-BEM exterior of fem.bem_coupling (solver side
+set_bem_exterior of MagneticFEMPhysics / MagneticACFEMPhysics / MagneticTransientFEMPhysics / MagneticFEMPhysics3D /
+MagneticACFEMPhysics3D), over the shared parts of
 model.definition_bem_exterior: texts, application, face rules and estimates. Imports no cupy at module level."""
 import math
 
@@ -11,16 +12,17 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import MemoryEstimate
 from ...core.mirror import mirror_faces
 from ...model.definition_bem_exterior import (BEM_EXTERIOR_FEATURE, BEM_EXTERIOR_LABEL, MAX_BOUNDARY_PARAM,
-                                              enabled_exterior, exterior_memory, exterior_solve_text, exterior_time,
-                                              one_open_boundary_issues, opposite_plane_issues, selected_entities,
-                                              surface_faces)
+                                              enabled_exterior, exterior_memory, exterior_sizes, exterior_solve_text,
+                                              exterior_time, one_open_boundary_issues, opposite_plane_issues,
+                                              selected_entities, surface_faces)
 from ...model.definition_helpers import element_order, is_axisymmetric, plain_number
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path
 from .definition_winding_capacitance import WINDING_CAPACITANCE_FEATURE, WINDING_CAPACITANCE_MATRIX_FEATURE
 from .displacement import DISPLACEMENT_SETTING
 
 _NATURAL_PLANE = 'perfect_magnetic_conductor'   # the field crosses it at right angles, no mirror plane by itself
-# the face conditions of all four types (the last three: magnetic_fields_ac_3d only)
+# the face conditions of all five types (antisymmetry: magnetic_fields_ac_3d only; the last two: that and
+# magnetic_fields_transient)
 _FACE_FEATURES = ('magnetic_insulation', 'symmetry', 'antisymmetry', _NATURAL_PLANE, 'magnetic_field')
 
 
@@ -123,8 +125,8 @@ _ONE_SIDED_FEATURES = ('thin_layer', 'impedance_boundary')
 
 
 def _harmonic_issues(vctx, physics_spec, feature_spec, values):
-    """_issues plus the rules of both time-harmonic types: quasi-static (displacement_current off), no one-sided sheet
-    / impedance condition on an outer face."""
+    """_issues plus the rules of the time-harmonic and transient types: quasi-static (displacement_current off), no
+    one-sided sheet / impedance condition on an outer face."""
     issues = _issues(vctx, physics_spec, feature_spec, values)
     path = feature_path(physics_spec, feature_spec)
     physics_type = vctx.registry.physics_type(physics_spec.type)
@@ -146,11 +148,12 @@ def _harmonic_issues(vctx, physics_spec, feature_spec, values):
 
 def _ac_issues(vctx, physics_spec, feature_spec, values):
     """_harmonic_issues plus a return distance outside the circle about the unfolded window (without an insulation
-    plane, whose image returns every current; MagneticFEMSystem._closed_exterior checks it again)."""
+    plane, whose image returns every current; system_fem.closed_exterior checks it again)."""
     issues = _harmonic_issues(vctx, physics_spec, feature_spec, values)
     path = feature_path(physics_spec, feature_spec)
     faces, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
-    symmetric = _faces_of(vctx.spec, physics_spec, 'symmetry')
+    symmetric = (_faces_of(vctx.spec, physics_spec, 'symmetry')
+                 | _faces_of(vctx.spec, physics_spec, _NATURAL_PLANE))   # the even planes
     distance = (values or {}).get('return_distance')
     sizes = [plain_number(getattr(vctx.spec.domain, f'size_{axis}'), vctx.parameters) for axis in 'xy']
     if faces and distance is not None and set(planes) <= symmetric and None not in sizes:
@@ -164,6 +167,47 @@ def _ac_issues(vctx, physics_spec, feature_spec, values):
     return issues
 
 
+def _applied_field_issues(vctx, physics_spec, feature_spec, feature, axes) -> list:
+    """Beside the exterior: no magnetic_field (applied tangential H) on any outer face; an external field crosses every
+    perfect_magnetic_conductor plane outside the exterior at right angles (axes: its components)."""
+    path = feature_path(physics_spec, feature_spec)
+    if feature.type == 'magnetic_field':
+        return [Issue('error', path, f"magnetic_field '{feature.name}' beside the open exterior: every outer face is "
+                                     'open space or an infinite image plane of it, which no applied field can hold. '
+                                     'Use external_field, applied at infinity')]
+    if feature.type != 'external_field':
+        return []
+    _, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
+    natural = sorted(_faces_of(vctx.spec, physics_spec, _NATURAL_PLANE) & set(planes)
+                     - set(mirror_faces(vctx.spec, physics_spec.name)))   # mirror planes: external_field's own rule
+    physics_type = vctx.registry.physics_type(physics_spec.type)
+    field = vctx.values(physics_type.feature_type('external_field').params, feature.params) or {}
+    tilted = [face for face in natural if any(field.get(f'B_{axis}') for axis in axes if axis != face[0])]
+    if not tilted:
+        return []
+    return [Issue('error', path, f"the external field '{feature.name}' runs along {', '.join(tilted)}, a perfect "
+                                 'magnetic conductor plane outside the exterior: the field must cross it at right '
+                                 'angles, or the face must join the exterior')]
+
+
+def _transient_issues(vctx, physics_spec, feature_spec, values):
+    """_ac_issues plus the applied fields' rules and, in a periodic_steady_state study, no external field (layers,
+    conductors and a moving band that reach the exterior faces: the build,
+    MagneticTransientFEMPhysics._bind_exterior)."""
+    issues = _ac_issues(vctx, physics_spec, feature_spec, values)
+    path = feature_path(physics_spec, feature_spec)
+    periodic = getattr(vctx.spec.study, 'type', None) == PERIODIC_STEADY_STATE_STUDY
+    for feature in physics_spec.features:
+        if not feature.enabled:
+            continue
+        issues.extend(_applied_field_issues(vctx, physics_spec, feature_spec, feature, 'xy'))
+        if periodic and feature.type == 'external_field':
+            issues.append(Issue('error', path, f"external_field '{feature.name}' beside the open exterior in a "
+                                               'periodic steady-state study is not supported (the field applied at '
+                                               'infinity moves with time); run the time-dependent study'))
+    return issues
+
+
 def _ac3d_issues(vctx, physics_spec, feature_spec, values):
     """_harmonic_issues plus the rules of the edge-element type: the planes outside the exterior carry no applied
     tangential H, an external field crosses a perfect_magnetic_conductor plane at right angles, no winding capacitance
@@ -171,29 +215,14 @@ def _ac3d_issues(vctx, physics_spec, feature_spec, values):
     whose T runs along them, conductors moving through them: the build)."""
     issues = _harmonic_issues(vctx, physics_spec, feature_spec, values)
     path = feature_path(physics_spec, feature_spec)
-    physics_type = vctx.registry.physics_type(physics_spec.type)
-    _, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
-    natural = sorted(_faces_of(vctx.spec, physics_spec, _NATURAL_PLANE) & set(planes)
-                     - set(mirror_faces(vctx.spec, physics_spec.name)))   # mirror planes: external_field's own rule
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
-        if feature.type == 'magnetic_field':
-            issues.append(Issue('error', path, f"magnetic_field '{feature.name}' beside the open exterior: every outer "
-                                               'face is open space or an infinite image plane of it, which no applied '
-                                               'field can hold. Use external_field, applied at infinity'))
-        elif feature.type in (WINDING_CAPACITANCE_FEATURE, WINDING_CAPACITANCE_MATRIX_FEATURE):
+        issues.extend(_applied_field_issues(vctx, physics_spec, feature_spec, feature, 'xyz'))
+        if feature.type in (WINDING_CAPACITANCE_FEATURE, WINDING_CAPACITANCE_MATRIX_FEATURE):
             issues.append(Issue('error', path, f"{feature.type} '{feature.name}' beside the open exterior is not "
                                                'available: its electric field would end on the exterior faces. Close '
                                                'the window (infinite_elements or more air) for it'))
-        elif feature.type == 'external_field':
-            field = vctx.values(physics_type.feature_type('external_field').params, feature.params) or {}
-            tilted = [face for face in natural if any(field.get(f'B_{axis}') for axis in 'xyz' if axis != face[0])]
-            if tilted:
-                issues.append(Issue('error', path, f"the external field '{feature.name}' runs along "
-                                                   f"{', '.join(tilted)}, a perfect magnetic conductor plane outside "
-                                                   'the exterior: the field must cross it at right angles, or the face '
-                                                   'must join the exterior'))
     return issues
 
 
@@ -219,14 +248,36 @@ def _ac_memory(values, n_selected_cells, mesh, context):
     return exterior_memory(faces, planes, mesh, element_order(context.physics_spec.settings), complex_operator=True)
 
 
-def exterior_build_time(settings_values, mesh, context, shapes, complex_operator=False):
+def _transient_memory(values, n_selected_cells, mesh, context):
+    """_memory of magnetic_fields_transient: linear elements (no discretization setting), a real operator (the four
+    float64 vectors per node of an external field at infinity are not listed)."""
+    features = enabled_exterior(context.physics_spec)
+    if not features or getattr(mesh, 'kind', None) not in _ELEMENT_MESHES:
+        return MemoryEstimate()
+    faces, planes = exterior_faces(context.spec, context.physics_spec, features[0])
+    return exterior_memory(faces, planes, mesh, 1)
+
+
+def exterior_trace_dofs(mesh, context) -> float:
+    """Guessed nodes on the exterior faces of a linear-element physics (0 without the feature): its dense block has
+    their square of entries (magnetic_fields_transient: the work per step beside exterior_build_time)."""
+    features = enabled_exterior(context.physics_spec)
+    if not features or mesh.kind not in _ELEMENT_MESHES:
+        return 0.0
+    faces, planes = exterior_faces(context.spec, context.physics_spec, features[0])
+    return float(exterior_sizes(faces, planes, mesh, 1)[1])
+
+
+def exterior_build_time(settings_values, mesh, context, shapes, complex_operator=False, order=None):
     """build_time_estimate of magnetostatics and magnetostatics_3d (model.definition_bem_exterior.exterior_time), with
-    complex_operator the part of the time-harmonic types; empty without the feature or on a tensor mesh."""
+    complex_operator the part of the time-harmonic types; order: the element order of a type without the
+    discretization setting (magnetic_fields_transient: 1); empty without the feature or on a tensor mesh."""
     features = enabled_exterior(context.physics_spec)
     if not features or mesh.kind not in _ELEMENT_MESHES:
         return te.TimeEstimate()
     faces, planes = exterior_faces(context.spec, context.physics_spec, features[0])
-    return exterior_time(faces, planes, mesh, element_order(settings_values), complex_operator=complex_operator)
+    return exterior_time(faces, planes, mesh, element_order(settings_values) if order is None else order,
+                         complex_operator=complex_operator)
 
 
 # ---- the features ----
@@ -281,6 +332,34 @@ _DESCRIPTION_AC_2D = (
     'them. Not with displacement_current, infinite_elements, periodic conditions, one-sided thin_layer / '
     'impedance_boundary on an outer face or rectangular cells; one per physics. Fields are shown in the drawn window '
     'only.')
+_DESCRIPTION_TRANSIENT_2D = (
+    'FEM-BEM coupling (fem.bem_coupling), triangles and planar geometry only (an axisymmetric A_phi obeys another '
+    'equation: validation error): beyond the selected outer faces lies unbounded quasi-static air (mu_r = 1, no '
+    'current, no radiation), whose vector potential is solved exactly by boundary elements on those faces. The block '
+    'is that of magnetostatics: real, symmetric, constant in time, built once per geometry (8 n^2 bytes on the face '
+    'nodes, refused beyond max_boundary_dofs or the free host memory); it joins the stiffness of every step like an '
+    'infinite-element layer, so the time scheme, the Newton loop and the reuse of the factor are unchanged. None '
+    'selected: every outer face without another face feature that is no model mirror plane. An alternative to '
+    'infinite_elements without a layer to mesh: the faces may lie directly on conductors, coils, permanent magnets and '
+    'linear, saturating or hysteretic iron. The outer faces left out are infinite planes by images, at most one per '
+    'axis: magnetic insulation (A = 0, also a face without a feature; the image currents are opposite), symmetry or '
+    'perfect_magnetic_conductor (equal image currents). Net current: it is an outcome of every step (voltage-driven, '
+    'circuit and induced currents included) and returns at return_distance R, where A = 0 (far field A = -mu0 I ln(r / '
+    'R) / (2 pi), mirror images counted in I); scalar exterior_current [A] with all images. Voltages, flux linkages '
+    'and energies then depend on R as ln R (a run warning); models whose currents add up to zero, and those with an '
+    'insulation plane, do not depend on R. A passive conductor (sigma_dc without a feature) counts as connected to '
+    'that return at both ends, so it picks up a net current while the field changes: a bar with open ends is a '
+    'solid_conductor of current 0. external_field is applied at infinity with its waveform (A -> f(t) (B_x (y - c_y) - '
+    'B_y (x - c_x)), c the centre of the window or an insulation / even plane) and no outer face is held: it must run '
+    'along an insulation plane and cross a symmetry / perfect_magnetic_conductor plane at right angles. Energy: '
+    'magnetic_energy includes the field outside, out to R (with external_field the energy of the scattered field '
+    'there); the bookkeeping stays exact (energy_balance_error). moving_band: inside the window, one element layer off '
+    'the exterior faces. force_calculation: a body on an exterior face takes the stress of the air just outside it. '
+    'Not on the exterior faces: thin_layer ends, impedance_boundary conductors (one element layer of air between), '
+    'moving conductors that would run through them. Not with displacement_current, magnetic_field, infinite_elements, '
+    'periodic conditions (so no linear_moving_band) or a one-sided thin_layer / impedance_boundary on an outer face; '
+    'one per physics. Periodic steady state: the block is the same at every harmonic; without external_field there. '
+    'Fields are shown in the drawn window only.')
 _DESCRIPTION_3D = (
     'FEM-BEM coupling (fem.bem_coupling), tetrahedra only: beyond the selected outer faces lies unbounded air (mu_r = '
     '1), whose reduced scalar potential is solved exactly by boundary elements on those faces and enters the matrix as '
@@ -326,6 +405,9 @@ _DESCRIPTION_AC_3D = (
 _AC_SUMMARY = ('Open space around the model without meshing the air: the alternating magnetic field leaves the '
                'selected outer faces as if air continued forever, so the drawn region can end close to, or right at, '
                'the conductors, coils and iron.')
+_TRANSIENT_SUMMARY = ('Open space around the model without meshing the air: the changing magnetic field leaves the '
+                      'selected outer faces as if air continued forever, so the drawn region can end close to, or '
+                      'right at, the conductors, coils, magnets and iron.')
 RETURN_DISTANCE_PARAM = Param(
     'return_distance', 'float', 1.0, label='Return distance', unit='m', min=0.0, min_exclusive=True,
     help='Radius R at which a net current of the model returns: A = 0 there, far field -mu0 I ln(r / R) / (2 pi). '
@@ -350,8 +432,11 @@ def _feature_type(mesh_kind, description, summary=_SUMMARY, extra_params=(), val
 BEM_EXTERIOR_2D = _feature_type(TRIANGLE_MESH, _DESCRIPTION_2D)
 BEM_EXTERIOR_AC_2D = _feature_type(TRIANGLE_MESH, _DESCRIPTION_AC_2D, _AC_SUMMARY, (RETURN_DISTANCE_PARAM,),
                                    _ac_issues, _ac_memory)
+BEM_EXTERIOR_TRANSIENT_2D = _feature_type(TRIANGLE_MESH, _DESCRIPTION_TRANSIENT_2D, _TRANSIENT_SUMMARY,
+                                          (RETURN_DISTANCE_PARAM,), _transient_issues, _transient_memory)
 BEM_EXTERIOR_3D = _feature_type(TETRAHEDRON_MESH, _DESCRIPTION_3D)
 BEM_EXTERIOR_AC_3D = _feature_type(TETRAHEDRON_MESH, _DESCRIPTION_AC_3D, _AC_SUMMARY, (), _ac3d_issues, _ac_memory)
 
 __all__ = ('BEM_EXTERIOR_2D', 'BEM_EXTERIOR_3D', 'BEM_EXTERIOR_AC_2D', 'BEM_EXTERIOR_AC_3D', 'BEM_EXTERIOR_FEATURE',
-           'enabled_exterior', 'exterior_build_time', 'exterior_faces', 'exterior_solve_text')
+           'BEM_EXTERIOR_TRANSIENT_2D', 'enabled_exterior', 'exterior_build_time', 'exterior_faces',
+           'exterior_solve_text', 'exterior_trace_dofs')

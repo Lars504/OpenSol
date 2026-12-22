@@ -7,16 +7,17 @@ hysteresis energy scalar against the loop area), and a turning rotor coil in a u
 torque against the angle), solid conductors (net current or voltage drive against R = thickness / (sigma W H)), a
 copper slab in an external sine field (the 1D skin-effect phasor through the harmonic analysis, backward Euler and
 BDF2), half and quarter models with symmetry planes against the full model, axisymmetric fields (a uniform axial
-field, an infinite solenoid) and saturating curves under a slow ramp (bh_curve, saturation_polarization). Specs built
-fresh; registered by definition_transient."""
+field, an infinite solenoid), saturating curves under a slow ramp (bh_curve, saturation_polarization) and the BEM
+exterior against magnetostatics on the same mesh. Specs built fresh; registered by definition_transient."""
 import cmath
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
-from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, float32_value, last_value, solver_role
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
+from .selftests import MAGNETOSTATICS_TYPE_NAME
 
 TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'   # = definition_transient.MAGNETIC_TRANSIENT_TYPE_NAME (not imported)
 _PHYSICS = 'magnetic'
@@ -689,6 +690,85 @@ def _check_saturation(results_by_name):
     return checks.result()
 
 
+# ---- magnetic_transient_bem_exterior (open space without an air mesh, against magnetostatics) ----
+_OPEN_WINDOW, _OPEN_ELEMENT = (8e-3, 6e-3), 0.5e-3   # m: every face open, the go coil and the iron lie on faces
+_OPEN_SIDES = {'go': (0.0, 1e-3), 'ret': (3e-3, 4e-3)}   # m, x ranges of the coil sides (y 2 to 4 mm)
+_OPEN_IRON = (6e-3, 1e-3, 8e-3, 5e-3)  # m: x0, y0, x1, y1 of the conducting iron block
+_OPEN_IRON_MU, _OPEN_IRON_SIGMA = 50.0, 1e6   # 1, S/m: diffusion time mu sigma b^2 / pi^2 ~ 3e-5 s (b the 2 mm side)
+_OPEN_TURNS, _OPEN_CURRENT = 10, 5.0   # turns, A
+_OPEN_APPLIED = (2e-3, -3e-3)          # T, uniform field at infinity
+_OPEN_RETURN = 0.05                    # m, return_distance
+_OPEN_SETTLED = (1.0, 4)               # s, steps: backward Euler leaves (tau / dt)^4 < 1e-15 of the start
+_OPEN_EDDY = (2e-5, 12, 2e3)           # s, steps, Hz: steps below the diffusion time
+_OPEN_STATIC_TOLERANCE = 1e-7          # one linear system solved by both types (float64 direct solves)
+_OPEN_BALANCE_TOLERANCE = 1e-9         # energy_balance_error / input_energy (a linear solve per step, round-off)
+_OPEN_CURRENT_TOLERANCE = 1e-8         # Ampere's law of the discrete system, round-off only
+
+
+def _open_spec(run):
+    """The coil pair (+I / -I), the iron block and the field at infinity: 'static' (magnetostatics), 'settled' (constant
+    drives, steps far above the diffusion time) and 'eddy' (sine drives a quarter period apart, BDF2)."""
+    geometry = [GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': 2e-3, 'x1': x1, 'y1': 4e-3})
+                for name, (x0, x1) in _OPEN_SIDES.items()]
+    geometry.append(GeometrySpec('iron', 'rectangle', dict(zip(('x0', 'y0', 'x1', 'y1'), _OPEN_IRON))))
+    title = f'Transient magnetics: BEM exterior ({run})'
+    field = {'B_x': _OPEN_APPLIED[0], 'B_y': _OPEN_APPLIED[1]}
+    iron = [MaterialSpec('iron', properties={'mu_dc': _OPEN_IRON_MU, 'sigma_dc': _OPEN_IRON_SIGMA},
+                         selection=['iron'])]
+    linkages = [_scalar_value(f'lambda_{name}', f'{name}_flux_linkage') for name in _OPEN_SIDES]
+    if run == 'static':
+        iron[0].properties.pop('sigma_dc')
+        features = [FeatureSpec('open', 'bem_exterior', []), FeatureSpec('field', 'external_field', ['all'], field),
+                    *(FeatureSpec(name, 'coil', [name], {'current': sign * _OPEN_CURRENT, 'turns': _OPEN_TURNS})
+                      for name, sign in (('go', 1.0), ('ret', -1.0)))]
+        return ModelSpec(
+            title=title, domain=DomainSpec(size_x=_OPEN_WINDOW[0], size_y=_OPEN_WINDOW[1]), geometry=geometry,
+            materials=iron,
+            physics=[PhysicsSpec(_PHYSICS, MAGNETOSTATICS_TYPE_NAME, settings={'discretization': 'linear'},
+                                 features=features)],
+            meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_OPEN_ELEMENT)],
+            solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+            derived_values=[_scalar_value('W', 'energy'), *linkages])
+    step, steps = _OPEN_SETTLED if run == 'settled' else _OPEN_EDDY[:2]
+    drive = {'waveform': 'constant'} if run == 'settled' else {'waveform': 'sine', 'frequency': _OPEN_EDDY[2]}
+    shifted = drive if run == 'settled' else dict(drive, phase=90.0)
+    features = [FeatureSpec('open', 'bem_exterior', [], {'return_distance': _OPEN_RETURN}),
+                FeatureSpec('field', 'external_field', ['all'], dict(field, **shifted)),
+                FeatureSpec('block', 'solid_conductor', ['iron'], {'drive': 'voltage', 'voltage': 0.0, **drive}),
+                *(FeatureSpec(name, 'coil', [name], {'drive': 'current', 'current': _OPEN_CURRENT, 'direction': way,
+                                                     'turns': _OPEN_TURNS, **drive})
+                  for name, way in (('go', '+z'), ('ret', '-z')))]
+    return _spec(title, _OPEN_WINDOW, features, _OPEN_ELEMENT, iron, geometry,
+                 {'time_step': step, 'time_scheme': 'backward_euler' if run == 'settled' else 'bdf2'}, steps * step,
+                 derived_values=[_scalar_value('W', 'magnetic_energy'), *linkages, *_balance_values(),
+                                 _scalar_value('I_exterior', 'exterior_current'),
+                                 _scalar_value('I_block', 'block_current')])
+
+
+def _check_open(results_by_name):
+    """settled: magnetic_energy and both flux linkages (1 m thick) against magnetostatics' per metre. Its linkages count
+    along +z whatever the sign of the current, and its applied potential B_x y - B_y x is 0 in the window corner, the
+    transient type's in the window centre; without a net current the rest of A is 0 at infinity in both. eddy: the net
+    current through the exterior is that induced in the block; the energy balance of both transient runs."""
+    checks = SubChecks()
+    derived = {run: {name: float(value) for name, value in results.summary()['derived'].items()}
+               for run, results in results_by_name.items()}
+    centre = 0.5 * (_OPEN_APPLIED[0] * _OPEN_WINDOW[1] - _OPEN_APPLIED[1] * _OPEN_WINDOW[0])
+    static = derived['static']
+    checks.add_relative('static_W', derived['settled']['W'], static['W'], _OPEN_STATIC_TOLERANCE)
+    for side, sign in (('go', 1.0), ('ret', -1.0)):
+        checks.add_relative(f'static_lambda_{side}', derived['settled'][f'lambda_{side}'],
+                            sign * (static[f'lambda_{side}'] - _OPEN_TURNS * centre), _OPEN_STATIC_TOLERANCE)
+    eddy = derived['eddy']
+    checks.add_relative('net_current', eddy['I_exterior'], eddy['I_block'], _OPEN_CURRENT_TOLERANCE)
+    for run in ('settled', 'eddy'):
+        checks.add_error(f'{run}_energy_balance',
+                         abs(derived[run][_BALANCE_VALUE]) / abs(derived[run][_INPUT_VALUE]),
+                         _OPEN_BALANCE_TOLERANCE, input_energy=derived[run][_INPUT_VALUE],
+                         eddy_energy=derived[run][_EDDY_ENERGY_VALUE])
+    return checks.result()
+
+
 TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_transient_solid_conductor',
@@ -821,4 +901,18 @@ TRANSIENT_SELFTEST_CASES = (
                      f'x volume, tolerance {_SAT_TOLERANCE:g} (P1 exact for a uniform field, Newton to '
                      f'{_SAT_NEWTON:g}).'),
         specs=lambda: {run: _saturation_spec(run) for run in _SAT_RUNS}, check=_check_saturation),
+    SelfTestCase(
+        name='magnetic_transient_bem_exterior',
+        label='Magnetic fields transient: open space by boundary elements (against magnetostatics)',
+        description=(f'magnetic_fields_transient with bem_exterior on every face of a {_OPEN_WINDOW[0] * 1e3:g} x '
+                     f'{_OPEN_WINDOW[1] * 1e3:g} mm window ({_OPEN_ELEMENT * 1e3:g} mm triangles) and no air around: a '
+                     f'coil pair at +I / -I (one side on a face), a conducting iron block on a face (mu_dc '
+                     f'{_OPEN_IRON_MU:g}, a solid conductor of 0 V, connected at the return distance) and a uniform '
+                     f'field applied at infinity. Settled: constant drives, {_OPEN_SETTLED[1]} steps far above the '
+                     'diffusion time: magnetic_energy (outside included) and the flux linkages of both sides against '
+                     f'magnetostatics with linear elements on the same mesh ({_OPEN_STATIC_TOLERANCE:g}). Eddy: sine '
+                     f'drives, {_OPEN_EDDY[1]} BDF2 steps: exterior_current against the current induced in the block '
+                     f'({_OPEN_CURRENT_TOLERANCE:g}); energy_balance_error below {_OPEN_BALANCE_TOLERANCE:g} of '
+                     'input_energy in both runs.'),
+        specs=lambda: {run: _open_spec(run) for run in ('static', 'settled', 'eddy')}, check=_check_open),
 )
