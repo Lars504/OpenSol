@@ -150,6 +150,23 @@ MAGNETIC_H_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('sigma_dc_xx', 'Static conductivity (out of plane)', unit='S/m', cmap='cividis'),
 )}
 
+# magnetic_fields_h_ac: exp(+j omega t) peak phasors of the same element values; *_abs amplitudes, losses and w_mag time
+# averages (as MAGNETIC_AC_FIELD_INFOS).
+MAGNETIC_H_AC_FIELD_INFOS = {info.name: info for info in (
+    MAGNETIC_AC_FIELD_INFOS['B_abs'],
+    *(MAGNETIC_AC_FIELD_INFOS[f'B_{axis}_{part}'] for axis in ('x', 'y') for part in ('re', 'im')),
+    *_phasor_infos('H_x', 'Magnetic field x (axisymmetric: r)', 'A/m', 'axial_x'),
+    *_phasor_infos('H_y', 'Magnetic field y (axisymmetric: z)', 'A/m', 'axial_y'),
+    FieldInfo('J_abs', 'Current density amplitude (curl of H)', unit='A/m^2', cmap='inferno'),
+    *_phasor_infos('J_z', 'Current density z (curl of H; axisymmetric: phi)', 'A/m^2', 'polar_z'),
+    *_phasor_infos('E_z', 'Electric field z (axisymmetric: phi; air resistivity outside conductors)', 'V/m', 'polar_z'),
+    FieldInfo('q_loss', 'Loss density (time average)', unit='W/m^3', cmap='inferno'),
+    FieldInfo('w_mag', 'Magnetic energy density (time average)', unit='J/m^3', cmap='magma'),
+    MAGNETIC_H_FIELD_INFOS['mu_dc_xx'],
+    MAGNETIC_H_FIELD_INFOS['mu_dc_yy'],
+    MAGNETIC_H_FIELD_INFOS['sigma_dc_xx'],
+)}
+
 
 class MagneticRenderer(PhysicsRenderer):
     """Window-shaped float32 fields of a MagneticPhysics: A, B, H, w_mag, current densities and the permeabilities

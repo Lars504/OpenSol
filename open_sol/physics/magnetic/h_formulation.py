@@ -298,6 +298,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
     type_label = 'magnetic_fields_h_transient'
     material_schema = dict(MAGNETIC_AC_SCHEMA)
     remanence_arrays = REMANENCE_ARRAYS
+    probe_components = H_PROBE_COMPONENTS
 
     THROUGH_BODIES_REMEDY = ('Give each of them its own conductor feature with current 0 (one body may go without; '
                              'off the window edge; the domains of one feature are in parallel), or draw one body per '
@@ -816,9 +817,9 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         return conductor
 
     def add_probe_at(self, point, component='B_abs', name=None) -> FieldProbe:
-        """Record an H_PROBE_COMPONENTS element value at (x, y) [m] after every step."""
-        if component not in H_PROBE_COMPONENTS:
-            raise ValueError(f'{self.type_label} probe component must be one of {H_PROBE_COMPONENTS}, got '
+        """Record a probe_components element value at (x, y) [m] after every step."""
+        if component not in self.probe_components:
+            raise ValueError(f'{self.type_label} probe component must be one of {self.probe_components}, got '
                              f'{component!r}')
         location = self.domain.located(np.asarray(point, dtype=np.float64).reshape(-1)[:2].reshape(1, 2)).location
         element = int(location.element[0])

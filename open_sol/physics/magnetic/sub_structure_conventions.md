@@ -16,7 +16,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `add_h_bh_curves`, `h_saturable_fraction` and the magnet ones, `H_MAGNET_SETTINGS`, `H_REMANENCE_HELP`, `h_magnet_*`,
   are public for the 3D type), then magnetic_fields_h_transient_3d
   (`definition_h3d.py`, tetrahedra; the magnetostatics_3d mu_dc, J_s and bh_curve and AC 3D sigma_dc Params, the
-  `INFINITE_ELEMENTS_H_3D` feature of `infinite_elements.py`), then
+  `INFINITE_ELEMENTS_H_3D` feature of `infinite_elements.py`), then magnetic_fields_h_ac (`definition_h_ac.py`,
+  triangles; the 2D H rules and callbacks of `definition_h`), then
   magnetostrictive_vibration
   (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params), then
   magnetostrictive_vibration_3d (`definition_vibration3d.py`, tetrahedra; the 2D type's settings, materials and
@@ -284,7 +285,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   0 in an infinite-element layer AND beyond it, while the shared `_apply` only drops the layer selection from the valid
   stress items: `h_formulation.refuse_hidden_surfaces` raises for a recorder surface reading a hidden element (a body
   beyond the layer), in `add_step_recorder` and in `_bind_infinite` (either may come first). A new reader of the H
-  element fields beside the layer needs the same rule.
+  element fields beside the layer needs the same rule (magnetic_fields_h_ac: `check_stress_surface`, called by the
+  feature's own apply, since a ForceTotal is no step recorder).
 - Transient rotors: `rotor_frame()` of both transient solvers (2D: window elements with centroid inside the band's
   r_inner, turned by band.theta about its centre; 3D: the sliding mask, `SlidingInterface3D.to_lab`). A body whose
   stress items are all rotor elements is turned to the lab; all outside (stator, or the 2D band annulus, whose fields
@@ -2107,6 +2109,24 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   fetches them per evaluation, never keeps them). A new element-field pass must keep B / H there the physical step
   values (0 only where `_hidden_positions` / `_hidden`).
 
+## magnetic_fields_h_ac (MagneticHACFEMPhysics, `h_harmonic.py`, `definition_h_ac.py`; the 2D H formulation at one frequency)
+- A type beside the transient one, as magnetic_fields_ac beside magnetic_fields_transient (frequency a setting,
+  stationary study, own fields and scalars, sweeps by a parameter: `set_frequency`). It SUBCLASSES
+  MagneticHTransientFEMPhysics for the geometry, features, `_build`, `_solve`, `_responses` and replaces the stepping: a
+  change of the 2D transient's `_build`, `_bind_*`, `_weight`, `_curl_outer` or `_magnetisation` reaches both; a new
+  attribute of the transient's `_rest` or `solution_state` that `_build` reads must be set in the AC `_rest` too.
+- Phasors exp(+j omega t), peak, as magnetic_fields_ac; q_loss, w_mag, energy and losses are time averages. The
+  residual and its signs (lift, cut load, multipliers, voltage) are in the module header; `power_balance_error` is
+  an algebraic identity of them (round-off): it finds a term missing on one side, not a discretisation error.
+- Applied field with a phase per component: `_superpose` runs the transient's real binds once per part of constant
+  direction and adds what is linear in the field. A new array of `_bind_held` / `_bind_cut_drive` that is linear in the
+  applied field must join its name lists, else the last part alone is kept (`_lift_energy`, quadratic, is not read).
+- One factor of a badly scaled operator (rho_air / |K| over omega mu0): solves repeat on the residual, at least twice;
+  a loose residual alone does not show an error of the curl-free part of h.
+- No linear phasor: saturation, ja_ms, remanence are refused by `nonlinear_materials` (validation and `_create`,
+  overridable: linear at mu_dc), array-wise by `_refuse_nonlinear_arrays` for scripts; superconductors and B-H curves
+  raise. No external circuit and no heat coupling (`take_loss_power` None).
+
 ## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
 - No NedelecMagnetics3D, no MirrorTotals: it shares `h_common.HTransientBase` with the 2D H solver (step driver,
   held values and drawn currents, the Kim J_c lag, saturable history, probes, counters) and `NewtonExits`, imports
@@ -2427,6 +2447,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `magnetic_h_hysteresis_loop` (scripted, 8 triangles, H held on every face): B(H), int H dB and the loop area against
   a midpoint integration of the scalar law written in the test, a step repeated after a restore, and the vector law
   alone in a rotating field against the B-driven `vector_hysteresis` (no solver run covers a rotating field).
+- `selftests_h_ac.py` (definition_h_ac), one scripted case: a periodic slab row (cut drive, phase, `set_frequency`), a
+  round wire's resistance, the wire in a rotating field beside an infinite-element layer (lift, complex magnetisation).
 - `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks

@@ -529,6 +529,33 @@ def _driven(vctx, physics_spec) -> list:
                  or plain_number(feature.params.get('current', 0.0), vctx.parameters) != 0.0)]
 
 
+def h_transport_issues(vctx, physics_spec, path) -> list:
+    """Transport currents (_driven) of a 2D H type: errors beside a face feature on a face that is no mirror plane
+    (magnetic_insulation: the build's overridable refusal; none beside infinite elements: no held line field there)
+    and between two mirror planes on one axis."""
+    driven = _driven(vctx, physics_spec)
+    if not driven:
+        return []
+    issues, mirrors = [], mirror_faces(vctx.spec, physics_spec.name)
+    # beside infinite elements no face holds the conductors' line field (the layer carries it)
+    held_faces = () if has_infinite_elements(physics_spec) else _FACE_FEATURES - {'symmetry'}
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, held_faces):
+        faces = [face for face in _OUTER_FACES if face in entities and face not in mirrors]
+        if faces:
+            path_of = feature_path(physics_spec, feature)
+            text = (f"conductor '{driven[0]}' carries a transport current: every outer face that is no mirror "
+                    f"plane must hold the applied field, but this {feature.type} sets {', '.join(faces)} (remove "
+                    'it; keep the outer faces well away from the conductors)')
+            issues.extend(build_refusal_issues(vctx.spec, path_of, text) if feature.type == 'magnetic_insulation'
+                          else [Issue('error', path_of, text)])
+    for pair in (('x_lo', 'x_hi'), ('y_lo', 'y_hi')):
+        if all(face in mirrors for face in pair):
+            issues.append(Issue('error', path, f"conductor '{driven[0]}' carries a transport current between the "
+                                               f'mirror planes {pair[0]} and {pair[1]}: its images would form an '
+                                               'infinite row; keep at most one mirror plane per axis'))
+    return issues
+
+
 _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfect_magnetic_conductor (even image) '
                   'feature there to choose the image parity explicitly')
 
@@ -550,7 +577,6 @@ def _validate_h(vctx, physics_spec, settings_values):
     issues.extend(h_magnet_issues(vctx, physics_spec, MAGNETIC_H_TYPE_NAME, REMANENCE_ARRAYS, settings_values))
     issues.extend(h_hysteresis_issues(vctx, physics_spec, MAGNETIC_H_TYPE_NAME, REMANENCE_ARRAYS, settings_values))
     issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, axisymmetric, choose_text=_CHOOSE_PARITY))
-    mirrors = mirror_faces(vctx.spec, physics_spec.name)
     if axisymmetric:
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, MAGNETIC_H_TYPE_NAME, axis_severity='error',
                                           axis_consequence='its edges stay natural (the r weight removes the boundary '
@@ -559,24 +585,7 @@ def _validate_h(vctx, physics_spec, settings_values):
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
                                            'most one per physics'))
-    driven = _driven(vctx, physics_spec)
-    if driven:
-        # beside infinite elements no face holds the conductors' line field (the layer carries it)
-        held_faces = () if has_infinite_elements(physics_spec) else _FACE_FEATURES - {'symmetry'}
-        for feature, entities in enabled_feature_entities(vctx, physics_spec, held_faces):
-            faces = [face for face in _OUTER_FACES if face in entities and face not in mirrors]
-            if faces:
-                path_of = feature_path(physics_spec, feature)
-                text = (f"conductor '{driven[0]}' carries a transport current: every outer face that is no mirror "
-                        f"plane must hold the applied field, but this {feature.type} sets {', '.join(faces)} (remove "
-                        'it; keep the outer faces well away from the conductors)')
-                issues.extend(build_refusal_issues(vctx.spec, path_of, text) if feature.type == 'magnetic_insulation'
-                              else [Issue('error', path_of, text)])
-        for pair in (('x_lo', 'x_hi'), ('y_lo', 'y_hi')):
-            if all(face in mirrors for face in pair):
-                issues.append(Issue('error', path, f"conductor '{driven[0]}' carries a transport current between the "
-                                                   f'mirror planes {pair[0]} and {pair[1]}: its images would form an '
-                                                   'infinite row; keep at most one mirror plane per axis'))
+    issues.extend(h_transport_issues(vctx, physics_spec, path))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_H_TYPE_NAME} assembles on the host with scipy: pip install '
                                            'scipy'))
