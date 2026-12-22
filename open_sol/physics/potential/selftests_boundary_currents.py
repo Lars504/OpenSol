@@ -10,15 +10,17 @@ the loss (J^2 + 4 J^2) L A / 2 Re(1 / Y) / 2 equals Re S. A volume source q besi
 matrix Y A / L with the source off. Transient: C dV/dt + G V = J A s(t) stepped by the solver's scheme on the run's own
 times (exact: V is linear in x), backward Euler with an ideal-edged PULSE on planar triangles (its numerical
 dissipation sum C (V_n+1 - V_n)^2 / 2), BDF2 on tetrahedra, and the stationary start V = J L / sigma, which must stay
-flat, on axisymmetric triangles. V lies in the element space in every run, so the checks are round-off tight
-(uncalibrated: _EXACT of selftests_ac / selftests_transient). Specs built fresh, cpu backend; registered by
+flat, on axisymmetric triangles. The same sheet in electric_currents (DC):
+the ground current. V lies in the element space in every run, so the checks are round-off tight (uncalibrated: _EXACT of
+selftests_ac / selftests_transient). Specs built fresh, cpu backend; registered by
 definition_ac and definition_transient."""
 import math
 
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, float32_value
-from ...model.spec import FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
 from .selftests_ac import _EXACT, _PHYSICS, _admittivity, _derived, _ground_current, _matrix_feature, _spec, _terminal
 from .selftests_transient import _EXACT as _TRANSIENT_EXACT
 from .selftests_transient import _derived as _transient_derived
@@ -222,6 +224,51 @@ def _check_time(results_by_name):
     return checks.result(relaxation_time=_tau())
 
 
+# ---- currents_dc_outline_symmetry ----
+_OUTLINE_TOLERANCE = 1e-9
+
+
+def _outline_specs():
+    specs = {}
+    for name, three_d in (('triangles', False), ('tetrahedra', True)):
+        depth = {'z0': 0.0, 'z1': _WIDTH} if three_d else {}
+        sides = ['y_lo', 'y_hi', *(('z_lo', 'z_hi') if three_d else ())]
+        specs[name] = ModelSpec(
+            title=f'Self-test: DC current density on an outline between symmetry planes ({name})',
+            domain=DomainSpec(size_x=_LENGTH, size_y=_WIDTH, **({'size_z': _WIDTH} if three_d else {})),
+            geometry=[GeometrySpec('half', 'box' if three_d else 'rectangle', {
+                'x0': 0.0, 'x1': 0.5 * _LENGTH, 'y0': 0.0, 'y1': _WIDTH, **depth})],
+            materials=[MaterialSpec('metal', properties={'sigma_dc': _SIGMA}, selection=['all'])],
+            physics=[PhysicsSpec('electric_currents', 'electric_currents', features=[
+                FeatureSpec(_FEED, 'current_density', ['half'], {'current_density': _DENSITY}),
+                FeatureSpec('ground', 'voltage', ['x_hi'], {'voltage': 0.0}),
+                FeatureSpec('mirrors', 'symmetry', sides)])],
+            meshes=[_mesh(three_d)], solver_defaults=SolverDefaultsSpec(backend='cpu'),
+            study=StudySpec(type=STATIONARY_STUDY))
+    return specs
+
+
+def _check_outline(results_by_name):
+    """The outline feeds at x = 0 and x = L / 2 only: -I(ground) = 2 J A x 2 per plane."""
+    checks = SubChecks()
+    for name, results in results_by_name.items():
+        area = 16.0 * _WIDTH ** 2 if name == 'tetrahedra' else 4.0 * _WIDTH
+        checks.add_relative(f'{name}_ground_current', -float(results.result('electric_currents', 'ground')['current']),
+                            2.0 * _DENSITY * area, _OUTLINE_TOLERANCE)
+    return checks.result()
+
+
+BOUNDARY_CURRENT_DC_SELFTEST_CASES = (
+    SelfTestCase(
+        name='currents_dc_outline_symmetry',
+        label='Electric currents: current density on an object outline that ends on symmetry planes',
+        description=('electric_currents on triangles and tetrahedra: current_density on the outline of an object that '
+                     'spans the window between symmetry planes. The parts of the outline in the planes carry nothing '
+                     '(the object continues there): the ground takes the current of the two other sides, '
+                     f'within {_OUTLINE_TOLERANCE:g}. The rule is shared with surface_charge and the heat '
+                     'flux (definition_helpers.make_apply_inward_flux).'),
+        specs=_outline_specs, check=_check_outline),
+)
 BOUNDARY_CURRENT_AC_SELFTEST_CASES = (
     SelfTestCase(
         name='currents_ac_boundary_current',

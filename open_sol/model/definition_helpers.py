@@ -1173,7 +1173,8 @@ def make_apply_inward_flux(param_name):
     length / cell area (with solver_defaults.conformal_boundaries the drawn outline length of each cut cell). A
     time_dependent value of t is re-set per step (ctx.follow_time: face values in place, perimeters by the change).
     On a triangle mesh the object outlines carry the flux as an edge (line) source (solver.add_edge_flux), on a
-    tetrahedron mesh the object interfaces as a face (sheet) source (solver.add_surface_flux)."""
+    tetrahedron mesh the object interfaces as a face (sheet) source (solver.add_surface_flux); on a mirror plane of the
+    model an outline carries nothing (rectangular cells: on no window side)."""
     def apply_inward_flux(ctx, solver, feature_spec, values, selection):
         faces = list(selection.outer_faces)
         if ctx.domain.grid_kind in FREE_MESH_KINDS:
@@ -1203,7 +1204,19 @@ def make_apply_inward_flux(param_name):
 
 def _apply_inward_flux_elements(ctx, solver, feature_spec, value, selection):
     """Triangle / tetrahedron-mesh inward flux: Neumann on the window faces, an edge / face source on the object
-    outlines / interfaces (both re-set per step for a value of t)."""
+    outlines / interfaces (both re-set per step for a value of t), without their facets on model mirror planes: the
+    object continues there."""
+    def outline_facets():
+        facets_of = ctx.boundary_faces if tetrahedra else ctx.boundary_edges
+        facets = facets_of(selection.objects)
+        planes = list(mirror_faces(ctx.spec))
+        if planes:
+            facets = np.setdiff1d(facets, facets_of(planes))
+        if not len(facets):
+            raise ValueError(f"feature '{feature_spec.name}': the outline of {', '.join(selection.objects)} lies on "
+                             'mirror planes of the model only, where the object continues: no flux enters there')
+        return facets
+
     handle = []   # the outline condition, made at the first value
     tetrahedra = ctx.domain.grid_kind == TETRAHEDRON_MESH
 
@@ -1215,9 +1228,9 @@ def _apply_inward_flux_elements(ctx, solver, feature_spec, value, selection):
         if handle:
             (solver.set_surface_flux if tetrahedra else solver.set_edge_flux)(handle[0], inward_flux)
         elif tetrahedra:
-            handle.append(solver.add_surface_flux(ctx.boundary_faces(selection.objects), inward_flux))
+            handle.append(solver.add_surface_flux(outline_facets(), inward_flux))
         else:
-            handle.append(solver.add_edge_flux(ctx.boundary_edges(selection.objects), inward_flux))
+            handle.append(solver.add_edge_flux(outline_facets(), inward_flux))
 
     ctx.follow_time(value, set_inward_flux, solver, f"feature '{feature_spec.name}' inward flux")
     return None

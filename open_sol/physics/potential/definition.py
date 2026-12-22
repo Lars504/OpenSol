@@ -1947,6 +1947,7 @@ def _selftest_cases():
     from .selftests_bem import BEM_EXTERIOR_SELFTEST_CASES
     from .selftests_breakdown import BREAKDOWN_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_SELFTEST_CASES
+    from .selftests_boundary_currents import BOUNDARY_CURRENT_DC_SELFTEST_CASES
     from .selftests_coordinates import COORDINATE_SELFTEST_CASES
     from .selftests_electrolyte import ELECTROLYTE_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
@@ -1962,7 +1963,8 @@ def _selftest_cases():
             + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES
             + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES
             + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES
-            + CURRENT_SHELL_SELFTEST_CASES + FIELD_LAW_SELFTEST_CASES + BEM_EXTERIOR_SELFTEST_CASES)
+            + CURRENT_SHELL_SELFTEST_CASES + FIELD_LAW_SELFTEST_CASES + BEM_EXTERIOR_SELFTEST_CASES
+            + BOUNDARY_CURRENT_DC_SELFTEST_CASES)
 
 
 def register(registry):
