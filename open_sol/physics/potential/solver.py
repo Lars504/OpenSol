@@ -111,6 +111,26 @@ NEWTON_MAX_STEP = 4.0
 
 REMEDY_TEXT = 'Add a voltage or terminal feature touching every conducting region.'
 RENDERERS = {'currents': CurrentsRenderer, 'electrostatics': ElectrostaticsRenderer}
+
+
+class LazyState(dict):
+    """A solver's state() whose entries `computed` ({name: callable}) are made on first read (E_abs: most readers of
+    the state never ask for it); `in` answers for them, iteration does not list them."""
+
+    def __init__(self, fields, **computed):
+        super().__init__(fields)
+        self._computed = computed
+
+    def __contains__(self, name) -> bool:
+        return super().__contains__(name) or name in self._computed
+
+    def __missing__(self, name):
+        if name not in self._computed:
+            raise KeyError(name)
+        self[name] = value = self._computed[name]()
+        return value
+
+
 TERMINAL_WAVEFORMS = ('none', 'ricker', 'gaussian', 'cw')   # 'none' = held at the voltage (the DC part)
 _DRIVEN_QUANTITIES = 5   # V, E_x, E_y, flux_x, flux_y per basis solution
 
@@ -559,7 +579,11 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             state['rho_ion'] = fields.rho_ion
         if self.motional is not None:
             state.update(self.motional.state())
-        return state
+        return LazyState(state, E_abs=self._field_magnitude)
+
+    def _field_magnitude(self):
+        """|E| per cell (a new array)."""
+        return self.xp.hypot(self.fields.E_x, self.fields.E_y)
 
     def inject_source(self, name: str, array) -> None:
         if name == MOTIONAL_DRIVE_SLOT and self.motional is not None:

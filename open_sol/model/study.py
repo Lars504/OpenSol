@@ -1169,10 +1169,11 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
                      label='Stationary study', inputs=(), log_solves=True):
     """Fixed point at t = 0 of the named physics and the couplings among them (runner prepared): Gauss-Seidel sweeps
     of the loop physics (loop-back transfers relaxed, or Anderson-mixed between sweeps with anderson_depth > 0) until
-    their primary fields change by <= tolerance, max_iterations
-    or a change that stops decreasing (a non-finite change raises), then one sweep of the sinks (fed by the loop) -> {status, iterations, relative_change,
-    fixed_point}; fixed_point = {converged, iterations, relative_change, tolerance}, None without a loop. inputs:
-    physics held fixed (not stepped) whose couplings into the named physics apply before every sweep (feedback);
+    their primary fields change by <= tolerance (and no relaxed / mixed material value is far from the one its state
+    asks for: _worst_mismatch), max_iterations or a change that stops decreasing (a non-finite change
+    raises), then one sweep of the sinks (fed by the loop) -> {status, iterations, relative_change, fixed_point};
+    fixed_point = {converged, iterations, relative_change, tolerance}, None without a loop. inputs: physics held fixed
+    (not stepped) whose couplings into the named physics apply before every sweep (feedback);
     log_solves False skips the solve_summary lines (repeated solves of a coupled wavelength scan)."""
     runner = session.runner
     subset = frozenset(physics_names)
@@ -1215,6 +1216,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
     first_change = math.nan   # relative change of iteration 1: start of the convergence scale
     loop_gain = math.nan   # ratio of the last two relative changes
     growing = 0            # successive iterations whose relative change did not decrease
+    unsettled = None       # _Mismatch of a material value that keeps an iteration within tolerance from converging
     status = 'completed'
     # the loop fills [0, loop_share] of the fraction, the single sink pass the rest; the fraction never decreases
     loop_share = len(loop) / (len(loop) + len(sinks)) if loop else 0.0
@@ -1246,7 +1248,8 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
             relative_change = convergence.relative_change() / (change_scale if iteration >= 3 else 1.0)
             loop_gain = relative_change / max(previous_change, _CONVERGENCE_FLOOR)
             # from iteration 4 on both changes carry the same 1/w scaling (and the cold first change is past)
-            growing = growing + 1 if iteration >= 4 and relative_change >= previous_change else 0
+            growing = (growing + 1 if iteration >= 4 and relative_change >= previous_change
+                       and relative_change > tolerance else 0)
             if iteration == 1:
                 first_change = relative_change
             iteration_record(iteration_stream, iteration, relative_change)
@@ -1259,7 +1262,12 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
                 raise RuntimeError(f'{label}: the coupling loop fields became non-finite (NaN / inf) in iteration '
                                    f'{iteration}; check the source power and the material data, or damp the loop '
                                    'with relaxation < 1')
-            if (relative_change <= tolerance and iteration >= min_iterations) or growing >= _GROWTH_STOP_ITERATIONS:
+            unsettled = None
+            if relative_change <= tolerance and iteration >= min_iterations:
+                unsettled = _worst_mismatch(loop_schedule, mixer, runner.physics, tolerance)
+                if unsettled is None:
+                    break
+            if growing >= _GROWTH_STOP_ITERATIONS:
                 break
         if sinks:
             control.checkpoint(service)
@@ -1276,7 +1284,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
         status = 'cancelled'
     fixed_point = None
     # the loop's own stop rule: a loop-back sweep 1 sees stale slots, so its (small) change alone is no convergence
-    converged = relative_change <= tolerance and iteration >= min_iterations
+    converged = relative_change <= tolerance and iteration >= min_iterations and unsettled is None
     if convergence is not None:   # a cancelled loop counts as not converged unless it had already converged
         fixed_point = {'converged': converged, 'iterations': iteration,
                        'relative_change': relative_change, 'tolerance': tolerance}
@@ -1290,6 +1298,14 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
                                      f'{relative_change:.2e} > tolerance {tolerance:.2e}, |loop gain| ~ '
                                      f'{loop_gain:.2f} >= 1): lower the power, or set relaxation < 1 for an '
                                      'oscillating loop; a tolerance below the float32 noise floor stalls too'))
+        elif unsettled is not None:
+            emit(LogEvent('warning', f"{label} did not converge in {iteration} iterations: the fields change by only "
+                                     f"{relative_change:.2e}, but the value of '{unsettled.name}' they were solved "
+                                     f'with is up to {unsettled.applied:.3g} where the solved fields ask for up to '
+                                     f'{unsettled.asked:.3g} (relative difference {unsettled.relative:.2g}). The '
+                                     'result does not satisfy the model; this damped loop only works for a weak '
+                                     'dependence. Raise max_iterations or relaxation; a sigma_dc or eps_dc written '
+                                     'with E_abs on triangles or tetrahedra is solved without this loop'))
         elif relative_change <= tolerance:   # max_iterations below min_iterations
             emit(LogEvent('warning', f'{label} stopped after {iteration} iteration(s): a loop-back coupling needs at '
                                      f'least {min_iterations} before its relative change means convergence; raise '
@@ -2949,6 +2965,50 @@ def _wrap_loop_back(schedule, order, wrap):
     return wrapped
 
 
+# largest relative difference between the material value a converged sweep was solved with and the one its fields ask
+# for (at least 10 tolerances): a converged loop has ~ tolerance x the sensitivity of the value, a false one ~1
+_MISMATCH_LIMIT = 0.1
+
+
+class _Mismatch(NamedTuple):
+    """A material value far from what the state asks for: its name, the largest magnitudes applied and asked for, the
+    largest difference over the larger of them."""
+    name: str
+    applied: float
+    asked: float
+    relative: float
+
+
+def _worst_mismatch(schedule, mixer, physics_by_name, tolerance):
+    """_Mismatch of the relaxed / mixed loop-back material value (parts with judged_at_convergence) that differs most
+    from the one the solved fields ask for, None when all are within max(_MISMATCH_LIMIT, 10 tolerance). Such a value
+    can be wrong by decades while the primary fields no longer move (a layer made far too conductive carries no
+    voltage: V does not depend on it), which their relative change cannot show. Source slots act linearly on the
+    fields, so the change shows them; without relaxation or mixing the asked value itself is injected. Costs one
+    evaluation of the values, at a sweep within tolerance only."""
+    worst = None
+    for coupling in (coupling for couplings in schedule for coupling in couplings):
+        if not isinstance(coupling, (_RelaxedTransfer, _MixedTransfer)):
+            continue
+        for part, asked, applied, scale in coupling.compared_values(physics_by_name):
+            xp = array_module_of(asked)
+            difference, size_applied, size_asked = xp.abs(asked - applied), xp.abs(applied), xp.abs(asked)
+            mask = getattr(part, 'mask', None)
+            if mask is not None:
+                mask = xp.broadcast_to(to_host(mask) if xp is np else xp.asarray(mask), difference.shape)
+                difference, size_applied, size_asked = (xp.where(mask, values, 0.0) for values in (
+                    difference, size_applied, size_asked))
+            largest, size_applied, size_asked = (float(xp.max(values)) for values in (
+                difference, size_applied, size_asked))
+            size = max(size_applied, size_asked)
+            relative = scale * largest / size if size > 0.0 else 0.0
+            if not math.isfinite(relative):
+                relative = math.inf
+            if worst is None or relative > worst.relative:
+                worst = _Mismatch(getattr(part, 'name', '') or type(part).__name__, size_applied, size_asked, relative)
+    return worst if worst is not None and worst.relative > max(_MISMATCH_LIMIT, 10.0 * tolerance) else None
+
+
 def _relax_in_place_host(value, relaxation, previous):
     previous += relaxation * (value - previous)
     return previous
@@ -2987,6 +3047,15 @@ class _RelaxedTransfer:
                 self._previous[part] = value = previous + self._relaxation * (value - previous)
             part.write(physics_by_name, value)
 
+    def compared_values(self, physics_by_name):
+        """Yield (part, value asked for by the present fields, injected value, factor) of the material values: the last
+        sweep was solved with the value before the injection, factor = 1 / |1 - relaxation| times as far off."""
+        for part, previous in self._previous.items():
+            if getattr(part, 'judged_at_convergence', False):
+                value = part.transfer_value(physics_by_name)
+                xp = array_module_of(previous)
+                yield part, xp.asarray(value), xp.asarray(previous), 1.0 / abs(1.0 - self._relaxation)
+
 
 class _MixedTransfer:
     """Stationary loop-back coupling under Anderson mixing: injects each part's new value at once (physics later in
@@ -3004,6 +3073,14 @@ class _MixedTransfer:
                 continue
             self._mixer.record(part, value)
             part.write(physics_by_name, value)
+
+    def compared_values(self, physics_by_name):
+        """_RelaxedTransfer.compared_values: the new value of the last sweep against the mixed one it started from."""
+        for part in self._parts:
+            if getattr(part, 'judged_at_convergence', False):
+                pair = self._mixer.compared(part)
+                if pair is not None:
+                    yield (part, *pair, 1.0)
 
 
 class _LoopBackMixer:
@@ -3028,6 +3105,16 @@ class _LoopBackMixer:
                 if np.iscomplexobj(array) else array.astype(np.float64).ravel())
         module = array_module_of(value) if hasattr(value, 'shape') else None
         self._pending[part] = (flat, (array.shape, array.dtype, module))
+
+    def compared(self, part):
+        """(new value of the last sweep, value that sweep was solved with) of a part, host float64 in the value's shape;
+        None before both exist."""
+        if part not in self._pending or part not in self._current:
+            return None
+        flat, (shape, dtype, _) = self._pending[part]
+        if flat.size != self._current[part].size or np.issubdtype(dtype, np.complexfloating):
+            return None
+        return flat.reshape(shape), self._current[part].reshape(shape)
 
     def mix(self, physics_by_name):
         """Re-inject every part recorded in the last sweep with the mixed iterate the next sweep starts from."""

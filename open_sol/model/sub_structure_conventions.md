@@ -513,7 +513,10 @@ templates, describe. Current state, no changelog.
   rules in its docstring and the fixed-point param helps): with a loop-back coupling the loop never converges in
   sweep 1 (`_has_loop_back`: that sweep solved with slots from before the solve, so a stale fixed point showed a
   change of ~0: slug_flow_graetz returned the previous value's T every second sweep value); a non-finite change raises
-  (NaN compares False and would run all max_iterations). Warm starts: `solver_hooks.WarmStartSolver`.
+  (NaN compares False and would run all max_iterations). Warm starts: `solver_hooks.WarmStartSolver`. A sweep within
+  tolerance ends the loop only if no relaxed / mixed material value (`judged_at_convergence`) is far from the one its
+  fields ask for (`_worst_mismatch`): a value wrong by decades can leave the primary fields unchanged. A new kind of
+  loop-back update whose target can become insensitive to it must set that flag.
 - Reused sweep builds (`SweepSpec.reuse_build`, `sweep_reuse.py`): `reuse_issues` lists what refuses it (validate
   `_check_sweep` reports them at their node paths, `_run_sweep` fails a refused spec through `_fail_sweep_setup`);
   what follows the sweep is a `Param.follows_parameters` feature value / physics setting of parameters only, or a
@@ -724,8 +727,10 @@ templates, describe. Current state, no changelog.
   `harmonic_frequency_items` (fem.harmonic systems on triangles), `coupling_target` / `material_follows_state`
   (re-solves on change, counted 'bounded'), `TimeContext.static_solves` (stationary fixed point: the loop graph of
   `fixed_point_physics` holds the couplings and the state-dependent material values, a value reading a physics'
-  field feeding every physics as study._stationary_roles' DynamicMaterialUpdate). Items counted from another module's code (those helpers from fem.dofs /
-  elements / assembly / harmonic, `snapshot_read_items` from fem.sampling's PointLocator) change with that code.
+  field feeding every physics as study._stationary_roles' DynamicMaterialUpdate; a field law, `field_laws.py`, only
+  its own physics and never through its own field). Items counted from another module's code (those
+  helpers from fem.dofs / elements / assembly / harmonic, `snapshot_read_items` from fem.sampling's PointLocator)
+  change with that code.
   `estimate_overheads` (build and output) stays outside estimate_time, so time_check and study totals never include
   it; calibrate its guesses from the selftest time split. Its output part also prices every run's post-study
   results (`definition_resonance.resonance_fit_items`: one resonance fit per monitor and run, also for reused builds,

@@ -16,6 +16,7 @@ from ..core.time_profile import load_profile, profile_from_dict, profile_path, w
 from . import meshing
 from .definition_helpers import dynamic_material_values
 from .expressions import referenced_names
+from .field_laws import field_law
 from .geometry import (bounding_box, domain_entities, domain_extent, domain_size_z, expand_entities, resolve_geometry,
                        z_extent)
 from .schema import (FREE_MESH_KINDS, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY,
@@ -788,8 +789,9 @@ def build_time_text(build_estimate, stage_seconds, domain_owners) -> str:
 def fixed_point_physics(spec, registry) -> set:
     """Names of the physics a coupled fixed point re-solves: those on a cycle of enabled couplings (source -> target, a
     self-coupling and a type that reads its target, CouplingType.reads_target, included) or of state-dependent material
-    values (a physics whose field a value reads -> every physics: study._stationary_roles' DynamicMaterialUpdate) and
-    those downstream of one; every other physics converges in one pass."""
+    values (a physics whose field a value reads -> every physics: study._stationary_roles' DynamicMaterialUpdate; a
+    field law its physics solves itself: the other fields it reads -> that physics, model.field_laws) and those
+    downstream of one; every other physics converges in one pass."""
     targets = {}
     for coupling in spec.couplings:
         if coupling.enabled:
@@ -797,8 +799,8 @@ def fixed_point_physics(spec, registry) -> set:
             if getattr(_coupling_type(registry, coupling.type), 'reads_target', False):
                 targets.setdefault(coupling.target, set()).add(coupling.target)
     every_physics = {physics_spec.name for physics_spec in spec.physics}
-    for source in _material_state_sources(spec, registry):
-        targets.setdefault(source, set()).update(every_physics)
+    for source, written in _material_state_targets(spec, registry):
+        targets.setdefault(source, set()).update(every_physics if written is None else (written,))
 
     def downstream(start):
         reached, pending = set(), list(targets.get(start, ()))
@@ -814,15 +816,19 @@ def fixed_point_physics(spec, registry) -> set:
     return on_cycle | {target for name in on_cycle for target in reach[name]}
 
 
-def _material_state_sources(spec, registry) -> set:
-    """Physics whose state field a material value reads (definition_helpers.dynamic_material_values; time t alone
-    reads none)."""
+def _material_state_targets(spec, registry):
+    """Yield (physics whose state field a material value reads, physics it is written for: None = every one)
+    (definition_helpers.dynamic_material_values; time t alone reads none)."""
     field_physics = state_field_names(spec, registry)
-    sources = set()
     for material, name in dynamic_material_values(spec, registry):
-        sources.update(field_physics[field][0] for field in referenced_names(material.properties[name])
-                       if field in field_physics)
-    return sources
+        law = field_law(spec, registry, material, name)
+        if law is not None and law.solved:
+            for field in law.state_names:
+                yield field_physics[field][0], law.physics
+            continue
+        for field in referenced_names(material.properties[name]):
+            if field in field_physics:
+                yield field_physics[field][0], None
 
 
 def _coupling_type(registry, name):

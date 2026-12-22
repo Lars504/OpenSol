@@ -91,8 +91,22 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `PotentialPhysics._re_solve` / `_step_superposed` (nonlinear electrolyte: damped Newton; coefficient following a
   state: re-assembly; coupled source only: re-solve on the same matrix; driven terminals: basis solves, superposed per
   step; non-voltage drives: one unit solve each per operator change + two held solves per change; on element meshes
-  none, the electrode is tied: `definition_terminals.drive_solve_text`). A change of those branches changes the
-  repeat text; optimization studies declare no method yet.
+  none, the electrode is tied: `definition_terminals.drive_solve_text`; a field law: Newton). A change of those
+  branches changes the repeat text; optimization studies declare no method yet.
+- Field laws (sigma_dc(|E|) of electric_currents, eps_dc(|E|) of electrostatics on triangles / tetrahedra): solved
+  inside the solver by `field_law_newton.FieldLawNewton` (method and argument in its header), never by the study loop.
+  `model.field_laws` is the one rule for what is taken over (a value of the own `E_abs`; not on rectangular cells,
+  beside component properties, another physics reading the property, infinite elements, Seebeck, motional or
+  piezoresistive couplings: those stay in the outer loop, with a validation warning). `field_law.FieldLaw` /
+  `FieldLaws` know no mesh or solver and serve any solver with one |E| per element.
+  - One c per element at its rms |E|: operator, J, q_joule and the material arrays use that c (`solver._tensor`, host
+    float64), so a new per-element quantity reads `operator_tensor()`, not the float32 arrays. Until the first solve
+    the arrays hold the placeholder 1.
+  - With laws every operator change goes through `FieldLawNewton.solve` (it assembles, `_linear_solve` solves); the
+    kept matrix is the last tangent, not the operator of c: anything that solves on the kept factor
+    (`terminal_matrix`) must call `_linear_operator_only`.
+  - A new drive or tensor that multiplies the coefficient belongs in `_refresh_base` (refused there) and in
+    `field_laws._loop_reason`. `FEMDiffusionSystemCommon.extra_operator` is taken by the tangent.
 
 ## Terminal networks (`terminal_network.py`)
 - Every terminal-matrix / floating-terminal algebra (principal pivot hybrid <-> Maxwell, mutual convention, the Schur
@@ -243,7 +257,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   are the operator's). A seebeck change (S(T)) marks the source dirty, not the operator.
 - Piezoresistivity (electric_currents on element meshes; coupling solid_currents_piezoresistive, rules in
   `piezoresistive.py`): the 'resistivity_change' slot (Delta, float32 (6, n_elements)) marks the operator dirty; both
-  rebuild_operators pass their base tensor through `FEMPotentialMixin._coupled_tensor`, so `_tensor` (J, q_joule,
+  `_operator_tensor`s pass their base tensor through `FEMPotentialMixin._coupled_tensor`, so `_tensor` (J, q_joule,
   the Seebeck load, terminal matrices, `operator_tensor()`) is the strained one. A new assembly path must go through
   it too. 3D tetrahedra then assemble a full 3 x 3 tensor although their sigma_dc arrays are diagonal. The base must
   be isotropic where Delta != 0 (raises); renderer material fields still show the unstrained sigma_dc.
@@ -728,6 +742,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated).
   Breakdown (`selftests_breakdown.py`): plates (tensor; also under a cw voltage, and with a dielectric barrier on
   tensor and P2), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
+- Field laws (`selftests_field_law.py`): two layers in series (closed form) for J ~ E^3, E^11, E^31 and eps(E); the
+  study loop on rectangular cells must not call the damped J ~ E^21 stack converged; an electrode corner in a pure
+  power law, whose current scales with 2^n when the voltage doubles on any mesh (the check for laws in 2D fields). Not
+  covered: curved elements, contact layers or a BEM exterior beside a law, a law that also reads another physics.
 - Reciprocity (`potential_matrix_reciprocity`): the matrix features build every column by their own solve and never
   symmetrise, but the matrix's own symmetry cannot catch a transposed or relabelled matrix, so the reference is
   runs driving one conductor at a time through plain voltage features (another code path: the ordinary solve and its

@@ -17,7 +17,7 @@ from .contact_layers import contact_layer_notes, contact_layer_warnings
 from .electrolyte import ION_CONCENTRATION_FIELDS
 from .mhd import FORCE_FIELDS_3D, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM3D
 from .renderer import MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS
-from .solver import REMEDY_TEXT, RENDERERS
+from .solver import REMEDY_TEXT, RENDERERS, LazyState
 from .solver_fem import FEMPotentialMixin
 
 # diagonal coefficient arrays (xx, yy, zz) of the operator and the z flux name per kind
@@ -84,7 +84,7 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
                 state[name] = fields[name]
         if self.motional is not None:   # lorentz_force_x / _y / _z
             state.update(self.motional.state())
-        return state
+        return LazyState(state, E_abs=self._field_magnitude)
 
     def renderer(self):
         """LagrangeSampleRenderer of the 2D field vocabulary (no ion concentrations) plus the z components (and the
@@ -221,14 +221,11 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         return (np.unique(np.concatenate(parts)) if parts else empty,
                 np.unique(np.concatenate(surface)) if surface else empty)
 
-    def rebuild_operator(self) -> None:
-        """Assemble the diagonal coefficient tensor (sigma_dc or eps0 eps_dc; a full one with a piezoresistive change),
-        eliminate the held dofs, reduce the tied electrodes, factorise."""
+    def _operator_tensor(self) -> np.ndarray:
+        """Diagonal coefficient tensor (sigma_dc or eps0 eps_dc; a full one with a piezoresistive change)."""
         materials = self.domain.materials
-        self._tensor = self._coupled_tensor(self.spec.coefficient_scale * coefficient_tensor_3d(
+        return self._coupled_tensor(self.spec.coefficient_scale * coefficient_tensor_3d(
             *(getattr(materials, name) for name in self.diagonal_arrays)))
-        self._assemble(self._tensor)
-        self._source_dirty = True
 
     def lagrange_field(self, component) -> tuple:
         """(DofMap3D, host coefficients) of a renderer component: V nodal, the rest per element."""
@@ -241,6 +238,8 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         attribute = attributes.get(component)
         if attribute is not None and attribute in self.fields:
             return self.element_field(self.fields[attribute])
+        if component == 'E_abs':
+            return self.element_field(self._field_magnitude())
         if component in self.diagonal_arrays:
             return self.element_field(getattr(self.domain.materials, component))
         if self.motional is not None and component in FORCE_FIELDS_3D:

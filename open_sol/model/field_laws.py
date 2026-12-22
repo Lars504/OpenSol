@@ -1,0 +1,152 @@
+"""Which material values are field laws a physics solves itself: field_law(spec, registry, material, property) finds a
+coefficient written as an expression of the magnitude of the physics' own field (sigma_dc of |E| in electric_currents,
+eps_dc of |E| in electrostatics) and says whether the solver takes it over or, with the reason, it stays a
+state-dependent value of the coupling loop. The one CPU rule for the builder, validation and the estimates."""
+import ast
+from dataclasses import dataclass
+
+from .definition_infinite import has_infinite_elements
+from .expressions import (Expression, ExpressionError, compile_expression, expression_from_tree, parse_expression,
+                          referenced_names)
+from .schema import FREE_MESH_KINDS, known_physics, state_field_names
+
+FIELD_MAGNITUDE = 'E_abs'         # state field |E| of the potential types, and the law expression's name of it
+_PLANE_COMPONENTS = ('E_x', 'E_y')
+SOLVED_LAWS = {'electric_currents': 'sigma_dc', 'electrostatics': 'eps_dc'}   # physics type -> its isotropic property
+_COMPONENT_SUFFIXES = ('_xx', '_yy', '_zz', '_xy')
+
+
+@dataclass(frozen=True)
+class FieldLawSpec:
+    """A material value that depends on |E| of `physics`: `expression` reads it as FIELD_MAGNITUDE; `state_names` are
+    the other state fields it reads; reason: why the coupling loop keeps it ('' = the physics solves it)."""
+    physics: str
+    property_name: str
+    expression: Expression
+    state_names: frozenset
+    reason: str = ''
+
+    @property
+    def solved(self) -> bool:
+        return not self.reason
+
+
+def field_law(spec, registry, material, property_name):
+    """FieldLawSpec of a material's property value, None when it is no expression of |E| of a physics that solves such
+    laws (malformed expressions too: validation reports them). In a 2D model E_x**2 + E_y**2 and hypot(E_x, E_y) of the
+    physics count as |E|; in 3D only E_abs does (E_z is not readable in expressions)."""
+    if not isinstance(material.properties, dict):
+        return None
+    value = material.properties.get(property_name)
+    if not isinstance(value, str) or property_name not in SOLVED_LAWS.values():
+        return None
+    fields = state_field_names(spec, registry)
+    try:
+        read = {name: fields[name] for name in referenced_names(value) if name in fields}
+        for physics_spec, _ in known_physics(spec, registry):
+            if SOLVED_LAWS.get(physics_spec.type) != property_name:
+                continue
+            own = {name: field for name, (physics, field) in read.items() if physics == physics_spec.name}
+            if not {FIELD_MAGNITUDE, *_PLANE_COMPONENTS}.isdisjoint(own.values()):
+                return _law_of(spec, registry, material, property_name, physics_spec, own, frozenset(read))
+    except ExpressionError:
+        return None
+    return None
+
+
+def field_laws(spec, registry, physics_name=None):
+    """Yield (material, FieldLawSpec) of every field law of the spec (of one physics)."""
+    for material in spec.materials:
+        for property_name in dict.fromkeys(SOLVED_LAWS.values()):
+            law = field_law(spec, registry, material, property_name)
+            if law is not None and physics_name in (None, law.physics):
+                yield material, law
+
+
+def _law_of(spec, registry, material, property_name, physics_spec, own, read) -> FieldLawSpec:
+    """The FieldLawSpec of a value that reads fields `own` ({name: field}) of physics_spec and the names `read`."""
+    if FIELD_MAGNITUDE not in own and FIELD_MAGNITUDE in referenced_names(material.properties[property_name]):
+        reason = f'{FIELD_MAGNITUDE} is also the name of something else there'
+        return FieldLawSpec(physics_spec.name, property_name, compile_expression(material.properties[property_name]),
+                            read - set(own), reason)
+    names = {field: {name for name, own_field in own.items() if own_field == field}
+             for field in (FIELD_MAGNITUDE, *_PLANE_COMPONENTS)}
+    tree = _MagnitudeNames(names, plane=not spec.is_3d).visit(parse_expression(material.properties[property_name]))
+    expression = expression_from_tree(tree)
+    left = sorted(expression.names & set(own) - {FIELD_MAGNITUDE})
+    reason = (f'it also reads {", ".join(left)} of the same physics' if left else
+              _loop_reason(spec, registry, material, property_name, physics_spec))
+    return FieldLawSpec(physics_spec.name, property_name, expression, read - set(own), reason)
+
+
+def _loop_reason(spec, registry, material, property_name, physics_spec) -> str:
+    """Why the physics cannot solve an |E| law of property_name itself ('' = it can)."""
+    from ..physics.potential.mhd import EMF_COUPLING
+    from ..physics.potential.piezoresistive import PIEZORESISTIVE_COUPLING
+    from ..physics.potential.solver import SEEBECK_COUPLING
+    mesh = spec.find_mesh(physics_spec)
+    if mesh is None or mesh.kind not in FREE_MESH_KINDS:
+        return 'rectangular cells have no Newton solve for it (triangles and tetrahedra do)'
+    components = [property_name + suffix for suffix in _COMPONENT_SUFFIXES
+                  if material.properties.get(property_name + suffix) is not None]
+    if components:
+        return f'the material also sets {", ".join(components)} (an anisotropic law)'
+    readers = [other.name for other, physics_type in known_physics(spec, registry)
+               if other.name != physics_spec.name
+               and any(param.name == property_name for param in physics_type.material_properties)]
+    if readers:
+        return f'{", ".join(readers)} reads {property_name} too'
+    if has_infinite_elements(physics_spec):
+        return 'infinite elements stretch the operator, not the law'
+    drives = [coupling.name for coupling in spec.couplings if coupling.enabled and coupling.target == physics_spec.name
+              and coupling.type in (SEEBECK_COUPLING, EMF_COUPLING, PIEZORESISTIVE_COUPLING)]
+    if drives:
+        return f'coupling {", ".join(drives)} adds a drive or a tensor that multiplies the conductivity'
+    return ''
+
+
+class _MagnitudeNames(ast.NodeTransformer):
+    """Rewrites every spelling of the own |E| as the name FIELD_MAGNITUDE: its state names, hypot(E_x, E_y) and the sum
+    E_x**2 + E_y**2 (as FIELD_MAGNITUDE**2); the plane forms only with plane True."""
+
+    def __init__(self, names, plane):
+        self._magnitude = names[FIELD_MAGNITUDE]
+        self._axes = [names[component] for component in _PLANE_COMPONENTS]
+        self._plane = plane
+
+    def visit_Name(self, node):
+        return ast.Name(FIELD_MAGNITUDE, ast.Load()) if node.id in self._magnitude else node
+
+    def visit_BinOp(self, node):
+        self.generic_visit(node)
+        if self._plane and isinstance(node.op, ast.Add):
+            if {self._squared_axis(node.left), self._squared_axis(node.right)} == {0, 1}:
+                return ast.BinOp(ast.Name(FIELD_MAGNITUDE, ast.Load()), ast.Pow(), ast.Constant(2.0))
+        return node
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        if self._plane and node.func.id == 'hypot' and {self._axis(argument) for argument in node.args} == {0, 1}:
+            return ast.Name(FIELD_MAGNITUDE, ast.Load())
+        return node
+
+    def _axis(self, node):
+        """0 / 1 for a name of the own E_x / E_y, else None."""
+        if isinstance(node, ast.Name):
+            for axis, names in enumerate(self._axes):
+                if node.id in names:
+                    return axis
+        return None
+
+    def _squared_axis(self, node):
+        """_axis of the squared operand (E_x**2, E_x*E_x, pow(E_x, 2)), else None."""
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+            axis = self._axis(node.left)
+            return axis if axis is not None and axis == self._axis(node.right) else None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            base, exponent = node.left, node.right
+        elif isinstance(node, ast.Call) and node.func.id == 'pow':
+            base, exponent = node.args
+        else:
+            return None
+        return self._axis(base) if isinstance(exponent, ast.Constant) and exponent.value == 2.0 else None

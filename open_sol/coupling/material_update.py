@@ -1,10 +1,17 @@
-"""DynamicMaterialUpdate (a state- or time-dependent material property rewritten into MaterialGrid arrays under a mask)
-and TimeDependentUpdate (feature values of the runner time t)."""
+"""DynamicMaterialUpdate (a state- or time-dependent material property rewritten into MaterialGrid arrays under a mask),
+FieldLawInputs (the other fields and the time a field law solved inside its physics reads) and TimeDependentUpdate
+(feature values of the runner time t)."""
+import numpy as np
+
 from .coupling_term import state_revisions
 
 
 class DynamicMaterialUpdate:
     """Re-evaluates a state- or time-dependent material property and writes it into MaterialGrid arrays under a mask."""
+
+    # a stationary loop that ends with this value far from the one its state asks for did not converge
+    # (model/study.py _LoopBackCheck): a coefficient far off can leave the primary fields unchanged
+    judged_at_convergence = True
 
     def __init__(self, materials, grid_properties: tuple, mask, evaluate, every: int = 1,
                  name: str = '', source_fields=frozenset(), time_dependent: bool = False, notify=None):
@@ -61,6 +68,54 @@ class DynamicMaterialUpdate:
             hook = getattr(solver, 'materials_changed', None)
             if hook is not None and (self.notify is None or name in self.notify):
                 hook(self._changed_names)
+
+    def flush(self, physics_by_name: dict):
+        """End-of-run update (runner.flush) = apply_now."""
+        self.apply_now(physics_by_name)
+
+
+class FieldLawInputs:
+    """Hands the other state fields and the time a field law reads (physics/potential/field_law.FieldLaw: a coefficient
+    of the physics' own |E|, solved inside `target`) to the law and has the target solve again: a coupling into `target`
+    from those physics. read(physics_by_name) -> float64 host rows (one per quantity, one column per law element)."""
+
+    judged_at_convergence = True
+
+    def __init__(self, name: str, target: str, law, read, every: int = 1, source_fields=frozenset(),
+                 time_dependent: bool = False):
+        if int(every) < 1:
+            raise ValueError(f"FieldLawInputs every must be >= 1, got {every}")
+        self.name = name
+        self.target = target
+        self.law = law
+        self.read = read
+        self.every = int(every)
+        self.source_fields = frozenset(source_fields)
+        self.time_dependent = bool(time_dependent)
+        self.mask = None   # every value counts (a DynamicMaterialUpdate's mask picks the cells that do)
+        self.after_source_step = bool(self.source_fields)
+        self._source_physics = tuple(sorted({physics_name for physics_name, _ in self.source_fields}))
+        self._applied_revision = None
+
+    def apply(self, physics_by_name: dict):
+        """Cadenced update, skipped while no source physics changed (unless the law reads t)."""
+        revision = state_revisions(physics_by_name, self._source_physics)
+        if self.time_dependent or revision is None or revision != self._applied_revision:
+            self.apply_now(physics_by_name)
+
+    def apply_now(self, physics_by_name: dict):
+        self._applied_revision = state_revisions(physics_by_name, self._source_physics)
+        self.write(physics_by_name, self.transfer_value(physics_by_name))
+
+    def transfer_value(self, physics_by_name: dict):
+        return self.read(physics_by_name)
+
+    def write(self, physics_by_name: dict, value):
+        """Set the law's inputs (a copy); the target solves again when they changed."""
+        value = np.array(value, dtype=np.float64)
+        if self.law.inputs is None or not np.array_equal(value, self.law.inputs):
+            self.law.set_inputs(value)
+            physics_by_name[self.target].field_law_inputs_changed()
 
     def flush(self, physics_by_name: dict):
         """End-of-run update (runner.flush) = apply_now."""

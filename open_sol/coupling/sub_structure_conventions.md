@@ -240,10 +240,12 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   coupling: builder `shared_views`); 'value' transforms run on the source mesh (create gets that mesh's ctx: buffers
   are source-shaped) and `transfer_value` moves the result into the persistent target-shaped `_moved`. Buffers,
   SlotSum, relaxation and `write` are unchanged; the change check stays on the real solvers;
-  `DynamicMaterialUpdate(notify=)` limits materials_changed to its mesh. Views are shared build-wide per (transfer,
-  side) (`BuildContext.transfer_views`; dynamic material updates reading another mesh use the same views), so a
-  field several couplings read is interpolated once per source revision into one buffer: a transform must never
-  hand a view's array itself to a slot that keeps it by reference (another reader's refresh would rewrite it).
+  `DynamicMaterialUpdate(notify=)` limits materials_changed to its mesh. `FieldLawInputs` takes its place for a
+  coefficient of the target's own |E|: it writes the law's other inputs, never the material arrays. Views are
+  shared build-wide per (transfer, side) (`BuildContext.transfer_views`; dynamic material updates reading another
+  mesh use the same views), so a field several couplings read is interpolated once per source revision
+  into one buffer: a transform must never hand a view's array itself to a slot that keeps it by reference (another
+  reader's refresh would rewrite it).
 - Tetrahedra across meshes are opt-in per type (`CouplingType.tetrahedron_transfer`; validate refuses the others):
   set it only after the type's transforms ran on per-element arrays moved to / from a 3D tensor grid (shapes
   (n_elements,) vs (nx, ny, nz); `TransferredPhysics` moves arrays of ndim >= the transfer's `source_ndim`: 3 for a

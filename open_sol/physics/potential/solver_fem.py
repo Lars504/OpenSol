@@ -32,8 +32,8 @@ from .pyroelectric import (PYROELECTRIC_ARRAYS, TEMPERATURE_RISE_SLOT, checked_p
 from .renderer import MHD_FIELD_INFOS, THREE_D_FIELD_INFOS
 from .shells import DCShellMixin
 from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT,
-                     RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, ElementMirrorPlanes, IonicMedium, _face_held_by,
-                     electrolyte_scalars, held_face_bc, ionic_medium)
+                     RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, ElementMirrorPlanes, IonicMedium, LazyState,
+                     _face_held_by, electrolyte_scalars, held_face_bc, ionic_medium)
 from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
@@ -45,12 +45,15 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
     through _assemble(tensor) (never system.assemble directly: the electrode / layer checks and placement); periodic
     conditions (add_periodic_condition) and an infinite-element layer (set_infinite_elements: ground at infinity)
     per open_boundaries.py; contact layers (add_contact_layer: fem interface layers, contact_layers.py) and their
-    _film_map(); current shells (add_current_shell: fem.diffusion add_shell, shells.DCShellMixin)."""
+    _film_map(); current shells (add_current_shell: fem.diffusion add_shell, shells.DCShellMixin); coefficients that
+    depend on |E| (add_field_law: solved here by field_law_newton.FieldLawNewton, no coupling loop); a subclass gives
+    _operator_tensor()."""
 
     name = 'currents'
     _probe_field = 'V'
     _axes = 'xy'   # E / flux components of the per-element fields
     _plane_tolerance = MERGE_TOLERANCE   # x the longest window side: a node this close to a window plane lies on it
+    field_law_newton = None   # field_law_newton.FieldLawNewton of add_field_law, None without
     motional = None   # mhd.MotionalCurrentsFEM2D / _FEM3D of enable_motional_emf (MHD couplings), None without
 
     def _init_potential(self, kind) -> None:
@@ -134,9 +137,19 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
                           self._record_probes)
 
     def _re_solve(self):
-        """Assembly when dirty, one solve and the published fields."""
-        if self.system.operator_dirty:
-            self.rebuild_operator()
+        """Assembly when dirty, one solve (with field laws their Newton solve) and the published fields."""
+        if self.field_law_newton is not None:
+            self.field_law_newton.solve()
+        else:
+            if self.system.operator_dirty:
+                self.rebuild_operator()
+            self._linear_solve()
+        self._publish()
+        self._source_dirty = False
+
+    def _linear_solve(self, law_load=None) -> None:
+        """One solve on the current assembly with every drive (+ law_load, full numbering: the linearisation of the
+        field laws)."""
         if self._exterior_setup is not None:   # value-only changes skip the assembly: the planes' values here
             self._exterior_planes()
         extra = self._electrodes.load(self.system, self._ring_scale()) if self._electrodes else None
@@ -156,10 +169,60 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         incident = self._incident_load()
         if incident is not None:
             extra = incident if extra is None else extra + incident
+        if law_load is not None:
+            extra = law_load if extra is None else extra + law_load
         self.system.solve(self._source(), extra)
         self._incident_total = 0.0 if incident is None else float(incident.sum())
-        self._publish()
-        self._source_dirty = False
+
+    def rebuild_operator(self) -> None:
+        """Assemble the coefficient tensor (sigma_dc or eps0 eps_dc; with field laws the start of their Newton solve),
+        eliminate the held dofs, reduce the tied electrodes, factorise."""
+        self._tensor = (self._operator_tensor() if self.field_law_newton is None
+                        else self.field_law_newton.start_tensor())
+        self._assemble(self._tensor)
+        self._source_dirty = True
+
+    # --- field-dependent coefficients (field_law.py, field_law_newton.py) -------
+    def add_field_law(self, law) -> None:
+        """Solve the coefficient (sigma_dc / eps_dc) of law.elements from the law c(|E|) (field_law.FieldLaw) inside
+        this physics; its elements disjoint from the other laws'. Not with a motional EMF, Seebeck current,
+        piezoresistive change or infinite elements (raises at the next solve), nor a terminal matrix."""
+        if self.field_law_newton is None:
+            from .field_law_newton import FieldLawNewton
+            self.field_law_newton = FieldLawNewton(self)
+        self.field_law_newton.add(law)
+        self._source_dirty = True
+
+    def field_law_inputs_changed(self) -> None:
+        """The other quantities a field law reads were re-set (FieldLaw.set_inputs): solve again at the next step."""
+        self._source_dirty = True
+
+    @property
+    def last_converged(self) -> bool:
+        newton = self.field_law_newton
+        return super().last_converged and (newton is None or newton.last_converged)
+
+    @property
+    def last_warning(self):
+        newton = self.field_law_newton
+        if newton is not None and not newton.last_converged:
+            return newton.last_warning
+        return super().last_warning
+
+    @property
+    def n_unconverged(self) -> int:
+        newton = self.field_law_newton
+        return super().n_unconverged + (0 if newton is None else newton.n_unconverged)
+
+    def work_counters(self) -> dict:
+        """The Newton counters of the field laws ({} without): the linear role reports its own."""
+        return {} if self.field_law_newton is None else self.field_law_newton.work_counters()
+
+    def _linear_operator_only(self, what) -> None:
+        if self.field_law_newton is not None:
+            names = ', '.join(law.name for law in self.field_law_newton.laws.laws)
+            raise ValueError(f"{self.spec.label} '{self.name}': a {what} needs materials that do not depend on the "
+                             f'field ({names} does): flux and voltage are not proportional')
 
     def solve_coupled_source(self, time: float) -> None:
         self.step(float(time), math.inf)
@@ -400,7 +463,9 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
 
     def terminal_matrix(self) -> tuple:
         """(names, Maxwell matrix [flux_unit / V]) of every held region at the operator of the last solve:
-        terminal_matrix.fem_terminal_matrix (difference columns on the kept factor, the last solve restored)."""
+        terminal_matrix.fem_terminal_matrix (difference columns on the kept factor, the last solve restored);
+        ValueError with field laws."""
+        self._linear_operator_only('terminal matrix')
         return fem_terminal_matrix(self)
 
     def capacitance_matrix(self) -> tuple:
@@ -885,18 +950,20 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         self.system.values[...] = fields['values']
         self.xp.copyto(self.fields['source'], self.xp.asarray(fields['source'], dtype=DTYPE))
         self._source_dirty = True
+        if self.field_law_newton is not None:
+            self.field_law_newton.warm = True
         self._values_changed()
         return ('V', self.spec.source_field)
 
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) ---
     def solution_state(self, materials=False) -> dict:
         """Host copies of what the renderer reads: the unknown (V nodal), the per-element fields; materials: the
-        rendered coefficient arrays (_rendered_material_names)."""
+        rendered coefficient arrays (_rendered_material_names; always with field laws, which rewrite them)."""
         state = {'values': self.system.values.copy(), 'fields': host_copies(self.fields),
                  'incident_total': self._incident_total}
         if self.motional is not None:   # the Lorentz force fields (and J_z on triangles: renderer)
             state['motional'] = host_copies(self.motional.solution_arrays())
-        if materials:
+        if materials or self.field_law_newton is not None:
             state['materials'] = host_copies(self._rendered_materials())
         return state
 
@@ -969,6 +1036,14 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
                 joule = np.where(self.infinite.layer | self.infinite.outside, 0.0, joule)
             self.motional.publish(self, flux, joule, integrals['measure'])
 
+    def _field_magnitude(self):
+        """|E| of the element mean field per element (float32 run backend; a new array)."""
+        xp = self.xp
+        total = xp.zeros(self.domain.mesh.n_elements, dtype=np.float64)
+        for axis in self._axes:
+            total += self.fields[f'E_{axis}'].astype(np.float64) ** 2
+        return xp.sqrt(total).astype(DTYPE)
+
     def _rhs_changed(self):
         self._source_dirty = True
 
@@ -1039,7 +1114,7 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
                 state[name] = fields[name]
         if self.motional is not None:   # J_z, lorentz_force_x / _y
             state.update(self.motional.state())
-        return state
+        return LazyState(state, E_abs=self._field_magnitude)
 
     def renderer(self):
         """FEMFieldRenderer listing c_ion_1 .. up to ion_species_count (made after the build, as PotentialPhysics'),
@@ -1259,19 +1334,18 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
             nodes.append(mesh.triangles[region.elements].ravel())
         return mesh.points[np.concatenate(nodes)] if nodes else np.zeros((0, 2))
 
-    def rebuild_operator(self) -> None:
-        """Assemble the coefficient tensor (sigma_dc or eps0 eps_dc) and the ionic loss, eliminate the held dofs, reduce
-        the tied electrodes, factorise."""
+    def _operator_tensor(self) -> np.ndarray:
+        """Coefficient tensor (sigma_dc or eps0 eps_dc; a full one with a piezoresistive change) of the materials; the
+        ionic loss is set on the system."""
         materials = self.domain.materials
         names = self.spec.coefficient_arrays
-        self._tensor = self._coupled_tensor(
+        tensor = self._coupled_tensor(
             self.spec.coefficient_scale * coefficient_tensor(*(getattr(materials, name) for name in names)))
         if self.ionic_media:   # the whole loss term is potential's: rewritten from the media and current held regions
             coefficient, drive = self._ionic_loss()
             inside = coefficient > 0.0
             self.system.set_loss(inside, coefficient, np.where(inside, drive / np.where(inside, coefficient, 1.0), 0.0))
-        self._assemble(self._tensor)
-        self._source_dirty = True
+        return tensor
 
     def fem_field(self, component) -> tuple:
         """(DofMap, host coefficients) of a renderer component: V nodal, the rest per element."""
@@ -1284,6 +1358,8 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         attribute = attributes.get(component)
         if attribute is not None and attribute in self.fields:
             return self.element_field(self.fields[attribute])
+        if component == 'E_abs':
+            return self.element_field(self._field_magnitude())
         if component in spec.coefficient_arrays:
             return self.element_field(getattr(self.domain.materials, component))
         if component in ION_CONCENTRATION_FIELDS[:self.ion_species_count]:

@@ -15,7 +15,7 @@ from ..core.constants import DTYPE
 from ..core.kernels import axis_first_reduce
 from ..core.model_check import ModelCheck, model_check_of
 from ..coupling.coupling_term import TransferredPhysics, state_revisions
-from ..coupling.material_update import DynamicMaterialUpdate, TimeDependentUpdate
+from ..coupling.material_update import DynamicMaterialUpdate, FieldLawInputs, TimeDependentUpdate
 from ..materials import effective_material_data
 from ..simulation import Simulation
 from ..solvers.roles import SolverRequest
@@ -26,6 +26,7 @@ from .definition_helpers import uses_time
 from .geometry import (GEOMETRY_KINDS, cross_section_runs, domain_map, domain_object_rasterizer, expand_entities,
                        paint_material_index, point_z)
 from .estimates import estimate_model
+from .field_laws import FIELD_MAGNITUDE, field_laws
 from .meshing import make_domain, mesh_material_types, optional_material_arrays, physics_settings
 from .mesh_transfer import make_transfer, transfer_kind, transform_side
 from .boundary_locator import geometry_locator
@@ -540,18 +541,41 @@ class BuildContext:
             raise ValueError(f'{name!r} is a {shape.kind}, expected a {kind}')
         return shape
 
-    def _dynamic_evaluator(self, expression, state_references, mask, bounds_param, label, clock=None):
-        """evaluate(physics_by_name) closure of a state- or time-dependent expression (x, y and in 3D z captured as
-        zero-stride grids; t = clock.t, the runner time; state of a physics on another mesh interpolated onto this one
-        into a persistent buffer, S7.2); see _check_dynamic_range for when its running range under mask is checked
-        against bounds_param (host sync; check_dynamic_ranges at the study end)."""
-        names = expression.names
+    def _state_reader(self, state_references):
+        """read(physics_by_name) -> {name: state array on this mesh} of [(name, physics, field)] (state of a physics on
+        another mesh interpolated into a persistent buffer, S7.2)."""
         readers = {}   # state name of a physics on another mesh -> (GridTransfer, shared views: transfer_views)
         for name, physics, _ in state_references:
             physics_mesh = self.mesh_of_physics(physics)
             if physics_mesh != self.mesh_name:
                 readers[name] = (self.transfer('interpolate', physics_mesh, self.mesh_name),
                                  self.transfer_views('interpolate', physics_mesh, self.mesh_name))
+        domain = self.domain
+
+        def read(physics_by_name):
+            values = {}
+            for name, physics, field_name in state_references:
+                reader = readers.get(name)
+                if reader is None:
+                    values[name] = physics_by_name[physics].state()[field_name]
+                    continue
+                transfer, views = reader
+                view = views.get(physics)
+                if view is None:
+                    view = views[physics] = TransferredPhysics(physics_by_name[physics], transfer, domain)
+                view.refresh(state_revisions(physics_by_name, (physics,)))
+                values[name] = view.transferred(field_name)
+            return values
+
+        return read
+
+    def _dynamic_evaluator(self, expression, state_references, mask, bounds_param, label, clock=None):
+        """evaluate(physics_by_name) closure of a state- or time-dependent expression (x, y and in 3D z captured as
+        zero-stride grids; t = clock.t, the runner time; state of a physics on another mesh interpolated onto this one
+        into a persistent buffer, S7.2); see _check_dynamic_range for when its running range under mask is checked
+        against bounds_param (host sync; check_dynamic_ranges at the study end)."""
+        names = expression.names
+        read_state = self._state_reader(state_references)
         domain = self.domain
         base = {name: self.parameters[name] for name in names if name in self.parameters}
         if not names.isdisjoint(FIELD_COORDINATE_NAMES):   # 2D (X, Y), 3D (X, Y, Z)
@@ -570,17 +594,7 @@ class BuildContext:
             namespace = dict(base)
             if clock is not None:
                 namespace['t'] = float(clock.t)
-            for name, physics, field_name in state_references:
-                reader = readers.get(name)
-                if reader is None:
-                    namespace[name] = physics_by_name[physics].state()[field_name]
-                    continue
-                transfer, views = reader
-                view = views.get(physics)
-                if view is None:
-                    view = views[physics] = TransferredPhysics(physics_by_name[physics], transfer, domain)
-                view.refresh(state_revisions(physics_by_name, (physics,)))
-                namespace[name] = view.transferred(field_name)
+            namespace.update(read_state(physics_by_name))
             value = expression.evaluate(namespace, xp=xp)
             if not isinstance(value, xp.ndarray):   # t and parameters only: one number for every cell
                 value = xp.asarray(value, dtype=DTYPE)
@@ -757,6 +771,9 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
             with _issue_at(('physics', physics_spec.name)):
                 present_types[physics_spec.type] = registry.physics_type(physics_spec.type)
     deferred = {}   # mesh name -> state-dependent material properties of _apply_static_materials
+    # (material, property) -> FieldLawSpec of the coefficients of |E| their physics solves itself: no coupling update
+    solved_laws = {(material.name, law.property_name): law
+                   for material, law in field_laws(spec, registry) if law.solved}
     for mesh_name, mesh_ctx in contexts.items():
         mesh_types = mesh_material_types(spec, registry, mesh_name)   # its physics' types (+ coupling partners)
         for physics_type in mesh_types:
@@ -767,6 +784,11 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
                 mesh_ctx.domain.materials.add_properties(optional_material_arrays(spec, (physics_type,)))
         with ledger.track(_mesh_owner('materials', mesh_name, several)):
             deferred[mesh_name] = _apply_static_materials(mesh_ctx, mesh_types)
+            for region, property_param, _, grid_properties in deferred[mesh_name]:
+                law = solved_laws.get((region.name, property_param.name))
+                if law is not None and ctx.mesh_of_physics(law.physics) == mesh_name:
+                    for array in grid_properties:   # until its solver writes it (contact layers ask what conducts)
+                        mesh_ctx.domain.materials.assign(array, region.mask, 1.0)
     # igor 1.5: interface geometry once per mesh, owned by the honouring solvers only (each averages its current eps)
     smoothed_physics, _ = subpixel_smoothing_physics(spec, registry)
     smoothing_geometries = {}   # mesh name -> its interface geometry
@@ -819,7 +841,14 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
         for region, property_param, expression, grid_properties in entries:
             update_owner = _mesh_owner(f"material update '{region.name}.{property_param.name}'", mesh_name, several)
             with ledger.track(update_owner), _issue_at(('material', region.name)):
-                update = _dynamic_update(contexts[mesh_name], region, property_param, expression, grid_properties)
+                law = solved_laws.get((region.name, property_param.name))
+                if law is not None and ctx.mesh_of_physics(law.physics) != mesh_name:
+                    law = None   # the arrays of a coupling partner on another mesh follow the solved field
+                update = (_dynamic_update(contexts[mesh_name], region, property_param, expression, grid_properties)
+                          if law is None else
+                          _field_law_update(contexts[mesh_name], region, property_param, law, grid_properties))
+                if update is None:   # a field law of |E| alone: nothing to transfer
+                    continue
                 update.apply_now(sim.runner.physics)
                 updates.append(update)
     for name in sim.physics:
@@ -1129,6 +1158,72 @@ def _dynamic_update(ctx, region, property_param, expression, grid_properties):
         notify = [physics_spec.name for physics_spec in ctx.spec.physics_on(ctx.mesh_name)]
     return DynamicMaterialUpdate(ctx.domain.materials, grid_properties, region.mask, evaluate, every=every,
                                  name=name, source_fields=source_fields, time_dependent=time_dependent, notify=notify)
+
+
+def _field_law_update(ctx, region, property_param, law, grid_properties):
+    """Hands a material value of the physics' own |E| (field_laws.FieldLawSpec) to its solver (add_field_law) as a
+    FieldLaw on the region's window elements, host float64. Returns the FieldLawInputs of the other state fields and t
+    it reads (every = the largest stride of the physics it reads, of t only the stride of its own physics), None without
+    any."""
+    from ..physics.potential.field_law import FieldLaw
+    name = f'{region.name}.{property_param.name}'
+    solver = ctx.sim.runner.physics[law.physics]
+    components = [array for array in solver._operator_arrays if not array.endswith('_xy')]
+    if not set(components) <= set(grid_properties):
+        raise NotImplementedError(f"material property '{name}': a value of the physics' own |E| must set every "
+                                  f'component ({", ".join(components)}); it sets {", ".join(grid_properties)}')
+    expression = law.expression
+    mask = np.asarray(to_host(region.mask), dtype=bool).reshape(-1) & solver.system.window_elements
+    elements = np.flatnonzero(mask)
+    if not elements.size:
+        return None
+    base = {parameter: ctx.parameters[parameter] for parameter in expression.names if parameter in ctx.parameters}
+    for axis, values in (ctx.masks.dynamic_coordinates().items()
+                         if not expression.names.isdisjoint(FIELD_COORDINATE_NAMES) else ()):
+        base[axis] = np.broadcast_to(np.asarray(to_host(values), dtype=np.float64), mask.shape)[elements]
+    references = [(state, *ctx._state_names[state]) for state in sorted(law.state_names)]
+    times = sorted(expression.names & TIME_NAMES)
+    quantities = [state for state, _, _ in references] + times
+
+    def evaluate(field, inputs):
+        namespace = dict(base)
+        namespace[FIELD_MAGNITUDE] = field
+        if quantities:
+            namespace.update(zip(quantities, inputs))
+        return expression.evaluate(namespace)
+
+    model_check = model_check_of(ctx.domain)
+    text = f"material property '{name}' = {expression.text!r}"
+
+    def check(values):
+        _check_range(text, property_param, float(values.min()), float(values.max()), ' at the solution', model_check)
+
+    materials = ctx.domain.materials
+
+    def store(values):
+        full = np.zeros(mask.size, dtype=np.float32)
+        full[elements] = values
+        region_mask = ctx.xp.asarray(mask)
+        for array in grid_properties:
+            materials.assign(array, region_mask, full)
+
+    field_law = FieldLaw(name, elements, evaluate, check=check, store=store, needs_inputs=bool(quantities))
+    solver.add_field_law(field_law)
+    if not quantities:
+        return None
+    runner = ctx.sim.runner
+    read_state = ctx._state_reader(references)
+
+    def read(physics_by_name):
+        states = read_state(physics_by_name)
+        rows = [np.broadcast_to(np.asarray(to_host(states[state]), dtype=np.float64), mask.shape)[elements]
+                for state, _, _ in references]
+        return np.stack(rows + [np.full(elements.size, float(runner.t))] * len(times))
+
+    every = max((runner.strides[physics] for _, physics, _ in references), default=runner.strides[law.physics])
+    return FieldLawInputs(name, law.physics, field_law, read, every=every,
+                          source_fields=frozenset((physics, field_name) for _, physics, field_name in references),
+                          time_dependent=bool(times))
 
 
 def _masked_extremes(values, mask):

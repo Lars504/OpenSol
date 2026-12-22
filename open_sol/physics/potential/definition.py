@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.mirror import feature_mirror_faces, mirror_faces
+from ...core.renderer import FieldInfo
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
                                      diffusion_system_estimate, window_cell_count)
 from ...core import time_estimate as te
@@ -35,8 +36,9 @@ from ...model.geometry import expand_entities
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
 from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
                              Issue, Param, PhysicsType, feature_path, refusal_issue)
-from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.definition_force import FORCE_FEATURE, force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
+from ...model.field_laws import FIELD_MAGNITUDE, field_laws
 from ...model.definition_periodic import apply_periodic_conditions, periodic_mesh_axes
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           debye_length, ionic_strength, screening_coefficient, stern_capacitance)
@@ -67,9 +69,10 @@ from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 with_shell_build_time)
-from .definition_terminals import (DRIVE_PARAM, anchors, apply_drive_region, design_refusal, drive_features, drive_of,
-                                   drive_param, drive_solve_text, held_voltage, matrix_feature_type, target_param,
-                                   terminal_memory_estimate, terminal_time_estimate, with_drive_validation)
+from .definition_terminals import (DRIVE_PARAM, MATRIX_FEATURES, anchors, apply_drive_region, design_refusal,
+                                   drive_features, drive_of, drive_param, drive_solve_text, held_voltage,
+                                   matrix_feature_type, target_param, terminal_memory_estimate,
+                                   terminal_time_estimate, with_drive_validation)
 from .breakdown import (BREAKDOWN_FEATURE_TYPE, BREAKDOWN_SCALARS_HELP, with_breakdown_scalars,
                         with_breakdown_time)
 
@@ -188,12 +191,17 @@ _SIGMA_DC_HELP = (
     'insulator: no current, the cell keeps its potential, so every conducting region needs a voltage or terminal. NOT '
     'the optical sigma_e (water: sigma_e 4.22 S/m at 1.55 um, sigma_dc 5.5e-6 S/m). Gold 4.1e7, silver 6.3e7, '
     'aluminium 3.8e7, water 5.5e-6; e.g. gold 4.1e7 / (1 + 0.0034 * (heat_T - 293.15)) (a stationary study '
-    'iterates).')
+    'iterates). May depend on the field strength: an expression of <physics>_E_abs (|E| [V/m], in 2D also '
+    'sqrt(E_x**2 + E_y**2)), e.g. a varistor 1e-9 * (1 + (currents_E_abs / 1e5)**29), is solved inside this physics on '
+    'triangle and tetrahedra meshes by a Newton iteration (default settings, no coupling loop; other fields in it stay '
+    'coupled): sigma_dc x |E| must rise with |E|. One value per element, at its root mean square |E|. Rectangular '
+    'cells iterate it in the study loop, which converges for weak laws only.')
 _EPS_DC_HELP = (
     'Sets eps_dc_xx, _yy and _zz (component entries override it; zz read only on 3D tetrahedra); unset = 1 (vacuum): '
     'every cell takes part, one voltage / terminal anchors everything. NOT the optical eps_r = n^2: lithium niobate '
     'eps_dc 43 (eps_a) / 28 (eps_c) vs eps_r 4.9 / 4.6; silicon 11.7 vs 12.08; silica 3.9 vs 2.085; water 80.1 vs '
-    '1.73.')
+    '1.73. May depend on the field strength like sigma_dc: an expression of <physics>_E_abs (|E| [V/m]), D = eps0 '
+    'eps_dc E with eps_dc x |E| rising with |E|, is solved inside this physics on triangle and tetrahedra meshes.')
 _XY_HELP = ('Off-diagonal {name} ({cross} of a rotated anisotropic material); keep {name}_xy^2 < {name}_xx {name}_yy '
             '(validation error for plain numbers; on strongly graded cells clearly below: the discrete operator is '
             'positive below it times 4 r / (1 + r)^2 per axis, r = neighbour width ratio). Cross flux flows only '
@@ -208,9 +216,12 @@ _XY_HELP_TEXTS = {
 _SIGMA_DC_TIP = ('Electrical conductivity for steady currents; empty means an insulator.\n\n'
                  'Typical: gold 4.1e7, aluminium 3.8e7, water 5.5e-6.\n\n'
                  "Not the optical 'Electric conductivity' of the wave physics, which can differ by many orders of "
-                 'magnitude.')
+                 'magnitude.\n\nIt may depend on the electric field strength (a varistor): write it with '
+                 'currents_E_abs, the field strength of a physics named currents.')
 _EPS_DC_TIP = ('Relative permittivity for static fields; empty means vacuum, 1.\n\n'
-               'Often far above the optical value: silica 3.9 against 2.1, water 80 against 1.7.')
+               'Often far above the optical value: silica 3.9 against 2.1, water 80 against 1.7.\n\n'
+               'It may depend on the electric field strength: write it with electrostatics_E_abs, the field strength '
+               'of a physics named electrostatics.')
 _SIGMA_DC_COMPONENT_TIP = ('Static conductivity along {axis} of a material that conducts differently along x and y. '
                            "Replaces 'Static conductivity' for this direction.")
 _EPS_DC_COMPONENT_TIP = ('Static relative permittivity along {axis} of a material that responds differently along x '
@@ -956,6 +967,55 @@ def _material_issues(vctx, physics_spec, kind, path):
     return issues
 
 
+def _field_law_issues(vctx, physics_spec, kind, path) -> list:
+    """Coefficients of the physics' own |E| (model.field_laws): a warning where the coupling loop has to iterate one;
+    where the physics solves it: no terminal matrix (error), a float32 linear solver (warning)."""
+    issues, solved = [], []
+    for material, law in field_laws(vctx.spec, vctx.registry, physics_spec.name):
+        if law.solved:
+            solved.append(material.name)
+            continue
+        issues.append(Issue('warning', ('material', material.name),
+                            f"{law.property_name} depends on |E| of '{physics_spec.name}' and is iterated by the study "
+                            f'loop, because {law.reason}. That loop converges only for a weak dependence (for a '
+                            'current ~ |E|^n: n up to about 2, a little more with relaxation < 1)'))
+    if not solved:
+        return issues
+    names = ', '.join(solved)
+    matrix = MATRIX_FEATURES[kind]
+    issues.extend(Issue('error', feature_path(physics_spec, feature),
+                        f'a {matrix.replace("_", " ")} needs materials that do not depend on the field '
+                        f'({_KIND_NAMES[kind].property_prefix} of {names} does): flux and voltage are not proportional')
+                  for feature in physics_spec.features if feature.enabled and feature.type == matrix)
+    if validated_linear_precision(vctx, physics_spec) == 'float32':
+        issues.append(Issue('warning', path,
+                            f'the field-dependent {_KIND_NAMES[kind].property_prefix} of {names} with a '
+                            'single-precision linear solver: it is solved to ~1e-3 only, and a layer that conducts '
+                            'many decades less than its neighbours loses its field in rounding; use double precision'))
+    issues.extend(Issue('warning', feature_path(physics_spec, feature),
+                        'the stress uses the energy density E . D / 2, which is wrong in a material whose eps_dc '
+                        f'depends on the field ({names}): right only where the body does not touch it')
+                  for feature in physics_spec.features
+                  if kind == 'electrostatics' and feature.enabled and feature.type == FORCE_FEATURE)
+    return issues
+
+
+def _field_law_memory(context, mesh, order):
+    """Host item of field_law_newton: unit stiffness and tangent blocks of the law elements, two copies of the
+    coefficient tensor; None without a solved law."""
+    names = [material.name for material, law in field_laws(context.spec, context.registry, context.physics_spec.name)
+             if law.solved]
+    if not names:
+        return None
+    dimensions = 2 if mesh.kind == TRIANGLE_MESH else 3
+    n_local = dimensions + 1 if order == 1 else (dimensions + 1) * (dimensions + 2) // 2
+    elements = float(mesh.n_elements)
+    values = 2 * n_local ** 2 * painted_fraction(mesh, names) + 2 * dimensions ** 2
+    return MemoryEstimate.from_items((), host_items=(
+        ('field-dependent material: element matrices of its Newton solve (float64)',
+         int(FLOAT64_BYTES * elements * values)),))
+
+
 def _force_refusal(physics_spec) -> list:
     """electric_currents: an enabled force_calculation is refused with the reason (the type has no feature type of
     that name: this error says why)."""
@@ -996,6 +1056,7 @@ def _make_validate(kind):
                                          faces=[face for face in mirror_faces(vctx.spec) if face not in own_mirrors]))
         issues.extend(held_object_conflicts(vctx, physics_spec, held_features, frozenset({flux_feature}), path))
         issues.extend(_material_issues(vctx, physics_spec, kind, path))
+        issues.extend(_field_law_issues(vctx, physics_spec, kind, path))
         issues.extend(ferroelectric_refusal(vctx, physics_spec, names.type_name))   # electric_currents_transient only
         if kind == 'currents':
             issues.extend(_force_refusal(physics_spec))
@@ -1219,6 +1280,9 @@ def _make_memory_estimate(kind):
                 parts.append(piezoresistive_memory(mesh))
             if kind == 'currents' and _motional_coupled(context):   # triangles / tetrahedra
                 parts.append(_motional_fem_memory(mesh, order))
+            field_law_memory = _field_law_memory(context, mesh, order)
+            if field_law_memory is not None:
+                parts.append(field_law_memory)
             if kind == 'electrostatics' and any(pyroelectric_source_count(context)):
                 parts.append(MemoryEstimate.from_items((), host_items=pyroelectric_static_items(mesh, order)))
             return _with_potential_method(combine(parts), kind, settings_values, context,
@@ -1410,6 +1474,11 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                                 (r'\frac{V_{T}}{\left| z \right|}', 'thermal voltage over the largest valence: '
                                                                     'no round moves V by more than a few of it')),
                        diagram='newton'))
+    elif any(law.solved for _, law in field_laws(context.spec, context.registry, context.physics_spec.name)):
+        repeat = ('Repeat until the field-dependent material settles (Newton iteration)',
+                  'A material value depends on the strength of the electric field: each round replaces it by its '
+                  'tangent at the last field, rebuilds the matrix and solves again, until the material carries the '
+                  'current or charge that the solved field asks for.', coupled_repeat_teaching(words, True))
     elif refactorizes:
         repeat = ('Repeat until the coupled fields settle',
                   'A material value follows the solved fields of another physics: the matrix is rebuilt with the new '
@@ -1544,6 +1613,9 @@ def _make_time_estimate(kind):
                            'electrode after each operator change)')
         if _has_nonlinear_electrolyte(context.physics_spec):
             missing.append('nonlinear electrolyte Newton iterations (one solve each; priced as one solve)')
+        if any(law.solved for _, law in field_laws(context.spec, context.registry, context.physics_spec.name)):
+            missing.append('field-dependent material Newton iterations (one assembly, factorisation and solve each; '
+                           'priced as one)')
         return te.combine((linear, te.TimeEstimate(not_estimated=tuple(missing)))) if missing else linear
     return estimate
 
@@ -1807,7 +1879,8 @@ def _potential_physics_type(kind):
         features += (pyroelectric_feature(),)   # temperature_change (definition_pyroelectric; element meshes)
     field_infos = tuple(names.renderer_class.field_infos.values())
     state_infos = tuple(info for info in field_infos   # computed on read, not in state()
-                        if info.name not in ION_CONCENTRATION_FIELDS and info.name != DESIGN_DENSITY_INFO.name)
+                        if info.name not in ION_CONCENTRATION_FIELDS and info.name != DESIGN_DENSITY_INFO.name) + (
+        FieldInfo(FIELD_MAGNITUDE, 'Electric field magnitude', unit='V/m', parity='scalar'),)   # solver.LazyState
     return PhysicsType(
         name=names.type_name,
         label=names.label,
@@ -1877,6 +1950,7 @@ def _selftest_cases():
     from .selftests_coordinates import COORDINATE_SELFTEST_CASES
     from .selftests_electrolyte import ELECTROLYTE_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
+    from .selftests_field_law import FIELD_LAW_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_forces import FORCE_SELFTEST_CASES
     from .selftests_mirror import MIRROR_SELFTEST_CASES
@@ -1888,7 +1962,7 @@ def _selftest_cases():
             + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES
             + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES
             + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES
-            + CURRENT_SHELL_SELFTEST_CASES + BEM_EXTERIOR_SELFTEST_CASES)
+            + CURRENT_SHELL_SELFTEST_CASES + FIELD_LAW_SELFTEST_CASES + BEM_EXTERIOR_SELFTEST_CASES)
 
 
 def register(registry):
