@@ -72,7 +72,8 @@ open_sol/
 ├── laser/           # semiconductor lasers on plain numbers or a gain map: rate equations (light-current curve,
 │                    # modulation, noise, chirp) and a travelling-wave model (facets, gratings, amplifiers); core only
 ├── photonic_link/   # optical links in the time domain on plain arrays: bit patterns, modulators, S-parameter blocks,
-│                    # fibre, noisy receiver, eye diagram and bit error rate; scripting API only; core only
+│                    # fibre, noisy receiver, eye diagram and bit error rate, Verilog-A export; scripting API only;
+│                    # core only
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
@@ -698,8 +699,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   self-tests.
 - `open_sol/laser/`: time-loop forms, the OpticalWaveform interface (exp(+j omega t), reference frequency), definitions
   of S, Gamma and the spontaneous factor, what raises, self-tests.
-- `open_sol/photonic_link/`: repeating waveforms and `skip`, where each noise enters, inputs from simulations, what
-  raises, self-tests.
+- `open_sol/photonic_link/`: repeating waveforms and `skip`, where each noise enters, inputs from simulations,
+  Verilog-A export, what raises, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations

@@ -1,7 +1,7 @@
 """Optical link package on host numpy (numba for the ring's time loop when installed): bit patterns and drive waveforms,
 continuous-wave light, phase, Mach-Zehnder and microring modulators, S-parameter blocks and fibre in the time domain, a
-noisy receiver, eye diagrams and bit error rates; imports only core.constants, core.model_check and itself at module
-level (core.kernels and scipy inside functions).
+noisy receiver, eye diagrams and bit error rates, and Verilog-A modules of the parts for a circuit simulator; imports
+only core.constants, core.model_check and itself at module level (core.kernels and scipy inside functions).
 
 A script chains functions on plain arrays that hold one period of a repeating pattern: drive voltages [V], light as the
 complex envelope [sqrt(W)] around a reference frequency [Hz], exp(+j omega t) as in open_sol.circuit and open_sol.laser.
@@ -32,6 +32,7 @@ from .propagation import apply_transmission, fibre, resample
 from .receiver import DetectedSignal, Receiver, resistor_noise
 from .signals import (PRBS_TAPS, bessel_thomson, drive_waveform, filtered, first_order, prbs, second_order,
                       symbols_from_bits)
+from .verilog_a import coupler_verilog_a, phase_section_verilog_a, photodiode_verilog_a, ring_modulator_verilog_a
 
 __all__ = [
     'prbs', 'PRBS_TAPS', 'symbols_from_bits', 'drive_waveform', 'filtered', 'first_order', 'second_order',
@@ -42,4 +43,5 @@ __all__ = [
     'Receiver', 'DetectedSignal', 'resistor_noise',
     'find_delay', 'eye_levels', 'EyeLevels', 'eye_diagram', 'EyeDiagram', 'estimate_ber', 'BitErrorEstimate',
     'count_errors', 'BitErrorCount', 'sensitivity',
+    'phase_section_verilog_a', 'ring_modulator_verilog_a', 'photodiode_verilog_a', 'coupler_verilog_a',
 ]

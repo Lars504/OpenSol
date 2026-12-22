@@ -546,8 +546,8 @@ _COMMON_DESCRIPTION = (
     'optimization maximises the adjoint_objective sum over the design_region densities and shape_region parameters '
     '(L-BFGS-B); time_dependent (beside a time-stepped physics such as elastic_waves, never em_fdtd_*) re-solves on '
     'the frozen state every k steps (k = its every) when an input changed; monitors keep the last solve. '
-    'Periodic faces take bloch_kx / bloch_ky. On a triangles mesh: Lagrange finite elements (see discretization; materials '
-    'and state fields per element, the same output names on a display raster).'
+    'Periodic faces take bloch_kx / bloch_ky. On a triangles mesh: Lagrange finite elements (see discretization; '
+    'materials and state fields per element, the same output names on a display raster).'
 )
 _MODULUS_OUTPUTS = ('e_abs / e_intensity / h_abs = |E|, |E|^2, |H| at the cell centres (in-plane face phasors averaged '
                     'there first): peak amplitudes, where em_fdtd_* give instantaneous values.')

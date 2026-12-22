@@ -6,8 +6,8 @@ equations, methods and what they leave out live in the module headers.
 ## Layout and imports
 - `signals` (patterns, edges, low-pass responses) <- `modulators` (source, phase section, Mach-Zehnder, ring) <-
   `propagation` (S-parameter blocks, fibre, time grid) and `receiver` (signal, noise); `eye` (delay, levels, bit error
-  rate) needs `signals` only. Plain-number script package like laser: no PhysicsType, study, GUI node or figure helper;
-  the root `__init__` does not import it.
+  rate) needs `signals` only; `verilog_a` (text for circuit simulators) <- `modulators`. Plain-number
+  script package like laser: no PhysicsType, study, GUI node or figure helper; the root `__init__` does not import it.
 - `open_sol.laser` and `open_sol.circuit` are not imported: a laser's OpticalWaveform enters as its `envelope`,
   `time_step` and `reference_frequency`, an S-parameter result as `frequency` and one column of `s`, a circuit
   Component as a function of the frequency.
@@ -40,14 +40,27 @@ equations, methods and what they leave out live in the module headers.
 - Voltage signs are the user's: the table and the drive must share one (reverse bias positive in those templates).
 - RC limits: the capacitance and series resistance of a small-signal run -> `first_order(1 / (2 pi R C))`.
 
+## Verilog-A export (`verilog_a`)
+- It lives here, not beside `core.circuit_export`: it writes photonic_link objects and their voltage laws, which core
+  may not import. core's own netlist engine does not read Verilog-A.
+- Voltage convention: the port voltage V(p, n) (photodiode: V(cathode, anode)) has the sign of the laws, so a table with
+  reverse bias positive wants the n contact on `p`, and a capacitance or leakage under that sign.
+- One bandwidth limit once: series resistance and capacitance of the module, or `response` of the object (first order
+  only), not both for the same RC (refused when they agree).
+- A new part writes only what `selftests_verilog_a.VerilogModule` reads (that evaluator is the only check of the text):
+  current contributions, `V(node) <+` for outputs, ddt outside conditions. States are nodes scaled to the size of the
+  light [sqrt(W)]: |a|^2 in joules would lie below every simulator's voltage tolerance.
+- Variables are assigned lower-case names found by pattern in the lines; names such as current, voltage, flow, small or
+  split are words of the language or of disciplines.vams (`RESERVED_WORDS`).
+
 ## What raises
 - ValueError: arrays that do not fit the pattern, a pattern without one of its levels or that fits at two delays, levels
   out of order (a modulator driven over its maximum), a noise-free estimate, responses complex at zero frequency.
 - Overridable (`model_check`): light outside an S-parameter table (more than `outside` of its power), a table too coarse
   or of the other sign convention, a voltage outside a table, a section with gain, a ring detuned by more than a quarter
-  of its free spectral range.
+  of its free spectral range; in the Verilog-A writer a law sampled too coarsely, a negative capacitance, a doubled RC.
 
 ## Self-tests
 - `photonic_link.selftests` holds `check_link_*(checks)`, which take the SubChecks object itself and use circuit and
-  laser as references; the SelfTestCases (photonic_link_*) live in `model.selftests_analytic`. Tolerances and their
-  reasons: constants at the top of `selftests.py`.
+  laser as references (`selftests_verilog_a`: those of the Verilog-A text); the SelfTestCases (photonic_link_*) live in
+  `model.selftests_analytic`. Tolerances and their reasons: constants at the top of each module.

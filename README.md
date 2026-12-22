@@ -24,7 +24,8 @@ Fabry-Perot and distributed-feedback lasers and optical amplifiers.
 Optical links: `open_sol.photonic_link` runs a bit pattern through a transmitter, fibre and receiver in the time domain,
 for scripts: a laser waveform or continuous-wave source, phase, Mach-Zehnder and microring modulators with voltage laws
 from a simulation, any S-parameter block, a photodetector with its noise, then eye diagram and bit error rate (two or
-four levels; estimated and counted).
+four levels; estimated and counted). `phase_section_verilog_a`, `ring_modulator_verilog_a`, `photodiode_verilog_a` and
+`coupler_verilog_a` write the parts as Verilog-A modules for a circuit simulator.
 Electrical circuits: an `external_circuit` feature couples a SPICE-like netlist (R L C K V I E F G H, diodes,
 switches, MOSFETs, BJTs, JFETs with `.model` cards, ideal transmission lines, `.param`, `.subckt`, `IC=`, DC / AC /
 SIN / PWL / PULSE / PWM sources) to the coils and terminals of the magnetic and electric-current physics: AC phasors,

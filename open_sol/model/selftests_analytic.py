@@ -6,8 +6,8 @@ the quantum package (quantum_*, run from quantum.selftests), of the circuit pack
 circuit.selftests and circuit.selftests_lle; sparameter_format and circuit_sparameter_network from
 circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run from thin_film.selftests), of
 the quantum wells (quantum_well_*, run from quantum_well.selftests), of the laser package (laser_*, run from
-laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests) and of the electrical
-circuit engine of core (mna_*, run from core.selftests_circuit)."""
+laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests and
+selftests_verilog_a) and of the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
 import copy
 import math
 
@@ -377,13 +377,13 @@ def _laser_check(name):
     return check
 
 
-def _photonic_link_check(name):
-    """Case check running photonic_link.selftests.<name> on a SubChecks (the checks live in photonic_link, which
+def _photonic_link_check(name, module='selftests'):
+    """Case check running photonic_link.<module>.<name> on a SubChecks (the checks live in photonic_link, which
     imports no model)."""
     def check(results_by_name):
-        from ..photonic_link import selftests
+        import importlib
         checks = SubChecks()
-        getattr(selftests, name)(checks)
+        getattr(importlib.import_module(f'..photonic_link.{module}', __package__), name)(checks)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -1033,6 +1033,31 @@ ANALYTIC_SELFTEST_CASES = (
         specs=lambda: {},
         check=_photonic_link_check('check_link_complete'),
         max_wall_time=60.0),
+    SelfTestCase(
+        name='photonic_link_verilog_a_parts',
+        label='Optical link: Verilog-A text of a phase shifter, coupler and photodiode',
+        description='CPU checks of photonic_link.verilog_a (no model run, no circuit simulator): the written text is '
+                    'read and solved by an evaluator of the emitted subset (declarations, balanced blocks and no '
+                    'reserved words included). Phase shifter with tables: optical transmission against PhaseSection '
+                    'behind series resistance and leakage (1e-9), admittance against R and C(V) (1e-6), end slope of '
+                    'the phase, end loss and end capacitance beyond the table with its report; polynomial laws and a '
+                    'first-order response; a Mach-Zehnder of two couplers and two sections against MachZehnder (1e-9); '
+                    'photocurrent and admittance of a photodiode; refusals. error = number of failed sub-checks, '
+                    'tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_verilog_a_parts', 'selftests_verilog_a'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_link_verilog_a_ring',
+        label='Optical link: Verilog-A text of a microring modulator',
+        description='CPU checks of photonic_link.ring_modulator_verilog_a (no model run, no circuit simulator) with '
+                    'the evaluator of photonic_link_verilog_a_parts: steady through and drop light over the voltage '
+                    'and at another resonance_offset against RingModulator.transmission (1e-8), modulation of both '
+                    'ports at 20 GHz behind series resistance and capacitance against RingModulator.outputs in time '
+                    '(1e-3), a far resonance refused. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_verilog_a_ring', 'selftests_verilog_a'),
+        max_wall_time=30.0),
     SelfTestCase(
         name='circuit_lle_steady',
         label='Kerr frequency combs: Lugiato-Lefever homogeneous states, instability and soliton steady states',
