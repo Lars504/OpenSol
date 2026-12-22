@@ -181,6 +181,8 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - Tensor-mesh physics is checked by the examples (examples/semiconductor, examples/multiphysics); cases cover only what
   no example does. Self-tests needing SuperLU pin a scipy_splu node (Automatic is cuDSS on the gpu). Solve cost grows
   with the y extent (flat index i * wy + j: band ~3 wy): keep self-test windows short in y.
+- Library semiconductor data (`selftests_library_materials.py`): a new library semiconductor with band data joins its
+  data case (n_i against N_c, N_v and the gap; completeness for band_edges and incomplete ionisation).
 - Transient cases (`selftests_transient.py`) drive TransientIntegrator on host systems with `fixed_step` (no error
   control) where they compare with closed forms; a perturbed start state is not a solved one (free Poisson rows
   unsatisfied), so its record and the first two steps (BDF1, BDF2: their derivatives reach it) are excluded from the

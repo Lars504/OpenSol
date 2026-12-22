@@ -8,6 +8,10 @@ import math
 from dataclasses import dataclass
 from typing import Optional
 
+import numpy as np
+
+from ..core.constants import C0, EPS0
+
 
 @dataclass(frozen=True)
 class NkTable:
@@ -34,6 +38,23 @@ class NkTable:
         rows = sorted(rows)
         return cls(tuple(row[0] * 1e-6 for row in rows), tuple(float(row[1]) for row in rows),
                    tuple(float(row[2]) for row in rows), reference)
+
+    def index(self, wavelength):
+        """(n, k) at the vacuum wavelength [m]: linear between the rows (as thin_film / rcwa read a table); ValueError
+        outside the table."""
+        wavelength = float(wavelength)
+        if not self.wavelengths[0] <= wavelength <= self.wavelengths[-1]:
+            raise ValueError(f'wavelength {wavelength * 1e6:.6g} um is outside the {self.wavelengths[0] * 1e6:.6g}-'
+                             f'{self.wavelengths[-1] * 1e6:.6g} um table of {self.reference}')
+        return (float(np.interp(wavelength, self.wavelengths, self.n)),
+                float(np.interp(wavelength, self.wavelengths, self.k)))
+
+    def optical(self, wavelength):
+        """Optical dict of an absorbing library entry at the vacuum wavelength [m]: eps_r = n^2 - k^2 and sigma_e =
+        2 n k omega eps0 [S/m] (the loss of FDFD / FDTD, exact at this wavelength), rounded to 4 and 1 decimals."""
+        n, k = self.index(wavelength)
+        omega = 2.0 * math.pi * C0 / float(wavelength)
+        return dict(eps_r=round(n * n - k * k, 4), sigma_e=round(2.0 * n * k * omega * EPS0, 1))
 
 
 @dataclass(frozen=True)

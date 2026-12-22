@@ -1,6 +1,6 @@
 """Refractive-index formulas of the library materials: IndexFormula (n^2 as a function of the vacuum wavelength with
-its source and validity range; refused outside it unless model_check overrides it), the Sellmeier form and the
-Afromowitz AlGaAs model."""
+its source and validity range; refused outside it unless model_check overrides it), the Sellmeier form, the
+Afromowitz AlGaAs model and the Broberg-Lindgren model of InGaAsP lattice-matched to InP."""
 # Wavelengths are SI [m] at the API (index, permittivity) and micrometres inside the formulas, as the sources give
 # them. Every formula is real (transparent range): a table built from one has k = 0. A material's optical dict holds
 # permittivity(REFERENCE_WAVELENGTH) of its formulas, rounded to PERMITTIVITY_DIGITS decimals (the self-test
@@ -81,6 +81,24 @@ def sellmeier(constant, terms):
     return n_squared
 
 
+def _modified_oscillator(oscillator, dispersion, gap, name):
+    """n^2(wavelength [um]) of the modified single effective oscillator model (Afromowitz 1974) from the oscillator
+    energy E0, the dispersion energy Ed and the direct gap [eV]; ValueError at or above the gap (the logarithm
+    diverges there)."""
+    eta = math.pi * dispersion / (2.0 * oscillator ** 3 * (oscillator ** 2 - gap ** 2))
+
+    def n_squared(wavelength):
+        energy = PHOTON_ENERGY_UM_EV / wavelength
+        square = energy * energy
+        if not square < gap ** 2:
+            raise ValueError(f'the {name} model has no value at the photon energy {energy:.4g} eV: it lies at or '
+                             f'above the direct gap {gap:.4g} eV')
+        logarithm = math.log((2.0 * oscillator ** 2 - gap ** 2 - square) / (gap ** 2 - square))
+        return (1.0 + dispersion / oscillator + dispersion * square / oscillator ** 3
+                + eta / math.pi * square * square * logarithm)
+    return n_squared
+
+
 # Afromowitz, "Refractive index of Ga1-xAlxAs", Solid State Commun. 15, 59 (1974): modified single effective
 # oscillator, E0, Ed and the direct gap Eg [eV] quadratic in the AlAs fraction x (direct-gap alloys).
 AFROMOWITZ_MAX_ALUMINIUM = 0.45     # above ~0.45 the gap is indirect: the model's direct-gap term no longer holds
@@ -109,17 +127,60 @@ def afromowitz_algaas(aluminium_fraction, model_check=SCRIPT_STRICT):
     oscillator = 3.65 + 0.871 * x + 0.179 * x * x     # E0 [eV]
     dispersion = 36.1 - 2.45 * x                      # Ed [eV]
     gap = afromowitz_gap(x)
-    eta = math.pi * dispersion / (2.0 * oscillator ** 3 * (oscillator ** 2 - gap ** 2))
-
-    def n_squared(wavelength):
-        energy = PHOTON_ENERGY_UM_EV / wavelength
-        square = energy * energy
-        if not square < gap ** 2:
-            raise ValueError(f'the Afromowitz model has no value at the photon energy {energy:.4g} eV: it lies at or '
-                             f'above the direct gap {gap:.4g} eV')
-        logarithm = math.log((2.0 * oscillator ** 2 - gap ** 2 - square) / (gap ** 2 - square))
-        return (1.0 + dispersion / oscillator + dispersion * square / oscillator ** 3
-                + eta / math.pi * square * square * logarithm)
-    return IndexFormula(n_squared, PHOTON_ENERGY_UM_EV / (gap - AFROMOWITZ_GAP_MARGIN),
+    return IndexFormula(_modified_oscillator(oscillator, dispersion, gap, 'Afromowitz'),
+                        PHOTON_ENERGY_UM_EV / (gap - AFROMOWITZ_GAP_MARGIN),
                         PHOTON_ENERGY_UM_EV / AFROMOWITZ_LOW_ENERGY,
                         f'Afromowitz, Solid State Commun. 15, 59 (1974), x = {x:g}, room temperature')
+
+
+# B. Broberg and S. Lindgren, "Refractive index of In1-xGaxAsyP1-y layers and InP in the transparent wavelength
+# region", J. Appl. Phys. 55, 3376 (1984): the modified single oscillator with E0 and Ed [eV] polynomial in the arsenic
+# fraction y of layers lattice-matched to InP; the same coefficients are given after F. Fiedler and A. Schlachetzki,
+# "Optical parameters of InP-based waveguides", Solid-State Electron. 30, 73 (1987). Direct gap: R. E. Nahory, M. A.
+# Pollack, W. D. Johnston and R. L. Barns, Appl. Phys. Lett. 33, 659 (1978).
+INGAASP_LOW_ENERGY = 0.5         # [eV]: lowest photon energy used here (2.48 um); the model has no lattice term
+INGAASP_GAP_MARGIN = 0.05        # [eV]: highest energy used here is Eg - margin (its logarithm diverges at Eg)
+
+
+def _check_arsenic_fraction(arsenic_fraction):
+    """The arsenic fraction as a float; ValueError outside [0, 1]."""
+    y = float(arsenic_fraction)
+    if not 0.0 <= y <= 1.0:
+        raise ValueError(f'the arsenic fraction of InGaAsP must be 0 <= y <= 1, got y = {y!r}')
+    return y
+
+
+def ingaasp_gap(arsenic_fraction):
+    """Direct gap [eV] at 300 K of In(1-x)Ga(x)As(y)P(1-y) lattice-matched to InP: 1.35 - 0.72 y + 0.12 y^2 (Nahory
+    1978)."""
+    y = _check_arsenic_fraction(arsenic_fraction)
+    return 1.35 - 0.72 * y + 0.12 * y * y
+
+
+def ingaasp_gallium_fraction(arsenic_fraction):
+    """Gallium fraction x that matches the InP lattice at the arsenic fraction y: x = 0.1894 y / (0.4184 - 0.013 y)."""
+    y = _check_arsenic_fraction(arsenic_fraction)
+    return 0.1894 * y / (0.4184 - 0.013 * y)
+
+
+def ingaasp_arsenic_fraction(gap_wavelength):
+    """Arsenic fraction y of the lattice-matched alloy whose gap (ingaasp_gap) has the vacuum wavelength
+    `gap_wavelength` [m] ('Q1.3' = 1.3e-6); ValueError outside InP .. In(0.53)Ga(0.47)As (0.918-1.653 um)."""
+    gap = PHOTON_ENERGY_UM_EV / (float(gap_wavelength) * 1e6)
+    if not ingaasp_gap(1.0) <= gap <= ingaasp_gap(0.0):
+        raise ValueError('no InGaAsP alloy lattice-matched to InP has its gap at '
+                         f'{float(gap_wavelength) * 1e6:.6g} um (gaps {ingaasp_gap(1.0):g}-{ingaasp_gap(0.0):g} eV)')
+    return (0.72 - math.sqrt(0.72 ** 2 - 4.0 * 0.12 * (1.35 - gap))) / (2.0 * 0.12)
+
+
+def broberg_ingaasp(arsenic_fraction):
+    """IndexFormula of In(1-x)Ga(x)As(y)P(1-y) lattice-matched to InP at room temperature (Broberg and Lindgren 1984)
+    for 0 <= y <= 1 (ValueError otherwise), used between INGAASP_LOW_ENERGY and ingaasp_gap minus INGAASP_GAP_MARGIN:
+    the transparent range only. Measured indices scatter by 0.01-0.04 about it, most (upwards) at large y."""
+    y = _check_arsenic_fraction(arsenic_fraction)
+    oscillator = 3.391 - 1.652 * y + 0.863 * y * y - 0.123 * y ** 3   # E0 [eV]
+    dispersion = 28.91 - 9.278 * y + 5.626 * y * y                    # Ed [eV]
+    gap = ingaasp_gap(y)
+    return IndexFormula(_modified_oscillator(oscillator, dispersion, gap, 'Broberg-Lindgren'),
+                        PHOTON_ENERGY_UM_EV / (gap - INGAASP_GAP_MARGIN), PHOTON_ENERGY_UM_EV / INGAASP_LOW_ENERGY,
+                        f'Broberg and Lindgren, J. Appl. Phys. 55, 3376 (1984), y = {y:.4g}, room temperature')

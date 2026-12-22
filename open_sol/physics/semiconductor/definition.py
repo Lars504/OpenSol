@@ -1513,6 +1513,7 @@ def _selftest_cases():
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_generation import GENERATION_SELFTEST_CASES
     from .selftests_interfaces import INTERFACE_SELFTEST_CASES
+    from .selftests_library_materials import LIBRARY_MATERIAL_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     from .selftests_surface_mobility import SURFACE_MOBILITY_SELFTEST_CASES
@@ -1522,7 +1523,7 @@ def _selftest_cases():
     return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
             + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
             + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES
-            + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES)
+            + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES)
 
 
 def register(registry):

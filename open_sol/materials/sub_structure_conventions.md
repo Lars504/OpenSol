@@ -9,9 +9,11 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
 - Library `optical` dicts hold 1.55 um values: a model at another wavelength overrides eps_r / sigma_e (or uses an
   `nk_fit` entry where the material has an `nk_table`). Library Drude poles are optical (near-IR) fits, never far-IR /
   DC ones (those underestimate the near-IR loss 2-3x; sigma_dc stays separate).
-- The one exception: an entry named for its wavelength (`water_532nm`, `germanium_4um`: germanium absorbs at 1.55 um)
-  holds its optical data at that wavelength. Data for another wavelength or regime (GHz moduli of water) goes into such
-  a new entry, never into the plain one (`water`): existing models and examples read the plain entry's values.
+- The one exception: an entry named for its wavelength (`water_532nm`, `germanium_4um`; the plain `germanium` holds the
+  absorbing 1.55 um data) holds its optical data at that wavelength (`ingaasp_gap_1100nm` / `_1300nm` name the GAP
+  wavelength of the alloy, not this: optical data at 1.55 um). Data for another wavelength or regime (GHz moduli of
+  water) goes into such a new entry, never into the plain one (`water`): existing models and examples read the plain
+  entry's values.
 - Low-frequency dielectric dispersion (electric_currents_ac only) is electrical-dict data: eps_dc / sigma_dc stay the
   static values and the relaxation_* / drude_tau / eps_dc_loss / pole-table properties sit beside them (never the
   em `poles`, which are optical fits). It goes into a regime entry (`water_microwave`), never the plain one: every
@@ -26,6 +28,15 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   independent reference index in `_INDEX_REFERENCES` there (catches transcription typos). Its `nk_table()` spans
   exactly the validity range, so nk_fit refuses a fit range outside it. Coefficients not checked against the primary
   source say so in the description (AlN, PMMA).
+- Absorbing table entries (`germanium`, `in53_ga47_as`): the optical dict is `NkTable.optical(REFERENCE_WAVELENGTH)`
+  evaluated at import (eps_r = n^2 - k^2, sigma_e = 2 n k omega eps0, linear between rows), never a typed copy; a table
+  holds the source's rows unchanged (rows known to be unphysical are left out, with the reason at the table).
+- Semiconductors on InP (`indium_phosphide`, `in53_ga47_as`, `ingaasp_*`): every electron_affinity comes from
+  `ingaasp.lattice_matched_affinity` (InP's plus 0.39 of the gap difference, Forrest 1984), so band_edges gets the
+  measured offsets; never a tabulated affinity of the alloy. The affinities of other families (Ge, GaAs, Si) are
+  vacuum-level values: a junction across families has Anderson-rule offsets, a rough estimate only.
+- drift_diffusion reads Auger coefficients, saturation velocities and doping-mobility parameters from features, not
+  from materials: an entry states them in its description. Lifetimes stay unset (device-specific).
 - Uniaxial entries (optic axis along z: `*_z_cut`, eps_r = n_o^2, eps_zz = n_e^2) carry no nk_table: nk_fit drops the
   whole library optical dict, eps_zz included, so a table would silently make them isotropic.
 - A thermal dict always holds k, rho and cp_ together (or there is none): a material without k does not conduct in

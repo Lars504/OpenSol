@@ -19,7 +19,7 @@ AL30_GA70_AS = Material(
                 'from measurements). Other compositions (0 <= x <= 0.45) and wavelengths: '
                 'materials.index_formulas.afromowitz_algaas(x).permittivity(lambda), used between 0.5 eV (2.48 um) '
                 'and 50 meV below the gap (refused outside). No table. eps_dc = 12.90 - 2.84 x (Ioffe). No thermal, '
-                'elastic or drift-diffusion data (no band offsets: drift_diffusion has no heterojunctions).',
+                'elastic or drift-diffusion data.',
     summary='Aluminium gallium arsenide with 30 % aluminium, the cladding of gallium arsenide lasers and waveguides, '
             'at 1550 nm: refractive index 3.225, no loss.',
 )

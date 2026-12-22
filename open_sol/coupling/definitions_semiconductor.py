@@ -85,8 +85,9 @@ def _generation_type(absorbing_em_types):
                     "Overwrites the drift_diffusion slot 'generation' (one writer; generation features add "
                     'separately), only on free semiconductor cells (n_intrinsic > 0, not held by an ohmic contact). '
                     'Every absorbing cell counts: give the semiconductor its band-to-band loss (sigma_e / Im eps) at '
-                    'the wavelength (library silicon is lossless). Use a stationary study (with a plasma-dispersion '
-                    'coupling back it iterates to the fixed point); frequency_domain is a validation error.',
+                    'the wavelength (library germanium and in53_ga47_as hold theirs at 1.55 um; library silicon is '
+                    'lossless). Use a stationary study (with a plasma-dispersion coupling back it iterates to the '
+                    'fixed point); frequency_domain is a validation error.',
         create=_create_generation, validate=_validate_generation, writes=_writes_generation,
         mesh_transfer='value', reads_absorbed_power=True)
 
