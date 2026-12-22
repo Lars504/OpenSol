@@ -28,12 +28,13 @@ Rotating machines: one moving band (moving_band.MovingBand, planar without mirro
 the FEM and coupled analytically between the rotor and the stator; torque from the band solution. Beside a rotational
 sector condition the band is one sector of it (MovingBand.set_sector: the symmetry's harmonic orders, the arc traces,
 whole-machine torque, inertia and load). Linear machines: the same band as a straight strip along the translation of a
-periodic condition (moving_band.LinearMovingBand, add_linear_moving_band), force and displacement in place of torque
-and angle. Energy bookkeeping per accepted step (_finish_step): input = stored magnetic
-+ rotor work + hysteresis + eddy + algorithmic dissipation, exact for either scheme (the BDF2 remainder and the work
-of the time-dependent held potential included). Harmonic analysis (transient_harmonics.HarmonicRecorder): running
-Fourier windows of one element field and the scalar series, the periodic steady state (steady_state_stop). Core losses
-(core_loss.TimeDomainCoreLoss): Steinmetz / iGSE / Bertotti over windows of the element B(t).
+periodic condition (moving_band.LinearMovingBand, add_linear_moving_band; axisymmetric a cylindrical gap along z,
+CylindricalMovingBand), force and displacement in place of torque and angle. Energy bookkeeping per accepted step
+(_finish_step): input = stored magnetic + rotor work + hysteresis + eddy + algorithmic dissipation, exact for either
+scheme (the BDF2 remainder and the work of the time-dependent held potential included). Harmonic analysis
+(transient_harmonics.HarmonicRecorder): running Fourier windows of one element field and the scalar series, the periodic
+steady state (steady_state_stop). Core losses (core_loss.TimeDomainCoreLoss): Steinmetz / iGSE / Bertotti over windows
+of the element B(t).
 
 Moving conductors (add_moving_conductor, motion2d; prescribed speed, Eulerian): J = sigma (e - dA/dt) with the
 motional EMF e of v x B; the nonsymmetric C (and a streamline term) join the element blocks on their own rule
@@ -132,7 +133,7 @@ from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, MAGNETIZAT
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .motion2d import (bind_region, motion_terms, moving_conductor_2d, part_forces, record_outputs,
                        region_scalars, still_parts)
-from .moving_band import DIRECTIONS, CondensedBand, LinearMovingBand, MovingBand
+from .moving_band import DIRECTIONS, CondensedBand, CylindricalMovingBand, LinearMovingBand, MovingBand
 from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
@@ -1436,7 +1437,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._check_new_band()
         if self.axisymmetric:
             raise ValueError(f"{self._label()}: moving band '{name}' needs planar geometry (a rotor turning about z "
-                             'is no body of revolution about the axis)')
+                             'is no body of revolution about the axis; a mover sliding along the axis: '
+                             'linear_moving_band)')
         if self.mirror_faces:
             raise ValueError(f"{self._label()}: moving band '{name}' beside the model mirror planes "
                              f"{', '.join(sorted(self.mirror_faces))} (a turning rotor has no mirror image): model the "
@@ -1454,12 +1456,15 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         slides at `speed` [m/s] from initial_position [m] off its meshed place, or (motion='dynamic', mass, damping,
         load, position_tolerance, max_iterations: moving_band.LinearMovingBand) by its equation of motion. Needs the
         translation of one periodic / antiperiodic condition along the direction, added before (its cells: the copies
-        that force, mass, damping, load and work count); planar, one band per physics, before the first step, never
-        beside a model mirror plane nor in the periodic steady state."""
+        that force, mass, damping, load and work count); one band per physics, before the first step, never beside a
+        model mirror plane nor in the periodic steady state. Axisymmetric: the cylindrical gap lower < r < lower +
+        height, direction 'y' (the axis) only, mover_side 'below' = inside, totals of whole rings
+        (moving_band.CylindricalMovingBand)."""
         label = f"{self._label()}: linear moving band '{name}'"
         self._check_new_band()
-        if self.axisymmetric:
-            raise ValueError(f'{label} needs planar geometry (a cylindrical gap along the axis is not built)')
+        if self.axisymmetric and direction != 'y':
+            raise ValueError(f'{label}: an axisymmetric mover slides along the axis only (direction y), got '
+                             f'{direction!r}')
         if self.mirror_faces:
             raise ValueError(f"{label} beside the model mirror planes {', '.join(sorted(self.mirror_faces))} is not "
                              'supported: a perfect_magnetic_conductor on the outer face gives the same field (totals '
@@ -1481,9 +1486,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         if not low < lower < lower + height < high:
             raise ValueError(f'{label}: the strip {lower:g} .. {lower + height:g} m must lie inside the window '
                              f'{low:g} .. {high:g} m with the mover on one side and the stator on the other')
-        band = LinearMovingBand(name, direction, lower, height, mover_side, window[axis],
-                                window[axis + 2] - window[axis], conditions[0].sign, conditions[0].copies, speed,
-                                initial_position, harmonics, **motion)
+        band = (CylindricalMovingBand if self.axisymmetric else LinearMovingBand)(
+            name, direction, lower, height, mover_side, window[axis], window[axis + 2] - window[axis],
+            conditions[0].sign, conditions[0].copies, speed, initial_position, harmonics, **motion)
         return self._install_band(band, 'in the strip')
 
     def _check_new_band(self) -> None:
@@ -3472,14 +3477,14 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             solution = None
             if linear_load is None:
                 values, border, evaluation = self._solve_field(time, dt, scale, history, load, theta, values)
-                torque = band.torque_of(values, theta, self.thickness)
+                torque = band.torque_of(values, theta, self.depth)
             else:
                 self._set_linear_operator(scale, theta)
                 if self._condensed is not None and self.circuit is None:
-                    torque = self._condensed.torque(linear_load, self.thickness)
+                    torque = self._condensed.torque(linear_load, self.depth)
                 else:
                     solution = self._operator_solution(linear_load, time, dt)
-                    torque = band.torque_of(self._nodal_values(solution, guess), theta, self.thickness)
+                    torque = band.torque_of(self._nodal_values(solution, guess), theta, self.depth)
             residual = theta_n + dt * band.speed_after(time, dt, torque) - theta
             if abs(residual) <= band.angle_tolerance:
                 if linear_load is not None:
@@ -3709,7 +3714,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             q_core[elements[core_positions]] = self._core_time.total_density
             fields['q_core'] = q_core
         if self.band is not None:
-            self.band.commit(time, dt, theta, speed, self.band.torque_of(values, theta, self.thickness))
+            self.band.commit(time, dt, theta, speed, self.band.torque_of(values, theta, self.depth))
             inside = self._band_elements
             flux_x, flux_y = self.band.flux(values, theta)   # at the band centroids (_bind_band)
             for name, value in (('B_x', flux_x), ('B_y', flux_y), ('B_abs', np.hypot(flux_x, flux_y)),

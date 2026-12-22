@@ -103,7 +103,7 @@ _GEOMETRY_PARAM = geometry_param(
     'A_z of currents along z; coil flux linkages, voltages and resistances, energies and losses for the thickness',
     'currents J_phi circle the axis; solved for A_phi with ring weights 2 pi r at 6 points per triangle (B = (-dA/dz, '
     'dA/dr + A / r), constant per element only planar), field A_z reports A_phi, totals are whole rings (thickness '
-    'unused); refused: a moving_band or linear_moving_band',
+    'unused); refused: a moving_band (a rotor turning about z); a linear_moving_band slides a mover along z',
     'currents flow out of the drawing and results are for the thickness.',
     'Currents circle the axis; results are for the whole ring.',
     axis_text='A_phi = 0 held; a face feature on x_lo is a validation error')
@@ -547,11 +547,16 @@ def _one_band_issues(physics_spec, feature_spec) -> list:
 
 
 def _validate_linear_band(vctx, physics_spec, feature_spec, values):
-    """One enabled band per physics, a dynamic mover's load_force expression (names: parameters, t, v, x), exactly one
-    periodic condition: a translation along the direction, and the strip strictly inside the window across it (literal
-    values; the build checks the mesh: both lines mesh lines with one node on each side face)."""
+    """One enabled band per physics, a dynamic mover's load_force expression (names: parameters, t, v, x), axisymmetric
+    direction y, exactly one periodic condition: a translation along the direction, and the strip strictly inside the
+    window across it (axisymmetric: off the axis; literal values; the build checks the mesh: both lines mesh lines with
+    one node on each side face)."""
     path = feature_path(physics_spec, feature_spec)
     issues = _one_band_issues(physics_spec, feature_spec)
+    axisymmetric = is_axisymmetric(vctx.values(_SETTINGS, physics_spec.settings))
+    if axisymmetric and values.get('direction') == 'x':
+        return issues + [Issue('error', path, "direction 'x' is radial in axisymmetric geometry: a mover slides along "
+                                              "the axis only, set direction 'y'")]
     if values.get('motion') == 'dynamic':
         issues.extend(load_torque_issues(vctx, path, values, 'load_force', _LOAD_FORCE_NAMES))
     axis = 0 if values.get('direction') == 'x' else 1
@@ -571,9 +576,10 @@ def _validate_linear_band(vctx, physics_spec, feature_spec, values):
     if window is not None and all(isinstance(value, (int, float)) for value in (position, height)):
         low, high = window[1 - axis], window[3 - axis]
         if not low < position < position + height < high:
+            off_axis = ' and off the axis' if axisymmetric else ''
             issues.append(Issue('error', path, f"the strip {'xy'[1 - axis]} = {position:g} .. {position + height:g} m "
-                                               f'must lie inside the domain {low:g} .. {high:g} m, with the mover on '
-                                               'one side and the stator on the other'))
+                                               f'must lie inside the domain {low:g} .. {high:g} m{off_axis}, with the '
+                                               'mover on one side and the stator on the other'))
     return issues
 
 
@@ -728,10 +734,10 @@ _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfe
 
 def _validate_transient(vctx, physics_spec, settings_values):
     """Face conflicts, the mirror planes (mirror_plane_issues: no magnetic_field on any plane), a moving band beside a
-    plane or axisymmetric, the axisymmetric axis rules, one external field and no natural face condition on the faces
-    it holds (not beside infinite elements: the field is applied at infinity, the build checks those faces), the
-    material rules (once per model), displacement_current (transient_displacement_issues), scipy, a cusolver_qr node
-    (error), the host direct size limits."""
+    plane, a rotating one axisymmetric, the axisymmetric axis rules, one external field and no natural face condition
+    on the faces it holds (not beside infinite elements: the field is applied at infinity, the build checks those
+    faces), the material rules (once per model), displacement_current (transient_displacement_issues), scipy, a
+    cusolver_qr node (error), the host direct size limits."""
     path = ('physics', physics_spec.name)
     axisymmetric = is_axisymmetric(settings_values)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
@@ -757,10 +763,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                           axis_consequence='A_phi = 0 is held there; remove x_lo from the selection'))
         if bands:
             issues.append(Issue('error', path, f"moving band '{bands[0]}' needs geometry 'planar': a rotor turning "
-                                               'about z is no body of revolution about the axis'))
-        if linear_bands:
-            issues.append(Issue('error', path, f"linear moving band '{linear_bands[0]}' needs geometry 'planar': a "
-                                               'mover sliding along the axis has no analytic gap here'))
+                                               'about z is no body of revolution about the axis (a mover sliding '
+                                               'along the axis: linear_moving_band)'))
     externals = [feature.name for feature in enabled if feature.type == 'external_field']
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
@@ -851,6 +855,9 @@ _JA_ARRAYS = 40        # float64 (n, 2) arrays per hysteretic element of one Jil
                        # sub-increment temporaries; uncalibrated)
 _VECTOR_JA_ARRAYS = 30   # float64 (n, 2, 2) arrays of the vector model's slopes and their products (uncalibrated)
 _BAND_COPIES = 4       # float64 CSR copies of the band block: pattern, slots, kept and turned values, factor input
+# complex values of the field basis per band element and harmonic: one per wave, axisymmetric (Bessel functions of order
+# 0 and 1) one per wave and component
+_BAND_BASIS_VALUES = {False: 2, True: 4}
 # complex (orders, elements) arrays of the harmonic field window: the running sums, the coefficients of the last two
 # windows, one segment's integrals and the new coefficients at a window close
 _HARMONIC_COMPLEX_COPIES = 5
@@ -989,10 +996,11 @@ def _memory_estimate(settings_values, mesh, context):
     periodic_band = None   # (circle dofs, amplitudes, harmonics, largest order shift, band elements) of the HB
     for band in _moving_bands(context):   # the dense block's pattern and value copies, the field basis matrices
         inner, outer, annulus_elements, harmonics = _band_counts(band, mesh, context)
+        basis_values = _BAND_BASIS_VALUES[is_axisymmetric(settings_values)]
         built_items += (('moving-band dense block (host, uncalibrated)',
                          int(_BAND_COPIES * FLOAT64_CSR_ENTRY_BYTES * (inner + outer) ** 2)),
-                        ('moving-band field basis (2 x complex128 per band element and harmonic, host)',
-                         int(2 * COMPLEX128_BYTES * annulus_elements * harmonics)))
+                        (f'moving-band field basis ({basis_values} x complex128 per band element and harmonic, host)',
+                         int(basis_values * COMPLEX128_BYTES * annulus_elements * harmonics)))
         amplitudes = _band_amplitudes(harmonics, context)
         if periodic_study:   # periodic_band.PeriodicBand: shift m n / n_min with m = 1 assumed (uncalibrated)
             turning = plain_number(band.params.get('speed', 0.0), context.parameters) not in (None, 0, 0.0)
@@ -1056,7 +1064,8 @@ _VECTOR_JA_FLOPS = (240, 64)
 _HARMONIC_BYTES_PER_VALUE = 200     # RunningHarmonics.add per element and order: the segment integrals, the sum
 _HARMONIC_CALLS_PER_ORDER = 12      # numpy calls per order and signal of one add
 _BAND_BLOCK_BYTES_PER_ENTRY = 40    # per entry of the dense block: the turning part and its scatter into kept values
-_BAND_FIELD_BYTES = 32              # MovingBand.flux per element and harmonic: the two complex basis matrices
+_BAND_FIELD_BYTES = 16              # MovingBand.flux per value of the complex basis (_BAND_BASIS_VALUES)
+_BAND_FIELD_FLOPS = 8.0             # the same: a complex multiply-add
 _CONDENSED_BYTES_PER_ENTRY = 120    # CondensedBand.turn per entry of the dense system: apply_turning, the LU's copy
 _CONDENSED_NUMPY_CALLS = 110        # turn and torque (apply_turning twice, lu_factor, lu_solve), the speed equation
 
@@ -1245,9 +1254,10 @@ def _time_estimate(settings_values, mesh, context):
             items.append(te.TimeItem('moving-band block', 'angle', angles if turning else 1.0,
                                      'guess' if dynamic else 'exact', block_ops, per_step=turning,
                                      counter=(*counters, 'motion_iterations') if dynamic else ()))
+        basis = _BAND_BASIS_VALUES[axisymmetric] * annulus_elements * harmonics
         items += [te.TimeItem('moving-band torque and field', 'step', 1.0, 'exact',
-                              (te.HostStream(_BAND_FIELD_BYTES * annulus_elements * harmonics),
-                               te.DenseFlops(16.0 * annulus_elements * harmonics, host=True), numpy_calls(80)),
+                              (te.HostStream(_BAND_FIELD_BYTES * basis),
+                               te.DenseFlops(_BAND_FIELD_FLOPS * basis, host=True), numpy_calls(80)),
                               per_step=True)]
     operator_entries = entries + band_entries
     csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
@@ -1570,7 +1580,7 @@ _BAND_DESCRIPTION = (
     'rotor losses of the slot harmonics). Its xy result holds one period of the torque waveform (ripple); '
     '<feature>_torque is the period mean.')
 _LINEAR_BAND_DESCRIPTION = (
-    'Straight air gap of a linear motor or other slider (no selection; planar only): the strip of gap_height from '
+    'Straight air gap of a linear motor or other slider (no selection): the strip of gap_height from '
     'coordinate gap_position across the motion, over the whole domain along the direction, is air (mu_dc 1, no '
     'sigma_dc, no coil, no saturation) and leaves the FEM; the field there solves Laplace exactly in Fourier harmonics '
     '(the rotating moving_band unrolled: x = theta L_full / (2 pi)) and joins the mover (mover_side below: at the '
@@ -1591,12 +1601,21 @@ _LINEAR_BAND_DESCRIPTION = (
     'secant iteration on the position (each iterate a field solve, up to position_tolerance; dynamic scalars '
     '_kinetic_energy, _friction_energy, _load_energy); resolve the period of the magnetic spring (backward Euler damps '
     'it and lengthens it by (omega_n dt)^2 / 3). Whole machine: force, work, mass, damping and load are those of the '
-    'drawn length x the cells of the periodic condition (default 1: the drawn length) x the thickness. Mover-side '
+    'drawn length x the cells of the periodic condition (default 1: the drawn length) x the thickness. '
+    'Axisymmetric (x = r, y = z): a tubular linear motor, a long plunger or a through-rod: the strip is the '
+    'cylindrical gap gap_position < r < gap_position + gap_height about the axis (gap_position > 0), direction y only, '
+    'mover_side below = the inner part (a solid rod may fill the axis), above = the outer part; the same orders along '
+    'z, across the gap A_phi in modified Bessel functions I1, K1 and the mean term c r + d / r (uniform B_z); force '
+    'along z, mass, damping and load are those of whole rings (thickness unused; radial forces cancel). The gap has to '
+    'run along the whole period at one radius: a short plunger is drawn with air (or its guide) above and below, long '
+    'enough that its images one period away do not act; a flat-faced plunger closing on an end stop (a gap that '
+    'shrinks along the axis) is not covered. Mover-side '
     'fields, probes, B-H loops and coils are in the mover frame (the displayed mover does not slide); the strip shows '
     'the analytic field in the stator frame. Eddy currents, magnets and hysteresis of the mover are correct in its own '
     'frame (no motional term); total forces are the same in both frames, moments are given for the displaced mover. '
     'Refused: a second band, mirror planes (a perfect_magnetic_conductor on the outer face gives the same field), '
-    'geometry axisymmetric, displacement_current, the periodic_steady_state study, machine_outputs / machine_series.')
+    'axisymmetric a direction x, displacement_current, the periodic_steady_state study, machine_outputs / '
+    'machine_series.')
 _PHYSICS_DESCRIPTION = (
     '2D time-domain magnetics by the vector potential: planar A_z (curl(H(B)) + sigma_dc dA_z/dt = J_coil, B = '
     'curl(A_z z), totals for the thickness) or axisymmetric A_phi (setting geometry: ring weights 2 pi r, B = '
@@ -1617,7 +1636,8 @@ _PHYSICS_DESCRIPTION = (
     'edge (external_field). Mirror planes: symmetry features (A even), the planes of other physics (their parity), '
     'quarter models included; totals count the images. Rotating machines (planar): one moving band (an analytic '
     'air-gap annulus) turns the rotor at a prescribed speed or by its equation of motion and gives torque, angle and '
-    'speed; linear machines: one linear_moving_band (a straight strip over one period) slides the mover and gives '
+    'speed; linear machines: one linear_moving_band (a straight strip over one period, axisymmetric a cylindrical gap '
+    'along the axis) slides the mover and gives '
     'force, position and speed. Energy bookkeeping scalars check electrical input = stored + mechanical output + '
     'losses per step. Iron loss: feature core_loss (Steinmetz / iGSE / Bertotti over windows of the element B(t), '
     'field q_core). Periodic '
@@ -1833,12 +1853,15 @@ _FEATURES = (
                 params=(Param('direction', 'choice', 'x', label='Direction of motion', choices=('x', 'y'),
                               choice_labels=(('x', 'Along x'), ('y', 'Along y')),
                               help="'x': a horizontal gap, periodic x_lo / x_hi; 'y': a vertical gap, periodic y_lo / "
-                                   'y_hi. Force, position and speed are > 0 along +direction.',
-                              tip='Axis along which the mover slides.'),
+                                   'y_hi (axisymmetric: the only one, along the axis). Force, position and speed are '
+                                   '> 0 along +direction.',
+                              tip='Axis along which the mover slides.\n\nAxisymmetric models: always y, along the '
+                                  'axis.'),
                         Param('gap_position', 'float', 1e-2, label='Lower edge of the gap', unit='m',
                               help='Lower coordinate of the air strip across the motion (direction x: its y; '
-                                   'direction y: its x).',
-                              tip='Lower y (x for motion along y) of the air strip between mover and stator.'),
+                                   'direction y: its x; axisymmetric: the inner radius of the gap, > 0).',
+                              tip='Lower y (x for motion along y) of the air strip between mover and stator.\n\n'
+                                  'Axisymmetric models: the inner radius of the ring-shaped gap.'),
                         Param('gap_height', 'float', 1e-3, label='Gap height', unit='m', min=0.0, min_exclusive=True,
                               help='Height of the air strip across the motion; its other line lies at gap_position + '
                                    'gap_height.',
@@ -1848,8 +1871,10 @@ _FEATURES = (
                               choice_labels=(('below', 'Below the gap (left for motion along y)'),
                                              ('above', 'Above the gap (right for motion along y)')),
                               help="The part that moves: 'below' at the lower, 'above' at the higher coordinates "
-                                   'across the gap; the other side is the stator at rest.',
-                              tip='Which side of the air strip slides.'),
+                                   "across the gap (axisymmetric: 'below' inside, 'above' outside); the other side "
+                                   'is the stator at rest.',
+                              tip='Which side of the air strip slides.\n\nAxisymmetric models: below is the inner '
+                                  'part (a rod or plunger), above the outer part.'),
                         Param('motion', 'choice', 'prescribed', label='Motion', choices=('prescribed', 'dynamic'),
                               choice_labels=(('prescribed', 'Prescribed speed'),
                                              ('dynamic', 'Equation of motion (mass, load)')),
@@ -1866,7 +1891,7 @@ _FEATURES = (
                         Param('mass', 'float', 1.0, label='Mover mass', unit='kg', min=0.0, min_exclusive=True,
                               visible_if=_DYNAMIC,
                               help='Mass m of the mover and what moves with it, for the drawn length x the cells of '
-                                   'the periodic condition and the model thickness.',
+                                   'the periodic condition and the model thickness (axisymmetric: whole rings).',
                               tip='Mass of everything that slides with the mover.'),
                         Param('damping', 'float', 0.0, label='Viscous damping', unit='N s/m', min=0.0,
                               visible_if=_DYNAMIC, help='b of the friction force b v.',
@@ -1891,8 +1916,9 @@ _FEATURES = (
                                    '.. of the period; antiperiodic n = 1, 3, .. of two pole pitches); 0 = half the '
                                    'segments of the coarser line (more run with a warning: extra work, no accuracy).',
                               tip='Number of air-gap harmonics; 0 picks the most the mesh resolves.')),
-                summary='Slides the moving part of a linear motor along a straight air gap at a set speed, or lets the '
-                        'magnetic force drive it against its mass and load, and reports force, position and speed.',
+                summary='Slides the moving part of a linear motor, flat or tubular, along a straight air gap at a set '
+                        'speed, or lets the magnetic force drive it against its mass and load, and reports force, '
+                        'position and speed.',
                 description=_LINEAR_BAND_DESCRIPTION, apply=_apply_linear_moving_band, result=_band_result,
                 validate=_validate_linear_band, grids=_GRIDS),
     moving_conductor_feature_2d(True),

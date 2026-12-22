@@ -1,5 +1,6 @@
-"""Air gap between the moving and standing parts of the planar transient magnetics: the moving band as an analytical
-element, the annulus of a rotating machine (MovingBand) or the strip of a linear one (LinearMovingBand, below).
+"""Air gap between the moving and standing parts of the 2D transient magnetics: the moving band as an analytical
+element, the annulus of a rotating machine (MovingBand), the strip of a linear one (LinearMovingBand) or the
+cylindrical gap of a tubular one (CylindricalMovingBand, axisymmetric), the last two below.
 MovingBand is the Fourier 'macro element' of Abdel-Razek, Coulomb, Feliachi and Sabonnadiere, IEEE Trans. Magn. 18
 (1982) 655.
 The mesh holds a rotor (inside r_inner), the band annulus (r_inner < r < r_outer, air: its elements are left out of the
@@ -49,10 +50,34 @@ phase theta with J = m / k^2, b / k^2, T = F / k (the same equation, energies, w
 forces are converted where they are reported. 'Whole machine' = the drawn period x the `cells` of its periodic
 condition (1: the drawn length), as every other total.
 
+Tubular linear machines (CylindricalMovingBand, axisymmetric geometry): the gap r1 < r < r2 over one period L of z, the
+mover inside ('below') or outside ('above') sliding along z. The motion, the phase theta = k Z, the orders and the
+traces (P1 A_phi on an edge r = const is linear in z) are the strip's; the unknown is A_phi and every energy is per
+radian (weights r dr dz, the solver's depth 2 pi makes whole rings; thickness unused). With kappa = n k, x = kappa r:
+    A_n = a I1(x) + b K1(x),  h_n = (1 / r) d(r A_n)/dr = kappa (a I0(x) - b K0(x)),  B = (-dA/dz, (1 / r) d(r A)/dr),
+    E_n = (nu0 / 2) int |B|^2 r dr dz = (nu0 L / 4) [r A_n h_n]_r1^r2   (complex: Re A_n conj h_n),
+only the boundary term being left because dh_n/dr = kappa^2 A_n. In the inner / outer edge values A1, A2, with p_I =
+I1(x1) / I1(x2) < 1, p_K = K1(x2) / K1(x1) < 1, g = 1 - p_I p_K, u = x I0 / I1, v = x K0 / K1 and I0 K1 + I1 K0 = 1 / x
+(which leaves D12 without Bessel sums and makes the block symmetric):
+    D11 = (nu0 L / 2) (v1 + p_I p_K u1) / g,  D22 = (nu0 L / 2) (u2 + p_I p_K v2) / g,
+    D12 = -(nu0 L / 2) / (I1(x2) K1(x1) g).
+Large r: u, v -> x and p_I, p_K -> q, the strip's coefficients x r. Every function enters exponentially scaled
+(i0e .. k1e) and only in ratios, the exponentials gathered in exp(-kappa (r2 - r1)) <= 1: no order overflows, D12
+underflows to 0. D11 and D22 are sums of positive terms; the one difference is g >= ~2 kappa h (thin gap), the strip's
+1 - q^2, which costs round-off / (2 kappa h). The energy is not summed from D (a thin gap would square that loss) but,
+as the strip's, from the amplitudes of the two waves, c_I = (A2 - p_K A1) / g (the I1 wave at r2) and c_K = (A1 - p_I
+A2) / g (the K1 wave at r1):
+    E_n = (nu0 L / 4) (|c_I|^2 (u2 - p_I^2 u1) + |c_K|^2 (v1 - p_K^2 v2) + 2 Re(c_I conj c_K) (p_I v1 - p_K v2)).
+Mean term (periodic only): A = c r + d / r, B_z = 2 c = 2 (r2 A2 - r1 A1) / (r2^2 - r1^2); d / r is field-free, a
+constant A is not. E_0 = nu0 L (r2 A2 - r1 A1)^2 / (r2^2 - r1^2) is a square in the flux per radian r A, so the full
+2 x 2 block (three different entries) is the strip's (u2 - u1)^2 one once each edge's mean amplitude is u = A r /
+sqrt(r1 r2) (_mean_rows): blocks, coupling, CondensedBand and energies take it unchanged. It does not depend on Z: no
+force.
+
 The across-gap solution sits in _bind_coefficients (D11, D12, D22, the mean term), _bind_field_points (field basis),
-energy_of_amplitudes and flux_of_amplitudes: a gap whose potential is no pair of powers (a cylindrical strip moving
-along its axis: modified Bessel functions) overrides those and the maps polar / _sector_positions / to_lab. Numpy only
-(scipy inside block_matrix and CondensedBand.turn)."""
+energy_of_amplitudes and flux_of_amplitudes, with _mean_rows and the maps polar / _sector_positions / to_lab: what a gap
+with another solution overrides. Numpy only (scipy inside block_matrix, CondensedBand.turn and the Bessel functions of
+CylindricalMovingBand)."""
 import math
 
 import numpy as np
@@ -423,6 +448,7 @@ class MovingBand:
         n = self.orders(harmonics)
         Zr, mr, self.inner_dofs = self._projection(inner_dofs, inner_angles, inner_end, n)
         Zs, ms, self.outer_dofs = self._projection(outer_dofs, outer_angles, outer_end, n)
+        mr, ms = self._mean_rows(mr, ms)
         self.sector_ends = () if self.sector is None else (
             (int(inner_dofs[inner_end[0]]), int(inner_dofs[inner_end[1]])),
             (int(outer_dofs[outer_end[0]]), int(outer_dofs[outer_end[1]])))
@@ -447,6 +473,11 @@ class MovingBand:
         self._bind_pattern(int(n_dofs), inner_block, outer_block)
         self._bind_field_points(np.asarray(field_points, dtype=np.float64))
         self._cached_cross = self._cached_matrix = None
+
+    def _mean_rows(self, inner, outer) -> tuple:
+        """The rows giving the mean amplitudes u1, u2 of the two edges, of the mean energy _mean_weight (u2 - u1)^2 / 2,
+        from those of the mean traces."""
+        return inner, outer
 
     def _transfer(self, n) -> tuple:
         """(q_n = rho^-n, ln rho) of the band for the orders n."""
@@ -628,8 +659,8 @@ class MovingBand:
         return z1, z2, float(rotor[2 * count]), float(stator[2 * count])
 
     def torque_of_amplitudes(self, amplitudes, theta, thickness) -> float:
-        """Torque on the rotor about +z [N m] for the out-of-plane length `thickness`, of the whole machine
-        (whole_copies x the drawn window's; a sector model: every sector)."""
+        """Torque on the rotor about +z [N m] for the out-of-plane length `thickness` (axisymmetric: 2 pi), of the
+        whole machine (whole_copies x the drawn window's; a sector model: every sector)."""
         z1, z2, _, _ = self._coefficients(amplitudes, theta)
         slope = float(np.sum(self._n * self._coupling * np.imag(z1 * np.conj(z2))))   # dE/dtheta of the drawn window
         return -float(thickness) * self.whole_copies * slope
@@ -639,8 +670,9 @@ class MovingBand:
         return self.torque_of_amplitudes(self.amplitudes(values), theta, thickness)
 
     def energy_of(self, values, theta) -> float:
-        """Band energy [J/m] of nodal A at rotor angle theta in the drawn window (a sector model: the whole band's /
-        copies), = A . matrix(theta) A / 2 (sums of squares: no cancellation in a thin band)."""
+        """Band energy [J/m] (axisymmetric: [J] per radian) of nodal A at rotor angle theta in the drawn window (a
+        sector model: the whole band's / copies), = A . matrix(theta) A / 2 (sums of squares: no cancellation in a thin
+        band)."""
         return self.energy_of_amplitudes(self.amplitudes(values), theta)
 
     def energy_of_amplitudes(self, amplitudes, theta) -> float:
@@ -823,6 +855,94 @@ class LinearMovingBand(MovingBand):
         self.angles.append(float(theta) / self.wavenumber)
         self.torques.append(self.wavenumber * float(torque))
         self.speeds.append(self.speed / self.wavenumber)
+
+
+class CylindricalMovingBand(LinearMovingBand):
+    """The cylindrical air gap of one tubular linear machine in axisymmetric geometry (module header): lower < r <
+    lower + height [m] about the axis r = x = 0, lower > 0, the mover inside ('below': a rod or plunger, solid
+    down to the axis or not) or outside ('above') sliding along z = y, the only direction. Unknown A_phi, energies per
+    radian, forces of whole rings; the other arguments, the motion and the reported series are LinearMovingBand's."""
+
+    def __init__(self, name, direction, lower, *strip, **motion):
+        if direction != 'y' or not float(lower) > 0.0:
+            raise ValueError(f"linear moving band '{name}': an axisymmetric gap needs direction y (the axis) and an "
+                             f'inner radius > 0, got {direction!r}, {lower}')
+        super().__init__(name, direction, lower, *strip, **motion)
+
+    def to_lab(self, force, moment) -> tuple:
+        """Unchanged: a ring's total force lies along the displacement and has no moment (core.body_totals: (0, 0,
+        F_z))."""
+        return np.asarray(force, dtype=np.float64), np.asarray(moment, dtype=np.float64)
+
+    def _mean_rows(self, inner, outer) -> tuple:
+        """Mean amplitudes A r / sqrt(r1 r2): the mean energy is a square in r A."""
+        ratio = math.sqrt(1.0 + self.height / self.lower)   # sqrt(r2 / r1)
+        return (inner / ratio, outer * ratio) if self.mover_side == 'below' else (inner * ratio, outer / ratio)
+
+    def _bind_coefficients(self, n) -> tuple:
+        from scipy.special import i0e, i1e, k0e, k1e   # lazy: scipy only inside functions
+        weight = math.pi / (MU0 * self.copies * self.wavenumber)   # nu0 L / 2 of the drawn period L
+        kappa = self.wavenumber * n
+        x1, x2 = kappa * self.lower, kappa * (self.lower + self.height)
+        decay = np.exp(-kappa * self.height)
+        ratio_i, ratio_k = decay * i1e(x1) / i1e(x2), decay * k1e(x2) / k1e(x1)   # p_I, p_K
+        product = ratio_i * ratio_k
+        gap = 1.0 - product
+        u1, u2 = x1 * i0e(x1) / i1e(x1), x2 * i0e(x2) / i1e(x2)
+        v1, v2 = x1 * k0e(x1) / k1e(x1), x2 * k0e(x2) / k1e(x2)
+        self._gap_factor = gap
+        self._coupling = -weight * decay / (i1e(x2) * k1e(x1) * gap)
+        at_inner, at_outer = weight * (v1 + product * u1) / gap, weight * (u2 + product * v2) / gap
+        scale = 0.5 * weight / gap ** 2
+        i_wave = ratio_k, scale * (u2 - ratio_i ** 2 * u1)
+        k_wave = ratio_i, scale * (v1 - ratio_k ** 2 * v2)
+        self._mixed_weight = 2.0 * scale * (ratio_i * v1 - ratio_k * v2)
+        self._mean_weight = (4.0 * weight * self.lower * (self.lower + self.height)
+                             / (self.height * (2.0 * self.lower + self.height))) if self.has_mean else 0.0
+        # (edge ratio, energy weight) of the wave growing towards the stator and of the one growing towards the mover
+        if self.mover_side == 'below':
+            self._rising_wave, self._falling_wave = i_wave, k_wave
+            return at_inner, at_outer
+        self._rising_wave, self._falling_wave = k_wave, i_wave
+        return at_outer, at_inner
+
+    def _waves(self, z1, z2) -> tuple:
+        """g x the edge values of the waves growing towards the stator (z2) and towards the mover (z1)."""
+        return z2 - self._rising_wave[0] * z1, z1 - self._falling_wave[0] * z2
+
+    def _bind_field_points(self, points) -> None:
+        """Field basis at the fixed points, (2 k, N) complex per wave: the rows of B_r, then those of B_z."""
+        from scipy.special import i0e, i1e, k0e, k1e   # lazy: scipy only inside functions
+        eta, phase = self.polar(points)
+        kappa = self.wavenumber * self._n[None, :]
+        radius = points[:, 0, None]
+        x = kappa * radius
+        wave = kappa * np.exp(1j * self._n[None, :] * phase[:, None]) / self._gap_factor
+        outer = self.lower + self.height
+        growing = np.exp(-kappa * (outer - radius)) / i1e(kappa * outer) * wave
+        decaying = np.exp(-kappa * (radius - self.lower)) / k1e(kappa * self.lower) * wave
+        i_basis = np.concatenate((-1j * i1e(x) * growing, i0e(x) * growing))
+        k_basis = np.concatenate((-1j * k1e(x) * decaying, -k0e(x) * decaying))
+        below = self.mover_side == 'below'
+        self._rising_basis, self._falling_basis = (i_basis, k_basis) if below else (k_basis, i_basis)
+        # uniform B_z per u2 - u1 (stator - mover)
+        self._mean_basis = (self._across * 2.0 * math.sqrt(self.lower * outer)
+                            / (self.height * (2.0 * self.lower + self.height)))
+
+    def energy_of_amplitudes(self, amplitudes, theta) -> float:
+        z1, z2, u1, u2 = self._coefficients(amplitudes, theta)
+        rising, falling = self._waves(z1, z2)
+        waves = (self._rising_wave[1] @ np.abs(rising) ** 2 + self._falling_wave[1] @ np.abs(falling) ** 2
+                 + self._mixed_weight @ np.real(rising * np.conj(falling)))
+        return float(waves) + 0.5 * self._mean_weight * (u2 - u1) ** 2
+
+    def flux_of_amplitudes(self, amplitudes, theta) -> tuple:
+        """(B_r, B_z) [T] at the bound field points (stator frame)."""
+        z1, z2, u1, u2 = self._coefficients(amplitudes, theta)
+        rising, falling = self._waves(z1, z2)
+        flux = np.real(self._rising_basis @ rising + self._falling_basis @ falling)
+        count = flux.size // 2
+        return flux[:count], flux[count:] + self._mean_basis * (u2 - u1)
 
 
 class CondensedBand:

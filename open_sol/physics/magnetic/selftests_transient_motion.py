@@ -8,8 +8,9 @@ Halbach rotor in a slotless iron stator against the closed-form gap field, coil 
 in the periodic steady state (harmonic balance with the band's exact order shift: back-EMF, mean torque and torque
 waveform of a synchronous coil current), and with a three-phase belt winding the machine outputs (dq fluxes and
 currents, dq against Maxwell torque, ripple, efficiency, k_e / k_t). The linear band: two coil sides on either side of
-a straight gap against the Fourier series of their field and force, prescribed and dynamic. Specs built fresh;
-registered by definition_transient."""
+a straight gap against the Fourier series of their field and force, prescribed and dynamic; the same two sections as
+rings about the axis on either side of a cylindrical gap against their Fourier-Bessel series, and that gap's block,
+energy and field against each other. Specs built fresh; registered by definition_transient."""
 import math
 
 import numpy as np
@@ -690,9 +691,9 @@ def _linear_band_spec():
                                                        *(_scalar_value(name, name) for name in names)])
 
 
-def _linear_band_physics(direction, mover_side, antiperiodic, cells=1, tied=True, **motion):
+def _linear_band_physics(direction, mover_side, antiperiodic, cells=1, tied=True, axisymmetric=False, **motion):
     """The finalized model on a structured mesh of _LB_CELL squares cut into triangles: canonical (s, y) = (x, y) for
-    direction x, (y, x) for y. tied False: without the periodic condition."""
+    direction x, (y, x) for y. tied False: without the periodic condition. axisymmetric: y is the radius."""
     from ...fem.domain import TriangleDomain
     from ...fem.mesh import build_triangle_mesh
     from ...model.definition_periodic import periodic_condition
@@ -707,7 +708,7 @@ def _linear_band_physics(direction, mover_side, antiperiodic, cells=1, tied=True
     window = (0.0, 0.0, *np.array([_LB_LENGTH, _LB_ACROSS])[order].tolist())
     mesh = build_triangle_mesh(np.column_stack([s.ravel(), y.ravel()])[:, order], triangles, window=window)
     domain = TriangleDomain(mesh, backend='cpu')
-    physics = MagneticTransientFEMPhysics(domain, _LB_STEP, thickness=_LB_THICKNESS)
+    physics = MagneticTransientFEMPhysics(domain, _LB_STEP, thickness=_LB_THICKNESS, axisymmetric=axisymmetric)
     if tied:
         physics.add_periodic_condition(periodic_condition(
             'period', (f'{direction}_hi',),
@@ -724,13 +725,43 @@ def _linear_band_physics(direction, mover_side, antiperiodic, cells=1, tied=True
 
 def _linear_field_error(physics, direction, mover_side, antiperiodic) -> float:
     """Relative rms error of the strip's (B_x, B_y) at the accepted step against the series: B = (dA/dy, -dA/dx) in
-    model axes."""
+    model axes, axisymmetric the rings' (B_r, B_z)."""
     band = physics.band
     points = physics.domain.host_centroids(clamp_to_physical=False)[physics._band_elements]
-    order = [0, 1] if direction == 'x' else [1, 0]
-    along, across = _linear_field(*points[:, order].T, band.position, mover_side, antiperiodic)
-    exact = np.array([across, -along] if direction == 'x' else [along, -across])
+    if physics.axisymmetric:
+        exact = np.array(_ring_field(*points.T, band.position, mover_side, antiperiodic))
+    else:
+        order = [0, 1] if direction == 'x' else [1, 0]
+        along, across = _linear_field(*points[:, order].T, band.position, mover_side, antiperiodic)
+        exact = np.array([across, -along] if direction == 'x' else [along, -across])
     return float(np.linalg.norm(np.array(band.flux(physics.values, band.theta)) - exact) / np.linalg.norm(exact))
+
+
+def _check_linear_motion(checks, physics, force, tolerance) -> tuple:
+    """_LB_DYNAMIC_STEPS steps of a machine of _LB_CELLS periods by its equation of motion (_linear_load, _LB_MASS,
+    _LB_DAMPING, from _LB_DYNAMIC_SPEED): the forces at the solved positions against force(position) [N per period]
+    (tolerance: of the largest), the last one against the slope of the band energy at frozen flux, the equation of
+    motion of each step, the energy balance; -> (positions, forces)."""
+    band = physics.band
+    for step in range(_LB_DYNAMIC_STEPS):
+        physics.step(step * _LB_STEP, _LB_STEP)
+    times, positions, speeds, forces = (np.array(series) for series in (band.times, band.angles, band.speeds,
+                                                                        band.torques))
+    exact = _LB_CELLS * np.array([force(position) for position in positions])
+    scale = float(np.abs(exact).max())
+    checks.add_error('dynamic_force', float(np.abs(forces - exact).max()) / scale, tolerance, scale=scale)
+    turn = 1e-4   # rad
+    slope = (band.energy_of(physics.values, band.theta + turn) - band.energy_of(physics.values, band.theta - turn))
+    checks.add_error('force_energy_slope', abs(forces[-1] + _LB_CELLS * physics.depth * band.wavenumber * slope
+                                               / (2.0 * turn)) / scale, _LB_SLOPE_TOLERANCE)
+    before = np.concatenate(([_LB_DYNAMIC_SPEED], speeds[:-1]))
+    loads = np.array([_linear_load(*state) for state in zip(times, speeds, positions)])
+    residual = _LB_MASS * (speeds - before) / _LB_STEP - (forces - loads - _LB_DAMPING * speeds)
+    checks.add_error('equation_of_motion', float(np.abs(residual).max()) / scale, _LB_MOTION_TOLERANCE)
+    energies = physics.scalars()
+    checks.add_error('dynamic_energy_balance', abs(energies['energy_balance_error'])
+                     / max(abs(energies['input_energy']), abs(energies['magnetic_energy'])), _ENERGY_TOLERANCE)
+    return positions, forces
 
 
 def _check_linear_band(results_by_name):
@@ -759,28 +790,122 @@ def _check_linear_band(results_by_name):
 
     physics = _linear_band_physics('y', 'above', False, cells=_LB_CELLS, speed=_LB_DYNAMIC_SPEED, motion='dynamic',
                                    mass=_LB_MASS, damping=_LB_DAMPING, load=_linear_load)
-    band = physics.band
-    for step in range(_LB_DYNAMIC_STEPS):
-        physics.step(step * _LB_STEP, _LB_STEP)
-    times, positions, speeds, forces = (np.array(series) for series in (band.times, band.angles, band.speeds,
-                                                                        band.torques))
-    exact = _LB_CELLS * np.array([_linear_force(position, 'above', False) for position in positions])
-    scale = float(np.abs(exact).max())
-    checks.add_error('dynamic_force', float(np.abs(forces - exact).max()) / scale, _LB_FORCE_TOLERANCE, scale=scale)
-    turn = 1e-4   # rad
-    slope = (band.energy_of(physics.values, band.theta + turn) - band.energy_of(physics.values, band.theta - turn))
-    checks.add_error('force_energy_slope', abs(forces[-1] + _LB_CELLS * _LB_THICKNESS * band.wavenumber * slope
-                                               / (2.0 * turn)) / scale, _LB_SLOPE_TOLERANCE)
-    before = np.concatenate(([_LB_DYNAMIC_SPEED], speeds[:-1]))
-    loads = np.array([_linear_load(*state) for state in zip(times, speeds, positions)])
-    residual = _LB_MASS * (speeds - before) / _LB_STEP - (forces - loads - _LB_DAMPING * speeds)
-    checks.add_error('equation_of_motion', float(np.abs(residual).max()) / scale, _LB_MOTION_TOLERANCE)
+    positions, forces = _check_linear_motion(checks, physics,
+                                             lambda position: _linear_force(position, 'above', False),
+                                             _LB_FORCE_TOLERANCE)
     checks.add_error('field_y_above_periodic', _linear_field_error(physics, 'y', 'above', False),
                      _LB_FIELD_TOLERANCE)
-    energies = physics.scalars()
-    checks.add_error('dynamic_energy_balance', abs(energies['energy_balance_error'])
-                     / max(abs(energies['input_energy']), abs(energies['magnetic_energy'])), _ENERGY_TOLERANCE)
     checks.add_raises('no_periodic_condition', lambda: _linear_band_physics('x', 'below', False, tied=False))
+    return checks.result(positions=positions.tolist(), forces=forces.tolist())
+
+
+# ---- magnetic_transient_cylindrical_band: the coil sections of the linear band as rings (s = z, y = r), A = 0 on the
+# axis and at R = _LB_ACROSS. With the ring's harmonics a_n and mean a_0 = J w / L of J along z,
+#     inner ring (r above it): A = mu0 sum a_n S_n cos(kappa (z - c_1)) V(kappa r) + mu0 a_0 s_0 (1 / r - r / R^2) / 2
+#     outer ring (r below it): A = mu0 sum a_n T_n cos(kappa (z - c_2)) I1(kappa r) + mu0 a_0 t_0 r / 2
+# with V = K1(kappa r) - I1(kappa r) K1(kappa R) / I1(kappa R), S_n = int I1 r dr, T_n = int V r dr, s_0 = int r^2 dr,
+# t_0 = int (1 - r^2 / R^2) dr over the ring's radii, and the force on the outer ring along +z is
+# -pi L mu0 sum kappa a_n1 a_n2 S_n T_n sin(kappa (c_2 - c_1)) per period.
+_CB_GAUSS = 24            # points over a ring's radii (exact to round-off for its orders' exponentials)
+_CB_NODES = (9, 12)       # segments of the mover / stator edge of the block check (no mesh)
+_CB_POINTS = (16, 24)     # radial Gauss x axial points of its volume energy (exact for products of its 4 orders)
+_CB_EXACT_TOLERANCE = 1e-10
+_CB_FORCE_TOLERANCE = 2e-2    # of the largest force, P1 on the 0.5 mm mesh (A / r varies within the elements)
+_CB_FIELD_TOLERANCE = 3e-2    # rms over the gap elements
+
+
+def _ring_terms(antiperiodic) -> tuple:
+    """(kappa, mu0 a_n S_n of the inner ring, mu0 a_n T_n of the outer one, V(r) and (1 / r) d(r V)/dr / kappa as
+    functions of radii (m, 1), the mean parts' (mu0 a_0 s_0, mu0 a_0 t_0) (0 antiperiodic)) of the series above."""
+    from scipy.special import iv, kv
+    order = np.arange(1, _LB_ORDERS + 1)
+    kappa = ((2 * order - 1) if antiperiodic else 2 * order) * math.pi / _LB_LENGTH
+    image = kv(1, kappa * _LB_ACROSS) / iv(1, kappa * _LB_ACROSS)
+
+    def outside(radius):
+        return kv(1, kappa * radius) - image * iv(1, kappa * radius)
+
+    def outside_axial(radius):
+        return -kv(0, kappa * radius) - image * iv(0, kappa * radius)
+    nodes, weights = np.polynomial.legendre.leggauss(_CB_GAUSS)
+    waves, means = [], []
+    for outer, ((s0, s1), (r0, r1), current) in enumerate(_LB_COILS):
+        density = _LB_TURNS * current / ((s1 - s0) * (r1 - r0))
+        radius = 0.5 * (r0 + r1) + 0.5 * (r1 - r0) * nodes
+        weight = 0.5 * (r1 - r0) * weights
+        profile = outside(radius[:, None]) if outer else iv(1, kappa * radius[:, None])
+        amplitude = 4.0 * density * np.sin(0.5 * kappa * (s1 - s0)) / (kappa * _LB_LENGTH)
+        waves.append(MU0 * amplitude * ((weight * radius) @ profile))
+        square = 1.0 - (radius / _LB_ACROSS) ** 2 if outer else radius ** 2
+        means.append(0.0 if antiperiodic else MU0 * density * (s1 - s0) / _LB_LENGTH * float(weight @ square))
+    return kappa, *waves, outside, outside_axial, tuple(means)
+
+
+def _ring_force(position, mover_side, antiperiodic) -> float:
+    """Force [N] on the mover along +z, whole rings of one drawn period."""
+    kappa, inner, outer, *_ = _ring_terms(antiperiodic)
+    first, second = _linear_centres(position, mover_side)
+    on_outer = -math.pi * _LB_LENGTH / MU0 * float(np.sum(kappa * inner * outer * np.sin(kappa * (second - first))))
+    return on_outer if mover_side == 'above' else -on_outer
+
+
+def _ring_field(r, z, position, mover_side, antiperiodic) -> tuple:
+    """(B_r, B_z) [T] = (-dA/dz, (1 / r) d(r A)/dr) at the gap points (r, z)."""
+    from scipy.special import iv
+    kappa, inner, outer, outside, outside_axial, (inner_mean, outer_mean) = _ring_terms(antiperiodic)
+    first, second = _linear_centres(position, mover_side)
+    r, z = np.asarray(r)[:, None], np.asarray(z)[:, None]
+    radial = (kappa * (inner * np.sin(kappa * (z - first)) * outside(r)
+                       + outer * np.sin(kappa * (z - second)) * iv(1, kappa * r))).sum(axis=1)
+    axial = (kappa * (inner * np.cos(kappa * (z - first)) * outside_axial(r)
+                      + outer * np.cos(kappa * (z - second)) * iv(0, kappa * r))).sum(axis=1)
+    return radial, axial + outer_mean - inner_mean / _LB_ACROSS ** 2
+
+
+def _check_cylindrical_band(_):
+    """No mesh: the band bound to two rows of nodes with arbitrary A, for both mover sides and both periodicities, its
+    energy_of (at a displaced mover) against A . matrix A / 2 (D11, D12, D22 and the mean block) and against (1 / 2
+    mu0) int |B|^2 r dr dz of the field it reports; A = r gives B_z = 2 T (the scale of the mean term). Then the ring
+    pair stepped by its equation of motion, the inner one moving: force, slope of the energy, motion and balance
+    (_check_linear_motion) and the field in the gap (its mean B_z included). A direction x raises."""
+    from .moving_band import CylindricalMovingBand
+    checks = SubChecks()
+    lower, height = _LB_GAP
+    nodes, weights = np.polynomial.legendre.leggauss(_CB_POINTS[0])
+    radius, weight = lower + 0.5 * height * (1.0 + nodes), 0.5 * height * weights
+    axial = _LB_LENGTH * (np.arange(_CB_POINTS[1]) + 0.5) / _CB_POINTS[1]
+    points = np.column_stack([np.repeat(radius, axial.size), np.tile(axial, radius.size)])
+    volume = np.repeat(weight * radius, axial.size) * _LB_LENGTH / axial.size   # r dr dz
+    counts = [count + 1 for count in _CB_NODES]
+    dofs = np.arange(sum(counts))
+    values = np.cos(1.7 * dofs) + 0.4 * dofs / dofs.size   # no symmetry, a different mean on either edge
+    theta = 0.7
+    for mover_side, sign in (('below', 1.0), ('above', 1.0), ('above', -1.0)):
+        edges = (lower, lower + height) if mover_side == 'below' else (lower + height, lower)
+        rows = [np.column_stack([np.full(count, edge), np.linspace(0.0, _LB_LENGTH, count)])
+                for count, edge in zip(counts, edges)]
+        band = CylindricalMovingBand('band', 'y', lower, height, mover_side, 0.0, _LB_LENGTH, sign)
+        band.bind(dofs[:counts[0]], rows[0], dofs[counts[0]:], rows[1], dofs.size, points)
+        energy = band.energy_of(values, theta)
+        label = f"{mover_side}_{'periodic' if sign > 0.0 else 'antiperiodic'}"
+        checks.add_relative(f'block_energy_{label}', 0.5 * float(values @ (band.matrix(theta) @ values)), energy,
+                            _CB_EXACT_TOLERANCE)
+        B_r, B_z = band.flux(values, theta)
+        checks.add_relative(f'field_energy_{label}', 0.5 / MU0 * float(volume @ (B_r ** 2 + B_z ** 2)), energy,
+                            _CB_EXACT_TOLERANCE)
+
+        if sign > 0.0:
+            B_r, B_z = band.flux(np.repeat(edges, counts), theta)
+            checks.add_error(f'uniform_field_{mover_side}', float(max(np.abs(B_r).max(), np.abs(B_z - 2.0).max())),
+                             _CB_EXACT_TOLERANCE)
+
+    physics = _linear_band_physics('y', 'below', False, cells=_LB_CELLS, axisymmetric=True, speed=_LB_DYNAMIC_SPEED,
+                                   motion='dynamic', mass=_LB_MASS, damping=_LB_DAMPING, load=_linear_load)
+    positions, forces = _check_linear_motion(checks, physics, lambda position: _ring_force(position, 'below', False),
+                                             _CB_FORCE_TOLERANCE)
+    checks.add_error('gap_field', _linear_field_error(physics, 'y', 'below', False), _CB_FIELD_TOLERANCE)
+    checks.add_raises('direction_x', lambda: CylindricalMovingBand('band', 'x', lower, height, 'below', 0.0,
+                                                                   _LB_LENGTH))
     return checks.result(positions=positions.tolist(), forces=forces.tolist())
 
 
@@ -918,6 +1043,22 @@ TRANSIENT_MOTION_SELFTEST_CASES = (
                      f'm dv/dt = F - F_load - b v per step ({_LB_MOTION_TOLERANCE:g}), the energy balance; a band '
                      'without a periodic condition raises.'),
         specs=lambda: {'run': _linear_band_spec()}, check=_check_linear_band),
+    SelfTestCase(
+        name='magnetic_transient_cylindrical_band',
+        label='Magnetic fields transient: force and motion across a cylindrical air gap (tubular linear motor)',
+        description=('No run, CPU, axisymmetric. The gap element of the linear moving band alone, bound to two rows of '
+                     f'nodes at r = {_LB_GAP[0] * 1e3:g} and {sum(_LB_GAP) * 1e3:g} mm with arbitrary A_phi (mover '
+                     'inside / outside, periodic / antiperiodic): its energy against its matrix and against the '
+                     f'volume integral of its field, and B_z = 2 T for A_phi = r ({_CB_EXACT_TOLERANCE:g}). Two '
+                     f'{_LB_TURNS}-turn coil rings '
+                     f'({_LB_COILS[0][2]:g} A inside, {_LB_COILS[1][2]:g} A outside the gap) in a period of '
+                     f'{_LB_LENGTH * 1e3:g} mm, A = 0 at r = {_LB_ACROSS * 1e3:g} mm, {_LB_CELL * 1e3:g} mm structured '
+                     f'mesh, the inner one stepped {_LB_DYNAMIC_STEPS} times by its equation of motion (cells '
+                     f'{_LB_CELLS}): the force at the solved positions ({_CB_FORCE_TOLERANCE:g}) and the gap field '
+                     f'({_CB_FIELD_TOLERANCE:g} rms, uniform B_z included) against the Fourier-Bessel series, the '
+                     f'force against -dE_band / dz at frozen flux ({_LB_SLOPE_TOLERANCE:g}), m dv/dt = F - F_load - b '
+                     f'v per step ({_LB_MOTION_TOLERANCE:g}), the energy balance; a direction x raises.'),
+        specs=lambda: {}, check=_check_cylindrical_band),
     SelfTestCase(
         name='magnetic_transient_core_loss',
         label='Magnetic fields transient: core loss of a sample in a sine field',

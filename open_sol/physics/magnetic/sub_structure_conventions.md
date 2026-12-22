@@ -795,9 +795,18 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   rotor, = the condition's `cells` for a strip), equal to window_mirror_factor. The energy and force do not depend on
   the mover's side; only `_field_vector` does. Units, names and messages differ through the class attributes
   (`series_names`, `edges_name`, ...) and `band.linear`; new readers of the band go through those or refuse it
-  (machine outputs, periodic steady state, displacement current and mirror planes refuse). A gap with another
-  across-gap solution overrides `_bind_coefficients`, `_bind_field_points`, `energy_of_amplitudes` and
-  `flux_of_amplitudes`.
+  (machine outputs, periodic steady state, displacement current and mirror planes refuse).
+- Cylindrical band (`CylindricalMovingBand(LinearMovingBand)`, the same feature in axisymmetric geometry; derivation in
+  the moving_band.py header): direction 'y' only, gap r1 = lower > 0 (the mover may fill the axis), Bessel functions
+  across the gap, so D11 != D22 and B_z / B_r have their own field bases (`_BAND_BASIS_VALUES` in the estimates).
+  Everything of the strip but the across-gap solution holds; what overrides it: `_bind_coefficients`, `_mean_rows`,
+  `_bind_field_points`, `energy_of_amplitudes`, `flux_of_amplitudes`, `to_lab`. Band blocks and energies are per radian:
+  callers hand `self.depth` (planar the thickness, axisymmetric 2 pi) to `torque_of` / `CondensedBand.torque`, never
+  `self.thickness`. The mean amplitude (last row per edge) is A r / sqrt(r1 r2), not the mean of A: with it the mean
+  energy stays the square (u2 - u1)^2 every shared path assumes (a constant A is no null vector here, A = d / r is), so
+  read u only through the band. `to_lab` returns its arguments: ring totals sit in the 3D z slot, not in the 2D y one.
+  No pin is ever needed (the axis is held). Only a gap of constant radii over the whole period: a plunger face closing
+  on an end stop is outside this element.
 - Dynamic band (motion 'dynamic'): backward Euler J (w - w_n) / dt = T_em - T_load(t, w, theta) - b w, theta =
   theta_n + dt w, coupled by `_solve_motion`: a secant on r(theta) = theta_n + dt w(T_em(theta)) - theta, each iterate
   the torque of the field at that angle, first a fixed-point step from theta_n + dt w_n. Do not replace it by the plain fixed point: it
@@ -817,7 +826,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   _ELEMENT_VALUES, live evaluations (_EVALUATION_*, _EVALUATIONS_ALIVE), _DOF_VECTORS, curve terms
   (_CURVE_POINT_VALUES), JA arrays (_JA_ARRAYS, _VECTOR_JA_ARRAYS), the harmonic windows (_HARMONIC_COMPLEX_COPIES x
   (n_harmonics + 1) x elements), band copies and the condensed band (_CONDENSED_DENSE_COPIES, _CONDENSED_BLOCK_VALUES;
-  a sector band: arc segments, annulus / p_s and no mean amplitude when antiperiodic, `_band_sector`).
+  a sector band: arc segments, annulus / p_s and no mean amplitude when antiperiodic, `_band_sector`;
+  `_BAND_BASIS_VALUES` field-basis values, twice as many axisymmetric).
   Run time: the constants _EVALUATION_*, _CURVE_*, _TANGENT_*, _CURVE_BLOCK_*, _JA_BLOCK_*, _SOLVE_*, _RESIDUAL_*,
   _OPERATOR_*, _TURNED_*, _GMRES_*, _STEP_*, _JA_*, _VECTOR_JA_FLOPS, _HARMONIC_*, _BAND_*, _CONDENSED_* count the
   passes and numpy calls of `_constitutive`, `_tangent_matrix`, `_solve_field` / `_residual_norm`, `_operator`, `_turned_operator`, `_finish_step`, the JA `evaluate`, the harmonic
@@ -2005,7 +2015,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   needs only the iron reflection; its 6 steps cross into the condensed band, so both tied paths run.
   `magnetic_transient_linear_band`: two mu0 coil sides across a straight gap have an exact Fourier series; the model
   run covers mover below / x / antiperiodic, the scripted one mover above / y / periodic with cells, so both
-  orientations of the gap field and both k are pinned.
+  orientations of the gap field and both k are pinned. `magnetic_transient_cylindrical_band` (no run): the gap element
+  alone on two rows of nodes (matrix, energy and field against each other, both mover sides and periodicities, A = r for
+  the mean term's scale: the first two share its rows and cannot see it), then the same coil sections as rings by the
+  scripted model with `axisymmetric=True` against their Fourier-Bessel series.
 - `selftests_mirror3d.py` (registered by definition_ac3d and definition_transient3d) compares half against full
   models of the 3D A types: tolerance 2e-3, because builtin Kuhn-cube tetrahedra are not mirror-symmetric (the half
   mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and
