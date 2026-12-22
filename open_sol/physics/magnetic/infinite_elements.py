@@ -19,7 +19,7 @@ from ...model.definition_infinite import (INFINITE_ELEMENTS_FEATURE, has_infinit
                                           infinite_elements_feature_type, on_tensor_mesh, tensor_layer_memory)
 from ...model.definition_periodic import PERIODIC_FEATURE
 from ...model.geometry import expand_entities
-from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue
+from ...model.schema import Issue
 
 __all__ = ('INFINITE_ELEMENTS_2D', 'INFINITE_ELEMENTS_2D_TRIANGLES', 'INFINITE_ELEMENTS_3D', 'INFINITE_ELEMENTS_AC_3D',
            'INFINITE_ELEMENTS_FEATURE', 'INFINITE_ELEMENTS_H_2D', 'INFINITE_ELEMENTS_H_3D',
@@ -240,8 +240,8 @@ _TRANSIENT_2D_DESCRIPTION = (
     'validation errors); a moving band must not touch it. Not beside periodic / sector conditions or thin layers, gaps '
     'and impedance boundaries. With external_field the field is applied at infinity as in magnetostatics, its waveform '
     'scaling the lift and the load; the energy then counts the scattered field in the layer and the bookkeeping stays '
-    'exact; not beside a moving band, and not in a periodic_steady_state study (the harmonic balance takes the layer '
-    'without an external field).')
+    'exact, in a periodic_steady_state study too (every harmonic of the waveform scales them; a ramped start is '
+    'ignored there); not beside a moving band.')
 _TRANSIENT_2D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'superconductor', 'laminated_core', 'core_loss')
 _TRANSIENT_2D_REFUSED = ('thin_layer', 'thin_gap', 'impedance_boundary')
 _TRANSIENT_LAYER_RULE_POINTS = 7    # the layer's rule (Dunavant degree 5, axisymmetric; planar 4: 6 points)
@@ -252,7 +252,7 @@ _TRANSIENT_LIFT_VECTORS = 4         # float64 per dof beside an external field: 
 def _transient_2d_issues(vctx, physics_spec, feature_spec, values, path) -> list:
     """The edge-element rules without the periodic one's exception (domain features sharing objects with the layer,
     a periodic / sector condition beside it), thin layers / gaps / impedance boundaries beside it, and beside an
-    external field a moving band or a periodic_steady_state study (errors)."""
+    external field a moving band (errors)."""
     issues = _nedelec_issues(vctx, physics_spec, feature_spec, values, path,
                              domain_features=_TRANSIENT_2D_DOMAIN_FEATURES)
     enabled = [feature for feature in physics_spec.features if feature.enabled and feature is not feature_spec]
@@ -266,10 +266,6 @@ def _transient_2d_issues(vctx, physics_spec, feature_spec, values, path) -> list
             issues.append(Issue('error', path, f"moving band '{feature.name}' beside infinite elements and "
                                                f"external_field '{externals[0]}' is not supported (the applied "
                                                "field's load of the modelled region would miss the band annulus)"))
-    if externals and getattr(vctx.spec.study, 'type', None) == PERIODIC_STEADY_STATE_STUDY:
-        issues.append(Issue('error', path, f"external_field '{externals[0]}' beside infinite elements in a periodic "
-                                           'steady-state study is not supported (the lift of the field applied at '
-                                           'infinity moves with time); run the time-dependent study'))
     return issues
 
 

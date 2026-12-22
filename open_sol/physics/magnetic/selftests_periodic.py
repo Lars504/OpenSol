@@ -4,8 +4,9 @@ magnetic_fields_ac on the same mesh (round-off), saturating (planar and axisymme
 runs of the time-dependent study (harmonic tables of the coil voltage, the loss per period); a linear coil in an
 external circuit on a periodic cell, a thin conducting sheet and a laminated core with a litz coil against
 magnetic_fields_ac per harmonic; coils behind switches against the closed form and behind a diode against BDF2; a
-nonlinear magnet cycled past its knee against its load line; a Jiles-Atherton layer against a scalar loop. Specs built
-fresh; registered by definition_transient."""
+nonlinear magnet cycled past its knee against its load line; a Jiles-Atherton layer against a scalar loop; an iron block
+in open space (BEM exterior, infinite elements) in a field applied at infinity against magnetic_fields_ac and
+magnetostatics. Specs built fresh; registered by definition_transient."""
 import cmath
 import math
 
@@ -19,6 +20,7 @@ from .selftests_magnet_materials import _MAGNET, _properties, _Reference, _bisec
 
 TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'   # = definition_transient.MAGNETIC_TRANSIENT_TYPE_NAME (not imported)
 AC_TYPE_NAME = 'magnetic_fields_ac'
+MAGNETOSTATICS_TYPE_NAME = 'magnetostatics'
 _PHYSICS = 'magnetic'
 _COIL = 'coil'
 
@@ -757,6 +759,91 @@ def _check_hysteresis(results_by_name):
     return checks.result()
 
 
+# ---- magnetic_periodic_open_field (a field applied at infinity beside both open boundaries) ----
+_OF_WINDOW, _OF_ELEMENT = 8e-3, 1e-3       # m, a square window (any mesh: both types solve the same system on it)
+_OF_LAYER = 2e-3                           # m, thickness of the infinite-element frame at the window's edges
+_OF_IRON = (4e-3, 3e-3, 5e-3, 5e-3)        # m: x0, y0, x1, y1, off the centre (net current through the exterior)
+_OF_MU, _OF_SIGMA, _OF_FREQUENCY = 50.0, 1e6, 2e3   # 1, S/m, Hz (skin depth 1.6 mm)
+_OF_FIELD = (2e-3, -3e-3)                  # T
+_OF_RETURN = 0.05                          # m, return_distance of the BEM exterior
+_OF_OFFSET = 0.5                           # 1, dc part of the lossless run (its dc order needs the layer's held edge)
+_OF_ENERGY, _OF_CURRENT = 'W', 'I_exterior'
+# |input - eddy| / eddy_energy: exact in the harmonics of a linear model; the Newton residual (_NEWTON) and round-off
+_OF_BALANCE = 1e-7
+_AC_TWINS = {'exterior': 'exterior_ac', 'layer': 'layer_ac'}
+
+
+def _open_field_model(run):
+    """An iron block in open space in an oblique field at infinity: 'exterior' (bem_exterior), 'layer'
+    (infinite_elements) and 'still' (the layer, no conductor, a dc offset) under the harmonic balance, sin(w t + 90
+    deg); '<run>_ac' magnetic_fields_ac (phase 0), 'still_dc' magnetostatics; linear elements on one mesh each."""
+    boundary, _, reference = run.partition('_')
+    size = _OF_WINDOW
+    properties = {'mu_dc': _OF_MU} if boundary == 'still' else {'mu_dc': _OF_MU, 'sigma_dc': _OF_SIGMA}
+    geometry = [GeometrySpec('iron', 'rectangle', dict(zip(('x0', 'y0', 'x1', 'y1'), _OF_IRON)))]
+    if boundary == 'exterior':
+        features = [FeatureSpec('open', 'bem_exterior', [], {'return_distance': _OF_RETURN})]
+    else:
+        low, high = _OF_LAYER, size - _OF_LAYER
+        geometry += [GeometrySpec('frame', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': size, 'y1': size}),
+                     GeometrySpec('hole', 'rectangle', {'x0': low, 'y0': low, 'x1': high, 'y1': high}),
+                     GeometrySpec('layer', 'difference', {'base': 'frame', 'subtract': ['hole']})]
+        features = [FeatureSpec('open', 'infinite_elements', ['layer'],
+                                {'geometry_type': 'cartesian', 'center_x': 0.5 * size, 'center_y': 0.5 * size})]
+    field = {'B_x': _OF_FIELD[0], 'B_y': _OF_FIELD[1]}
+    derived = [_scalar_value(_OF_ENERGY, 'energy' if reference else 'magnetic_energy')]
+    study = StudySpec(type=STATIONARY_STUDY)
+    if reference:
+        type_name = AC_TYPE_NAME if reference == 'ac' else MAGNETOSTATICS_TYPE_NAME
+        settings = {'discretization': 'linear'}
+        if reference == 'ac':
+            settings['frequency'] = _OF_FREQUENCY
+            derived.append(_scalar_value(_EDDY_VALUE, 'eddy_loss'))
+            if boundary == 'exterior':
+                derived += [_scalar_value(f'{_OF_CURRENT}_{part}', f'exterior_current_{part}') for part in ('re', 'im')]
+    else:
+        type_name = TRANSIENT_TYPE_NAME
+        period = 1.0 / _OF_FREQUENCY
+        settings = {'time_step': period / _STEPS_PER_PERIOD, 'thickness': 1.0}
+        field.update(waveform='sine', frequency=_OF_FREQUENCY, phase=90.0,
+                     offset=_OF_OFFSET if boundary == 'still' else 0.0)
+        study = StudySpec(type=PERIODIC_STEADY_STATE_STUDY, settings={
+            'period': 0.0, 'highest_order': 1, 'n_samples': 1, 'newton_tolerance': _NEWTON})
+        derived += [_scalar_value(_EDDY_VALUE, 'eddy_loss'), _scalar_value(_BALANCE_VALUE, 'energy_balance_error'),
+                    _scalar_value(_EDDY_ENERGY_VALUE, 'eddy_energy')]
+        if boundary == 'exterior':
+            derived.append(_scalar_value(_OF_CURRENT, 'exterior_current'))
+    features.append(FeatureSpec('field', 'external_field', ['all'], field))
+    return ModelSpec(
+        title=f'Periodic steady state: field applied at infinity ({run})', domain=DomainSpec(size_x=size, size_y=size),
+        geometry=geometry, materials=[MaterialSpec('iron', properties=properties, selection=['iron'])],
+        physics=[PhysicsSpec(_PHYSICS, type_name, settings=settings, features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_OF_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study, derived_values=derived)
+
+
+def _check_open_field(results_by_name):
+    """eddy_loss of both boundaries, the mean energy and the exterior's net current (at t = T the field's phase 0)
+    against magnetic_fields_ac; the energy balance (the work of the applied field); the lossless run's mean energy
+    against (offset^2 + 1/2) of magnetostatics'. The mean energy beside the layer is not compared with
+    magnetic_fields_ac, which sums the layer with the total instead of the scattered potential."""
+    checks = SubChecks()
+    for run, twin in _AC_TWINS.items():
+        results, ac = results_by_name[run], results_by_name[twin]
+        checks.add_relative(f'{run}_eddy_loss', _derived(results, _EDDY_VALUE), _derived(ac, _EDDY_VALUE),
+                            _AC_TOLERANCE)
+        checks.add_error(f'{run}_energy_balance', abs(_derived(results, _BALANCE_VALUE))
+                         / abs(_derived(results, _EDDY_ENERGY_VALUE)), _OF_BALANCE)
+    results, ac = results_by_name['exterior'], results_by_name['exterior_ac']
+    checks.add_relative('exterior_energy', _derived(results, _OF_ENERGY), _derived(ac, _OF_ENERGY), _AC_TOLERANCE)
+    current = complex(_derived(ac, f'{_OF_CURRENT}_re'), _derived(ac, f'{_OF_CURRENT}_im'))
+    checks.add_error('exterior_current', abs(_derived(results, _OF_CURRENT) - current.real) / abs(current),
+                     _AC_TOLERANCE, value=_derived(results, _OF_CURRENT), expected=current.real)
+    checks.add_relative('still_energy', _derived(results_by_name['still'], _OF_ENERGY),
+                        (_OF_OFFSET ** 2 + 0.5) * _derived(results_by_name['still_dc'], _OF_ENERGY), _AC_TOLERANCE)
+    return checks.result()
+
+
 _LAYOUT_TEXT = (f'a 1D cut ({_WINDOW[0] * 1e3:g} x {_WINDOW[1] * 1e3:g} mm, {_ELEMENT * 1e3:g} mm triangles, symmetry '
                 f'on the y faces, x_hi natural: a symmetry plane beside magnetic_fields_ac, else a perfect magnetic '
                 f'conductor) of an iron slab 0 < x < {_IRON * 1e3:g} mm (mu_dc {_MU:g}, sigma_dc '
@@ -895,4 +982,18 @@ PERIODIC_SELFTEST_CASES = (
                      f'{_HL_TOLERANCE:g}; energy_balance_error below {_HL_BALANCE:g} of hysteresis_energy. Validation '
                      'refuses the vector model and an initial magnetisation.'),
         specs=lambda: {case: _hysteresis_model(case) for case in _HL_DRIVES}, check=_check_hysteresis),
+    SelfTestCase(
+        name='magnetic_periodic_open_field',
+        label='Periodic steady state: conducting iron in an alternating field at infinity, both open boundaries',
+        description=(f'periodic_steady_state (harmonic balance) of magnetic_fields_transient: an iron block (mu_dc '
+                     f'{_OF_MU:g}, sigma_dc {_OF_SIGMA:g} S/m) off the centre of an {_OF_WINDOW * 1e3:g} mm square '
+                     f'window ({_OF_ELEMENT * 1e3:g} mm triangles) in an oblique external_field at '
+                     f'{_OF_FREQUENCY:g} Hz applied at infinity, beyond a bem_exterior or a cartesian '
+                     "infinite_elements frame, against magnetic_fields_ac ('linear' P1, the same mesh): eddy_loss, "
+                     f'with the exterior also the mean energy and its net current within {_AC_TOLERANCE:g} (the same '
+                     f'system, host round-off); energy_balance_error below {_OF_BALANCE:g} of eddy_energy (the work of '
+                     f'the applied field). Without a conductor and with a dc offset {_OF_OFFSET:g} beside the frame: '
+                     f'the mean energy is (offset^2 + 1/2) of magnetostatics\' within {_AC_TOLERANCE:g}.'),
+        specs=lambda: {run: _open_field_model(run) for run in (*_AC_TWINS, *_AC_TWINS.values(), 'still', 'still_dc')},
+        check=_check_open_field),
 )

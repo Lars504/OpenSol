@@ -2577,8 +2577,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         natural), the dofs of the elements beyond an infinite-element layer (0: the far field), the axis
         (axisymmetric x_lo, A_phi = 0), the external field's faces (A0 profile; the faces no mirror plane holds;
         beside infinite elements: _bind_infinite_external, a BEM exterior: _bind_exterior, no held face), one pinned
-        dof of an otherwise floating model (the closed exterior fixes the level); the mirror-plane face checks; the free
-        list."""
+        dof of an otherwise floating model (_holds_level; the closed exterior fixes the level); the mirror-plane face
+        checks; the free list."""
         held = np.ones(self.dofs.n_dofs, dtype=bool)
         held[self._local_dofs.ravel()] = False
         if self._infinite is not None:
@@ -2642,7 +2642,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                 ids, profile = ids[keep], profile[keep]
             held[ids] = True
             external.dofs, external.profile = ids, profile
-        pin = (not held[self._local_dofs].any() and not (self._sigma_eddy > 0.0).any() and self._sc is None
+        pin = (not self._holds_level(held) and not (self._sigma_eddy > 0.0).any() and self._sc is None
                and self._permittivity_mass is None and self._exterior is None
                and (self._surfaces is None or not self._surfaces.anchors))
         if self._periodic_ties is not None:
@@ -2669,6 +2669,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         if self.band is not None and (held[self.band.inner_dofs].any() or held[self.band.outer_dofs].any()):
             raise ValueError(f"{self._label()}: moving band '{self.band.name}' has held dofs on its edges (an "
                              'insulation face or the external field reaches the band): keep the band inside the window')
+
+    def _holds_level(self, held) -> bool:
+        """A held dof fixes the constant of A: on an FEM element or on the infinite-element layer (its outer surface is
+        held at 0 and is no FEM element's: a pin beside it would be a second, wrong condition)."""
+        layer = self.dofs.element_dofs[self._layer_elements]
+        return bool(held[self._local_dofs].any() or held[layer].any())
 
     def _bind_infinite_external(self, held) -> None:
         """The external field beside an infinite-element layer (as magnetostatics' MagneticFEMSystem.background_terms):

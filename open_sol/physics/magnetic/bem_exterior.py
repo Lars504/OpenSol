@@ -17,7 +17,7 @@ from ...model.definition_bem_exterior import (BEM_EXTERIOR_FEATURE, BEM_EXTERIOR
                                               exterior_time, one_open_boundary_issues, opposite_plane_issues,
                                               selected_entities, surface_faces)
 from ...model.definition_helpers import element_order, is_axisymmetric, plain_number
-from ...model.schema import PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import FeatureType, Issue, Param, feature_path
 from .definition_winding_capacitance import WINDING_CAPACITANCE_FEATURE, WINDING_CAPACITANCE_MATRIX_FEATURE
 from .displacement import DISPLACEMENT_SETTING
 
@@ -192,20 +192,12 @@ def _applied_field_issues(vctx, physics_spec, feature_spec, feature, axes) -> li
 
 
 def _transient_issues(vctx, physics_spec, feature_spec, values):
-    """_ac_issues plus the applied fields' rules and, in a periodic_steady_state study, no external field (layers,
-    conductors and a moving band that reach the exterior faces: the build,
-    MagneticTransientFEMPhysics._bind_exterior)."""
+    """_ac_issues plus the applied fields' rules (layers, conductors and a moving band that reach the exterior faces:
+    the build, MagneticTransientFEMPhysics._bind_exterior)."""
     issues = _ac_issues(vctx, physics_spec, feature_spec, values)
-    path = feature_path(physics_spec, feature_spec)
-    periodic = getattr(vctx.spec.study, 'type', None) == PERIODIC_STEADY_STATE_STUDY
     for feature in physics_spec.features:
-        if not feature.enabled:
-            continue
-        issues.extend(_applied_field_issues(vctx, physics_spec, feature_spec, feature, 'xy'))
-        if periodic and feature.type == 'external_field':
-            issues.append(Issue('error', path, f"external_field '{feature.name}' beside the open exterior in a "
-                                               'periodic steady-state study is not supported (the field applied at '
-                                               'infinity moves with time); run the time-dependent study'))
+        if feature.enabled:
+            issues.extend(_applied_field_issues(vctx, physics_spec, feature_spec, feature, 'xy'))
     return issues
 
 
@@ -359,8 +351,8 @@ _DESCRIPTION_TRANSIENT_2D = (
     'Not on the exterior faces: thin_layer ends, impedance_boundary conductors (one element layer of air between), '
     'moving conductors that would run through them. Not with displacement_current, magnetic_field, infinite_elements, '
     'periodic conditions (so no linear_moving_band) or a one-sided thin_layer / impedance_boundary on an outer face; '
-    'one per physics. Periodic steady state: the block is the same at every harmonic; without external_field there. '
-    'Fields are shown in the drawn window only.')
+    'one per physics. Periodic steady state: the block is the same at every harmonic, external_field acts with the '
+    'harmonics of its waveform (a ramped start is ignored). Fields are shown in the drawn window only.')
 _DESCRIPTION_3D = (
     'FEM-BEM coupling (fem.bem_coupling), tetrahedra only: beyond the selected outer faces lies unbounded air (mu_r = '
     '1), whose reduced scalar potential is solved exactly by boundary elements on those faces and enters the matrix as '

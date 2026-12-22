@@ -369,9 +369,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   induced currents included) is an outcome of every step: nothing may load, pin or level the trace. Shared with the
   other planar types: `closed_exterior`, `closed_net_current`, `exterior_incident` of `system_fem.py`. A moving band
   may turn inside, beside an external field too (its load is a boundary integral), one element layer off the faces.
-  periodic_steady_state takes the block at every order (`_blocks_matrix`) and anchors the dc order by it, but refuses
-  an external field beside it. Refused besides the AC list: magnetic_field, periodic / sector conditions, infinite
-  elements, a thin layer reaching an exterior face.
+  periodic_steady_state takes the block at every order (`_blocks_matrix`) and anchors the dc order by it, an external
+  field beside it included (periodic section). Refused besides the AC list: magnetic_field, periodic / sector
+  conditions, infinite elements, a thin layer reaching an exterior face.
 - Axisymmetric A_phi is refused beside a BEM exterior: it is the azimuthal mode 1, the ring kernels hold mode 0.
 - cuDSS: Newton = one factor + ONE solve per step on a fixed pattern per constraint set (`_to_csr` and
   `tangent[free][:, free]` keep explicit zeros); plan reuse (`previous=`, keyed on the constraint revision) pays above
@@ -1023,6 +1023,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   interior then outer): a change of that layout must follow there. The dc order needs a held window dof, the pin,
   antiperiodic ties or an insulation-backed outer sheet (sheets, gaps and impedance boundaries leave the constant
   free at dc). Thin layers beside periodic ties stay refused by `_bind_surfaces` (not by the periodic study).
+- External field at infinity (beside infinite elements or a BEM exterior): `self.applied` holds the harmonics f_k of
+  its waveform; every sample passes its lift f(t_n) `_lift_unit` to `_constitutive(lift=)`, the load gains f_k
+  `_applied_load`, the input loses <f' g . K_layer (A - f g)>, and `select_sample` sets `_layer_lift` (exterior_current,
+  snapshots). f comes from the spectrum, never from `external.factor(t)` (start ramp). A new reader of the open
+  boundary at a sample needs that lift: the solver's default is the committed one.
 - External circuit without D / S / M / Q: rows (G + j omega_k C) x + S s_k - E V with `CircuitSystem.harmonic_operator`,
   V_p = m (R I + depth j omega_k load . A) (full A: held part included); the field rows get - I_p load_p. Sources:
   `harmonic_balance.source_spectrum` (SIN theta 0, PULSE ncycles 0, PWM; PWL refused; the AC token is ignored as in a
@@ -1571,8 +1576,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_bind_infinite_external` (lift on inner dofs, `_applied_load`), r = `_layer_values` = A - g with the TRIAL lift
   f(t_{n+1}) g while a step solves (`_trial_lift`, set in `_attempt`, cleared on accept / release) else the committed
   `_layer_lift` (saved / restored); the linear rhs adds K_layer g_trial. Refused: periodic / sector, thin layers /
-  gaps / impedance boundaries, a moving band touching the layer or beside an external field, and (periodic_fem
-  `_refuse`) periodic_steady_state with an external field beside the layer.
+  gaps / impedance boundaries, a moving band touching the layer or beside an external field. The layer's outer dofs are
+  held but outside `_local_dofs`: ask `_holds_level(held)` whether the constant of A is fixed (the pin of `_bind_held`,
+  the periodic dc check), never `held[_local_dofs]` alone.
 - Nedelec types: every `nedelec_blocks_3d` call over solved elements takes its coefficients through
   `NedelecMagnetics3D._mapped(curl, mass)` (SplitCoefficients: `map.curl_coefficient` for the curl term,
   `map.vector_mass_coefficient` for every mass-type term: gauge alpha, j omega sigma), so a new assembly pass that
@@ -2335,8 +2341,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   current 0 filling the open window in an applied field (loss of a uniform B). Tolerances uncalibrated.
 - `magnetic_transient_bem_exterior` (`selftests_transient.py`): a coil pair, a conducting iron block on an exterior
   face and an applied field at infinity: settled constant drives against magnetostatics (linear elements, same mesh),
-  a BDF2 sine run by its energy balance and the net current = the block's. Image planes, a moving band, circuits and
-  the periodic study beside the exterior have no case. Tolerances uncalibrated.
+  a BDF2 sine run by its energy balance and the net current = the block's. Image planes, a moving band and circuits
+  beside the exterior have no case. Tolerances uncalibrated.
 - `magnet3d_fem_bem_exterior` (`selftests_fem3d.py`): an eighth of a mu_dc 1 cube magnet with the BEM exterior on its
   own faces (all three image planes, both signs): centre field 2/3 B_r and energy B_r^2 V / (3 mu0) by the cubic
   symmetry (2e-2, uncalibrated); the applied field at infinity over an empty P1 box (patch test, 1e-6). A coil's
@@ -2500,6 +2506,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   layer beside air under a held mean B (external_field with a dc offset, symmetry on the y faces) has one uniform H and
   so a load line at every instant (exact on any mesh; the scalar law from `selftests_magnet_materials._Reference`);
   the hysteresis case uses the same layout with a Jiles-Atherton layer against a scalar loop marched to its closure.
+  `magnetic_periodic_open_field`: an iron block in a field at infinity beside a BEM exterior and an infinite-element
+  frame against magnetic_fields_ac on the same mesh, and without a conductor, with a dc offset, against magnetostatics.
 - Case sizes: a 1D layout (symmetry or PMC faces across it) keeps its transverse extent at two element rows (every
   column carries the same discrete solution; totals scale with that extent); a run whose field is exact in its
   elements (a thin feature in air, a homogenized region, a uniform field) or a check that holds on any mesh (sector vs

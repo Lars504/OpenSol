@@ -34,7 +34,12 @@ corrects the preconditioner by Woodbury on the band amplitudes). A linear model 
 magnetic_fields_ac's system (one Newton step, one GMRES iteration on the exact preconditioner; a turning band couples
 the orders, its preconditioner stays exact). An infinite-element layer's constant blocks or a BEM exterior's dense one
 (real, the same at every order: no eddy current outside) join K (the solver's _blocks_matrix) and their force and
-energy come with _constitutive.
+energy come with _constitutive. An external field f(t) B0 beside either is applied at infinity as in the time steps:
+f_k the harmonics of its waveform, g the solver's unit lift, a its applied load, K_o the open boundary's matrix; the
+force reads K_o (A - f(t) g) at every sample (_evaluate), so F_k holds K_o (A_k - f_k g), L_k gains f_k a and the held
+dofs of the modelled region take f_k g; the Jacobian does not change. Mean input power: <f a . dA/dt> - <f' g . K_o (A -
+f g)>, the second what the internal work <dA/dt . K_o (A - f g)> keeps beside the closed cycle of the reduced field's
+energy (_finish_step books the same per step).
 
 Nonlinear magnets (magnet_law, magnet_coercivity): once the drive has cycled, each rule point moves on one recoil line
 J = J_a m + L(H), whose cap m the cycle itself fixes: m = min(m_start, tanh((H_low + H_k) / H_w)), H_low the lowest H
@@ -92,8 +97,7 @@ committed between iterates and the solver's own Jiles-Atherton state stays at re
   magnetisation (ja_initial_m_*: the steady cycle has forgotten it; a magnet needs magnet_coercivity or a remanence).
 
 Refused: superconductors, a dynamic moving band, a circuit without a periodic drive (a self-oscillating one has no known
-period), expression waveforms, an external
-field beside infinite elements or a BEM exterior (its lift moves with time); a ramped start is ignored (a transient).
+period), expression waveforms; a ramped start is ignored (a transient).
 Thin layers beside periodic ties stay refused by the solver's layout (_bind_surfaces), saturating laws in laminated
 cores / litz windings by its _bind_dispersive (as in the time-dependent study)."""
 import math
@@ -246,11 +250,6 @@ class PeriodicSteadyState:
             raise ValueError(f'{label}: an initial Jiles-Atherton magnetisation (ja_initial_m_*) in a periodic '
                              'steady-state study: the steady cycle has forgotten the start state; remove it (a magnet: '
                              'a remanence or magnet_coercivity), or run the time-dependent study')
-        if solver.external is not None and (solver._infinite is not None or solver.bem_faces):
-            raise ValueError(f"{label}: external_field '{solver.external.name}' beside "
-                             f"{'a BEM exterior' if solver.bem_faces else 'infinite elements'} in a periodic "
-                             'steady-state study: the applied field at infinity moves the lift of the open boundary '
-                             'with time, which the harmonic balance does not carry; run the time-dependent study')
         if solver.superconductors:
             raise ValueError(f'{label}: a superconductor (E-J power law) in a periodic steady-state study: harmonic '
                              'balance treats only the B-H law as nonlinear; run the time-dependent study')
@@ -344,9 +343,11 @@ class PeriodicSteadyState:
         self.slopes = 1j * self.omega * self.orders.astype(np.float64)   # d/dt of each order
         index = {int(order): position for position, order in enumerate(self.orders)}
         n_orders, n_dofs = self.orders.size, solver.dofs.n_dofs
-        self.field_load = np.zeros((n_orders, n_dofs), dtype=np.complex128)       # current coils + applied faces
+        # current coils, applied faces, the external field at infinity
+        self.field_load = np.zeros((n_orders, n_dofs), dtype=np.complex128)
         self.conductor_load = np.zeros((n_orders, n_dofs), dtype=np.complex128)   # voltage-driven conductors
         self.held = np.zeros((n_orders, n_dofs), dtype=np.complex128)
+        self.applied = np.zeros(n_orders, dtype=np.complex128)   # f_k of the external field's waveform
         self.coil_currents = {id(coil): np.zeros(n_orders, dtype=np.complex128) for coil in solver.coils}
         self.conductor_drives = {}   # id -> (n_orders,) v of a voltage-driven conductor, net current I (drawn) else
         for conductor in solver.conductors:
@@ -363,7 +364,10 @@ class PeriodicSteadyState:
                 elif kind == 'boundary':
                     self.field_load[k] += value * item.load
                 elif kind == 'external':
+                    self.applied[k] += value
                     self.held[k, item.dofs] += value * item.profile
+                    if solver._applied_load is not None:   # applied at infinity (module header)
+                        self.field_load[k] += value * solver._applied_load
                 elif item.drive == 'voltage':
                     drive = value / solver.depth
                     self.conductor_drives[id(item)][k] += drive
@@ -457,12 +461,12 @@ class PeriodicSteadyState:
 
     def _check_dc(self, label) -> None:
         """A kept dc order needs the constant of A fixed: a held window dof (insulation, the axis, an external field,
-        a pinned tie class), the solver's pin, a BEM exterior (A = 0 at its return distance or insulation plane),
-        antiperiodic ties or an outer thin layer backed by insulation (A = 0 behind it; the dc of every other surface
-        term leaves the constant free); ValueError otherwise."""
+        a pinned tie class, the outer surface of an infinite-element layer), the solver's pin, a BEM exterior (A = 0 at
+        its return distance or insulation plane), antiperiodic ties or an outer thin layer backed by insulation (A = 0
+        behind it; the dc of every other surface term leaves the constant free); ValueError otherwise."""
         solver = self.solver
         held = solver._held
-        anchored = (bool(held[solver._local_dofs].any()) or self.free.size < int((~held).sum())
+        anchored = (solver._holds_level(held) or self.free.size < int((~held).sum())
                     or bool(solver.bem_faces)
                     or (solver._periodic_ties is not None and solver._periodic_ties.antiperiodic)
                     or any(kind == 'outer' and term.feature.backing == 'insulation'
@@ -741,18 +745,19 @@ class PeriodicSteadyState:
         remanence = self.solver._hysteretic_remanence
         return flux if remanence is None else flux - remanence.ravel()
 
-    def _constitutive(self, values, loop=None, magnet_caps=None):
+    def _constitutive(self, values, loop=None, magnet_caps=None, lift=None):
         """The solver's _constitutive at nodal A; beside hysteresis the Jiles-Atherton elements take the closed loop's
-        LoopSample `loop` instead of a trial from the solver's own (resting) state."""
+        LoopSample `loop` instead of a trial from the solver's own (resting) state. lift: the applied potential f(t) g
+        an open boundary subtracts (force and layer_energy; None: the solver's committed one)."""
         solver = self.solver
         if self.hysteresis is None:
-            return solver._constitutive(values, magnet_caps=magnet_caps)
+            return solver._constitutive(values, lift, magnet_caps=magnet_caps)
         if not isinstance(loop, LoopSample):
             raise RuntimeError(f'{solver._label()}: a hysteretic evaluation without its closed loop')
         model = solver._ja
         solver._ja = loop
         try:
-            return solver._constitutive(values, magnet_caps=magnet_caps)
+            return solver._constitutive(values, lift, magnet_caps=magnet_caps)
         finally:
             solver._ja = model
 
@@ -793,8 +798,10 @@ class PeriodicSteadyState:
             loops = self.hysteresis.solve(self._loop_waveform(samples))
             self.counters['hysteresis_marches'] = self.hysteresis.marches
             loop_scale = float(np.abs(loops.induction).max()) * solver._hysteretic_curl_norm
+        waveform = None if solver._lift_unit is None else self.aft.samples(self.applied)   # f(t_n), no start ramp
         for n in range(n_time):
-            evaluation = self._constitutive(samples[n], None if loops is None else loops.sample(n), caps)
+            evaluation = self._constitutive(samples[n], None if loops is None else loops.sample(n), caps,
+                                            None if waveform is None else waveform[n] * solver._lift_unit)
             forces[n] = evaluation.force
             energies[n] = float(evaluation.energy.sum()) + evaluation.layer_energy   # (+ an infinite-element layer)
             if self.dispersive:   # less the dc-law energy of the dispersive elements: theirs comes per order
@@ -1375,7 +1382,11 @@ class PeriodicSteadyState:
             loss += conductor.conductance * mean_product(v, v, orders) - 2.0 * mean_product(
                 v, rates @ conductor.coupling, orders)
             supplied += mean_product(v, current, orders)
-        if solver.external is not None:   # the work of the held potential: its reaction . dA_held / dt
+        if solver._lift_unit is not None:   # applied at infinity: less <f' g . K_o (A - f g)> (module header)
+            lift = self.applied[:, None] * solver._lift_unit
+            open_force = (solver._layer_matrix @ solver._layer_values(A, lift).T).T
+            supplied -= mean_product(slopes[:, None] * lift, open_force, orders)
+        if solver.external is not None and solver.external.dofs.size:   # the held potential's reaction . dA_held / dt
             ids = solver.external.dofs
             reaction = state.F[:, ids] + mass_rate[:, ids] - self.load[:, ids]   # load: the voltage-driven ones
             for conductor in self.bordered:
@@ -1741,6 +1752,8 @@ class PeriodicSteadyState:
         orders, omega = self.orders, self.omega
         values = at_time(self.A, orders, omega, time)
         rate = at_time(self.rates, orders, omega, time)
+        if solver._lift_unit is not None:   # exterior_current and the snapshots read A - f(t) g with it
+            solver._layer_lift = float(at_time(self.applied, orders, omega, time)) * solver._lift_unit
         loop = None
         if self.loops is not None:   # from the last time sample at or before `time`
             loop = self.hysteresis.between(self.loops, int(number) * self.aft.n_time // self.n_samples,

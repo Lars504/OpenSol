@@ -50,7 +50,8 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
     circuit (circuit_issues): sources or switch gates without a periodic steady state. Periodic / sector conditions,
     thin layers, gaps and impedance boundaries, laminated cores and litz windings (exact per harmonic; their material
     checks: definition_transient_homogenization), nonlinear magnets (magnet_coercivity: on their recoil lines), external
-    circuits (linear per harmonic, with diodes, switches or transistors in time: periodic_circuit) and a moving band at
+    circuits (linear per harmonic, with diodes, switches or transistors in time: periodic_circuit), infinite elements or
+    a BEM exterior with an external field at infinity (periodic_fem header) and a moving band at
     a prescribed speed are solved (its speed's commensurability with the drives is checked at the solve:
     periodic_band)."""
     issues = []
