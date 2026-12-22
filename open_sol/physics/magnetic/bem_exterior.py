@@ -441,7 +441,8 @@ _DESCRIPTION_TRANSIENT_3D = (
     'face, not through it. Not on the exterior faces: edges of an interior thin_layer, impedance_boundary conductors '
     '(one element layer of air between). Not with a sliding_interface, displacement_current, magnetic_field, '
     'infinite_elements, periodic conditions or a thin_layer / impedance_boundary on an outer face; one per physics. '
-    'Fields are shown in the drawn window only.')
+    'Periodic steady state: the block is the same at every harmonic and sits in the factor of each; an external_field '
+    'is applied at infinity with every harmonic of its waveform. Fields are shown in the drawn window only.')
 
 
 _AC_SUMMARY = ('Open space around the model without meshing the air: the alternating magnetic field leaves the '

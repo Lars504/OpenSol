@@ -42,10 +42,6 @@ PERIODIC_3D_REFUSALS = (
                     'magnet_coercivity where it demagnetises), or run the time-dependent study'),
     Refusal('a moving conductor', lambda solver: solver.moving, features=('moving_conductor',)),
     Refusal('a sliding interface', lambda solver: solver._sliding is not None, features=('sliding_interface',)),
-    Refusal('an infinite-element layer', lambda solver: solver._infinite is not None, features=('infinite_elements',),
-            instead='draw the air around the model, or run the time-dependent study'),
-    Refusal('a BEM exterior', lambda solver: solver._exterior is not None, features=('bem_exterior',),
-            instead='draw the air around the model, or run the time-dependent study'),
     Refusal('a thin layer or impedance boundary', lambda solver: solver._surface_terms,
             features=('thin_layer', 'impedance_boundary')),
     Refusal('a thin gap', lambda solver: solver.gaps, features=('thin_gap',),
@@ -57,7 +53,6 @@ PERIODIC_3D_REFUSALS = (
             instead="use winding 'uniform' with its fill factor, or run the time-dependent study"),
     Refusal('displacement_current', lambda solver: solver.displacement, setting='displacement_current',
             instead='switch it off, use magnetic_fields_ac_3d, or run the time-dependent study'),
-    Refusal('a core-loss post-process', lambda solver: solver._core_losses.regions, features=('core_loss',)),
     Refusal('a per-step recorder (machine outputs, force series)', lambda solver: solver.step_recorders,
             features=('machine_outputs', 'machine_series')),   # force_calculation: body_force refuses the study itself
     Refusal("an 'expression' waveform",

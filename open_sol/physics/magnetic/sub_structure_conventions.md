@@ -1146,6 +1146,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   nor the loss.
 - Stored tangents are pulled back to the reference tetrahedron and weighted (`_pulled_tangent`; degree 1 one point per
   element); the preconditioner takes the physical period mean. Only the saturating elements' dofs pass the AFT.
+- Open boundaries: an infinite-element layer is in the build's pattern already; with an external field its elements read
+  `self.reduced` = A - f_k g (`_flux_means`, the probes, the stored energy, `_check_return_path`), never `self.A`, and
+  H there is 0: a new reader of element fields goes through `_flux_means`. A BEM exterior adds no Newton unknown: the
+  residual and Jacobian eliminate it (`EdgeExterior3D.eliminate` / `edge_force`, one Cholesky factor of D), every
+  order's matrix is `extend`ed and every solve on a factor passes `_factor_solve` (padding): never call
+  `factor.solve_host` directly. External fields beside either have `background` (and beside an exterior no `lift`);
+  `select_sample` puts `_layer_lift` / the exterior's potential of the instant in the solver before `_publish`.
+- Core loss: `_core_losses` feeds the time steps' windows with B summed from its harmonics on `core_loss_samples` points
+  (not the AFT grid: a linear model has 16 samples only), through `periodic_fem._feed_core_loss`, shared with 2D. The
+  time steps' `_publish` must skip `accept` at dt 0. A window that holds no whole number of repeats of its region's B
+  warns (validation from the drives, the solve from the solved orders).
 - Hysteresis and nonlinear magnets reach the time steps' own passes (`_nonlinear_terms`, `_points`, `_publish`) through
   stand-ins for `solver._hysteresis` / `solver._magnet` that `_laws` puts in for one instant: `_LoopPoints` must keep
   the interface of `HysteresisPoints3D` (begin, evaluate, accepted) and `_RecoilLaw` that of `MagnetLaw.evaluate`. Any
@@ -2667,6 +2678,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   differently; in the saturating layer H is uniform, so the B-H loop's samples, not a truncated Fourier series of
   B(H0 sin), are exact. The circuit case needs no second formulation: the busbar's Z_k come from its current-driven run,
   the switched one keeps a constant Thevenin resistance (complementary switches), so it shares the PULSE run's phasors.
+  The open-field case takes its dc reference from magnetic_fields_ac_3d too, at a frequency without eddy currents.
 - Case sizes: a 1D layout (symmetry or PMC faces across it) keeps its transverse extent at two element rows (every
   column carries the same discrete solution; totals scale with that extent); a run whose field is exact in its
   elements (a thin feature in air, a homogenized region, a uniform field) or a check that holds on any mesh (sector vs

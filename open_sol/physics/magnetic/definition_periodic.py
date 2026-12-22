@@ -101,7 +101,7 @@ def circuit_issues(vctx, path, feature) -> list:
     """Errors of an external circuit in the periodic steady state (its parse errors are its own validate's): sources and
     the waveforms of time-controlled switches without a periodic steady state (PWL, damped SIN, PULSE with ncycles, PWM
     whose modulation never repeats: harmonic_balance.source_fundamental) or, with the study's period set, whose
-    frequency is no whole multiple of 1 / period; harmonics 'odd' beside D / S / M / Q elements. Tones of the other
+    frequency is no whole multiple of 1 / period; harmonics 'odd' beside D / S / M / Q / J elements. Tones of the other
     drives are checked with them at the solve."""
     params = feature.params if isinstance(feature.params, dict) else {}
     try:
@@ -162,12 +162,9 @@ def _periodic_netlist(context):
 
 
 def periodic_circuit_size(context) -> int:
-    """MNA unknowns (nodes, + one per diode with RS > 0, + branch currents) of the enabled external circuit (0 without
-    one)."""
+    """MNA unknowns (Netlist.n_unknowns) of the enabled external circuit (0 without one)."""
     netlist = _periodic_netlist(context)
-    if netlist is None:
-        return 0
-    return int(netlist.n_unknowns) + sum(element.kind == 'D' and element.model.RS > 0.0 for element in netlist.elements)
+    return 0 if netlist is None else int(netlist.n_unknowns)
 
 
 def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=0, circuit_size=0,
@@ -259,10 +256,16 @@ def periodic_cudss_items(context, groups, exterior_dofs=0.0, symmetric=True) -> 
     for group in ('run_items', 'external_items'):
         scaled[group] = [(label, int(orders * size)) for label, size in groups[group]]
     if exterior_dofs:
-        entries = orders * exterior_dofs ** 2 * (0.5 if symmetric else 1.0)
-        value_bytes = COMPLEX128_BYTES // 2 if cudss_back_end(context.solvers) == 'cudss_mixed' else COMPLEX128_BYTES
-        scaled['run_items'].append((solver_item('linear', 'cuDSS CSR copies of the BEM exterior block (complex128)'),
-                                    int((COMPLEX128_BYTES + INT32_BYTES) * entries)))
-        scaled['external_items'].append((solver_item('linear', 'cuDSS factors: fill of the BEM exterior block'),
-                                         int(value_bytes * entries)))
+        add_exterior_cudss_items(context, scaled, orders, exterior_dofs, symmetric)
     return scaled
+
+
+def add_exterior_cudss_items(context, groups, orders, exterior_dofs, symmetric=True) -> None:
+    """Append to the run and external items of `groups` the dense block of a BEM exterior (exterior_dofs trace dofs) in
+    the operator copy and the factor of each of `orders` harmonics (symmetric: lower triangles)."""
+    entries = orders * exterior_dofs ** 2 * (0.5 if symmetric else 1.0)
+    value_bytes = COMPLEX128_BYTES // 2 if cudss_back_end(context.solvers) == 'cudss_mixed' else COMPLEX128_BYTES
+    groups['run_items'].append((solver_item('linear', 'cuDSS CSR copies of the BEM exterior block (complex128)'),
+                                int((COMPLEX128_BYTES + INT32_BYTES) * entries)))
+    groups['external_items'].append((solver_item('linear', 'cuDSS factors: fill of the BEM exterior block'),
+                                     int(value_bytes * entries)))

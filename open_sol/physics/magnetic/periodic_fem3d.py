@@ -45,6 +45,20 @@ V_k - Z_inf,k I_k - E_k = 0 (the voltage-driven coils' then V_p,k - V_k / m = 0)
 the field does not carry with the impedance the circuit sees at the highest one: the voltage-driven coils, fed by ideal
 sources, eliminated. A solid conductor's is R_inf + j k omega0 L_inf there: its skin effect stops growing.
 
+Open boundaries. An infinite-element layer: its mapped curl and gauge blocks are in the build's matrices, without a
+mass. A BEM exterior (edge_exterior3d): its unknowns u have no history and no eddy term, so their rows, one constant
+real block, hold for each harmonic alike. The residual and the Jacobian eliminate them, u_k = D^-1 C A_k by a dense
+Cholesky factor, as the force C^T u_k / mu0 on A_k (positive semidefinite, linear); every order's factor, the dc one
+too, takes the bordered indefinite matrix, the dense block in each. No unknown of the Newton iteration is added.
+An external field is applied at infinity beside either, with the harmonics f_k of its waveform:
+- layer: A is the total potential inside and the reduced one, r_k = A_k - f_k g, on the layer's own dofs (g = A0 on the
+  inner region's dofs, solver_transient_fem3d's header): the load f_k background holds K_layer g, the insulation faces
+  of the inner region hold f_k g. Stored energy and everything shown of the layer read r.
+- exterior: no held face; the load f_k (-(1 / mu0) int (n x B0) . W) and the right-hand side f_k (s / mu0) C A0 of its
+  rows. Its energy is that of the scattered field, 1/2 <x . (s^2 / mu0) D x>.
+Input power = <L . dA/dt> + the held faces' reaction <R . dA_held/dt>, beside an exterior less <f' x . (s / mu0) C A0>
+(the work of the applied field that its rows carry): equal to the losses, since <A' . K A> and <u' . D u> are 0.
+
 Periodic / sector conditions of either sign (NedelecMagnetics3D's ties x_free = P y, one class root per tied dof set)
 hold at every time, so for each harmonic alike: the residual and the Jacobian are formed on all dofs and restricted once
 (_restrict: P^T), the unknowns prolonged once (_prolong: P; at degree 2 a row of P may hold two entries), the factors
@@ -95,7 +109,12 @@ B_par = P A, not only at the samples). Its H in F_k holds the magnet source; the
   recoil slope to the dc order alone, where the preconditioner has its mean value; beside no other nonlinear element
   only the dc factor is then set up anew.
 - The first Newton step runs on the lines of the committed caps without a knee. The converged caps are committed (never
-  raised), so every later solve starts from them. No loss per period: the demagnetisation happens once."""
+  raised), so every later solve starts from them. No loss per period: the demagnetisation happens once.
+
+Core loss (core_loss.TimeDomainCoreLoss, the time steps' windows): a post-process of the converged period, not part of
+the energy balance. The element-mean B is summed from its harmonics at the samples of whole periods, all three
+components, until each region's window closed once: its trajectory diameter and |dB/dt| see the full waveform, minor
+loops, dc offset and rotation included (_core_losses)."""
 import math
 from contextlib import contextmanager
 from dataclasses import replace
@@ -112,13 +131,14 @@ from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.cudss_factor import release_factor
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
+from .core_loss import core_loss_samples
 from .harmonic_balance import (AFT, MIN_TIME_POINTS, RealPacking, at_time, base_frequency, kept_orders, mean_product,
                                period_minimum, source_fundamental, source_spectrum, spectrum_orders, time_points,
                                waveform_spectrum, whole_multiple)
 from .nedelec_common3d import AXES, POST_CHUNK
 from .periodic_circuit import PeriodicCircuit, real_blocks
 from .periodic_fem import (CLOSURE_CHANGE, LOOP_AREA_WARNING, MAGNITUDE_SAMPLES, PeriodicSteadyState,
-                           _MagnetCycle, _State, circuit_port_items, magnitude_harmonics)
+                           _feed_core_loss, _MagnetCycle, _State, circuit_port_items, magnitude_harmonics)
 from .periodic_hysteresis import HYSTERESIS_TIME_POINTS, PeriodicLoops
 from .periodic_scope3d import PERIODIC_3D_REFUSALS
 from .solver_transient_fem import MIN_TANGENT_FRACTION
@@ -129,6 +149,7 @@ _PAIRS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))   # fem.assembly3d ord
 # largest share of the gauge term in the work A . (forces) of a solved field with solid conductors: a well-posed one has
 # about gauge_regularization, a net current without a return path about 1 (_check_return_path)
 _GAUGE_SHARE = 0.5
+CORE_ORDER_SHARE = 1e-6   # share of a region's |B|^2 above which an order counts for the length of its loss window
 
 
 def _congruence(maps) -> np.ndarray:
@@ -285,7 +306,8 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         self.held = np.zeros((n_orders, n_dofs), dtype=np.complex128)
         self.coil_currents = {id(coil): np.zeros(n_orders, dtype=np.complex128) for coil in solver.coils}
         self.voltage_drives = np.zeros((n_orders, len(self.voltage_coils)), dtype=np.complex128)   # V_k / m
-        externals = {id(external) for external in solver.external_fields}
+        externals = {id(external): position for position, external in enumerate(solver.external_fields)}
+        self.applied = np.zeros((n_orders, len(externals)), dtype=np.complex128)   # f_k of the external fields
         # solid conductors, drawn part: the known terminal voltages (0 for the bordered ones) and the prescribed net
         # currents (0 for the circuit-driven ones: _evaluate adds their port currents)
         conductors = {id(conductor): position for position, conductor in enumerate(solver.conductors)}
@@ -302,7 +324,11 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                 if id(item) in ports:
                     self.voltage_drives[k, ports[id(item)]] += value / item.mirror_factor
                 elif id(item) in externals:
-                    self.held[k] += value * item.lift
+                    self.applied[k, externals[id(item)]] += value
+                    if item.lift is not None:   # (None beside a BEM exterior: no held face)
+                        self.held[k] += value * item.lift
+                    if item.background is not None:   # applied at infinity (module header)
+                        self.load[k] += value * item.background
                 elif id(item) in self.conductor_drives:
                     self.conductor_drives[id(item)][k] += value / item.current_factor
                 elif id(item) in conductors:
@@ -346,9 +372,24 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         self._bind_ports(circuit, label, with_devices)
         self.size = self.n_fb + self.n_circuit
         self.packing = RealPacking(self.orders, self.size)
+        self._bind_open_boundaries()
         self.band = None            # a driver branch this study does not have (periodic_scope3d)
         self.magnets = self.dc_only = False   # these three: bound with the operators
         self.hysteresis = self.magnet_loss = None
+
+    def _bind_open_boundaries(self) -> None:
+        """The BEM exterior (None without) and the right-hand sides of its rows per order; beside an infinite-element
+        layer the harmonics of the external fields' lift g (None without a layer or a field), `in_layer` its elements
+        (module header)."""
+        solver = self.solver
+        self.exterior, self.layer_lift, self.exterior_loads = solver._exterior, None, None
+        self.in_layer = None if solver._infinite is None else solver._infinite.layer
+        if not solver.external_fields:
+            return
+        if self.exterior is not None:
+            self.exterior_loads = self.applied @ np.stack([item.exterior for item in solver.external_fields])
+        elif self.in_layer is not None:
+            self.layer_lift = self.applied @ np.stack([item.inner for item in solver.external_fields])
 
     def _bind_ports(self, circuit, label, with_devices) -> None:
         """The ports (module header: the voltage-driven coils, then the circuit's): their rows in the circuit block,
@@ -636,6 +677,10 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         mass_rate = (self.mass @ rates.T).T
         rows = stiff + mass_rate - self.load
         terms = [stiff, mass_rate, self.load]
+        if self.exterior is not None:
+            outside = self.exterior.edge_force(self.exterior.eliminate(A, self.exterior_loads)[0])
+            rows += outside
+            terms.append(outside)
         F, laws = None, {'tangents': None, 'energies': np.zeros(1)}
         if self.curve:
             F, laws = self._saturating_force(A, start)
@@ -735,6 +780,8 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         dA = np.zeros((self.orders.size, self.solver.dofs.n_dofs), dtype=np.complex128)
         dA[:, self.free] = self._prolong(change[:, :self.n_field])
         rows = (self.stiffness @ dA.T).T + self.slopes[:, None] * (self.mass @ dA.T).T
+        if self.exterior is not None:
+            rows += self.exterior.edge_force(self.exterior.eliminate(dA)[0])
         if self.curve:
             rows[:, self.curve_dofs] += self._tangent_force(state.tangents[0], dA)
         if self.hysteresis is not None:   # dH(t) of the closed loops for the whole waveform change
@@ -792,9 +839,10 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
 
     def _factorize(self, state) -> None:
         """One direct factor per kept order of the free block (P^T K P with periodic ties) of K(mean tangent) + M_alpha
-        + s_k M_sigma, bordered by the current- and circuit-driven conductors (dc: real, unbordered) and, with ports,
-        their responses and the inverse circuit rows (circuit devices: their impedances). A refresh refactorises on the
-        order's kept plan / analysis (its pattern is the same in every set-up); SuperLU factors are dropped first.
+        + s_k M_sigma, bordered by the current- and circuit-driven conductors (dc: real, unbordered) and by a BEM
+        exterior's rows (all orders; _factor_solve) and, with ports, their responses and the inverse circuit rows
+        (circuit devices: their impedances). A refresh refactorises on the order's kept plan / analysis (its pattern is
+        the same in every set-up); SuperLU factors are dropped first.
         Nonlinear magnets: the dc matrix has their caps' share in it (module header); with dc_only (_bind_magnets) a
         refresh refactorises that order alone."""
         solver = self.solver
@@ -821,6 +869,8 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                 continue
             matrix = (solver._reduced(dc_data) if dc else
                       solver._bordered_matrix(solver._reduced(data + slope * solver._sigma_data), slope))
+            if self.exterior is not None:
+                matrix = self.exterior.extend(matrix, self.free)
             previous = self._factors.pop(position, None)
             if host.back_end not in CUDSS_BACK_ENDS and host.back_end not in HOST_DIRECT_BACK_ENDS:
                 release_factor(previous)
@@ -834,6 +884,14 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                 self._schur[position] = self._circuit_schur(position, factor)
         self.counters['preconditioner_refreshes'] += 1
 
+    def _factor_solve(self, factor, rows) -> np.ndarray:
+        """One order's factor on its field (+ border) rows; a BEM exterior's rows, 0, appended and dropped again."""
+        if self.exterior is None:
+            return np.asarray(factor.solve_host(rows))
+        extended = np.zeros(rows.size + self.exterior.n_rows, dtype=rows.dtype)
+        extended[:rows.size] = rows
+        return np.asarray(factor.solve_host(extended))[:rows.size]
+
     def _port_responses(self, position, factor) -> tuple:
         """(responses X = F^-1 C (n_fb, ports), None at dc; factors a_p s_k (ports,), at dc a_p; port impedances Z
         (ports, ports)) of one order (module header: at dc the resistances)."""
@@ -842,7 +900,7 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         if self.orders[position] == 0:
             shares = (self.port_border / self.border_conductance) @ self.port_border.T
             return None, self.port_voltage, impedance + self.port_voltage[:, None] * shares
-        responses = (np.stack([np.asarray(factor.solve_host(column.astype(np.complex128)))
+        responses = (np.stack([self._factor_solve(factor, column.astype(np.complex128))
                                for column in self.port_columns], axis=1) if n_ports
                      else np.zeros((self.n_fb, 0), dtype=np.complex128))
         scale = self.port_voltage * self.slopes[position]
@@ -864,9 +922,9 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         eddy current), then the field with it."""
         factor = self._factors[position]
         if self.orders[position] != 0:
-            return np.asarray(factor.solve_host(rows))
+            return self._factor_solve(factor, rows)
         drives = rows[self.n_field:].real / self.border_conductance
-        field = np.real(factor.solve_host(rows[:self.n_field].real - drives @ self.border_columns))
+        field = np.real(self._factor_solve(factor, rows[:self.n_field].real - drives @ self.border_columns))
         return np.concatenate((field, drives))
 
     def _open_voltages(self, position, rows, values) -> np.ndarray:
@@ -936,6 +994,7 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         A = state.A
         rates = self.slopes[:, None] * A
         self.A, self.rates = A, rates
+        self.reduced = A if self.layer_lift is None else A - self.layer_lift   # what the layer's elements read
         currents = self._port_currents(state.unknowns, state.period)
         for position, item in enumerate(self.port_items):
             if id(item) in self.coil_currents:
@@ -964,9 +1023,20 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
             self.supplied += mean_product(reaction, rates[:, held], orders)
         curl = solver._pattern.full(solver._curl_data)   # without the gauge term, as the time steps' energy
         self.stored = 0.5 * mean_product(A, (curl @ A.T).T, orders) + float(state.energies.mean())
+        if self.layer_lift is not None:   # the layer's share is that of its reduced field
+            self.stored += self._layer_energy_change()
+        self.exterior_unknowns, self.exterior_energy = None, 0.0
+        if self.exterior is not None:
+            solution, residuals = self.exterior.eliminate(A, self.exterior_loads)
+            self.exterior_unknowns = solution
+            self.exterior_energy = 0.5 * mean_product(solution, residuals, orders)
+            self.stored += self.exterior_energy
+            if self.exterior_loads is not None:
+                self.supplied -= mean_product(self.slopes[:, None] * self.exterior_loads, solution, orders)
         if solver._remanence_load is not None:   # w = nu |B|^2 / 2 - nu B_r . B
             self.stored -= float(A[0].real @ solver._remanence_load)
         self._publish_hysteresis(state)
+        self._core_losses()
         self._check_return_path(state)
         self._fill_harmonic_analysis()
         self._fill_bh_loops()
@@ -979,6 +1049,12 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                                                       self.source_values[position].copy())
                                        for position, order in enumerate(orders)], self.period, self.aft.n_time)
         self.results = {'iterations': iterations}
+
+    def _layer_energy_change(self) -> float:
+        """1/2 <r . K_layer r> - 1/2 <A . K_layer A> of the infinite-element layer beside external fields [J]."""
+        layer = self.solver._layer_curl
+        return 0.5 * (mean_product(self.reduced, (layer @ self.reduced.T).T, self.orders)
+                      - mean_product(self.A, (layer @ self.A.T).T, self.orders))
 
     def _publish_hysteresis(self, state) -> None:
         """The converged closed loops (self.loops, None without hysteresis) and their loss, the period mean of H . dB/dt
@@ -1003,6 +1079,51 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                 f'loops through the {self.aft.n_time} time samples ({polygon:.4g} W) differ',
                 'the samples do not resolve the loops; raise time_points', key=(label, 'loop area'))
 
+    def _core_losses(self) -> None:
+        """Feed the core-loss windows whole periods of the element-mean B, as in the 2D class (_feed_core_loss), here
+        synthesised from its harmonics on core_loss_samples points: B is their exact sum, so a finer grid than that of
+        the B-H laws costs little. The windows then hold the losses of the closed period (q_core, the region totals).
+        """
+        solver = self.solver
+        core = solver._core_time
+        if core is None:
+            return
+        flux = np.stack([self._flux_means(core.items, axis) for axis in range(3)], axis=2)   # (orders, items, 3)
+        self._check_core_windows(core, flux)
+        n_time = core_loss_samples(int(self.orders.max()), self.aft.n_time)
+        phases = np.exp(2j * math.pi / n_time * np.outer(np.arange(n_time), self.orders))
+        flat = flux.reshape(self.orders.size, -1)
+        _feed_core_loss(core, lambda n: ((phases[n].real @ flat.real - phases[n].imag @ flat.imag)
+                                         .reshape(core.items.size, 3)),
+                        n_time, self.period, solver._core_weights, solver._label())
+
+    def _check_core_windows(self, core, flux) -> None:
+        """Warn of a core_loss window that holds no whole number of repeats of its region's B, or, with the Steinmetz
+        model, which reads 1 / window as the frequency, more than one: from the orders that carry more than
+        CORE_ORDER_SHARE of the region's |B|^2."""
+        power = np.einsum('kic,kic->ki', flux, flux.conj()).real
+        power[self.orders == 0] = 0.0
+        for index, region in enumerate(core.set.regions):
+            shares = power[:, core.set.region_of[core.items] == index].sum(axis=1)
+            orders = self.orders[shares > CORE_ORDER_SHARE * shares.sum()]
+            if not orders.size:   # no alternating field
+                continue
+            window = float(core.periods[index])
+            repeats = orders * window / self.period
+            whole = np.rint(repeats)
+            if (np.abs(repeats - whole) > 1e-6 * repeats).any():
+                text = f'is no whole number of repeats of its flux density (base period {self.period:.6g} s)'
+            elif region.parameters.model == 'steinmetz' and np.gcd.reduce(whole.astype(np.int64)) > 1:
+                text = (f'holds {int(np.gcd.reduce(whole.astype(np.int64)))} repeats of its flux density, but the '
+                        'Steinmetz model takes 1 / period as the frequency')
+            else:
+                continue
+            label = self.solver._label()
+            model_check_of(self.solver.domain).warn(
+                f"{label}: the period {window:g} s of core_loss '{region.name}' {text}",
+                'the loss of that region is not the loss per cycle: set its period to the repeat time of the drives',
+                key=(label, region.name, 'core window'))
+
     def _port_power(self) -> float:
         """Period-mean power [W] the circuit's field ports take, of the unfolded devices."""
         total = 0.0
@@ -1016,13 +1137,16 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
 
     def _check_return_path(self, state) -> None:
         """Refuse a field in which only the gauge term balances a solid conductor's net current (module header): the
-        gauge share <A . M_alpha A> of the work <A . (M_alpha A + K_curl A + F)> above _GAUGE_SHARE."""
+        gauge share <A . M_alpha A> of the work <A . (M_alpha A + K_curl A + F)> (an infinite-element layer's on its
+        reduced field, twice the energy beyond a BEM exterior) above _GAUGE_SHARE."""
         solver = self.solver
         if not solver.conductors:
             return
         A = state.A
         gauge = mean_product(A, (solver._gauge_matrix @ A.T).T, self.orders)
-        work = mean_product(A, (self.stiffness @ A.T).T, self.orders)
+        work = mean_product(A, (self.stiffness @ A.T).T, self.orders) + 2.0 * self.exterior_energy
+        if self.layer_lift is not None:
+            work += 2.0 * self._layer_energy_change()
         if state.F is not None:
             work += mean_product(A, state.F, self.orders)
         if self.magnets:   # F holds the nonlinear magnets' source nu J_a m, elsewhere a load: taken out of the work
@@ -1057,6 +1181,15 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                 out[position, start:start + chunk.size] = parts[0] + 1j * parts[1]
         return out
 
+    def _flux_means(self, elements, axis) -> np.ndarray:
+        """(n_orders, elements) harmonics of the element-mean B along `axis` on sorted elements: in an infinite-element
+        layer the pulled-back B of the reduced field, as the time steps show it."""
+        flux = self._element_means(self.A, elements, axis)
+        if self.layer_lift is not None:
+            inside = np.flatnonzero(self.in_layer[elements])
+            flux[:, inside] = self._element_means(self.reduced, elements[inside], axis)
+        return flux
+
     def _coil_density(self, elements, axis) -> np.ndarray:
         """(n_orders, elements) harmonics of the coils' J = I curl T along `axis` on sorted elements."""
         solver = self.solver
@@ -1085,12 +1218,15 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
 
     def _field_samples(self, elements, axis) -> np.ndarray:
         """(n_time, elements) element-mean H along `axis` at the AFT samples on sorted elements: nu (B - B_r) of the
-        linear ones, the B-H laws and closed loops at the rule points of the nonlinear ones."""
+        linear ones, the B-H laws and closed loops at the rule points of the nonlinear ones; 0 in an infinite-element
+        layer, as the time steps show it."""
         solver = self.solver
-        flux = self._element_means(self.A, elements, axis)
+        flux = self._flux_means(elements, axis)
         field = self.aft.samples(solver._reluctivity[elements, axis] * flux)
         if solver._remanent is not None:
             field -= solver._remanent[elements, axis]
+        if self.in_layer is not None:
+            field[:, self.in_layer[elements]] = 0.0
         if not self.curve:
             return field
         positions = np.searchsorted(solver._nonlinear, elements)
@@ -1113,7 +1249,7 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         solver, axis = self.solver, AXES.index(name[-1])
         elements = solver.elements
         if name[0] == 'B':
-            return self._element_means(self.A, elements, axis)
+            return self._flux_means(elements, axis)
         if name[0] == 'H':
             return self.aft.harmonics(self._field_samples(elements, axis))
         rate = self._element_means(self.rates, elements, axis, curls=False)
@@ -1135,7 +1271,8 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
             density = np.stack([self._coil_density(place[0], axis)[:, 0] for axis in range(3)], axis=1)
             values = density - solver._sigma_eddy[element] * rate
         else:
-            values = np.stack([evaluate_nedelec_3d(solver.dofs, row, *place)[1][0] for row in self.A])
+            source = self.reduced if self.in_layer is not None and self.in_layer[element] else self.A
+            values = np.stack([evaluate_nedelec_3d(solver.dofs, row, *place)[1][0] for row in source])
             if component != 'B_abs':
                 return self.orders, values[:, AXES.index(component[-1])]
         return magnitude_harmonics(AFT(self.orders, max(self.aft.n_time, MAGNITUDE_SAMPLES)).samples(values))
@@ -1194,7 +1331,7 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         for loop in self.solver.bh_loops:
             element = np.array([loop.element])
             loop.clear()
-            flux = self.aft.samples(self._element_means(self.A, element, loop.axis)[:, 0])
+            flux = self.aft.samples(self._flux_means(element, loop.axis)[:, 0])
             for series, values in ((loop.H, self._field_samples(element, loop.axis)[:, 0]), (loop.B, flux)):
                 series.extend(float(value) for value in values)
                 series.append(float(values[0]))
@@ -1214,6 +1351,10 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         solver.values = at_time(self.A, orders, omega, time)
         solver._previous = solver.values   # _publish's step quantities (dt 0, no change) are 0
         solver._rate = at_time(self.rates, orders, omega, time)
+        if self.layer_lift is not None:   # _publish, the probes and the snapshots read A - g with it
+            solver._layer_lift = at_time(self.layer_lift, orders, omega, time)
+        if self.exterior is not None:
+            self.exterior.store(at_time(self.exterior_unknowns, orders, omega, time))
         for coil in solver.coils:
             coil.current, coil.voltage, coil.flux_linkage = (float(at_time(series, orders, omega, time))
                                                              for series in self.coil_values[id(coil)])
@@ -1249,10 +1390,12 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
 
     def scalars(self) -> dict:
         """The type's scalars in periodic mode (x the window mirror factor): energy the period-mean stored energy [J]
-        (without the hysteretic elements, as in the time steps), eddy_loss the period-mean loss [W], eddy_energy /
-        hysteresis_energy / input_energy per period [J], energy_balance_error = (input - eddy loss - hysteresis loss)
-        x period (the residual, the truncation and aliasing of the saturating law), the mechanical and numerical ones 0;
-        coil and conductor values and Lorentz totals of the shown sample; the harmonic_analysis scalars."""
+        (without the hysteretic elements, as in the time steps; an infinite-element layer and the space beyond a BEM
+        exterior included, with an external field the scattered field's there), eddy_loss the period-mean loss [W],
+        eddy_energy / hysteresis_energy / input_energy per period [J], energy_balance_error = (input - eddy loss -
+        hysteresis loss) x period (the residual, the truncation and aliasing of the saturating law), the mechanical and
+        numerical ones 0; coil and conductor values and Lorentz totals of the shown sample; the core-loss region totals
+        <region>_loss [W]; the harmonic_analysis scalars."""
         if self.results is None:
             return {}
         solver = self.solver
@@ -1268,6 +1411,7 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         for conductor in solver.conductors:
             values.update({f'{conductor.name}_current': conductor.terminal_current,
                            f'{conductor.name}_voltage': conductor.terminal_voltage})
+        values.update({f'{region.name}_loss': region.loss for region in solver._core_losses.regions})   # unfolded
         if solver._harmonics is not None:
             values.update(solver._harmonics.scalars())
         return values
@@ -1282,6 +1426,8 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                 + (f', {self.n_voltage} voltage-driven coil current(s)' if self.n_voltage else '')
                 + (f", {self.n_circuit - self.n_voltage} unknowns of external circuit '{self.circuit.label}'"
                    if self.circuit is not None else '') + ' per order, '
+                + (f'BEM exterior on {self.exterior.n_rows} trace unknowns eliminated (dense block in every factor), '
+                   if self.exterior is not None else '')
                 + (f'{self.aft.n_time} time samples per period, ' if self.curve else 'linear materials, ')
                 + f"{counters['newton_iterations']} Newton iterations, "
                 f"{counters['gmres_iterations']} GMRES iterations, "
@@ -1291,6 +1437,8 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
                 f'{self.solver.window_mirror_factor * self.loss:.6g} W (period mean)'
                 + (f', hysteresis loss {self.solver.window_mirror_factor * self.hysteresis_loss:.6g} W '
                    f"({counters['hysteresis_marches']} marches over the period)" if self.loops is not None else '')
+                + ''.join(f", core loss of '{region.name}' {region.loss:.6g} W"
+                          for region in self.solver._core_losses.regions)
                 + self._device_summary()
                 + (f'; nonlinear magnets: the cycle demagnetises them by up to {100.0 * self.magnet_loss[0]:.3g} % of '
                    f'B_r (volume mean {100.0 * self.magnet_loss[1]:.3g} %)' if self.magnet_loss is not None else ''))

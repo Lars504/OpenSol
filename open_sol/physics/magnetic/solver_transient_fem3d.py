@@ -4134,7 +4134,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             items = self._core_time.items
             flux = np.stack([values[f'B_{axis}'][items] for axis in AXES], axis=1)
             previous = np.stack([self._element_values[f'B_{axis}'][items] for axis in AXES], axis=1)
-            self._core_time.accept(flux, previous, dt, self._core_weights)
+            if dt > 0.0:   # (a sample of a periodic_steady_state study is no step: the windows of its period hold)
+                self._core_time.accept(flux, previous, dt, self._core_weights)
             values['q_core'][items] = self._core_time.total_density
         self._element_values = values
         self._mean_field = mean_field

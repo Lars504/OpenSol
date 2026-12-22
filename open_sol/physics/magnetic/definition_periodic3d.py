@@ -1,8 +1,10 @@
 """Model-layer rules of magnetic_fields_transient_3d under the periodic_steady_state study (harmonic balance,
 periodic_fem3d.py): the refused choices (the table periodic_scope3d), the drives' common base frequency and the external
 circuit's netlist (validate; definition_periodic.circuit_issues), the memory items and the run time of the per-order
-factors, port responses, circuit, Krylov basis, time samples and tangents, and the solve method. Imported by
-definition_transient3d.py, which passes its own per-element constants; no solver imports."""
+factors, port responses, circuit, Krylov basis, time samples and tangents, open boundaries and core-loss windows, and
+the solve method. Imported by definition_transient3d.py, which passes its own per-element constants; no solver
+imports."""
+import math
 from typing import NamedTuple
 
 from ...core import time_estimate as te
@@ -12,7 +14,10 @@ from ...core.solve_method import MethodStep, SolveMethod
 from ...model.definition_helpers import linear_solver_cudss, numpy_calls, plain_number, selected_material_data
 from ...model.schema import Issue, feature_path
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
+from .bem_exterior import exterior_solve_text
+from .core_loss import core_loss_samples
 from .definition_ac3d import conductor_potential_step
+from .definition_core_loss import CORE_LOSS_FEATURE, CORE_LOSS_PERIOD
 from .definition_periodic import (_CIRCUIT_MATRICES, _INTERVAL_COLUMNS, _INTERVAL_HARMONICS, _INTERVAL_MATRICES,
                                   _LOOP_VALUES, _MAGNET_HARMONICS, _MAGNET_SAMPLES, _periodic_netlist, circuit_issues,
                                   periodic_circuit_size, periodic_orders, periodic_time_points)
@@ -43,13 +48,14 @@ _LOOP_ITEM = 'closed hysteresis loops over the period'
 _LOOP_MARCHES = 4
 _LOOP_BYTES = 2e4
 _LOOP_NUMPY_CALLS = 1000
+_EXTERIOR_ITEM = 'BEM exterior: dense triangular solves of the residuals and products'
+_EXTERIOR_FACTOR_ITEM = 'BEM exterior block in the per-order factorisations'
 
 
 # ---- validation ----
-def _study_orders(spec, parameters, waveforms, even_needed):
-    """Sorted kept orders of the drives' `waveforms` (periodic_fem3d._bind_drives), None when a study setting or a drive
-    is no plain value here; ValueError for drives without a common base frequency, beyond highest_order or against
-    harmonics 'odd'."""
+def _study_base(spec, parameters, waveforms):
+    """(base frequency [Hz], the drives' spectra, highest_order, settings) of the drives' `waveforms`, None when a study
+    setting or a drive is no plain value here; ValueError for drives without a common base frequency."""
     if waveforms is None or any(waveform.kind == 'expression' for waveform in waveforms):
         return None
     settings = spec.study.settings if isinstance(spec.study.settings, dict) else {}
@@ -59,8 +65,19 @@ def _study_orders(spec, parameters, waveforms, even_needed):
         return None
     spectra = [waveform_spectrum(waveform) for waveform in waveforms]
     base = base_frequency([frequency for _, tones in spectra for frequency, _ in tones], period)
+    return base, spectra, int(highest), settings
+
+
+def _study_orders(spec, parameters, waveforms, even_needed):
+    """Sorted kept orders of the drives' `waveforms` (periodic_fem3d._bind_drives), None when a study setting or a drive
+    is no plain value here; ValueError for drives without a common base frequency, beyond highest_order or against
+    harmonics 'odd'."""
+    study = _study_base(spec, parameters, waveforms)
+    if study is None:
+        return None
+    base, spectra, highest, settings = study
     orders = {order for spectrum in spectra for order in spectrum_orders(spectrum, base)}
-    return kept_orders(settings.get('harmonics', 'auto'), int(highest), {order for order in orders if order > 0},
+    return kept_orders(settings.get('harmonics', 'auto'), highest, {order for order in orders if order > 0},
                        even_needed or 0 in orders)
 
 
@@ -68,7 +85,8 @@ def periodic_issues_3d(vctx, physics_spec, settings_values, waveforms, with_mate
     """Errors of everything PERIODIC_3D_REFUSALS names (features, feature settings, physics settings; with_materials:
     material properties too, once per model), of drives without a common period and of an external circuit whose sources
     or switch gates have no periodic steady state or that holds devices beside harmonics 'odd' (circuit_issues; its
-    tones beside the other drives' are checked at the solve)."""
+    tones beside the other drives' are checked at the solve); warnings of core_loss windows that do not fit the period
+    (_core_window_issues)."""
     def sets(properties, name) -> bool:
         return not name or properties.get(name) not in (None, 0, 0.0)
 
@@ -101,7 +119,35 @@ def periodic_issues_3d(vctx, physics_spec, settings_values, waveforms, with_mate
         _study_orders(vctx.spec, vctx.parameters, waveforms, remanent)
     except ValueError as error:
         issues.append(Issue('error', ('physics', physics_spec.name), f'periodic steady-state study: {error}'))
+    else:
+        issues.extend(_core_window_issues(vctx, physics_spec, features, waveforms))
     return issues
+
+
+def _core_window_issues(vctx, physics_spec, features, waveforms) -> list:
+    """Warnings of the core_loss features whose period is no whole number of periods of the drives (the loss is then not
+    that of whole cycles), without an external circuit (its tones are not known here). The solve checks the waveform of
+    each region itself (periodic_fem3d._check_core_windows), Steinmetz' single cycle included."""
+    if any(feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in features):
+        return []
+    study = _study_base(vctx.spec, vctx.parameters, waveforms)
+    issues = []
+    for feature in features:
+        if study is None or feature.type != CORE_LOSS_FEATURE:
+            continue
+        window = _core_window(feature, vctx.parameters)
+        cycles = 0.0 if window is None else window * study[0]
+        if cycles > 0.0 and abs(cycles - round(cycles)) > 1e-6 * cycles:
+            issues.append(Issue('warning', feature_path(physics_spec, feature),
+                                f'the period {window:g} s of this core loss is no whole number of periods '
+                                f'({1.0 / study[0]:.6g} s) of the steady state: set it to the period of the drives'))
+    return issues
+
+
+def _core_window(feature, parameters):
+    """The period [s] of a core_loss feature, None when it is no plain number."""
+    params = feature.params if isinstance(feature.params, dict) else {}
+    return plain_number(params.get('period', CORE_LOSS_PERIOD), parameters)
 
 
 # ---- estimates ----
@@ -116,6 +162,31 @@ def kept_order_count(context, waveforms) -> tuple:
     except ValueError:   # reported by validate
         orders = None
     return (bound if orders is None else int(orders.size)), samples
+
+
+def core_loss_steps(context, waveforms, counts) -> tuple:
+    """(samples fed to the core-loss windows, spacing of the samples [s]) of the study (periodic_fem3d._core_losses):
+    whole periods until the longest window closed; one period when the base frequency is not known here."""
+    highest = periodic_orders(context.spec, context.parameters) - 1
+    samples = core_loss_samples(highest, counts[1])
+    windows = [window for window in (_core_window(feature, context.parameters)
+                                     for feature in context.physics_spec.features
+                                     if feature.enabled and feature.type == CORE_LOSS_FEATURE) if window]
+    longest = max(windows, default=CORE_LOSS_PERIOD)
+    try:
+        study = _study_base(context.spec, context.parameters, waveforms)
+    except ValueError:   # reported by validate
+        study = None
+    period = longest if study is None else 1.0 / study[0]
+    return samples * max(1.0, math.ceil(longest / period * (1.0 - 1e-9))), period / samples
+
+
+class PeriodicOpenCounts(NamedTuple):
+    """What the open boundaries and the core loss add in the estimates: the trace dofs of a BEM exterior (its dense
+    block), whether an external field stands beside an infinite-element layer, the core-loss elements."""
+    exterior_dofs: float = 0.0
+    reduced_layer: bool = False
+    core_elements: float = 0.0
 
 
 class PeriodicLawCounts(NamedTuple):
@@ -164,13 +235,14 @@ def _circuit_memory_item(circuit, orders, samples) -> tuple:
 
 def periodic_memory_items_3d(counts, dofs, entries, elements, nonlinear_elements, tangent_points, local, voltage_coils,
                              analysis, bordered=0, tied=False, circuit=PeriodicCircuitCounts(),
-                             laws=PeriodicLawCounts()) -> tuple:
+                             laws=PeriodicLawCounts(), opened=PeriodicOpenCounts(), factor_share=1.0) -> tuple:
     """(working items, nonlinear items) of the harmonic balance on the host, beside its factors: counts
     kept_order_count, tangent_points the stored points per nonlinear element (1 at degree 1), analysis: whether a
     harmonic_analysis follows an element field, bordered: the solid conductors with a current or circuit drive, tied:
     periodic ties (their map is an item of the build), circuit: periodic_circuit_counts, laws: the elements on closed
     hysteresis loops, which store those instead of tangents, and the nonlinear magnets, which store their cycle beside
-    them (uncalibrated)."""
+    them, opened: PeriodicOpenCounts, factor_share: the stored share of a dense block in a host factor (1 L + U, 1/2
+    LDL^T, 0 on the device) (uncalibrated)."""
     orders, samples = counts
     copies = _OPERATOR_COPIES + (_BORDERED_COPIES if bordered else 0) + (_TIED_COPIES if tied else 0)
     items = (('harmonic-balance GMRES basis (host float64)',
@@ -185,6 +257,19 @@ def periodic_memory_items_3d(counts, dofs, entries, elements, nonlinear_elements
                    int(COMPLEX128_BYTES * orders * ports * dofs)),)
     if circuit.unknowns:
         items += _circuit_memory_item(circuit, orders, samples)
+    if opened.exterior_dofs:   # (one unit block and one real fill: the feature's own items)
+        block = opened.exterior_dofs ** 2
+        items += (('harmonic-balance BEM exterior block: Cholesky factor, bordered matrix of one order (host)',
+                   int((FLOAT64_BYTES + FLOAT64_CSR_ENTRY_BYTES + 2 * COMPLEX128_CSR_ENTRY_BYTES) * block)),)
+        if factor_share:
+            items += (('harmonic-balance BEM exterior block in the per-order factors (host complex128, dense)',
+                       int(factor_share * COMPLEX128_BYTES * orders * block)),)
+    if opened.reduced_layer:
+        items += (("harmonic-balance lift and reduced field of the infinite-element layer (host complex128)",
+                   int(2 * COMPLEX128_BYTES * orders * dofs)),)
+    if opened.core_elements:   # (the windows themselves: an item of the build)
+        items += (('harmonic-balance flux density of the core-loss elements (host complex128)',
+                   int(2 * 3 * COMPLEX128_BYTES * orders * opened.core_elements)),)
     if analysis:
         items += (('harmonic-balance analysed element field: harmonics and time samples (host)',
                    int((2 * COMPLEX128_BYTES * orders + FLOAT64_BYTES * samples) * elements)),)
@@ -213,13 +298,16 @@ def periodic_memory_items_3d(counts, dofs, entries, elements, nonlinear_elements
 
 def periodic_time_estimate_3d(context, counts, unknowns, entries, nonlinear_elements, tangent_points, local,
                               law_bytes, voltage_coils, item_bytes, conductors=0, tied=False,
-                              circuit=PeriodicCircuitCounts(), laws=PeriodicLawCounts()) -> te.TimeEstimate:
+                              circuit=PeriodicCircuitCounts(), laws=PeriodicLawCounts(), exterior_dofs=0.0,
+                              ) -> te.TimeEstimate:
     """Run time of the harmonic balance: per set-up one complex factorisation per kept order (plus one solve per
     voltage-driven coil and circuit port), per GMRES iteration one solve per order and one Jacobian product (the
     constant matrices on every order, the saturating tangents at every time sample), per residual the B-H laws at every
     sample and the marches of the closed hysteresis loops (laws: PeriodicLawCounts). law_bytes: the solver's bytes per
     element of one law pass; item_bytes: of the post-processing of one stored sample; circuit:
-    periodic_circuit_counts. A linear model: one step, one set-up. Counts of a saturating run or beside
+    periodic_circuit_counts; exterior_dofs: the trace dofs of a BEM exterior (its dense block in every complex
+    factorisation, its Cholesky factor and triangular solves per residual and product). A linear model: one step, one
+    set-up. Counts of a saturating run or beside
     circuit devices are guesses. The solid conductors' potentials, the period of a circuit with devices and the
     reduction by periodic ties (tied; the unknowns and factors counted without it: an upper figure) are named, not
     priced."""
@@ -256,6 +344,13 @@ def periodic_time_estimate_3d(context, counts, unknowns, entries, nonlinear_elem
                                  (te.HostStream(3.0 * _LOOP_BYTES * samples * laws.loop_points),
                                   numpy_calls(_LOOP_NUMPY_CALLS * samples)),
                                  counter=(*counters, 'periodic_hysteresis_marches')))
+    if exterior_dofs:   # (the block itself: exterior_build_time)
+        items.append(te.TimeItem(_EXTERIOR_FACTOR_ITEM, 'factorisation', float(orders * setups), kind,
+                                 (te.DenseFlops(4.0 * exterior_dofs ** 3 / 3.0, host='backend' in host),)))
+        items.append(te.TimeItem(_EXTERIOR_ITEM, 'product', float(newton * (krylov + 1) + 1), kind,
+                                 (te.DenseFlops(4.0 * orders * exterior_dofs ** 2, host=True), numpy_calls(20))))
+        items.append(te.TimeItem('BEM exterior: Cholesky factor of its block', 'solve', 1.0, 'exact',
+                                 (te.DenseFlops(exterior_dofs ** 3 / 3.0, host=True),)))
     not_estimated = ()
     if any(feature.enabled and feature.type == 'harmonic_analysis' for feature in context.physics_spec.features):
         not_estimated += ('harmonic tables of probes, coils, conductors and the analysed element field',)
@@ -270,11 +365,12 @@ def periodic_time_estimate_3d(context, counts, unknowns, entries, nonlinear_elem
 
 # ---- solve method ----
 def periodic_method_3d(context, back_end, counts, dofs, voltage_coils, saturating, labels, conductors=0, bordered=0,
-                       tied=False, circuit=PeriodicCircuitCounts(), laws=PeriodicLawCounts()) -> SolveMethod:
+                       tied=False, circuit=PeriodicCircuitCounts(), laws=PeriodicLawCounts(),
+                       opened=PeriodicOpenCounts()) -> SolveMethod:
     """SolveMethod of the harmonic balance: the constant matrices, the solid conductors' potentials, the per-order
     factors (which dominate memory and time), the Newton-Krylov loop, the fields of the stored samples. labels: the
     memory labels per step ('assembled', 'conductors', 'factor', 'solve', 'working', 'nonlinear', 'fields');
-    conductors: the solid conductors, bordered, tied, circuit, laws: as periodic_memory_items_3d."""
+    conductors: the solid conductors, bordered, tied, circuit, laws, opened: as periodic_memory_items_3d."""
     from ...solvers.solve_steps import direct_solve_steps
     orders, samples = counts
     coils = ((f' plus {voltage_coils} coil current(s)' if voltage_coils else '')
@@ -316,7 +412,8 @@ def periodic_method_3d(context, back_end, counts, dofs, voltage_coils, saturatin
            else ' The equations of the external circuit are solved with the field, harmonic by harmonic.')
         + ' The factors, one per harmonic, take most of the memory and time.',
         terms=('newton_krylov', 'gmres'), creates=tuple(labels['working']) + tuple(labels['nonlinear']),
-        work=(_PRODUCT_ITEM,) + ((_SAMPLE_ITEM,) if saturating else ()) + ((_LOOP_ITEM,) if laws.loop_points else ()),
+        work=((_PRODUCT_ITEM,) + ((_SAMPLE_ITEM,) if saturating else ()) + ((_LOOP_ITEM,) if laws.loop_points else ())
+              + ((_EXTERIOR_ITEM,) if opened.exterior_dofs else ())),
         equation=(r'\mathbf{F}_{k}\left( \mathbf{a} \right) + \left( \mathbf{K} + j k \omega_{0} \mathbf{M} \right) '
                   r'\mathbf{a}_{k}' + (r' + \sum_{c} V_{c, k} \mathbf{c}_{c}' if conductors else '')
                   + r' = \mathbf{f}_{k}'
@@ -336,11 +433,16 @@ def periodic_method_3d(context, back_end, counts, dofs, voltage_coils, saturatin
     fields = MethodStep(
         'fields', 'Write the fields of the stored samples',
         'The harmonics are summed at each stored time of the period; losses and energies are averaged over the period '
-        'from the harmonics.', creates=tuple(labels['fields']), work=('element fields of the stored samples',))
+        'from the harmonics.'
+        + (' The core loss takes the flux density of whole periods, summed from its harmonics, as the time-dependent '
+           'study takes its steps.' if opened.core_elements else ''),
+        creates=tuple(labels['fields']), work=('element fields of the stored samples',))
     potentials = (conductor_potential_step(conductors, back_end, labels['conductors']),) if conductors else ()
     return SolveMethod(
         (assemble, *potentials, factorise, solved, newton, fields),
-        set_up='The build assembles the edge-element matrices once; the factorisations follow at the solve.',
+        set_up=('The build assembles the edge-element matrices once; the factorisations follow at the solve.'
+                + exterior_solve_text(context.physics_spec)
+                + (' The block is the same for every harmonic.' if opened.exterior_dofs else '')),
         equation=(r'\mathbf{A}\left( t \right) &= \mathbf{A}_{0} + \mathrm{Re} \sum_{k > 0} \mathbf{A}_{k} e^{j k '
                   r'\omega_{0} t} \\ \nabla \times \mathbf{H}\left( \nabla \times \mathbf{A} \right) + \sigma '
                   r'\frac{\partial \mathbf{A}}{\partial t} &= \mathbf{J}_{c}' + applied),

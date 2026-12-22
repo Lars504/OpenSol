@@ -217,9 +217,10 @@ class _State:
         """hypot of the field + border and the circuit residual, each relative to the size of its terms."""
         return math.hypot(self.norm / max(self.scale, 1e-300), self.circuit_norm / max(self.circuit_scale, 1e-300))
 
-    def at_floor(self) -> bool:
-        """Both residual parts at the rounding floor of their terms."""
-        return (self.norm <= FIELD_ROUNDING * (self.scale + self.loop_scale)
+    def at_floor(self, start_norm=0.0) -> bool:
+        """The residuals are the round-off of their terms; start_norm: the residual norm the solve started from, which
+        the solution cancels (a uniform field between held faces: every term of it is 0 by itself)."""
+        return (self.norm <= FIELD_ROUNDING * (self.scale + self.loop_scale + start_norm)
                 and self.circuit_norm <= FIELD_ROUNDING * self.circuit_scale)
 
     def weight(self) -> float:
@@ -229,6 +230,24 @@ class _State:
 
     def merit(self, weight) -> float:
         return math.hypot(self.norm, weight * self.circuit_norm)
+
+
+def _feed_core_loss(core, sample, n_time, period, weights, label) -> None:
+    """Reset the windows of `core` (core_loss.TimeDomainCoreLoss) and feed them the closed waveform sample(n) (items,
+    components) [T], n = 0 .. n_time - 1 the points of one period, over whole periods until every region's window closed
+    once; weights as TimeDomainCoreLoss.accept. ValueError for a window beyond MAX_CORE_CYCLES periods."""
+    cycles = int(math.ceil(float(core.periods.max()) / period * (1.0 - 5e-10)))   # (a window closes 1e-9 early)
+    if cycles > MAX_CORE_CYCLES:
+        raise ValueError(f'{label}: a core_loss period of {float(core.periods.max()):g} s spans more than '
+                         f'{MAX_CORE_CYCLES} periods of the steady state ({period:g} s)')
+    dt = period / n_time
+    previous = sample(0)
+    core.reset(previous)
+    for _ in range(cycles):
+        for n in range(1, n_time + 1):
+            current = sample(n % n_time)
+            core.accept(current, previous, dt, weights)
+            previous = current
 
 
 class PeriodicSteadyState:
@@ -1249,6 +1268,7 @@ class PeriodicSteadyState:
         packing = self.packing
         start = self.magnets   # the first step beside nonlinear magnets (_evaluate)
         state = self._evaluate(np.zeros((self.orders.size, self.size), dtype=np.complex128), start)
+        start_norm = state.norm   # (at_floor)
         self._factorize(state)
         if self.devices is not None:
             state = self._close_ports(state)
@@ -1256,13 +1276,13 @@ class PeriodicSteadyState:
         iteration = 0
         switch_rounds = 0
         while True:
-            if start and (iteration == 1 or state.relative <= self.tolerance or state.at_floor()):
+            if start and (iteration == 1 or state.relative <= self.tolerance or state.at_floor(start_norm)):
                 start = False   # from here on the magnets' own law
                 state = self._evaluate(state.unknowns)
             relative = state.relative
             if log is not None:
                 log.add(newton_stream, iteration, relative)
-            if relative <= self.tolerance or state.at_floor():
+            if relative <= self.tolerance or state.at_floor(start_norm):
                 if self.devices is None or not self.devices.update_switches(state.period):
                     break
                 switch_rounds += 1
@@ -1306,7 +1326,8 @@ class PeriodicSteadyState:
             self.counters['gmres_iterations'] += last_gmres
             change = packing.unpack(direction)
             merit = state.merit(weight)
-            floor = FIELD_ROUNDING * math.hypot(state.scale + state.loop_scale, weight * state.circuit_scale)
+            floor = FIELD_ROUNDING * math.hypot(state.scale + state.loop_scale + start_norm,
+                                                weight * state.circuit_scale)
             trial, failure = self._line_search(state, change, weight, merit, floor, start)
             if self.hysteresis is not None and (trial is None or trial.merit(weight) > merit + floor):
                 self.counters['fixed_point_steps'] += 1   # a kink of the loops (module header)
@@ -1662,18 +1683,7 @@ class PeriodicSteadyState:
         positions = solver._core_positions
         flux = np.real(self.aft.samples(self.mean_flux[:, positions]))                # (n, c, 2)
         weights = solver._measure[positions] * solver.depth * solver.window_mirror_factor
-        dt = self.period / self.aft.n_time
-        core.reset(flux[0])
-        cycles = int(math.ceil(float(core.periods.max()) / self.period * (1.0 + 1e-9)))
-        if cycles > MAX_CORE_CYCLES:
-            raise ValueError(f'{solver._label()}: a core_loss period of {float(core.periods.max()):g} s spans more '
-                             f'than {MAX_CORE_CYCLES} periods of the steady state ({self.period:g} s)')
-        previous = flux[0]
-        for _ in range(cycles):
-            for n in range(1, self.aft.n_time + 1):
-                current = flux[n % self.aft.n_time]
-                core.accept(current, previous, dt, weights)
-                previous = current
+        _feed_core_loss(core, flux.__getitem__, self.aft.n_time, self.period, weights, solver._label())
         self.core_density = np.zeros(solver.window.size)
         self.core_density[solver.elements[positions]] = core.total_density
 

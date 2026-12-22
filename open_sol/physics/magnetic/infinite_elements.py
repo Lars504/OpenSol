@@ -153,7 +153,8 @@ _TRANSIENT_3D_DESCRIPTION = (
     'lift; natural faces of the layer crossed normally, the centre on every mirror plane; the energy counts the '
     'scattered field in the layer). Beside a periodic / sector condition the layer must be stretched alike on both '
     'sides of each cut (a cartesian layer not stretching the cut faces, a radial one about the rotation axis; checked '
-    'at build).')
+    'at build). A periodic_steady_state study: the same blocks at every harmonic, each harmonic of the waveform '
+    'applied at infinity.')
 _NEDELEC_SUMMARY = ('Turns the selected outer layer of the model into open space reaching to infinity, so the '
                     'magnetic field of coils and conductors can spread out freely and the drawn region can be kept '
                     'small.')

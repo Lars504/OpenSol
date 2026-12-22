@@ -48,6 +48,15 @@ _AZIMUTH_DIRECTIONS = 8
 _WINDOW_SLACK = 1e-9    # relative: a window closes at the first step whose accumulated time reaches (1 - slack) period
 CORE_LOSS_STEP_CALLS = 20    # numpy calls of TimeDomainCoreLoss.accept without a close (run-time estimates)
 CORE_LOSS_CLOSE_CALLS = 60   # those of one _close
+CORE_LOSS_POINTS = 256       # core_loss_samples: points per period, at least, ...
+CORE_POINTS_PER_ORDER = 16   # ... and per cycle of the highest order
+
+
+def core_loss_samples(highest, n_time) -> int:
+    """Points per period at which periodic_fem3d sums the harmonics of B (highest: the largest order) for the loss
+    windows, at least the n_time of its B-H laws: the chords through them give the mean square rate of order k low by
+    (pi k / n)^2 / 3, 1.3 % at the highest order, 5e-5 at the fundamental."""
+    return max(int(n_time), CORE_POINTS_PER_ORDER * int(highest), CORE_LOSS_POINTS)
 
 
 def mean_abs_cos_power(power) -> float:

@@ -25,7 +25,7 @@ from ...fem.diffusion import painted_fraction
 from ...model.definition_force import _boxes, force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          conducts, element_order, enabled_feature_entities,
-                                         evaluates_to, face_conflicts,
+                                         evaluates_to, face_conflicts, host_direct_back_end,
                                          linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
                                          reports_model_checks, selected_material_data, static_permittivity_param,
                                          validate_points_inside)
@@ -81,9 +81,10 @@ from .definition_motion3d import (INVARIANCE_PARAM_3D, MOTION_DESCRIPTION_3D, ap
                                   motion_params_3d)
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
-from .definition_periodic import is_periodic_study
-from .definition_periodic3d import (PeriodicLawCounts, kept_order_count, periodic_circuit_counts, periodic_issues_3d,
-                                    periodic_memory_items_3d, periodic_method_3d, periodic_time_estimate_3d)
+from .definition_periodic import add_exterior_cudss_items, is_periodic_study
+from .definition_periodic3d import (PeriodicLawCounts, PeriodicOpenCounts, core_loss_steps, kept_order_count,
+                                    periodic_circuit_counts, periodic_issues_3d, periodic_memory_items_3d,
+                                    periodic_method_3d, periodic_time_estimate_3d)
 from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, cut_contact, domain_objects, periodic_feature_type,
                        periodic_mesh_axes, spec_window, validation_conditions)
 from .displacement import DISPLACEMENT_SETTING
@@ -1094,9 +1095,10 @@ def _core_loss_regions(context, mesh, time_step) -> list:
     return out
 
 
-def _core_loss_time_items(context, mesh, time_step) -> list:
+def _core_loss_time_items(context, mesh, time_step, samples=None) -> list:
     """Per step: the window accumulation over the core elements (core_loss.window_operations) and its share of the
-    window closes; [] without core_loss."""
+    window closes; [] without core_loss. samples: a periodic study's number of samples fed, time_step apart, instead of
+    per step."""
     regions = _core_loss_regions(context, mesh, time_step)
     if not regions:
         return []
@@ -1104,12 +1106,13 @@ def _core_loss_time_items(context, mesh, time_step) -> list:
     elements = sum(count for count, _ in regions)
     closes = sum(count * rate for count, rate in regions)
     calls = sum(rate for _, rate in regions)
-    return [te.TimeItem(_CORE_LOSS_STEP_ITEM, 'step', 1.0, 'exact',
+    unit, count, per_step = ('step', 1.0, True) if samples is None else ('sample', float(samples), False)
+    return [te.TimeItem(_CORE_LOSS_STEP_ITEM, unit, count, 'exact',
                         (te.DenseFlops(step_flops * elements, host=True), te.HostStream(step_bytes * elements),
-                         numpy_calls(CORE_LOSS_STEP_CALLS)), per_step=True),
-            te.TimeItem(_CORE_LOSS_CLOSE_ITEM, 'step', 1.0, 'exact',
+                         numpy_calls(CORE_LOSS_STEP_CALLS)), per_step=per_step),
+            te.TimeItem(_CORE_LOSS_CLOSE_ITEM, unit, count, 'exact',
                         (te.HostStream(close_bytes * closes), numpy_calls(CORE_LOSS_CLOSE_CALLS * calls)),
-                        per_step=True)]
+                        per_step=per_step)]
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -1306,9 +1309,14 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
     bordered = bordered_conductor_rows(context.physics_spec)
     tied = bool(_enabled(context.physics_spec, PERIODIC_FEATURE))
     circuit = periodic_circuit_counts(context, _port_counts(context.physics_spec)[0])
+    opened = PeriodicOpenCounts(
+        exterior_trace_dofs(mesh, context, order),
+        bool(_enabled(context.physics_spec, 'external_field')) and has_infinite_elements(context.physics_spec),
+        sum(count for count, _ in _core_loss_regions(context, mesh, settings_values['time_step'])))
+    share = 0.0 if not factor_items else 1.0 if host_direct_back_end(context.solvers) is None else 0.5
     working, nonlinear_items = periodic_memory_items_3d(
         counts, dofs, entries, elements, nonlinear, _periodic_tangent_points(order), _LOCAL_DOFS[order], voltage_coils,
-        bool(_enabled(context.physics_spec, 'harmonic_analysis')), bordered, tied, circuit, laws)
+        bool(_enabled(context.physics_spec, 'harmonic_analysis')), bordered, tied, circuit, laws, opened, share)
     conductor_items = ()
     if conductors:   # phi0, g, c per conductor, the couplings once more as a block and restricted, the gradient matrix
         conductor_items = (('solid-conductor potentials and couplings (host)',
@@ -1317,6 +1325,8 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
                              dimensions=3, symmetric=True)
     for group in ('run_items', 'external_items'):   # every order keeps its own factor, operator copy and buffers
         cudss[group] = [(label, copies * size) for label, size in cudss[group]]
+    if opened.exterior_dofs and cudss['external_items']:
+        add_exterior_cudss_items(context, cudss, copies, opened.exterior_dofs)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     linear = context.solvers.get('linear')
     back_end = ('scipy_splu' if linear is None else
@@ -1327,7 +1337,7 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
         {'assembled': [label for label, _ in built_items], 'conductors': [label for label, _ in conductor_items],
          'factor': [label for label, _ in factor_items] + cudss.pop('factor'), 'solve': cudss.pop('solve'),
          'working': [label for label, _ in working], 'nonlinear': [label for label, _ in nonlinear_items],
-         'fields': [label for label, _ in fields]}, conductors, bordered, tied, circuit, laws)
+         'fields': [label for label, _ in fields]}, conductors, bordered, tied, circuit, laws, opened)
     return MemoryEstimate.from_items(fields, methods=(method,), **cudss,
                                      host_items=factor_items + built_items + conductor_items + working
                                      + nonlinear_items)
@@ -1356,7 +1366,8 @@ def _periodic_law_counts(mesh, context, order) -> tuple:
 
 
 def _periodic_time_estimate(settings_values, mesh, context):
-    """_time_estimate of a periodic_steady_state study: definition_periodic3d.periodic_time_estimate_3d."""
+    """_time_estimate of a periodic_steady_state study: definition_periodic3d.periodic_time_estimate_3d and the
+    core-loss windows' whole periods."""
     order = element_order(settings_values)
     elements, points, local = float(mesh.n_elements), _RULE_POINTS[order], _LOCAL_DOFS[order]
     unknowns = float(free_unknowns(mesh, settings_values, context))
@@ -1366,14 +1377,19 @@ def _periodic_time_estimate(settings_values, mesh, context):
     step_bytes = ((_STEP_BYTES_PER_POINT + 18.0 * local * FLOAT64_BYTES) * elements * points
                   + _STEP_BYTES_PER_ELEMENT * elements)
     circuit_ports, voltage_coils = _port_counts(context.physics_spec)
-    return periodic_time_estimate_3d(context, kept_order_count(context, _drive_waveforms(context,
-                                                                                         context.physics_spec)),
-                                     unknowns, _ROW_ENTRIES[order] * unknowns, nonlinear,
-                                     _periodic_tangent_points(order), local, law_bytes,
-                                     voltage_coils, step_bytes,
-                                     len(_enabled(context.physics_spec, 'solid_conductor')),
-                                     bool(_enabled(context.physics_spec, PERIODIC_FEATURE)),
-                                     periodic_circuit_counts(context, circuit_ports), laws)
+    waveforms = _drive_waveforms(context, context.physics_spec)
+    counts = kept_order_count(context, waveforms)
+    estimate = periodic_time_estimate_3d(context, counts, unknowns, _ROW_ENTRIES[order] * unknowns, nonlinear,
+                                         _periodic_tangent_points(order), local, law_bytes,
+                                         voltage_coils, step_bytes,
+                                         len(_enabled(context.physics_spec, 'solid_conductor')),
+                                         bool(_enabled(context.physics_spec, PERIODIC_FEATURE)),
+                                         periodic_circuit_counts(context, circuit_ports), laws,
+                                         exterior_trace_dofs(mesh, context, order))
+    if not _enabled(context.physics_spec, CORE_LOSS_FEATURE):
+        return estimate
+    samples, spacing = core_loss_steps(context, waveforms, counts)
+    return te.combine((estimate, te.TimeEstimate(tuple(_core_loss_time_items(context, mesh, spacing, samples)))))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -1754,7 +1770,8 @@ _SCALARS_HELP = (
     + MACHINE_SCALARS_HELP + '. In a periodic_steady_state study: eddy_loss the period-mean loss [W], energy the '
     'period-mean stored energy, eddy_energy, hysteresis_energy (the closed loops\' loss) and input_energy per period '
     '[J], energy_balance_error = input_energy - eddy_energy - hysteresis_energy (the Newton residual, harmonic '
-    'truncation and aliasing), numerical_dissipation 0; coil and '
+    'truncation and aliasing), numerical_dissipation 0; per core_loss <feature>_loss [W] of the closed '
+    'period; coil and '
     'conductor values and Lorentz totals those of the shown sample.')
 _PHYSICS_DESCRIPTION = (
     '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
@@ -1779,8 +1796,9 @@ _PHYSICS_DESCRIPTION = (
     'the periodic state directly by harmonic balance: linear and saturating materials, closed Jiles-Atherton loops '
     '(hysteresis_model component), eddy currents, linear and nonlinear magnets, coils and '
     'solid conductors of every drive (current, voltage, external circuit with or without diodes, '
-    'switches and transistors), applied and external fields, symmetry planes, '
-    'periodic / antiperiodic conditions (the study text lists what it refuses). Setting displacement_current: eps0 '
+    'switches and transistors), applied and external fields, symmetry planes, open space by infinite_elements or a '
+    'bem_exterior, periodic / antiperiodic conditions, core_loss of the periodic waveform (the study text lists what '
+    'it refuses). Setting displacement_current: eps0 '
     'eps_dc d2A/dt2 joins the eddy term where sigma_dc > 0 (lossy dielectric conductors; the rate dA/dt a state of '
     'the scheme). Outer faces default to magnetic insulation; open space beyond them: bem_exterior (no air mesh) or '
     'infinite_elements; symmetry (n x H = 0) '

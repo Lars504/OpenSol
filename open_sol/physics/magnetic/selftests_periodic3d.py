@@ -5,8 +5,9 @@ every time, and the same layer conducting (energy balance); Jiles-Atherton layer
 field against their scalar laws; a solid conductor with terminals on mirror planes, both
 drives with a dc part, against magnetic_fields_ac_3d and its dc resistance; that conductor and a half coil in external
 circuits, linear and switched, against the conductor's own impedances and the loop voltages; a scripted antiperiodic
-sector (saturating, quadratic elements, a current-driven bar) against its full box. Specs built fresh; registered by
-definition_transient3d."""
+sector (saturating, quadratic elements, a current-driven bar) against its full box; a conducting block in a field at
+infinity and the coil beside both open boundaries against magnetic_fields_ac_3d; core loss of a uniform field with a
+third harmonic and of a rotating one against its integrals. Specs built fresh; registered by definition_transient3d."""
 import cmath
 import math
 
@@ -17,9 +18,10 @@ from ...model.schema import PERIODIC_STEADY_STATE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, last_value
 from ...model.spec import DerivedValueSpec, FeatureSpec, GeometrySpec, MaterialSpec, StudySpec
 from .selftests_ac_fem3d import (_POWER_VALUE, BUS_CURRENT, BUS_FREQUENCY, BUS_SIGMA, BUS_SIZE, BUS_VOLTAGE,
-                                 COARSE_COIL_CELL, MAGNETIC_AC_3D_TYPE_NAME, _coil_spec, bus_spec, complex_result,
-                                 result_impedance)
+                                 COARSE_COIL_CELL, MAGNETIC_AC_3D_TYPE_NAME, _ac_spec, _coil_spec, bus_spec,
+                                 complex_result, result_impedance)
 from .selftests_3d import _box
+from .selftests_core_loss import _COEFFICIENTS, _TR3_CORES, _TR3_FEATURES, _TR3_FREQUENCY, _transient_3d_spec
 from .selftests_periodic import _phasors
 from .selftests_transient3d import (_QUIET_GAUGE, _SAT_FIELD, _SAT_FREQUENCY, _SAT_PERMEABILITY, _SAT_POLARIZATION,
                                     _SLAB_RANGE, TRANSIENT_3D_TYPE_NAME, _derived, _saturation_flux, _saturation_spec,
@@ -589,6 +591,188 @@ def _check_sector(_):
     return checks.result(elements=[int(mesh.n_elements), int(full_mesh.n_elements)])
 
 
+# ---- magnetic_periodic_3d_open_field ----
+# An eighth of a conducting permeable cube in B_z at infinity (insulation planes x_lo and y_lo, the symmetry plane
+# z_lo), two cells and a cell of air; beyond: two rows of infinite elements ('layer') or a BEM exterior on the air's
+# faces ('exterior'). B_z(t) = B0 (offset + cos(w t)): per order the system of magnetic_fields_ac_3d with the same
+# boundary, at w and (dc) at a frequency too low for eddy currents. 'coil': the voltage-driven coil of
+# magnetic_periodic_3d_linear_ac with a BEM exterior on every window face (port responses beside the dense block, a dc
+# current)
+_OPEN_CELL, _OPEN_BLOCK, _OPEN_AIR, _OPEN_LAYER = 1e-4, 2, 1, 2   # m; cells along each axis
+_OPEN_MATERIAL = {'mu_dc': 2.0, 'sigma_dc': 5.8e7}
+_OPEN_FIELD, _OPEN_OFFSET = 1e-2, 0.5                 # T; dc x the amplitude
+_OPEN_FREQUENCY, _OPEN_STATIC = 1e5, 1e-3             # Hz: skin depth 0.15 mm; (edge / skin depth)^2 = 4e-8
+_OPEN_TOLERANCE = 1e-5         # as _AC_TOLERANCE: one system per order, gauge terms apart by 1 / mu_e; float32 fields
+_OPEN_BALANCE = 1e-7           # |input - eddy| / eddy energy: the residual (the applied field's work at infinity)
+_OPEN_BOUNDARIES = ('layer', 'exterior')
+_BLOCK_VALUE, _LAYER_VALUE, _LAYER_MEAN_VALUE = 'Bz_block', 'Bz_layer', 'Bz_layer_dc'
+
+
+def _open_field_spec(boundary, run):
+    """The cube beside `boundary` under magnetic_fields_ac_3d ('ac', 'static') or the periodic study."""
+    periodic, layered = run == 'periodic', boundary == 'layer'
+    inner = (_OPEN_BLOCK + _OPEN_AIR) * _OPEN_CELL
+    edge = inner + _OPEN_LAYER * _OPEN_CELL * layered
+    field = {'B_x': 0.0, 'B_y': 0.0, 'B_z': _OPEN_FIELD}
+    settings = {'discretization': 'linear', 'gauge_regularization': _QUIET_GAUGE}
+    if periodic:
+        field.update({'waveform': 'sine', 'frequency': _OPEN_FREQUENCY, 'phase': 90.0, 'offset': _OPEN_OFFSET})
+    else:
+        settings['frequency'] = _OPEN_FREQUENCY if run == 'ac' else _OPEN_STATIC
+    features = [FeatureSpec('walls', 'magnetic_insulation', ['x_lo', 'y_lo']),
+                FeatureSpec('mirror', 'symmetry', ['z_lo']), FeatureSpec('applied', 'external_field', ['all'], field)]
+    geometry = [_box('block', (0.0,) * 3, (_OPEN_BLOCK * _OPEN_CELL,) * 3)]
+    if layered:
+        geometry += [_box('window_box', (0.0,) * 3, (edge,) * 3), _box('region', (0.0,) * 3, (inner,) * 3),
+                     GeometrySpec('layer', 'difference', {'base': 'window_box', 'subtract': ['region']})]
+        features.append(FeatureSpec('open', 'infinite_elements', ['layer'], {
+            'geometry_type': 'cartesian', 'center_x': 0.0, 'center_y': 0.0, 'center_z': 0.0}))
+    else:
+        features.append(FeatureSpec('open', 'bem_exterior', []))
+    if periodic:
+        features.append(FeatureSpec('harmonics', 'harmonic_analysis', [],
+                                    {'period': 0.0, 'n_harmonics': 1, 'field': 'B_z'}))
+    spec = _ac_spec(f'3D periodic steady state: conducting cube in a field at infinity ({boundary}, {run})',
+                    (edge,) * 3, features, _OPEN_CELL,
+                    [MaterialSpec('metal', properties=_OPEN_MATERIAL, selection=['block'])], geometry, settings,
+                    type_name=TRANSIENT_3D_TYPE_NAME if periodic else MAGNETIC_AC_3D_TYPE_NAME)
+    component = f"{_MAGNETIC}_B_z{'' if periodic else '_re'}"
+    spec.derived_values = [_scalar_value(_LOSS_VALUE, 'eddy_loss'), _scalar_value(_ENERGY_VALUE, 'energy'),
+                           DerivedValueSpec(_BLOCK_VALUE, component, ['block'], 'mean')]
+    if layered:
+        spec.derived_values.append(DerivedValueSpec(_LAYER_VALUE, component, ['layer'], 'mean'))
+    if periodic:
+        spec.study = _study(1)
+        spec.derived_values += [_scalar_value(_INPUT_VALUE, 'input_energy'), _scalar_value(_EDDY_VALUE, 'eddy_energy')]
+        if layered:
+            spec.derived_values.append(DerivedValueSpec(_LAYER_MEAN_VALUE, f'{_MAGNETIC}_harmonic_dc', ['layer'],
+                                                        'mean'))
+    return spec
+
+
+def _open_runs():
+    runs = {f'{boundary}_{run}': _open_field_spec(boundary, run) for boundary in _OPEN_BOUNDARIES
+            for run in ('ac', 'static', 'periodic')}
+    for name, drive in (('coil_ac', 'ac'), ('coil_periodic', 'voltage')):
+        spec = _linear_spec(drive)
+        spec.title = f'3D periodic steady state: coil with a conducting core in open space ({drive})'
+        spec.physics[0].features.append(FeatureSpec('open', 'bem_exterior', []))
+        runs[name] = spec
+    return runs
+
+
+def _check_open_field(results_by_name):
+    """Per boundary: the eddy loss, the period-mean energy (peak phasors: the dc part 2 offset^2 x the 'static' run's
+    time average) and at t = T the mean B_z of the block and (reduced field) of the layer, its dc part in the harmonic
+    field, against magnetic_fields_ac_3d; the energy balance; the Newton steps. Coil: V_1 / I_1, the eddy loss, I_0 =
+    V_0 / R."""
+    checks = SubChecks()
+    for boundary in _OPEN_BOUNDARIES:
+        ac, static, results = (results_by_name[f'{boundary}_{run}'] for run in ('ac', 'static', 'periodic'))
+        checks.add_relative(f'{boundary}_eddy_loss', _derived(results, _LOSS_VALUE), _derived(ac, _LOSS_VALUE),
+                            _OPEN_TOLERANCE)
+        checks.add_relative(f'{boundary}_energy', _derived(results, _ENERGY_VALUE), _derived(ac, _ENERGY_VALUE)
+                            + 2.0 * _OPEN_OFFSET ** 2 * _derived(static, _ENERGY_VALUE), _OPEN_TOLERANCE)
+        pairs = [(_BLOCK_VALUE, _BLOCK_VALUE, 1.0)]
+        if boundary == 'layer':
+            pairs += [(_LAYER_VALUE, _LAYER_VALUE, 1.0), (_LAYER_MEAN_VALUE, _LAYER_VALUE, 0.0)]
+        for name, reference, alternating in pairs:
+            expected = alternating * _derived(ac, reference) + _OPEN_OFFSET * _derived(static, reference)
+            checks.add_error(f'{boundary}_{name}', abs(_derived(results, name) - expected) / _OPEN_FIELD,
+                             _OPEN_TOLERANCE, measured=_derived(results, name), expected=expected)
+        eddy = _derived(results, _EDDY_VALUE)
+        checks.add_error(f'{boundary}_balance', abs(_derived(results, _INPUT_VALUE) - eddy) / eddy, _OPEN_BALANCE)
+        counters = results.summary()['solvers'][_MAGNETIC]['counters']
+        checks.add_bound(f'{boundary}_newton_steps', counters['periodic_newton_iterations'], 2)
+    coil, reference = results_by_name['coil_periodic'], results_by_name['coil_ac'].result(_MAGNETIC, 'coil')
+    impedance = result_impedance(reference)
+    current, voltage = (_phasors(coil, f'coil_{name}') for name in ('current', 'voltage'))
+    checks.add_error('coil_impedance', abs(voltage[1] / current[1] - impedance) / abs(impedance), _AC_TOLERANCE)
+    loss = _derived(results_by_name['coil_ac'], _LOSS_VALUE) / abs(complex_result(reference, 'current')) ** 2
+    checks.add_relative('coil_eddy_loss', _derived(coil, _LOSS_VALUE) / abs(current[1]) ** 2, loss, _AC_TOLERANCE)
+    checks.add_relative('coil_dc_current', current[0],
+                        _OFFSET * _VOLTAGE / float(coil.result(_MAGNETIC, 'coil')['resistance']), _DC_TOLERANCE)
+    return checks.result()
+
+
+# ---- magnetic_periodic_3d_core_loss ----
+# magnetic_transient_3d_core_loss's air cubes (uniform B(t), exact in the edge space at either degree, one core_loss
+# model each) with an offset: 'waveform' (linear elements) B = 1 T (sin + share sin 3) along its direction, whose loss
+# is no closed form of a peak; 'rotating' (quadratic) a circular field, a second external field in quadrature
+_CORE_THIRD, _CORE_OFFSET = 0.2, 0.3               # x the amplitude of 1 T
+_CORE_ACROSS = (math.sqrt(0.5), -math.sqrt(0.5), 0.0)   # T, across _TR3_FIELD
+# chords through 256 samples: <rate^2> low by (pi k / 256)^2 / 3, 4.5e-4 on a quarter of it at k = 3; the peak 1e-4
+_CORE_TOLERANCE = 1e-3
+_CORE_FIELD_TOLERANCE = 1e-5                       # the q_core field's integral (float32) against <feature>_loss
+_CORE_REFERENCE_POINTS = 20000                     # trapezoids of smooth periodic integrands; |cos|^1.5: ~1e-9
+
+
+def _core_spec(run, window=1.0):
+    """window: the loss windows / the period of the drive."""
+    spec = _transient_3d_spec()
+    spec.title = f'3D periodic steady state: core loss of a uniform field ({run})'
+    physics = spec.physics[0]
+    applied = physics.features[0]
+    applied.params['offset'] = _CORE_OFFSET
+    if run == 'waveform':
+        applied.params.update({'waveform': 'sum_of_sines', 'harmonics': f'1 1 0; 3 {_CORE_THIRD:g} 0'})
+    else:
+        physics.settings['discretization'] = 'quadratic'
+        physics.features.append(FeatureSpec('quadrature', 'external_field', ['all'], {
+            **dict(zip(('B_x', 'B_y', 'B_z'), _CORE_ACROSS)), 'waveform': 'sine', 'frequency': _TR3_FREQUENCY,
+            'phase': 90.0}))
+    for feature in physics.features:
+        if feature.type == 'core_loss':
+            feature.params['period'] = window / _TR3_FREQUENCY
+    spec.study = _study(3)
+    spec.derived_values += [DerivedValueSpec(f'Q_{name}', f'{_MAGNETIC}_q_core', [region], 'integral')
+                            for name, _, region in _TR3_FEATURES]
+    return spec
+
+
+def _core_densities(run) -> dict:
+    """{model: [W/m^3]} of the formulas (core_loss.py header) by trapezoids over the analytic waveform."""
+    k_h, alpha, beta, k_c, k_e = (_COEFFICIENTS[key] for key in ('k_h', 'alpha', 'beta', 'k_c', 'k_e'))
+    angle = 2.0 * math.pi / _CORE_REFERENCE_POINTS * np.arange(_CORE_REFERENCE_POINTS)
+    if run == 'waveform':
+        swing = float(np.ptp(np.sin(angle) + _CORE_THIRD * np.sin(3.0 * angle)))
+        rate = np.abs(np.cos(angle) + 3.0 * _CORE_THIRD * np.cos(3.0 * angle))
+    else:
+        swing, rate = 2.0, np.ones(1)
+    rate = 2.0 * math.pi * _TR3_FREQUENCY * rate
+
+    def mean_cosine(power):
+        return float(np.mean(np.abs(np.cos(angle)) ** power))
+
+    igse = (k_h / ((2.0 * math.pi) ** alpha * mean_cosine(alpha) * 2.0 ** (beta - alpha))
+            * swing ** (beta - alpha) * float(np.mean(rate ** alpha)))
+    classical = k_c * float(np.mean(rate ** 2)) / (2.0 * math.pi ** 2)
+    excess = k_e * float(np.mean(rate ** 1.5)) / ((2.0 * math.pi) ** 1.5 * mean_cosine(1.5))
+    return {'steinmetz': k_h * _TR3_FREQUENCY ** alpha * (0.5 * swing) ** beta, 'igse': igse,
+            'bertotti': igse + classical + excess}
+
+
+def _check_core_loss(results_by_name):
+    """Per run and model: <feature>_loss against the density x the cube, the q_core field's integral against it; the
+    warning of a window of 1.5 periods."""
+    from ...model.schema import get_registry
+    from ...model.validate import validate
+    checks = SubChecks()
+    for run, results in results_by_name.items():
+        densities = _core_densities(run)
+        for name, model, region in _TR3_FEATURES:
+            low, high = _TR3_CORES[region]
+            volume = math.prod(b - a for a, b in zip(low, high))
+            loss = _derived(results, f'P_{name}')
+            checks.add_relative(f'{run}_{model}', loss, densities[model] * volume, _CORE_TOLERANCE)
+            checks.add_relative(f'{run}_{model}_field', _derived(results, f'Q_{name}'), loss, _CORE_FIELD_TOLERANCE)
+    issues = validate(_core_spec('waveform', window=1.5), get_registry())
+    warnings = [issue.message for issue in issues if issue.level == 'warning']
+    checks.add('window_warning', sum('no whole number of periods' in message for message in warnings)
+               == len(_TR3_FEATURES), warnings=warnings)
+    return checks.result()
+
+
 PERIODIC_3D_CASES = (
     SelfTestCase(
         name='magnetic_periodic_3d_linear_ac',
@@ -667,4 +851,29 @@ PERIODIC_3D_CASES = (
                      'and J per element, the bar voltages, energy, eddy loss and input energy (x 4) agree within '
                      f'{_SECTOR_TOLERANCE:g} (uncalibrated: one discrete problem solved twice).'),
         specs=lambda: {}, check=_check_sector, max_wall_time=60.0),
+    SelfTestCase(
+        name='magnetic_periodic_3d_open_field',
+        label='Periodic steady state 3D: infinite elements and a BEM exterior against magnetic_fields_ac_3d',
+        description=('periodic_steady_state (orders 0 and 1) with both open boundaries. An eighth of a cube '
+                     f'({_OPEN_MATERIAL}, edge {2 * _OPEN_BLOCK * _OPEN_CELL * 1e3:g} mm, linear edge elements of '
+                     f'{_OPEN_CELL * 1e3:g} mm) in B_z = {_OPEN_FIELD:g} T ({_OPEN_OFFSET:g} + cos) at '
+                     f'{_OPEN_FREQUENCY:g} Hz applied at infinity, beside {_OPEN_LAYER} rows of cartesian infinite '
+                     'elements or a bem_exterior: the eddy loss, the mean energy (the scattered field\'s outside), the '
+                     'mean B_z of the cube and of the layer (its reduced field) at t = T against magnetic_fields_ac_3d '
+                     f'at that frequency and at {_OPEN_STATIC:g} Hz for the dc part ({_OPEN_TOLERANCE:g}), input = '
+                     f'eddy energy ({_OPEN_BALANCE:g}), at most two Newton steps. The voltage-driven coil of '
+                     'magnetic_periodic_3d_linear_ac with a bem_exterior: V / I, the eddy loss and the dc current. '
+                     'Tolerances uncalibrated.'),
+        specs=_open_runs, check=_check_open_field),
+    SelfTestCase(
+        name='magnetic_periodic_3d_core_loss',
+        label='Periodic steady state 3D: core loss of a distorted and of a rotating uniform field',
+        description=('periodic_steady_state of the air cubes of magnetic_transient_3d_core_loss, one core_loss model '
+                     f'each (steinmetz, igse, bertotti; {_COEFFICIENTS}): B = 1 T ({_CORE_OFFSET:g} + sin + '
+                     f'{_CORE_THIRD:g} sin 3) at {_TR3_FREQUENCY:g} Hz (linear elements) and a circular field of 1 T '
+                     'with an offset (quadratic elements): each <feature>_loss against the formulas integrated over '
+                     f'the analytic waveform x the cube volume ({_CORE_TOLERANCE:g}: sampling of the period), the '
+                     f'integral of q_core against it ({_CORE_FIELD_TOLERANCE:g}: float32); a window of 1.5 periods '
+                     'gives a validation warning. Tolerances uncalibrated.'),
+        specs=lambda: {run: _core_spec(run) for run in ('waveform', 'rotating')}, check=_check_core_loss),
 )

@@ -40,6 +40,11 @@ peak phasors, or real instantaneous values: dtype). Host numpy; scipy inside the
 # Along a Newton search the step's functional Phi(A, x) with these rows is a saddle, but where the second row holds at
 # the start it holds along the whole search (linear) and Phi equals the reduced convex energy max_x Phi(A, x), so the
 # Armijo rule on Phi applies: applied_shift moves the start x along with an applied field.
+#
+# Harmonic balance (periodic_fem3d): u has no history and the rows no frequency, so they hold for each harmonic alike.
+# Its residual eliminates u: x_k = (mu0 / s^2) D^-1 r_k with r_k = (s / mu0) C A_k - load_k (eliminate) adds the force
+# (s / mu0) C^T x_k (edge_force) to the rows of A_k, symmetric positive semidefinite in A; its factors take the border
+# (extend). As (s^2 / mu0) D x = r, u . D u / (2 mu0) = x . r / 2.
 import math
 
 import numpy as np
@@ -90,6 +95,7 @@ class EdgeExterior3D:
         self._border = None         # (free, border size, coupling rows CSR, their transpose) of _borders
         self._rows = None           # the real rows CSR (coupling and dense block) of extend for that border
         self._shifts = []           # (load, applied_shift(load)) on the current block and coupling
+        self._cholesky = None       # Cholesky factor of the current D on the kept dofs (eliminate)
 
     @property
     def n_rows(self) -> int:
@@ -110,6 +116,7 @@ class EdgeExterior3D:
             surface = exterior_surface(self.mesh, self.order, self._sides, planes, label=self.label)
             self.block = exterior_block(surface, 1.0, max_boundary_dofs=self.limit, label=self.label)
             self.keep = self._kept(planes)
+            self._cholesky = None
             self.reset()
             self._dofs = None
         if self._dofs is not dofs:
@@ -200,6 +207,26 @@ class EdgeExterior3D:
                       overwrite_a=True)
         self._shifts.append((load, shift))
         return shift
+
+    def eliminate(self, values, loads=None) -> tuple:
+        """(x, r), both (k, n_rows): the border unknowns that solve their own rows at the edge values `values` (k,
+        n_dofs) and right-hand sides `loads` (k, n_rows; None: 0), and the residuals r = (s / mu0) C A - load they
+        balance (header). Two triangular solves per real vector with one Cholesky factor of D (n^2 float64), kept while
+        the block is."""
+        from scipy.linalg import cho_factor, cho_solve
+        if self._cholesky is None:
+            self._cholesky = cho_factor(self.block.unit[np.ix_(self.keep, self.keep)], lower=True, overwrite_a=True)
+        residuals = (self.scale / MU0) * (self._coupling @ values.T).T
+        if loads is not None:
+            residuals = residuals - loads
+        count, factor = residuals.shape[0], MU0 / self.scale ** 2
+        parts = [residuals.real, residuals.imag] if np.iscomplexobj(residuals) else [residuals]
+        solved = factor * cho_solve(self._cholesky, np.concatenate(parts).T).T   # real: D's factor is not cast
+        return (solved if len(parts) == 1 else solved[:count] + 1j * solved[count:]), residuals
+
+    def edge_force(self, solutions) -> np.ndarray:
+        """(k, n_dofs) (s / mu0) C^T x of border unknowns (k, n_rows): their terms in the rows of the edge dofs."""
+        return (self.scale / MU0) * (self._coupling.T @ solutions.T).T
 
     def check_applied(self, field) -> None:
         """ValueError unless the applied B0 (3,) [T] fits the image planes: along an insulating one, normal to a

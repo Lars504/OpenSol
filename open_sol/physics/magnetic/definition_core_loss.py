@@ -6,6 +6,7 @@ from ...model.schema import FeatureType, Issue, Param, feature_path
 from .core_loss import CORE_LOSS_COMPONENTS, CORE_LOSS_MODELS, CoreLossParameters
 
 CORE_LOSS_FEATURE = 'core_loss'
+CORE_LOSS_PERIOD = 0.02   # s, default window of the transient types
 CORE_LOSS_RESULT_COLUMNS = ('loss', *(f'{component}_loss' for component in CORE_LOSS_COMPONENTS))
 _BERTOTTI = (('model', ('bertotti',)),)
 _MODEL_LABELS = (('steinmetz', 'Steinmetz (amplitude and frequency)'),
@@ -47,11 +48,13 @@ def _params(time_domain):
     ]
     if time_domain:
         params.append(Param(
-            'period', 'float', 0.02, label='Period', unit='s', min=0.0, min_exclusive=True,
+            'period', 'float', CORE_LOSS_PERIOD, label='Period', unit='s', min=0.0, min_exclusive=True,
             help='Window of the waveform evaluation: consecutive windows of this length from t = 0 (accumulated step '
                  'time; choose time_step dividing it), each closing with its mean loss density, held until the next '
                  'closes (0 before the first: the start-up window includes the switch-on transient). Set the period '
-                 'of the flux in the region (rotor parts: the slip period).',
+                 'of the flux in the region (rotor parts: the slip period). A periodic_steady_state study fills the '
+                 'windows from its closed period; the 3D type warns when the period is no whole number of repeats of '
+                 "the flux, or with 'steinmetz' (frequency 1 / period) more than one.",
               tip='Length of one period of the magnetic field in the core; losses are averaged over it.'))
     return tuple(params)
 
