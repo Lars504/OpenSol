@@ -1,6 +1,6 @@
 """Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log
-and error texts) and its model-file entry points: template / load / save, the 3D scene_figure, export_layout (fab
-files)."""
+and error texts) and its model-file entry points: template / load / save, the 3D scene_figure, export_layout /
+import_layout (fab files), read_process_stack / write_process_stack."""
 import os
 import time
 import warnings
@@ -13,10 +13,12 @@ from ..io.fab_export import GDS_DATABASE_UNIT, SOLID_FORMATS, fab_format, write_
 from ..io.fab_import import read_layout
 from ..io.model_io import load_model, save_model
 from ..io.results_io import FieldRecord
+from ..io.stack_io import read_stack, write_stack
 from ..model.describe import REFERENCE_FILE, TEMPLATES_FILE
 from ..model.expressions import error_message, evaluate_parameters
 from ..model.fab_layout import plane_layout, solid_layout
 from ..model.layout_import import layout_model
+from ..model.process_stack import ProcessStack, mask_layers, parse_mask, process_stack_model
 from ..model.scene_3d import build_scene
 from ..model.schema import get_registry, node_label
 from ..model.spec import ModelSpec
@@ -108,7 +110,8 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
 
 
 def import_layout(files, model=None, out=None, materials=None, stack=None, unit=None, cell=None, offset=None,
-                  margin=None, slices=None, tolerance=None, title='Imported layout', layout=None) -> dict:
+                  margin=None, slices=None, tolerance=None, title='Imported layout', layout=None, sidewalls=None,
+                  process_stack=None, unlisted='warn') -> dict:
     """CPU-only model geometry from fabrication files (one path or a list): .gds (GDSII; layers named
     'layer/datatype'), .dxf, .svg (top-level groups), .gbr / .ger (Gerber, one layer per file) and .stl (one solid
     layer per file). Each layer becomes polygon objects (outer loops with holes: differences) painted by one material
@@ -121,9 +124,23 @@ def import_layout(files, model=None, out=None, materials=None, stack=None, unit=
     corner at the margin, a given model keeps the file coordinates). unit [m] = one DXF / SVG / STL file unit (GDS
     and Gerber carry theirs), cell = the GDS top cell, tolerance [m] = chord error of curves. layout: the
     (Layout, sources) io.fab_import.read_layout already returned for these files, used instead of reading them again
-    (then unit, cell and tolerance must be None). out: also save the model there. Returns {'model', 'layers': [{layer, material, objects, file}], 'notes', 'file'}; ValueError for a
-    file or option that does not fit."""
+    (then unit, cell and tolerance must be None). sidewalls {layer: angle [deg]} tilts the walls of plane layers in 3D
+    (0 = vertical, positive = narrower toward the top, drawn size at the bottom). process_stack: a reusable process
+    stack (model.process_stack: ProcessStack, dict or file) that gives every layer's material, height, thickness and
+    sidewall angle, films and etched regions, and builds the 3D model alone: materials, stack, sidewalls and slices
+    must then be None, offset only with model, margin (also (x, y)) only without; unlisted = layout layers the stack
+    does not name: 'warn' (a note), 'ignore' or 'error'. out: also save the model there. Returns {'model', 'layers':
+    [{layer, material, objects, file}], 'notes', 'file'} (process_stack: one record per stack layer, with mask, z0, z1
+    and sidewall_angle; file '' for a film); ValueError for a file or option that does not fit."""
     base = None if model is None else _as_spec(model)
+    if process_stack is not None:   # read first: a wrong stack file is refused before the layout is read
+        given = [name for name, value in (('materials', materials), ('stack', stack), ('sidewalls', sidewalls),
+                                          ('slices', slices)) if value]
+        if given:
+            raise ValueError(f"import_layout: the process stack decides about {', '.join(given)}: leave them out")
+        process_stack = _as_process_stack(process_stack)
+    elif unlisted != 'warn':
+        raise ValueError('import_layout: unlisted is about the layers a process_stack does not name')
     if layout is None:
         layout, sources = read_layout(files, unit=unit, cell=cell, tolerance=tolerance)
     elif unit is not None or cell is not None or tolerance is not None:
@@ -131,16 +148,44 @@ def import_layout(files, model=None, out=None, materials=None, stack=None, unit=
                          'leave them out')
     else:
         layout, sources = layout
-    spec, records, notes = layout_model(layout, base=base, materials=materials, stack=stack, offset=offset,
-                                        margin=margin, slices=slices, title=title)
-    for record in records:
-        record['file'] = sources[record['layer']]
+    if process_stack is None:
+        spec, records, notes = layout_model(layout, base=base, materials=materials, stack=stack, offset=offset,
+                                            margin=margin, slices=slices, title=title, sidewalls=sidewalls)
+        for record in records:
+            record['file'] = sources[record['layer']]
+    else:
+        spec, records, notes = process_stack_model(layout, process_stack, base=base, offset=offset, margin=margin,
+                                                   unlisted=unlisted, title=title)
+        for record in records:
+            names = [] if record['mask'] is None else mask_layers(parse_mask(record['mask']))
+            record['file'] = ', '.join(dict.fromkeys(sources[name] for name in sorted(names) if name in sources))
     if out is not None:
         save_model(spec, out)
     return {'model': spec, 'layers': records, 'notes': notes, 'file': None if out is None else str(out)}
 
 
+def read_process_stack(path) -> ProcessStack:
+    """The ProcessStack (model.process_stack) of a stack file; ValueError naming the file for a wrong one."""
+    return read_stack(path)
+
+
+def write_process_stack(stack, path) -> str:
+    """Write a process stack (ProcessStack, dict or file) as a stack file; returns str(path)."""
+    return write_stack(_as_process_stack(stack), path)
+
+
 # ---- shared helpers ----
+def _as_process_stack(stack) -> ProcessStack:
+    """ProcessStack of a ProcessStack, dict or stack file path (as _as_spec for models)."""
+    if isinstance(stack, ProcessStack):
+        return stack
+    if isinstance(stack, dict):
+        return ProcessStack.from_dict(stack)
+    if isinstance(stack, (str, os.PathLike)):
+        return read_stack(stack)
+    raise TypeError(f'process_stack must be a ProcessStack, a dict or a stack file path, got {type(stack).__name__}')
+
+
 def _as_spec(spec) -> ModelSpec:
     """Fresh ModelSpec of a ModelSpec (copy), dict or JSON model file path; ValueError for invalid content, OSError
     for an unreadable file, TypeError for anything else."""

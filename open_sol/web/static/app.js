@@ -892,7 +892,9 @@ async function exportLayout() {
 /* ---- Import layout… (model geometry from fabrication files: api.import_layout via web/layout_api.py). Every field,
    text and rule is app_state.layout_import's (GET /api/layout/import_info): a file field shows while a chosen file
    ends in one of its suffixes, a target field for its targets (solid ones only while a solid layer is imported), the
-   height columns when the target model is 3D or new. Read layers (POST /api/layout/import_layers) lists the files'
+   height and wall angle columns when the target model is 3D or new. A process stack file (info.stack: model.process_stack)
+   takes the place of the layer table: its own read-only table comes with Read layers; without one the table's answers
+   can be saved as one (POST /api/layout/save_stack). Read layers (POST /api/layout/import_layers) lists the files'
    layers; changing the files, the unit or the GDS cell drops the list and reads it again by itself (the cell after a
    pause in typing; only the newest read is shown). Replacing the model asks about
    unsaved changes first (confirmDiscard, as File > New / Open); a refusal stays in the dialog's red line, the
@@ -903,7 +905,8 @@ async function importLayout() {
   try { info = await getJSON('/api/layout/import_info'); }
   catch (e) { showError('Import layout failed', e.message, e.traceback); return; }
   // busy: an import runs; reading: reads in flight (an outdated one finishes unseen while the newest runs)
-  let files = [], layers = null, layerInputs = [], readStatus = '', readToken = 0, busy = false, reading = 0, readTimer = null;
+  // stackFile: the chosen process stack file (null: none), stackTable: its table read against the layers
+  let files = [], layers = null, stackFile = null, stackTable = null, layerInputs = [], readStatus = '', readToken = 0, busy = false, reading = 0, readTimer = null;
   const CELL_READ_DELAY_MS = 600;   // the pause in typing the GDS cell before it is read
   const suffixOf = (path) => { const match = /\.[^.]*$/.exec(baseName(path)); return match ? match[0].toLowerCase() : ''; };
   const fileList = el('div', { class: 'files', title: info.files_tip });
@@ -911,6 +914,10 @@ async function importLayout() {
   const readButton = el('button', { text: info.read_label, title: info.read_tip });
   const importButton = el('button', { class: 'primary', text: 'Import' });
   const table = el('table', { class: 'layertable', hidden: true }), zHint = el('div', { class: 'hint', hidden: true });
+  const stackName = el('span', { class: 'grow', title: info.stack.tip });
+  const stackChoose = el('button', { text: info.stack.choose, title: info.stack.tip });
+  const stackClear = el('button', { text: info.stack.clear, title: info.stack.none });
+  const saveStackButton = el('button', { text: info.stack.save, title: info.stack.save_tip, hidden: true });
   const fileInputs = {}, fileRows = [], targetInputs = {}, fieldInputs = {}, fieldRows = [];
   const fieldRow = (f, input) => [el('label', { text: f.label, title: f.tip }), el('div', { class: 'field', title: f.tip }, input)];
   for (const f of info.file_fields) {
@@ -952,9 +959,15 @@ async function importLayout() {
       for (const node of nodes) node.hidden = !shown;
     }
     const zShown = t === 'replace' || info.three_d;
-    for (const cell of table.querySelectorAll('[data-col="z0"], [data-col="z1"]')) cell.hidden = !zShown;
-    zHint.textContent = info.z_hints[t];
-    zHint.hidden = layers === null || !zShown;
+    for (const cell of table.querySelectorAll('[data-col="z0"], [data-col="z1"], [data-col="angle"]')) cell.hidden = !zShown;
+    zHint.textContent = stackTable ? stackTable.hint : info.z_hints[t];
+    zHint.hidden = layers === null || !(zShown || stackTable);
+    stackName.textContent = stackFile === null ? info.stack.none : baseName(stackFile);
+    stackName.title = stackFile === null ? info.stack.tip : stackFile;
+    stackChoose.disabled = busy;
+    stackClear.disabled = busy || stackFile === null;
+    saveStackButton.hidden = layers === null || !!stackTable || !zShown;
+    saveStackButton.disabled = busy || reading > 0;
     const solid = layerInputs.some(({ row, include }) => row.solid && include.checked);
     for (const [f, nodes] of fieldRows) {
       const shown = f.targets.includes(t) && (!f.solid || solid);
@@ -968,7 +981,13 @@ async function importLayout() {
     layerInputs = [];
     table.hidden = layers === null;
     if (layers === null) { table.replaceChildren(); return; }
-    const keys = ['include', 'layer', 'kind', 'file', 'material', 'z0', 'z1'];
+    if (stackTable) {   // the stack decides: its entries, read-only
+      table.replaceChildren(
+        el('thead', {}, el('tr', {}, stackTable.columns.map(([label, tip]) => el('th', { text: label, title: tip })))),
+        el('tbody', {}, stackTable.rows.map((row) => el('tr', {}, row.map((text) => el('td', { text }))))));
+      return;
+    }
+    const keys = ['include', 'layer', 'kind', 'file', 'material', 'z0', 'z1', 'angle'];
     const head = el('tr', {}, keys.map((key) => el('th', { text: info.columns[key], title: info.column_tips[key], dataset: { col: key } })));
     const rows = layers.map((row) => {
       const include = el('input', { type: 'checkbox', checked: true, title: info.column_tips.include });
@@ -980,19 +999,21 @@ async function importLayout() {
       };
       const material = text('material', row.material);
       const z0 = row.solid ? null : text('z0', ''), z1 = row.solid ? null : text('z1', '');   // solids have their own z
+      const angle = row.solid ? null : text('angle', '0');
       include.addEventListener('change', () => {
-        for (const input of [material, z0, z1]) if (input) input.disabled = !include.checked;
+        for (const input of [material, z0, z1, angle]) if (input) input.disabled = !include.checked;
         update();
       });
-      layerInputs.push({ row, include, material, z0, z1 });
+      layerInputs.push({ row, include, material, z0, z1, angle });
       return el('tr', {}, el('td', {}, include), el('td', { text: row.name }), el('td', { text: row.kind }),
                 el('td', { text: row.file_text, title: row.file }), el('td', {}, material),
-                el('td', { dataset: { col: 'z0' } }, z0), el('td', { dataset: { col: 'z1' } }, z1));
+                el('td', { dataset: { col: 'z0' } }, z0), el('td', { dataset: { col: 'z1' } }, z1),
+                el('td', { dataset: { col: 'angle' } }, angle));
     });
     table.replaceChildren(el('thead', {}, head), el('tbody', {}, rows));
   };
   // the files or the GDS cell changed: the layers read no longer belong to the answers
-  const stale = () => { readToken++; layers = null; readStatus = ''; drawLayers(); update(); };
+  const stale = () => { readToken++; layers = null; stackTable = null; readStatus = ''; drawLayers(); update(); };
   // read the layers by itself after delayMs (a later call restarts the wait); no files: nothing to read
   const autoRead = (delayMs) => {
     clearTimeout(readTimer);
@@ -1015,15 +1036,16 @@ async function importLayout() {
   } });
 
   const readAnswers = () => {
-    const body = { files: [...files] };
+    const body = { files: [...files], stack_file: stackFile === null ? '' : stackFile };
     for (const f of info.file_fields) body[f.key] = fileInputs[f.key].value;
     return body;
   };
   const answers = () => {
     const body = readAnswers();
     body.target = target();
-    body.layers = layerInputs.map(({ row, include, material, z0, z1 }) => ({ name: row.name, solid: row.solid,
-      include: include.checked, material: material.value, z0: z0 ? z0.value : '', z1: z1 ? z1.value : '' }));
+    body.layers = layerInputs.map(({ row, include, material, z0, z1, angle }) => ({ name: row.name, solid: row.solid,
+      include: include.checked, material: material.value, z0: z0 ? z0.value : '', z1: z1 ? z1.value : '',
+      angle: angle ? angle.value : '' }));
     for (const f of info.target_fields) body[f.key] = fieldInputs[f.key].value;
     return body;
   };
@@ -1047,6 +1069,7 @@ async function importLayout() {
     if (!reply.ok) { err.textContent = reply.error; err.hidden = false; return; }
     for (const [level, text] of reply.value.lines) logLine(level, text);
     layers = reply.value.layers;
+    stackTable = reply.value.stack;
     readStatus = reply.value.status;
     drawLayers();
     update();
@@ -1073,6 +1096,33 @@ async function importLayout() {
     notice(reply.value.status);
     refresh();
   };
+  const chooseStack = async () => {
+    const picked = await fileDialog({ mode: 'open', title: info.stack.label, kind: 'import', filter: info.stack.suffixes,
+                                      startDir: dirName(stackFile || files[files.length - 1] || '') || info.folder });
+    show();
+    if (picked === null) return;
+    stackFile = picked;
+    stale();
+    autoRead(0);
+  };
+  const saveStack = async () => {
+    const first = files[files.length - 1];
+    const picked = await fileDialog({ mode: 'save', title: info.stack.save_title, kind: 'import', filter: info.stack.suffixes,
+                                      startDir: dirName(first) || info.folder,
+                                      initialName: `${baseName(first).replace(/\.[^.]*$/, '')}_stack${info.stack.suffixes[0]}` });
+    show();
+    if (picked === null || busy || layers === null) return;
+    err.hidden = true;
+    let reply;
+    try { reply = await postRefusable('/api/layout/save_stack', { ...answers(), path: picked }); }
+    catch (e) { closeModal(); showError(`${info.stack.save_title} failed`, e.message, e.traceback); return; }
+    if (!reply.ok) { err.textContent = reply.error; err.hidden = false; return; }   // the dialog stays: fix and retry
+    for (const [level, text] of reply.value.lines) logLine(level, text);
+    notice(reply.value.status);
+  };
+  stackChoose.addEventListener('click', chooseStack);
+  stackClear.addEventListener('click', () => { stackFile = null; stale(); autoRead(0); });
+  saveStackButton.addEventListener('click', saveStack);
   readButton.addEventListener('click', read);
   importButton.addEventListener('click', submit);
   const nodes = [el('header', {}, el('span', { text: info.title }), el('span', { class: 'grow' }),
@@ -1081,8 +1131,10 @@ async function importLayout() {
                    el('div', { class: 'grid' },
                      el('label', { text: info.files_label, title: info.files_tip }),
                      el('div', { class: 'field' }, fileList, el('div', { class: 'row' }, addFiles, readButton)),
-                     fileRows.flatMap(([, row]) => row), status),
-                   table, zHint,
+                     fileRows.flatMap(([, row]) => row),
+                     el('label', { text: info.stack.label, title: info.stack.tip }),
+                     el('div', { class: 'field row', title: info.stack.tip }, stackName, stackChoose, stackClear), status),
+                   table, zHint, el('div', { class: 'row' }, saveStackButton),
                    el('div', { class: 'grid' }, el('label', { class: 'full', text: info.target_label }), targetRows,
                       fieldRows.flatMap(([, row]) => row))),
                  err,

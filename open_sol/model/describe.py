@@ -942,11 +942,14 @@ _RESULTS_NOTES = (
         'file, then the notes (objects skipped or exported as drawn); exit 1 when the model or an option does not '
         'fit (e.g. a 3D model without --z for a plane format).',
         'import-layout FILE ... --out MODEL.json [--model BASE.json] [--material LAYER=NAME ...] [--stack LAYER=Z0:Z1 '
-        '...] [--offset DX,DY[,DZ]] [--margin M] [--slices N] [--unit M] [--cell NAME] [--tolerance M] [--title TEXT] '
+        '...] [--sidewall LAYER=DEG ...] [--process-stack STACK.json [--unlisted warn|ignore|error]] '
+        '[--offset DX,DY[,DZ]] [--margin M] [--slices N] [--unit M] [--cell NAME] [--tolerance M] [--title TEXT] '
         '[--json]: CPU-only model geometry from fabrication files (api.import_layout): .gds (layers LAYER/DATATYPE), '
         '.dxf, .svg (top-level groups), .gbr / .ger (Gerber, one layer per file), .stl (one solid per file); each '
         'layer becomes polygon objects painted by one material (LAYER= leaves a layer out), added to --model or to a '
-        'new model sized around the layout; prints per layer its material, object count and file, then the notes; '
+        'new model sized around the layout; --process-stack builds the 3D model from a reusable stack file alone '
+        '(material, height, thickness, sidewall angle per layer: no --material, --stack, --sidewall, --slices); prints '
+        'per layer its material, object count and file, then the notes; '
         'exit 1 when a file or an option does not fit (e.g. a plane layer without --stack in a 3D model).',
         'selftest [NAME ...] [--heavy | --all] [--out DIR] [--reset] [--json] [--list]: the built-in checks, then the '
         'registered analytic cases (the named ones, heavy or not; else the non-heavy ones, with --heavy only the '
@@ -1472,7 +1475,8 @@ _RESULTS_NOTES = (
         "run's side, none when symmetric about the plane, ValueError when it crosses it otherwise. ValueError for a "
         '1D model, a missing or stray z / thickness, layer_numbers naming no layer, an unsupported suffix or option.',
         "import_layout(files, model=None, out=None, materials=None, stack=None, unit=None, cell=None, offset=None, "
-        "margin=None, slices=None, tolerance=None, title='Imported layout', layout=None) -> {model, layers: [{layer, "
+        "margin=None, slices=None, tolerance=None, title='Imported layout', layout=None, sidewalls=None, "
+        "process_stack=None, unlisted='warn') -> {model, layers: [{layer, "
         'material, objects, file}], notes, file}: CPU-only model geometry from fabrication files (one path or a list; layers of '
         "one name merged): .gds / .gdsii (each layer / datatype pair a layer named 'L/D': the union of its "
         'boundaries, boxes and paths (path types 0, 1, 2, 4), cell references and arrays flattened from the top cell, '
@@ -1491,7 +1495,12 @@ _RESULTS_NOTES = (
         'model extended), z-extruded over stack {layer: (z0, z1) [m]} in a 3D model (each plane layer needs one '
         'there). An STL solid is cut into z slices of polygon prisms: exactly between its vertex heights when every '
         'face is horizontal or vertical (as solid exports write), else in slices equal steps (required then); '
-        'identical neighbouring slices joined. model (ModelSpec, dict or file) receives the objects at their file '
+        'identical neighbouring slices joined. sidewalls {layer: angle [deg]} tilts the walls of plane layers in 3D '
+        '(0 = vertical, positive = narrower toward the top, drawn size at the bottom; ValueError where walls would '
+        'close a detail). process_stack (a ProcessStack, dict or .json file of read_process_stack) replaces materials, '
+        'stack, sidewalls and slices: it builds the 3D model alone, unlisted = what happens to layout layers it does '
+        "not name ('warn': a note, 'ignore', 'error'). "
+        'model (ModelSpec, dict or file) receives the objects at their file '
         'coordinates plus offset (dx, dy[, dz]) [m], its materials first (the new ones paint after them; a note when '
         'shapes leave its domain); without it a new model (title) is sized around the layout with margin [m] on '
         'every side (default a tenth of the largest extent) and the layout moved to it, 3D when stack is given or a '
@@ -1501,6 +1510,20 @@ _RESULTS_NOTES = (
         'imported (text, open lines, unfilled shapes, strokes). out: the model is also saved there. ValueError for a file a reader cannot read correctly (e.g. '
         'an aperture macro, several GDS top cells without cell, a DXF or STL without unit) or an option that does '
         'not fit.',
+        "read_process_stack(path) -> ProcessStack; write_process_stack(stack, path) -> path: a reusable process stack "
+        "file for import_layout. JSON object {format: 'process_stack', version: 1, length_unit: 'm' | 'mm' | 'um' | "
+        "'nm' (of every length), layers: [...], title, materials {name: {library, properties, dispersion}} (as in a "
+        "model file), background (material of what the layers leave free, new models), margin (number or [x, y] around "
+        'the used shapes; negative cuts the layout, so waveguides run out through the window), z_window [bottom, top] '
+        '(stack heights; null = all layers), ignore_layers [layout layers known and not built]}; unknown keys are '
+        'errors. layers entry {name (identifier), mask, material (a name of materials or a library material), z '
+        "(bottom), thickness, sidewall_angle (deg from the vertical, positive = narrower toward the top), width_at "
+        "('bottom' | 'middle' | 'top': the height of the drawn size), bias (every edge moved outward), steps (null = "
+        'smooth tilted walls; N = a staircase of N vertical steps, for details that close on the way)}. mask = layout '
+        "layers joined with and / or / not and brackets ('1/0 and not 2/0' = 1/0 etched where 2/0 is drawn), names "
+        "with spaces in quotes; null = a film over the window, 'not 3/0' = a film opened by 3/0. Entries are painted "
+        'in list order, a later one wins: films before what is buried in them. In memory: '
+        'model.process_stack.process_stack_model(layout, stack, base=None, offset=None, margin=None).',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
         'parameters=None, backend=None, snapshots=True) -> Results: '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '

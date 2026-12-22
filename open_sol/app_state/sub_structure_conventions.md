@@ -147,6 +147,9 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   Heights apply in a 3D model ('add') or always for a new model ('replace': any height or a solid layer makes it 3D,
   then every flat layer needs both); expressions use the model's parameters only for 'add' (a new model has none).
   `import_edit` copies every ModelSpec dataclass field, so a new spec field needs nothing here.
+  An answer `stack_file` (a process stack file) replaces every per-layer answer: `import_arguments` then ignores the
+  rows and `layers` is None (no `check_imported`); `stack_table` is the dialog's read-only view of it. `save_stack`
+  writes the per-layer answers as such a file through the same `import_arguments`, so both refuse alike.
 - Geometry outside the simulated region (a layout larger than the window) is one canvas problem line
   (`canvas_model.OUTSIDE_DOMAIN_TEXT`), never per-object Messages: validate skips the outside warning for material
   selections (features still warn), the import report drops `model.layout_import.OUTSIDE_NOTE`. Select domain (draw

@@ -13,16 +13,22 @@ fields, texts and answer checks from app_state.layout_export / layout_import.
                            per file, one per note) and its status text. A model or answer that does not fit is a
                            refusal (400 {ok: false, error}: export_layout's ValueError / KeyError, a write error).
   GET  /api/layout/import_info    app_state.layout_import.dialog_info: {title, intro, folder, files_label, files_tip,
-                           no_files, add_files, remove_file, read_label, read_tip, stale, suffixes, file_fields: [{key,
-                           label, kind: choice | text, tip, value, choices, suffixes}] (shown while a chosen file ends
-                           in one of its suffixes), target_label, targets: [[key, label, tip, problem]], target,
+                           no_files, add_files, remove_file, read_label, read_tip, stale, suffixes, stack (texts
+                           of the process stack row and its save button), file_fields: [{key, label, kind: choice |
+                           text, tip, value, choices, suffixes}] (shown while a chosen file ends in one of its
+                           suffixes), target_label, targets: [[key, label, tip, problem]], target,
                            three_d, columns, column_tips, z_hints {target: text}, target_fields: [{key, label, kind,
                            tip, value, targets, solid}] (shown for its targets, solid ones only while a solid layer is
                            imported), no_layers}
-  POST /api/layout/import_layers  {files: [path], unit, cell} -> {layers: [{name, solid, kind, material, file,
-                           file_text}], lines: [[level, text]], status}: Read layers (io.fab_import.read_layout)
-  POST /api/layout/import  {files, unit, cell, target: 'add' | 'replace', layers: [{name, solid, include, material,
-                           z0, z1}], dx, dy, dz, margin, slices} -> {target, lines: [[level, text]], status}: 'add'
+  POST /api/layout/import_layers  {files: [path], unit, cell, stack_file (a process stack file, '' none)} ->
+                           {layers: [{name, solid, kind, material, file, file_text}], stack (null | {columns: [[label,
+                           tip]], rows: [[text]], hint}: the stack read against these layers), lines: [[level, text]],
+                           status}: Read layers (io.fab_import.read_layout)
+  POST /api/layout/save_stack  the import's body plus {path} -> {path, lines, status}: the per-layer answers written
+                           as a process stack file (io.stack_io); the document is not touched
+  POST /api/layout/import  {files, unit, cell, stack_file, target: 'add' | 'replace', layers: [{name, solid, include,
+                           material, z0, z1, angle}] (ignored with a stack_file), dx, dy, dz, margin, slices} ->
+                           {target, lines: [[level, text]], status}: 'add'
                            is one undoable document edit (ModelDocument.mutate 'all', refused when the model changed
                            during the import), 'replace' the File > New / Open replacement (ModelDocument.set_spec,
                            untitled; the page asks about unsaved changes first); the files Read layers read are
@@ -39,6 +45,7 @@ def register(app):
     app.route('POST', '/api/layout/export', _post_export, exact=True)
     app.route('GET', '/api/layout/import_info', _get_import_info, exact=True)
     app.route('POST', '/api/layout/import_layers', _post_import_layers, exact=True)
+    app.route('POST', '/api/layout/save_stack', _post_save_stack, exact=True)
     app.route('POST', '/api/layout/import', _post_import, exact=True)
 
 
@@ -79,6 +86,16 @@ def _post_import_layers(app, req):
     if not isinstance(req.json, dict):
         raise ValueError('expected a JSON object body')
     return layout_import.read_layers(req.json)
+
+
+def _post_save_stack(app, req):
+    if not isinstance(req.json, dict):
+        raise ValueError('expected a JSON object body')
+    with app.doc_lock:   # its materials define the stack's
+        spec = app.document.spec.copy()
+    result = layout_import.save_stack(spec, req.json)
+    app.app_settings.remember_directory(result['path'], 'import')
+    return result
 
 
 def _post_import(app, req):

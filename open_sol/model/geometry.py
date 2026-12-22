@@ -1178,8 +1178,12 @@ def _inward_mitres(vertices) -> np.ndarray:
     return (previous + normals) / denominators[:, None]
 
 
+_CROSSING_BLOCK = 256   # edges tested at once, against the edges whose boxes reach theirs (memory of long outlines)
+
+
 def _polygon_crosses_itself(vertices) -> bool:
-    """True when two non-adjacent edges of the closed polygon (n, 2) cross (strictly; vectorised over edge pairs)."""
+    """True when two non-adjacent edges of the closed polygon (n, 2) cross (strictly; vectorised over edge pairs, in
+    blocks of consecutive edges for polygons of many vertices)."""
     n_vertices = len(vertices)
     if n_vertices < 4:
         return False
@@ -1189,12 +1193,23 @@ def _polygon_crosses_itself(vertices) -> bool:
         return ((tip[..., 0] - origin[..., 0]) * (point[..., 1] - origin[..., 1])
                 - (tip[..., 1] - origin[..., 1]) * (point[..., 0] - origin[..., 0]))
 
-    start_a, end_a, start_b, end_b = starts[:, None], ends[:, None], starts[None, :], ends[None, :]
-    crossing = ((side(start_a, end_a, start_b) * side(start_a, end_a, end_b) < 0.0)
-                & (side(start_b, end_b, start_a) * side(start_b, end_b, end_a) < 0.0))
     index = np.arange(n_vertices)
-    gap = (index[None, :] - index[:, None]) % n_vertices
-    return bool(np.any(crossing & (gap > 1) & (gap < n_vertices - 1)))
+    blocked = n_vertices > _CROSSING_BLOCK
+    if blocked:
+        lower, upper = np.minimum(starts, ends), np.maximum(starts, ends)
+    for first in range(0, n_vertices, _CROSSING_BLOCK):
+        block, others = index[first:first + _CROSSING_BLOCK], index
+        if blocked:   # edges that cross have overlapping boxes
+            others = np.flatnonzero(np.all((lower <= upper[block].max(axis=0)) & (upper >= lower[block].min(axis=0)),
+                                           axis=1))
+        start_a, end_a = starts[block][:, None], ends[block][:, None]
+        start_b, end_b = starts[others][None, :], ends[others][None, :]
+        crossing = ((side(start_a, end_a, start_b) * side(start_a, end_a, end_b) < 0.0)
+                    & (side(start_b, end_b, start_a) * side(start_b, end_b, end_a) < 0.0))
+        gap = (others[None, :] - block[:, None]) % n_vertices
+        if np.any(crossing & (gap > 1) & (gap < n_vertices - 1)):
+            return True
+    return False
 
 
 def _points_on_one_line(points) -> bool:

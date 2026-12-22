@@ -1,16 +1,19 @@
 """Model geometry of an imported fab Layout (io.fab_import; CPU, host numpy): every plane layer's region as polygon
 objects (an outer loop with holes: a difference of polygons) painted by one material per layer, z-extruded over the
-layer's stack interval in a 3D model; every solid layer (STL triangles) cut into z slices of polygon prisms, exactly
-when its faces are horizontal or vertical (a stack of z-extruded shapes, as solid exports write), else in the given
-number of steps. A new model is sized around the layout (margin on every side); into a given model the shapes are
-added at their own coordinates plus offset, after its materials (so they paint over them)."""
+layer's stack interval in a 3D model, there also with tilted walls (tapered prisms, holes tapering the other way);
+every solid layer (STL triangles) cut into z slices of polygon prisms, exactly when its faces are horizontal or
+vertical (a stack of z-extruded shapes, as solid exports write), else in the given number of steps. A new model is
+sized around the layout (margin on every side); into a given model the shapes are added at their own coordinates plus
+offset, after its materials (so they paint over them). Models from a reusable process stack: model.process_stack."""
+import math
 import re
 
 import numpy as np
 
-from .expressions import evaluate_parameters, is_identifier
+from .expressions import error_message, evaluate_parameters, is_identifier
 from .geometry import domain_size, domain_size_z
 from .polygon_booleans import boolean, loops, ring_area
+from .polygon_offset import check_taper, offset_region, tidied_rings
 from .spec import DomainSpec, GeometrySpec, MaterialSpec, ModelSpec, RESERVED_ENTITY_NAMES
 
 SLICES_HINT = 'give slices'   # the advice of messages that need the slices= option (a GUI puts its own words there)
@@ -30,18 +33,21 @@ def layer_material_name(layer) -> str:
 
 
 def layout_model(layout, base=None, materials=None, stack=None, offset=None, margin=None, slices=None,
-                 title='Imported layout') -> tuple:
+                 title='Imported layout', sidewalls=None) -> tuple:
     """(ModelSpec, records [{layer, material, objects}], notes) of the layout's layers as geometry objects and
     materials. base: the ModelSpec to add to (a copy is changed; None: a new model sized around the layout);
     materials {layer: material name, or None to leave the layer out} (default layer_material_name); stack {layer: (z0,
     z1) [m]} gives plane layers their z interval in a 3D model (every plane layer needs one there; with no base a
     stack or a solid layer makes the new model 3D); offset (dx, dy[, dz]) [m] moves the layout (default: a new model
     puts its lower corner at the margin, a given model keeps the coordinates); margin [m] (new models; default
-    DEFAULT_MARGIN of the largest extent); slices = z steps of solid layers that are no stack of z-extruded shapes.
+    DEFAULT_MARGIN of the largest extent); slices = z steps of solid layers that are no stack of z-extruded shapes;
+    sidewalls {layer: angle [deg]} tilts the walls of plane layers in a 3D model (geometry's sidewall_angle: 0 =
+    vertical, positive = narrower toward the top, the shapes as drawn at the bottom).
     ValueError for a layout the model cannot take."""
     materials = dict(materials or {})
     stack = {name: (float(z0), float(z1)) for name, (z0, z1) in (stack or {}).items()}
-    unknown = sorted((set(materials) | set(stack)) - {layer.name for layer in layout.layers})
+    sidewalls = {name: float(angle) for name, angle in (sidewalls or {}).items() if angle}
+    unknown = sorted((set(materials) | set(stack) | set(sidewalls)) - {layer.name for layer in layout.layers})
     if unknown:
         raise ValueError(f"no imported layer {', '.join(map(repr, unknown))}; layers: "
                          f"{', '.join(repr(layer.name) for layer in layout.layers)}")
@@ -71,13 +77,20 @@ def layout_model(layout, base=None, materials=None, stack=None, offset=None, mar
             raise ValueError(f"stack of layer '{layer.name}' must have z1 > z0, got {stack[layer.name]}")
     if not three_d and stack:
         raise ValueError('stack gives z intervals in a 3D model: this model is 2D')
+    if not three_d and sidewalls:
+        raise ValueError('sidewalls tilt the walls of a 3D model: this model is 2D')
 
     # shapes in layout coordinates: [(layer, material, [(loops, z0, z1)])]
     shaped = []
     for layer, name in layers:
         if layer.triangles is None:
             z0, z1 = stack.get(layer.name, (None, None))
-            shaped.append((layer, name, [(list(layer.loops), z0, z1)]))
+            rings = list(layer.loops)
+            if layer.name in sidewalls:
+                rings = _tilted_rings(layer.name, rings, sidewalls[layer.name], z1 - z0)
+            shaped.append((layer, name, [(rings, z0, z1)]))
+        elif layer.name in sidewalls:
+            raise ValueError(f"layer '{layer.name}' is a solid: it has its own walls (no sidewall angle)")
         else:
             shaped.append((layer, name, _mesh_slices(layer.name, layer.triangles, slices)))
     points = np.concatenate([ring for _, _, parts in shaped for part in parts for ring in part[0]])
@@ -113,7 +126,7 @@ def layout_model(layout, base=None, materials=None, stack=None, offset=None, mar
         for rings, z0, z1 in parts:
             moved = [ring + shift[:2] for ring in rings]
             z_params = {} if z0 is None else {'z0': float(z0 + shift[2]), 'z1': float(z1 + shift[2])}
-            tops += _region_objects(spec, name, moved, z_params, taken)
+            tops += _region_objects(spec, name, moved, z_params, taken, sidewalls.get(layer.name, 0.0))
         material = next((item for item in spec.materials if item.name == name), None)
         if material is None:
             spec.materials.append(MaterialSpec(name, selection=tops))
@@ -122,6 +135,27 @@ def layout_model(layout, base=None, materials=None, stack=None, offset=None, mar
             notes.append(f"layer '{layer.name}' added to the existing material '{name}' ({len(tops)} objects)")
         records.append({'layer': layer.name, 'material': name, 'objects': len(tops)})
     return spec, records, notes
+
+
+def check_sidewall_angle(layer, angle) -> None:
+    """ValueError naming the layer unless angle [deg] lies strictly between -90 and 90."""
+    if not (math.isfinite(angle) and abs(angle) < 90.0):
+        raise ValueError(f"layer '{layer}': the sidewall angle must lie strictly between -90 and 90 deg (0 = "
+                         f'vertical walls), got {angle:g}')
+
+
+def _tilted_rings(layer, rings, angle, height) -> list:
+    """The layer's rings fit for tapered prisms of this height [m]; ValueError when their walls would close details."""
+    check_sidewall_angle(layer, angle)
+    rings = tidied_rings(rings)
+    retreat = height * math.tan(math.radians(angle))
+    try:
+        check_taper(rings, retreat, offset_region(rings, -retreat))
+    except ValueError as exc:
+        raise ValueError(f"layer '{layer}': walls tilted by {angle:g} deg over {height:g} m do not fit its shapes: "
+                         f'{error_message(exc)}. Lower the angle, or import with a process stack file that gives the '
+                         "layer 'steps'") from exc
+    return rings
 
 
 def _margin(margin, extent, z_values) -> float:
@@ -146,9 +180,10 @@ def _outside_domain(spec, lower, upper, z_span) -> list:
     return [OUTSIDE_NOTE] if outside and spec.domain.coordinates == 'cartesian' else []
 
 
-def _region_objects(spec, material, rings, z_params, taken) -> list:
+def _region_objects(spec, material, rings, z_params, taken, sidewall_angle=0.0) -> list:
     """Add polygon objects (and a difference per outer loop with holes) of a region's loops to spec.geometry; the
-    names of the top-level objects."""
+    names of the top-level objects. sidewall_angle [deg] tilts the walls (needs z_params): the polygon of a hole takes
+    the opposite angle, so the hole widens where the outer loop narrows."""
     areas = np.array([ring_area(ring) for ring in rings])
     boxes = np.array([np.r_[ring.min(axis=0), ring.max(axis=0)] for ring in rings]).reshape(-1, 4)
     outers = np.flatnonzero(areas > 0.0)
@@ -158,19 +193,21 @@ def _region_objects(spec, material, rings, z_params, taken) -> list:
         holes[_container(rings, outers, areas, boxes, int(index))].append(int(index))
     tops = []
 
-    def polygon(ring, label):
+    def polygon(ring, label, angle):
         name = _unique(label, taken)
         points = [[float(x), float(y)] for x, y in ring.tolist()]
-        spec.geometry.append(GeometrySpec(name, 'polygon', {'points': points, **z_params}))
+        tilt = {'sidewall_angle': float(angle)} if angle else {}
+        spec.geometry.append(GeometrySpec(name, 'polygon', {'points': points, **z_params, **tilt}))
         return name
 
     for index in outers:
         label = f'{material}_{len(tops) + 1}'
         if not holes[index]:
-            tops.append(polygon(rings[index], label))
+            tops.append(polygon(rings[index], label, sidewall_angle))
             continue
-        outer = polygon(rings[index], f'{label}_outer')
-        cut = [polygon(rings[hole][::-1], f'{label}_hole{count + 1}') for count, hole in enumerate(holes[index])]
+        outer = polygon(rings[index], f'{label}_outer', sidewall_angle)
+        cut = [polygon(rings[hole][::-1], f'{label}_hole{count + 1}', -sidewall_angle)
+               for count, hole in enumerate(holes[index])]
         name = _unique(label, taken)
         spec.geometry.append(GeometrySpec(name, 'difference', {'base': outer, 'subtract': cut}))
         tops.append(name)

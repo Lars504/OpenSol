@@ -211,6 +211,16 @@ templates, describe. Current state, no changelog.
   vertical; every distinct vertex height bounds a slice, none joined), else a staircase of `slices` steps the caller
   asks for (refused without it); there is no mesh geometry kind. A hole goes to the smallest outer loop larger than
   it that holds it (an island in the hole also holds the hole's inner point, but is smaller).
+- Process stacks (`process_stack`: format and rules in its header; io.stack_io files; api.import_layout(process_stack=)):
+  `process_stack_model(layout, stack)` is the file-free core (in-memory Layout + ProcessStack -> ModelSpec): front ends
+  and links to layout programs call it, never a second builder. Paint order in a model is per material, a stack's is per
+  entry: `_paint` splits a material ('silica_2') where another entry of the same heights was painted in between, so code
+  looking for a stack's material by name must expect the suffix. Heights are summed as decimals, so entries that touch
+  in the file share the exact float. Tilted walls are tapered prisms only where the end section of every prism equals
+  the region's true offset (`polygon_offset.check_taper`); elsewhere refused in favour of `steps`. A hole is the
+  subtracted polygon with the opposite angle, which STL export refuses (a 3D boolean of tapers): `steps` exports.
+- Offsetting a region (bias, wall tilt) goes through `polygon_offset.offset_region` (merges and vanishing details
+  handled), never `geometry._inward_mitres` on single loops, which only knows one polygon.
 - Rasterisation precision: `material_preview` and the validate coverage warnings use float64 centres on the CPU,
   build masks float32 clamped centres, so cells on an exact boundary can differ (likewise a prism end exactly on a
   cell centre: float32 in `_section`, float64 in `contains_points_3d`; tests comparing them keep ends off centres).

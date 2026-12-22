@@ -15,6 +15,7 @@ from .core import host_memory
 from .io.results_io import json_safe, load_summary, write_json
 from .model.describe import UnknownTopicError, reference_files
 from .model.expressions import error_message, evaluate_parameters
+from .model.process_stack import UNLISTED_CHOICES
 from .model.schema import get_registry
 from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
 
@@ -249,6 +250,17 @@ def _build_parser():
     import_parser.add_argument('--stack', action='append', default=[], metavar='LAYER=Z0:Z1', type=_layer_stack_pair,
                                help='z interval [m] of a plane layer in a 3D model (repeatable; required for each '
                                     'plane layer there; makes a new model 3D)')
+    import_parser.add_argument('--sidewall', action='append', default=[], metavar='LAYER=DEG', dest='sidewalls',
+                               type=_layer_angle_pair,
+                               help='wall tilt [deg from the vertical] of a plane layer in a 3D model (repeatable; '
+                                    'positive = narrower toward the top, drawn size at the bottom)')
+    import_parser.add_argument('--process-stack', metavar='FILE',
+                               help='process stack file (JSON: material, height, thickness, sidewall angle per layer, '
+                                    'films, etched regions) that builds the 3D model alone: no --material, --stack, '
+                                    '--sidewall, --slices')
+    import_parser.add_argument('--unlisted', choices=UNLISTED_CHOICES, default='warn',
+                               help='layout layers the process stack does not name: a note (default), nothing, or a '
+                                    'refusal')
     import_parser.add_argument('--offset', type=_offset_values, metavar='DX,DY[,DZ]',
                                help='move the layout [m] (default: a new model puts its lower corner at the margin, '
                                     'a given model keeps the file coordinates)')
@@ -312,6 +324,18 @@ def _layer_stack_pair(text):
     if not equals or not layer.strip() or len(interval) != 2:
         raise argparse.ArgumentTypeError(f'--stack takes LAYER=Z0:Z1 (metres), got {text!r}')
     return layer.strip(), interval
+
+
+def _layer_angle_pair(text):
+    """argparse type of --sidewall LAYER=DEG: (layer, angle)."""
+    layer, equals, value = text.rpartition('=')
+    try:
+        angle = float(value)
+    except ValueError:
+        angle = None
+    if not equals or not layer.strip() or angle is None:
+        raise argparse.ArgumentTypeError(f'--sidewall takes LAYER=DEG (degrees from the vertical), got {text!r}')
+    return layer.strip(), angle
 
 
 def _offset_values(text):
@@ -1117,10 +1141,14 @@ def _import_layout(args):
     missing = [name for name in args.files if not Path(name).is_file()]
     if missing:
         return _usage_error(f"no such file: {', '.join(missing)}")
+    if args.process_stack is not None and not Path(args.process_stack).is_file():
+        return _usage_error(f'no such process stack file: {args.process_stack}')
     try:
         result = api.import_layout(args.files, model=model_path, out=args.out, materials=dict(args.materials),
                                    stack=dict(args.stack), unit=args.unit, cell=args.cell, offset=args.offset,
-                                   margin=args.margin, slices=args.slices, tolerance=args.tolerance, title=args.title)
+                                   margin=args.margin, slices=args.slices, tolerance=args.tolerance, title=args.title,
+                                   sidewalls=dict(args.sidewalls), process_stack=args.process_stack,
+                                   unlisted=args.unlisted)
     except (ValueError, KeyError, TypeError) as exc:   # file, model or option errors
         print(f'open_sol import-layout: {error_message(exc)}', file=sys.stderr)
         return 1
@@ -1128,7 +1156,10 @@ def _import_layout(args):
         _print_json({key: value for key, value in result.items() if key != 'model'})
         return 0
     for record in result['layers']:
-        print(f"{record['layer']} -> material {record['material']}: {record['objects']} objects ({record['file']})")
+        heights = (f", z {record['z0']:g} to {record['z1']:g} m, walls {record['sidewall_angle']:g} deg"
+                   if 'z0' in record else '')
+        print(f"{record['layer']} -> material {record['material']}: {record['objects']} objects{heights} "
+              f"({record['file'] or 'film'})")
     for note in result['notes']:
         print(f'note: {note}')
     print(f"model written to {result['file']}")

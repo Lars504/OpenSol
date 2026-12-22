@@ -41,6 +41,9 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   go through `polygon_booleans.hole_free_polygons` (keyholes; GDSII bisects above 8190 points); DXF and SVG keep
   holes as separate loops (SVG fill-rule evenodd). Floats are passed through `float()` before formatting (numpy
   scalars print differently). OASIS and STEP / IGES are not written (no 3D booleans).
+- Process stack files (`stack_io.write_stack` / `read_stack`, a pair; format: `model.process_stack` header, its only
+  description): to_dict leaves entries at their default out, unknown and repeated keys are errors, and a stack is
+  checked on both ways, so a written file always reads back. A new key is a field of ProcessStack / StackLayer.
 - Fab imports (`fab_import.read_layout` -> a model.fab_layout Layout, metres): each reader returns per layer one
   region (`_region`: exact booleans, so overlaps and holes are resolved at read time) and appends a note for anything
   it skips; what it cannot read correctly (aperture macros, several GDS top cells without `cell` (top cells in `GDS_META_CELLS`, e.g. KLayout's `$$$CONTEXT_INFO$$$`, or
