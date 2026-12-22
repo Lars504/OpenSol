@@ -99,7 +99,9 @@ _PERIODIC_PARAMS = (
           tip='Which multiples of the base frequency are solved.\n\nAutomatic picks odd orders when the drives allow.'),
     Param('time_points', 'int', 0, label='Time samples per period', min=0,
           help='Samples of one period at which the B-H laws are evaluated (alternating frequency-time transform); 0 '
-               '= automatic: the power of two >= max(16, 4 x highest_order). Must exceed 2 x highest_order.',
+               '= automatic: the power of two >= max(16, 4 x highest_order), at least 64 beside Jiles-Atherton '
+               'hysteresis (its loops follow straight paths between the samples: more samples, sharper turning '
+               'points). Must exceed 2 x highest_order.',
           tip='Points per period at which the material law is evaluated.\n\n0 chooses automatically.'),
     Param('n_samples', 'int', 8, label='Stored samples', min=1, max=1000,
           help='Snapshots stored over the period, at t = k T / n_samples, k = 1..n_samples (the last one, t = T, stays '
@@ -145,24 +147,28 @@ _DESCRIPTION = (
     'allows. A start-up transient (a dc offset current, a rotor run up through a worse load) can demagnetise more: '
     'run the time-dependent study for it. A magnet starts virgin with each build and keeps what earlier solves of the '
     'same build cost it; the log gives the lost remanence, hysteresis_energy stays 0 (the loss belongs to the '
-    'start-up, not to the cycle). Refused: Jiles-Atherton '
-    'hysteresis (a path-dependent law: run the time-dependent study with a harmonic_analysis), '
+    'start-up, not to the cycle). Jiles-Atherton hysteresis (ja_ms; hysteresis_model component): H of every element is '
+    'the closed loop of its own B waveform, found inside the Newton loop: the loop that the repeated waveform ends on '
+    'whatever its start, so a dc-biased minor loop is the accommodated one, which a time-dependent run reaches only '
+    'after many cycles. hysteresis_energy is then the loss per period and w_hyst its density. '
+    'Refused: beside ja_ms the vector hysteresis model and an initial Jiles-Atherton magnetisation, '
     'superconductors, dynamic moving bands, circuit sources or switch gates without a periodic '
     'steady state (PWL, damped SIN, PULSE with ncycles), expression waveforms; ramps and initial conditions (IC=) are '
     'ignored. Results: one snapshot per stored sample '
     '"sample k: t = ..."; a harmonic_analysis feature (its period a whole multiple of the steady state\'s) holds the '
     'harmonic tables of the coil / conductor / probe signals and its field maps; the scalars are period means '
-    '(eddy_loss [W], eddy_energy and input_energy per period [J], a surface feature\'s <feature>_loss [W] and '
-    'surface_loss_energy [J], a band\'s <band>_torque [N m] and _mechanical_power [W], energy_balance_error = input - '
-    'eddy - surface loss - mechanical work per period [J], magnetic_energy the mean stored energy [J]).')
+    '(eddy_loss [W], eddy_energy, hysteresis_energy and input_energy per period [J], a surface feature\'s '
+    '<feature>_loss [W] and surface_loss_energy [J], a band\'s <band>_torque [N m] and _mechanical_power [W], '
+    'energy_balance_error = input - '
+    'eddy - hysteresis - surface loss - mechanical work per period [J], magnetic_energy the mean stored energy [J]).')
 
 
 def register(registry):
     """Register the 'periodic_steady_state' StudyType (background study 'stationary')."""
     registry.register_study(StudyType(
         STUDY_NAME, 'Periodic steady state',
-        summary='Finds the periodic steady state of eddy-current magnetics with saturating iron directly (harmonic '
-                'balance), without stepping through the start-up transient.',
+        summary='Finds the periodic steady state of eddy-current magnetics with saturating or hysteretic iron directly '
+                '(harmonic balance), without stepping through the start-up transient.',
         description=_DESCRIPTION,
         params=_PERIODIC_PARAMS, background_study=STATIONARY_STUDY, run=_run_periodic, validate=_validate_periodic,
         supports_solved_physics=True, time_counts=_time_counts, solver_protocols=(PeriodicSteadyStateSolver,),

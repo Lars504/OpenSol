@@ -435,7 +435,8 @@ class MachineOutputs:
             other += factor * solver.depth * mean_product(periodic.conductor_drive[id(conductor)],
                                                           periodic.conductor_current[id(conductor)], orders)
         losses = dict.fromkeys(_ENERGY_NAMES, 0.0)
-        losses.update(eddy=factor * float(periodic.loss), surface=factor * float(periodic.surface_loss),
+        losses.update(eddy=factor * float(periodic.loss), hysteresis=factor * float(periodic.hysteresis_loss),
+                      surface=factor * float(periodic.surface_loss),
                       homogenized=factor * float(periodic.homogenized_loss))
         p_phases = sum(mean_product(voltage[index], current[index], orders) for index in range(self.m))
         return {'mode': 'periodic_steady_state', 'period': period, 'times': times,

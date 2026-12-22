@@ -175,7 +175,8 @@ _SETTINGS = (
                'vector_hysteresis.VectorJilesAtherton (anhysteretic and irreversible magnetisation as vectors, a '
                'full symmetric 2 x 2 tangent from 3 path integrations, about 9 times the work per element): the '
                'rotational hysteresis loss of '
-               'rotating fields. Both agree for fields along one axis.',
+               "rotating fields. Both agree for fields along one axis. The periodic_steady_state study needs "
+               "'component'.",
           tip='How the hysteresis model treats fields that change direction. Choose the vector model for rotating '
               'fields; only used by materials with hysteresis.'),
     TRANSIENT_DISPLACEMENT_PARAM,
@@ -356,11 +357,14 @@ def _apply_bh_loop(ctx, solver, feature_spec, values, selection):
 def _bh_loop_result(session, solver, loop, feature_spec, options):
     """'xy': x = H [A/m], series B [T] per accepted step (a loop: x is not monotonic), the step times and the loop
     energy density sum (H_k + H_k-1) / 2 (B_k - B_k-1) [J/m^3] from the demagnetised start (over whole cycles the
-    hysteresis loss per cycle and volume)."""
+    hysteresis loss per cycle and volume); after a periodic steady-state solve the closed period and its loop area."""
     axis = 'xy'[loop.axis]
+    energy_density = loop.loop_energy_density()
+    if loop.H and solver._periodic is not None:   # a closed period: without the path from (0, 0) to its first sample
+        energy_density -= 0.5 * loop.H[0] * loop.B[0]
     return {'kind': 'xy', 'x': list(loop.H), 'x_label': f'H_{axis}', 'x_unit': 'A/m', 'y_label': f'B_{axis}',
             'series': {f'B_{axis}': list(loop.B)}, 'series_units': {f'B_{axis}': 'T'}, 'time': list(loop.times),
-            'loop_energy_density': loop.loop_energy_density()}
+            'loop_energy_density': energy_density}
 
 
 def _apply_harmonic_analysis(ctx, solver, feature_spec, values, selection):
@@ -1027,7 +1031,9 @@ def _memory_estimate(settings_values, mesh, context):
                                              surface_entries=16.0 * interior + 4.0 * one_sided, band=periodic_band,
                                              homogenized_elements=homogenized_elements(context, mesh),
                                              magnet_points=(points if context.material_sets(MAGNET_PARAMS[0].name)
-                                                            else 0))
+                                                            else 0),
+                                             hysteretic_elements=elements * painted_fraction(
+                                                 mesh, possible_material_names(context.spec, _sets_ja)))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES,
                                       value_bytes=COMPLEX128_BYTES if periodic_study else FLOAT64_BYTES,
                                       symmetric=not moving)
@@ -1499,7 +1505,8 @@ _PROBE_DESCRIPTION = ('B, H, J_z (element values) or A_z (interpolated) at the p
 _BH_LOOP_DESCRIPTION = (
     "B-H loop of the element at the point (component 'x' or 'y', element means): result 'xy' with x = H [A/m] and "
     'series B [T], one point per step (x not monotonic), the step times and loop_energy_density = sum H dB [J/m^3] '
-    'from the demagnetised start (over whole cycles of a closed loop: the hysteresis loss per cycle and volume).')
+    'from the demagnetised start (over whole cycles of a closed loop: the hysteresis loss per cycle and volume). '
+    'Periodic steady state: the closed loop of one period at its time samples and its area.')
 _HARMONIC_DESCRIPTION = (
     'Running Fourier analysis (no selection, one per physics) over windows of n_periods periods tiling time from t = '
     '0: the step-end samples, joined linearly in time, are integrated exactly per window (harmonic_analysis.'
@@ -1552,10 +1559,12 @@ _SCALARS_HELP = (
     '<band>_torque the period-mean torque [N m] (the waveform over the period: its xy '
     'result), <band>_mechanical_power = mean torque x omega_m [W] and '
     '<band>_mechanical_work that x period [J], <band>_angle at the shown sample, energy_balance_error = input_energy '
-    '- eddy_energy - surface_loss_energy - homogenized_loss_energy - <band>_mechanical_work (harmonic truncation), '
-    'magnetic_energy with the laminated cores\' and litz windings\' stored energy, hysteresis_energy and '
-    'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
-    + SURFACE_SCALARS_HELP + '; ' + HOMOGENIZATION_SCALARS_HELP + '; ' + MACHINE_SCALARS_HELP + '.')
+    '- eddy_energy - hysteresis_energy - surface_loss_energy - homogenized_loss_energy - <band>_mechanical_work '
+    '(harmonic truncation), magnetic_energy with the laminated cores\' and litz windings\' stored energy (without the '
+    'hysteretic elements\'), hysteresis_energy the hysteresis loss per period [J] (the closed loops\' area; field '
+    'w_hyst its density), numerical_dissipation 0; coil / conductor values at the shown sample. '
+    + SUPERCONDUCTOR_SCALARS_HELP + '; ' + SURFACE_SCALARS_HELP + '; ' + HOMOGENIZATION_SCALARS_HELP + '; '
+    + MACHINE_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection; planar only, never beside a model mirror plane): the window elements '
     'whose centroids lie between inner_radius and outer_radius about the centre form an air annulus (mu_dc 1, no '

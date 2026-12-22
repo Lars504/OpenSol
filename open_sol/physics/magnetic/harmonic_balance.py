@@ -222,15 +222,15 @@ def kept_orders(choice, highest, drive_orders, even_needed) -> np.ndarray:
     return np.arange(0, highest + 1, dtype=np.int64)
 
 
-def time_points(orders, requested=0) -> int:
+def time_points(orders, requested=0, minimum=MIN_TIME_POINTS) -> int:
     """AFT samples per period: `requested` (> 2 x the highest order, else ValueError), or 0: the power of two >=
-    max(MIN_TIME_POINTS, OVERSAMPLING x the highest order)."""
+    max(minimum, OVERSAMPLING x the highest order)."""
     highest = int(np.max(orders))
     if requested:
         if int(requested) <= 2 * highest:
             raise ValueError(f'time_points {requested} must exceed twice the highest kept order {highest} (Nyquist)')
         return int(requested)
-    return 1 << int(math.ceil(math.log2(max(MIN_TIME_POINTS, OVERSAMPLING * highest))))
+    return 1 << int(math.ceil(math.log2(max(minimum, OVERSAMPLING * highest))))
 
 
 class AFT:

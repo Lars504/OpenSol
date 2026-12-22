@@ -1,7 +1,7 @@
 """Model-layer rules of magnetic_fields_transient under the periodic_steady_state study (harmonic balance,
 periodic_fem.py): the refused features and the external circuit's netlist checks (validate) and the memory items of
 the per-order factors, Krylov basis, time samples, circuit Schur complements or (diodes, switches, transistors) the
-circuit's period, surface blocks and nonlinear magnets' cycles (memory estimate).
+circuit's period, surface blocks, nonlinear magnets' cycles and hysteresis loops (memory estimate).
 Imported by definition_transient.py; no solver imports (harmonic_balance, periodic_band, periodic_circuit and the
 netlist parser are plain numpy)."""
 import math
@@ -12,9 +12,11 @@ from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
 from ...model.definition_helpers import plain_number, selected_material_data
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue, feature_path
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
-from .harmonic_balance import base_frequency, source_fundamental
+from .harmonic_balance import MIN_TIME_POINTS, OVERSAMPLING, base_frequency, source_fundamental
+from .materials import JA_INITIAL_ARRAYS
 from .periodic_band import WOODBURY_COLUMNS, WOODBURY_LIMIT
 from .periodic_circuit import INTERVALS_PER_SAMPLE
+from .periodic_hysteresis import HYSTERESIS_TIME_POINTS
 from .superconductor import SUPERCONDUCTOR_FEATURE
 
 _GMRES_VECTORS = 32       # harmonic_balance.GMRES_RESTART + 2 real vectors of the packed unknowns
@@ -32,6 +34,8 @@ _DISPERSIVE_COPIES = 3    # complex 3 x 3 per laminated / litz element and order
 _MAGNET_HARMONICS = 8     # complex per nonlinear-magnet point and order: phasors and recoil tangent of two iterates,
                           # B along the axis, period_minimum's temporaries
 _MAGNET_SAMPLES = 2       # float64 per such point and sample beside its tangents: B along it, recoil tangent
+_LOOP_VALUES = 34         # float64 per hysteretic element component and sample: the 10 arrays of a LoopCycle, three of
+                          # them alive (state, last trial, the next one), waveform and field of the Jacobian
 _DISPERSIVE_NU = 2        # complex per element and order: the in-plane reluctivities nu_k
 
 
@@ -41,8 +45,9 @@ def is_periodic_study(spec) -> bool:
 
 def periodic_issues(vctx, physics_spec, enabled) -> list:
     """Errors of features the harmonic balance refuses: a dynamic or a linear moving band, an expression waveform,
-    Jiles-Atherton hysteresis (a material setting ja_ms), a superconductor feature; of an external circuit
-    (circuit_issues): sources or switch gates without a periodic steady state. Periodic / sector conditions,
+    Jiles-Atherton hysteresis with the vector model or an initial magnetisation (a material setting
+    ja_ms; the component model's closed loops are solved: periodic_hysteresis), a superconductor feature; of an external
+    circuit (circuit_issues): sources or switch gates without a periodic steady state. Periodic / sector conditions,
     thin layers, gaps and impedance boundaries, laminated cores and litz windings (exact per harmonic; their material
     checks: definition_transient_homogenization), nonlinear magnets (magnet_coercivity: on their recoil lines), external
     circuits (linear per harmonic, with diodes, switches or transistors in time: periodic_circuit) and a moving band at
@@ -69,12 +74,24 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
         elif feature.params.get('waveform') == 'expression':
             issues.append(Issue('error', path, "an 'expression' waveform has no harmonic spectrum: a periodic "
                                                "steady-state study needs 'sine', 'sum_of_sines' or 'constant'"))
+    vector_reported = False
     for material, properties, _ in selected_material_data(vctx.spec):
-        if properties.get('ja_ms') not in (None, 0, 0.0):
+        if properties.get('ja_ms') in (None, 0, 0.0):
+            continue
+        if not vector_reported and physics_spec.settings.get('hysteresis_model', 'component') != 'component':
+            vector_reported = True
             issues.append(Issue('error', ('physics', physics_spec.name),
-                                f"material '{material.name}' sets ja_ms (Jiles-Atherton hysteresis): harmonic balance "
-                                'needs single-valued B-H laws; run the time-dependent study with a harmonic_analysis'))
-            break
+                                f"hysteresis_model '{physics_spec.settings['hysteresis_model']}' beside material "
+                                f"'{material.name}' (ja_ms) in a periodic steady-state study: its closed loops are "
+                                "those of the 'component' model; choose it, or run the time-dependent study with a "
+                                'harmonic_analysis'))
+        initial = [name for name in JA_INITIAL_ARRAYS if properties.get(name) not in (None, 0, 0.0)]
+        if initial:
+            issues.append(Issue('error', ('material', material.name),
+                                f"material '{material.name}' sets {', '.join(initial)} in a periodic steady-state "
+                                'study: the steady cycle of a Jiles-Atherton material has forgotten its start state; '
+                                'remove it (a magnet: a remanence or magnet_coercivity), or run the time-dependent '
+                                'study'))
     return issues
 
 
@@ -119,13 +136,13 @@ def periodic_orders(spec, parameters) -> int:
     return int(highest or 15) + 1
 
 
-def periodic_time_points(spec, parameters, orders) -> int:
-    """AFT samples per period (time_points, else the automatic power of two)."""
+def periodic_time_points(spec, parameters, orders, hysteretic=False) -> int:
+    """AFT samples per period (time_points, else the automatic power of two; hysteretic: beside Jiles-Atherton)."""
     requested = plain_number((spec.study.settings or {}).get('time_points', 0), parameters)
     if requested:
         return int(requested)
-    points = 16
-    while points < 4 * (orders - 1):
+    points = HYSTERESIS_TIME_POINTS if hysteretic else MIN_TIME_POINTS
+    while points < OVERSAMPLING * (orders - 1):
         points *= 2
     return points
 
@@ -152,7 +169,8 @@ def periodic_circuit_size(context) -> int:
 
 
 def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=0, circuit_size=0,
-                          surface_entries=0.0, band=None, homogenized_elements=0.0, magnet_points=0) -> tuple:
+                          surface_entries=0.0, band=None, homogenized_elements=0.0, magnet_points=0,
+                          hysteretic_elements=0.0) -> tuple:
     """Host items of the harmonic balance: one factor per kept order (factor_items: the items of one complex
     factor), the GMRES basis over the packed real unknowns (field + circuit), the time samples of one residual and
     Jacobian, the saturating tangents per sample, the harmonic vectors; with an external circuit (ports: its coils,
@@ -165,9 +183,10 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
     WOODBURY_LIMIT, a column batch's shifted spectra) and its samples (amplitudes, the band-element fields); with
     laminated cores / litz windings (homogenized_elements: their elements) their per-order blocks, matrices and
     reluctivities (periodic_fem._bind_dispersive; uncalibrated); with nonlinear magnets (magnet_points: their rule
-    points) their tangents per sample and their cycle's harmonics and samples (periodic_fem._MagnetCycle)."""
+    points) their tangents per sample and their cycle's harmonics and samples (periodic_fem._MagnetCycle); with
+    Jiles-Atherton hysteresis (hysteretic_elements) the closed loops' samples (periodic_hysteresis.LoopCycle)."""
     orders = periodic_orders(context.spec, context.parameters)
-    samples = periodic_time_points(context.spec, context.parameters, orders)
+    samples = periodic_time_points(context.spec, context.parameters, orders, hysteretic_elements > 0)
     netlist = _periodic_netlist(context)
     with_devices = netlist is not None and bool(netlist.nonlinear_elements)
     size = dofs + (ports if with_devices else circuit_size)
@@ -199,6 +218,9 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
         items += (('harmonic-balance nonlinear magnets: tangents, lowest points and recoil lines (host)',
                    int(magnet_points * ((2 * _TANGENT_VALUES + _MAGNET_SAMPLES) * FLOAT64_BYTES * samples
                                         + _MAGNET_HARMONICS * COMPLEX128_BYTES * orders))),)
+    if hysteretic_elements:
+        items += (('harmonic-balance hysteresis loops per sample (host float64)',
+                   int(2 * _LOOP_VALUES * FLOAT64_BYTES * samples * hysteretic_elements)),)
     if band is not None:
         circle, amplitudes, harmonics, shift, band_elements = (float(value) for value in band)
         highest = orders - 1

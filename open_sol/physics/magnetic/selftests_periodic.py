@@ -4,7 +4,8 @@ magnetic_fields_ac on the same mesh (round-off), saturating (planar and axisymme
 runs of the time-dependent study (harmonic tables of the coil voltage, the loss per period); a linear coil in an
 external circuit on a periodic cell, a thin conducting sheet and a laminated core with a litz coil against
 magnetic_fields_ac per harmonic; coils behind switches against the closed form and behind a diode against BDF2; a
-nonlinear magnet cycled past its knee against its load line. Specs built fresh; registered by definition_transient."""
+nonlinear magnet cycled past its knee against its load line; a Jiles-Atherton layer against a scalar loop. Specs built
+fresh; registered by definition_transient."""
 import cmath
 import math
 
@@ -632,6 +633,130 @@ def _check_recoil(results_by_name):
     return checks.result(caps=caps)
 
 
+# ---- magnetic_periodic_hysteresis_loop ----
+# The layout of the magnet case with a Jiles-Atherton layer: share B_m(H) + (1 - share) mu0 H = B0(t) at every instant,
+# H_y common, so the steady loop follows from the scalar law driven by B0. 'biased': an offset minor loop (accommodated:
+# not the loop of the first cycles; even orders)
+_HL_LAW = {'ja_ms': 1.6e6, 'ja_a': 1100.0, 'ja_k': 400.0, 'ja_c': 0.2, 'ja_alpha': 1.6e-3}
+_HL_DRIVES = {'symmetric': (0.0, 0.6), 'biased': (0.3, 0.2)}    # (offset, amplitude) of B0 [T]: B_m about twice that
+_HL_HIGHEST = 15              # kept orders (64 time samples)
+_HL_ORDERS = 5                # orders compared
+_HL_REFERENCE = 2000          # midpoint increments per period of the reference (a multiple of 4: turning points) ...
+_HL_CYCLES = 12               # ... and periods marched from the demagnetised state
+_HL_CLOSURE = 1e-4            # its last cycle's change of H / amplitude of H
+_HL_TOLERANCE = 5e-3          # 64 samples: aliasing of H (kinks at the turning points), polygon area (2 pi / 64)^2 / 6
+_HL_BALANCE = 1e-6            # |energy_balance_error| / hysteresis_energy (the Newton residual)
+_HYSTERESIS_VALUE = 'E_hysteresis'
+
+
+def _hysteresis_model(case, initial=0.0, **settings):
+    width, height = _MR_WINDOW
+    offset, amplitude = _HL_DRIVES[case]
+    features = [FeatureSpec('cut', 'symmetry', ['y_lo', 'y_hi']),
+                FeatureSpec('applied', 'external_field', ['all'],
+                            {'B_x': 0.0, 'B_y': amplitude, 'waveform': 'sine', 'frequency': _MR_FREQUENCY,
+                             'phase': 0.0, 'offset': offset / amplitude}),
+                *(FeatureSpec(f'iron_{component[0]}', 'probe', ['centre'], {'component': component})
+                  for component in ('B_y', 'H_y')),
+                FeatureSpec('loop', 'bh_loop', ['centre'], {'axis': 'y'}),
+                FeatureSpec('harmonics', 'harmonic_analysis', [],
+                            {'period': 0.0, 'n_harmonics': _HL_ORDERS, 'field': 'B_y'})]
+    properties = {'mu_dc': 1.0, **_HL_LAW}
+    if initial:
+        properties['ja_initial_m_y'] = initial
+    return ModelSpec(
+        title=f'Periodic steady state: Jiles-Atherton layer ({case} loop)',
+        domain=DomainSpec(size_x=width, size_y=height),
+        geometry=[GeometrySpec('iron', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _MR_SHARE * width, 'y1': height}),
+                  GeometrySpec('centre', 'point', {'x': 0.27 * width, 'y': 0.52 * height})],
+        materials=[MaterialSpec('iron', properties=properties, selection=['iron'])],
+        physics=[PhysicsSpec(_PHYSICS, TRANSIENT_TYPE_NAME, features=features,
+                             settings={'time_step': 1.0 / (_MR_FREQUENCY * _STEPS_PER_PERIOD), 'thickness': 1.0,
+                                       **settings})],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_MR_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=PERIODIC_STEADY_STATE_STUDY, settings={
+            'period': 0.0, 'highest_order': _HL_HIGHEST, 'harmonics': 'auto', 'n_samples': 2,
+            'newton_tolerance': _NEWTON, 'newton_max_iterations': 60}),
+        derived_values=[_scalar_value(_HYSTERESIS_VALUE, 'hysteresis_energy'),
+                        _scalar_value(_BALANCE_VALUE, 'energy_balance_error')])
+
+
+def _hysteresis_reference(offset, amplitude) -> tuple:
+    """(H [A/m], B_m [T] at the _HL_REFERENCE instants of the last period, its loop area [J/m^3], the change of H over
+    that period): the scalar law dM / dH = X / (1 - alpha X), X = (1 - c) dMirr / dHe + c dMan / dHe, driven by B0
+    through the load line, by explicit midpoint increments of B0 (no code of the solver)."""
+    ms, a, k, c, alpha = _HL_LAW.values()
+
+    def slopes(field, magnetisation, irreversible, sign):
+        """d(H, M, Mirr) / dB0."""
+        x = (field + alpha * magnetisation) / a
+        if abs(x) < 1e-3:
+            value, slope = x / 3.0, 1.0 / 3.0
+        else:
+            value, slope = 1.0 / math.tanh(x) - 1.0 / x, 1.0 / x ** 2 - 1.0 / math.sinh(x) ** 2
+        pinned = max((ms * value - irreversible) * sign, 0.0) / k
+        mixed = (1.0 - c) * pinned + c * ms * slope / a
+        gain = 1.0 / (1.0 - alpha * mixed)                              # dHe / dH
+        by_drive = 1.0 / (MU0 * (1.0 + _MR_SHARE * mixed * gain))       # dH / dB0
+        return by_drive, mixed * gain * by_drive, pinned * gain * by_drive
+
+    def advanced(state, rates, step):
+        return tuple(value + step * rate for value, rate in zip(state, rates))
+
+    drives = [offset + amplitude * math.sin(2.0 * math.pi * n / _HL_REFERENCE) for n in range(_HL_REFERENCE + 1)]
+    path = [((offset * n / _HL_REFERENCE), offset * (n + 1) / _HL_REFERENCE) for n in range(_HL_REFERENCE)] \
+        if offset else []                                               # to the mean, then the periods
+    state = (0.0, 0.0, 0.0)
+    for cycle in range(-1, _HL_CYCLES):
+        fields, fluxes, area = [], [], 0.0
+        begin = state[0]
+        for low, high in path if cycle < 0 else zip(drives, drives[1:]):
+            step, sign = high - low, 1.0 if high >= low else -1.0
+            fields.append(state[0])
+            fluxes.append(MU0 * (state[0] + state[1]))
+            middle = advanced(state, slopes(*state, sign), 0.5 * step)
+            following = advanced(state, slopes(*middle, sign), step)
+            area += middle[0] * MU0 * (following[0] + following[1] - state[0] - state[1])
+            state = following
+    return fields, fluxes, area, abs(state[0] - begin)
+
+
+def _check_hysteresis(results_by_name):
+    """H_y and B_y harmonics in the layer, hysteresis_energy and the bh_loop area against the scalar loop, the energy
+    balance; what validation refuses."""
+    from ...model.schema import get_registry
+    from ...model.validate import validate
+    checks = SubChecks()
+    volume = 4.0 * _MR_SHARE * _MR_WINDOW[0] * _MR_WINDOW[1]   # m^3: 1 m deep, the images of both y planes
+    for case, (offset, amplitude) in _HL_DRIVES.items():
+        results = results_by_name[case]
+        fields, fluxes, area, change = _hysteresis_reference(offset, amplitude)
+        checks.add_error(f'{case}_reference_closes', change / (0.5 * (max(fields) - min(fields))), _HL_CLOSURE)
+        for name, series in (('H', fields), ('B', fluxes)):
+            measured = _phasors(results, f'iron_{name}')
+            expected = [(2.0 if order else 1.0) / len(series)
+                        * sum(value * cmath.exp(-2j * math.pi * order * n / len(series))
+                              for n, value in enumerate(series)) for order in range(_HL_ORDERS + 1)]
+            for order in range(_HL_ORDERS + 1):
+                error = (abs(measured[order] - expected[order]) if order
+                         else abs(abs(measured[0]) - abs(expected[0])))   # the table's order 0 is |mean|
+                checks.add_error(f'{case}_{name}_order_{order}', error / abs(expected[1]), _HL_TOLERANCE,
+                                 measured=abs(measured[order]), expected=abs(expected[order]))
+        energy = _derived(results, _HYSTERESIS_VALUE)
+        checks.add_relative(f'{case}_hysteresis_energy', energy, volume * area, _HL_TOLERANCE)
+        checks.add_relative(f'{case}_loop_area', float(results.result(_PHYSICS, 'loop')['loop_energy_density']), area,
+                            _HL_TOLERANCE)
+        checks.add_error(f'{case}_energy_balance', abs(_derived(results, _BALANCE_VALUE)) / abs(energy), _HL_BALANCE)
+    registry = get_registry()
+    for name, spec, text in (
+            ('vector_model', _hysteresis_model('biased', hysteresis_model='vector'), "hysteresis_model 'vector'"),
+            ('initial_magnetisation', _hysteresis_model('biased', initial=1e5), 'forgotten its start state')):
+        errors = [issue.message for issue in validate(spec, registry) if issue.level == 'error']
+        checks.add(f'{name}_refused', any(text in message for message in errors), errors=errors)
+    return checks.result()
+
+
 _LAYOUT_TEXT = (f'a 1D cut ({_WINDOW[0] * 1e3:g} x {_WINDOW[1] * 1e3:g} mm, {_ELEMENT * 1e3:g} mm triangles, symmetry '
                 f'on the y faces, x_hi natural: a symmetry plane beside magnetic_fields_ac, else a perfect magnetic '
                 f'conductor) of an iron slab 0 < x < {_IRON * 1e3:g} mm (mu_dc {_MU:g}, sigma_dc '
@@ -753,4 +878,21 @@ PERIODIC_SELFTEST_CASES = (
                      f'{_MR_AMPLITUDES["mild"]:g} T (the magnet stays virgin to {_MR_KEPT:g}).'),
         specs=lambda: {case: _recoil_model(amplitude) for case, amplitude in _MR_AMPLITUDES.items()},
         check=_check_recoil),
+    SelfTestCase(
+        name='magnetic_periodic_hysteresis_loop',
+        label='Periodic steady state: Jiles-Atherton layer on its closed symmetric and biased loops',
+        description=(f'periodic_steady_state (harmonic balance, orders to {_HL_HIGHEST}, 64 samples per period) of '
+                     f'magnetic_fields_transient: a Jiles-Atherton material (ja_ms {_HL_LAW["ja_ms"]:g} A/m, ja_a '
+                     f'{_HL_LAW["ja_a"]:g} A/m, ja_k {_HL_LAW["ja_k"]:g} A/m, ja_c {_HL_LAW["ja_c"]:g}, ja_alpha '
+                     f'{_HL_LAW["ja_alpha"]:g}) over {_MR_SHARE:g} of the width of a {_MR_WINDOW[0] * 1e3:g} x '
+                     f'{_MR_WINDOW[1] * 1e3:g} mm window ({_MR_ELEMENT * 1e3:g} mm triangles), air beside it, '
+                     'external_field B_y = offset + B_a sin(w t): '
+                     + ', '.join(f'{case} {offset:g} + {amplitude:g} T' for case, (offset, amplitude)
+                                 in _HL_DRIVES.items())
+                     + '. H_y is common to both layers, so the scalar law follows B_y alone: a separate fine midpoint '
+                     f'integration over {_HL_CYCLES} periods (closed to {_HL_CLOSURE:g}) gives H_y and B_y orders 0 to '
+                     f'{_HL_ORDERS} (of the fundamental), hysteresis_energy and the bh_loop area, all within '
+                     f'{_HL_TOLERANCE:g}; energy_balance_error below {_HL_BALANCE:g} of hysteresis_energy. Validation '
+                     'refuses the vector model and an initial magnetisation.'),
+        specs=lambda: {case: _hysteresis_model(case) for case in _HL_DRIVES}, check=_check_hysteresis),
 )

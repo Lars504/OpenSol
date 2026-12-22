@@ -957,8 +957,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   summed by `pattern_sum`, never chained `+`, or a value-dependent pattern replans cuDSS / MUMPS / PARDISO. Not a
   pencil: the mean tangent changes K itself, and S_k / D_k / the border differ per order.
 - The nonlinearity is the transient solver's own `_constitutive` at each AFT sample (no copy of the B-H laws): a law
-  added there works here if single-valued. Jiles-Atherton, superconductors, a dynamic moving band and
-  expression waveforms are refused (solver and definition_periodic); ramps and circuit IC= are ignored.
+  added there works here if single-valued. Superconductors, a dynamic moving band, expression waveforms and beside
+  ja_ms the vector model or a ja_initial_m_* are refused (solver and definition_periodic); ramps and circuit IC= are
+  ignored.
+- Jiles-Atherton (`periodic_hysteresis.PeriodicLoops`): H of the samples is the closed loop of the element-mean
+  B waveform of the iterate, with its exact derivative over the whole period (`LoopCycle.field_change`). It integrates
+  the law of `hysteresis.JilesAtherton` in He itself: the increments of that class drift and never close a biased
+  loop to Newton accuracy, so a change of the law must go into both. Call `PeriodicSteadyState._constitutive(values,
+  loop)`, never `solver._constitutive`, on this path: the solver's own `_ja` stays at rest and would answer with a
+  first magnetisation. The result does not depend on the start state (accommodated loop); compare a time-stepped run
+  only after its loops have settled. hysteresis_energy and w_hyst are the loss per period (time stepping: cumulative int
+  H dB); the straight path between samples needs >= HYSTERESIS_TIME_POINTS (automatic).
 - Nonlinear magnets (magnet_coercivity): the cap of each rule point is a function of the iterate's own waveform (the
   recoil line through its lowest B_par over the period, or the committed cap where that is lower), so it is solved
   inside the Newton loop (periodic_fem module header: derivation, tangent, meaning). Do not turn it into passes at
@@ -1009,9 +1018,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Results go into the existing harmonic_analysis feature (`HarmonicRecorder.set_periodic`): its period must be a
   whole multiple of the steady state's (else ValueError); its order m = multiple x the order here.
 - `select_sample` republishes the element fields as `_finish_step` does: its q_eddy / J_z formulas are copies (keep
-  both in step). Scalars are period means (energy_balance_error = (input - eddy - surface - homogenized loss) x T measures
-  truncation / aliasing; input includes the circuit coils' I d(lambda)/dt, the surface terms' mean energy joins
-  magnetic_energy); `layer_results` returns the period means after a periodic solve.
+  both in step). Scalars are period means (energy_balance_error = (input - eddy - hysteresis - surface - homogenized
+  loss) x T measures truncation / aliasing; input includes the circuit coils' I d(lambda)/dt, the surface terms' mean
+  energy joins magnetic_energy); `layer_results` returns the period means after a periodic solve.
 - After a periodic solve `step` raises until `reset_records` (its state is no time-step history).
 - A solver created for a periodic_steady_state study (`periodic_study=True`, from `is_periodic_study` in
   `definition_transient._create`) builds none of the time-stepping fits: no litz proximity Foster fit (an empty
@@ -2365,7 +2374,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   'linear' P1 at round-off; saturating / two-tone: HB against BDF2 400 steps per period (heavy), run just long enough
   that the analysed last period starts >= 10 slowest slab time constants (1 ms) in. The nonlinear magnet: a magnet
   layer beside air under a held mean B (external_field with a dc offset, symmetry on the y faces) has one uniform H and
-  so a load line at every instant (exact on any mesh; the scalar law from `selftests_magnet_materials._Reference`).
+  so a load line at every instant (exact on any mesh; the scalar law from `selftests_magnet_materials._Reference`);
+  the hysteresis case uses the same layout with a Jiles-Atherton layer against a scalar loop marched to its closure.
 - Case sizes: a 1D layout (symmetry or PMC faces across it) keeps its transverse extent at two element rows (every
   column carries the same discrete solution; totals scale with that extent); a run whose field is exact in its
   elements (a thin feature in air, a homogenized region, a uniform field) or a check that holds on any mesh (sector vs

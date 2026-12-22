@@ -4,7 +4,8 @@ harmonics A_k (k on the kept orders of the base frequency f0 of the commensurate
 unknowns (the free dofs, or their class roots under periodic / sector ties), of the current-driven conductors' border
 rows and of an external circuit's MNA unknowns; the saturating law enters through the alternating frequency-time
 transform (the transient solver's own _constitutive at equally spaced samples of one period, so every single-valued
-law it knows works here unchanged); Newton on the harmonic residual with GMRES on the harmonic Jacobian (the
+law it knows works here unchanged; Jiles-Atherton elements by their closed loops, below); Newton on the harmonic
+residual with GMRES on the harmonic Jacobian (the
 time-varying tangent dH/dB through the AFT, matrix-free), right-preconditioned by the block-diagonal operator of the
 time-mean tangent (one direct factor per kept order: K(mean nu_d) + S_k + j k omega0 M_sigma reduced by the ties, the
 dc block real; with a circuit its Schur complement on the circuit rows per order), kept across Newton iterations while
@@ -71,8 +72,25 @@ V_k(A, I) - Z_inf,k I_k - E_k = 0 [V].
 - Truncation: the field sees the port currents up to the highest kept order; a runtime warning names highest_order when
   their rest or the power balance (sources - resistors - devices - coils) exceeds TRUNCATION_WARNING.
 
-Refused: Jiles-Atherton hysteresis (a path-dependent H(B): run the time-dependent study to its periodic steady state),
-superconductors, a dynamic moving band, a circuit without a periodic drive (a self-oscillating one has no known
+Jiles-Atherton hysteresis (periodic_hysteresis.PeriodicLoops; its header has the law, the closure and the derivative):
+H(t) of a hysteretic element at the samples is the closed loop of the element-mean B over the whole period, a function
+of the iterate's waveform alone (the loop that repeating it for ever ends on, whatever the start), so nothing is
+committed between iterates and the solver's own Jiles-Atherton state stays at rest.
+- Tangent: exact, dH(t) = D(t) dB(t) - C(t) ds(t) with the change ds of the irreversible magnetisation carried round the
+  period sample by sample (LoopCycle.field_change), so Newton converges as for the saturating laws. The preconditioner
+  takes the period mean of dH / dB at an unchanged past (the slope of the branch). The first step, from A = 0, is that
+  of the anhysteretic curve.
+- H(B) has kinks (turning points, the onset of pinning). A Newton step the line search cannot use is followed by one try
+  along the preconditioned residual (a damped fixed-point step with the mean tangent); without a decrease there
+  either the solve raises.
+- Loss per element: the period mean of H . dB/dt from the harmonics (= what the discrete equations take from the field,
+  so energy_balance_error stays at the Newton residual), hysteresis_energy its sum over a period, w_hyst its density
+  [J/m^3 per period]. The polygon area of the loops through the samples must agree within LOOP_AREA_WARNING, else a
+  warning asks for more time_points.
+- Refused: hysteresis_model 'vector' (its state under a rotating B has no such scalar form) and an initial
+  magnetisation (ja_initial_m_*: the steady cycle has forgotten it; a magnet needs magnet_coercivity or a remanence).
+
+Refused: superconductors, a dynamic moving band, a circuit without a periodic drive (a self-oscillating one has no known
 period), expression waveforms, an external
 field beside infinite elements (its lift moves with time); a ramped start is ignored (a transient). Thin layers
 beside periodic ties stay refused by the solver's layout (_bind_surfaces), saturating laws in laminated cores / litz
@@ -93,13 +111,15 @@ from ...fem.magnetostatics import curl_tangent_blocks
 from ...solvers.cudss_factor import release_factor
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-from .harmonic_balance import (AFT, RealPacking, at_time, base_frequency, gmres, kept_orders, mean_product,
-                               period_minimum, source_fundamental, source_spectrum, spectrum_orders, time_points,
-                               waveform_spectrum, whole_multiple)
+from .harmonic_balance import (AFT, MIN_TIME_POINTS, RealPacking, at_time, base_frequency, gmres, kept_orders,
+                               mean_product, period_minimum, source_fundamental, source_spectrum, spectrum_orders,
+                               time_points, waveform_spectrum, whole_multiple)
 from .homogenization import litz_strand_resistivity
 from .periodic_band import WOODBURY_LIMIT, PeriodicBand, band_requirement, band_tone
 from .periodic_circuit import CircuitPeriod, PeriodicCircuit, PeriodicCircuitError, real_blocks
-from .solver_transient_fem import FIELD_ROUNDING, MIN_STEP, RESIDUAL_DECREASE, TRANSIENT_FIELD_NAMES
+from .periodic_hysteresis import HYSTERESIS_TIME_POINTS, LoopCycle, LoopSample, PeriodicLoops
+from .solver_transient_fem import (FIELD_ROUNDING, MIN_STEP, MIN_TANGENT_FRACTION, RESIDUAL_DECREASE,
+                                   TRANSIENT_FIELD_NAMES)
 from .thin_layers import (SurfaceBlocks, ThinGap, ThinLayer, backed_admittance, blocks_matrix, layer_admittances,
                           surface_admittance)
 from .transient_homogenization import exact_reluctivity
@@ -113,6 +133,7 @@ FORCING_FLOOR = 0.1         # below FORCING_FLOOR x newton_tolerance / relative 
 CLOSURE_CHANGE = 0.05       # relative move of the ports' impedance at the highest order that sets Z_inf anew (it only
                             # shapes the orders the field does not carry: no need to follow it at every set-up)
 TRUNCATION_WARNING = 0.01   # rms share of a port current above the highest order / power balance error that warns
+LOOP_AREA_WARNING = 0.05    # hysteresis loss of the harmonics against the loops' polygon area through the samples
 MAX_CORE_CYCLES = 1000      # periods fed to a core-loss window longer than the period
 _BAND_FIELDS = ('B_x', 'B_y', 'H_x', 'H_y', 'B_abs')   # PeriodicBand.fields columns (B_abs: of the first two)
 
@@ -158,6 +179,8 @@ class _State:
     magnet: _MagnetCycle = None
     period: CircuitPeriod = None
     linkage: np.ndarray = None
+    loops: LoopCycle = None      # the hysteretic elements' closed loops (None without any) ...
+    loop_scale: float = 0.0      # ... and the size of int (B / mu0) . curl phi there (H = B / mu0 - M: its round-off)
 
     @property
     def relative(self) -> float:
@@ -166,7 +189,8 @@ class _State:
 
     def at_floor(self) -> bool:
         """Both residual parts at the rounding floor of their terms."""
-        return self.norm <= FIELD_ROUNDING * self.scale and self.circuit_norm <= FIELD_ROUNDING * self.circuit_scale
+        return (self.norm <= FIELD_ROUNDING * (self.scale + self.loop_scale)
+                and self.circuit_norm <= FIELD_ROUNDING * self.circuit_scale)
 
     def weight(self) -> float:
         """Factor on the circuit rows that puts them on the field rows' scale (GMRES and the line search), 1 when
@@ -198,13 +222,13 @@ class PeriodicSteadyState:
         if solver._linear_dirty:
             solver._build_linear()
         self._refuse()
+        self.counters = {'newton_iterations': 0, 'gmres_iterations': 0, 'line_search_steps': 0,
+                         'preconditioner_refreshes': 0, 'aft_evaluations': 0}
         self._bind_drives(float(period), highest_order, harmonics, int(time_points))
         self._bind_operators()
         self._factors = {}
         self._schur = {}             # per order: _circuit_schur, or with circuit devices _port_responses
         self._device_step = None     # (Phi', inverse of the condensed emf system) of the present Newton step
-        self.counters = {'newton_iterations': 0, 'gmres_iterations': 0, 'line_search_steps': 0,
-                         'preconditioner_refreshes': 0, 'aft_evaluations': 0}
         self.relative_residual = math.nan
         self.selected = None
         self.results = None
@@ -213,10 +237,14 @@ class PeriodicSteadyState:
     def _refuse(self) -> None:
         solver = self.solver
         label = solver._label()
-        if solver._ja is not None:
-            raise ValueError(f'{label}: Jiles-Atherton hysteresis in a periodic steady-state study: harmonic balance '
-                             'needs single-valued B-H laws (H of a hysteretic element depends on the path); run the '
-                             'time-dependent study with a harmonic_analysis (stop_at_steady_state) instead')
+        if solver._ja is not None and solver.hysteresis_model != 'component':
+            raise ValueError(f"{label}: hysteresis_model '{solver.hysteresis_model}' in a periodic steady-state study: "
+                             "the closed loops are those of the 'component' model (x and y separately); choose it, or "
+                             'run the time-dependent study with a harmonic_analysis (stop_at_steady_state)')
+        if solver._ja_initial is not None:
+            raise ValueError(f'{label}: an initial Jiles-Atherton magnetisation (ja_initial_m_*) in a periodic '
+                             'steady-state study: the steady cycle has forgotten the start state; remove it (a magnet: '
+                             'a remanence or magnet_coercivity), or run the time-dependent study')
         if solver._infinite is not None and solver.external is not None:
             raise ValueError(f"{label}: external_field '{solver.external.name}' beside infinite elements in a periodic "
                              'steady-state study: the applied field at infinity moves the layer lift with time, which '
@@ -294,7 +322,8 @@ class PeriodicSteadyState:
             drive_orders |= {whole_multiple(frequency, self.base) for frequency in fundamentals if frequency > 0.0}
         dc_needed = (with_devices or any(0 in orders for *_, orders in spectra)
                      or any(0 in spectrum for spectrum in source_spectra)
-                     or solver._linear_remanence is not None or solver._magnet is not None)
+                     or solver._linear_remanence is not None or solver._hysteretic_remanence is not None
+                     or solver._magnet is not None)
         self.band = None if solver.band is None else PeriodicBand(solver, self.base, label)
         band_even = self.band is not None and self.band.odd_shift
         if band_even and harmonics == 'odd':
@@ -304,7 +333,8 @@ class PeriodicSteadyState:
                              "'all' or 'auto'")
         try:
             self.orders = kept_orders(harmonics, highest_order, drive_orders, dc_needed or band_even)
-            self.aft = AFT(self.orders, time_points(self.orders, requested_points))
+            self.aft = AFT(self.orders, time_points(self.orders, requested_points, MIN_TIME_POINTS if solver._ja is None
+                                                    else HYSTERESIS_TIME_POINTS))
         except ValueError as error:
             raise ValueError(f'{label}: {error}') from None
         if self.band is not None:
@@ -515,6 +545,7 @@ class PeriodicSteadyState:
             self.source_rows = np.zeros((self.orders.size, 0), dtype=np.complex128)
         self._bind_dispersive()
         self._bind_magnets()
+        self._bind_hysteresis()
         positions = np.concatenate((solver._curve_positions, solver._magnet_positions))
         self.curve = positions.size > 0
         if not self.curve:
@@ -541,7 +572,8 @@ class PeriodicSteadyState:
         law = solver._magnet
         self.magnets = law is not None
         self.magnet_loss = None
-        self.dc_only = self.magnets and not solver._curve_positions.size and not law._saturating.any()
+        self.dc_only = (self.magnets and not solver._curve_positions.size and not law._saturating.any()
+                        and solver._ja is None)
         if not self.magnets:
             return
         positions, rows = solver._magnet_positions, solver._magnet_rows
@@ -555,6 +587,26 @@ class PeriodicSteadyState:
         self.magnet_force = self.magnet_flux.T.tocsr()
         self.magnet_axes = np.stack([axis[..., 0] ** 2, axis[..., 0] * axis[..., 1], axis[..., 1] ** 2], axis=-1)
         self.magnet_weights = solver._weights[positions].ravel()
+
+    def _bind_hysteresis(self) -> None:
+        """The Jiles-Atherton elements (solver._hysteretic: H constant per element, a function of the mean B): their
+        closed loops (None without any), the map from nodal A to the mean B (rows element x component) with its
+        transpose (forces) and the rows' measures."""
+        import scipy.sparse
+        solver = self.solver
+        self.hysteresis = None
+        if solver._ja is None:
+            return
+        positions = solver._hysteretic
+        operator = solver._mean_operator[positions]                                            # (h, 2, 3)
+        rows = np.broadcast_to(np.arange(2 * positions.size).reshape(-1, 2, 1), operator.shape)
+        columns = np.broadcast_to(solver._local_dofs[positions][:, None, :], operator.shape)
+        self.loop_flux = scipy.sparse.csr_matrix((operator.ravel(), (rows.ravel(), columns.ravel())),
+                                                 shape=(2 * positions.size, solver.dofs.n_dofs))
+        self.loop_force = self.loop_flux.T.tocsr()
+        self.loop_measure = np.repeat(solver._measure[positions], 2)
+        self.hysteresis = PeriodicLoops(solver._ja, f'{solver._label()} Jiles-Atherton')
+        self.counters['hysteresis_marches'] = self.counters['fixed_point_steps'] = 0
 
     def _bind_dispersive(self) -> None:
         """The laminated cores and litz windings (solver._dispersive) per kept order: their exact complex reluctivities
@@ -679,12 +731,34 @@ class PeriodicSteadyState:
                 out[position] = operator @ A[position]
         return out
 
+    def _loop_waveform(self, values) -> np.ndarray:
+        """B the hysteretic law takes, B - B_r of the element means (..., rows) from nodal A (..., n_dofs)."""
+        flux = (self.loop_flux @ values.T).T
+        remanence = self.solver._hysteretic_remanence
+        return flux if remanence is None else flux - remanence.ravel()
+
+    def _constitutive(self, values, loop=None, magnet_caps=None):
+        """The solver's _constitutive at nodal A; beside hysteresis the Jiles-Atherton elements take the closed loop's
+        LoopSample `loop` instead of a trial from the solver's own (resting) state."""
+        solver = self.solver
+        if self.hysteresis is None:
+            return solver._constitutive(values, magnet_caps=magnet_caps)
+        if not isinstance(loop, LoopSample):
+            raise RuntimeError(f'{solver._label()}: a hysteretic evaluation without its closed loop')
+        model = solver._ja
+        solver._ja = loop
+        try:
+            return solver._constitutive(values, magnet_caps=magnet_caps)
+        finally:
+            solver._ja = model
+
     def _evaluate(self, unknowns, start=False) -> _State:
         """Samples of A over one period, the transient solver's _constitutive at each (forces, the saturating and
-        magnet points' tangents, energies; the magnets on the recoil lines of this waveform), the force harmonics and
-        the residual. start: the nonlinear magnets on the lines of the committed caps instead, without a knee (the
-        first Newton step; its energies are not meaningful). With circuit devices the circuit's period first
-        (PeriodicCircuitError without one; no currents before _close_ports)."""
+        magnet points' tangents, energies; the magnets on the recoil lines and the hysteretic elements on the closed
+        loops of this waveform), the force harmonics and the residual. start: the nonlinear magnets on the
+        lines of the committed caps instead, without a knee (the first Newton step; its energies are not meaningful).
+        With circuit devices the circuit's period first (PeriodicCircuitError without one; no currents before
+        _close_ports)."""
         solver = self.solver
         period = None
         if self.devices is not None and self.closure is not None:
@@ -710,8 +784,13 @@ class PeriodicSteadyState:
                 share = np.zeros_like(share)
                 reversed_caps, shift = -np.ones_like(law.cap), law.amplitude[rows] * (1.0 + law.cap[rows])
         curves = solver._curve_positions.size
+        loops, loop_scale = None, 0.0
+        if self.hysteresis is not None:
+            loops = self.hysteresis.solve(self._loop_waveform(samples))
+            self.counters['hysteresis_marches'] = self.hysteresis.marches
+            loop_scale = float(np.abs(loops.induction).max()) * solver._hysteretic_curl_norm
         for n in range(n_time):
-            evaluation = solver._constitutive(samples[n], magnet_caps=caps)
+            evaluation = self._constitutive(samples[n], None if loops is None else loops.sample(n), caps)
             forces[n] = evaluation.force
             energies[n] = float(evaluation.energy.sum()) + evaluation.layer_energy   # (+ an infinite-element layer)
             if self.dispersive:   # less the dc-law energy of the dispersive elements: theirs comes per order
@@ -773,7 +852,8 @@ class PeriodicSteadyState:
                              + float(np.linalg.norm(np.einsum('kij,kj->ki', self.circuit_ops,
                                                               unknowns[:, self.n_fb:]))))
         return _State(unknowns, A, F, residual, self._norm(residual[:, :self.n_fb]), scale,
-                      self._norm(residual[:, self.n_fb:]), circuit_scale, tangents, energies, magnet, period, linkage)
+                      self._norm(residual[:, self.n_fb:]), circuit_scale, tangents, energies, magnet, period, linkage,
+                      loops, loop_scale)
 
     def _close_ports(self, state) -> _State:
         """The state with the circuit's ports closed on the present factors' impedance at the highest order: Z_inf set
@@ -815,7 +895,7 @@ class PeriodicSteadyState:
     def _jacobian(self, state, change) -> np.ndarray:
         """J change (n_orders, size) at `state`: K_lin + j k omega0 M + S_k per order, the saturating points'
         dH/dB(t) (and the nonlinear magnets') through the AFT, the magnets' cap change with their lowest B_par, the
-        border rows, the port loads and the circuit rows."""
+        closed loops' dH(t) of the whole waveform change, the border rows, the port loads and the circuit rows."""
         free = self.free
         dA = np.zeros((self.orders.size, self.solver.dofs.n_dofs), dtype=np.complex128)
         dA[:, free] = self._prolong(change[:, :self.n_field])
@@ -844,6 +924,9 @@ class PeriodicSteadyState:
             change_low = ((self.magnet_flux @ dA.T).T * magnet.phasors).real.sum(axis=0)
             field = magnet.reluctivity * (magnet.share * change_low * self.magnet_weights)
             rows -= (self.magnet_force @ field.T).T
+        if self.hysteresis is not None:
+            field = state.loops.field_change(self.aft.samples((self.loop_flux @ dA.T).T)) * self.loop_measure
+            rows += (self.loop_force @ self.aft.harmonics(field).T).T
         if self.port_coils:
             if self.devices is None:
                 port_change = self._port_currents(change)
@@ -910,6 +993,12 @@ class PeriodicSteadyState:
                 add_tangent(solver._curve_positions, solver._curve_block, mean[:curves])
             if self.magnets:
                 add_tangent(solver._magnet_positions, solver._magnet_block, mean[curves:])
+        if self.hysteresis is not None:   # the mean branch slopes, floored as clamped_tangent does
+            slopes = np.maximum(state.loops.mean_slope(), MIN_TANGENT_FRACTION / MU0).reshape(-1, 2)
+            positions = solver._hysteretic
+            operator = solver._mean_operator[positions]
+            blocks[positions] += solver._measure[positions, None, None] * np.einsum('hci,hc,hcj->hij', operator,
+                                                                                    slopes, operator)
         stiffness = dc_stiffness = assembled()
         if self.magnets:   # (order 0 is always kept beside magnets)
             shared = -(state.magnet.share * state.magnet.reluctivity[0].real).reshape(solver._magnet_rows.shape)
@@ -1103,7 +1192,8 @@ class PeriodicSteadyState:
         """Newton on the harmonic residual from A = the held harmonics (the first step, on the factors of the rest
         tangent, solves the linearised problem, nonlinear magnets on the lines they start from), GMRES on the AFT
         Jacobian with the block-diagonal mean-tangent preconditioner (refactorised after the first step and whenever
-        GMRES needed > REFRESH_ITERATIONS), a residual-norm line search (halving down to MIN_STEP: then RuntimeError);
+        GMRES needed > REFRESH_ITERATIONS), a residual-norm line search (halving down to MIN_STEP: then RuntimeError;
+        beside hysteresis one more along the preconditioned residual first);
         converged when the field + border residual is <= newton_tolerance x the size of its terms (forces, eddy and
         surface terms, loads, port loads, conductor currents) and the circuit residual likewise of its terms (hypot of
         both relative residuals), or at the rounding floor. Then the nonlinear magnets' caps are committed
@@ -1156,7 +1246,7 @@ class PeriodicSteadyState:
                 raise RuntimeError(f'{solver._label()}: the harmonic-balance Newton loop did not converge in '
                                    f'{self.max_iterations} iterations (relative residual {relative:.3g} > '
                                    f'{self.tolerance:g}); raise newton_max_iterations, highest_order or time_points')
-            if self.curve and (iteration == 1 or last_gmres > REFRESH_ITERATIONS):
+            if (self.curve or self.hysteresis is not None) and (iteration == 1 or last_gmres > REFRESH_ITERATIONS):
                 self._factorize(state)
                 if self.devices is not None:
                     state = self._close_ports(state)
@@ -1181,14 +1271,12 @@ class PeriodicSteadyState:
             self.counters['gmres_iterations'] += last_gmres
             change = packing.unpack(direction)
             merit = state.merit(weight)
-            floor = FIELD_ROUNDING * math.hypot(state.scale, weight * state.circuit_scale)
-            step = 1.0
-            trial, failure = self._trial(state.unknowns + change, start)
-            while (trial is None or trial.merit(weight) > (1.0 - RESIDUAL_DECREASE * step) * merit + floor) \
-                    and step > MIN_STEP:
-                step *= 0.5
-                self.counters['line_search_steps'] += 1
-                trial, failure = self._trial(state.unknowns + step * change, start)
+            floor = FIELD_ROUNDING * math.hypot(state.scale + state.loop_scale, weight * state.circuit_scale)
+            trial, failure = self._line_search(state, change, weight, merit, floor, start)
+            if self.hysteresis is not None and (trial is None or trial.merit(weight) > merit + floor):
+                self.counters['fixed_point_steps'] += 1   # a kink of the loops (module header)
+                trial, failure = self._line_search(state, self._precondition(-state.residual), weight, merit, floor,
+                                                   start)
             if trial is None:
                 raise failure
             if trial.merit(weight) > merit + floor:
@@ -1205,6 +1293,18 @@ class PeriodicSteadyState:
         labels = tuple(f't = {self._sample_time(number):.6g} s ({number} / {self.n_samples} of the period)'
                        for number in range(1, self.n_samples + 1))
         return PeriodicOutcome(labels, self.summary())
+
+    def _line_search(self, state, change, weight, merit, floor, start) -> tuple:
+        """_trial of the largest step (1, halved down to MIN_STEP) along `change` that lowers the merit enough, else of
+        the smallest one tried."""
+        step = 1.0
+        trial, failure = self._trial(state.unknowns + change, start)
+        while (trial is None or trial.merit(weight) > (1.0 - RESIDUAL_DECREASE * step) * merit + floor) \
+                and step > MIN_STEP:
+            step *= 0.5
+            self.counters['line_search_steps'] += 1
+            trial, failure = self._trial(state.unknowns + step * change, start)
+        return trial, failure
 
     def _trial(self, unknowns, start) -> tuple:
         """(state, None) of a line-search point, or (None, the error) where the circuit's devices have no solution."""
@@ -1304,8 +1404,10 @@ class PeriodicSteadyState:
             density[:, coil.winding] += (coil.direction * coil.turns / coil.area) * self.coil_currents[id(coil)][:, None]
         density[:, solver.elements] += solver._sigma_eddy * (solver._mean_drive * element_drive - mean_rate)
         self.density = density
+        self._publish_hysteresis(state)
         self._core_losses()
         self._fill_harmonic_analysis()
+        self._fill_bh_loops()
         if self.devices is not None:
             self._publish_devices(state)
         elif self.circuit is not None:
@@ -1315,6 +1417,49 @@ class PeriodicSteadyState:
                                                       self.source_values[position].copy())
                                        for position, order in enumerate(orders)], self.period, self.aft.n_time)
         self.results = {'iterations': iterations}
+
+    def _publish_hysteresis(self, state) -> None:
+        """The converged closed loops (self.loops, None without hysteresis), their loss: period-mean density per
+        hysteretic element [W/m^3] (H . dB/dt of the harmonics; module header) and total [W]; the warning when the
+        loops' polygon areas through the samples say otherwise (LOOP_AREA_WARNING)."""
+        self.loops, self.hysteresis_density, self.hysteresis_loss = state.loops, None, 0.0
+        if self.hysteresis is None:
+            return
+        solver = self.solver
+        positions = solver._hysteretic
+        field = self.aft.harmonics(state.loops.field).reshape(self.orders.size, -1, 2)
+        rates = self.slopes[:, None, None] * self.mean_flux[:, positions]   # (dc: 0)
+        self.hysteresis_density = 0.5 * np.einsum('khc,khc->h', field, rates.conj()).real
+        self.hysteresis_loss = solver.depth * float(self.hysteresis_density @ solver._measure[positions])
+        polygon = solver.depth * float(state.loops.areas() @ self.loop_measure) / self.period
+        if abs(polygon - self.hysteresis_loss) > LOOP_AREA_WARNING * abs(self.hysteresis_loss):
+            label = solver._label()
+            model_check_of(solver.domain).warn(
+                f'{label}: the hysteresis loss of the harmonics ({self.hysteresis_loss:.4g} W) and the area of the '
+                f'loops through the {self.aft.n_time} time samples ({polygon:.4g} W) differ',
+                'the samples do not resolve the loops; raise time_points', key=(label, 'loop area'))
+
+    def _fill_bh_loops(self) -> None:
+        """The bh_loop recorders: the steady period, H and B (element means) at the time samples, closed at T."""
+        solver = self.solver
+        if not solver.bh_loops:
+            return
+        positions = np.searchsorted(solver.elements, [loop.element for loop in solver.bh_loops])
+        field = self._mean_field_samples(positions)
+        if self.dispersive:   # the samples hold their dc law: their exact per-order H instead
+            rows = self.dispersive_rows[positions]
+            inside = rows >= 0
+            if inside.any():
+                field[:, inside] = self.aft.samples(self._dispersive_mean_field()[:, rows[inside]])
+        flux = self.aft.samples(self.mean_flux[:, positions])
+        times = [n * self.period / self.aft.n_time for n in range(self.aft.n_time + 1)]
+        for index, loop in enumerate(solver.bh_loops):
+            loop.clear()
+            for series, values in ((loop.H, field), (loop.B, flux)):
+                column = values[:, index, loop.axis]
+                series.extend(float(value) for value in column)
+                series.append(float(column[0]))
+            loop.times.extend(times)
 
     def _publish_devices(self, state) -> None:
         """The circuit's period at its own stage times with the period-mean powers (PeriodicCircuit.publish) and the
@@ -1441,15 +1586,20 @@ class PeriodicSteadyState:
         return {'loss': None if gap else scale * loss, 'energy': scale * energy,
                 'dissipated': None if gap else scale * loss * self.period}
 
-    def _mean_field_harmonics(self, positions) -> np.ndarray:
-        """(n_orders, len(positions), 2) harmonics of the element-mean H at FEM element positions (one more pass of
-        _constitutive over the samples)."""
+    def _mean_field_samples(self, positions) -> np.ndarray:
+        """(n_time, len(positions), 2) element-mean H at FEM element positions (one more pass of _constitutive over the
+        samples; laminated cores and litz windings: their dc law)."""
         samples = self.aft.samples(self.A)
         values = np.empty((self.aft.n_time, positions.size, 2))
         for n in range(self.aft.n_time):
-            values[n] = self.solver._constitutive(samples[n]).mean_field[positions]
+            loop = None if self.loops is None else self.loops.sample(n)
+            values[n] = self._constitutive(samples[n], loop).mean_field[positions]
         self.counters['aft_evaluations'] += self.aft.n_time
-        harmonics = self.aft.harmonics(values)
+        return values
+
+    def _mean_field_harmonics(self, positions) -> np.ndarray:
+        """(n_orders, len(positions), 2) harmonics of the element-mean H at FEM element positions."""
+        harmonics = self.aft.harmonics(self._mean_field_samples(positions))
         if self.dispersive:   # the AFT gives their dc law: their exact per-order H instead
             rows = self.dispersive_rows[positions]
             inside = rows >= 0
@@ -1575,7 +1725,8 @@ class PeriodicSteadyState:
     def select_sample(self, number) -> None:
         """Show the steady state at t = number x T / n_samples (1-based; n_samples = the period's end): nodal A, the
         element fields as the time step publishes them (B, H, J_z, instantaneous q_eddy, in laminated cores and litz
-        windings their period-mean loss density; w_hyst 0, q_core the period's core-loss density), coil and conductor
+        windings their period-mean loss density; w_hyst the hysteresis loss per period and volume, q_core the period's
+        core-loss density; H of a hysteretic element on its closed loop), coil and conductor
         values, a probe sample at that time."""
         solver = self.solver
         if self.results is None:
@@ -1586,7 +1737,11 @@ class PeriodicSteadyState:
         orders, omega = self.orders, self.omega
         values = at_time(self.A, orders, omega, time)
         rate = at_time(self.rates, orders, omega, time)
-        evaluation = solver._constitutive(values)
+        loop = None
+        if self.loops is not None:   # from the last time sample at or before `time`
+            loop = self.hysteresis.between(self.loops, int(number) * self.aft.n_time // self.n_samples,
+                                           self._loop_waveform(values))
+        evaluation = self._constitutive(values, loop)
         drive = at_time(self.element_drive, orders, omega, time)
         for coil in solver.coils:
             current, voltage, linkage = (float(at_time(series, orders, omega, time))
@@ -1624,6 +1779,8 @@ class PeriodicSteadyState:
             q_eddy[elements[self.dispersive_positions]] += self.dispersive_density
         fields['q_eddy'] = q_eddy
         fields['w_hyst'] = np.zeros(count)
+        if self.hysteresis_density is not None:
+            fields['w_hyst'][elements[solver._hysteretic]] = self.hysteresis_density * self.period
         fields['q_core'] = self.core_density if self.core_density is not None else np.zeros(count)
         if self.band is not None:   # the band annulus at that rotor angle (stator frame), as _finish_step
             theta = self.band.theta_at(time)
@@ -1645,9 +1802,10 @@ class PeriodicSteadyState:
     def scalars(self) -> dict:
         """Periodic-mode scalars of the type's names (x the window mirror factor): eddy_loss = the period-mean eddy
         loss [W], eddy_energy / input_energy the energies per period [J], magnetic_energy the period-mean stored
-        energy [J] (surface terms, laminated cores, litz windings and the band included), energy_balance_error = (input
-        - eddy loss - surface loss - homogenized loss - mechanical power) x period (the harmonic truncation /
-        aliasing), hysteresis_energy and numerical_dissipation 0; per thin layer / impedance boundary <feature>_loss
+        energy [J] (surface terms, laminated cores, litz windings and the band included; not the hysteretic elements),
+        hysteresis_energy the hysteresis loss per period [J], energy_balance_error = (input - eddy loss - hysteresis
+        loss - surface loss - homogenized loss - mechanical power) x period (the harmonic truncation / aliasing),
+        numerical_dissipation 0; per thin layer / impedance boundary <feature>_loss
         [W] (period mean) and with them surface_loss_energy [J] (per period); per laminated core <feature>_loss and per
         litz coil <coil>_proximity_loss [W] (period means, exact per harmonic) with homogenized_loss_energy [J] (their
         loss per period), per litz coil <coil>_ohmic_loss [W] (period mean of Re(R_dc z(j omega_k)) |I_k|^2 / 2: R_dc
@@ -1659,10 +1817,11 @@ class PeriodicSteadyState:
         if self.results is None:
             return {}
         factor = solver.window_mirror_factor
-        values = {'hysteresis_energy': 0.0, 'eddy_energy': factor * self.loss * self.period,
+        values = {'hysteresis_energy': factor * self.hysteresis_loss * self.period,
+                  'eddy_energy': factor * self.loss * self.period,
                   'eddy_loss': factor * self.loss, 'input_energy': factor * self.supplied * self.period,
                   'magnetic_energy': factor * self.stored, 'numerical_dissipation': 0.0,
-                  'energy_balance_error': factor * (self.supplied - self.loss - self.surface_loss
+                  'energy_balance_error': factor * (self.supplied - self.loss - self.hysteresis_loss - self.surface_loss
                                                     - self.homogenized_loss) * self.period}
         lossy = [feature for feature in self.layer_values if not isinstance(feature, ThinGap)]
         if lossy:
@@ -1731,6 +1890,9 @@ class PeriodicSteadyState:
                 + (', from the second on the dc one alone' if self.dc_only else '') + '), '
                 f'relative residual {self.relative_residual:.2e}; eddy loss '
                 f'{self.solver.window_mirror_factor * self.loss:.6g} W (period mean)'
+                + (f', hysteresis loss '
+                   f'{self.solver.window_mirror_factor * self.hysteresis_loss:.6g} W '
+                   f"({counters['hysteresis_marches']} marches over the period)" if self.loops is not None else '')
                 + (f', surface loss {self.solver.window_mirror_factor * self.surface_loss:.6g} W'
                    if self.surface_parts else '')
                 + (f', laminated core / litz proximity loss '
