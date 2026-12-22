@@ -5,7 +5,11 @@ bordered circuit rows (circuit.py), one complex host factor per operator through
 State per element (D12), display by fem_field. Saturating materials (ac_nonlinear): 'effective_curve' (fixed point on
 ln nu_eff of the J_s / bh_curve elements) or 'small_signal' (the full in-plane differential reluctivity tensor of a
 magnetostatics bias on the same mesh). Moving conductors (add_moving_conductor, motion2d; prescribed speed, Eulerian):
-J = sigma (E + e) with the motional EMF e of v x B, the nonsymmetric C joins the operator (complex LU)."""
+J = sigma (E + e) with the motional EMF e of v x B, the nonsymmetric C joins the operator (complex LU).
+Open space beyond window faces (set_bem_exterior, planar): it carries no current and no wave, so its boundary-element
+block is the real symmetric one of magnetostatics at every frequency (built once), closed at a return distance R
+(system_fem header, closed exterior): A = 0 at R, where a net current returns. The operator stays complex symmetric and
+the net current, induced, circuit- or voltage-driven, is an outcome of the solve."""
 import math
 from dataclasses import dataclass, replace
 
@@ -39,7 +43,7 @@ from .motion2d import bind_region, motion_terms, moving_conductor_2d, record_out
 from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .solver import REMEDY_TEXT
-from .solver_fem import DISCRETIZATIONS, ElementFields, TriangleMagneticBase, _host
+from .solver_fem import DISCRETIZATIONS, NET_CURRENT_TOLERANCE, ElementFields, TriangleMagneticBase, _host
 from .system_fem import CENTROID, MagneticFEMSystem
 from .thin_layers import (LAYER_BACKINGS, ImpedanceBoundary, ThinGap, ThinLayer, blocks_matrix, extended_constraints,
                           gap_matrix, impedance_blocks, interface_edges, layer_blocks, split_blocks, split_sheet_dofs,
@@ -205,6 +209,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self.moving = []             # motion2d.MovingConductor2D regions (add_moving_conductor)
         self._motion_parts = []      # motion2d.MotionPart of the last host build ([] without a moving region)
         self._still_parts = []       # motion2d.still_parts of the still moving regions (outputs only)
+        self.bem_faces = frozenset()   # window faces of the BEM exterior (set_bem_exterior)
+        self.return_distance = None    # [m], where its net current returns
+        self._exterior_energy = 0.0    # (1/4) c Re (A - g)^H D' (A - g) [J/m] outside the drawn window (last solve)
+        self._exterior_current = 0j    # net current [A] of the drawn window (last solve)
+        self._net_current_warned = False
 
     def _infinite_changed(self) -> None:
         """The system's blocks (and their measures) were rebuilt for an infinite-element layer: rebuild the host."""
@@ -425,19 +434,24 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
     def scalars(self) -> dict:
         """energy [J/m, J] (with the energy inside thin layers, gaps and impedance conductors), eddy_loss /
         magnetic_loss [W/m, W] (time averages, volume elements only; displacement_current: electric_energy [J/m, J])
-        of the window times window_mirror_factor (its
-        images on the model mirror planes), per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and per
-        core_loss region <name>_loss [W/m, W]; with moving conductors mechanical_power [W/m, W] (the time average of
-        int v . (J x B) dV over them, x window_mirror_factor; eddy_loss holds their full int |J|^2 / (2 sigma) dV) and
-        per region motion2d.region_scalars; {} before a solve."""
+        of the window times window_mirror_factor (its images on the model mirror planes; energy with a BEM
+        exterior: with the field outside, out to return_distance, of the scattered field beside an external field),
+        exterior_current_re / _im [A] with a BEM exterior (the net current that returns at return_distance, all
+        image planes unfolded), per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and per core_loss
+        region <name>_loss [W/m, W]; with moving conductors mechanical_power [W/m, W] (the time average of int
+        v . (J x B) dV over them, x window_mirror_factor; eddy_loss holds their full int |J|^2 / (2 sigma) dV) and per
+        region motion2d.region_scalars; {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         ring = self._ring() * self.window_mirror_factor
         surface_energy = sum(energy for _, energy in self._surface_values.values())
-        values = {'energy': 0.25 * ring * self._power.real + ring * surface_energy,
+        values = {'energy': 0.25 * ring * self._power.real + ring * (surface_energy + self._exterior_energy),
                   'eddy_loss': ring * self._eddy_power, 'magnetic_loss': 0.5 * self.omega * ring * self._power.imag}
         if self.displacement:
             values['electric_energy'] = ring * self._electric_energy
+        if self.bem_faces:
+            current = 2 ** len(self.system.exterior.planes) * self._exterior_current   # 0 beside an odd plane
+            values['exterior_current_re'], values['exterior_current_im'] = current.real, current.imag
         for name, (loss, _) in self._surface_values.items():
             if loss is not None:
                 values[f'{name}_loss'] = ring * loss
@@ -476,8 +490,42 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
     # --- magnetics API (the definition callbacks on triangles) ---------------
     def set_external_field(self, B_x: float, B_y: float) -> None:
         """Uniform applied flux density amplitude [T] at phase 0 on the window-edge dofs of the faces that are no model
-        mirror plane (as magnetostatics: the reference point on every odd plane, a misfitting field raises)."""
+        mirror plane (as magnetostatics: the reference point on every odd plane, a misfitting field raises); with a BEM
+        exterior it applies at infinity and no face is held."""
         self.system.set_external_field(B_x, B_y, self.mirror_faces)
+
+    def set_bem_exterior(self, faces, max_boundary_dofs=None, return_distance=1.0) -> None:
+        """Unbounded air beyond the window faces `faces` (planar), closed at return_distance [m]
+        (MagneticFEMSystem.set_bem_exterior): a net current of the model returns there, A counts from 0 there. After
+        set_mirror_faces; ValueError for a mirror plane among the faces and with displacement_current (its waves would
+        leave the window; the block is quasi-static)."""
+        opened = self._open_faces(faces)
+        if self.displacement:
+            raise ValueError(f'{self._label()}: a BEM exterior is quasi-static empty space (no displacement current, '
+                             'no radiation) and needs displacement_current off')
+        self.system.set_bem_exterior(faces, max_boundary_dofs, float(return_distance))
+        self.bem_faces = opened
+        self.return_distance = float(return_distance)
+        self._kept_curl = None
+        self._host_dirty = True
+
+    def refuse_exterior_bodies(self) -> None:
+        """ValueError when anything but air lies on a BEM exterior face: the force DENSITY of the Maxwell force
+        couplings takes an element's own stress there, not the outside one."""
+        if not self.bem_faces:
+            return
+        if self._host is None or self._host_dirty:
+            self._refresh_nonlinear()
+            self._build_host()
+        host = self._host
+        owners = np.unique(self._edge_owners(self._exterior_edges()))
+        matter = host.held[owners]
+        for reluctivity in (host.nu_xx, host.nu_yy):
+            matter = matter | (np.abs(MU0 * reluctivity[owners] - 1.0) > 1e-12)
+        if matter.any():
+            raise ValueError(f'{self._label()}: a magnetic body or fixed potential region lies on a BEM exterior face, '
+                             'where the Maxwell force coupling cannot read the stress outside it: keep one element '
+                             'layer of air there')
 
     def add_fixed_potential(self, mask, value) -> None:
         """Hold planar A_z [T m] / axisymmetric psi = r A_phi [T m^2] (phase 0) on every dof of the masked elements; no
@@ -567,7 +615,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
     def impedance_matrix(self) -> tuple:
         """(coil names, complex Z [n, n]) by superposition on the kept factor, as MagneticACPhysics.impedance_matrix
         (fixed dofs at 0, unit current per coil; circuit-driven coils count as current-driven, voltage-driven solid
-        conductors are refused)."""
+        conductors are refused). With a BEM exterior each unit current returns at return_distance: the entries of coils
+        with a net current grow with its logarithm, combinations of zero net current do not depend on it."""
         if self._n_harmonic_solves == 0 or self._host_dirty or self.system.operator_dirty:
             raise RuntimeError(f'{self._label()}: the impedance matrix needs a solve of the current model first')
         host = self._host
@@ -709,7 +758,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         """_SurfaceLayout of the layers (None without any), built once after the features: the sheet split, its
         blocks, the excluded conductor elements and the dofs they alone touch; refuses sheets touching held or
         excluded elements, gaps on sheet edges and one-sided terms on faces another condition holds; gaps beside
-        excluded elements unless model_check is overridden."""
+        excluded elements unless model_check is overridden; beside a BEM exterior (after system.constraints())
+        one-sided terms and sheets / excluded conductors that touch its faces."""
         if not self._layers:
             return None
         if self._surface is not None:
@@ -725,6 +775,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                              'share no dof numbering yet)')
         dofs = system.dofs
         window = system.window_elements
+        if self.bem_faces and self._layer_faces:
+            raise ValueError(f"{self._label()}: '{next(iter(self._layer_faces.values()))}' lies on an outer face "
+                             'beside a BEM exterior: every outer face is open space or an infinite image plane of it, '
+                             'neither takes a one-sided thin layer / impedance boundary (draw the sheet or conductor '
+                             'inside)')
         for face, name in self._layer_faces.items():
             if system.face_kinds[face] != 'natural' or system.external_field is not None:
                 raise ValueError(f"{self._label()}: '{name}' needs outer face {face} free, but magnetic insulation or "
@@ -759,6 +814,18 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             solved = np.zeros(n_dofs, dtype=bool)
             solved[element_dofs[dofs.element_position[np.flatnonzero(window & ~excluded)]].ravel()] = True
             inactive = ~solved
+        if self.bem_faces:
+            trace = np.zeros(dofs.n_dofs, dtype=bool)
+            trace[system.exterior_terms()[0]] = True
+            if split is not None and trace[split.origin].any():
+                raise ValueError(f'{self._label()}: a thin layer reaches a BEM exterior face, where its two sides '
+                                 'would take different potentials against one outside value: end it one element before '
+                                 'the face, or move the face out')
+            if excluded.any() and trace[dofs.element_dofs[dofs.element_position[np.flatnonzero(
+                    window & excluded)]]].any():
+                raise ValueError(f'{self._label()}: an impedance-boundary conductor touches a BEM exterior face: its '
+                                 'inside is not solved, so the open space has no field to join there. Keep one element '
+                                 'layer of air between them')
         self._surface = _SurfaceLayout(split, split_blocks(system.blocks, split), n_dofs, excluded, inactive)
         return self._surface
 
@@ -1031,9 +1098,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         terms on the split numbering), the fixed-dof elimination and the solid-conductor rows (g = int sigma phi / r
         dV, G = int sigma / r dA)."""
         system = self.system
+        constraints = system.constraints()   # first: it builds the BEM exterior the layout checks against
         surface = self._surface_layout()
         blocks = self._blocks
-        free, fixed, fixed_values = system.constraints()
+        free, fixed, fixed_values = constraints
         n_dofs = system.dofs.n_dofs
         excluded = np.zeros(self.domain.mesh.n_elements, dtype=bool)
         if surface is not None:
@@ -1111,6 +1179,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                     tangent[..., 1, 0] = tangent[..., 0, 1]
                 tangents.append(tangent)
             curl = assemble_curl_tangent(blocks, tangents, n_dofs).tocsr()
+            if system.exterior is not None:   # real, frequency-independent: kept with the curl matrix
+                curl = (curl + system.exterior.csr(system.exterior_terms()[0], n_dofs)).tocsr()
             if not self._axisymmetric:   # the A / r term anchors every axisymmetric region
                 # with the surface terms: a closed thin layer (a tube) is the only link of its inside to the outside
                 stiffness = curl
@@ -1219,6 +1289,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             bind_region(region, self.domain, solved, sigma_eddy, tensor.max(axis=1), tensor,
                         claims + [('another moving conductor', taken)], self.mirror_faces, label, warnings)
             taken |= region.mask
+            crossed = sorted(region.touched & self.bem_faces)
+            if crossed and not region.still:
+                raise ValueError(f"{label}: moving conductor '{region.name}' reaches the BEM exterior face(s) "
+                                 f"{', '.join(crossed)}: it would have to run on through the empty space outside. End "
+                                 'the window faces it crosses in magnetic insulation / symmetry planes (left out of '
+                                 'the exterior), or keep the conductor inside')
         self.runtime_warnings.extend(warning for warning in warnings if warning not in self.runtime_warnings)
         self._motion_parts = motion_terms(self.moving, blocks, mesh, sigma_eddy, tensor.max(axis=1),
                                           self._axisymmetric)
@@ -1246,6 +1322,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         loads = block_load(self._blocks, self._point_values(density), n_dofs)
         if system.infinite is not None and system.external_field is not None:
             loads = loads + system.background_terms()[1]   # the applied field (phase 0) in the reduced exterior
+        if system.exterior is not None:
+            incident = system.exterior_terms()[1]
+            if incident is not None:   # the applied field at infinity (phase 0), window dofs (sheet copies: none)
+                loads[:incident.size] += incident
         matrix, rhs = bordered_system(host.matrix_free, system.restrict_free(loads[host.free]) - host.lift,
                                       host.conductors, self.omega)
         self._bordered = matrix
@@ -1360,3 +1440,21 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                                  'of zero measure')
             xp.copyto(self._surface_density, xp.asarray(heat / safe, dtype=DTYPE))
         self._nodal_flux = system.nodal_flux_density(self._potential, None if split is None else split.dofs)
+        if system.exterior is not None:
+            quadratic, self._exterior_current = system.closed_exterior_outcome(self._potential)
+            self._exterior_energy = 0.25 * quadratic
+            self._warn_net_current(J_total)
+
+    def _warn_net_current(self, density) -> None:
+        """One warning when the drawn model carries a net current through a BEM exterior (it returns at return_distance,
+        which then sets part of the inductances and the energy). density: host complex J_total per element."""
+        net = abs(self._exterior_current)
+        if self._net_current_warned or net <= NET_CURRENT_TOLERANCE * float(np.abs(density) @ self._measure):
+            return
+        self._net_current_warned = True
+        self.runtime_warnings.append(
+            f'{self._label()}: the drawn currents, induced ones included, add up to {net:.4g} A (peak) and the model '
+            f'is open to infinity: this net current returns at return_distance = {self.return_distance:.4g} m. '
+            'Voltages, inductances and the energy depend on that distance through its logarithm (0.2 uH/m x ln of the '
+            'ratio). Draw the return conductor for values without it, or set return_distance to where the real return '
+            'runs; a passive bar with open ends is a solid coil of current 0')

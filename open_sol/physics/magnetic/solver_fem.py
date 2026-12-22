@@ -77,6 +77,7 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
     _probe_component = 'A'
     _element_field_names = ()    # ElementFields attributes (subclass)
     _rendered_materials = ()     # MaterialGrid arrays among the renderer fields (subclass)
+    bem_faces = frozenset()      # window faces of a BEM exterior (a subclass with set_bem_exterior sets them)
 
     def _label(self):
         return f"{self.type_label} '{self.name}'"
@@ -209,6 +210,37 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
             raise ValueError(f'{self._label()} {what}: mask has {mask.size} values, expected one per element '
                              f'({self.domain.mesh.n_elements})')
         return mask & self.system.window_elements
+
+    # --- BEM exterior (the subclasses with set_bem_exterior) ---
+    def _open_faces(self, faces) -> frozenset:
+        """The BEM exterior's window faces; ValueError for a model mirror plane among them."""
+        mirrors = sorted(set(faces) & set(self.mirror_faces))
+        if mirrors:
+            raise ValueError(f"{self._label()}: the BEM exterior faces {', '.join(mirrors)} are model mirror planes "
+                             '(open space must lie beyond them)')
+        return frozenset(faces)
+
+    def _exterior_edges(self) -> np.ndarray:
+        """Int64 mesh edges of the window on the BEM exterior faces."""
+        return np.concatenate([self.system.face_edges(face) for face in FACES if face in self.bem_faces])
+
+    def _edge_owners(self, edges) -> np.ndarray:
+        """Int64 window element of each window-edge mesh edge."""
+        pairs = self.domain.mesh.edge_elements[edges].astype(np.int64)
+        first = (pairs[:, 0] >= 0) & self.system.window_elements[np.maximum(pairs[:, 0], 0)]
+        return np.where(first, pairs[:, 0], pairs[:, 1])
+
+    def exterior_stress_faces(self) -> tuple | None:
+        """(mesh edges, mu0) of the BEM exterior for the Maxwell-stress totals (SurfaceFaces.set_gaps): a body on an
+        exterior face takes the stress of the air outside, B_n and H_t continuous; None without an exterior. ValueError
+        with a held region on one (its elements read B = 0, the field outside is not stored)."""
+        if not self.bem_faces:
+            return None
+        edges = self._exterior_edges()
+        if self.system.held_elements()[self._edge_owners(edges)].any():
+            raise ValueError(f'{self._label()}: a fixed potential region lies on a BEM exterior face, where the field '
+                             'just outside it is not known: keep one element layer of air there')
+        return edges, np.full(edges.size, MU0)
 
     def _coil_touched_faces(self, elements) -> set:
         """Outer faces with a window-edge mesh edge of one of the (host bool) coil elements."""
@@ -407,12 +439,9 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     def set_bem_exterior(self, faces, max_boundary_dofs=None) -> None:
         """Unbounded air beyond the window faces `faces` (planar): MagneticFEMSystem.set_bem_exterior. After
         set_mirror_faces; ValueError for a mirror plane among them."""
-        mirrors = sorted(set(faces) & set(self.mirror_faces))
-        if mirrors:
-            raise ValueError(f"{self._label()}: the BEM exterior faces {', '.join(mirrors)} are model mirror planes "
-                             '(open space must lie beyond them)')
+        opened = self._open_faces(faces)
         self.system.set_bem_exterior(faces, max_boundary_dofs)
-        self.bem_faces = frozenset(faces)
+        self.bem_faces = opened
         self._source_dirty = True
 
     def _warn_net_current(self, density) -> None:
@@ -430,28 +459,6 @@ class MagneticFEMPhysics(TriangleMagneticBase):
             'are right, but the field energy per metre of such a line has no finite value (it grows with the logarithm '
             'of the distance): the energy, flux linkages and inductances count the field out to 1 m distance. Draw the '
             'return conductor for absolute values')
-
-    def _exterior_edges(self) -> np.ndarray:
-        """Int64 mesh edges of the window on the BEM exterior faces."""
-        return np.concatenate([self.system.face_edges(face) for face in FACES if face in self.bem_faces])
-
-    def _edge_owners(self, edges) -> np.ndarray:
-        """Int64 window element of each window-edge mesh edge."""
-        pairs = self.domain.mesh.edge_elements[edges].astype(np.int64)
-        first = (pairs[:, 0] >= 0) & self.system.window_elements[np.maximum(pairs[:, 0], 0)]
-        return np.where(first, pairs[:, 0], pairs[:, 1])
-
-    def exterior_stress_faces(self) -> tuple | None:
-        """(mesh edges, mu0) of the BEM exterior for the Maxwell-stress totals (SurfaceFaces.set_gaps): a body on an
-        exterior face takes the stress of the air outside, B_n and H_t continuous; None without an exterior. ValueError
-        with a held region on one (its elements read B = 0, the field outside is not stored)."""
-        if not self.bem_faces:
-            return None
-        edges = self._exterior_edges()
-        if self.system.held_elements()[self._edge_owners(edges)].any():
-            raise ValueError(f'{self._label()}: a fixed potential region lies on a BEM exterior face, where the field '
-                             'just outside it is not known: keep one element layer of air there')
-        return edges, np.full(edges.size, MU0)
 
     def refuse_exterior_bodies(self) -> None:
         """ValueError when anything but air lies on a BEM exterior face: the force DENSITY of the Maxwell force

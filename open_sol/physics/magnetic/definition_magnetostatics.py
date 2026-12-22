@@ -203,7 +203,7 @@ _INSULATION_DESCRIPTION = (
     'a conductor and its return) or a distant boundary, but never a model mirror plane itself (double totals by hand '
     'for the odd half model; on another physics\' mirror plane the magnetic fields unfold odd). Axisymmetric: psi = '
     '0, so no net flux crosses an x_hi face (the return flux lies inside it); x_lo (the axis) is a validation error. '
-    'Anchors the solve. Beside a bem_exterior (magnetostatics) the face is an infinite plane, beyond which the odd '
+    'Anchors the solve. Beside a bem_exterior the face is an infinite plane, beyond which the odd '
     'image of the drawing lies.')
 _SYMMETRY_DESCRIPTION = (
     'dA/dn = 0 (Neumann) on the selected outer faces, which become model mirror planes: no tangential flux, field '
@@ -217,7 +217,7 @@ _SYMMETRY_DESCRIPTION = (
     'domains, parity sectors. Does not anchor: with '
     'symmetry on all four faces add an external_field or fixed_potential. Axisymmetric: refused on x_lo (the axis) '
     'and x_hi (the cylinder r = r_max has no mirror image). Beside a bem_exterior '
-    '(magnetostatics) the outside is imaged too, and A counts from infinity without another anchor.')
+    'the outside is imaged too, and A counts from infinity without another anchor.')
 _EXTERNAL_FIELD_DESCRIPTION = (
     "Uniform applied flux density (B_x, B_y), selection 'all' only, one per physics: the outermost window cells are "
     'held at the external potential (planar A = B_x y - B_y x; axisymmetric psi = B_y r^2 / 2; both exact for a '
@@ -236,7 +236,8 @@ _FIXED_POTENTIAL_DESCRIPTION = (
     'Holds the vector potential on the selected cells for the whole run (they leave the solve; B and H read 0 there). '
     'One held value excludes all flux (a perfect diamagnet or superconductor); regions held at A_1 and A_2 carry the '
     'flux (A_1 - A_2) per m of depth between them (planar). Triangle mesh: held on the element nodes (axisymmetric as '
-    'psi / r). Anchors the solve. With a bem_exterior the held value sets the level of A (else counted from infinity).')
+    'psi / r). Anchors the solve. With a bem_exterior the held value sets the level of A (else counted from infinity; '
+    'magnetic_fields_ac: from return_distance, always).')
 _CURRENT_SOURCE_DESCRIPTION = (
     'Applied current density on the selected cells, added to field J_applied (sources and coils add; the coupled slot '
     'current_density, field J_coupled, is separate): planar J_z (> 0 along +z: B circles counter-clockwise), '

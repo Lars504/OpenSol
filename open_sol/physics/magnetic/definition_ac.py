@@ -47,6 +47,7 @@ from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CU
                                         validate_magnetic_common)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
                         NEGATIVE_LOSS_CONSEQUENCE, OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .bem_exterior import BEM_EXTERIOR_AC_2D, enabled_exterior, exterior_build_time, exterior_solve_text
 from .body_force import magnetic_force_feature
 from .infinite_elements import INFINITE_ELEMENTS_2D_TRIANGLES, INFINITE_ELEMENTS_FEATURE
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_mesh_axes
@@ -131,8 +132,9 @@ DISPLACEMENT_PARAM = Param(
          'near dimensional resonance; inside such a body the wave is resolved: gamma^2 = j omega mu (sigma_dc + j '
          'omega eps0 eps_dc)). 2D (both meshes): exact within the 2D model, in every eddy-carrying cell / element, '
          'insulators (vacuum eps_dc = 1) included, so the solve is the full 2D wave equation inside the closed window '
-         '(reflecting outer faces: box resonances, nothing radiates); stranded coils, laminated cores, held regions '
-         'and the infinite-element layer carry none (eps_dc must stay 1 in that layer). 3D: only where sigma_dc > 0 '
+         '(reflecting outer faces: box resonances, nothing radiates; not with a bem_exterior); stranded '
+         'coils, laminated cores, held regions and the infinite-element layer carry none '
+         '(eps_dc must stay 1 in that layer). 3D: only where sigma_dc > 0 '
          '(per axis; not in windings or laminated cores): in insulators the vector potential is fixed only by the '
          'gauge regularisation, and -omega^2 eps0 there would make the operator the full-wave curl-curl, singular on '
          'gradients near omega^2 eps0 = alpha; vacuum displacement in insulators is ignored and eps_dc != 1 on an '
@@ -232,8 +234,9 @@ _THIN_LAYER_DESCRIPTION = (
     'tangential flux mu0 mu_r d H_t. On an outer face the sheet is one-sided with backing behind it: insulation (A = 0 '
     'behind, a conducting wall) or symmetry (H_t = 0 behind, the sheet is the half of one twice as thick on a mirror '
     'plane); the face must have no other condition. The material drawn under the line is not reduced by d. A sheet '
-    'may not touch fixed_potential regions, impedance_boundary conductors or coils; open sheet ends close on the '
-    'single-valued nodes (a crack tip). Result table [feature, loss, energy] (time averages, W/m and J/m planar, W '
+    'may not touch fixed_potential regions, impedance_boundary conductors, coils or a bem_exterior face; '
+    'open sheet ends close on the single-valued nodes (a crack tip). Result table [feature, loss, energy] (time '
+    'averages, W/m and J/m planar, W '
     'and J axisymmetric rings) and scalar <feature>_loss; the sheet loss is not in eddy_loss; magnetic_heat_induction '
     'puts it half into the elements on each side of the sheet (an outer-face sheet: the element beside it). Field '
     'plots show the window side of the doubled nodes.')
@@ -246,7 +249,8 @@ _IMPEDANCE_DESCRIPTION = (
     '|H_t|^2 / (2 sigma delta) (a planar sheet in a uniform tangential field) and energy delta |H_t|^2 mu0 mu_r / 8; '
     'result table [feature, loss, energy] and scalar <feature>_loss (not in eddy_loss; magnetic_heat_induction puts it '
     'into the conductor elements along the outline, its skin, or on an outer face into the element beside it). The '
-    'conductor may not overlap fixed_potential regions, coils or a thin_layer, nor have a thin_gap on its outline '
+    'conductor may not overlap fixed_potential regions, coils or a thin_layer, nor touch a bem_exterior '
+    'face, nor have a thin_gap on its outline '
     "(the gap runs with a warning with solver_defaults.model_check 'warning': no reliable force on its faces).")
 _PROBE_DESCRIPTION = ('|A| (planar A_z, axisymmetric A_phi) [T m] of the cell containing the point, one sample per '
                       'solve plus one at the end of the run.')
@@ -254,7 +258,10 @@ _SLOT_DOCS = ('A/m^2', 'J_z (axisymmetric J_phi; field J_coupled), a real amplit
                        'current_source and coil features; each transfer replaces it.')
 _SCALARS_HELP = (
     'Totals of the model unfolded over its mirror planes (a symmetry face: x 2 per plane; coils reaching a plane join '
-    'their image). energy: time-averaged magnetic energy (1/4) Re(A^H K A) of the free cells; eddy_loss: '
+    'their image). energy: time-averaged magnetic energy (1/4) Re(A^H K A) of the free cells (with a bem_exterior plus '
+    'the energy outside the window, out to return_distance; of the scattered field there beside an external_field); '
+    'exterior_current_re / _im (with a bem_exterior): the net current [A, peak] of the model with all its images, '
+    'which returns at return_distance (0 beside an insulation plane); eddy_loss: '
     'time-averaged ohmic loss, the integral of q_eddy = sigma_dc |E|^2 / 2 over the conducting cells (stranded coils '
     'excluded); magnetic_loss: (omega / 2) Im(A^H K A), the mu_dc_loss dissipation (the integral of q_magnetic only '
     'approximately at material interfaces); planar per m (J/m, W/m), axisymmetric whole rings (J, W); per enabled '
@@ -273,8 +280,9 @@ _PHYSICS_DESCRIPTION = (
     'as in magnetostatics (setting geometry). B from the complex face fluxes; J_conduction = sigma_dc E, E = -j omega '
     'A (+ v of solid conductors); q_eddy, q_magnetic and w_mag are time averages. Setting displacement_current: '
     'sigma_dc + j omega eps0 eps_dc in the eddy term (J_total includes the displacement current). Outer faces '
-    'default to magnetic insulation. No remanence (a permanent magnet is static: magnetostatics). Tensor mesh: one '
-    'complex host SuperLU factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries '
+    'default to magnetic insulation; open space beyond them: bem_exterior (planar triangle meshes, no air mesh) or '
+    'infinite_elements (triangle meshes). No remanence (a permanent magnet is static: magnetostatics). Tensor mesh: '
+    'one complex host SuperLU factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries '
     'GMRES preconditioned with the old factor. A time-dependent study re-solves only when a material, a source or a '
     'held value changed. '
     'Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local B ellipse, '
@@ -825,12 +833,15 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     built_items += displacement_memory_items(settings_values, elements, 1)
     built_items += moving_memory_items(context.physics_spec, mesh, order, is_axisymmetric(settings_values), False)
     cudss = _cudss_items(context, unknowns, entries, symmetric=not moving)
+    exterior = exterior_solve_text(context.physics_spec)
     method = _harmonic_method(settings_values, context, (dofs, 'mesh nodes' + (' and edges' if order == 2 else '')),
                               _circuit_rows(context.physics_spec),
                               {'assembled': [label for label, _ in built_items],
                                'factor': [label for label, _ in factor_items] + cudss.pop('factor'),
                                'solve': cudss.pop('solve'), 'fields': [shown_item[0]]}, triangles=True,
                               symmetric=not moving)
+    if exterior:   # in the set-up box: finalize builds the block
+        method = replace(method, set_up=method.set_up + exterior)
     return MemoryEstimate.from_items(((f'element fields ({_N_FIELDS} x float32)',
                                        _N_FIELDS * FLOAT32_BYTES * elements),),
                                      host_items=factor_items + built_items + (shown_item,), methods=(method,),
@@ -1012,8 +1023,8 @@ _FEM_UPDATE_NUMPY_CALLS = 250
 
 def _build_time_estimate(settings_values, mesh, context, shapes):
     """Triangles: the dof maps of the full mesh and the window and the first operator of finalize (complex curl, real
-    eddy mass, complex with displacement_current); the tensor window builds its operator in the study
-    (_time_estimate)."""
+    eddy mass, complex with displacement_current), a bem_exterior's block; the tensor window builds its operator in the
+    study (_time_estimate)."""
     if mesh.kind != TRIANGLE_MESH:
         return te.TimeEstimate()
     order = element_order(settings_values)
@@ -1023,13 +1034,14 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
     term = dict(elements=elements, dofs=dofs, order=order, degree=PLANAR_DEGREES[order] + int(axisymmetric), pml=False,
                 axisymmetric=axisymmetric)
     maps = 2.0 * dof_map_bytes(elements * (6 if order == 2 else 3), order)
-    return te.TimeEstimate((
+    window = te.TimeEstimate((
         te.TimeItem('triangle dof maps', 'build', 1.0, 'exact', (te.HostStream(maps), numpy_calls(30))),
         te.TimeItem('curl matrix assembly', 'build', 1.0, 'exact',
                     element_term_ops(kind='stiffness', value_bytes=COMPLEX128_BYTES, **term)),
         te.TimeItem('eddy-current mass assembly', 'build', 1.0, 'exact',   # complex admittivity: displacement current
                     element_term_ops(kind='mass', value_bytes=(COMPLEX128_BYTES if settings_values.get(
                         DISPLACEMENT_SETTING) else FLOAT64_BYTES), **term))))
+    return te.combine((window, exterior_build_time(settings_values, mesh, context, shapes, complex_operator=True)))
 
 
 def displacement_scalar_names(settings_values) -> tuple:
@@ -1047,9 +1059,12 @@ def displacement_memory_items(settings_values, items, components) -> tuple:
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current), then <coil>_<key> per enabled
-    coil, <feature>_loss per enabled thin_layer / impedance_boundary feature, <feature>_loss per core_loss."""
+    """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current, exterior_current_re / _im with a
+    bem_exterior), then <coil>_<key> per enabled coil, <feature>_loss per enabled thin_layer /
+    impedance_boundary feature, <feature>_loss per core_loss."""
     names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values)]
+    if enabled_exterior(physics_spec):
+        names += ['exterior_current_re', 'exterior_current_im']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)
@@ -1066,6 +1081,7 @@ _FEATURES = (
     # tensor AC operator (ac_operator) does not read the stretched geometry (MagneticACPhysics.set_infinite_elements)
     *(INFINITE_ELEMENTS_2D_TRIANGLES if name == INFINITE_ELEMENTS_FEATURE else _DC_FEATURES_BY_NAME[name]
       for name in _SHARED_FEATURE_NAMES),
+    BEM_EXTERIOR_AC_2D,   # its own copy: closed at return_distance
     _DC_FEATURES_BY_NAME[PERIODIC_FEATURE],
     FeatureType('current_source', 'Current density', 'domain_condition', 'domain',
                 params=(Param('density', 'float', 1e6, label='Current density amplitude', unit='A/m^2',

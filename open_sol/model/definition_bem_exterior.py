@@ -23,6 +23,7 @@ BEM_EXTERIOR_SUMMARY = (
     'leaves the drawn window as if the space continued forever.')
 _DOF_LIMIT = 50_000
 _FACE_AREA = math.sqrt(3.0) / 4.0   # x h^2: an equilateral face of edge h
+_COMPLEX_CSR_BYTES = 40              # B per block entry above float64: the five kept CSR copies' values as complex128
 _AXIS_FACE = 'x_lo'   # axisymmetric (r, z): the axis r = 0, no surface (neither an exterior face nor an image plane)
 
 MAX_BOUNDARY_PARAM = Param(
@@ -108,27 +109,32 @@ def exterior_sizes(faces, planes, mesh, order) -> tuple:
     return panels, panels, n_sets
 
 
-def exterior_memory(faces, planes, mesh, order=2) -> MemoryEstimate:
+def exterior_memory(faces, planes, mesh, order=2, complex_operator=False) -> MemoryEstimate:
     """Host: the build peak (dense single layer, double layer / Schur rows, the hypersingular block, its transient
     Z^T Z), the kept unit block, and the block in the FEM operator (CSR terms, slot maps, factor fill); sizes guessed
-    from the window extent and the largest element size (exterior_sizes)."""
+    from the window extent and the largest element size (exterior_sizes). complex_operator: the real block sits in a
+    complex128 matrix and factor (time-harmonic types; uncalibrated)."""
     panels, dofs, _ = exterior_sizes(faces, planes, mesh, order)
+    operator = factor_fill_bytes(dofs)
+    if complex_operator:   # the values of the copies and of the n^2 / 2 factor entries double
+        operator += int((_COMPLEX_CSR_BYTES + 0.5 * FLOAT64_BYTES) * dofs * dofs)
     return MemoryEstimate.from_items(host_items=(
         ('BEM exterior build peak (single layer, Schur rows, hypersingular block; float64)',
          exterior_bytes(panels, dofs)),
         ('BEM exterior unit Steklov block (float64 n^2)', int(FLOAT64_BYTES * dofs * dofs)),
-        ('BEM exterior block in the operator (CSR terms, slot maps, factor fill)', factor_fill_bytes(dofs))))
+        ('BEM exterior block in the operator (CSR terms, slot maps, factor fill)', operator)))
 
 
-def exterior_time(faces, planes, mesh, order, ring=False, elliptic_parts=None):
+def exterior_time(faces, planes, mesh, order, ring=False, elliptic_parts=None, complex_operator=False):
     """TimeEstimate of the build: the pair integrals (single / double layer, curl products over every image set), the
     dense Cholesky and Schur products, and the block's fill in the first factorisation (n^3 / 3); sizes guessed as
     exterior_memory. ring: axisymmetric ring panels, their complete elliptic integrals
-    (bem_coupling.exterior_ring_functions) priced by elliptic_parts(evaluations) and the cosine Galerkin pass."""
+    (bem_coupling.exterior_ring_functions) priced by elliptic_parts(evaluations) and the cosine Galerkin pass.
+    complex_operator: the block's fill factorised in complex128 (4 x the real flops)."""
     panels, dofs, n_sets = exterior_sizes(faces, planes, mesh, order)
     if not panels:
         return te.TimeEstimate(not_estimated=('BEM exterior (no window extent or element size)',))
-    flops = exterior_flops(panels, dofs, n_sets) + dofs ** 3 / 3.0
+    flops = exterior_flops(panels, dofs, n_sets) + (4.0 if complex_operator else 1.0) * dofs ** 3 / 3.0
     elliptic = elliptic_parts(exterior_ring_functions(panels, n_sets)) if ring else ()
     return te.TimeEstimate((te.TimeItem('BEM exterior: pair integrals, dense Cholesky and Schur block', 'build', 1.0,
                                         'exact', (te.HostStream(exterior_pair_bytes(panels, n_sets, ring)),

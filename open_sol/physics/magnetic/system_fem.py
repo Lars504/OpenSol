@@ -17,10 +17,19 @@ Steklov block (set_bem_exterior). Host float64 numpy, scipy inside functions."""
 # Level: a neutral block has the constants in its kernel. Unless a held region fixes A, one trace dof is pinned during
 # the solve and the far constant A_inf = e . (A - g) - mu0 I rho (rho = ExteriorBlock.robin) subtracted afterwards, so
 # A counts from 0 at 1 m distance (no net current: from 0 at infinity). The coil matrix always counts from there.
+# Closed exterior (return_distance R; the AC type, whose net current follows from the solve): the far potential vanishes
+# at R, e . (A - g) - mu0 I rho_R = 0 with rho_R = rho + N ln(R / 1 m) / 2 pi, so the current returns there. With I
+# eliminated the outside is D' = D + e e^T / rho_R in place of D: symmetric, positive definite for R outside the
+# unfolded window (its circumradius bounds the logarithmic capacity), no load, pin or level shift, and
+# I = e . (A - g) / (mu0 rho_R). R = 1 m is the level above; R -> infinity suppresses the net current. Outside energy
+# c (A - g) . D' (A - g) / 2, out to R. A held region counts its value from the return and may carry net current. The
+# applied g is 0 on the window's centre (or the plane): a passive conductor sees E = -j omega A, so its level counts.
 # Applied field B0 at infinity: g = B_x (y - c_y) - B_y (x - c_x) is harmonic, the outside carries A - g and the load
 # gains c (D g + int dg/dn v ds); no window face is held.
 # Outside energy (stored_energy, the drawn share beside image planes): c ((A - g) . D (A - g) + (mu0 I)^2 rho) / 2, of
 # the scattered field A - g and with a net current out to r = 1 m; then W_total = flux linkage x I / 2 holds exactly.
+from dataclasses import replace
+
 import numpy as np
 
 from ...core.backend import array_module, sparse_module, to_host
@@ -84,6 +93,7 @@ class MagneticFEMSystem:
         self._window_index = np.searchsorted(self.full.global_ids, self.dofs.global_ids)   # dofs -> full numbering
         self.exterior = None          # fem.bem_coupling.ExteriorBlock of open space beyond window faces, or None
         self._exterior_setup = None   # (faces, max_boundary_dofs) of set_bem_exterior
+        self._return_distance = None  # [m] of a closed exterior (set_bem_exterior), None: the net-current load
         self._exterior_positions = None   # window dof of every trace dof of the block
         self._incident = None         # (applied potential g on the trace dofs, its load (n_dofs,)), None without
         self._pin = None              # trace dof held during a solve whose level nothing else fixes
@@ -164,13 +174,15 @@ class MagneticFEMSystem:
         self._background = None
         self.operator_dirty = True
 
-    def set_bem_exterior(self, faces, max_boundary_dofs=None) -> None:
+    def set_bem_exterior(self, faces, max_boundary_dofs=None, return_distance=None) -> None:
         """Unbounded air beyond the window faces `faces` (planar only; module header): the dense Steklov block of
         fem.bem_coupling at coefficient 1 / mu0 on their dofs, built at the next assembly (refused above
         max_boundary_dofs dofs, None: bem_coupling.MAX_BOUNDARY_DOFS, or the free host memory) and kept while the
         other faces keep their kind. Those are infinite planes by images, one per axis at most: A = 0 odd (-1), symmetry
         even (+1). An external field applies at infinity. Once per system; not beside infinite elements or a periodic /
-        sector condition; the faces take no other condition."""
+        sector condition; the faces take no other condition. return_distance [m]: the closed exterior (module header:
+        A = 0 at that distance, the net current an outcome of the solve; magnetic_fields_ac), None: solve()'s load of
+        the prescribed net current, A counted from 1 m."""
         from ...fem.bem_coupling import MAX_BOUNDARY_DOFS
         if self.axisymmetric:
             raise ValueError(f'{self.label()}: a BEM exterior needs planar geometry: the axisymmetric A_phi obeys no '
@@ -196,6 +208,9 @@ class MagneticFEMSystem:
         limit = MAX_BOUNDARY_DOFS if max_boundary_dofs is None else int(max_boundary_dofs)
         if limit < 1:
             raise ValueError(f'{self.label()}: max_boundary_dofs must be >= 1, got {max_boundary_dofs!r}')
+        if return_distance is not None and not (np.isfinite(return_distance) and return_distance > 0.0):
+            raise ValueError(f'{self.label()}: return_distance must be finite and > 0 m, got {return_distance!r}')
+        self._return_distance = None if return_distance is None else float(return_distance)
         self._exterior_setup = (faces, limit)
         for face in faces:
             self.face_kinds[face] = 'exterior'
@@ -480,12 +495,57 @@ class MagneticFEMSystem:
         if self.exterior is None or self.exterior.planes != planes:
             surface = exterior_surface(self.mesh, self.order, {face: self.face_edges(face) for face in faces}, planes,
                                        label=label)
-            self.exterior = exterior_block(surface, 1.0 / MU0, max_boundary_dofs=limit, label=label)
+            self.exterior = self._closed_exterior(exterior_block(surface, 1.0 / MU0, max_boundary_dofs=limit,
+                                                                 label=label), label)
             positions = np.searchsorted(self._window_index, self.exterior.full_ids)
             if positions.max() >= self.dofs.n_dofs or (self._window_index[positions] != self.exterior.full_ids).any():
                 raise RuntimeError(f'{label}: a trace dof lies outside the window dof map')
             self._exterior_positions = positions
         self._incident = None if self.external_field is None else self._exterior_incident(dict(planes))
+
+    def _closed_exterior(self, block, label):
+        """With a return_distance R the closed form D + e e^T / rho_R of a neutral block (module header): positive
+        definite, `robin` rho_R (R outside the circle about the unfolded window: rho_R > 0), equilibrium e kept; else
+        the block itself."""
+        distance = self._return_distance
+        if distance is None or not block.neutral:
+            return block
+        x0, y0, x1, y1 = (float(value) for value in self.mesh.window[:4])
+        sizes = [x1 - x0, y1 - y0]
+        for face, _ in block.planes:   # neutral: symmetry planes, each doubles the window
+            sizes['xy'.index(face[0])] *= 2.0
+        radius = 0.5 * float(np.hypot(*sizes))
+        if not distance > radius:
+            raise ValueError(f'{label}: return_distance {distance:.4g} m lies inside the model: a net current can '
+                             f'return only outside the circle about the window (radius {radius:.4g} m, the mirror '
+                             'images included). Raise return_distance')
+        robin = block.robin + 2 ** len(block.planes) * float(np.log(distance)) / (2.0 * np.pi)
+        if not robin > 0.0:
+            raise RuntimeError(f'{label}: the return impedance rho = {robin:.3g} is not positive')
+        unit = np.outer(block.equilibrium, block.equilibrium)
+        unit /= robin
+        unit += block.unit
+        return replace(block, unit=unit, anchors=True, neutral=False, row_sums=None, robin=robin)
+
+    def exterior_terms(self) -> tuple:
+        """(window dof of every trace dof of `exterior`, the applied field's load (n_dofs,) or None without one) of the
+        constrained system, for an owner that assembles its own operator (magnetic_fields_ac)."""
+        if self.exterior is None or self.operator_dirty:
+            raise RuntimeError(f'{self.label()}: the BEM exterior terms need constraints() first')
+        return self._exterior_positions, None if self._incident is None else self._incident[1]
+
+    def closed_exterior_outcome(self, potential) -> tuple:
+        """(c Re (A - g)^H D' (A - g) [J/m], net current [A] of the drawn window (complex; 0 with an insulation plane,
+        whose image returns it)) of window dof values with a closed exterior (module header). Mean outside energy of a
+        peak phasor: a quarter of the first."""
+        block = self.exterior
+        trace = potential[self._exterior_positions]
+        if self._incident is not None:
+            trace = trace - self._incident[0]
+        # two real products: a complex vector would cast the dense real block to complex
+        quadratic = block.coefficient * sum(float(part @ (block.unit @ part)) for part in (trace.real, trace.imag))
+        current = 0j if block.equilibrium is None else complex(block.equilibrium @ trace) / (MU0 * block.robin)
+        return quadratic, current
 
     def _exterior_incident(self, planes) -> tuple:
         """(g on the trace dofs, load (n_dofs,)) of the applied field at infinity (module header); planes {face: sign of
@@ -495,7 +555,9 @@ class MagneticFEMSystem:
         B_x, B_y = self.external_field
         check_external_field(planes, (B_x, B_y), 'vector_2d', f'{self.label()} BEM exterior')
         x0, y0, x1, y1 = (float(value) for value in self.mesh.window[:4])
-        self.external_origin = tuple(reference_point(planes, ((x0, x1), (y0, y1)), (x0, y0)))
+        # closed exterior: the applied field returns alike on every side, A = 0 on the window's centre
+        origin = (x0, y0) if self._return_distance is None else (0.5 * (x0 + x1), 0.5 * (y0 + y1))
+        self.external_origin = tuple(reference_point(planes, ((x0, x1), (y0, y1)), origin))
         block, positions = self.exterior, self._exterior_positions
         points = self.dofs.dof_points()[positions]
         incident = B_x * (points[:, 1] - self.external_origin[1]) - B_y * (points[:, 0] - self.external_origin[0])

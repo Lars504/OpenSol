@@ -2,8 +2,9 @@
 axisymmetric skin annulus against their continuous closed forms (sinh / modified Bessel), the current-driven solid strip
 against a fine finite-volume reference plus the circuit-row and Poynting identities, the lossy-dielectric slab of
 displacement_current (sinh with the complex propagation constant, P1 and P2) and its strip's complex Poynting identity.
-The magnetic loss of mu_dc_loss: a lossy core in a held uniform field and a conducting slab of complex mu. cpu backend,
-Automatic host SuperLU. Registered by definition_ac."""
+The magnetic loss of mu_dc_loss: a lossy core in a held uniform field and a conducting slab of complex mu. Open space by
+boundary elements: a voltage-driven bar whose net current returns at return_distance, a bar in an applied field. cpu
+backend, Automatic host SuperLU. Registered by definition_ac."""
 import math
 
 import numpy as np
@@ -33,17 +34,17 @@ _GAUSS_INTERVALS = 2000            # composite Gauss-Legendre intervals of the a
 
 # ---- specs ----
 def _ac_fem_model(title, features, materials, geometry, frequency, derived_values=(), axisymmetric=False,
-                  extra_settings=None):
+                  extra_settings=None, size=(_LENGTH, _WIDTH), element=_ELEMENT):
     """Stationary magnetic_fields_ac-only model (P2 unless extra_settings say otherwise) on a uniform 'triangles' mesh,
     cpu backend."""
     settings = {'frequency': frequency, 'discretization': 'quadratic', **(extra_settings or {})}
     if axisymmetric:
         settings['geometry'] = 'axisymmetric'
     return ModelSpec(
-        title=title, domain=DomainSpec(size_x=_LENGTH, size_y=_WIDTH), geometry=list(geometry),
+        title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=list(geometry),
         materials=list(materials),
         physics=[PhysicsSpec(_MAGNETIC, MAGNETIC_AC_TYPE_NAME, settings=settings, features=list(features))],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
         derived_values=list(derived_values))
 
@@ -436,6 +437,79 @@ def _check_magnetic_loss(results_by_name):
     return checks.result(gamma_per_m=[float(gamma.real), float(gamma.imag)])
 
 
+# ---- open space by boundary elements ----
+_OPEN_FREQUENCY = 50.0                  # Hz: skin depth 9.3 mm, the bars carry a uniform current to ~1e-7
+_OPEN_SIDE = 0.4e-3                     # m, the square copper bars
+_OPEN_ELEMENT = 1e-4                    # m
+_OPEN_WINDOW = (0.4e-3, 1.0e-3)         # m, the driven bar's window (x_lo a symmetry plane through its centre)
+_OPEN_BAR_Y = (0.2e-3, 0.6e-3)          # m, off the window's mid height
+_OPEN_VOLTAGE = 0.1                     # V/m
+_OPEN_RETURN = 0.25                     # m, return_distance (not 1 m: the logarithm shows)
+_OPEN_APPLIED = (0.03, -0.04)           # T, uniform field at infinity
+_OPEN_SQUARE_GMD = 0.447049             # self geometric mean distance / side of a uniform square
+_OPEN_TOLERANCES = {'resistance': 1e-5, 'inductance': 1e-3, 'induced': 1e-4}   # relative, uncalibrated
+_OPEN_ROUND_OFF = 1e-9                  # identities of the solve (float64), uncalibrated
+
+
+def _bem_exterior_specs():
+    """'driven': the right half of a voltage-driven solid square bar on a symmetry plane, whose net current is an
+    outcome and returns at _OPEN_RETURN; 'applied': a solid bar of current 0 filling the whole open window in a field at
+    infinity."""
+    title = 'Self-test: BEM exterior on triangles (magnetic_fields_ac)'
+    copper = {'sigma_dc': _COPPER}
+    currents = [_scalar_value(f'I_{part}', f'{_MAGNETIC}_exterior_current_{part}') for part in ('re', 'im')]
+    side = _OPEN_SIDE
+    return {
+        'driven': _ac_fem_model(
+            title, [FeatureSpec('mirror', 'symmetry', ['x_lo']),
+                    FeatureSpec('open', 'bem_exterior', [], {'return_distance': _OPEN_RETURN}),
+                    FeatureSpec('bar', 'coil', ['bar'], {'conductor': 'solid', 'drive': 'voltage',
+                                                         'voltage': _OPEN_VOLTAGE})],
+            [MaterialSpec('copper', properties=copper, selection=['bar'])],
+            [GeometrySpec('bar', 'rectangle', {'x0': 0.0, 'y0': _OPEN_BAR_Y[0], 'x1': 0.5 * side,
+                                               'y1': _OPEN_BAR_Y[1]})],
+            _OPEN_FREQUENCY, [*_scalar_values(), *currents], size=_OPEN_WINDOW, element=_OPEN_ELEMENT),
+        'applied': _ac_fem_model(
+            title, [FeatureSpec('open', 'bem_exterior', []),
+                    FeatureSpec('field', 'external_field', ['all'],
+                                {'B_x': _OPEN_APPLIED[0], 'B_y': _OPEN_APPLIED[1]}),
+                    FeatureSpec('bar', 'coil', ['bar'], {'conductor': 'solid', 'current': 0.0})],
+            [MaterialSpec('copper', properties=copper, selection=['bar'])],
+            [GeometrySpec('bar', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': side, 'y1': side})],
+            _OPEN_FREQUENCY, [*_scalar_values(), *currents], size=(side, side), element=_OPEN_ELEMENT)}
+
+
+def _check_bem_exterior(results_by_name):
+    """driven: R = 1 / (sigma s^2) and L = mu0 / (2 pi) ln(R_return / GMD) of the whole bar, the exterior's net current
+    = the coil current, V I* / 2 = eddy_loss + 2 j omega energy (the energy outside included); applied: eddy_loss =
+    sigma omega^2 B0^2 s^4 / 24 (B uniform, zero net current), exterior current 0 (/ the half bar's eddy current
+    sigma omega B0 s^3 / 8)."""
+    checks = SubChecks()
+    omega = 2.0 * math.pi * _OPEN_FREQUENCY
+    driven = results_by_name['driven']
+    row = driven.result(_MAGNETIC, 'bar')
+    checks.add_relative('resistance', row['resistance'], 1.0 / (_COPPER * _OPEN_SIDE ** 2),
+                        _OPEN_TOLERANCES['resistance'])
+    checks.add_relative('inductance', row['inductance'],
+                        MU0 / (2.0 * math.pi) * math.log(_OPEN_RETURN / (_OPEN_SQUARE_GMD * _OPEN_SIDE)),
+                        _OPEN_TOLERANCES['inductance'])
+    current = complex(row['current_re'], row['current_im'])
+    voltage = complex(row['voltage_re'], row['voltage_im'])
+    outside = complex(_derived_value(driven, 'I_re'), _derived_value(driven, 'I_im'))
+    checks.add_error('net_current', abs(outside - current) / abs(current), _OPEN_ROUND_OFF)
+    power = 0.5 * voltage * current.conjugate()
+    checks.add_relative('active_power', _derived_value(driven, 'P'), power.real, _OPEN_ROUND_OFF)
+    checks.add_relative('reactive_power', 2.0 * omega * _derived_value(driven, 'W'), power.imag, 1e2 * _OPEN_ROUND_OFF)
+    applied = results_by_name['applied']
+    field = math.hypot(*_OPEN_APPLIED)
+    checks.add_relative('induced_loss', _derived_value(applied, 'P'),
+                        _COPPER * (omega * field * _OPEN_SIDE ** 2) ** 2 / 24.0, _OPEN_TOLERANCES['induced'])
+    outside = complex(_derived_value(applied, 'I_re'), _derived_value(applied, 'I_im'))
+    checks.add_error('zero_net_current', abs(outside) / (_COPPER * omega * field * _OPEN_SIDE ** 3 / 8.0),
+                     1e3 * _OPEN_ROUND_OFF)
+    return checks.result()
+
+
 # ---- cases ----
 _LAYOUT_TEXT = (f'P2 on uniform {_ELEMENT * 1e6:g} um triangles of a {_LENGTH * 1e3:g} x {_WIDTH * 1e3:g} mm window '
                 '(symmetry y faces: 1D in x / r), copper sigma_dc 5.8e7 S/m, cpu backend, one host SuperLU solve')
@@ -519,4 +593,18 @@ AC_FEM_SELFTEST_CASES = (
                      f'the y mirror images), relative {_LOSS_SLAB_TOLERANCE:g} (P2 discretisation error). error = '
                      'the largest error over its tolerance; tolerance 1.'),
         specs=_magnetic_loss_specs, check=_check_magnetic_loss),
+    SelfTestCase(
+        name='magnet_ac_fem_bem_exterior',
+        label='Magnetic fields AC on triangles: open space by boundary elements',
+        description=(f'bem_exterior on ~30 - 100 P2 triangles per run, f = {_OPEN_FREQUENCY:g} Hz, cpu backend, host '
+                     f'SuperLU. Driven: the right half of a {_OPEN_SIDE * 1e3:g} mm square solid copper bar on a '
+                     f'symmetry plane at {_OPEN_VOLTAGE:g} V/m, open faces 0.2 - 0.4 mm away: its net current is an '
+                     f'outcome of the solve and returns at return_distance {_OPEN_RETURN:g} m, so R = 1 / (sigma s^2) '
+                     f"({_OPEN_TOLERANCES['resistance']:g}), L = mu0 / (2 pi) ln(return_distance / (0.447049 s)) "
+                     f"({_OPEN_TOLERANCES['inductance']:g}), exterior_current = the coil current and V I* / 2 = "
+                     'eddy_loss + 2 j omega energy with the energy outside to round-off. Applied: a solid bar of '
+                     f'current 0 filling the whole open window in B0 = {math.hypot(*_OPEN_APPLIED):g} T at infinity: '
+                     f"eddy_loss = sigma omega^2 B0^2 s^4 / 24 ({_OPEN_TOLERANCES['induced']:g}) and no net current "
+                     'outside. Tolerances uncalibrated.'),
+        specs=_bem_exterior_specs, check=_check_bem_exterior),
 )

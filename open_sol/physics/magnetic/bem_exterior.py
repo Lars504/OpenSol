@@ -1,7 +1,10 @@
-"""The 'bem_exterior' features of magnetostatics (planar, triangles: BEM_EXTERIOR_2D) and magnetostatics_3d (tetrahedra:
-BEM_EXTERIOR_3D): open space (air) beyond the selected window faces without an air mesh, by the FEM-BEM exterior of
-fem.bem_coupling (solver side set_bem_exterior of MagneticFEMPhysics / MagneticFEMPhysics3D), over the shared parts of
+"""The 'bem_exterior' features of magnetostatics (planar, triangles: BEM_EXTERIOR_2D), magnetic_fields_ac (the same,
+closed at a return distance: BEM_EXTERIOR_AC_2D) and magnetostatics_3d (tetrahedra: BEM_EXTERIOR_3D): open space (air)
+beyond the selected window faces without an air mesh, by the FEM-BEM exterior of fem.bem_coupling (solver side
+set_bem_exterior of MagneticFEMPhysics / MagneticACFEMPhysics / MagneticFEMPhysics3D), over the shared parts of
 model.definition_bem_exterior: texts, application, face rules and estimates. Imports no cupy at module level."""
+import math
+
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import MemoryEstimate
@@ -10,8 +13,9 @@ from ...model.definition_bem_exterior import (BEM_EXTERIOR_FEATURE, BEM_EXTERIOR
                                               enabled_exterior, exterior_memory, exterior_solve_text, exterior_time,
                                               one_open_boundary_issues, opposite_plane_issues, selected_entities,
                                               surface_faces)
-from ...model.definition_helpers import element_order, is_axisymmetric
-from ...model.schema import FeatureType, Issue, feature_path
+from ...model.definition_helpers import element_order, is_axisymmetric, plain_number
+from ...model.schema import FeatureType, Issue, Param, feature_path
+from .displacement import DISPLACEMENT_SETTING
 
 _FACE_FEATURES = ('magnetic_insulation', 'symmetry')
 
@@ -47,7 +51,8 @@ def _apply(ctx, solver, feature_spec, values, selection):
     physics_spec = next(physics for physics in ctx.spec.physics
                         if any(feature is feature_spec for feature in physics.features))
     faces, _ = exterior_faces(ctx.spec, physics_spec, feature_spec)
-    setter(faces, max_boundary_dofs=values['max_boundary_dofs'])
+    closed = {'return_distance': values['return_distance']} if 'return_distance' in values else {}   # AC type
+    setter(faces, max_boundary_dofs=values['max_boundary_dofs'], **closed)
     return None
 
 
@@ -102,6 +107,45 @@ def _issues(vctx, physics_spec, feature_spec, values):
     return issues
 
 
+_ONE_SIDED_FEATURES = ('thin_layer', 'impedance_boundary')
+
+
+def _ac_issues(vctx, physics_spec, feature_spec, values):
+    """_issues plus the rules of the time-harmonic type: quasi-static (displacement_current off), no one-sided sheet /
+    impedance condition on an outer face, a return distance outside the circle about the unfolded window (without an
+    insulation plane, whose image returns every current; MagneticFEMSystem._closed_exterior checks it again)."""
+    issues = _issues(vctx, physics_spec, feature_spec, values)
+    path = feature_path(physics_spec, feature_spec)
+    physics_type = vctx.registry.physics_type(physics_spec.type)
+    settings = vctx.values(physics_type.settings, physics_spec.settings) or {}
+    if settings.get(DISPLACEMENT_SETTING):
+        issues.append(Issue('error', path, 'the open exterior is quasi-static empty space (no displacement current, '
+                                           'no radiation): switch displacement_current off, or use em_fdfd_ez for '
+                                           'fields that radiate'))
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type in _ONE_SIDED_FEATURES:
+            outer = sorted(selected_entities(vctx.spec, feature.selection) & set(surface_faces(False)))
+            if outer:
+                issues.append(Issue('error', path, f"{feature.type} '{feature.name}' lies on the outer face(s) "
+                                                   f"{', '.join(outer)}: beside the open exterior every outer face is "
+                                                   'open space or an infinite image plane of it. Draw the sheet or '
+                                                   'conductor inside the window'))
+    faces, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
+    symmetric = {face for feature in physics_spec.features if feature.enabled and feature.type == 'symmetry'
+                 for face in selected_entities(vctx.spec, feature.selection)}
+    distance = (values or {}).get('return_distance')
+    sizes = [plain_number(getattr(vctx.spec.domain, f'size_{axis}'), vctx.parameters) for axis in 'xy']
+    if faces and distance is not None and set(planes) <= symmetric and None not in sizes:
+        for face in planes:
+            sizes['xy'.index(face[0])] *= 2.0
+        radius = 0.5 * math.hypot(*sizes)
+        if not distance > radius:
+            issues.append(Issue('error', path, f'return_distance {distance:.4g} m lies inside the model: a net current '
+                                               'can return only outside the circle about the window (radius '
+                                               f'{radius:.4g} m, mirror images included). Raise return_distance'))
+    return issues
+
+
 # ---- estimates ----
 _ELEMENT_MESHES = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 
@@ -115,14 +159,23 @@ def _memory(values, n_selected_cells, mesh, context):
     return exterior_memory(faces, planes, mesh, element_order(context.physics_spec.settings))
 
 
-def exterior_build_time(settings_values, mesh, context, shapes):
-    """build_time_estimate of magnetostatics and magnetostatics_3d (model.definition_bem_exterior.exterior_time);
-    empty without the feature or on a tensor mesh."""
+def _ac_memory(values, n_selected_cells, mesh, context):
+    """_memory with the real block in a complex operator."""
+    features = enabled_exterior(context.physics_spec)
+    if not features or getattr(mesh, 'kind', None) != TRIANGLE_MESH:
+        return MemoryEstimate()
+    faces, planes = exterior_faces(context.spec, context.physics_spec, features[0])
+    return exterior_memory(faces, planes, mesh, element_order(context.physics_spec.settings), complex_operator=True)
+
+
+def exterior_build_time(settings_values, mesh, context, shapes, complex_operator=False):
+    """build_time_estimate of magnetostatics and magnetostatics_3d (model.definition_bem_exterior.exterior_time), with
+    complex_operator the part of magnetic_fields_ac; empty without the feature or on a tensor mesh."""
     features = enabled_exterior(context.physics_spec)
     if not features or mesh.kind not in _ELEMENT_MESHES:
         return te.TimeEstimate()
     faces, planes = exterior_faces(context.spec, context.physics_spec, features[0])
-    return exterior_time(faces, planes, mesh, element_order(settings_values))
+    return exterior_time(faces, planes, mesh, element_order(settings_values), complex_operator=complex_operator)
 
 
 # ---- the features ----
@@ -150,6 +203,33 @@ _DESCRIPTION_2D = (
     'of one coil holds over all space. force_calculation: a body on an exterior face takes the stress of the air just '
     'outside it, but no fixed_potential region there. Fields are shown in the drawn window only. Not with '
     'infinite_elements, periodic conditions or rectangular cells; one per physics.')
+_DESCRIPTION_AC_2D = (
+    'FEM-BEM coupling (fem.bem_coupling), triangles and planar geometry only (an axisymmetric A_phi obeys another '
+    'equation: validation error): beyond the selected outer faces lies unbounded quasi-static air (mu_r = 1, no '
+    'current, no radiation), whose vector potential is solved exactly by boundary elements on those faces. The block '
+    'is that of magnetostatics: real, symmetric, the same at every frequency, built once per geometry (8 n^2 bytes on '
+    'the face dofs, refused beyond max_boundary_dofs or the free host memory), so a frequency sweep with a reused '
+    'build and the nonlinear loop pay only the sparse factorisation. None selected: every outer face without a '
+    'magnetic_insulation or symmetry feature that is no model mirror plane. An alternative to infinite_elements '
+    'without a layer to mesh: the faces may lie directly on conductors, coils and iron. The outer faces left out are '
+    'infinite planes by images, at most one per axis: magnetic insulation (A = 0, also a face without a feature; the '
+    'image currents are opposite) or symmetry (equal image currents). Net current: it is an outcome of the solve '
+    '(voltage-driven, circuit and induced currents included) and returns at return_distance R, where A = 0 (far field '
+    'A = -mu0 I ln(r / R) / (2 pi), mirror images counted in I); scalars exterior_current_re / _im [A, peak] with all '
+    'images. Voltages, inductances and energy then depend on R as ln R (a run warning); models whose currents add up '
+    'to zero, and those with an insulation plane, do not depend on R. A passive conductor (sigma_dc without a coil) '
+    'counts as connected to that return at both ends, so it picks up a net current: a bar with open ends is a solid '
+    'coil with current 0. A fixed_potential region holds A against the potential at R and may carry a net current. '
+    'external_field is applied at infinity (A -> B_x (y - c_y) - B_y (x - c_x), c the centre of the window or an '
+    'insulation / symmetry plane) and no outer face is held: it must run along an insulation plane and cross a '
+    'symmetry plane at right angles. Totals: energy includes the field outside, out to R (with external_field the '
+    'energy of the scattered field there), so V I* / 2 of one coil = its losses + 2 j omega energy holds over all '
+    'space; eddy_loss is unchanged (the outside has none). force_calculation: a body on an exterior face takes the '
+    'stress of the air just outside it, but no fixed_potential region there. Not on the exterior faces: thin_layer '
+    'ends, impedance_boundary conductors (one element layer of air between), moving conductors that would run through '
+    'them. Not with displacement_current, infinite_elements, periodic conditions, one-sided thin_layer / '
+    'impedance_boundary on an outer face or rectangular cells; one per physics. Fields are shown in the drawn window '
+    'only.')
 _DESCRIPTION_3D = (
     'FEM-BEM coupling (fem.bem_coupling), tetrahedra only: beyond the selected outer faces lies unbounded air (mu_r = '
     '1), whose reduced scalar potential is solved exactly by boundary elements on those faces and enters the matrix as '
@@ -170,16 +250,34 @@ _DESCRIPTION_3D = (
     'drawn window only. Not with infinite_elements, periodic conditions or rectangular cells; one per physics.')
 
 
-def _feature_type(mesh_kind, description) -> FeatureType:
+_AC_SUMMARY = ('Open space around the model without meshing the air: the alternating magnetic field leaves the '
+               'selected outer faces as if air continued forever, so the drawn region can end close to, or right at, '
+               'the conductors, coils and iron.')
+RETURN_DISTANCE_PARAM = Param(
+    'return_distance', 'float', 1.0, label='Return distance', unit='m', min=0.0, min_exclusive=True,
+    help='Radius R at which a net current of the model returns: A = 0 there, far field -mu0 I ln(r / R) / (2 pi). '
+         'Outside the circle about the window with its mirror images (error). Inductances per metre of a net current '
+         'grow by 0.2 uH/m x ln(R2 / R1); no effect when the currents add up to zero or beside a magnetic insulation '
+         'plane. A very large R suppresses the net current of voltage-driven and passive conductors.',
+    tip='How far away the current flows back when the drawn currents do not add up to zero.\n\n'
+        'It does not matter for a go and return pair of conductors. For a single conductor, set it to the distance of '
+        'the real return path.')
+
+
+def _feature_type(mesh_kind, description, summary=_SUMMARY, extra_params=(), validate=_issues,
+                  memory_estimate=_memory) -> FeatureType:
     return FeatureType(
-        BEM_EXTERIOR_FEATURE, BEM_EXTERIOR_LABEL, 'boundary_condition', 'boundary', params=(MAX_BOUNDARY_PARAM,),
+        BEM_EXTERIOR_FEATURE, BEM_EXTERIOR_LABEL, 'boundary_condition', 'boundary',
+        params=(*extra_params, MAX_BOUNDARY_PARAM),
         allow_interior=False, min_entities=0,   # none: every free window face (exterior_faces)
-        summary=_SUMMARY, description=description, apply=_apply, validate=_issues, memory_estimate=_memory,
+        summary=summary, description=description, apply=_apply, validate=validate, memory_estimate=memory_estimate,
         memory_estimate_context=True, grids=(mesh_kind,))
 
 
 BEM_EXTERIOR_2D = _feature_type(TRIANGLE_MESH, _DESCRIPTION_2D)
+BEM_EXTERIOR_AC_2D = _feature_type(TRIANGLE_MESH, _DESCRIPTION_AC_2D, _AC_SUMMARY, (RETURN_DISTANCE_PARAM,),
+                                   _ac_issues, _ac_memory)
 BEM_EXTERIOR_3D = _feature_type(TETRAHEDRON_MESH, _DESCRIPTION_3D)
 
-__all__ = ('BEM_EXTERIOR_2D', 'BEM_EXTERIOR_3D', 'BEM_EXTERIOR_FEATURE', 'enabled_exterior', 'exterior_build_time',
-           'exterior_faces', 'exterior_solve_text')
+__all__ = ('BEM_EXTERIOR_2D', 'BEM_EXTERIOR_3D', 'BEM_EXTERIOR_AC_2D', 'BEM_EXTERIOR_FEATURE', 'enabled_exterior',
+           'exterior_build_time', 'exterior_faces', 'exterior_solve_text')

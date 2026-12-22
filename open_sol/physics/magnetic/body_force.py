@@ -51,7 +51,7 @@ _DESCRIPTION = (
     'surrounded by air whatever lies inside. {extra}Tensor meshes take the stress of the free cell beside each body '
     'face (cell-centre fields: first order in the cell size), element meshes the element mean beside each body edge / '
     "face; a face on the window edge or beside an infinite-element layer takes the body's own stress, one on a "
-    'bem_exterior face (magnetostatics types) that of the air just outside. A face on a '
+    'bem_exterior face that of the air just outside. A face on a '
     'thin_gap (where a type has it) takes the stress in the gap, B_n^2 / (2 mu0 mu_r) for a normal field, although '
     'the parts are drawn touching. A face directly on other iron or a magnet, without a gap, reads the stress inside '
     'that material, which is not the pull holding the two together: draw a thin_gap or mesh the gap. Under model '
