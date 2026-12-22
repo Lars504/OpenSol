@@ -34,12 +34,12 @@ transient's port layout (h_formulation, circuit_ports). circuit_solve is the bor
 
     K h + C mu + B nu = a,   C^T h = b,   h_held = d        (B: the held edges, nu their reaction)
 
-solved on the kept factor with the corrections above; port c: [0; e_c; p_c] / joined, V_c = depth (-mu_c - p_c . nu).
+solved on the kept factor (h_harmonic_common); port c: [0; e_c; p_c] / joined, V_c = depth (-mu_c - p_c . nu).
 One solve per port and operator gives the impedance matrix Z (symmetric), one with the loads and the prescribed currents
 the open-circuit voltages V0; the network solves V = Z I + V0 with its own elements, I from n+ into the conductor =
 along +z, that of the joined conductor. The field is then corrected at these currents as a current-driven one, so its
 residual, voltages and powers are those of a run with the same prescribed currents; a conductor voltage that misses the
-circuit's by more than PORT_LIMIT raises.
+circuit's by more than h_harmonic_common.PORT_LIMIT raises.
 
 Linear materials only: a saturation curve, Jiles-Atherton hysteresis, a remanence and an E-J power-law superconductor
 have no phasor. add_bh_curve and add_superconductor raise; arrays of such a law that another physics put on the mesh are
@@ -62,7 +62,6 @@ from .renderer import MAGNETIC_H_AC_FIELD_INFOS
 _VECTORS = ('B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'E_z')
 H_AC_FIELD_NAMES = ('B_abs', *(f'{name}_{part}' for name in _VECTORS for part in ('re', 'im')), 'J_abs', 'q_loss',
                     'w_mag')
-PORT_LIMIT = 1e-4   # |V of the field - V of the circuit| / the voltage scale above which a solve raises
 
 
 @dataclass(eq=False)
@@ -211,49 +210,16 @@ class MagneticHACFEMPhysics(HarmonicHFormulation, MagneticHTransientFEMPhysics):
             return np.zeros(0)
         return -(self._columns @ np.where(self._free, residual, 0.0)) / self._counts
 
-    # external circuit (circuit_ports: the transient's, core.circuit protocol)
-    def circuit_solve(self, rhs) -> np.ndarray:
-        """x = [h (n_dofs); mu (conductors); nu (held edges)] of the bordered system of the module header for rhs = [a
-        (n_dofs); b (conductors); d (held edges)] (complex, linear in rhs; nu = a_held - K[held, :] h)."""
-        rhs = np.asarray(rhs, dtype=np.complex128)
-        n_dofs, n_conductors = self.dofs.n_dofs, len(self.conductors)
-        load, currents = rhs[:n_dofs], rhs[n_dofs:n_dofs + n_conductors]
+    # external circuit (h_harmonic_common; circuit_ports: the transient's)
+    def _reactions(self, residual) -> tuple:
+        """h_harmonic_common: mu per conductor, nu = a_held - K[held, :] h."""
+        return self._multipliers(residual), -residual[self._held]
 
-        def residual_of(values):
-            return self._phasor_residual(values, loads=False)[0] - load
-        values = np.zeros(n_dofs, dtype=np.complex128)
-        values[self._held] = rhs[n_dofs + n_conductors:]
-        values = self._corrected_solve(values, currents, residual_of)
-        residual = residual_of(values)
-        return np.concatenate((values, self._multipliers(residual), -residual[self._held]))
-
-    def _close_circuit(self) -> np.ndarray:
-        """h of the field and the external circuit solved together (FieldCircuit.solve_harmonic, which sets the
-        conductors' circuit currents): right-hand side = minus the loads (r at h = 0), the prescribed currents and the
-        held values without the circuit conductors."""
-        loads = self._phasor_residual(np.zeros(self.dofs.n_dofs, dtype=np.complex128))[0]
-        prescribed = np.where(self._circuit_mask, 0.0, self._drawn_phasors())
-        rhs = np.concatenate((-loads, prescribed, self._held_phasors(prescribed)))
-        return np.array(self.circuit.solve_harmonic(self, None, rhs)[:self.dofs.n_dofs])
-
-    def _check_ports(self, voltages, current) -> None:
-        """RuntimeError when the voltage of a circuit-driven conductor in the final field misses the circuit's by more
-        than PORT_LIMIT of its scale: |V| or, larger near a short circuit, the peak of |E| x the path length in the
-        conductor (the depth, axisymmetric 2 pi r)."""
-        last = self.circuit.last
-        closed = {element.device: complex(last[element.name][0]) for element in self.circuit.netlist.devices}
-        for k in self._circuit_rows:
-            conductor, inside = self.conductors[k], self.conductors[k].positions
-            path = self.depth * self._weight[inside] / self._area[inside]
-            field = float((path * np.abs(self._rho[inside] * current[inside])).max())
-            scale = max(abs(voltages[k]), field)
-            error = abs(voltages[k] - closed[conductor.name])
-            if error > PORT_LIMIT * scale:
-                raise RuntimeError(f"{self._label()}: at {self.frequency:.6g} Hz the voltage of conductor "
-                                   f"'{conductor.name}' in the field misses the external circuit's by "
-                                   f'{error / scale:.2g} of its scale: the port impedances lost their accuracy to a '
-                                   'badly conditioned operator (rho_air / (omega mu0 element area)); lower '
-                                   'air_resistivity')
+    def _field_voltage(self, conductor, current) -> float:
+        """h_harmonic_common: the path is the depth, axisymmetric 2 pi r."""
+        inside = conductor.positions
+        path = self.depth * self._weight[inside] / self._area[inside]
+        return float((path * np.abs(self._rho[inside] * current[inside])).max())
 
     def _solve_field(self) -> None:
         """h and the multipliers at the frequency (module header; first closed through the external circuit when there

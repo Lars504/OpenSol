@@ -1,8 +1,8 @@
 """What the time-harmonic H-formulation solvers share (magnetic_fields_h_ac on triangles, h_harmonic, and
 magnetic_fields_h_ac_3d on tetrahedra, h_harmonic3d): HarmonicHFormulation, a mixin placed before the transient solver
 class each of them subclasses. It replaces the time stepping by one solve per frequency (quasi-static contract), sums
-the held profiles of an applied field with phases, repeats a solve on its residual, refuses what has no linear phasor
-and keeps the solution state.
+the held profiles of an applied field with phases, repeats a solve on its residual, closes an external circuit, refuses
+what has no linear phasor and keeps the solution state.
 
 Phasors: exp(+j omega t), peak amplitudes: X(t) = Re(X e^{j omega t}). d/dt -> j omega in the transient's step equation,
 residual r(h) = j omega M h + curl part + loads, constraints C h = I (rows C), operator K = K_rho + j omega M complex
@@ -13,9 +13,17 @@ that is small beside the curl term may still leave an error in the curl-free par
 repeated on its residual (at least two solves) until the last correction is below CORRECTION_TOLERANCE x max |h|; one
 that is still above CORRECTION_LIMIT after CORRECTION_SOLVES raises.
 
+External circuit (solver.circuit = core.circuit.FieldCircuit, linear netlists; its X elements are the conductors of
+drive 'circuit', _circuit_rows / _circuit_mask over the conductors): the field is affine in the conductor currents, so
+the harmonic circuit is closed exactly through the transient's port layout (its circuit_ports). circuit_solve is the
+bordered system without loads, on the kept factor with the corrections above; _close_circuit solves it for the loads
+and the prescribed currents. The field is then corrected at the currents found, as a current-driven one, and
+_check_ports compares its conductor voltages with the circuit's (PORT_LIMIT).
+
 A solver class provides: probe_components (its element field names, also those of _rest), current_axes (shape of J per
 element), time_domain_type (the type its refusals point to), conductor_state (the conductor attributes of a solution
-state), _solve_field, _free_solve, _constrained_update, renderer and scalars."""
+state), _solve_field, _free_solve, _constrained_update, _phasor_residual (loads=False: its linear part), _reactions,
+_field_voltage, renderer and scalars."""
 import math
 
 import numpy as np
@@ -30,6 +38,7 @@ from .materials import SATURATION_ARRAY
 CORRECTION_TOLERANCE = 1e-9   # last correction of a solve / max |h|
 CORRECTION_LIMIT = 1e-6       # ... above which the solve raises after CORRECTION_SOLVES
 CORRECTION_SOLVES = 6         # solves on the residual per frequency (two on a factor of the operator itself)
+PORT_LIMIT = 1e-4             # |V of the field - V of the circuit| / the voltage scale above which a solve raises
 AIR_LOSS_WARNING = 0.01       # share of loss_power in air_resistivity elements beside conductors that is reported
 NO_PHASOR = ('the material is computed linear at its mu_dc: without saturation, harmonics, hysteresis loss or the '
              'static field of a magnet')   # what an overridden refusal of a nonlinear material computes
@@ -250,6 +259,59 @@ class HarmonicHFormulation:
         """`update` corrected along K^-1 C^T so that the constrained currents of values + update are `currents`; the
         update itself without constraints."""
         raise NotImplementedError
+
+    # external circuit (circuit_ports: the transient's, core.circuit protocol)
+    def circuit_solve(self, rhs) -> np.ndarray:
+        """x = [h (n_dofs); mu (constraint rows); nu (held edges)] of the bordered system of the subclass' module header
+        for rhs = [a (n_dofs); b (constraint rows); d (held edges)] (complex, linear in rhs; nu: the held edges'
+        reaction)."""
+        rhs = np.asarray(rhs, dtype=np.complex128)
+        n_dofs, held = self.dofs.n_dofs, rhs.size - self._held.size
+        load, currents = rhs[:n_dofs], rhs[n_dofs:held]
+
+        def residual_of(values):
+            return self._phasor_residual(values, loads=False)[0] - load
+        values = np.zeros(n_dofs, dtype=np.complex128)
+        values[self._held] = rhs[held:]
+        values = self._corrected_solve(values, currents, residual_of)
+        return np.concatenate((values, *self._reactions(residual_of(values))))
+
+    def _reactions(self, residual) -> tuple:
+        """(mu per constraint row, nu per held edge) of a converged residual K h - a."""
+        raise NotImplementedError
+
+    def _constraint_currents(self, drawn) -> np.ndarray:
+        """The right-hand sides of the current constraints of the conductors' drawn phasors (one row per conductor)."""
+        return drawn
+
+    def _close_circuit(self) -> np.ndarray:
+        """h of the field and the external circuit solved together (FieldCircuit.solve_harmonic, which sets the
+        conductors' circuit currents): right-hand side = minus the loads (r at h = 0), the prescribed currents and the
+        held values without the circuit conductors."""
+        loads = self._phasor_residual(np.zeros(self.dofs.n_dofs, dtype=np.complex128))[0]
+        prescribed = np.where(self._circuit_mask, 0.0, self._drawn_phasors())
+        rhs = np.concatenate((-loads, self._constraint_currents(prescribed), self._held_phasors(prescribed)))
+        return np.array(self.circuit.solve_harmonic(self, None, rhs)[:self.dofs.n_dofs])
+
+    def _field_voltage(self, conductor, current) -> float:
+        """Voltage scale [V] of a conductor beside its terminal voltage: the peak of |E| x the path length in it."""
+        raise NotImplementedError
+
+    def _check_ports(self, voltages, current) -> None:
+        """RuntimeError when the voltage of a circuit-driven conductor in the final field misses the circuit's by more
+        than PORT_LIMIT of its scale: |V| or, larger near a short circuit, _field_voltage."""
+        last = self.circuit.last
+        closed = {element.device: complex(last[element.name][0]) for element in self.circuit.netlist.devices}
+        for k in self._circuit_rows:
+            conductor = self.conductors[k]
+            scale = max(abs(voltages[k]), self._field_voltage(conductor, current))
+            error = abs(voltages[k] - closed[conductor.name])
+            if error > PORT_LIMIT * scale:
+                raise RuntimeError(f"{self._label()}: at {self.frequency:.6g} Hz the voltage of conductor "
+                                   f"'{conductor.name}' in the field misses the external circuit's by "
+                                   f'{error / scale:.2g} of its scale: the port impedances lost their accuracy to a '
+                                   'badly conditioned operator (rho_air / (omega mu0 element area)); lower '
+                                   'air_resistivity')
 
     # --- results ----------------------------------------------------------------
     def _warn_air_loss(self, loss, air_loss) -> None:

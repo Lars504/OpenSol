@@ -197,19 +197,24 @@ def _drawn_rings(context) -> list:
             if feature.name in rings and feature.params.get('drive', 'current') != 'voltage']
 
 
+def ring_voltage_issues(vctx, physics_spec, feature_spec, values) -> list:
+    """Error of a conductor of drive 'voltage' that is no closed ring (ring_conductors; the build checks its
+    topology)."""
+    if values.get('drive') != 'voltage' or feature_spec.name in ring_conductors(vctx, physics_spec):
+        return []
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  "drive 'voltage' sets the voltage around a closed ring, but the selected objects reach an outer face "
+                  'the conductor would cross: keep the ring inside the window, or drive a crossing conductor by its '
+                  'current or by an external circuit with a voltage source')]
+
+
 def _validate_conductor(vctx, physics_spec, feature_spec, values):
     """drive 'circuit' needs an external_circuit naming the conductor (validate_circuit_drive); drive 'current' /
-    'voltage' the waveform checks; drive 'voltage' a closed ring (ring_conductors; the build checks its topology)."""
+    'voltage' the waveform checks; drive 'voltage' a closed ring (ring_voltage_issues)."""
     issues = validate_circuit_drive(vctx, physics_spec, feature_spec, values)
     if values.get('drive', 'current') in ('current', 'voltage'):
         issues = issues + waveform_issues(vctx, physics_spec, feature_spec, values)
-    if values.get('drive') == 'voltage' and feature_spec.name not in ring_conductors(vctx, physics_spec):
-        issues = issues + [Issue('error', feature_path(physics_spec, feature_spec),
-                                 "drive 'voltage' sets the voltage around a closed ring, but the selected objects "
-                                 'reach an outer face the conductor would cross: keep the ring inside the window, or '
-                                 'drive a crossing conductor by its current or by an external circuit with a voltage '
-                                 'source')]
-    return issues
+    return issues + ring_voltage_issues(vctx, physics_spec, feature_spec, values)
 
 
 _CONDUCTOR_COLUMNS = ('current', 'voltage', 'loss', 'cycle_loss')

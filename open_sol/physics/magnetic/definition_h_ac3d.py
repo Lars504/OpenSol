@@ -5,6 +5,7 @@ definition_h3d's, those of one linear phasor definition_h_ac's. Imports no cupy 
 from dataclasses import replace
 
 from ...core import time_estimate as te
+from ...core.circuit import response_cache_bytes
 from ...core.constants import TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes)
@@ -16,6 +17,7 @@ from ...model.definition_helpers import (build_refusal_issues, coupling_target, 
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.sparse_direct import scipy_available
+from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .body_force import magnetic_force_feature
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
@@ -23,7 +25,8 @@ from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, MAGNETIC_AC
 from .definition_curie import IGNORED_CURIE
 from .definition_h3d import (_CHOOSE_PARITY, _CHUNK_VALUES, _CONDUCTOR_DOF_VALUES, _ELEMENT_VALUES, _FACE_FEATURES,
                              _GRIDS, _RING_SEARCH_BYTES, RING_AXIS_PARAM, _apply_insulation, _apply_pmc, _apply_probe,
-                             _apply_symmetry, _drawn_rings, _enabled, _entries, _unknowns, h3d_transport_issues)
+                             _apply_symmetry, _circuit_ports, _drawn_rings, _enabled, _entries, _held_edges, _unknowns,
+                             h3d_transport_issues, ring_voltage_issues)
 from .definition_h_ac import (_CONVENTION, _PHASE_HELP, _SETTINGS as _SETTINGS_2D, CORRECTION_SOLVES_GUESS, _air_issues,
                               _conductor_result, nonlinear_materials)
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
@@ -37,8 +40,9 @@ _VECTOR_FIELDS = tuple(f'{name}_{axis}_{part}' for name in 'BHJE' for axis in 'x
 _RESULT_FIELDS = ('B_abs', *_VECTOR_FIELDS, 'J_abs', 'q_loss', 'w_mag')   # = h_harmonic3d.H3_AC_FIELD_NAMES
 # feature types of the related physics that this one refuses by name: what to use instead
 _REFUSED_FEATURES = {
-    'external_circuit': 'circuits run in magnetic_fields_ac_3d (AC phasors) and ' + _TIME_DOMAIN_TYPE,
-    'circuit_probe': 'circuits run in magnetic_fields_ac_3d (AC phasors) and ' + _TIME_DOMAIN_TYPE,
+    'circuit_probe': 'it records the time steps of a transient circuit (' + _TIME_DOMAIN_TYPE
+                     + '); the result table of the external_circuit holds the voltage and current phasor of every '
+                       'element',
     'periodic_condition': 'periodic and sector conditions run in magnetic_fields_ac_3d and ' + _TIME_DOMAIN_TYPE,
     'infinite_elements': 'infinite elements run in magnetic_fields_ac_3d and ' + _TIME_DOMAIN_TYPE
                          + '; here keep the outer faces several object sizes away',
@@ -72,7 +76,8 @@ def _apply_external_field(ctx, solver, feature_spec, values, selection):
 
 def _apply_conductor(ctx, solver, feature_spec, values, selection):
     return solver.add_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['current'],
-                                values['phase'], ring_axis=values['ring_axis'])
+                                values['phase'], ring_axis=values['ring_axis'], drive=values['drive'],
+                                voltage=values['voltage'])   # (the solver reads the value of its drive only)
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
@@ -90,6 +95,12 @@ def _validate_external_field(vctx, physics_spec, feature_spec, values):
     rules hold per component)."""
     return (validate_whole_window(vctx, physics_spec, feature_spec, values)
             + external_field_mirror_issues(vctx, physics_spec, feature_spec, values, 'vector_3d', 'xyz'))
+
+
+def _validate_conductor(vctx, physics_spec, feature_spec, values):
+    """Drive 'circuit' needs an external_circuit, drive 'voltage' a closed ring."""
+    return (validate_circuit_drive(vctx, physics_spec, feature_spec, values)
+            + ring_voltage_issues(vctx, physics_spec, feature_spec, values))
 
 
 def _validate_h_ac_3d(vctx, physics_spec, settings_values):
@@ -166,7 +177,8 @@ def _memory_estimate(settings_values, mesh, context):
     """Host: the complex symmetric factor (SuperLU 3D curl-curl heuristic; MUMPS / PARDISO scaled; cuDSS:
     cudss_ldlt_estimate_items on the 3D fill law), the pattern and its data arrays, the full mass and the free-free
     operator, the element and dof arrays, one build chunk, the conductors' held profiles, per ring its section, response
-    and the section search, the element results; device: the float32 fields (uncalibrated)."""
+    and the section search, the element results, per circuit-driven conductor its port column and response (one
+    operator); device: the float32 fields (uncalibrated)."""
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     dofs, elements, entries = _unknowns(mesh), int(mesh.n_elements), _entries(mesh)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
@@ -188,6 +200,11 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += (('ring sections: rim rows and complex responses, the section search (host, every element: an '
                          'upper figure)', rings * (FLOAT64_BYTES + 2 * COMPLEX128_BYTES) * dofs
                          + _RING_SEARCH_BYTES * elements),)
+    ports = _circuit_ports(context)
+    if ports:   # core.circuit.FieldCircuit (operator_changed without a key: one operator): [h; mu; nu] per port
+        size = dofs + rings + _held_edges(mesh)
+        built_items += (('external-circuit port columns (float64) and responses (complex128, host)',
+                         int(response_cache_bytes(size, ports, COMPLEX128_BYTES)) + ports * FLOAT64_BYTES * size),)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTIES, dimensions=3)
     fields = ((f'element fields ({len(_RESULT_FIELDS)} x float32)',
                len(_RESULT_FIELDS) * FLOAT32_BYTES * elements),)
@@ -203,8 +220,10 @@ _FIELD_BYTES_PER_ELEMENT = 5000                      # mass blocks, means, the _
 
 def _time_estimate(settings_values, mesh, context):
     """Per solve event (once off couplings; with a coupling or a state-dependent material per outer iteration or step):
-    CORRECTION_SOLVES_GUESS solves with their residuals and the field update, one response per ring and operator; one
-    complex factorisation (cuDSS: one per operator)."""
+    CORRECTION_SOLVES_GUESS solves with their residuals and the field update, one response per ring with a prescribed
+    current and operator; one complex factorisation (cuDSS: one per operator). An external circuit adds, as in 2D, the
+    correction of the closed field per solve event and CORRECTION_SOLVES_GUESS solves per circuit-driven conductor and
+    operator."""
     unknowns, elements, entries = float(_unknowns(mesh)), float(mesh.n_elements), float(_entries(mesh))
     rings = float(len(_drawn_rings(context)))
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTIES)
@@ -217,11 +236,14 @@ def _time_estimate(settings_values, mesh, context):
     operators = events if rebuilds else 1.0
     operators_per_step = per_step and rebuilds
     on_cudss = linear_solver_cudss(context.solvers)
+    circuit, ports = bool(_enabled(context, EXTERNAL_CIRCUIT_FEATURE)), float(_circuit_ports(context))
+    event_solves = CORRECTION_SOLVES_GUESS + (1.0 if circuit else 0.0)
+    port_solves = CORRECTION_SOLVES_GUESS * ports * (1.0 if operators_per_step or not per_step else 0.0) * operators
     items = (
         te.TimeItem('element blocks and operator assembly', 'build', operators, kind if rebuilds else 'exact',
                     (te.HostStream(_BUILD_BYTES_PER_ELEMENT * elements + 3.0 * COMPLEX128_CSR_ENTRY_BYTES * entries),
                      numpy_calls(80)), per_step=operators_per_step),
-        te.TimeItem('residuals and corrections', 'solve', events * (CORRECTION_SOLVES_GUESS + 1.0), 'guess',
+        te.TimeItem('residuals and corrections', 'solve', events * (event_solves + 1.0) + port_solves, 'guess',
                     (te.HostStream(_RESIDUAL_BYTES_PER_ELEMENT * elements + _RESIDUAL_BYTES_PER_DOF * unknowns
                                    + COMPLEX128_CSR_ENTRY_BYTES * entries), numpy_calls(30)), per_step=per_step),
         te.TimeItem('field update', 'solve', events, kind,
@@ -231,12 +253,13 @@ def _time_estimate(settings_values, mesh, context):
     refactorised = rebuilds and on_cudss
     responses = rings * (operators if operators_per_step or not per_step else 0.0)
     linear = context.solver_work('linear', unknowns=unknowns, nnz=entries, value_bytes=16, dimensions=3,
-                                 solves=events * CORRECTION_SOLVES_GUESS + responses, solves_kind='guess',
+                                 solves=events * event_solves + responses + port_solves, solves_kind='guess',
                                  per_step=per_step, factorizations=operators if refactorised else 1.0,
                                  factorizations_kind=kind if refactorised else 'exact',
                                  factorizations_per_step=refactorised and per_step,
                                  **({} if on_cudss else {'backend': 'cpu'}))
     missing = ('recycled-factor GMRES iterations after an operator change',) if rebuilds and not on_cudss else ()
+    missing += ('external circuit network solve',) if circuit else ()
     return te.combine((te.TimeEstimate(items, not_estimated=missing), linear))
 
 
@@ -255,7 +278,8 @@ def _scalar_outputs(settings_values, physics_spec):
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     return ('Lowest-order edge (Whitney) elements on tetrahedra for the complex magnetic field, solved directly once '
             'per frequency (repeated on its residual); the current of a conductor that crosses the window is held by '
-            'the field on the outer faces, that of a closed ring by one constraint.', [])
+            'the field on the outer faces, that of a closed ring by one constraint (a given voltage around '
+            'it needs none).', [])
 
 
 # ---- texts ----
@@ -287,8 +311,9 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'that no face carries because all faces along it have a feature is refused at the build (overridable: '
     'solver_defaults.model_check).')
 _CONDUCTOR_DESCRIPTION = (
-    'A conductor with a net current of peak amplitude `current` at `phase` through the selected domains (in parallel: '
-    'one voltage; sigma_dc > 0), which cross the window or close to a ring; the geometry rules and refusals are those '
+    'A conductor with a net current of peak amplitude `current` at `phase`, or with that of an external_circuit (drive '
+    'circuit), through the selected domains (in parallel: one voltage; sigma_dc > 0), which cross the window or close '
+    'to a ring (there also from a given voltage around the loop); the geometry rules and refusals are those '
     'of the conductor of magnetic_fields_h_transient_3d. Crossing: exactly two patches on two different window sides '
     'at the default, off the window edges; positive from the side first in x_lo, x_hi, y_lo, y_hi, z_lo, z_hi to the '
     'other. The outer faces hold the field of a straight line current through the patch centroids and of its mirror '
@@ -297,12 +322,18 @@ _CONDUCTOR_DESCRIPTION = (
     'loop; the current through the cross-section is held exactly, positive about ring_axis; half a ring ending on an '
     'odd mirror plane is driven alike and reported as the full ring. The outer faces do not hold the field of a ring '
     'current: keep them several ring sizes away. current 0: no net current (a ring: an open turn, _voltage the induced '
-    'one). A conducting region without this feature carries what is induced in it (a ring: short-circuited). A given '
-    'voltage around a ring and external circuits are not available (the voltage of a linear ring: scale the current by '
-    'its impedance). Result table and scalars: <feature>_current, _voltage (_re / _im, peak), _resistance = Re(V / I), '
-    '_inductance = Im(V / I) / omega (not a number for current 0), _loss (time average), _magnetization_x / _y / _z '
-    '(_re / _im). (1/2) V I* is the complex power its drive feeds in; with several driven conductors or an applied '
-    'field V / I holds the mutual terms, and the inductance of a crossing conductor depends on the window size.')
+    'one). A conducting region without this feature carries what is induced in it (a ring: short-circuited). Drive '
+    'voltage (rings only): the peak electromotive force `voltage` at `phase` around the full loop, positive about '
+    'ring_axis, the current a result; voltage 0 = short-circuited, as without the feature, with its current reported. '
+    'Drive circuit: the current phasor is that of the X element naming this feature in the external_circuit (from n+ '
+    'into the conductor = from the entry side to the exit side, in a ring the positive sense; that of the joined '
+    'conductor), solved with the field without iteration (the port impedance matrix of the field at this frequency); a '
+    'ring is opened at its cross-section and connected there; for a crossing conductor it counts as a current that is '
+    'not 0 in the rules above. Result table and scalars: <feature>_current, _voltage (_re / _im, peak), _resistance = '
+    'Re(V / I), _inductance = Im(V / I) / omega (not a number for current 0; drive circuit: the impedance the circuit '
+    'sees), _loss (time average), _magnetization_x / _y / _z (_re / _im). (1/2) V I* is the complex power its drive '
+    'feeds in; with several driven conductors or an applied field V / I holds the mutual terms, and the '
+    'inductance of a crossing conductor depends on the window size.')
 _PROBE_DESCRIPTION = 'An element value at the point after every solve: a phasor part, an amplitude or a time average.'
 _SCALARS_HELP = (
     'Time averages (mirror images counted): loss_power = int rho |J|^2 / 2 dV [W], of it air_loss_power in elements '
@@ -320,13 +351,14 @@ _PHYSICS_DESCRIPTION = (
     'of tetrahedra, the current J = curl H constant per element, j omega mu H + curl(rho J) = 0, solved once per '
     'frequency; no gauge is needed. ' + _CONVENTION.replace('magnetic_fields_ac:', 'magnetic_fields_ac_3d:') +
     'Linear conductors (diagonal sigma_dc), a real linear permeability (diagonal mu_dc), air_resistivity in every'
-    ' other element. A uniform applied field with a phase per component (elliptical, rotating), prescribed net '
-    'currents through conductors that cross the window or close to rings, with their voltage and impedance, '
+    ' other element. A uniform applied field with a phase per component (elliptical, rotating), net currents through '
+    'conductors that cross the window or close to rings, prescribed, from a voltage around a ring or from an external '
+    'circuit (linear SPICE-like netlist, AC phasors, solved with the field), with their voltage and impedance, '
     'magnetic insulation, perfect magnetic conductor and symmetry faces, model mirror planes, time-averaged force'
     ' and torque: the rules of magnetic_fields_h_transient_3d. Beside magnetic_fields_ac_3d (the better default: '
-    'second order, coils, complex permeability, circuits, periodic conditions, infinite elements) it adds net '
+    'second order, coils, complex permeability, periodic conditions, infinite elements) it adds net '
     'currents in rings without a cut, the complex magnetisation, and a second formulation that approaches the '
-    'solution from the other side: the difference of the two shows the mesh error. Refused: external circuits, '
+    'solution from the other side: the difference of the two shows the mesh error. Refused: '
     'periodic / sector conditions, infinite elements, and, having no linear phasor, superconductors (E-J power '
     'law), saturation curves, Jiles-Atherton hysteresis and permanent magnets (magnetic_fields_h_transient_3d).')
 
@@ -362,18 +394,38 @@ _FEATURES = (
                 description=_EXTERNAL_FIELD_DESCRIPTION, apply=_apply_external_field,
                 validate=_validate_external_field, grids=_GRIDS),
     FeatureType('conductor', 'Conductor with net current', 'domain_condition', 'domain', result_kind='table',
-                params=(Param('current', 'float', 0.0, label='Current amplitude', unit='A',
+                params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'voltage', 'circuit'),
+                              choice_labels=(('current', 'Given current'), ('voltage', 'Given voltage (rings)'),
+                                             ('circuit', 'External circuit')),
+                              help="'current': the net current phasor below; 'voltage': the voltage phasor around a "
+                                   "closed ring below (rings only); 'circuit': an external_circuit feature naming "
+                                   'this conductor (X element, current from n+ into it = from the entry side to the '
+                                   'exit side, in a ring positive about ring_axis) sets the current; its voltage is '
+                                   'the conductor voltage of this feature.',
+                              tip='Whether the current is given, follows from a given voltage around a closed ring, or '
+                                  'is set by an external circuit.'),
+                        Param('current', 'float', 0.0, label='Current amplitude', unit='A',
+                              visible_if=(('drive', ('current',)),),
                               help='Peak net current from the entry side to the exit side (the side first in x_lo, '
                                    'x_hi, y_lo, y_hi, z_lo, z_hi is the entry), in a closed ring through its '
                                    'cross-section (positive about ring_axis); 0: no net current.',
                               tip='Peak net current through the conductor; 0 for an isolated conductor or an open '
                                   'ring.'),
-                        Param('phase', 'float', 0.0, label='Phase', unit='deg', help='Of the current phasor.',
-                              tip='Phase shift of this current in degrees; 180 reverses it.'),
+                        Param('voltage', 'float', 0.0, label='Voltage around the ring', unit='V',
+                              visible_if=(('drive', ('voltage',)),),
+                              help='Peak electromotive force around the full closed loop, positive about ring_axis '
+                                   '(0: short-circuited, the ring carries what is induced in it).',
+                              tip='Peak voltage that drives the current around a closed ring; 0 leaves the ring '
+                                  'short-circuited.'),
+                        Param('phase', 'float', 0.0, label='Phase', unit='deg',
+                              help='Of the current phasor (drive voltage: of the voltage phasor).',
+                              visible_if=(('drive', ('current', 'voltage')),),
+                              tip='Phase shift of this current or voltage in degrees; 180 reverses it.'),
                         RING_AXIS_PARAM),
                 summary='Imposes the net alternating current through selected domains that cross the window or close '
                         'to a ring, and reports their impedance and loss.',
-                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result, grids=_GRIDS),
+                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result,
+                validate=_validate_conductor, grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=_RESULT_FIELDS,
                               choice_labels=tuple((name, MAGNETIC_H_AC_3D_FIELD_INFOS[name].label)
@@ -382,6 +434,7 @@ _FEATURES = (
                 result_kind='timeseries', summary='Records a magnetic quantity at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
+    external_circuit_feature(('conductor',), _GRIDS, analyses=('harmonic',)),
     magnetic_force_feature(3, _GRIDS, ac=True, h_formulation=True),
 )
 
@@ -396,8 +449,8 @@ MAGNETIC_FIELDS_H_AC_3D = PhysicsType(
     dimensions=(3,),
     description=_PHYSICS_DESCRIPTION,
     summary='Alternating magnetic fields with eddy currents in 3D by the H formulation, for linear conductors: '
-            'impedance and loss of conductors and rings, rotating applied fields, magnetisation. A second method '
-            'beside the 3D Magnetic Fields, AC.',
+            'impedance and loss of conductors and rings, alone or in an external circuit, rotating applied fields, '
+            'magnetisation. A second method beside the 3D Magnetic Fields, AC.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

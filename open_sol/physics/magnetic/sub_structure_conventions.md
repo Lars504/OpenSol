@@ -2150,9 +2150,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   attribute of the transient's `_rest` or `solution_state` that `_build` reads must be set in the AC `_rest` too.
 - What it shares with magnetic_fields_h_ac_3d is the mixin `h_harmonic_common.HarmonicHFormulation`, BEFORE the
   transient class in the bases: solver contract, `_rest`, solution state, refusals, `_superpose`, `_corrected_solve`
-  (hooks `_free_solve`, `_constrained_update`), power scalars. A change there reaches both types. It hides the
-  transient's step hooks (`add_step_recorder`, `take_loss_power` = None): a subclass that needs one calls it on the
-  transient class, not through super().
+  (hooks `_free_solve`, `_constrained_update`), the external circuit (`circuit_solve`, `_close_circuit`, `_check_ports`;
+  hooks `_reactions`, `_constraint_currents`, `_field_voltage`), power scalars. A change there reaches both types. It
+  hides the transient's step hooks (`add_step_recorder`, `take_loss_power` = None): a subclass that needs one calls it
+  on the transient class, not through super().
 - Phasors exp(+j omega t), peak, as magnetic_fields_ac; q_loss, w_mag, energy and losses are time averages. The
   residual and its signs (lift, cut load, multipliers, voltage) are in the module header; `power_balance_error` is
   an algebraic identity of them (round-off): it finds a term missing on one side, not a discretisation error.
@@ -2165,7 +2166,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   overridable: linear at mu_dc), array-wise by `_refuse_nonlinear_arrays` for scripts; superconductors and B-H curves
   raise. Heat: magnetic_h_ac_heat_loss copies the state field q_loss (no window: `take_loss_power` None).
 - External circuit (drive 'circuit' conductors, linear netlists): the transient's `_port_columns` / `circuit_ports`,
-  its own `circuit_solve` = the bordered system WITHOUT loads (`_phasor_residual(loads=False)`), held rows read from
+  the mixin's `circuit_solve` = the bordered system WITHOUT loads (`_phasor_residual(loads=False)`), held rows read from
   the matrix-free residual (no `_held_coupling`). A new load of the residual must be added under `loads` only, else the
   port responses contain it. The coupled solution only starts the solve at the found currents, so results are those of
   a current-driven run; `_check_ports` compares its voltages with the circuit's. `_assemble` calls `operator_changed()`:
@@ -2178,9 +2179,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_step_operator`, set by `_assemble`. The transient's `_solve` keeps the real part: this class overrides it.
 - `voltage` of a ring is its full loop's (drawn EMF x `series`), `current` the drawn part's (scalars x `joined`);
   a crossing conductor of current 0 has no profile, so its voltage reads 0.
-- Refused by solver methods AND `_REFUSED_FEATURES` of the definition: external circuits, periodic / sector conditions,
-  infinite elements, superconductors. The held faces and `_reduced` would take the ties, but nothing here adds
-  `sector_factor` copies per conductor, the cut load's residual or a layer's lift: add them before opening a refusal.
+- Constraint rows are the rings with a prescribed or circuit current only (`_ring_rows`, the order of the transient's
+  `_constrained`), not all conductors as in 2D. A ring of drive 'voltage' is no row but the load `_emf_load`
+  (`_phasor_residual(loads=True)`), its current read from its section after the solve; its `phasor` is 0.
+- External circuit: the bullet above holds; a crossing conductor's port moves the held edges alone (no multiplier), a
+  ring's its constraint row alone. circuit_probe is no feature of either type (it samples transient circuit steps).
+- Refused by solver methods AND `_REFUSED_FEATURES` of the definition: periodic / sector conditions, infinite elements,
+  superconductors (circuit_probe by the definition alone). The held faces and `_reduced` would take the ties, but
+  nothing here adds `sector_factor` copies per conductor, the cut load's residual or a layer's lift: add them before
+  opening a refusal.
 
 ## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
 - No NedelecMagnetics3D, no MirrorTotals: it shares `h_common.HTransientBase` with the 2D H solver (step driver,
@@ -2514,10 +2521,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   coupled bars beside a mirror plane, against current-driven runs on the same mesh; no case: infinite elements beside a
   circuit) and `magnetic_h_ac_skin_effect`: a periodic slab row (cut drive, phase, `set_frequency`), a
   round wire's resistance, the wire in a rotating field beside an infinite-element layer (lift, complex magnetisation).
-- `selftests_h_ac3d.py` (definition_h_ac3d), two scripted cases: `magnetic_h_ac_3d_skin_effect` (a slab filling the box
-  against the 1D solution per cell layer, an air box in a field of three phases, the refusals) and
-  `magnetic_h_ac_3d_driven_conductors` (bar and ring, whole and beside an even / odd plane: R, V I* / 2, L, moment; no
-  case: the force, probes, the model path, the heat coupling).
+- `selftests_h_ac3d.py` (definition_h_ac3d), three scripted cases: `magnetic_h_ac_3d_skin_effect` (a slab filling the
+  box against the 1D solution per cell layer, an air box in a field of three phases, the refusals),
+  `magnetic_h_ac_3d_driven_conductors` (bar and ring, whole and beside an even / odd plane: R, V I* / 2, L, moment) and
+  `magnetic_h_ac_3d_external_circuit` (bar and half ring in series with R and L, the half ring on a given voltage, a
+  ring in an applied field closed through R, against current-driven runs on the same mesh). No case: the force,
+  probes, the model path, the heat coupling, two ports in one circuit.
 - `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks
