@@ -33,13 +33,13 @@ def is_periodic_study(spec) -> bool:
 
 
 def periodic_issues(vctx, physics_spec, enabled) -> list:
-    """Errors of features the harmonic balance refuses: a dynamic moving band, an expression waveform, Jiles-Atherton
-    hysteresis (a material setting ja_ms), a superconductor feature, a demagnetizing magnet (magnet_coercivity); of an
-    external circuit (circuit_issues): nonlinear elements and sources without a periodic steady state. Periodic /
-    sector conditions, thin layers, gaps and impedance boundaries, laminated cores and litz windings (exact per
-    harmonic; their material checks: definition_transient_homogenization), linear external circuits and a moving band
-    at a prescribed speed are solved (its speed's commensurability with the drives is checked at the solve:
-    periodic_band)."""
+    """Errors of features the harmonic balance refuses: a dynamic or a linear moving band, an expression waveform,
+    Jiles-Atherton hysteresis (a material setting ja_ms), a superconductor feature, a demagnetizing magnet
+    (magnet_coercivity); of an external circuit (circuit_issues): nonlinear elements and sources without a periodic
+    steady state. Periodic / sector conditions, thin layers, gaps and impedance boundaries, laminated cores and litz
+    windings (exact per harmonic; their material checks: definition_transient_homogenization), linear external circuits
+    and a moving band at a prescribed speed are solved (its speed's commensurability with the drives is checked at the
+    solve: periodic_band)."""
     issues = []
     for feature in enabled:
         path = feature_path(physics_spec, feature)
@@ -49,6 +49,9 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
                                                    'study: its speed follows the torque (no periodic drive); prescribe '
                                                    'the steady speed (motion prescribed) or run a time-dependent '
                                                    'study'))
+        elif feature.type == 'linear_moving_band':
+            issues.append(Issue('error', path, 'a linear_moving_band in a periodic steady-state study is not '
+                                               'supported: run a time-dependent study'))
         elif feature.type == EXTERNAL_CIRCUIT_FEATURE:
             issues.extend(circuit_issues(vctx, path, feature))
         elif feature.type == SUPERCONDUCTOR_FEATURE:

@@ -1,5 +1,7 @@
-"""Rotating-machine air gap of the planar transient magnetics: the moving band as an analytical annulus element
-(the Fourier 'macro element' of Abdel-Razek, Coulomb, Feliachi and Sabonnadiere, IEEE Trans. Magn. 18 (1982) 655).
+"""Air gap between the moving and standing parts of the planar transient magnetics: the moving band as an analytical
+element, the annulus of a rotating machine (MovingBand) or the strip of a linear one (LinearMovingBand, below).
+MovingBand is the Fourier 'macro element' of Abdel-Razek, Coulomb, Feliachi and Sabonnadiere, IEEE Trans. Magn. 18
+(1982) 655.
 The mesh holds a rotor (inside r_inner), the band annulus (r_inner < r < r_outer, air: its elements are left out of the
 FEM) and a stator (outside r_outer); the rotor mesh stays in its own frame and turns by theta(t) = theta0 + omega t.
 In the band A_z solves Laplace exactly: A = u0(r) + Re sum_n z_n(r) exp(i n phi), z_n(r) = alpha r^n + beta r^-n fixed
@@ -28,8 +30,29 @@ recomputed per angle: pattern, blocks and the field basis at the fixed points ar
 system (CondensedBand). The periodic steady state (periodic_band.PeriodicBand) uses the angle-mean block (mean_matrix),
 the per-order coupling coefficients (coupling) and the amplitude-level energy / flux (energy_of_amplitudes,
 flux_of_amplitudes). The backward-Euler speed equation (implicit_speed) and the rigid-rotor state RigidRotor are
-shared with the 3D rotors (sliding3d, motion3d dynamic motion). Numpy only (scipy inside block_matrix and
-CondensedBand.turn)."""
+shared with the 3D rotors (sliding3d, motion3d dynamic motion).
+
+Linear machines (LinearMovingBand): a straight strip of height h between mover and stator, both one period L of the
+motion direction s (translation-periodic or antiperiodic side faces). Laplace's equation, the Dirichlet energy and a
+trace piecewise linear in s are carried unchanged by the conformal map ln(r / r_inner) = k eta, phi = k s, k = 2 pi /
+L_full (L_full = L periodic, 2 L antiperiodic; eta = 0 .. h the distance from the mover's edge into the strip), so the
+strip IS the annulus with ln rho = k h, turned by theta = k X for a mover displacement X: projections, orders (one
+sector of copies = 1 periodic, 2 antiperiodic), blocks, CondensedBand and the energies hold as they are, with q =
+exp(-n k h) (never rho itself, which overflows for a high strip). The energy does not see the orientation (the map of a
+mover above the strip mirrors eta: anticonformal, the same energy), hence neither do D12 nor the force on the mover
+    F_s = -dE/dX = k (-dE/dtheta),
+which is the Maxwell stress for either side: mover below, direction x, outward normal +y: F_x = int B_x B_y / mu0 dx =
+-nu0 int (dA/deta) (dA/ds) ds with dA/dy = +dA/deta; mover above, outward normal -y, dA/dy = -dA/deta: the same. Only
+the flux density needs the local axes: with sigma = +1 (mover below / left) or -1 (above / right) and B = (dA/dy,
+-dA/dx): direction x: B = (sigma dA/deta, -dA/ds), direction y: B = (dA/ds, -sigma dA/deta). The mechanics run in the
+phase theta with J = m / k^2, b / k^2, T = F / k (the same equation, energies, work and power); positions, speeds and
+forces are converted where they are reported. 'Whole machine' = the drawn period x the `cells` of its periodic
+condition (1: the drawn length), as every other total.
+
+The across-gap solution sits in _bind_coefficients (D11, D12, D22, the mean term), _bind_field_points (field basis),
+energy_of_amplitudes and flux_of_amplitudes: a gap whose potential is no pair of powers (a cylindrical strip moving
+along its axis: modified Bessel functions) overrides those and the maps polar / _sector_positions / to_lab. Numpy only
+(scipy inside block_matrix and CondensedBand.turn)."""
 import math
 
 import numpy as np
@@ -39,6 +62,8 @@ from ...core.model_check import STRICT
 
 _SERIES_LIMIT = 1e-2    # k L below which the ramp integral uses its series (cancellation of the closed form)
 MOTIONS = ('prescribed', 'dynamic')
+DIRECTIONS = ('x', 'y')              # motion of a LinearMovingBand
+MOVER_SIDES = ('below', 'above')     # the mover's side of the strip: at the lower / higher coordinate across it
 _SPEED_ITERATIONS = 50  # secant iterations of the scalar speed equation (one for a load torque affine in omega)
 _SPEED_TOLERANCE = 1e-12   # |residual| of the speed equation relative to its largest term
 _COMPLIANCE_COLUMNS = 64   # right-hand sides per block solve of CondensedBand (bounds its dense block's memory)
@@ -193,7 +218,15 @@ class MovingBand:
     block per angle (cached for the last angle), torque and band fields from nodal A. Dynamic motion: rotor inertia
     [kg m^2] > 0, viscous damping [N m s/rad] >= 0, load(t, omega, theta) -> load torque [N m] (opposing positive
     rotation when > 0), the angle loop's tolerance [rad] and iteration limit, all of the whole machine. State: theta
-    [rad] and speed [rad/s] of the last accepted step, the mechanical bookkeeping [J] (whole machine)."""
+    [rad] and speed [rad/s] of the last accepted step, the mechanical bookkeeping [J] (whole machine). The series
+    (times, torques, angles, speeds) and scalars() are in the reported units (N m, deg, rpm)."""
+
+    linear = False                       # LinearMovingBand: a mover sliding along a strip
+    series_names = ('torque', 'angle')   # names of the reported torque and angle (scalars, results, harmonic signals)
+    motion_name = 'rotor angle'
+    edges_name = 'circle'                # what the band's two edges are (messages)
+    cut_help = 'both periodic faces must cut the band annulus through the centre'
+    tie_help = 'the band centre must be the rotation centre'
 
     def __init__(self, name, centre, r_inner, r_outer, speed_rpm=0.0, initial_angle=0.0, harmonics=0,
                  motion='prescribed', inertia=None, damping=0.0, load=None, angle_tolerance=1e-10,
@@ -206,11 +239,19 @@ class MovingBand:
             raise ValueError(f"moving band '{name}': needs 0 < inner_radius < outer_radius, got {r_inner}, {r_outer}")
         if not math.isfinite(float(speed_rpm)) or int(harmonics) < 0:
             raise ValueError(f"moving band '{name}': needs a finite speed and harmonics >= 0")
-        self.name = name
         self.centre = centre
         self.r_inner, self.r_outer = r_inner, r_outer
-        self.omega = 2.0 * math.pi * float(speed_rpm) / 60.0
-        self.theta0 = math.radians(float(initial_angle))
+        self._ratio = r_outer / r_inner
+        self._set_motion(name, 2.0 * math.pi * float(speed_rpm) / 60.0, math.radians(float(initial_angle)), harmonics,
+                         motion, inertia, damping, load, angle_tolerance, max_iterations)
+
+    def _set_motion(self, name, omega, theta0, harmonics, motion, inertia, damping, load, angle_tolerance,
+                    max_iterations) -> None:
+        """The state every band shares: (initial) speed omega [rad/s], angle theta0 [rad], requested harmonics and the
+        equation of motion (the class docstring), no sector, empty series."""
+        self.name = name
+        self.omega = omega
+        self.theta0 = theta0
         self.requested_harmonics = int(harmonics)
         if motion not in MOTIONS:
             raise ValueError(f"moving band '{name}': motion must be one of {', '.join(MOTIONS)}, got {motion!r}")
@@ -253,6 +294,17 @@ class MovingBand:
         if abs(width * copies - 2.0 * math.pi) > 1e-9:
             raise ValueError(f"moving band '{self.name}': the sector width {width:.9g} rad is not 2 pi / {copies}")
         self.copies, self.sign, self.sector = copies, sign, (float(start), width)
+
+    @property
+    def whole_copies(self) -> int:
+        """Drawn windows in the whole machine: the factor of torque_of and of the mechanical work."""
+        return self.copies
+
+    @property
+    def edges_text(self) -> str:
+        """The band's two edges and how to draw them (messages)."""
+        return (f'its circles r = {self.r_inner:g} and {self.r_outer:g} m: draw circle objects of exactly these radii '
+                'about the centre so both are mesh lines')
 
     @property
     def has_mean(self) -> bool:
@@ -310,6 +362,37 @@ class MovingBand:
         for key, value in state.items():
             setattr(self, key, value)
 
+    def residual_text(self, residual) -> str:
+        """The residual [rad] of the angle loop against its tolerance (the message of a step that did not converge)."""
+        return f'{residual:.3g} rad above angle_tolerance {self.angle_tolerance:.3g}'
+
+    @property
+    def reported_torque(self) -> float:
+        """Torque on the rotor [N m] of the last accepted step, whole machine."""
+        return self.torque
+
+    def scalars(self) -> dict:
+        """{quantity: value} of the last accepted step, whole machine: torque [N m], angle [deg], speed [rpm],
+        mechanical_work [J], mechanical_power [W] (torque x speed), dynamic also kinetic_energy, friction_energy,
+        load_energy [J]."""
+        torque_name, angle_name = self.series_names
+        values = {torque_name: self.reported_torque, angle_name: self.angles[-1], 'speed': self.speeds[-1],
+                  'mechanical_work': self.mechanical_work, 'mechanical_power': self.torque * self.speed}
+        if self.dynamic:
+            values.update(kinetic_energy=self.kinetic_energy, friction_energy=self.friction_energy,
+                          load_energy=self.load_energy)
+        return values
+
+    def to_lab(self, force, moment) -> tuple:
+        """(force, moment about the origin) (3,) of a rotor-frame total in the lab frame at the last accepted angle:
+        turned about the band centre."""
+        centre = np.array([self.centre[0], self.centre[1], 0.0])
+        cos, sin = math.cos(self.theta), math.sin(self.theta)
+        rotation = np.array([[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]])
+        lab_force = rotation @ np.asarray(force, dtype=np.float64)
+        return lab_force, np.cross(centre, lab_force) + rotation @ (np.asarray(moment, dtype=np.float64)
+                                                                    - np.cross(centre, force))
+
     def polar(self, points) -> tuple:
         """(r, phi) of points (n, 2) about the centre."""
         dx, dy = points[:, 0] - self.centre[0], points[:, 1] - self.centre[1]
@@ -327,10 +410,10 @@ class MovingBand:
         outer_dofs, outer_angles, outer_end = self._circle(outer_dofs, outer_points, 'stator (outer)')
         smaller = min(inner_dofs.size, outer_dofs.size) - (self.sector is not None)   # segments of the coarser one
         harmonics = self.requested_harmonics or smaller // 2
-        coarser = 'arc' if self.sector else 'circle'
+        coarser = 'arc' if self.sector and not self.linear else self.edges_name
         if harmonics < 1:
             raise ValueError(f"moving band '{self.name}': the coarser {coarser} has {smaller} segment(s), too few "
-                             'for a harmonic: refine the band circles')
+                             'for a harmonic: refine the band edges')
         if harmonics > smaller // 2:
             check.warn(f"moving band '{self.name}': harmonics {harmonics} exceeds {smaller // 2}, half the segments of "
                        f'the coarser {coarser}', "the orders above it carry the mesh's piecewise-linear trace (its "
@@ -344,18 +427,10 @@ class MovingBand:
             (int(inner_dofs[inner_end[0]]), int(inner_dofs[inner_end[1]])),
             (int(outer_dofs[outer_end[0]]), int(outer_dofs[outer_end[1]])))
         self._inner_projection = Zr
-        nu0 = 1.0 / MU0
-        window = 1.0 / self.copies   # the drawn sector's share of the band energy
-        self._ratio = self.r_outer / self.r_inner
-        q = self._ratio ** -n
-        self._q = q
         self._n = n
-        self._diagonal = window * math.pi * nu0 * n * (1.0 + q * q) / (1.0 - q * q)
-        self._coupling = -window * 2.0 * math.pi * nu0 * n * q / (1.0 - q * q)
-        self._mean_weight = window * 2.0 * math.pi * nu0 / math.log(self._ratio) if self.has_mean else 0.0
-        inner_block = np.real(Zr.T @ (self._diagonal[:, None] * np.conj(Zr)))
-        outer_block = np.real(Zs.T @ (self._diagonal[:, None] * np.conj(Zs)))
-        self._energy_weight = window * 0.5 * math.pi * nu0 * n / (1.0 - q * q)
+        diagonal_inner, diagonal_outer = self._bind_coefficients(n)
+        inner_block = np.real(Zr.T @ (diagonal_inner[:, None] * np.conj(Zr)))
+        outer_block = np.real(Zs.T @ (diagonal_outer[:, None] * np.conj(Zs)))
         # real amplitude rows of each circle (2 N (+ 1), nodes): Re z_n, Im z_n (, mean)
         self.inner_rows = np.concatenate((Zr.real, Zr.imag))
         self.outer_rows = np.concatenate((Zs.real, Zs.imag))
@@ -373,6 +448,30 @@ class MovingBand:
         self._bind_field_points(np.asarray(field_points, dtype=np.float64))
         self._cached_cross = self._cached_matrix = None
 
+    def _transfer(self, n) -> tuple:
+        """(q_n = rho^-n, ln rho) of the band for the orders n."""
+        return self._ratio ** -n, math.log(self._ratio)
+
+    def _bind_coefficients(self, n) -> tuple:
+        """The across-gap solution of the orders n in the drawn window's band energy (module header): -> (D11, D22)
+        (N,) of the rotor and the stator edge, and sets D12 (_coupling), the mean term's weight and the weight and
+        factor q of energy_of_amplitudes."""
+        nu0 = 1.0 / MU0
+        window = 1.0 / self.copies   # the drawn sector's share of the band energy
+        q, log_ratio = self._transfer(n)
+        self._q = q
+        self._coupling = -window * 2.0 * math.pi * nu0 * n * q / (1.0 - q * q)
+        self._mean_weight = window * 2.0 * math.pi * nu0 / log_ratio if self.has_mean else 0.0
+        self._energy_weight = window * 0.5 * math.pi * nu0 * n / (1.0 - q * q)
+        diagonal = window * math.pi * nu0 * n * (1.0 + q * q) / (1.0 - q * q)
+        return diagonal, diagonal
+
+    def _sector_positions(self, angles) -> np.ndarray:
+        """Angles [rad] about the centre -> the angle from the sector's start cut (0 .. width inside the sector)."""
+        start, width = self.sector
+        middle = start + 0.5 * width
+        return np.mod(angles - middle + math.pi, 2.0 * math.pi) - math.pi + 0.5 * width
+
     def _circle(self, dofs, points, label) -> tuple:
         """(dofs, angles [rad], end) of one circle: full turn the polar angles and end None; a sector the angles in
         [start, start + width] and end = (index of the node on the start cut, index of the node on the end cut);
@@ -382,19 +481,17 @@ class MovingBand:
         if self.sector is None:
             return dofs, angles, None
         start, width = self.sector
-        middle = start + 0.5 * width
-        relative = np.mod(angles - middle + math.pi, 2.0 * math.pi) - math.pi + 0.5 * width   # 0 .. width inside
+        relative = self._sector_positions(angles)   # 0 .. width inside
         outside = (relative < -_END_TOLERANCE) | (relative > width + _END_TOLERANCE)
         if outside.any():
-            raise ValueError(f"moving band '{self.name}': {int(outside.sum())} {label} circle nodes lie outside the "
-                             f'sector {math.degrees(start):.6g} .. {math.degrees(start + width):.6g} deg about the '
-                             'band centre (the band centre must be the rotation centre of the sector condition)')
+            raise ValueError(f"moving band '{self.name}': {int(outside.sum())} {label} {self.edges_name} nodes "
+                             f'lie outside the sector {math.degrees(start):.6g} .. {math.degrees(start + width):.6g} '
+                             f'deg of the periodic condition ({self.tie_help})')
         first = np.flatnonzero(np.abs(relative) <= _END_TOLERANCE)
         last = np.flatnonzero(np.abs(relative - width) <= _END_TOLERANCE)
         if first.size != 1 or last.size != 1:
-            raise ValueError(f"moving band '{self.name}': the {label} circle has {first.size} and {last.size} nodes on "
-                             'the two radial cuts of the sector (one each: both periodic faces must cut the band '
-                             'annulus through the centre)')
+            raise ValueError(f"moving band '{self.name}': the {label} {self.edges_name} has {first.size} and "
+                             f'{last.size} nodes on the two periodic cuts (one each: {self.cut_help})')
         relative[first], relative[last] = 0.0, width
         return dofs, start + relative, (int(first[0]), int(last[0]))
 
@@ -531,10 +628,11 @@ class MovingBand:
         return z1, z2, float(rotor[2 * count]), float(stator[2 * count])
 
     def torque_of_amplitudes(self, amplitudes, theta, thickness) -> float:
-        """Torque on the rotor about +z [N m] for the out-of-plane length `thickness`, of the whole machine (a sector
-        model: copies x the drawn sector's)."""
+        """Torque on the rotor about +z [N m] for the out-of-plane length `thickness`, of the whole machine
+        (whole_copies x the drawn window's; a sector model: every sector)."""
         z1, z2, _, _ = self._coefficients(amplitudes, theta)
-        return -float(thickness) * self.copies * float(np.sum(self._n * self._coupling * np.imag(z1 * np.conj(z2))))
+        slope = float(np.sum(self._n * self._coupling * np.imag(z1 * np.conj(z2))))   # dE/dtheta of the drawn window
+        return -float(thickness) * self.whole_copies * slope
 
     def torque_of(self, values, theta, thickness) -> float:
         """torque_of_amplitudes of nodal A."""
@@ -560,10 +658,15 @@ class MovingBand:
         z1, z2, u1, u2 = self._coefficients(amplitudes, theta)
         rising = self._rising_basis @ (z2 - z1 * self._q)      # sum n alpha x^n exp(i n phi) / r
         falling = self._falling_basis @ (z1 - z2 * self._q)    # sum n beta x^-n exp(i n phi) / r
-        b_r = -np.imag(rising + falling)                       # (1 / r) dA/dphi
-        b_phi = -((u2 - u1) * self._mean_basis + np.real(rising - falling))   # -dA/dr
-        return (b_r * self._field_cos - b_phi * self._field_sin,
-                b_r * self._field_sin + b_phi * self._field_cos)
+        along = -np.imag(rising + falling)                     # (1 / r) dA/dphi
+        across = (u2 - u1) * self._mean_basis + np.real(rising - falling)   # dA/dr
+        return self._field_vector(along, across)
+
+    def _field_vector(self, along, across) -> tuple:
+        """(B_x, B_y) at the bound field points of dA/d(motion direction) and dA/d(rotor -> stator)."""
+        b_phi = -across
+        return (along * self._field_cos - b_phi * self._field_sin,
+                along * self._field_sin + b_phi * self._field_cos)
 
     def record(self, time, theta, torque) -> None:
         self.torque = torque
@@ -577,13 +680,149 @@ class MovingBand:
         self.torque = 0.0
         self.theta, self.speed = self.theta0, self.omega
         self.mechanical_work = 0.0    # field work on the rotor at frozen flux: sum E_band(A_n, theta_n) - (.., theta_n+1)
-        # of the whole machine (the solver adds copies x the drawn sector's)
+        # of the whole machine (the solver adds whole_copies x the drawn window's)
         self.friction_energy = 0.0
         self.load_energy = 0.0
         self.times.clear()
         self.torques.clear()
         self.angles.clear()
         self.speeds.clear()
+
+
+class LinearMovingBand(MovingBand):
+    """The straight air gap of one linear machine (module header): a strip of `height` [m] from coordinate `lower` [m]
+    across the motion `direction` ('x' / 'y'), one period `length` [m] from `start` [m] along it, the mover on
+    `mover_side` ('below' / 'above': at the lower / higher coordinate across the strip), A(s + length) = sign A(s) on
+    mover and stator, `cells` drawn periods in the whole machine. The mover slides by X = initial_position [m] + speed
+    [m/s] t, or (motion 'dynamic') m dv/dt = F_em - load(t, v, x) - damping v from that position and speed: mass [kg]
+    > 0, damping [N s/m] >= 0, load [N] (> 0 opposes motion along +direction), position_tolerance [m] and iteration
+    limit of the position loop, all of the whole machine. Everything inherited works in the phase theta = k X: r_inner
+    = 0 and r_outer = height bound the first coordinate of polar() (the distance from the mover's edge), theta, speed
+    and torque are k X, k v and F / k. The series and scalars() report N, m and m/s."""
+
+    linear = True
+    series_names = ('force', 'position')
+    motion_name = 'mover position'
+    edges_name = 'line'
+    cut_help = 'both lines of the strip must be mesh lines from one side face to the other'
+    tie_help = 'the strip runs along the translation of the condition'
+
+    def __init__(self, name, direction, lower, height, mover_side, start, length, sign=1.0, cells=1, speed=0.0,
+                 initial_position=0.0, harmonics=0, motion='prescribed', mass=None, damping=0.0, load=None,
+                 position_tolerance=1e-12, max_iterations=20):
+        label = f"linear moving band '{name}'"
+        lower, height, start, length = float(lower), float(height), float(start), float(length)
+        if direction not in DIRECTIONS or mover_side not in MOVER_SIDES:
+            raise ValueError(f"{label}: direction must be one of {', '.join(DIRECTIONS)} and mover_side one of "
+                             f"{', '.join(MOVER_SIDES)}, got {direction!r}, {mover_side!r}")
+        if not (math.isfinite(lower) and math.isfinite(start) and 0.0 < height < math.inf
+                and 0.0 < length < math.inf):
+            raise ValueError(f'{label}: needs a finite strip position, height > 0 and period > 0, got {lower}, '
+                             f'{height}, {length}')
+        if float(sign) not in (1.0, -1.0) or int(cells) < 1:
+            raise ValueError(f'{label}: needs sign +-1 and cells >= 1, got {sign}, {cells}')
+        if not (math.isfinite(float(speed)) and math.isfinite(float(initial_position))) or int(harmonics) < 0:
+            raise ValueError(f'{label}: needs a finite speed, a finite initial position and harmonics >= 0')
+        if motion == 'dynamic':
+            if mass is None or not 0.0 < float(mass) < math.inf:
+                raise ValueError(f'{label}: dynamic motion needs a finite mass > 0 kg, got {mass}')
+            if not 0.0 <= float(damping) < math.inf:
+                raise ValueError(f'{label}: damping must be finite and >= 0, got {damping}')
+            if not (float(position_tolerance) > 0.0 and int(max_iterations) >= 1):
+                raise ValueError(f'{label}: needs position_tolerance > 0 and max_iterations >= 1')
+        copies = 1 if float(sign) > 0.0 else 2   # drawn windows in one Fourier period
+        k = 2.0 * math.pi / (copies * length)
+        self.wavenumber = k                      # rad/m: theta = k X
+        self.direction, self.mover_side = direction, mover_side
+        self.lower, self.height, self.start = lower, height, start
+        self.cells = int(cells)
+        self._axis = DIRECTIONS.index(direction)
+        self._across = 1.0 if mover_side == 'below' else -1.0   # sigma: d(eta) / d(coordinate across the strip)
+        self._mover_edge = lower if mover_side == 'below' else lower + height
+        self.r_inner, self.r_outer = 0.0, height
+        self._load_force = load if load is not None else (lambda time, v, x: 0.0)
+        self._set_motion(name, k * float(speed), k * float(initial_position), harmonics, motion,
+                         None if mass is None else float(mass) / k ** 2, float(damping) / k ** 2, None,
+                         k * float(position_tolerance), max_iterations)
+        self.copies, self.sign, self.sector = copies, float(sign), (0.0, 2.0 * math.pi / copies)
+
+    @property
+    def whole_copies(self) -> int:
+        return self.cells
+
+    @property
+    def edges_text(self) -> str:
+        across = DIRECTIONS[1 - self._axis]
+        return (f'its lines {across} = {self.lower:g} and {self.lower + self.height:g} m: draw a rectangle of exactly '
+                'the strip from one side face to the other (or parts with edges on both lines all along) so both are '
+                'mesh lines')
+
+    @property
+    def position(self) -> float:
+        """Displacement [m] of the mover from its meshed position at the last accepted step."""
+        return self.theta / self.wavenumber
+
+    @property
+    def reported_torque(self) -> float:
+        """Force on the mover along +direction [N] of the last accepted step, whole machine."""
+        return self.wavenumber * self.torque
+
+    def load_torque(self, time, omega, theta) -> float:
+        """load(t, v, x) / k [N m] at the phase speed omega and phase theta; a non-finite load raises."""
+        speed, position = float(omega) / self.wavenumber, float(theta) / self.wavenumber
+        force = float(self._load_force(float(time), speed, position))
+        if not math.isfinite(force):
+            raise ValueError(f"linear moving band '{self.name}': the load force is {force} at t = {time:.6g} s, v = "
+                             f'{speed:.6g} m/s, x = {position:.6g} m')
+        return force / self.wavenumber
+
+    def residual_text(self, residual) -> str:
+        return (f'{residual / self.wavenumber:.3g} m above position_tolerance '
+                f'{self.angle_tolerance / self.wavenumber:.3g}')
+
+    def to_lab(self, force, moment) -> tuple:
+        """(force, moment about the origin) of a mover-frame total in the lab frame: the mover is only displaced, so
+        the force stays and its moment gains displacement x force."""
+        displacement = np.zeros(3)
+        displacement[self._axis] = self.position
+        force = np.asarray(force, dtype=np.float64)
+        return force, np.asarray(moment, dtype=np.float64) + np.cross(displacement, force)
+
+    def polar(self, points) -> tuple:
+        """(eta [m], phase [rad]) of points (n, 2): the distance from the mover's edge towards the stator (0 .. height
+        in the strip, negative in the mover) and k x the distance from the start face."""
+        across = points[:, 1 - self._axis] - self._mover_edge
+        return self._across * across, self.wavenumber * (points[:, self._axis] - self.start)
+
+    def _sector_positions(self, angles) -> np.ndarray:
+        return angles.copy()   # the phases start at the start face and never wrap
+
+    def _transfer(self, n) -> tuple:
+        log_ratio = self.wavenumber * self.height
+        return np.exp(-n * log_ratio), log_ratio
+
+    def _bind_field_points(self, points) -> None:
+        """Field basis at the fixed points: k n exp(-n k (height - eta)) and k n exp(-n k eta) waves, (k, N) complex
+        each."""
+        eta, phase = self.polar(points)
+        n, q = self._n[None, :], self._q[None, :]
+        decay = self.wavenumber * n
+        wave = decay * np.exp(1j * n * phase[:, None]) / (1.0 - q * q)
+        self._rising_basis = np.exp(-decay * (self.height - eta)[:, None]) * wave
+        self._falling_basis = np.exp(-decay * eta[:, None]) * wave
+        self._mean_basis = np.full(eta.size, 1.0 / self.height)
+
+    def _field_vector(self, along, across) -> tuple:
+        normal = self._across * across   # dA/d(coordinate across the strip)
+        return (normal, -along) if self._axis == 0 else (along, -normal)
+
+    def record(self, time, theta, torque) -> None:
+        """The reported series: torques holds forces [N], angles positions [m], speeds [m/s]."""
+        self.torque = torque
+        self.times.append(float(time))
+        self.angles.append(float(theta) / self.wavenumber)
+        self.torques.append(self.wavenumber * float(torque))
+        self.speeds.append(self.speed / self.wavenumber)
 
 
 class CondensedBand:

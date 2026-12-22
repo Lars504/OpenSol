@@ -27,7 +27,9 @@ currents J = -sigma dA/dt elsewhere (conductors joined at infinity: no electric 
 Rotating machines: one moving band (moving_band.MovingBand, planar without mirror planes), an air annulus left out of
 the FEM and coupled analytically between the rotor and the stator; torque from the band solution. Beside a rotational
 sector condition the band is one sector of it (MovingBand.set_sector: the symmetry's harmonic orders, the arc traces,
-whole-machine torque, inertia and load). Energy bookkeeping per accepted step (_finish_step): input = stored magnetic
+whole-machine torque, inertia and load). Linear machines: the same band as a straight strip along the translation of a
+periodic condition (moving_band.LinearMovingBand, add_linear_moving_band), force and displacement in place of torque
+and angle. Energy bookkeeping per accepted step (_finish_step): input = stored magnetic
 + rotor work + hysteresis + eddy + algorithmic dissipation, exact for either scheme (the BDF2 remainder and the work
 of the time-dependent held potential included). Harmonic analysis (transient_harmonics.HarmonicRecorder): running
 Fourier windows of one element field and the scalar series, the periodic steady state (steady_state_stop). Core losses
@@ -130,7 +132,7 @@ from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, MAGNETIZAT
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .motion2d import (bind_region, motion_terms, moving_conductor_2d, part_forces, record_outputs,
                        region_scalars, still_parts)
-from .moving_band import CondensedBand, MovingBand
+from .moving_band import DIRECTIONS, CondensedBand, LinearMovingBand, MovingBand
 from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
@@ -475,7 +477,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._periodic_edges = np.zeros(0, dtype=np.int64)
         self.periodic_faces, self.antiperiodic_faces = frozenset(), frozenset()   # MirrorTotals' copy factor
         self.sector_factor, self.sector_rotation = 1, False
-        self._sector_condition = None   # the rotational PeriodicCondition (a moving band turns in its sector)
+        self._periodic_conditions = []   # the PeriodicConditions (a moving band takes its sector or period from it)
         self.coils, self.boundaries, self.probes, self.bh_loops = [], [], [], []
         self.conductors = []
         self.external = None
@@ -815,22 +817,14 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
 
     def rotor_frame(self):
         """None without a moving band, else (host bool per element: the rotor, window elements whose centroid lies
-        inside the band's inner radius (their fields in the rotor frame; the band annulus is the lab's), to_lab(force,
-        moment) turning a rotor-frame total (about the origin) by the committed band angle about its centre, the band
-        name) for force totals."""
+        inside the band's inner radius (a linear band: on its mover's side; their fields in the rotor frame, the band's
+        own are the lab's), to_lab(force, moment) taking a rotor-frame total (about the origin) to the lab at the
+        committed angle or displacement (MovingBand.to_lab), the band name) for force totals."""
         band = self.band
         if band is None:
             return None
         radius, _ = band.polar(self.domain.host_centroids(clamp_to_physical=False))
-        centre = np.array([band.centre[0], band.centre[1], 0.0])
-
-        def to_lab(force, moment):
-            cos, sin = math.cos(band.theta), math.sin(band.theta)
-            rotation = np.array([[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]])
-            lab_force = rotation @ np.asarray(force, dtype=np.float64)
-            return lab_force, np.cross(centre, lab_force) + rotation @ (np.asarray(moment, dtype=np.float64)
-                                                                        - np.cross(centre, force))
-        return self.window & (radius < band.r_inner), to_lab, band.name
+        return self.window & (radius < band.r_inner), band.to_lab, band.name
 
     @property
     def n_solves(self) -> int:
@@ -854,7 +848,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         _voltage / _flux_linkage (the unfolded terminal values), per solid conductor <conductor>_current / _voltage
         (terminal), a moving band's <band>_torque [N m], _angle [deg], _speed [rpm], _mechanical_work [J],
         _mechanical_power [W] (torque x speed of the latest step) (dynamic
-        also _kinetic_energy, _friction_energy, _load_energy [J]); with moving conductors mechanical_power [W] (int v .
+        also _kinetic_energy, _friction_energy, _load_energy [J]), a linear band's _force [N], _position [m] and
+        _speed [m/s] in place of the first three; with moving conductors mechanical_power [W] (int v .
         (J x B) dV over them at the latest step: the field's work rate on them, a term of the balance through its time
         sum mechanical_energy [J]) and per region motion2d.region_scalars (_power, _loss, force / torque, _axis_torque,
         _work); per core_loss <feature>_loss [W], a
@@ -912,14 +907,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             values.update({f'{conductor.name}_current': conductor.terminal_current,
                            f'{conductor.name}_voltage': conductor.voltage})
         if self.band is not None:
-            band = self.band
-            values.update({f'{band.name}_torque': band.torque, f'{band.name}_angle': band.angles[-1],
-                           f'{band.name}_speed': band.speeds[-1], f'{band.name}_mechanical_work': band.mechanical_work,
-                           f'{band.name}_mechanical_power': band.torque * band.speed})
-            if band.dynamic:
-                values.update({f'{band.name}_kinetic_energy': band.kinetic_energy,
-                               f'{band.name}_friction_energy': band.friction_energy,
-                               f'{band.name}_load_energy': band.load_energy})
+            values.update({f'{self.band.name}_{quantity}': value for quantity, value in self.band.scalars().items()})
         if self.harmonics is not None:
             values.update(self.harmonics.scalars())
         return values
@@ -984,7 +972,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         beside a moving band (the rotating band has no mirror image)."""
         if self.band is not None and faces:
             raise ValueError(f'{self._label()}: model mirror planes beside the moving band '
-                             f"'{self.band.name}' (a turning rotor has no mirror image): model the full machine")
+                             f"'{self.band.name}' (a moving part has no mirror image): model the full machine")
         super().set_mirror_faces(faces)
 
     def set_natural(self, edges, what='perfect_magnetic_conductor') -> None:
@@ -1011,7 +999,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         MATCH_TOLERANCE x the longest window side, unmatched points raise); the faces are natural and take no other
         face condition, held values propagate through the classes, the free dofs solve on their class roots (P^T K P
         with the border and circuit columns restricted). Totals count condition.copies (MirrorTotals). Before the
-        coils and conductors and before a moving band (which becomes one sector of a rotation: add_moving_band), refused
+        coils and conductors and before a moving band (which becomes one sector of a rotation: add_moving_band, or one
+        period of a translation: add_linear_moving_band), refused
         beside an external field or infinite elements and, axisymmetric, anything but a translation along z."""
         from ...fem.mesh import FACE_BITS
         from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints, lagrange_pairs
@@ -1025,8 +1014,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                              f"{', '.join(bad)}")
         if self.band is not None:
             raise ValueError(f"{self._label()}: periodic condition {condition.name!r} after the moving band "
-                             f"'{self.band.name}': add the sector condition first (the band takes its harmonic orders "
-                             'and arc from it)')
+                             f"'{self.band.name}': add the condition first (the band takes its harmonic orders and "
+                             'its arc or period from it)')
         if self.external is not None:
             raise ValueError(f"{self._label()}: periodic condition {condition.name!r} cannot join external_field "
                              f"'{self.external.name}' (it holds the cut faces; a uniform field is no periodic image)")
@@ -1044,8 +1033,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                              f"impedance boundaries {', '.join(item.name for item in self._layers)}: not supported "
                              '(the dof split and the periodic ties share no numbering)')
         self._register_periodic(condition)
-        if condition.symmetry.kind == 'rotation':
-            self._sector_condition = condition
+        self._periodic_conditions.append(condition)
         x0, y0, x1, y1 = (float(value) for value in mesh.window[:4])
         source = self.dofs.edge_dofs(self._face_edges[condition.source_face])
         destination = np.unique(np.concatenate([self.dofs.edge_dofs(self._face_edges[face])
@@ -1443,11 +1431,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         equation of motion from that speed and angle. One band per physics (several bands: refused), before the first
         step; planar only, never beside a model mirror plane. After a rotational periodic condition the band is one
         sector of it (centre = the rotation centre, the annulus cut by the two periodic faces only; harmonics per
-        sector; torque, inertia, damping and load of the whole machine); a translation condition is refused."""
-        if self.band is not None:
-            raise ValueError(f"{self._label()}: one moving band per physics ('{self.band.name}' exists)")
-        if self.n_steps:
-            raise ValueError(f'{self._label()}: a moving band must exist before the first step')
+        sector; torque, inertia, damping and load of the whole machine); a translation condition is refused
+        (add_linear_moving_band)."""
+        self._check_new_band()
         if self.axisymmetric:
             raise ValueError(f"{self._label()}: moving band '{name}' needs planar geometry (a rotor turning about z "
                              'is no body of revolution about the axis)')
@@ -1456,12 +1442,62 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                              f"{', '.join(sorted(self.mirror_faces))} (a turning rotor has no mirror image): model the "
                              'full machine')
         band = MovingBand(name, centre, r_inner, r_outer, speed_rpm, initial_angle, harmonics, **motion)
-        if self._periodic_pairs:
+        if self._periodic_conditions:
             self._set_band_sector(band)
-        radius, _ = band.polar(self.domain.host_centroids(clamp_to_physical=False))
-        inside = self.window & (radius > band.r_inner) & (radius < band.r_outer)
+        return self._install_band(band, 'between the radii')
+
+    def add_linear_moving_band(self, name, direction, lower, height, mover_side='below', speed=0.0,
+                               initial_position=0.0, harmonics=0, **motion) -> LinearMovingBand:
+        """The straight air gap of a linear machine: the strip of `height` [m] from coordinate `lower` [m] across the
+        motion `direction` ('x' / 'y'), air whose two edges are mesh lines over the whole window, leaves the FEM and
+        couples the mover (mover_side 'below': at the lower coordinates, 'above') and the stator analytically. The mover
+        slides at `speed` [m/s] from initial_position [m] off its meshed place, or (motion='dynamic', mass, damping,
+        load, position_tolerance, max_iterations: moving_band.LinearMovingBand) by its equation of motion. Needs the
+        translation of one periodic / antiperiodic condition along the direction, added before (its cells: the copies
+        that force, mass, damping, load and work count); planar, one band per physics, before the first step, never
+        beside a model mirror plane nor in the periodic steady state."""
+        label = f"{self._label()}: linear moving band '{name}'"
+        self._check_new_band()
+        if self.axisymmetric:
+            raise ValueError(f'{label} needs planar geometry (a cylindrical gap along the axis is not built)')
+        if self.mirror_faces:
+            raise ValueError(f"{label} beside the model mirror planes {', '.join(sorted(self.mirror_faces))} is not "
+                             'supported: a perfect_magnetic_conductor on the outer face gives the same field (totals '
+                             'of the drawn side only)')
+        if self.periodic_study:
+            raise ValueError(f'{label} in a periodic steady-state study is not supported: run the time-dependent study')
+        if direction not in DIRECTIONS:
+            raise ValueError(f'{label}: direction must be one of {DIRECTIONS}, got {direction!r}')
+        axis = DIRECTIONS.index(direction)
+        conditions = self._periodic_conditions
+        if (len(conditions) != 1 or conditions[0].symmetry.kind != 'translation'
+                or conditions[0].symmetry.shift[axis] == 0.0):
+            raise ValueError(f'{label} needs exactly one periodic condition, a translation along {direction} (one '
+                             'period or pole pitch of mover and stator), added before it: the strip is one period of '
+                             'an endless gap')
+        window = [float(value) for value in self.domain.mesh.window[:4]]
+        low, high = window[1 - axis], window[3 - axis]
+        lower, height = float(lower), float(height)
+        if not low < lower < lower + height < high:
+            raise ValueError(f'{label}: the strip {lower:g} .. {lower + height:g} m must lie inside the window '
+                             f'{low:g} .. {high:g} m with the mover on one side and the stator on the other')
+        band = LinearMovingBand(name, direction, lower, height, mover_side, window[axis],
+                                window[axis + 2] - window[axis], conditions[0].sign, conditions[0].copies, speed,
+                                initial_position, harmonics, **motion)
+        return self._install_band(band, 'in the strip')
+
+    def _check_new_band(self) -> None:
+        if self.band is not None:
+            raise ValueError(f"{self._label()}: one moving band per physics ('{self.band.name}' exists)")
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: a moving band must exist before the first step')
+
+    def _install_band(self, band, place):
+        """Take the window elements of the band (centroids `place`) out of the FEM; -> band."""
+        distance, _ = band.polar(self.domain.host_centroids(clamp_to_physical=False))
+        inside = self.window & (distance > band.r_inner) & (distance < band.r_outer)
         if not inside.any():
-            raise ValueError(f"moving band '{name}': no window element has its centroid between the radii")
+            raise ValueError(f"moving band '{band.name}': no window element has its centroid {place}")
         self.band = band
         self._band_elements = inside
         self._set_active(self._solved_elements())
@@ -1473,12 +1509,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         """Make the band one sector of the rotational periodic condition: its centre must be the rotation centre and
         the annulus may leave the window only across the two periodic faces (ValueError otherwise, also beside a
         translation condition); the sector starts half its angle before the direction of the window centre."""
-        condition = self._sector_condition
+        condition = self._periodic_conditions[0]
         label = f"{self._label()}: moving band '{band.name}'"
-        if condition is None or len(self._periodic_pairs) != 1:
+        if condition.symmetry.kind != 'rotation' or len(self._periodic_conditions) != 1:
             raise ValueError(f'{label} beside a translational periodic condition: a turning rotor needs a rotational '
                              'sector condition (transform rotation) as the only periodic condition, or the full '
-                             'machine')
+                             'machine (a linear machine: linear_moving_band)')
         x0, y0, x1, y1 = (float(value) for value in self.domain.mesh.window[:4])
         size = max(x1 - x0, y1 - y0)
         cx, cy = condition.symmetry.centre[:2]
@@ -1919,7 +1955,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         if not (self.laminations or litz):
             return
         label = self._label()
-        claims = [('the moving band annulus', self._band_elements), ('an impedance-boundary conductor', self._excluded)]
+        claims = [('the air gap of the moving band', self._band_elements),
+                  ('an impedance-boundary conductor', self._excluded)]
         claims += [(f"coil '{coil.name}'", coil.winding) for coil in self.coils]
         claims += [(f"solid conductor '{conductor.name}'", conductor.mask) for conductor in self.conductors]
         claims += [(f"superconductor '{region.name}'", region.mask) for region in self.superconductors]
@@ -2043,7 +2080,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             label = f"superconductor '{region.name}'"
             mask = region.mask & self.window
             if (mask & self._band_elements).any():
-                raise ValueError(f'{self._label()}: {label} lies in the moving band annulus')
+                raise ValueError(f'{self._label()}: {label} lies in the air gap of the moving band')
             if (mask & claimed).any():
                 raise ValueError(f'{self._label()}: {label} overlaps a coil or a solid conductor')
             if (mask & taken).any():
@@ -2222,7 +2259,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         """displacement_current: eps0 eps_dc of the FEM elements (an unset eps_dc reads 1: vacuum takes it too; 0 in
         the coil windings and laminated cores, like sigma_eddy), its mass blocks and CSR M_eps (displacement module
         header: the step matrix gains (c0 / dt)^2 M_eps). Refuses (ValueError) solid conductors (the rate state has no
-        g v part), moving conductors and a moving band (the motion terms and the band annulus carry no rate state),
+        g v part), moving conductors and a moving band (the motion terms and the band gap carry no rate state),
         the periodic_steady_state study (the harmonic balance takes no displacement term) and, overridable, eps_dc !=
         1 in an infinite-element layer or beyond it (quasi-static empty space: no displacement current there);
         NotImplementedError for eps_dc_xx != eps_dc_yy. Thin layers' sheets carry none."""
@@ -2297,7 +2334,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             if isinstance(item, FittedImpedanceBoundary) and item.excluded is not None:
                 excluded |= item.excluded
         if excluded.any():
-            claims = [('the moving band annulus', self._band_elements)]
+            claims = [('the air gap of the moving band', self._band_elements)]
             claims += [(f"coil '{coil.name}'", coil.winding) for coil in self.coils]
             claims += [(f"solid conductor '{conductor.name}'", conductor.mask) for conductor in self.conductors]
             claims += [(f"superconductor '{region.name}'", region.mask) for region in self.superconductors]
@@ -2314,8 +2351,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         sheet_edges = np.unique(np.concatenate(sheets)) if sheets else np.zeros(0, dtype=np.int64)
         if sheet_edges.size and self.band is not None and np.isin(mesh.edges[sheet_edges],
                                                                   mesh.triangles[self._band_elements]).any():
-            raise ValueError(f'{label}: a thin layer meets the moving band annulus (its doubled nodes would not '
-                             'couple to the band): keep the sheets off the band circles')
+            raise ValueError(f'{label}: a thin layer meets the air gap of the moving band (its doubled nodes would not '
+                             'couple to the band): keep the sheets off the band edges')
         for item in self._layers:
             if isinstance(item, ThinGap) and np.intersect1d(item.edges, sheet_edges).size:
                 raise ValueError(f"{label}: thin gap '{item.name}' lies on a thin layer")
@@ -2471,7 +2508,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._held = held
         self._reduction = None if self._periodic_ties is None else self._periodic_ties.reduction(free)
         if self.band is not None and (held[self.band.inner_dofs].any() or held[self.band.outer_dofs].any()):
-            raise ValueError(f"{self._label()}: moving band '{self.band.name}' has held dofs on its circles (an "
+            raise ValueError(f"{self._label()}: moving band '{self.band.name}' has held dofs on its edges (an "
                              'insulation face or the external field reaches the band): keep the band inside the window')
 
     def _bind_infinite_external(self, held) -> None:
@@ -2558,8 +2595,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         items = core.items
         outside = ~self.active[items]
         if outside.any():
-            raise ValueError(f'{self._label()}: {int(outside.sum())} core_loss elements lie in the moving band annulus '
-                             '(air, left out of the FEM)')
+            raise ValueError(f'{self._label()}: {int(outside.sum())} core_loss elements lie in the air gap of the '
+                             'moving band (air, left out of the FEM)')
         self._core_positions = np.searchsorted(self.elements, items)
         self._core_time = TimeDomainCoreLoss(core, items)
 
@@ -2617,7 +2654,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             if self.external is not None:
                 raise ValueError(f"{label} beside moving band '{self.band.name}' and external_field "
                                  f"'{self.external.name}': the applied field's load of the modelled region would miss "
-                                 'the band annulus (not supported)')
+                                 'the band gap (not supported)')
         if self._layers:
             raise ValueError(f'{label} beside thin layers, gaps or impedance boundaries is not supported')
         self._layer_elements = np.flatnonzero(layer)
@@ -2674,7 +2711,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             if (conductor.mask & claimed).any():
                 raise ValueError(f'{self._label()}: {label} overlaps a coil or another solid conductor')
             if (conductor.mask & self._band_elements).any():
-                raise ValueError(f'{self._label()}: {label} lies in the moving band annulus')
+                raise ValueError(f'{self._label()}: {label} lies in the air gap of the moving band')
             claimed |= conductor.mask
             positions = conductor.mask[self.elements]
             sigma = self._sigma_eddy[positions]
@@ -2691,9 +2728,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
 
     def _bind_band(self, winding, names) -> None:
         """Check the band (air: mu_dc 1 and no sigma_dc, overridable; no hysteresis, saturation or remanence, no coil,
-        loop or A_z probe in it; its two circles mesh lines; every FEM element inside the inner circle (rotor)
-        or outside the outer one (stator)) and bind its circle dofs."""
-        band = self.band
+        loop or A_z probe in it; its two circles (linear: lines) mesh lines; every FEM element inside the inner circle
+        (rotor) or outside the outer one (stator)) and bind its circle dofs."""
+        band = self.band   # (linear: polar() gives the distance from the mover's edge, r_inner 0, r_outer the height)
         label = f"moving band '{band.name}'"
         inside = np.flatnonzero(self._band_elements)
 
@@ -2706,20 +2743,20 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         for mask, _ in self._bh_curves:
             air &= ~mask[inside]
         if not air.all():
-            raise ValueError(f'{label}: the band annulus must be air (no Jiles-Atherton, no saturation, no remanence); '
+            raise ValueError(f'{label}: the band gap must be air (no Jiles-Atherton, no saturation, no remanence); '
                              f'{int((~air).sum())} of its elements are not')
         medium = ~((np.abs(full('mu_dc_xx') - 1.0) <= 1e-6) & (np.abs(full('mu_dc_yy') - 1.0) <= 1e-6)
                    & (full('sigma_dc_xx') == 0.0))
         if medium.any():
             model_check_of(self.domain).refuse(
-                f'{label}: the band annulus must be air (mu_dc 1, no sigma_dc); {int(medium.sum())} of its elements '
-                'are not', 'mu_dc and sigma_dc of the annulus are ignored: its field and the torque are those of an '
-                'air gap, without eddy currents or losses there')
+                f'{label}: the band gap must be air (mu_dc 1, no sigma_dc); {int(medium.sum())} of its elements '
+                'are not', 'mu_dc and sigma_dc of the gap are ignored: its field and the torque or force are those of '
+                'an air gap, without eddy currents or losses there')
         if (winding & self._band_elements).any():
-            raise ValueError(f'{label}: a coil lies in the band annulus')
+            raise ValueError(f'{label}: a coil lies in the band gap')
         if any(not self.active[loop.element] for loop in self.bh_loops) or any(
                 probe.field_component == 'A_z' and not self.active[element] for probe, element, *_ in self.probes):
-            raise ValueError(f'{label}: bh_loop and A_z probes need a point outside the band annulus')
+            raise ValueError(f'{label}: bh_loop and A_z probes need a point outside the band gap')
         points = self.dofs.dof_points()
         radius, _ = band.polar(points)
         tolerance = 1e-3 * (band.r_outer - band.r_inner)
@@ -2727,14 +2764,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         on_inner = np.abs(radius[shared] - band.r_inner) <= tolerance
         on_outer = np.abs(radius[shared] - band.r_outer) <= tolerance
         if not (on_inner | on_outer).all():
-            raise ValueError(f'{label}: the band meets the other elements off its circles r = {band.r_inner:g} and '
-                             f'{band.r_outer:g} m: draw circle objects of exactly these radii about the centre so both '
-                             'are mesh lines')
+            raise ValueError(f'{label}: the band meets the other elements off {band.edges_text}')
         element_radius = radius[self._local_dofs]
         rotor = (element_radius <= band.r_inner + tolerance).all(axis=1)
         stator = (element_radius >= band.r_outer - tolerance).all(axis=1)
         if not (rotor | stator).all():
-            raise ValueError(f'{label}: {int((~(rotor | stator)).sum())} elements straddle the band circles')
+            raise ValueError(f'{label}: {int((~(rotor | stator)).sum())} elements straddle the band {band.edges_name}s')
         inner, outer = shared[on_inner], shared[on_outer]
         band.bind(inner, points[inner], outer, points[outer], self.dofs.n_dofs,
                   self.domain.host_centroids(clamp_to_physical=False)[inside],
@@ -2745,8 +2780,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             found = (position < ties.tied.size) & (ties.tied[np.minimum(position, ties.tied.size - 1)] == [start, end])
             if not (found.all() and ties.root_of[position[0]] == ties.root_of[position[1]]
                     and ties.sign_of[position[0]] * ties.sign_of[position[1]] == band.sign):
-                raise ValueError(f'{label}: the circle nodes on the two radial cuts (dofs {start}, {end}) are not tied '
-                                 'by the sector condition with its sign: the band centre must be the rotation centre')
+                raise ValueError(f'{label}: the {band.edges_name} nodes on the two periodic cuts (dofs {start}, {end}) '
+                                 f'are not tied by the periodic condition with its sign: {band.tie_help}')
 
     def _drive_waveforms(self) -> list:
         """The waveforms of every prescribed drive (current coils, conductors, applied faces, the external field)."""
@@ -2765,7 +2800,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         for conductor in self.conductors:
             names += [f'{conductor.name}_current', f'{conductor.name}_voltage']
         if self.band is not None:
-            names.append(f'{self.band.name}_torque')
+            names.append(f'{self.band.name}_{self.band.series_names[0]}')
         names += [name for *_, name in self.probes]
         return names
 
@@ -2780,7 +2815,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         for conductor in self.conductors:
             values += [conductor.terminal_current, conductor.voltage]
         if self.band is not None:
-            values.append(self.band.torque)
+            values.append(self.band.reported_torque)
         values += [self._probe_value(probe.field_component, element, reference)
                    for probe, element, reference, _ in self.probes]
         return dict(zip(names, values))
@@ -3458,10 +3493,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             proposal = theta - residual / slope if slope else theta + residual   # secant, else a fixed-point step
             previous = (theta, residual)
             theta = proposal
-        raise FieldNotConverged(f"{self._label()}: the rotor angle of moving band '{band.name}' at t = {time:.6g} s "
-                                f'did not converge in {band.max_iterations} field solves (last residual '
-                                f'{residual:.3g} rad above angle_tolerance {band.angle_tolerance:.3g}); use a smaller '
-                                'time_step or a larger angle_tolerance')
+        raise FieldNotConverged(f"{self._label()}: the {band.motion_name} of moving band '{band.name}' at t = "
+                                f'{time:.6g} s did not converge in {band.max_iterations} field solves (last residual '
+                                f'{band.residual_text(residual)}); use a smaller time_step or a larger tolerance')
 
     def _finish_step(self, values, start, history, evaluation, time, dt, scale, theta, speed, load, surface=None,
                      rates=None):

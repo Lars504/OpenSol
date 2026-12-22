@@ -121,16 +121,22 @@ def _sector(physics_spec, parameters):
 
 def _validator(motion_type):
     def validate(vctx, physics_spec, feature_spec, values):
-        """The rotor feature (moving_band / sliding_interface) enabled, the phases parse and name enabled coils, an
-        identifier feature name, period 0 only at a prescribed nonzero speed; a p that is no order of
-        the sector warns (MachineOutputs leaves its dq values NaN)."""
+        """The rotor feature (moving_band / sliding_interface; a linear_moving_band is refused) enabled, the phases
+        parse and name enabled coils, an identifier feature name, period 0 only at a prescribed nonzero speed; a p that
+        is no order of the sector warns (MachineOutputs leaves its dq values NaN)."""
         path = feature_path(physics_spec, feature_spec)
         issues = []
         if not is_identifier(feature_spec.name):
             issues.append(Issue('error', path, f"'{feature_spec.name}' is no identifier: its scalars are "
                                                '<feature>_<quantity>'))
         motions = [feature for feature in physics_spec.features if feature.enabled and feature.type == motion_type]
-        if not motions:
+        linear = [feature.name for feature in physics_spec.features
+                  if feature.enabled and feature.type == 'linear_moving_band']
+        if linear:
+            issues.append(Issue('error', path, f"'{linear[0]}' is a linear_moving_band: the machine outputs are those "
+                                               'of a turning rotor (electrical angle from a rotor angle, torque in '
+                                               "N m, speed in rpm); read the band's force and the coils' values"))
+        elif not motions:
             issues.append(Issue('error', path, f'needs an enabled {motion_type} in this physics (the turning rotor '
                                                'whose torque and angle it reads)'))
         try:

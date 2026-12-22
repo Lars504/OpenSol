@@ -356,7 +356,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   needs no anchor when antiperiodic (the ties fix the constant), still one when periodic. Fixed values (insulation,
   held regions) propagate through the classes before the free set is formed; disagreeing ones raise.
 - Refused: an external field (a uniform field is no antiperiodic image and is held on the cut faces), the moving band
-  beside a translation (it needs the one rotational sector condition: "Sector band" below), axisymmetric models
+  beside a translation (it needs the one rotational sector condition: "Sector band" below; the linear_moving_band
+  is the opposite: exactly one translation along its motion, "Linear band"), axisymmetric models
   except a z translation, a PML ring on a cut face, Nedelec degree 2 (face dofs would map by 2 x 2 blocks).
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
   periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D, transient 2D, H 2D, H 3D;
@@ -768,6 +769,20 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   window (/ p_s, as every other energy before x window_mirror_factor); `torque_of` and `mechanical_work` (x
   window_mirror_factor in `_finish_step`) are the whole machine's, so J, b and T_load of a dynamic rotor are whole
   machine values. A periodic model's pinned class avoids the band circles (`_bind_held`).
+- Linear band (`LinearMovingBand(MovingBand)`, feature linear_moving_band, `add_linear_moving_band`; derivation in the
+  moving_band.py header): a straight strip over one period L of a translation condition, mapped conformally onto the
+  annulus (theta = k X, k = 2 pi / L_full, L_full = L periodic, 2 L antiperiodic). The solver and the base class work
+  in the PHASE: `band.theta`, `speed`, `torque`, `inertia`, `angle_tolerance` are k X, k v, F / k, m / k^2, k x
+  position_tolerance; for metres and newtons read `position`, `reported_torque`, `scalars()` and the series
+  (`torques` / `angles` / `speeds` hold N, m, m/s there). `polar()` returns (distance from the mover's edge, phase)
+  with r_inner = 0 and r_outer = height, so code comparing it with the two radii needs no case. `copies` (1 / 2) is
+  the number of drawn windows in a Fourier period, NOT in the machine: totals use `whole_copies` (= copies for a
+  rotor, = the condition's `cells` for a strip), equal to window_mirror_factor. The energy and force do not depend on
+  the mover's side; only `_field_vector` does. Units, names and messages differ through the class attributes
+  (`series_names`, `edges_name`, ...) and `band.linear`; new readers of the band go through those or refuse it
+  (machine outputs, periodic steady state, displacement current and mirror planes refuse). A gap with another
+  across-gap solution overrides `_bind_coefficients`, `_bind_field_points`, `energy_of_amplitudes` and
+  `flux_of_amplitudes`.
 - Dynamic band (motion 'dynamic'): backward Euler J (w - w_n) / dt = T_em - T_load(t, w, theta) - b w, theta =
   theta_n + dt w, coupled by `_solve_motion`: a secant on r(theta) = theta_n + dt w(T_em(theta)) - theta, each iterate
   the torque of the field at that angle, first a fixed-point step from theta_n + dt w_n. Do not replace it by the plain fixed point: it
@@ -1201,8 +1216,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## Machine outputs (`machine_outputs.py` + `definition_machine.py`; both transient types with a rotor)
 - Features `machine_outputs` (table + `<feature>_<quantity>` scalars, a ScalarFeature) and `machine_series`
-  (timeseries of one machine's series), registered in both transient definitions; the 2D one needs a moving_band,
-  the 3D one a sliding_interface. Phases text `A: c1 -c2; B: ...`: coils of the physics, each once.
+  (timeseries of one machine's series), registered in both transient definitions; the 2D one needs a moving_band
+  (a linear_moving_band is refused), the 3D one a sliding_interface. Phases text `A: c1 -c2; B: ...`: coils of the
+  physics, each once.
 - Data path: `solver.add_step_recorder(recorder)` -> `recorder.record(solver)` at the end of every accepted
   (sub-)step (`_accept`, after the step's coils / band / energies are committed) and `recorder.clear()` in
   `reset_records`. `record` drops its rows at or after the new time (a run continued from a restored state), so no
@@ -1968,6 +1984,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   hand-built polar mesh twice (`_condense_bands` True / False). `magnetic_transient_sector_band` (hand-built quarter
   disc, cut nodes snapped onto x = 0 / y = 0) uses an ideal Halbach ring: free of field inside, so the closed gap form
   needs only the iron reflection; its 6 steps cross into the condensed band, so both tied paths run.
+  `magnetic_transient_linear_band`: two mu0 coil sides across a straight gap have an exact Fourier series; the model
+  run covers mover below / x / antiperiodic, the scripted one mover above / y / periodic with cells, so both
+  orientations of the gap field and both k are pinned.
 - `selftests_mirror3d.py` (registered by definition_ac3d and definition_transient3d) compares half against full
   models of the 3D A types: tolerance 2e-3, because builtin Kuhn-cube tetrahedra are not mirror-symmetric (the half
   mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and

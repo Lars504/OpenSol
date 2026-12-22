@@ -177,6 +177,10 @@ class _SlidingMotion:
 def _motion_of(solver, label):
     band = getattr(solver, 'band', None)
     if band is not None:
+        if band.linear:
+            raise ValueError(f"{label}: '{band.name}' is a linear_moving_band: the machine outputs are those of a "
+                             "turning rotor (electrical angle from a rotor angle, N m, rpm); read the band's force "
+                             "and the coils' own values")
         return _BandMotion(band)
     sliding = getattr(solver, '_sliding', None)
     if sliding is not None:

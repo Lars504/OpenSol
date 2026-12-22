@@ -32,7 +32,8 @@ _DESCRIPTION = (
     'reaching a periodic cut count every copy (cells, or 360 / angle sectors); a coil off the cuts is one copy. A coil '
     'reaching an antiperiodic cut, an external field, a face condition or a mirror plane on the faces, and a rotation '
     'together with a mirror plane are refused. A moving band (transient 2D) turns in a rotational sector: its centre '
-    'on the rotation centre, the gap harmonics those of the symmetry; torque counts every sector. Transient 3D: a '
+    'on the rotation centre, the gap harmonics those of the symmetry; torque counts every sector. A linear moving band '
+    '(transient 2D) slides along a translation; its force counts every cell. Transient 3D: a '
     'moving conductor reaching a cut must move alike on both sides (a translation across a translation cut, a '
     'rotation about the sector axis), infinite elements must stretch alike on both sides; Lorentz forces and motion '
     'power are those of the drawn window.')
