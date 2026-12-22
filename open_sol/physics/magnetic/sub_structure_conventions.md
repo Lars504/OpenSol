@@ -480,7 +480,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   orders: a cartesian layer not stretching the cut faces, a radial one about the rotation axis). A moving region
   reaching a cut must satisfy v(T x) = R v(x) at its nodes (`motion3d.refuse_unrepeated_motion`, build
   of both 3D A types). Lorentz force / torque
-  and motion power / axis torque stay per drawn window (only mirror planes unfold them: `reached_planes`).
+  and the motion power / axis torque at a prescribed speed stay per drawn window (only mirror planes unfold them:
+  `reached_planes`); a dynamic 3D moving conductor counts its copies (`joined_copies`).
 - Self-tests (`selftests_periodic_symmetry.py`): the full model's mesh is the sector mesh copied by the symmetry (nodes merged,
   copy 0 first, elements copy-major) with materials and currents copied by sign, so sector vs full agree to round-off
   (1e-9) or the Newton stop (1e-6). Material arrays are float32: copied remanence must be turned exactly (snapped
@@ -1294,14 +1295,22 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     secant on g(omega) = speed_after(T_em(omega)) - omega, each trial rescales the unit-speed C (`_motion_parts`),
     recomputes the streamline term and refactorises. The committed speed is the field's last trial (its power is the
     booked work), within angle_tolerance / dt of the motion's. T_em = `lorentz_motion_load` x 2 per reached mirror
-    plane (never cancelled: `refuse_mirror_misfit` leaves only planes the motion maps onto itself). Refused: a periodic
-    condition, a second dynamic rotor (moving or sliding), a translation without a line (`translation_start`:
-    direction_x / _y / _z, or the initial velocity's). The motion's checks at the build take the unit-speed copy
-    `sweep`, never `region`: it may start from rest, where every one of them passes. A translation's `velocity` is
-    speed x direction, never assigned. Position is bookkeeping: no finite plunger. A
-    rebuild resets `region.speed` from the mechanics:
-    `_attempt` builds before the first trial. The loop runs inside `_attempt` (spin None -> `_spin_step`, which returns
-    the last trial's attempt, its speed in `_spin_pending`; `_accept` commits the motion, `_discard` drops it).
+    plane (never cancelled: `refuse_mirror_misfit` leaves only planes the motion maps onto itself) and x
+    `region.copies` (next item). Refused: a second dynamic rotor (moving or sliding), a translation without a line
+    (`translation_start`: direction_x / _y / _z, or the initial velocity's). The motion's checks at the build take the
+    unit-speed copy `sweep`, never `region`: it may start from rest, where every one of them passes. A translation's
+    `velocity` is speed x direction, never assigned. Position is bookkeeping: no finite plunger. A rebuild resets
+    `region.speed` from the mechanics: `_attempt` builds before the first trial. The loop runs inside
+    `_attempt` (spin None -> `_spin_step`, which returns the last trial's attempt, its speed in `_spin_pending`;
+    `_accept` commits the motion, `_discard` drops it).
+  - Periodic / sector conditions beside it: every trial goes through `_reduced` / `_prolong` as any step (the unit C is
+    kept unreduced on the pattern), either tie sign (J x B is even). `region.copies` (`joined_copies`, set at the build)
+    is 1 for a prescribed region: its power / axis torque stay per drawn window. A dynamic one reaching a cut, or
+    spinning about the sector's axis, is one body with its copies: mechanics and `<region>_power`, `_axis_torque`,
+    `_force`, energies, rest are of the whole machine, `<region>_force_x` .. `_torque_z` still of the drawn window. Off
+    the cuts it is one copy with its own mass, while `mechanical_power` / `_energy` always count every copy. Never use
+    `window_mirror_factor` here (it counts planes and cuts the region does not reach). Self-test
+    `magnetic_transient_3d_spin_periodic`.
   - External fields beside it: v x B0 needs no term of its own (A is the total potential in the region), but the held
     faces' lift is multiplied with the operator outside the solve: `_set_spin` renews that product and the held rows
     (`_bind_lift_stiffness`, only when the region has held dofs: `_lift_moves`). The inner lift, the layer's loads and

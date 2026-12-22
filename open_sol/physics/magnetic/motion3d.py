@@ -20,6 +20,10 @@ planes the motion maps onto itself (L d = d for a translation; an axis normal to
 At a plane normal to d the image would move the other way with the opposite force (sum 0): no rigid body, refused. The
 region never leaves its drawn place, so the angle / position is bookkeeping (and the argument of the load): a finite
 plunger leaving its region is not modelled.
+Beside periodic / sector conditions the images under T (rotation R, tie sign s) carry J -> s R J, B -> s R B: the force
+density goes to R f whatever s, and with v(T x) = R v(x) (refuse_unrepeated_motion) each copy adds the same v . f. A
+region reaching a cut is one body with its copies, and so is one spinning about a sector's own axis (joined_copies):
+the drawn load along the motion counts copies times against the mass / inertia, friction and load of the whole machine.
 
 Streamline stabilisation (streamline_blocks): a consistent SUPG for the edge-element curl-curl form would test the
 strong residual (curl nu curl A + sigma dA/dt - sigma v x curl A) with v x curl W, whose second-order part needs the
@@ -76,7 +80,8 @@ class MovingConductor3D:
     (streamline_blocks), mechanics: the equation of motion, a moving_band.RigidRotor (rotation) or RigidMover
     (translation: along the unit direction (3,), speed then its v [m/s] and prescribed_velocity unused), which speed
     follows (max_iterations trial speeds per step, motion_tolerance [rad] / [m]); None for a prescribed speed. Build
-    data:
+    data: copies (by its equation of motion: the periodic / sector copies that move as one body with the drawn region,
+    joined_copies; 1 at a prescribed speed, whose reported totals stay those of the drawn window),
     elements (its conducting elements), sigma (their (m, 3) diagonal conductivity), peclet (the largest element Peclet
     number at the current speed); power [W]: int v . (J x B) dV of the drawn region at the latest step, work [J] its
     cumulative dt sum. magnetic_fields_ac_3d (time averages of the drawn region at the latest solve): power, loss [W],
@@ -95,6 +100,7 @@ class MovingConductor3D:
     max_iterations: int = 20
     motion_tolerance: float = 1e-10
     direction: np.ndarray = None
+    copies: int = 1
     elements: np.ndarray = None
     sigma: np.ndarray = None
     peclet: float = math.nan
@@ -379,29 +385,50 @@ def touched_sides(mesh, side_faces, mask) -> set:
     return touched
 
 
+def _cut_misfit(region, points, symmetry) -> float:
+    """max |v(T x) - R v(x)| / max |v| of the region's velocity field over points (p, 3) under the SymmetryMap (T its
+    map, R its rotation); 0 for a region standing still."""
+    velocity = region.velocity_at(points)
+    scale = float(np.linalg.norm(velocity, axis=1).max())
+    if scale == 0.0:
+        return 0.0
+    misfit = np.linalg.norm(region.velocity_at(symmetry.points(points)) - symmetry.vectors(velocity), axis=1)
+    return float(misfit.max()) / scale
+
+
+def joined_copies(region, points, conditions, touched) -> int:
+    """Periodic / sector copies (conditions: NedelecMagnetics3D._periodic_conditions) that move as one body with the
+    drawn region (points, touched: as refuse_unrepeated_motion, whose check passed; region: moving, not still): the
+    copies of every condition it reaches a face of, and of a sector whose axis it spins about, on the cuts or off them
+    (the poles of one rotor). Any other region off the cuts is one of the copies, each a body of its own."""
+    copies = 1
+    for condition, _, _ in conditions:
+        one_rotor = (region.motion == 'rotation' and condition.symmetry.kind == 'rotation'
+                     and _cut_misfit(region, points, condition.symmetry) <= PERIODIC_MOTION_RTOL)
+        if one_rotor or touched & set(condition.faces):
+            copies *= int(condition.copies)
+    return copies
+
+
 def refuse_unrepeated_motion(region, points, conditions, touched, label) -> None:
     """ValueError when the region (mesh nodes `points` (p, 3) of its conducting elements, on window sides `touched`)
     reaches a face of a periodic / sector condition (conditions: NedelecMagnetics3D._periodic_conditions) and its
     velocity field does not repeat across the cut: the image across the cut moves too (it is the same conductor), so
-    v(T x) = R v(x) must hold at its nodes x (T the condition's map, R its rotation). A translation passes a translation
-    cut, and a rotation cut only along its axis; a rotation passes a sector about the same axis only."""
-    if not conditions or not len(points):
-        return
-    velocity = region.velocity_at(points)
-    scale = float(np.linalg.norm(velocity, axis=1).max())
-    if scale == 0.0:
+    v(T x) = R v(x) must hold at its nodes x (T the condition's map, R its rotation), whatever the tie's sign. A
+    translation passes a translation cut, and a rotation cut only along its axis; a rotation passes a sector about the
+    same axis and a translation cut along it. A still region passes: give a dynamic one at unit speed."""
+    if not len(points):
         return
     for condition, _, _ in conditions:
         if not touched & set(condition.faces):
             continue
-        symmetry = condition.symmetry
-        misfit = np.linalg.norm(region.velocity_at(symmetry.points(points)) - symmetry.vectors(velocity), axis=1)
-        if misfit.max() > PERIODIC_MOTION_RTOL * scale:
+        misfit = _cut_misfit(region, points, condition.symmetry)
+        if misfit > PERIODIC_MOTION_RTOL:
             raise ValueError(f"{label}: moving conductor '{region.name}' reaches a face of periodic condition "
                              f'{condition.name!r} but its {region.motion} is not repeated by the cut (|v(T x) - R '
-                             f'v(x)| up to {misfit.max():.3g} m/s of {scale:.3g} m/s): a translation needs a '
-                             'translation cut (or a velocity along the sector axis), a rotation a sector about its own '
-                             'axis')
+                             f'v(x)| up to {misfit:.3g} of the largest |v|): a translation needs a translation cut (or '
+                             'a velocity along the sector axis), a rotation a sector about its own axis (or a '
+                             'translation cut along it)')
 
 
 def refuse_mirror_misfit(region, reached, label) -> None:

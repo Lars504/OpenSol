@@ -14,7 +14,9 @@ by the identities of every accepted sub-step over a switching event. The same ba
 (_check_spin_field, scripted): braked by a static field against its closed form, spun up by a rotating one with the
 field held on the faces, beside infinite elements and a BEM exterior. A slab translating by its equation of motion
 through a static field held on the faces (_check_slide_field, scripted), against its closed form, in full and as half a
-model on a mirror plane. Registered by definition_transient3d."""
+model on a mirror plane. A plate sliding past a row of magnets and the poles of a disc turning below them, by their
+equations of motion beside periodic / sector conditions (_check_spin_periodic, scripted): cell against cells, and the
+whole-machine identities. Registered by definition_transient3d."""
 import math
 
 import numpy as np
@@ -636,6 +638,121 @@ def _check_slide_field(_results):
     return checks.result(**details)
 
 
+# ---- magnetic_transient_3d_spin_periodic (scripted) ----
+# Kuhn cubes of 1 mm, four high: a conducting layer on z_lo (perfect magnetic conductor), a gap, a magnet layer with
+# B_r = +-B z, air under the insulation face z_hi. 'pole' / 'pair': a plate through the window along x (and y, onto the
+# insulation faces) below one magnet pole, 2 cubes long, tied antiperiodically / below a pole pair, 4 long, periodic;
+# both are 8 cubes of one row (cells 4 / 2), and z_lo is a mirror plane. 'sector': one pole of four of a disc (3 x 3
+# cubes drawn, not round: check_invariance off, the identities hold for any body) about the window's z edge, y_lo
+# antiperiodic onto x_lo; z_lo is no mirror plane there (a sector joins none)
+_PERIOD_CELL, _PERIOD_LAYERS = 1e-3, 4                                          # m, cells
+_PERIOD_SIZES = {'pole': (2, 2), 'pair': (4, 2), 'sector': (4, 4)}              # cells along x and y
+_PERIOD_COPIES = {'pole': 4, 'pair': 2, 'sector': 4}
+_PERIOD_REMANENCE, _PERIOD_SIGMA, _PERIOD_STEP, _PERIOD_STEPS = 1.0, 3e7, 2e-5, 3   # T, S/m, s
+_PERIOD_SPEED = {'row': 10.0, 'sector': 30000.0}   # m/s, rpm (~13 m/s at the corner): Pe ~ 0.4, Rm ~ 0.4 per cell
+# whole machine: mass [kg] / inertia [kg m^2] (step x the guessed drag per speed ~ 1/4 of it), damping, load
+_PERIOD_MOTION = {'row': (1.5e-6, 2e-4, 5e-3), 'sector': (5e-12, 1e-10, 5e-6)}
+_PERIOD_SAME = 1e-6                     # identities and one discrete problem solved in two windows (uncalibrated)
+_PERIOD_BALANCE = 1e-7                  # |energy_balance_error| / (stored + eddy energy): solve rounding
+_PERIOD_DRAG = 1e-2                     # least share of the momentum the field takes in one step (~0.2 expected)
+_PERIOD_COLUMNS = ('speed', 'load', 'power', 'drawn', 'mechanical_power', 'kinetic_energy', 'friction_energy',
+                   'load_energy', 'motion_dissipation', 'mechanical_energy', 'eddy_energy', 'energy')
+
+
+def _period_physics(kind, **motion):
+    """The plate or the disc's pole (linear elements, backward Euler) by its equation of motion, finalised; motion:
+    add_moving_conductor keywords in place of the run's own."""
+    from ...fem.mesh3d import structured_box_mesh, window_faces
+    from .periodic import periodic_condition
+    from .solver_transient_fem3d import MagneticTransientFEMPhysics3D
+    counts = (*_PERIOD_SIZES[kind], _PERIOD_LAYERS)
+    mesh = structured_box_mesh(*(np.arange(count + 1) * _PERIOD_CELL for count in counts))
+    cells = np.floor(mesh.centroids() / _PERIOD_CELL).astype(int)
+    sector = kind == 'sector'
+    inside = (cells[:, :2] < 3).all(axis=1) if sector else np.ones(mesh.n_elements, dtype=bool)
+    plate = inside & (cells[:, 2] == 0)
+    sign = np.where(sector | (cells[:, 0] < _PERIOD_SIZES['pole'][0]), 1.0, -1.0)
+    domain = _conducting_domain(mesh, np.where(plate, _PERIOD_SIGMA, 0.0))
+    domain.materials.add_properties({'remanence_z': 0.0})
+    domain.materials.assign('remanence_z', None, np.where(inside & (cells[:, 2] == 2), _PERIOD_REMANENCE * sign,
+                                                          0.0).astype(np.float32))
+    physics = MagneticTransientFEMPhysics3D(domain, _PERIOD_STEP, discretization='linear',
+                                            time_scheme='backward_euler')
+    if not sector:
+        physics.set_mirror_faces({'z_lo': 1})
+    values = {'source_face': 'y_lo' if sector else 'x_lo', 'periodicity': 'periodic' if kind == 'pair' else
+              'antiperiodic', 'transform': 'rotation' if sector else 'translation', 'cells': _PERIOD_COPIES[kind],
+              'sector_angle': 90.0, 'axis': 'z'}
+    physics.add_periodic_condition(periodic_condition('cut', ['x_lo' if sector else 'x_hi'], values, mesh.window))
+    physics.set_boundary(window_faces(mesh, 'z_lo'), 'perfect_magnetic_conductor')
+    inertia, damping, load = _PERIOD_MOTION['sector' if sector else 'row']
+    if not motion:
+        motion = ({'motion': 'rotation', 'speed': _PERIOD_SPEED['sector'], 'inertia': inertia,
+                   'check_invariance': False, 'angle_tolerance': 1e-9} if sector else
+                  {'motion': 'translation', 'velocity': (_PERIOD_SPEED['row'], 0.0, 0.0), 'mass': inertia})
+    physics.add_moving_conductor('plate', plate, dynamics='dynamic', damping=damping,
+                                 load=lambda time, speed, place: load, **motion)
+    physics.finalize()
+    return physics
+
+
+def _check_spin_periodic(_results):
+    """Pole against pole pair: one row of 8 cubes, so the same speeds, whole-machine load, powers and energies. Every
+    run: the equation of motion with the reported load on the whole-machine mass / inertia; the region's power = load x
+    speed = mechanical_power (the window total, whose copies are counted apart); the load = copies x the drawn window's
+    Lorentz total; the motion dissipation; the field balance. A spin across the row's cut is refused from rest; the
+    copies of a region off the cuts: those of a sector whose axis it spins about, none of a row."""
+    from .motion3d import joined_copies
+    checks = SubChecks()
+    runs = {}
+    for kind, copies in _PERIOD_COPIES.items():
+        physics = _period_physics(kind)
+        sector = kind == 'sector'
+        unit = 2.0 * math.pi / 60.0 if sector else 1.0
+        rename = {'load': 'plate_axis_torque' if sector else 'plate_force',
+                  'drawn': 'plate_torque_z' if sector else 'plate_force_x',
+                  **{name: name for name in ('mechanical_power', 'mechanical_energy', 'eddy_energy', 'energy')}}
+        rows = []
+        for index in range(_PERIOD_STEPS):
+            physics.step(index * _PERIOD_STEP, _PERIOD_STEP)
+            scalars = physics.scalars()
+            rows.append([scalars[rename.get(name, f'plate_{name}')] for name in _PERIOD_COLUMNS])
+        runs[kind] = np.array(rows)
+        values = dict(zip(_PERIOD_COLUMNS, runs[kind].T))
+        speed, load, power = unit * values['speed'], values['load'], values['power']
+        inertia, damping, resisting = _PERIOD_MOTION['sector' if sector else 'row']
+        initial = unit * _PERIOD_SPEED['sector' if sector else 'row']
+        change = np.diff(np.concatenate(([initial], speed)))
+        scale = float(np.abs(load).max())
+        checks.add_bound(f'{kind}_drag', scale * _PERIOD_STEP / (inertia * initial), _PERIOD_DRAG, at_least=True)
+        motion = inertia * change / _PERIOD_STEP + damping * speed + resisting - load
+        checks.add_error(f'{kind}_equation_of_motion', float(np.abs(motion).max()) / scale, _PERIOD_SAME)
+        size = float(np.abs(power).max())
+        checks.add_error(f'{kind}_power', float(np.abs(power - load * speed).max()) / size, _PERIOD_SAME)
+        checks.add_error(f'{kind}_window_power', float(np.abs(values['mechanical_power'] - power).max()) / size,
+                         _PERIOD_SAME)
+        checks.add_error(f'{kind}_copies', float(np.abs(copies * values['drawn'] - load).max()) / scale, _PERIOD_SAME)
+        checks.add_error(f'{kind}_motion_balance', abs(values['motion_dissipation'][-1]
+                                                       - 0.5 * inertia * float(change @ change))
+                         / (0.5 * inertia * initial ** 2), _PERIOD_SAME)
+        checks.add_error(f'{kind}_field_balance', abs(scalars['energy_balance_error'])
+                         / (abs(scalars['energy']) + abs(scalars['eddy_energy'])), _PERIOD_BALANCE)
+        off = joined_copies(physics.moving[0], physics.domain.mesh.points, physics._periodic_conditions, set())
+        checks.add(f'{kind}_off_the_cuts', off == (copies if sector else 1), off)
+    whole = [index for index, name in enumerate(_PERIOD_COLUMNS) if name != 'drawn']
+    errors = (np.abs(runs['pole'] - runs['pair']).max(axis=0) / np.abs(runs['pair']).max(axis=0))[whole]
+    checks.add_error('pole_against_pair', float(errors.max()), _PERIOD_SAME,
+                     errors=dict(zip([_PERIOD_COLUMNS[index] for index in whole], errors.tolist())))
+    message = ''
+    try:
+        _period_physics('pole', motion='rotation', inertia=1.0, check_invariance=False)
+    except ValueError as exc:
+        message = str(exc)
+    checks.add('spin_across_the_cut_refused', 'is not repeated by the cut' in message, message)
+    return checks.result(speeds={kind: rows[:, 0].tolist() for kind, rows in runs.items()},
+                         loads={kind: rows[:, 1].tolist() for kind, rows in runs.items()})
+
+
 TRANSIENT_3D_MOTION_CASES = (
     SelfTestCase(
         name='magnetic_transient_3d_spinning_bar_drag',
@@ -718,4 +835,17 @@ TRANSIENT_3D_MOTION_CASES = (
                      f'({_SLIDE_BALANCE:g}), a run after a restored state; refused: a motion normal to the plane, no '
                      'line of motion, a velocity off the direction.'),
         specs=lambda: {}, check=_check_slide_field, max_wall_time=60.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_spin_periodic',
+        label='Magnetic fields transient 3D: plate and disc braked by magnets in one cell / sector of the machine',
+        description=(f'CPU, scripted: a {_PERIOD_SIGMA:g} S/m layer below magnets of {_PERIOD_REMANENCE:g} T, by its '
+                     f'equation of motion with friction and load, {_PERIOD_STEPS} steps of {_PERIOD_STEP:g} s (Kuhn '
+                     f'cubes of {_PERIOD_CELL * 1e3:g} mm, linear elements, backward Euler). A plate along x on a '
+                     'mirror plane, drawn as one antiperiodic pole (4 cells) and as a periodic pole pair (2 cells) of '
+                     'one row: the same speeds, force, power and energies of the whole row, with one mass. One '
+                     'antiperiodic pole of four of a disc about the window edge. Each: the equation of motion with '
+                     'the reported whole-machine force / torque, power = load x speed = mechanical_power, load = '
+                     f'copies x the drawn Lorentz total, motion dissipation ({_PERIOD_SAME:g}), field balance '
+                     f'({_PERIOD_BALANCE:g}), all uncalibrated; a spin the cut does not repeat is refused from rest.'),
+        specs=lambda: {}, check=_check_spin_periodic, max_wall_time=60.0),
 )

@@ -33,8 +33,9 @@ _DESCRIPTION = (
     'on the rotation centre, the gap harmonics those of the symmetry; torque counts every sector. A linear moving band '
     '(transient 2D) slides along a translation; its force counts every cell. Transient 3D: a '
     'moving conductor reaching a cut must move alike on both sides (a translation across a translation cut, a '
-    'rotation about the sector axis), infinite elements must stretch alike on both sides; Lorentz forces and motion '
-    'power are those of the drawn window.')
+    'rotation about the sector axis), infinite elements must stretch alike on both sides; Lorentz forces and, at a '
+    'prescribed speed, motion power are those of the drawn window (a conductor moving by its equation of motion: of '
+    'the whole machine).')
 _SUMMARY = ('Repeats the field of one domain edge on another, unchanged or reversed: model one cell of a row or one '
             'sector of a machine; totals count every copy.')
 

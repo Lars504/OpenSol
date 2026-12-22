@@ -11,6 +11,8 @@ definition.py. The create builds MagneticTransientFEMPhysics3D (solver_transient
 level."""
 from dataclasses import replace
 
+import numpy as np
+
 from ...core import time_estimate as te
 from ...core.circuit import response_cache_bytes
 from ...core.body_totals import FORCE_SUFFIXES
@@ -20,7 +22,8 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
 from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
-from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
+from ...model.definition_force import (_boxes, _reached_faces, force_scalars_help, force_time_items,
+                                       with_force_scalars)
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          conducts, element_order, enabled_feature_entities,
                                          evaluates_to, face_conflicts,
@@ -78,7 +81,8 @@ from .definition_motion3d import (INVARIANCE_PARAM_3D, MOTION_DESCRIPTION_3D, ap
                                   motion_params_3d)
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
-from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
+from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes,
+                       spec_window, validation_conditions)
 from .displacement import DISPLACEMENT_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
                         PERMITTIVITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
@@ -413,7 +417,8 @@ def _moving_result(session, solver, region, feature_spec, options):
 def _validate_moving(vctx, physics_spec, feature_spec, values):
     """motion_issues_3d (a zero rotation axis, a core_loss sharing an object with it); dynamics 'dynamic': a
     load_torque / load_force expression error, a translation without a line to move along (_line_issues), a periodic
-    condition or another dynamic rotor beside it (errors; the build refuses them too)."""
+    cut that does not repeat its motion (_cut_issues) or another dynamic rotor beside it (errors; the build refuses them
+    too)."""
     path = feature_path(physics_spec, feature_spec)
     issues = motion_issues_3d(vctx, physics_spec, feature_spec, values, (CORE_LOSS_FEATURE,))
     if values.get('dynamics') == 'dynamic':
@@ -422,10 +427,7 @@ def _validate_moving(vctx, physics_spec, feature_spec, values):
         else:
             issues.extend(load_torque_issues(vctx, path, values, 'load_force', _LOAD_FORCE_NAMES))
             issues.extend(_line_issues(path, values))
-        refused = [feature.name for feature in _enabled(physics_spec, PERIODIC_FEATURE)]
-        if refused:
-            issues.append(Issue('error', path, f"dynamics 'dynamic' beside {', '.join(refused)}: not built (a periodic "
-                                               'sector with a speed that changes the operator every step)'))
+        issues.extend(_cut_issues(vctx, physics_spec, feature_spec, path, values))
         rotors = [feature.name for feature in physics_spec.features if feature.enabled and feature is not feature_spec
                   and ((feature.type == SLIDING_FEATURE and _dynamic_sliding(feature))
                        or (feature.type == 'moving_conductor' and _dynamic_moving(feature)))]
@@ -444,6 +446,38 @@ def _line_issues(path, values) -> list:
         return []
     try:
         translation_start(*line)
+    except ValueError as exc:
+        return [Issue('error', path, f"dynamics 'dynamic': {exc}")]
+    return []
+
+
+def _cut_issues(vctx, physics_spec, feature_spec, path, values) -> list:
+    """Error of a dynamic moving conductor whose objects reach (by their bounding boxes) a face of a periodic / sector
+    condition that does not repeat its motion (motion3d.refuse_unrepeated_motion at unit speed, as the build; literal
+    axis, centre, velocity and direction only)."""
+    conditions = validation_conditions(vctx, physics_spec)
+    names = [f'{name}_{axis}' for name in ('velocity', 'direction', 'axis', 'centre') for axis in 'xyz']
+    if not conditions or not all(isinstance(values.get(name), (int, float)) for name in names):
+        return []
+    from .motion3d import moving_conductor, refuse_unrepeated_motion, translation_start   # lazy: the FEM modules
+    velocity, direction, axis, centre = (tuple(float(values[name]) for name in names[start:start + 3])
+                                         for start in range(0, 12, 3))
+    entities = next((entities for feature, entities in enabled_feature_entities(vctx, physics_spec)
+                     if feature.name == feature_spec.name), ())
+    boxes = ([('all', spec_window(vctx))] if 'all' in entities
+             else _boxes(vctx, [name for name in entities if name in vctx.shapes]))
+    try:
+        if values['motion'] == 'translation':
+            velocity, _ = translation_start(velocity, direction)
+        region = moving_conductor(feature_spec.name, None, values['motion'], velocity, axis, centre, 1.0, 1.0,
+                                  MAGNETIC_TRANSIENT_3D_TYPE_NAME)
+    except ValueError:   # no line of motion or a zero axis: reported on their own
+        return []
+    # (the velocity is affine in the position: the corners of a box decide for all of it)
+    corners = np.array([(box[i], box[j], box[k]) for _, box in boxes for i in (0, 3) for j in (1, 4) for k in (2, 5)])
+    try:
+        refuse_unrepeated_motion(region, corners, [(condition, None, None) for condition in conditions],
+                                 _reached_faces(vctx, boxes), MAGNETIC_TRANSIENT_3D_TYPE_NAME)
     except ValueError as exc:
         return [Issue('error', path, f"dynamics 'dynamic': {exc}")]
     return []
@@ -1355,7 +1389,8 @@ def _time_estimate(settings_values, mesh, context):
                           'step; beside infinite elements the background load and one layer product per step)',)
     if _enabled(context.physics_spec, PERIODIC_FEATURE):
         not_estimated += ('periodic / sector reduction P^T K P (per operator build; per Newton tangent of a saturating '
-                          'model) and the P^T / P vector maps per solve',)
+                          'model' + (', per trial speed of the dynamic moving conductor' if spinning else '')
+                          + ') and the P^T / P vector maps per solve',)
     if sliding is not None:
         not_estimated += ('sliding interface: the tie pattern per new rotor position (a KD-tree match of the surface '
                           'edges, quadratic also faces, and P^T K P), the surface split and the coil drive-field '
@@ -1499,7 +1534,15 @@ _MOVING_DESCRIPTION = (
     'before it; adaptive_time_step judges the circuit and the coil flux linkages, not the speed: time_step, its '
     'longest step, must resolve the motion; external_field features drive it too (two in quadrature: a rotating '
     'field that spins it up, a constant one brakes it), held on the insulation faces, beside infinite_elements or a '
-    'bem_exterior alike; not beside a periodic condition. Not on a coil, solid conductor, Jiles-Atherton material or '
+    'bem_exterior alike. Beside a periodic_condition (one period of a long rail or linear-motor secondary, one sector '
+    'of a disc or sleeve; antiperiodic alike) mass / inertia, damping, load and the scalars _power, _axis_torque, '
+    '_force and the energies are those of the whole machine: a conductor reaching a cut is one body with its copies '
+    '(x cells, or x 360 / sector_angle; one spinning about the sector axis always), so give the mass of all `cells` '
+    'windows (cells 1: per window); one that stays off the cuts is one copy with its own mass, as at a mirror plane it '
+    'does not reach. Only <feature>_force_x .. _torque_z stay those of the drawn window, and at a prescribed speed '
+    '_power and _axis_torque do too. Refused: a motion the cut does not repeat (a translation needs a translation '
+    'cut or a velocity along the sector axis, a rotation a sector about its own axis or a translation cut along it). '
+    'Not on a coil, solid conductor, Jiles-Atherton material or '
     'another moving conductor; elements without sigma_dc stand still (a warning, an error when none has it). The '
     'operator becomes nonsymmetric (an LU factor, a residual '
     "line search in Newton). Result 'table': [feature, power, force_x .. torque_z, axis_torque, peclet] at the latest "
@@ -1555,7 +1598,8 @@ _SCALARS_HELP = (
     'its cumulative dt sum (with a sliding_interface also the field\'s work on the rotor); per moving_conductor '
     '<feature>_power [W] and, rotating, <feature>_axis_torque [N m], with dynamics dynamic _speed [rpm] and _angle '
     '[deg] (translation: _force [N] along its direction, _speed [m/s], _position [m]), _kinetic_energy, '
-    '_friction_energy, _load_energy and _motion_dissipation [J]; per sliding_interface <feature>_angle [deg], '
+    '_friction_energy, _load_energy and _motion_dissipation [J] (beside a periodic_condition all of the whole machine; '
+    'at a prescribed speed _power and _axis_torque of the drawn window); per sliding_interface <feature>_angle [deg], '
     '_speed [rpm], _torque [N m] (Maxwell stress about +axis) and _power [W], dynamic also _kinetic_energy, '
     '_friction_energy, _load_energy and _motion_dissipation [J] (the field\'s work on the rotor less the kinetic and '
     'spring energy changes, friction, load and impact losses), with end stops or a return spring _spring_energy, '
@@ -1713,16 +1757,19 @@ _FEATURES = (
                                              ('dynamic', 'Equation of motion (inertia, load)')),
                               help="'dynamic', rotation: J d omega/dt = T_em - T_load(t, omega, theta) - b "
                                    'omega from speed (backward Euler, the moving_band conventions; T_em the Lorentz '
-                                   'torque about the axis, unfolded over the mirror planes it reaches); translation: '
+                                   'torque about the axis, with the mirror images and periodic / sector copies '
+                                   'joined with it); translation: '
                                    'm dv/dt = F_em - F_load(t, v, x) - b v from the initial velocity along its '
                                    'direction (linear_moving_band conventions; F_em the Lorentz force along it, '
-                                   'unfolded alike). A secant on '
+                                   'with its images and copies alike). A secant on '
                                    'the speed, each trial one factorisation and field solve (with an external_circuit '
                                    'closed around it, in each of its sub-steps). The conductor stays where it is '
                                    'drawn: a finite plunger that leaves its region is not modelled.',
                               tip='Whether the conductor moves at a set speed or is driven by the magnetic force or '
                                   'torque against its mass or inertia and its load. Coils, circuits and applied '
-                                  'fields may drive or brake it.\n\nA sliding conductor must run through the whole '
+                                  'fields may drive or brake it.\n\nWith a periodic condition, give the mass or '
+                                  'inertia and the load of the whole machine, with all its cells or sectors.\n\nA '
+                                  'sliding conductor must run through the whole '
                                   'domain along its motion, like a long rail or plate. A short plunger that moves out '
                                   'of its place cannot be modelled this way.'),
                         *rotor_motion_params((('dynamics', ('dynamic',)),),

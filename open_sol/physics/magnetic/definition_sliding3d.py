@@ -76,8 +76,10 @@ def mover_motion_params(visible_if) -> tuple:
         Param('mass', 'float', 1.0, label='Moving mass (translation)', unit='kg', min=0.0, min_exclusive=True,
               visible_if=visible_if,
               help="motion 'translation': mass m of everything that moves with the conductor, of the whole machine "
-                   '(with its mirror images, and the parts of a rail or plate beyond the window, where no force acts).',
-              tip='Mass of everything that slides with the conductor.'),
+                   '(with its mirror images, the cells of a periodic condition it reaches, and the parts of a rail or '
+                   'plate beyond them, where no force acts).',
+              tip='Mass of everything that slides with the conductor.\n\nWith a periodic condition: of all the cells '
+                  'together.'),
         Param('linear_damping', 'float', 0.0, label='Viscous damping (translation)', unit='N s/m', min=0.0,
               visible_if=visible_if, help="motion 'translation': b of the friction force b v, whole machine.",
               tip='Friction force per unit speed of a sliding conductor; 0 for none.'),
