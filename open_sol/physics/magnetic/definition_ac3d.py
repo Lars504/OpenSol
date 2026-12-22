@@ -57,6 +57,8 @@ from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNE
                         OPTIONAL_MAGNETIC_3D_SCHEMA, OPTIONAL_PERMITTIVITY_3D_SCHEMA, SATURATION_ARRAY,
                         USE_LIBRARY_CURVE_PROPERTY)
 from .body_force import magnetic_force_feature
+from .bem_exterior import (BEM_EXTERIOR_AC_3D, BEM_EXTERIOR_FEATURE, enabled_exterior, exterior_build_time,
+                           exterior_faces, exterior_solve_text)
 from .infinite_elements import INFINITE_ELEMENTS_AC_3D, has_infinite_elements
 from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
@@ -260,12 +262,15 @@ def mirror_feature_types(settings, grids) -> tuple:
 
 
 def _face_kinds(vctx, physics_spec) -> dict:
-    """Window side -> the face feature type setting it last (unset: magnetic_insulation, the default)."""
+    """Window side -> the face feature type setting it last (unset: magnetic_insulation, the default); the faces of a
+    bem_exterior (magnetic_fields_ac_3d) -> BEM_EXTERIOR_FEATURE."""
     kinds = dict.fromkeys(FACES_3D, 'magnetic_insulation')
     for feature, entities in enabled_feature_entities(vctx, physics_spec, NEDELEC_FACE_FEATURES):
         for face in FACES_3D:
             if face in entities:
                 kinds[face] = feature.type
+    for feature in enabled_exterior(physics_spec):
+        kinds.update(dict.fromkeys(exterior_faces(vctx.spec, physics_spec, feature)[0], BEM_EXTERIOR_FEATURE))
     return kinds
 
 
@@ -846,6 +851,9 @@ def _memory_estimate(settings_values, mesh, context):
                                     teaching=ac3d_teaching(float(settings_values['frequency']), conductors,
                                                            moving),
                                     before=before, symmetric=not moving)
+    exterior = exterior_solve_text(context.physics_spec)
+    if exterior:   # in the set-up box: finalize builds the block
+        method = replace(method, set_up=method.set_up + exterior)
     return MemoryEstimate.from_items((fields_item,),
                                      host_items=factor_items + built_items + conductor_items + (shown_item,),
                                      methods=(method,), **cudss)
@@ -859,21 +867,25 @@ def _interior_sheets(physics_spec) -> bool:
 
 
 def _build_time_estimate(settings_values, mesh, context, shapes):
-    """Interior thin layers: the Nedelec dof split of the first host build (fem.interface_layers: host passes over the
-    element edge table and the linking faces, a connected-components grouping, the split map's copy) and their
-    two-port blocks (faces guessed as the selections' surfaces); later rebuilds re-assemble the blocks with the
-    operator (not estimated, as the volume assembly)."""
+    """A bem_exterior's dense block (exterior_build_time) and interior thin layers: the Nedelec dof split
+    of the first host build (fem.interface_layers: host passes over the element edge table and the linking faces, a
+    connected-components grouping, the split map's copy) and their two-port blocks (faces guessed as the
+    selections' surfaces); later rebuilds re-assemble the blocks with the operator (not estimated, as the volume
+    assembly)."""
     layers = [feature for feature in context.physics_spec.features
               if feature.enabled and feature.type == 'thin_layer']
     faces = sum(sheet_faces_guess(context.selection_cells(feature.selection, shapes)) for feature in layers)
+    exterior = exterior_build_time(settings_values, mesh, context, shapes, complex_operator=True)
     if not faces:
-        return te.TimeEstimate()
+        return exterior
     order = element_order(settings_values)
     trace = _SHEET_TRACE_DOFS[order]
     table_bytes = 6 * int(mesh.n_elements) * (_LOCAL_DOFS[order] + 6) * INT64_BYTES
     block_bytes = faces * (2 * trace) ** 2 * (COMPLEX128_BYTES + 2 * COMPLEX128_CSR_ENTRY_BYTES)
-    return te.TimeEstimate((te.TimeItem('interior thin layers: dof split and two-port blocks', 'setup', 1.0, 'guess',
-                                        (te.HostStream(table_bytes + block_bytes), te.PythonCalls(60 * len(layers)))),))
+    sheets = te.TimeEstimate((te.TimeItem(
+        'interior thin layers: dof split and two-port blocks', 'setup', 1.0, 'guess',
+        (te.HostStream(table_bytes + block_bytes), te.PythonCalls(60 * len(layers)))),))
+    return te.combine((sheets, exterior))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -949,7 +961,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 # ---- texts ----
 _INSULATION_DESCRIPTION = (
     'n x A = 0 on the selected outer faces (with an external_field: n x A = n x A0 of the applied field): B . n = 0, '
-    'field lines run along the face; a distant boundary. The default of every outer face no other feature sets; '
+    'field lines run along the face; a distant boundary (open space: infinite_elements or bem_exterior). The default '
+    'of every outer face no other feature sets; '
     'solid-conductor terminals lie on such faces. Not a mirror plane of this physics (antisymmetry is); on a mirror '
     "plane of another physics it makes this physics' image odd.")
 _PMC_DESCRIPTION = (
@@ -965,8 +978,9 @@ _EXTERNAL_DESCRIPTION = (
     'holds n x A0, A0 = B x (r - c) / 2 (exact in the edge-element space), c the window centre. Keep conductors a few '
     'sizes from the window faces. Beside model mirror planes the field must fit each: normal to a symmetry / perfect '
     'magnetic conductor plane (n x H = 0), along an antisymmetry / insulation plane (n x A = 0; c then lies on it, so '
-    'n x A0 = 0 there); a 1/8 model in a uniform field is the full model cut. Two odd planes on one axis with a field '
-    'along them are an error (the reference point cannot lie on both).')
+    'n x A0 = 0 there); a 1/8 model in a uniform field is the full model cut. With a bem_exterior the field is applied '
+    'at infinity instead (no face held) and conductors may reach the exterior faces. Two odd planes on one axis with a '
+    'field along them are an error (the reference point cannot lie on both).')
 _COIL_DESCRIPTION = (
     'Stranded coil around the axis (param axis) on the selected winding objects, e.g. a box minus a smaller one: every '
     'section normal to the axis must close around a hole inside the window (the magnetostatics_3d edge drive T, J = '
@@ -1043,7 +1057,8 @@ _THIN_LAYER_DESCRIPTION = (
 _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated at the point, one sample per solve '
                       'plus one at the end of the run.')
 _SCALARS_HELP = (
-    'energy [J]: time-averaged magnetic energy (1/4) Re int B* . nu B dV plus that of the thin_gap features; '
+    'energy [J]: time-averaged magnetic energy (1/4) Re int B* . nu B dV plus that of the thin_gap features '
+    'and of the open space beyond a bem_exterior (with an external_field: of the scattered field there); '
     'eddy_loss [W]: time-averaged ohmic loss int sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors '
     '(windings excluded; E + v x B in moving conductors); magnetic_loss [W]: (omega / 2) Im int B* . nu B dV '
     '(mu_dc_loss); with displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 dV over the conducting '
@@ -1070,7 +1085,8 @@ _PHYSICS_DESCRIPTION = (
     'several coils: winding_capacitance_matrix. B, J '
     '(conduction plus displacement current), q_eddy, q_magnetic and w_mag are element means. Iron loss of '
     'laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the B ellipse per rule point, '
-    'field q_core). Outer faces default to magnetic insulation; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
+    'field q_core). Outer faces default to magnetic insulation; open space beyond them: bem_exterior (no air mesh) or '
+    'infinite_elements; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
     'faces are model mirror planes (totals, coils and conductors unfolded; parity sectors are refused), and so are '
     "other physics' mirror planes, with the parity of this physics' face kind there. Periodic / antiperiodic "
     'conditions (periodic_condition) tie opposite faces or sector cuts; totals count every copy. One complex symmetric '
@@ -1218,6 +1234,7 @@ _FEATURES = (
     laminated_core_feature(_GRIDS, three_d=True),
     periodic_feature_type(three_d=True),
     INFINITE_ELEMENTS_AC_3D,
+    BEM_EXTERIOR_AC_3D,
     magnetic_force_feature(3, _GRIDS, ac=True),
 )
 

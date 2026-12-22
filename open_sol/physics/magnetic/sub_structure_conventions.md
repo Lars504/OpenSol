@@ -223,7 +223,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   -1). Only the total B_n meets Gamma, so any material may lie on it; the one condition is n x T = 0 there
   (`_check_exterior_coils`: every Nedelec dof of a coil's T on an exterior edge; a new source field H_s needs the same
   check). Default faces (none selected): the window faces without a magnetic_insulation / symmetry feature that are no
-  model mirror plane (`bem_exterior.exterior_faces`, from the spec: feature order does not matter).
+  model mirror plane (`bem_exterior.exterior_faces`, from the spec: feature order does not matter; a new face feature
+  of any type with the exterior joins `_FACE_FEATURES`).
 - It replaces the corner anchor (phi_m = 0 at infinity); external_field holds no face then: `_incident_field` is a load
   in `_drive_load`, c on the symmetry planes. `_exterior_energy` joins the energy (the drawn part's exterior: the
   images are in the block, `window_mirror_factor` unfolds it like the window), so W = Lambda I / 2 holds. An insulation
@@ -632,6 +633,21 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `nedelec_blocks_3d` by `fem.assembly3d.nedelec_curl_tangent_blocks_3d` of the real pairs (POST_CHUNK chunks) times
   the loss factor per streamed chunk of `assemble_nedelec_parts_3d`; affine elements only (bind raises on curved ones). Iron makes the
   gauge term relatively larger (~gauge_regularization x mu_r): the small-signal self-test uses 1e-9.
+
+- BEM exterior (`BEM_EXTERIOR_AC_3D`, `set_bem_exterior`; derivation and signs in the header comment of
+  `edge_exterior3d.py`): the scalar u = mu0 phi of the outside on Gamma stays as border rows [[a, C^T], [C, -D]]
+  (scaled, real, complex symmetric with a; dense on the trace dofs only). Order of the solve's unknowns: free dofs,
+  conductor rows, exterior rows; read sizes from `host.n_field` / `host.matrix`, never n_free + len(bordered). D and C
+  hold no frequency or material: D is rebuilt when a plane changes sign, C when the dof map does (sheet split).
+  - Gamma is face kind perfect_magnetic_conductor underneath (natural; the border adds n x H), so it is no terminal
+    side. A is the total potential and no applied value is held: the load is the uniform H on Gamma plus C A0. A new
+    volume source must vanish on Gamma as n x T does (`EdgeExterior3D.check_coils`) or bring its own surface term, and
+    every load stays orthogonal to gradients.
+  - The other sides are images by face kind: insulation +1, perfect magnetic conductor -1 (the static type's phi signs;
+    its u dofs dropped), nothing else. A new face condition, open boundary or tie must be refused in
+    `_exterior_planes` / `set_bem_exterior`.
+  - `EdgeExterior3D.energy` joins the energy total before window_mirror_factor. u of the last solve is part of
+    solution_state.
 
 ## Displacement current (setting `displacement_current`; magnetic_fields_ac both meshes, magnetic_fields_ac_3d, both transient types)
 - `displacement.py` (numpy + constants only: definitions import it) holds the setting name, the warning thresholds
@@ -2236,6 +2252,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   own faces (all three image planes, both signs): centre field 2/3 B_r and energy B_r^2 V / (3 mu0) by the cubic
   symmetry (2e-2, uncalibrated); the applied field at infinity over an empty P1 box (patch test, 1e-6). A coil's
   exterior energy identity and the force on a body at an exterior face have no case.
+- `magnetic_ac_3d_bem_exterior` (`selftests_ac_fem3d.py`): an eighth of a weakly permeable cube in an applied field with
+  the exterior on its own faces (centre B by the demagnetising factor 1/3; degree 2 and 1, both plane signs), the same
+  cube conducting (loss of square current loops: J_n = 0 on Gamma), a coil in an all-open window (W = L I^2 / 4 with
+  the outside energy). Tolerances uncalibrated. No case: circuit rows, solid conductors, a mover or a sweep beside it.
 - `selftests_core_loss.py` (registered by definition_ac, definition_ac3d and definition_transient3d) and
   `selftests_transient_motion.py` (definition_transient): air in a held external field gives an exactly uniform B, so
   the AC core-loss totals are checked against density x volume at round-off; the 3D transient twin holds B along a

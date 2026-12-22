@@ -751,6 +751,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Incident potential (`exterior_incident_load`): coefficient x (D u_inc of the interpolated trace + the system's OWN
   face load of du_inc/dn per exterior face, `_outer_face_load`), never the BEM trace mass: P2 traces on split P1 hats
   would break the patch test (a homogeneous model must return u_inc exactly). u_inc must obey the image planes.
+- Edge elements (`edge_flux_matrix`): int phi_i n . curl W_j of the block's hats (P2 ones on the split pieces,
+  `_FACE_PIECES`: `_sides_3d` and the table share it) and Nedelec degree 1 / 2 functions, exact on flat faces; the
+  exterior trace is then an unknown of its own (magnetic `edge_exterior3d.py`), not a FEM trace, so no P2 trace is
+  replaced by hats there. The build order of the exterior surface must equal the Nedelec degree.
 
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh

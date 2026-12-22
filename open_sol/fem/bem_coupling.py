@@ -1,10 +1,11 @@
 """FEM-BEM coupling of an unbounded homogeneous Laplace exterior to a triangle (planar 2D or axisymmetric (r, z))
 or tetrahedron (3D) FEM model: the symmetric (Costabel) Steklov block on the trace dofs of selected window faces (the
 exterior's Dirichlet-to-Neumann map, dense), the window faces it does not cover taken as infinite planes by images,
-the plane check of an incident (applied uniform field) potential, its size guards and estimates; host numpy / scipy
-(fem.bem_laplace kernels). The potential FEM types and magnetostatics_3d add it to their operator
-(FEMDiffusionSystemCommon.set_exterior_block; the bem_exterior features), magnetostatics on triangles to its Newton
-system (MagneticFEMSystem.set_bem_exterior)."""
+the plane check of an incident (applied uniform field) potential, the coupling of the trace to the normal curl of edge
+elements (edge_flux_matrix), its size guards and estimates; host numpy / scipy (fem.bem_laplace kernels). The
+potential FEM types and magnetostatics_3d add it to their operator (FEMDiffusionSystemCommon.set_exterior_block; the
+bem_exterior features), magnetostatics on triangles to its Newton system (MagneticFEMSystem.set_bem_exterior),
+magnetic_fields_ac_3d as a border of its edge-element operator (physics.magnetic.edge_exterior3d)."""
 # Formulation (n the unit normal out of the FEM domain Omega on Gamma, t = du/dn the exterior normal derivative, G the
 # Laplace kernel 1 / (4 pi r) in 3D, -ln r / (2 pi) in 2D, V / K / K' / W the single, double, adjoint double layer and
 # hypersingular operators): the exterior Calderon identities V t = (K - 1/2) u (+ u_inf in 2D) and
@@ -52,6 +53,7 @@ system (MagneticFEMSystem.set_bem_exterior)."""
 # trace, t_inc = -E0 . n per window face through the FEM's own face load, so a homogeneous model reproduces u_inc
 # exactly); the flux into the exterior is then c_e 1^T D u minus the load's sum. u_inc must obey the planes
 # (incident_plane_problems): E0 parallel to an insulating plane, normal to a grounded one with u_inc = 0 on it.
+import functools
 import itertools
 import math
 import time
@@ -67,6 +69,9 @@ MAX_BOUNDARY_DOFS = 3000   # default limit of the trace dofs (dense block 72 MB;
 RING_ANGLE = 2.0 * math.pi   # whole rings: the ring operators integrate them, the axisymmetric FEM per radian
 _AXES = 'xyz'
 _FLOAT64 = 8
+# flat pieces of a window face over its Lagrange entities (dofs3d.face_entities: nodes a, b, c, then the midpoints of
+# ab, ac, bc), per FEM order; each keeps the face's orientation
+_FACE_PIECES = {1: ((0, 1, 2),), 2: ((0, 3, 4), (3, 1, 5), (4, 5, 2), (3, 5, 4))}
 _RING_ARRAYS = 20   # float64 arrays an inner ring integral streams per kernel point (as electrostatics_bem's estimate)
 
 
@@ -209,10 +214,9 @@ def _sides_3d(mesh, order, face, faces) -> tuple:
     if order == 2:
         a, b, c = points[:, 0], points[:, 1], points[:, 2]
         ab, ac, bc = 0.5 * (a + b), 0.5 * (a + c), 0.5 * (b + c)
-        pieces = ((a, ab, ac), (ab, b, bc), (ac, bc, c), (ab, bc, ac))   # each keeps the face's orientation
-        local = ((0, 3, 4), (3, 1, 5), (4, 5, 2), (3, 5, 4))
+        pieces = ((a, ab, ac), (ab, b, bc), (ac, bc, c), (ab, bc, ac))   # _FACE_PIECES[2]
         corners = np.concatenate([np.stack(piece, axis=1) for piece in pieces])
-        ids = np.concatenate([entities[:, list(columns)] for columns in local])
+        ids = np.concatenate([entities[:, list(columns)] for columns in _FACE_PIECES[2]])
     else:
         corners, ids = points, entities
     normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
@@ -432,6 +436,55 @@ def incident_plane_problems(field, offset, planes, window) -> list:
     return problems
 
 
+# ---- edge elements on the surface ----
+@functools.lru_cache(maxsize=None)
+def _edge_flux_table(degree) -> np.ndarray:
+    """Read-only (3 | 6, 3 | 8) int_F phi_e n . curl W_I dS of a flat face F, n along N = (b - a) x (c - a) of its
+    ascending nodes: phi_e the exterior's P1 hats on the face's pieces (_FACE_PIECES; e in dofs3d.face_entities order),
+    W_I its face-local Nedelec functions of `degree` 1 / 2 (nedelec_faces3d order). n . curl W_I is c_I / area with
+    c_I linear on F, so the area cancels: exact."""
+    from .nedelec_faces3d import _normal_curl_coefficients
+    from .quadrature3d import triangle_face_rule
+    points, _ = triangle_face_rule(2)   # three points: they fix a linear function
+    corner_values = np.linalg.solve(points, _normal_curl_coefficients(degree, 2))   # c_I at the nodes a, b, c
+    nodes = np.eye(3)
+    if degree == 2:
+        nodes = np.concatenate([nodes, 0.5 * (nodes[[0, 0, 1]] + nodes[[1, 2, 2]])])   # ab, ac, bc
+    pieces = _FACE_PIECES[degree]
+    mass = (np.ones((3, 3)) + np.eye(3)) / (12.0 * len(pieces))   # int hat_i hat_j over a piece / area of F
+    table = np.zeros((len(nodes), corner_values.shape[1]))
+    for piece in pieces:
+        table[list(piece)] += mass @ (nodes[list(piece)] @ corner_values)
+    table.flags.writeable = False
+    return table
+
+
+def edge_flux_matrix(faces, dofs, full_ids):
+    """scipy CSR (full_ids.size, dofs.n_dofs) of C_ij = int phi_i n . curl W_j dS over a FaceSet (nedelec_faces3d; flat
+    faces, n its outward normals): W_j the Nedelec functions of dofs (degree 1 / 2), phi_i the P1 hats of an
+    ExteriorSurface built at FEM order = that degree, full_ids its trace dofs (ascending). C a = the flux of curl A
+    tested with the exterior potential."""
+    from scipy.sparse import csr_matrix
+
+    from .dofs3d import face_entities
+    from .nedelec_faces3d import _require_flat, face_local_dofs
+    _require_flat(faces, 'edge_flux_matrix')
+    corners = faces.mesh.points[faces.nodes]
+    turned = np.sign(np.einsum('kc,kc->k', np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
+                               faces.normals))   # +1 where the outward normal is N / |N|
+    entities = face_entities(faces.mesh, dofs.order, faces.faces)
+    rows = np.minimum(np.searchsorted(full_ids, entities), full_ids.size - 1)
+    if not np.array_equal(full_ids[rows], entities):
+        raise ValueError('edge_flux_matrix: the faces hold trace dofs that full_ids does not list')
+    columns = face_local_dofs(faces, dofs)
+    blocks = turned[:, None, None] * _edge_flux_table(dofs.order)
+    matrix = csr_matrix((blocks.ravel(), (np.broadcast_to(rows[:, :, None], blocks.shape).ravel(),
+                                          np.broadcast_to(columns[:, None, :], blocks.shape).ravel())),
+                        shape=(full_ids.size, dofs.n_dofs))
+    matrix.sum_duplicates()
+    return matrix
+
+
 # ---- estimates ----
 def exterior_bytes(n_panels, n_dofs) -> int:
     """Host peak of steklov_unit: V (n_p^2), B / Z (n_p n_d), W and Z^T Z (2 n_d^2) float64, plus one chunk of pair
@@ -487,5 +540,6 @@ def factor_fill_bytes(n_dofs) -> int:
 
 
 __all__ = ('MAX_BOUNDARY_DOFS', 'RING_ANGLE', 'ExteriorBlock', 'ExteriorSurface', 'checked_coefficient',
-           'exterior_block', 'exterior_bytes', 'exterior_flops', 'exterior_pair_bytes', 'exterior_ring_functions',
-           'exterior_surface', 'factor_fill_bytes', 'image_sets', 'incident_plane_problems', 'on_axis', 'steklov_unit')
+           'edge_flux_matrix', 'exterior_block', 'exterior_bytes', 'exterior_flops', 'exterior_pair_bytes',
+           'exterior_ring_functions', 'exterior_surface', 'factor_fill_bytes', 'image_sets', 'incident_plane_problems',
+           'on_axis', 'steklov_unit')

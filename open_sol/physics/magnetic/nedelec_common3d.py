@@ -143,6 +143,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         self._infinite = None
         self._infinite_faces = np.zeros(0, dtype=np.int64)
         self._infinite_dofs = np.zeros(0, dtype=np.int64)
+        self.bem_faces = frozenset()     # window sides of a BEM exterior (magnetic_fields_ac_3d: set_bem_exterior)
         # surface terms (impedance boundaries, thin layers) and the dof split of interior sheets
         self._surface_terms = []     # SurfaceTerm3D in apply order
         self._sheet_split = None     # fem InterfaceSplit of the interior sheets (self.dofs is its split map), None
@@ -174,6 +175,8 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if self._infinite is not None and not self.periodic_layers:
             raise ValueError(f'{self._label()}: a periodic / sector condition beside infinite elements is not '
                              'supported')
+        if self.bem_faces:
+            raise ValueError(f'{self._label()}: a periodic / sector condition beside a BEM exterior is not supported')
         if self.dofs.copy_origin is not None:
             raise ValueError(f'{self._label()}: add the periodic condition {condition.name!r} before the first build '
                              '(the dof map is split there: interior thin layers, a sliding interface)')
@@ -491,6 +494,9 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if self._infinite is not None:
             raise ValueError(f'{self._label()}: one infinite-element layer per physics (select every part of it in '
                              'one feature)')
+        if self.bem_faces:
+            raise ValueError(f'{self._label()}: infinite elements and a BEM exterior are two open boundaries; keep '
+                             'one')
         mesh = self.domain.mesh
         layer = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
         mapping = infinite_element_map(mesh.points, mesh.tets, self.window, layer, kind, center, axis=axis,

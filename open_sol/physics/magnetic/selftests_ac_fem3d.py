@@ -3,7 +3,8 @@ conducting slab in a tangential applied field against the 1D phasor solution (an
 displacement_current), a coil around a permeable core (no conductor): the energy identity W = L I^2 / 4, the half
 model cut by its midplane (also in magnetostatics_3d), the inductance against magnetostatics_3d and the cpu vs gpu
 backends, the coil in an external circuit, a solid-conductor busbar (DC resistance, drives, skin-effect impedance, the
-Poynting identity, a circuit) and the proximity loss of a litz ring in a uniform field.
+Poynting identity, a circuit) and the proximity loss of a litz ring in a uniform field; open space by a BEM exterior
+(a weakly permeable and a conducting cube, no air drawn, a coil's energy over all space).
 The skin slab also with sigma_dc_xx / _yy / _zz all different, driven along x and along y; a scripted quarter model
 (periodic_condition, quadratic elements, an interior thin layer) against its full box. Specs built fresh;
 registered by definition_ac3d (the busbar and coil builders are reused by selftests_mirror3d and
@@ -616,6 +617,71 @@ def _check_periodic_quarter(_):
     return checks.result(elements=[int(mesh.n_elements), int(full_mesh.n_elements)])
 
 
+# ---- magnetic_ac_3d_bem_exterior ----
+# A cube of edge 2 a in a uniform B0 along z in open space, one eighth drawn and no air at all: the exterior lies on the
+# cube's own faces, x_lo and y_lo insulation planes, z_lo a symmetry plane (image planes of both signs; only z_lo is a
+# model mirror plane, so the totals are those of a quarter cube).
+# Permeable: to first order in chi = mu_r - 1 the magnetisation is uniform, and by the cubic symmetry its demagnetising
+# factor at the centre is exactly 1/3, as for a sphere: B = 3 mu_r / (mu_r + 2) B0 up to O(chi^2) x the difference of
+# the two shapes (< ~5e-4 at chi = 0.1). A closed window (B0 through it) would read B0, 6 % less.
+# Conducting (a / delta = 0.06, its own field negligible): J_z = 0, the current circles in square sections, J = rot psi
+# with -laplace psi = -j omega sigma B0, psi = 0 on the sides: P = sigma omega^2 B0^2 K / 8 per height, K = 0.1405770
+# (2 a)^4 the torsion constant of a square. It needs J_n = 0 on the exterior faces and B0 inside from the loads alone.
+# The coil of _coil_spec in open space: Im(V I*) / 2 = 2 omega W holds only with the energy outside the window.
+_OPEN_CELL = 1e-4                                   # m, Kuhn cubes
+_OPEN_CELLS = 4                                     # a / cell: 384 tetrahedra
+_OPEN_FIELD = 1e-3                                  # T, B0
+_OPEN_FREQUENCY = 100.0                             # Hz
+_OPEN_PERMEABILITY = 1.1
+_OPEN_SIGMA = 5.8e7                                 # S/m
+_SQUARE_TORSION = 0.1405770                         # torsion constant / edge^4 of a square
+_OPEN_PROBE = 1e-2 * _OPEN_CELL                     # m, off the centre (the window corner) along x, y and z
+# of B0: 5 % / 20 % of the demagnetisation (0.064 B0) in the permeable runs; relative loss (uncalibrated)
+_OPEN_TOLERANCES = {'permeable': 3e-3, 'permeable_linear': 1.3e-2, 'conducting': 1e-2}
+
+
+def _open_cube_spec(order, properties):
+    edge = _OPEN_CELLS * _OPEN_CELL
+    spec = _ac_spec(
+        f'3D eighth of a cube in a uniform alternating field in open space (BEM exterior on its faces, {order})',
+        (edge,) * 3,
+        [FeatureSpec('walls', 'magnetic_insulation', ['x_lo', 'y_lo']), FeatureSpec('mirror', 'symmetry', ['z_lo']),
+         FeatureSpec('open', 'bem_exterior', []),
+         FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': 0.0, 'B_z': _OPEN_FIELD}),
+         FeatureSpec('centre_B', 'probe', ['centre_point'], {'component': 'B_abs'})],
+        _OPEN_CELL, materials=[MaterialSpec('cube', properties=properties, selection=['all'])],
+        geometry=[GeometrySpec('centre_point', 'point', dict.fromkeys('xyz', _OPEN_PROBE))],
+        settings={'frequency': _OPEN_FREQUENCY, 'discretization': order})
+    spec.derived_values = [DerivedValueSpec(_EDDY_LOSS_VALUE, f'{_MAGNETIC}_eddy_loss', [], GLOBAL_DERIVED_OPERATION)]
+    return spec
+
+
+def _open_runs():
+    coil = _coil_spec('linear')
+    coil.title = '3D coil in open space (BEM exterior on every window face, linear)'
+    coil.physics[0].features.append(FeatureSpec('open', 'bem_exterior', []))
+    iron = {'mu_dc': _OPEN_PERMEABILITY}
+    return {'permeable': _open_cube_spec('quadratic', iron), 'permeable_linear': _open_cube_spec('linear', iron),
+            'conducting': _open_cube_spec('quadratic', {'sigma_dc': _OPEN_SIGMA}), 'coil': coil}
+
+
+def _check_open(results_by_name):
+    checks = SubChecks()
+    centre = 3.0 * _OPEN_PERMEABILITY / (_OPEN_PERMEABILITY + 2.0) * _OPEN_FIELD
+    for run in ('permeable', 'permeable_linear'):
+        checks.add_relative(f'{run}_centre_B', last_value(results_by_name[run], _MAGNETIC, 'centre_B'), centre,
+                            _OPEN_TOLERANCES[run])
+    edge = 2.0 * _OPEN_CELLS * _OPEN_CELL
+    omega = 2.0 * math.pi * _OPEN_FREQUENCY
+    cube_loss = _OPEN_SIGMA * (omega * _OPEN_FIELD) ** 2 * _SQUARE_TORSION * edge ** 4 / 8.0 * edge
+    checks.add_relative('conducting_loss', _derived(results_by_name['conducting'], _EDDY_LOSS_VALUE), 0.25 * cube_loss,
+                        _OPEN_TOLERANCES['conducting'])   # the drawn eighth and its z image
+    coil = results_by_name['coil'].result(_MAGNETIC, 'coil')
+    checks.add_relative('coil_energy_identity', coil['energy'], 0.25 * float(coil['inductance']) * _COIL_CURRENT ** 2,
+                        _IDENTITY_TOLERANCE)
+    return checks.result(expected_centre_B=centre)
+
+
 AC_FEM_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_ac_3d_coil_circuit',
@@ -728,6 +794,20 @@ AC_FEM_3D_SELFTEST_CASES = (
                      '- v x force), force_x (mu0 H0^2 / 4 x the cross-section), power (v x force) and the |J| probe '
                      f'at the centre (sigma |-j omega A - v B|); relative tolerance {_BELT_TOLERANCE:g}.'),
         specs=_belt_spec, check=_check_belt),
+    SelfTestCase(
+        name='magnetic_ac_3d_bem_exterior',
+        label='Magnetic fields AC 3D: open space by a BEM exterior',
+        description=(f'An eighth ({_OPEN_CELLS} x {_OPEN_CELLS} x {_OPEN_CELLS} Kuhn cubes of {_OPEN_CELL * 1e3:g} mm) '
+                     f'of a cube in B_z = {_OPEN_FIELD:g} T at {_OPEN_FREQUENCY:g} Hz with bem_exterior on the cube\'s '
+                     'own faces (no air drawn), insulation on x_lo / y_lo, symmetry on z_lo. mu_dc '
+                     f'{_OPEN_PERMEABILITY:g}: B at the centre against 3 mu / (mu + 2) B0 (demagnetising factor 1/3 by '
+                     f"the cubic symmetry), quadratic ({_OPEN_TOLERANCES['permeable']:g}) and linear "
+                     f"({_OPEN_TOLERANCES['permeable_linear']:g}); sigma_dc {_OPEN_SIGMA:g} S/m: eddy_loss against "
+                     'sigma omega^2 B0^2 K / 8 per height, K = 0.1406 edge^4 '
+                     f"({_OPEN_TOLERANCES['conducting']:g}). The magnetic_ac_3d_coil_inductance coil (linear) with "
+                     'every window face open: energy = L I^2 / 4 with the energy outside '
+                     f'({_IDENTITY_TOLERANCE:g}). Tolerances of the cube uncalibrated.'),
+        specs=_open_runs, check=_check_open),
     SelfTestCase(
         name='magnetic_ac_3d_periodic_quarter',
         label='Magnetic fields AC 3D: quadratic elements on a sector vs the full box',

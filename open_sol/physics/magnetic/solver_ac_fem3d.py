@@ -31,9 +31,12 @@ quantities only (or join the external circuit as elements), never the field oper
 with a real P (degree 2: up to two entries per row): every operator part, lift, load, border and circuit column goes
 through P^T .. P (_eliminate, _restrict), the solution through _prolong, so A always holds every dof; host.free stays
 the full free set (sizes of the solve: host.matrix). Beside one: no external field, infinite elements, winding
-capacitance or impedance matrix; solid conductors stay off the cuts."""
+capacitance or impedance matrix; solid conductors stay off the cuts. BEM exterior (set_bem_exterior;
+edge_exterior3d.EdgeExterior3D holds the derivation): empty space beyond window faces as the last border rows of the
+system, the scalar potential on them with a dense real block (complex symmetric, the same at every frequency); A is the
+total potential, an external field is applied at infinity (loads, no held values)."""
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -59,6 +62,7 @@ from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .displacement import absolute_permittivity, permittivity_columns
+from .edge_exterior3d import EdgeExterior3D
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .h_common import check_conducting
 from .homogenization import (LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d,
@@ -271,7 +275,8 @@ class _HostSystem3D:
     the applied-H face load (n_dofs,), per-element complex reluctivities (n, 3; nu_cross: the (xy, xz, yz) entries
     (n, 3) of a small-signal or litz strand tensor, None without one), conductivities (n, 3; eddy: 0 in coil
     windings), the bordered conductors in row order and the absolute permittivity eps0 eps_dc (n, 3) on the eddy axes
-    (sigma_eddy > 0; None with displacement_current off)."""
+    (sigma_eddy > 0; None with displacement_current off). A BEM exterior appends its rows after the conductors':
+    exterior_load their right-hand side (empty without one)."""
     free: np.ndarray
     fixed: np.ndarray
     fixed_values: np.ndarray
@@ -284,6 +289,12 @@ class _HostSystem3D:
     sigma_eddy: np.ndarray
     bordered: tuple
     permittivity: np.ndarray | None = None
+    exterior_load: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.complex128))
+
+    @property
+    def n_field(self) -> int:
+        """Field unknowns of the solve: the free dofs, or their periodic class roots."""
+        return int(self.matrix.shape[0]) - len(self.bordered) - self.exterior_load.size
 
     def admittivity(self, omega) -> np.ndarray:
         """sigma_eddy + j omega eps0 eps_dc (n, 3) (sigma_eddy itself without displacement current)."""
@@ -378,6 +389,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._capacitance_inputs = None  # (bool conducting elements, their largest sigma_dc, eps_dc) of them
         self._capacitance_stale = True
         self._equipotential_warned = False
+        self._exterior = None        # edge_exterior3d.EdgeExterior3D (set_bem_exterior), None: a closed window
 
     def finalize(self) -> None:
         """Build the host system early: a non-positive permeability, a bad terminal, a wrong face kind on a mirror
@@ -560,7 +572,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return self._factor.factor_bytes
 
     def scalars(self) -> dict:
-        """energy [J] (time average (1/4) Re int B* . nu B), eddy_loss [W] (int sigma |E|^2 / 2 over the conducting,
+        """energy [J] (time average (1/4) Re int B* . nu B, with the open space of a BEM exterior: beside an external
+        field only what the model scatters there), eddy_loss [W] (int sigma |E|^2 / 2 over the conducting,
         non-winding elements, solid conductors included), magnetic_loss [W] ((omega / 2) Im int B* . nu B),
         displacement_current: electric_energy [J] ((1/4) int eps0 eps_dc |E|^2 over the conducting axes), each x
         window_mirror_factor (its images on the model mirror planes); with moving conductors mechanical_power [W] (the
@@ -613,10 +626,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             return None
         solver = self.host_solver
         rows = 0 if self.circuit is None else self.circuit.n_rows
+        exterior = '' if self._exterior is None else f' + {self._exterior.n_rows:,} exterior rows (dense)'
         copies = '' if self._sheet_split is None else f' ({self._sheet_split.n_copies:,} doubled sheet dofs)'
         return (f'{solver.back_end} Nedelec degree {self.order} tetrahedra at {self.frequency:.4g} Hz, '
                 f'{self._host.free.size:,} unknowns{copies} + {len(self._host.bordered)} conductor rows + {rows} '
-                f"circuit rows{'' if self._factor.symmetric else ', unsymmetric (moving conductors)'}, "
+                f"circuit rows{exterior}{'' if self._factor.symmetric else ', unsymmetric (moving conductors)'}, "
                 f'{self._n_harmonic_solves} solves, {solver.n_factorizations} factorisations, '
                 f'{solver.n_recycled_solves} recycled ({solver.total_recycled_iterations} GMRES iterations)')
 
@@ -627,6 +641,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         = n x field, field the complex H amplitude [A/m] (3,))."""
         positions = self._face_positions(faces, kind)
         self._refuse_periodic_positions(positions)
+        if self._exterior is not None and np.isin(self.outer_faces[positions], self._exterior.mesh_faces).any():
+            raise ValueError(f'{self._label()}: a {kind} condition selects faces of the BEM exterior (open space lies '
+                             'beyond them): no other face condition applies there')
         field = np.asarray(field, dtype=np.complex128).reshape(3)
         if not np.isfinite(field).all():
             raise ValueError(f"{self._label()}: the applied H must be finite, got {field}")
@@ -647,6 +664,65 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                              'condition (a uniform field is no periodic image of itself)')
         self._external = field
         self._host_dirty = True
+
+    def set_bem_exterior(self, faces, max_boundary_dofs=None) -> None:
+        """Empty space beyond the window sides `faces` (edge_exterior3d: the dense Laplace block of fem.bem_coupling on
+        their scalar trace dofs, refused above max_boundary_dofs of them, None: bem_coupling.MAX_BOUNDARY_DOFS, or the
+        free host memory; built at the next assembly, once). The other sides are infinite planes by images, one per axis
+        at most: insulation (B along the plane) or perfect magnetic conductor (B normal to it). An external field is
+        applied at infinity. Any material may lie on the faces, a solid conductor carries no current through them. No
+        mirror plane and no other condition there; once per physics; not beside infinite elements, a periodic / sector
+        condition, displacement current, an applied H, a thin layer or impedance boundary on an outer face or a winding
+        capacitance."""
+        label = self._label()
+        if self._exterior is not None:
+            raise ValueError(f'{label}: one BEM exterior per physics (select all of its faces in one feature)')
+        if self._infinite is not None:
+            raise ValueError(f'{label}: a BEM exterior and infinite elements are two open boundaries; keep one')
+        if self.periodic_faces:
+            raise ValueError(f'{label}: a BEM exterior beside a periodic / sector condition is not supported (it '
+                             'images the other window faces as infinite planes, which a periodic cell has not)')
+        if self.displacement:
+            raise ValueError(f'{label}: a BEM exterior is quasi-static empty space (no displacement current, no '
+                             'radiation) and needs displacement_current off')
+        exterior = EdgeExterior3D(label, self.domain.mesh, self.order, faces, self._side_faces, max_boundary_dofs)
+        taken = [face for face in exterior.faces if face in self.mirror_faces]
+        if taken:
+            raise ValueError(f"{label}: the BEM exterior faces {', '.join(taken)} are model mirror planes (open space "
+                             'must lie beyond them)')
+        positions = np.searchsorted(self.outer_faces, exterior.mesh_faces)
+        if self._face_kind[positions].any():
+            raise ValueError(f'{label}: the BEM exterior faces already carry another face condition (open space must '
+                             'lie beyond them)')
+        self._face_kind[positions] = FACE_KINDS.index('perfect_magnetic_conductor')   # natural: the border adds n x H
+        self._exterior = exterior
+        self.bem_faces = frozenset(exterior.faces)
+        self._motion = None   # _check_motion reads the exterior
+        self._host_dirty = True
+
+    def exterior_stress_faces(self) -> tuple | None:
+        """(mesh faces, mu0) of the BEM exterior for the Maxwell-stress totals (SurfaceFaces.set_gaps): a body on an
+        exterior face takes the stress of the air outside, B_n and H_t continuous; None without an exterior."""
+        if self._exterior is None:
+            return None
+        faces = self._exterior.mesh_faces
+        return faces, np.full(faces.size, MU0)
+
+    def refuse_exterior_bodies(self) -> None:
+        """ValueError when anything but air lies on a BEM exterior face: the force DENSITY of the Maxwell force
+        couplings takes an element's own stress there, not the outside one."""
+        if self._exterior is None:
+            return
+        if self._host is None or self._host_dirty:
+            self._refresh_nonlinear()
+            self._build_host()
+        host, owners = self._host, np.unique(self._exterior.owners)
+        matter = (np.abs(MU0 * host.nu[owners] - 1.0) > 1e-12).any(axis=1)
+        if host.nu_cross is not None:
+            matter |= (host.nu_cross[owners] != 0.0).any(axis=1)
+        if matter.any():
+            raise ValueError(f'{self._label()}: a magnetic body lies on a BEM exterior face, where the Maxwell force '
+                             'coupling cannot read the stress outside it: keep one element layer of air there')
 
     def add_coil(self, name: str, mask, axis: str, turns: int, current: float = 1.0, phase: float = 0.0,
                  fill_factor: float = 1.0, drive: str = 'current', path=None, winding: str = 'uniform',
@@ -966,6 +1042,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if not (self.winding_capacitances or self.winding_capacitance_matrices) or not self._capacitance_stale:
             return
         self._capacitance_stale = False
+        if self._exterior is not None:
+            raise NotImplementedError(f'{self._label()}: a winding capacitance is not available beside a BEM exterior '
+                                      '(its electric field would end on the window faces): close the window, or give '
+                                      'the capacitance to the external circuit')
         if self.periodic_faces:
             raise NotImplementedError(f'{self._label()}: a winding capacitance is not available beside a periodic / '
                                       'sector condition (the voltages of the repeated windings are not known)')
@@ -1071,7 +1151,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         coil_ids = {id(coil) for coil in self.coils}
         impedance = np.empty((len(devices), len(devices)), dtype=np.complex128)
         for j, driven in enumerate(devices):
-            rhs = np.zeros(n_free + len(host.bordered), dtype=np.complex128)
+            rhs = np.zeros(host.matrix.shape[0], dtype=np.complex128)
             if id(driven) in coil_ids:
                 rhs[:n_free] = driven.load[host.free]
             else:
@@ -1149,7 +1229,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
 
     def solution_state(self, materials=False) -> dict:
         """Host copies of what lagrange_field, the scalars and lorentz_force_density read: A, the element fields and
-        totals, the solved circuit currents, the conductors' drawn voltages and currents, the moving regions' totals;
+        totals, the solved circuit currents, the conductors' drawn voltages and currents, the moving regions' totals,
+        the BEM exterior's potential;
         materials: the permeability and conductivity arrays."""
         state = {'values': self.values.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
@@ -1160,6 +1241,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                 for conductor in self.conductors],
                  'moving': [(region.power, region.loss, region.force.copy(), region.moment.copy())
                             for region in self.moving]}
+        if self._exterior is not None and self._exterior.potential is not None:
+            state['exterior_potential'] = self._exterior.potential.copy()
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -1177,6 +1260,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for region, (power, loss, force, moment) in zip(self.moving, moving):
             region.power, region.loss, region.force, region.moment = power, loss, force.copy(), moment.copy()
         self.values = state['values'].copy()
+        if self._exterior is not None and 'exterior_potential' in state:
+            self._exterior.potential = state['exterior_potential'].copy()
         self._surface_density_solve = -1   # surface_loss_density: recomputed from the restored A
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         self._totals = dict(state['totals'])
@@ -1195,11 +1280,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     # --- external circuit port protocol (core.circuit) ----------------------------
     def circuit_ports(self, host) -> list:
         """[(device, column, voltage_scale, series, offset)] of the circuit-driven coils and conductors on the bordered
-        system (free dofs, then the conductor rows). Coil: column load[free], V = m (R I + j omega load . A) with
-        the held dofs' part as offset (m its mirror_factor: images in series). Conductor: the border row's rhs gains
-        I / current_factor (the drawn share of the unfolded current), V = voltage_factor j omega q."""
-        n_free = host.matrix.shape[0] - len(host.bordered)   # the free dofs, or their periodic class roots
-        size = n_free + len(host.bordered)
+        system (free dofs, then the conductor and exterior rows). Coil: column load[free], V = m (R I + j omega
+        load . A) with the held dofs' part as offset (m its mirror_factor: images in series). Conductor: the border
+        row's rhs gains I / current_factor (the drawn share of the unfolded current), V = voltage_factor j omega q."""
+        n_free, size = host.n_field, host.matrix.shape[0]
         ports = []
         for coil in self.coils:
             if coil.drive == 'circuit':
@@ -1486,9 +1570,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def _constraints(self):
         """(fixed dofs, fixed values): the insulation faces' tangential dofs (0, or the applied field's A0; beside
         infinite elements the lift g: A0 about the layer centre on the inner region's dofs, 0 on the layer's), the
-        layer's outer surface (0) and every dof no solved element touches (0)."""
+        layer's outer surface (0) and every dof no solved element touches (0). Beside a BEM exterior the field is
+        applied at infinity: the insulating planes hold 0 (the field runs along them)."""
         fixed = self._held_dofs()
-        if self._external is None:
+        if self._external is None or self._exterior is not None:
             return fixed, np.zeros(fixed.size, dtype=np.complex128)
         values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
         held = self.dofs.face_dofs(self.outer_faces[self._face_kind == 0])
@@ -1626,6 +1711,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                       touched_sides(mesh, self._side_faces, moving), sigma_eddy[elements],
                                       permeability[elements[~saturating[elements]]], label)
             moving_of[elements] = index
+        if self._exterior is not None:
+            self._exterior.check_motion(self.moving)
         if self.gaps:
             self._refuse_gap_faces(moving_of >= 0, 'a moving conductor (the Eulerian motion term moves the material, '
                                    'not the gap; a gap on its surface is allowed)')
@@ -1643,14 +1730,55 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             conductor.coupling = mass @ conductor.gradient
             conductor.conductance = complex(conductor.gradient @ conductor.coupling)
 
+    def _exterior_planes(self) -> tuple:
+        """The image planes ((face, sign), ...) of the BEM exterior: the other window sides by their face kind
+        (insulation +1, perfect magnetic conductor -1). Refuses what no image plane or empty space can stand beside."""
+        label = self._label()
+        for term in self._surface_terms:
+            if term.faces.size:
+                raise ValueError(f"{label}: '{term.name}' lies on outer window faces beside a BEM exterior, whose "
+                                 'other window faces must be ideal planes (images): magnetic insulation or a '
+                                 'symmetry plane')
+        for conductor in self.conductors:
+            for side in (conductor.plus_face, conductor.minus_face):
+                if side in self.bem_faces:
+                    raise ValueError(f"{label}: solid conductor '{conductor.name}' has a terminal on the BEM exterior "
+                                     f'face {side}, but no current leaves into the open space beyond it: end the '
+                                     'conductor on insulating planes, or close it inside the model')
+        self._exterior.check_coils(self.coils, self.edge_map)
+        self._exterior.check_sheets(self._surface_terms, self.edge_map)
+        signs = {FACE_KINDS.index('insulation'): 1.0, FACE_KINDS.index('perfect_magnetic_conductor'): -1.0}
+        planes = []
+        for face in FACES_3D:
+            if face in self.bem_faces:
+                continue
+            kinds = np.unique(self._face_kind[np.searchsorted(self.outer_faces, self._side_faces[face])])
+            if kinds.size != 1 or int(kinds[0]) not in signs:
+                found = ', '.join(FACE_KINDS[int(kind)] for kind in kinds)
+                raise ValueError(f'{label}: the window face {face} beside a BEM exterior is taken as an infinite '
+                                 'plane, which needs magnetic insulation / antisymmetry or perfect_magnetic_conductor '
+                                 f'/ symmetry on all of it, but it has {found}: use one of them or put {face} in the '
+                                 'exterior')
+            planes.append((face, signs[int(kinds[0])]))
+        return tuple(planes)
+
     def _build_host(self):
         """Complex operator K(nu) + M(alpha + j omega sigma_eddy) (+ the moving conductors' term) on the window elements
         (from the kept frequency-independent parts: _operator_parts, _combined), its elimination bordered by the
-        current / circuit conductor rows, the conductor potentials and the coil resistances."""
+        current / circuit conductor rows and, last, the BEM exterior's rows, the conductor potentials and the coil
+        resistances."""
+        exterior = self._exterior
+        planes = () if exterior is None else self._exterior_planes()
         self._check_coil_terminals()
         if self._surface_terms:   # impedance conductors leave the solve: no element blocks, their own dofs held
             self.elements, self._surface_matrices, self._surface_faces = self._surface_layout()
             self._surface_density_solve = -1
+        if exterior is not None:   # before any other cost: its size and memory refusals
+            solved = np.zeros(self.window.size, dtype=bool)
+            solved[self.elements] = True
+            exterior.bind(planes, self.dofs, solved)
+            if self._external is not None:
+                exterior.check_applied(self._external)
         self._gap_matrix = None   # thin gaps: one real CSR of their face stiffness (frequency independent, lossless)
         if self.gaps:
             local = self._gap_dofs()
@@ -1686,7 +1814,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             self._reduction = None
         bordered = tuple(conductor for conductor in self.conductors if conductor.drive in ('current', 'circuit'))
         n_rows = 0 if self.circuit is None else self.circuit.n_rows
-        n_unknowns = free.size + len(bordered) + n_rows
+        n_unknowns = free.size + len(bordered) + n_rows + (0 if exterior is None else exterior.n_rows)
         self.host_solver.hint_unknowns(n_unknowns)
         if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
             raise ValueError(f'{self._label()}: {n_unknowns:,} complex unknowns exceed the '
@@ -1715,10 +1843,20 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             matrix = scipy.sparse.bmat([[matrix, columns], [columns.T, diagonal]], format='csr')
             lift = np.concatenate((lift, [scale * complex(conductor.coupling[fixed] @ fixed_values)
                                           for conductor in bordered]))
+        loads = {}
+        if exterior is not None:
+            matrix = exterior.extend(matrix, free)
+            lift = np.concatenate((lift, np.zeros(exterior.n_rows)))   # every held value is 0 beside it
+            incident = None
+            if self._external is not None:   # -(1 / mu0) int (n x B0) . W, and C A0 for any A0 with curl A0 = B0
+                positions = np.searchsorted(self.outer_faces, exterior.mesh_faces)
+                face_load = face_load + self._field_face_load(positions, self._external / MU0)
+                incident = self._external_dofs()
+            loads['exterior_load'] = exterior.load(incident)
         for coil in self.coils:
             coil.resistance = self._coil_resistance(coil, sigma)
         self._host = _HostSystem3D(free, fixed, fixed_values, matrix, lift, face_load, nu, nu_cross, sigma,
-                                   sigma_eddy, bordered, permittivity)
+                                   sigma_eddy, bordered, permittivity, **loads)
         self._operator_revision += 1
         self._host_dirty = False
         self._source_dirty = True
@@ -1803,10 +1941,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """Solve the eliminated bordered system (closed through the circuit rows when a circuit drives devices); the
         conductors' drawn voltages and currents I = j omega c . A + V G_c."""
         host = self._host
-        n_free = host.matrix.shape[0] - len(host.bordered)   # the free dofs, or their periodic class roots
+        n_free = host.n_field
         border = np.array([conductor.value / conductor.current_factor if conductor.drive == 'current' else 0j
                            for conductor in host.bordered], dtype=np.complex128)
-        rhs = np.concatenate((self._restrict(self._source_load()[host.free]), border)) - host.lift
+        rhs = np.concatenate((self._restrict(self._source_load()[host.free]), border, host.exterior_load)) - host.lift
         if self.circuit is None:
             solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
         else:
@@ -1815,6 +1953,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         values[host.free] = self._prolong(solution[:n_free])
         values[host.fixed] = host.fixed_values
         self.values = values
+        if self._exterior is not None:
+            self._exterior.store(solution[n_free + len(host.bordered):])
         scale = 1j * self.omega
         rows = {id(conductor): n_free + position for position, conductor in enumerate(host.bordered)}
         for conductor in self.conductors:
@@ -1923,6 +2063,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             energy += 0.25 * float(np.real(np.vdot(reduced, self._layer_curl @ reduced)))
         for gap, local in zip(self.gaps, self._gap_local):   # thin gaps (1/4) Re a^H K a: in energy, not in w_mag
             energy += 0.25 * gap.quadratic(local, self.values)
+        if self._exterior is not None:   # the open space beyond the window
+            energy += self._exterior.energy()
         if motion is not None:
             motion.store()
         self._element_values = values

@@ -1,7 +1,8 @@
 """The 'bem_exterior' features of magnetostatics (planar, triangles: BEM_EXTERIOR_2D), magnetic_fields_ac (the same,
-closed at a return distance: BEM_EXTERIOR_AC_2D) and magnetostatics_3d (tetrahedra: BEM_EXTERIOR_3D): open space (air)
-beyond the selected window faces without an air mesh, by the FEM-BEM exterior of fem.bem_coupling (solver side
-set_bem_exterior of MagneticFEMPhysics / MagneticACFEMPhysics / MagneticFEMPhysics3D), over the shared parts of
+closed at a return distance: BEM_EXTERIOR_AC_2D), magnetostatics_3d (tetrahedra: BEM_EXTERIOR_3D) and
+magnetic_fields_ac_3d (tetrahedra: BEM_EXTERIOR_AC_3D): open space (air) beyond the selected window faces without an
+air mesh, by the FEM-BEM exterior of fem.bem_coupling (solver side set_bem_exterior of MagneticFEMPhysics /
+MagneticACFEMPhysics / MagneticFEMPhysics3D / MagneticACFEMPhysics3D), over the shared parts of
 model.definition_bem_exterior: texts, application, face rules and estimates. Imports no cupy at module level."""
 import math
 
@@ -15,13 +16,16 @@ from ...model.definition_bem_exterior import (BEM_EXTERIOR_FEATURE, BEM_EXTERIOR
                                               surface_faces)
 from ...model.definition_helpers import element_order, is_axisymmetric, plain_number
 from ...model.schema import FeatureType, Issue, Param, feature_path
+from .definition_winding_capacitance import WINDING_CAPACITANCE_FEATURE, WINDING_CAPACITANCE_MATRIX_FEATURE
 from .displacement import DISPLACEMENT_SETTING
 
-_FACE_FEATURES = ('magnetic_insulation', 'symmetry')
+_NATURAL_PLANE = 'perfect_magnetic_conductor'   # the field crosses it at right angles, no mirror plane by itself
+# the face conditions of all four types (the last three: magnetic_fields_ac_3d only)
+_FACE_FEATURES = ('magnetic_insulation', 'symmetry', 'antisymmetry', _NATURAL_PLANE, 'magnetic_field')
 
 
 def _conditioned_faces(spec, physics_spec) -> set:
-    """Window faces a magnetic_insulation / symmetry feature of the physics sets, and the model mirror planes."""
+    """Window faces a face feature (_FACE_FEATURES) of the physics sets, and the model mirror planes."""
     faces = set(mirror_faces(spec, physics_spec.name))
     for feature in physics_spec.features:
         if feature.enabled and feature.type in _FACE_FEATURES:
@@ -29,9 +33,15 @@ def _conditioned_faces(spec, physics_spec) -> set:
     return faces
 
 
+def _faces_of(spec, physics_spec, feature_type) -> set:
+    """Window faces the enabled features of feature_type select."""
+    return {face for feature in physics_spec.features if feature.enabled and feature.type == feature_type
+            for face in selected_entities(spec, feature.selection)}
+
+
 def exterior_faces(spec, physics_spec, feature) -> tuple:
     """(exterior faces, plane faces) of a bem_exterior feature: its selected window faces (none selected: every one
-    that carries no magnetic_insulation / symmetry feature and is no model mirror plane) and the other window faces
+    that carries no face feature and is no model mirror plane) and the other window faces
     (infinite planes by images)."""
     window = surface_faces(spec.is_3d)
     selected = selected_entities(spec, feature.selection) & set(window)
@@ -71,7 +81,7 @@ def _issues(vctx, physics_spec, feature_spec, values):
     faces, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
     if not faces:
         return issues + [Issue('error', path, 'no outer face is left for the open exterior: every one is a mirror '
-                                              'plane or carries a magnetic_insulation / symmetry feature')]
+                                              'plane or carries another face feature')]
     issues.extend(opposite_plane_issues(planes, path))
     mirrors = mirror_faces(vctx.spec, physics_spec.name)
     on_mirror = [face for face in faces if face in mirrors]
@@ -79,6 +89,7 @@ def _issues(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, f"{', '.join(on_mirror)}: a model mirror plane, beyond which the mirror "
                                            'image lies, is no exterior face: leave it out of the selection (the '
                                            'exterior images it)'))
+    natural = _faces_of(vctx.spec, physics_spec, _NATURAL_PLANE)
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
@@ -98,7 +109,8 @@ def _issues(vctx, physics_spec, feature_spec, values):
                                                    'insulating plane), or close the winding inside the model'))
         elif feature.type == 'external_field':
             field = vctx.values(physics_type.feature_type('external_field').params, feature.params) or {}
-            crossed = [face for face in planes if face not in mirrors and field.get(f'B_{face[0]}')]
+            crossed = [face for face in planes if face not in mirrors and face not in natural
+                       and field.get(f'B_{face[0]}')]
             if crossed:
                 issues.append(Issue('error', path, f"the external field '{feature.name}' crosses "
                                                    f"{', '.join(crossed)}, a magnetic insulation plane outside the "
@@ -110,10 +122,9 @@ def _issues(vctx, physics_spec, feature_spec, values):
 _ONE_SIDED_FEATURES = ('thin_layer', 'impedance_boundary')
 
 
-def _ac_issues(vctx, physics_spec, feature_spec, values):
-    """_issues plus the rules of the time-harmonic type: quasi-static (displacement_current off), no one-sided sheet /
-    impedance condition on an outer face, a return distance outside the circle about the unfolded window (without an
-    insulation plane, whose image returns every current; MagneticFEMSystem._closed_exterior checks it again)."""
+def _harmonic_issues(vctx, physics_spec, feature_spec, values):
+    """_issues plus the rules of both time-harmonic types: quasi-static (displacement_current off), no one-sided sheet
+    / impedance condition on an outer face."""
     issues = _issues(vctx, physics_spec, feature_spec, values)
     path = feature_path(physics_spec, feature_spec)
     physics_type = vctx.registry.physics_type(physics_spec.type)
@@ -124,15 +135,22 @@ def _ac_issues(vctx, physics_spec, feature_spec, values):
                                            'fields that radiate'))
     for feature in physics_spec.features:
         if feature.enabled and feature.type in _ONE_SIDED_FEATURES:
-            outer = sorted(selected_entities(vctx.spec, feature.selection) & set(surface_faces(False)))
+            outer = sorted(selected_entities(vctx.spec, feature.selection) & set(surface_faces(vctx.spec.is_3d)))
             if outer:
                 issues.append(Issue('error', path, f"{feature.type} '{feature.name}' lies on the outer face(s) "
                                                    f"{', '.join(outer)}: beside the open exterior every outer face is "
                                                    'open space or an infinite image plane of it. Draw the sheet or '
                                                    'conductor inside the window'))
+    return issues
+
+
+def _ac_issues(vctx, physics_spec, feature_spec, values):
+    """_harmonic_issues plus a return distance outside the circle about the unfolded window (without an insulation
+    plane, whose image returns every current; MagneticFEMSystem._closed_exterior checks it again)."""
+    issues = _harmonic_issues(vctx, physics_spec, feature_spec, values)
+    path = feature_path(physics_spec, feature_spec)
     faces, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
-    symmetric = {face for feature in physics_spec.features if feature.enabled and feature.type == 'symmetry'
-                 for face in selected_entities(vctx.spec, feature.selection)}
+    symmetric = _faces_of(vctx.spec, physics_spec, 'symmetry')
     distance = (values or {}).get('return_distance')
     sizes = [plain_number(getattr(vctx.spec.domain, f'size_{axis}'), vctx.parameters) for axis in 'xy']
     if faces and distance is not None and set(planes) <= symmetric and None not in sizes:
@@ -143,6 +161,39 @@ def _ac_issues(vctx, physics_spec, feature_spec, values):
             issues.append(Issue('error', path, f'return_distance {distance:.4g} m lies inside the model: a net current '
                                                'can return only outside the circle about the window (radius '
                                                f'{radius:.4g} m, mirror images included). Raise return_distance'))
+    return issues
+
+
+def _ac3d_issues(vctx, physics_spec, feature_spec, values):
+    """_harmonic_issues plus the rules of the edge-element type: the planes outside the exterior carry no applied
+    tangential H, an external field crosses a perfect_magnetic_conductor plane at right angles, no winding capacitance
+    (solid-conductor terminals: definition_ac3d.validate_solid_conductor; layers that reach the exterior faces, coils
+    whose T runs along them, conductors moving through them: the build)."""
+    issues = _harmonic_issues(vctx, physics_spec, feature_spec, values)
+    path = feature_path(physics_spec, feature_spec)
+    physics_type = vctx.registry.physics_type(physics_spec.type)
+    _, planes = exterior_faces(vctx.spec, physics_spec, feature_spec)
+    natural = sorted(_faces_of(vctx.spec, physics_spec, _NATURAL_PLANE) & set(planes)
+                     - set(mirror_faces(vctx.spec, physics_spec.name)))   # mirror planes: external_field's own rule
+    for feature in physics_spec.features:
+        if not feature.enabled:
+            continue
+        if feature.type == 'magnetic_field':
+            issues.append(Issue('error', path, f"magnetic_field '{feature.name}' beside the open exterior: every outer "
+                                               'face is open space or an infinite image plane of it, which no applied '
+                                               'field can hold. Use external_field, applied at infinity'))
+        elif feature.type in (WINDING_CAPACITANCE_FEATURE, WINDING_CAPACITANCE_MATRIX_FEATURE):
+            issues.append(Issue('error', path, f"{feature.type} '{feature.name}' beside the open exterior is not "
+                                               'available: its electric field would end on the exterior faces. Close '
+                                               'the window (infinite_elements or more air) for it'))
+        elif feature.type == 'external_field':
+            field = vctx.values(physics_type.feature_type('external_field').params, feature.params) or {}
+            tilted = [face for face in natural if any(field.get(f'B_{axis}') for axis in 'xyz' if axis != face[0])]
+            if tilted:
+                issues.append(Issue('error', path, f"the external field '{feature.name}' runs along "
+                                                   f"{', '.join(tilted)}, a perfect magnetic conductor plane outside "
+                                                   'the exterior: the field must cross it at right angles, or the face '
+                                                   'must join the exterior'))
     return issues
 
 
@@ -162,7 +213,7 @@ def _memory(values, n_selected_cells, mesh, context):
 def _ac_memory(values, n_selected_cells, mesh, context):
     """_memory with the real block in a complex operator."""
     features = enabled_exterior(context.physics_spec)
-    if not features or getattr(mesh, 'kind', None) != TRIANGLE_MESH:
+    if not features or getattr(mesh, 'kind', None) not in _ELEMENT_MESHES:
         return MemoryEstimate()
     faces, planes = exterior_faces(context.spec, context.physics_spec, features[0])
     return exterior_memory(faces, planes, mesh, element_order(context.physics_spec.settings), complex_operator=True)
@@ -170,7 +221,7 @@ def _ac_memory(values, n_selected_cells, mesh, context):
 
 def exterior_build_time(settings_values, mesh, context, shapes, complex_operator=False):
     """build_time_estimate of magnetostatics and magnetostatics_3d (model.definition_bem_exterior.exterior_time), with
-    complex_operator the part of magnetic_fields_ac; empty without the feature or on a tensor mesh."""
+    complex_operator the part of the time-harmonic types; empty without the feature or on a tensor mesh."""
     features = enabled_exterior(context.physics_spec)
     if not features or mesh.kind not in _ELEMENT_MESHES:
         return te.TimeEstimate()
@@ -248,6 +299,28 @@ _DESCRIPTION_3D = (
     'there), so energy = flux_linkage current / 2 of one coil holds over all space. force_calculation: a body on an '
     'exterior face takes the stress of the air just outside it, but no ideal iron there. Fields are shown in the '
     'drawn window only. Not with infinite_elements, periodic conditions or rectangular cells; one per physics.')
+_DESCRIPTION_AC_3D = (
+    'FEM-BEM coupling (fem.bem_coupling), tetrahedra only: beyond the selected outer faces lies unbounded quasi-static '
+    'air (mu_r = 1, no current, no radiation), mu0 H = B0 - grad u with one scalar u per node (quadratic elements: and '
+    'edge midpoint) of those faces, solved exactly by boundary elements (piecewise linear u). Tangential H and normal '
+    'B are continuous: u joins the edge-element system as extra unknowns with one dense real block that is the same at '
+    'every frequency and built once per geometry (8 n^2 bytes, refused beyond max_boundary_dofs or the free host '
+    'memory); the operator stays complex symmetric. None selected: every outer face without another face feature that '
+    'is no model mirror plane. An alternative to infinite_elements without a layer to mesh: the faces may lie directly '
+    'on conductors and linear or saturating iron. No current crosses them: eddy currents turn there, solid_conductor '
+    'terminals lie on the other faces. The outer faces left out are infinite planes by images, at most one per axis: '
+    'magnetic_insulation / antisymmetry (B along the plane, also a face without a feature) or '
+    'perfect_magnetic_conductor / symmetry (B normal to it). Coils: the coil field T (winding and hole) must not run '
+    'along an exterior face: keep the side of a winding one element layer inside, its ends may be flush (build error '
+    'otherwise); no coil terminals on an exterior face. external_field is applied at infinity and no face is held: it '
+    'must run along an insulation plane and cross a symmetry / perfect magnetic conductor plane at right angles. '
+    'Totals: energy includes the field outside (with external_field the energy of the scattered field there), so V I* '
+    '/ 2 of the drives = losses + 2 j omega energy holds over all space without one; eddy_loss is unchanged (none '
+    'outside). force_calculation: a body on an exterior face takes the stress of the air just outside it. Not on the '
+    'exterior faces: edges of an interior thin_layer, impedance_boundary conductors (one element layer of air '
+    'between), moving conductors that would run through them. Not with displacement_current, magnetic_field, '
+    'infinite_elements, periodic conditions, winding capacitances or a thin_layer / impedance_boundary on an outer '
+    'face; one per physics. Fields are shown in the drawn window only.')
 
 
 _AC_SUMMARY = ('Open space around the model without meshing the air: the alternating magnetic field leaves the '
@@ -278,6 +351,7 @@ BEM_EXTERIOR_2D = _feature_type(TRIANGLE_MESH, _DESCRIPTION_2D)
 BEM_EXTERIOR_AC_2D = _feature_type(TRIANGLE_MESH, _DESCRIPTION_AC_2D, _AC_SUMMARY, (RETURN_DISTANCE_PARAM,),
                                    _ac_issues, _ac_memory)
 BEM_EXTERIOR_3D = _feature_type(TETRAHEDRON_MESH, _DESCRIPTION_3D)
+BEM_EXTERIOR_AC_3D = _feature_type(TETRAHEDRON_MESH, _DESCRIPTION_AC_3D, _AC_SUMMARY, (), _ac3d_issues, _ac_memory)
 
-__all__ = ('BEM_EXTERIOR_2D', 'BEM_EXTERIOR_3D', 'BEM_EXTERIOR_AC_2D', 'BEM_EXTERIOR_FEATURE', 'enabled_exterior',
-           'exterior_build_time', 'exterior_faces', 'exterior_solve_text')
+__all__ = ('BEM_EXTERIOR_2D', 'BEM_EXTERIOR_3D', 'BEM_EXTERIOR_AC_2D', 'BEM_EXTERIOR_AC_3D', 'BEM_EXTERIOR_FEATURE',
+           'enabled_exterior', 'exterior_build_time', 'exterior_faces', 'exterior_solve_text')
