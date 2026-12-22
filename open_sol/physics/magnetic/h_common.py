@@ -5,8 +5,27 @@ J_c lag, the saturable terms, probes, counters) and NewtonExits, the one converg
 (h_formulation module docstring: max-norm and energy-norm exits; a coupled step ends only on the settled
 circuit test) with its iteration-log stream. A subclass keeps its own discretisation, Newton loop body, operator and
 fields. check_conducting (a conductor of which only a part conducts: a warning through core.model_check) also serves the
-A-formulation transients solver_transient_fem and solver_transient_fem3d."""
+A-formulation transients solver_transient_fem and solver_transient_fem3d.
+
+Linear permanent magnets (remanence arrays): B = mu H + s(t) B_r, so the flux functional is b = M h + s L, L_e = int B_r
+. W_e dV (_bind_remanence; exact: the element mean of W_e). A step solves (c0 b - b_hist) / dt + curl E = 0 with b the
+total one: L joins the right-hand side, the operator stays, and a constant s L drops out of the step. So the magnets act
+through the state the run starts from (magnet_start):
+- 'magnetized': s = 1 from the start, h = the static field of the magnets without any current (_magnet_start): h = Q y,
+  Q the discrete gradients of the window nodes that keep every held edge at 0 and the periodic ties (_curl_free_basis),
+  Q^T (M h + b_sat(h) + L) = 0: weakly div B = 0. b_hist is then the b of that state, a rest state of the step exactly.
+  Conductors and superconductors hold the flux of the magnets without currents (field cooled); the applied field, the
+  currents and the circuit start from 0 on top of it.
+- 'ramped': h = 0, B = 0 at the start, s = sin^2(pi t / (2 magnet_ramp_time)): the magnets are magnetised in place and
+  the changing flux induces currents (zero-field cooled). No unramped start exists: a jump of s in the first step would
+  induce the current sheets of that step's length.
+B_r that changes during the run (heat_T, a parameter) keeps the committed b, so its dB_r/dt induces E as well.
+Energy: the stored density of a magnet is (1/2) mu H^2 = int H d(B - s B_r); the rest of H . dB, -h . (c0 R - R_hist)
+with R = s L (_magnetising_work: what magnetises the magnet), counts as input, so the energy balance stays exact. A
+magnetized start books its stored energy as input: the work of an infinitely slow ramp without currents (h . b = 0 along
+it)."""
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -15,13 +34,17 @@ from ...core.iteration_log import IterationStream, active_log
 from ...core.mirror import touch_factor
 from ...core.model_check import model_check_of
 from ...core.solver_base import SUB_STEPS, PhysicsSolver
-from ...core.sub_steps import SubStepLoop, check_step_control, controller_at, start_controller
+from ...core.sub_steps import FieldNotConverged, SubStepLoop, check_step_control, controller_at, start_controller
 from ...core.time_stepping import bdf_local_error, error_norm
 from ...fem.assembly import scatter_local
+from .circuit import RecycledFactor
 from .saturation import bh_curve
+from .waveforms import Waveform
 
 CONVERGED = 'converged'   # NewtonExits: the step's Newton loop ends
 RETRY = 'retry'           # NewtonExits: a coupled step takes another iteration (only the circuit test may end it)
+MAGNET_STARTS = ('magnetized', 'ramped')   # what permanent magnets do at the start of a run (module header)
+DEFAULT_MAGNET_RAMP_TIME = 1e-2   # s, 'ramped' (= definition_h)
 SPAN_TOLERANCE = 1e-6     # x the longest held-edge extent [m]: a held edge shorter along an axis is normal to it
 
 
@@ -48,6 +71,28 @@ def row_labels(keys) -> tuple:
     incidence = csr_matrix((np.ones(keys.size), keys.ravel(), np.arange(0, keys.size + 1, width)))
     count, labels = connected_components(incidence @ incidence.T, directed=False)
     return labels, count
+
+
+def tie_offsets(count, first, second, jumps) -> tuple:
+    """(offsets o (count, k), bool (k,)) with o[first] - o[second] = jumps (r, k) along every relation between `count`
+    items; False for a column that no offsets satisfy (relations closing a loop with a net jump). Level by level from
+    one item per connected component."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+    graph = csr_matrix((np.ones(first.size), (first, second)), shape=(count, count))
+    known = np.zeros(count, dtype=bool)
+    known[np.unique(connected_components(graph, directed=False)[1], return_index=True)[1]] = True
+    offsets = np.zeros((count, jumps.shape[1]))
+    moved = True
+    while moved:
+        moved = False
+        for item, neighbour, sign in ((first, second, 1.0), (second, first, -1.0)):
+            reached = known[neighbour] & ~known[item]
+            if reached.any():
+                offsets[item[reached]] = offsets[neighbour[reached]] + sign * jumps[reached]
+                known[item[reached]] = True
+                moved = True
+    return offsets, np.abs(offsets[first] - offsets[second] - jumps).max(axis=0, initial=0.0) < 0.5
 
 
 def cut_faces(entry) -> str:
@@ -116,14 +161,17 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
     """What the 2D and 3D H-formulation solvers share (module header). The subclass provides the attributes the
     methods read (conductors, superconductors, external, circuit, probes, _held / profiles, _history, _flux, _mass,
     _saturable, _mean_flux, _element_values, counters) and _build / _attempt / _accept, for periodic conditions also
-    _periodic_conditions, _translations, _natural_on, _cut_integral, _through_bodies and THROUGH_BODIES_REMEDY.
+    _periodic_conditions, _translations, _natural_on, _cut_integral, _through_bodies and THROUGH_BODIES_REMEDY; for
+    permanent magnets (module header) remanence_arrays, _mean_operator, _set_fields, _edge_ends, _tied_edges and
+    _static_search.
 
-    History: [(t, h, lift factor, b)] newest first, b = M h + sum_q w_q W . B(H_q) (n_dofs) the flux functional int B .
-    W_e dV of the committed step under the permeability it was solved with (_flux: the latest). The BDF history combines
-    b, never the current M with an old h, so a step conserves B when mu changes between steps (materials_changed ->
-    _build)."""
+    History: [(t, h, lift factor, b, s L)] newest first, b = M h + sum_q w_q W . B(H_q) + s L (n_dofs) the flux
+    functional int B . W_e dV of the committed step under the permeability it was solved with (_flux: the latest), s L
+    its remanence part (_remanent; None without magnets). The BDF history combines b, never the current M with an old h,
+    so a step conserves B when mu or the remanence changes between steps (materials_changed -> _build)."""
 
     long_step = SUB_STEPS   # every step runs the sub-step loop, also without a circuit
+    remanence_arrays = ()   # material arrays of B_r per axis (subclass)
 
     def finalize(self) -> None:
         """Materials, regions, held edges, conductor constraints and the operator pattern now (bad inputs fail before
@@ -135,6 +183,8 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
                              'external_circuit feature names them')
         check_step_control(self, needs_circuit=False)
         self._build()
+        if self._start_pending:
+            self._magnet_start()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """One step over [t, t + dt] in controller sub-steps (fields, probes and conductor values belong to t + dt); dt
@@ -147,6 +197,12 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
             raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
         if not self._built:
             self._build()
+        if self._start_pending:   # after reset_records, or materials changed before the first step
+            self._magnet_start()
+        if self.n_steps == 0 and self.magnet_ramp is not None and self._remanence_load is not None and t > 0.0:
+            raise ValueError(f'{self._label()}: the first step starts at t = {t:.9g} s, but the ramp of the permanent '
+                             'magnets runs from t = 0: they would jump to a part of their remanence. Start the study '
+                             "at t = 0, or use magnet_start 'magnetized'")
         self._advance(t, t + float(dt))
         self._record_probes(t + float(dt))
 
@@ -194,7 +250,8 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         if not controller_at(self._controller, t):
             self._controller = start_controller(t, self.circuit, self.time_scheme, self.time_step,
                                                 self.adaptive_time_step, self._label())
-            self._history = [(self._controller.t, self.values.copy(), self._lift_factor, self._flux)]
+            self._history = [(self._controller.t, self.values.copy(), self._lift_factor, self._flux,
+                              self._remanent)]
         self._run_sub_steps(self._controller, t_end)
 
     def _sub_step_error(self, attempt, previous, order) -> float:
@@ -275,6 +332,215 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
             return 0.0, 0.0
         factor = self.external.factor(time)
         return factor, scale * factor - lift_history
+
+    # --- permanent magnets (module header) --------------------------------------------------------------------------
+    def _set_magnet_start(self, magnet_start, magnet_ramp_time) -> None:
+        """Checks and keeps the start setting: magnet_ramp (the Waveform s(t); None: magnetized from the start)."""
+        if magnet_start not in MAGNET_STARTS:
+            raise ValueError(f'{self.type_label}: magnet_start must be one of {MAGNET_STARTS}, got {magnet_start!r}')
+        self.magnet_ramp = None
+        if magnet_start == 'ramped':
+            if not (math.isfinite(magnet_ramp_time) and magnet_ramp_time > 0.0):
+                raise ValueError(f"{self.type_label}: magnet_start 'ramped' needs a finite magnet_ramp_time > 0 s, got "
+                                 f'{magnet_ramp_time}')
+            self.magnet_ramp = Waveform('constant', ramp_time=float(magnet_ramp_time))
+        self.magnet_start = magnet_start
+
+    def _rest_magnets(self) -> None:
+        """Rest state of the magnets (_rest): no remanence committed, the static start due with magnetized magnets."""
+        self._remanent = None         # s L of the committed state
+        self._start_pending = self._remanence_load is not None and self.magnet_ramp is None
+
+    def _remanence_present(self) -> tuple:
+        """The remanence arrays the materials of this model carry."""
+        present = self.domain.materials.property_names()
+        return tuple(name for name in self.remanence_arrays if name in present)
+
+    def _bind_remanence(self, measure, hidden) -> None:
+        """_remanence (positions (p,), B_r (p, axes)) of the magnet elements and _remanence_load L_e = int B_r . W_e dV
+        (n_dofs), both None without a magnet, of the build's materials (measure: the element weights of the integrals;
+        hidden: positions in an infinite-element layer or beyond it, where a magnet is refused, overridden left out);
+        after _bind_saturable and _bind_held. Before the first step the static start is due again."""
+        self._remanence = self._remanence_load = None
+        present = self._remanence_present()
+        if present:
+            strength = np.stack([self._host_material(name) if name in present else np.zeros(self.elements.size)
+                                 for name in self.remanence_arrays], axis=1)
+            if not np.isfinite(strength).all():
+                raise ValueError(f'{self._label()}: the remanence must be finite in every window element')
+            if strength[hidden].any():
+                model_check_of(self.domain).refuse(
+                    f'{self._label()}: a permanent magnet (remanence) reaches the infinite-element layer or the '
+                    'elements beyond it: the layer is air; keep the magnet inside', 'the part of the magnet in the '
+                    'layer or beyond it is left out, and its field with it')
+                strength[hidden] = 0.0
+            positions = np.flatnonzero(strength.any(axis=1))
+            if positions.size:
+                if self._saturable is not None and np.isin(positions, self._saturable.positions).any():
+                    raise ValueError(f'{self._label()}: an element has a remanence beside saturation_polarization or a '
+                                     'bh_curve: a permanent magnet is linear here (B = mu0 mu_dc H + B_r); give it '
+                                     'mu_dc only')
+                applied = np.zeros(self.values.size, dtype=bool)
+                applied[self._held[self._applied]] = True
+                if applied[self._element_dofs[positions]].any():
+                    model_check_of(self.domain).warn(
+                        f'{self._label()}: a permanent magnet touches an outer face without a feature', 'such a face '
+                        'holds the applied field along it, whatever the magnet does: it acts on the field of the '
+                        'magnet like ideal iron. Keep several magnet sizes of air around the magnet, use infinite '
+                        'elements, or give the face the condition it stands for',
+                        key=(self.name, 'magnet on an outer face'))
+                strength = strength[positions]
+                self._remanence = (positions, strength)
+                self._remanence_load = scatter_local(
+                    self.values.size, self._element_dofs[positions],
+                    measure[positions, None] * np.einsum('pkd,pd->pk', self._mean_operator[positions], strength))
+        if self.n_steps == 0:   # (also when the magnets of an earlier start are gone)
+            self._start_pending = (self._remanent is not None
+                                   or (self._remanence_load is not None and self.magnet_ramp is None))
+
+    def _magnet_terms(self, time, weight, weight_previous):
+        """(R = s(time) L, its history combination w_n R_n + w_prev R_n-1, s) of a step; None without magnets now and
+        in the history."""
+        earlier = self._history[1][4] if weight_previous else None
+        if self._remanence_load is None and self._remanent is None and earlier is None:
+            return None
+        factor = 1.0 if self.magnet_ramp is None else self.magnet_ramp(time)
+        load = np.zeros(self.values.size) if self._remanence_load is None else factor * self._remanence_load
+        history = np.zeros(self.values.size)
+        for part, committed in ((weight, self._remanent), (weight_previous, earlier)):
+            if committed is not None:
+                history += part * committed
+        return load, history, factor
+
+    def _magnetising_work(self, step) -> float:
+        """-h . (c0 R - R_hist) of a step with magnets [J per depth unit]: the energy that magnetises them, counted as
+        input and taken out of the work H . dB (module header); 0 up to round-off while the remanence stays."""
+        load, history, _ = step.magnet
+        return -step.dt * float(step.values @ (step.scale * load - history / step.dt))
+
+    def _add_remanence(self, flux, step) -> None:
+        """Adds s B_r to the element-mean mu H (m, axes) in place."""
+        if step.magnet is not None and self._remanence is not None:
+            positions, strength = self._remanence
+            flux[positions] += step.magnet[2] * strength
+
+    def _magnet_start(self) -> None:
+        """The state a run with magnetized magnets starts from (module header): the static field as h, b, the committed
+        remanence, the energies and the element fields; the plain rest state when the magnets are gone."""
+        load = self._remanence_load
+        if load is None:
+            self._rest()
+            return
+        values, magnetic = self._static_field(load)
+        flux = self._mass @ values
+        energy = 0.5 * float(values @ flux)
+        saturable = self._saturable_step(magnetic)
+        if saturable is not None:
+            energy += saturable[0]
+            flux = flux + saturable[1]
+        self._start_pending = False
+        self.values, self._flux, self._remanent = values, flux + load, load
+        self._peak = float(np.abs(values).max(initial=0.0))
+        self._energies['input_energy'] = self._energies['magnetic_energy'] = energy
+        self._controller, self._history = None, []
+        idle = np.zeros_like(self._element_current)
+        self._set_fields(SimpleNamespace(values=values, current=idle, field=idle, saturable=saturable,
+                                         critical=np.ones(self._sc_positions.size), magnet=(load, None, 1.0)),
+                         np.zeros(self.elements.size))
+
+    def _static_field(self, load) -> tuple:
+        """(h, its _magnetic) of the static start: the minimum of (1/2) h . M h + the saturable co-energy + h . L over
+        the curl-free h = Q y; linear one solve, with saturable elements Newton with the solver's line search and exits.
+        The nodal factor lives here only; an 'auto' runtime decides its back end by the size of the step operator."""
+        from scipy.sparse import csr_matrix
+        self.host_solver.hint_unknowns(int(self._free.sum()) if self._reduction is None else self._reduction.n_reduced)
+        basis = self._curl_free_basis()
+        values = np.zeros(self.values.size)
+        magnetic = self._magnetic(values)
+        exits = None if magnetic is None else NewtonExits(self, False)
+        try:
+            for iteration in range(1, self.max_iterations + 1):
+                residual = self._mass @ values + load
+                operator = self._mass
+                if magnetic is not None:
+                    dofs, blocks = self._saturable.dofs, self._saturable.tangent(magnetic[1])
+                    residual += scatter_local(values.size, dofs, magnetic[2])
+                    width = dofs.shape[1]
+                    operator = operator + csr_matrix(
+                        (blocks.ravel(), (np.repeat(dofs, width, axis=1).ravel(), np.tile(dofs, (1, width)).ravel())),
+                        shape=operator.shape)
+                matrix = (basis.T @ (operator @ basis)).tocsr()
+                matrix = (0.5 * (matrix + matrix.T)).tocsr()   # the product is symmetric up to round-off only
+                matrix.sort_indices()
+                factor = RecycledFactor(self.host_solver, real=True)   # of this iteration (its pattern may change)
+                update = basis @ np.real(to_host(factor.solve(matrix, -(basis.T @ residual), iteration)))
+                factor.drop()
+                size = float(np.abs(update).max(initial=0.0))
+                if not math.isfinite(size):
+                    raise FieldNotConverged('a non-finite solution')
+                if magnetic is None:
+                    return update, None
+                action = exits.full_step(iteration, size, values)
+                if action is not None:
+                    values = values + update
+                    return values, self._magnetic(values)
+                if exits.energy_floor(float(update @ residual)) is not None:
+                    return values, magnetic
+                values = values + self._static_search(values, update, residual, magnetic) * update
+                magnetic = self._magnetic(values)
+            raise FieldNotConverged(f'no convergence in {self.max_iterations} Newton iterations')
+        except FieldNotConverged as error:
+            raise RuntimeError(f'{self._label()}: the static field of the permanent magnets the run starts from was '
+                               f'not found ({error}): raise nonlinear_max_iterations, or magnetise them during the run '
+                               "(magnet_start 'ramped')") from error
+
+    def _curl_free_basis(self):
+        """CSR Q (n_dofs, n) of the curl-free h = Q y with every held edge at 0 that satisfy the periodic ties: h_e =
+        u_high - u_low of node values u with the ends of each held edge tied (+1) and the nodes of the cuts tied with
+        the sign of their condition; one node class fixed at 0 unless an antiperiodic condition fixes the constant.
+        Between periodic (+1) translations alone u may also grow by a jump per period (a mean H across the cell, set by
+        a zero mean flux there): one more column per translation, unless held edges close a loop along it. (A rotation
+        axis lies in the window, so a rotation takes no jump; an antiperiodic condition removes them.)"""
+        from scipy.sparse import csr_matrix, hstack
+        from ...fem.periodic_constraints import PeriodicConstraints
+        n_dofs = self.values.size
+        dofs, ends = self._edge_ends()
+        nodes, ends = np.unique(ends, return_inverse=True)
+        ends = ends.reshape(-1, 2)
+        row_of = np.full(n_dofs, -1, dtype=np.int64)
+        row_of[dofs] = np.arange(dofs.size)
+        held = ends[row_of[self._held]]
+        ties = self._tied_edges()
+        antiperiodic = any(condition.sign < 0.0 for condition, *_ in ties)
+        shifts = [] if antiperiodic else [index for index, (condition, *_) in enumerate(ties)
+                                          if condition.symmetry.kind == 'translation']
+        first, second, signs = [held[:, 1]], [held[:, 0]], [np.ones(held.shape[0])]
+        jumps = [np.zeros((held.shape[0], len(shifts)))]
+        for index, (condition, destination, source, sign) in enumerate(ties):
+            images, origins = ends[row_of[destination]], ends[row_of[source]]
+            same = np.asarray(sign) * condition.sign > 0.0   # lower node -> lower node
+            origins = np.where(same[:, None], origins, origins[:, ::-1])
+            first.append(images.ravel())
+            second.append(origins.ravel())
+            signs.append(np.full(images.size, float(condition.sign)))
+            jump = np.zeros((images.size, len(shifts)))
+            if index in shifts:
+                jump[:, shifts.index(index)] = 1.0
+            jumps.append(jump)
+        first, second = np.concatenate(first), np.concatenate(second)
+        classes = PeriodicConstraints(nodes.size, first, second, np.concatenate(signs), label=self._label)
+        free = np.ones(nodes.size, dtype=bool)
+        free[classes.tied[classes.zero_of]] = False
+        free = np.flatnonzero(free)
+        gradient = csr_matrix((np.tile([-1.0, 1.0], dofs.size), (np.repeat(dofs, 2), ends.ravel())),
+                              shape=(n_dofs, nodes.size))
+        basis = (gradient[:, free] @ classes.reduction(free).prolongation).tocsr()
+        if not antiperiodic:
+            basis = basis[:, 1:]
+        if shifts:
+            offsets, open_loop = tie_offsets(nodes.size, first, second, np.concatenate(jumps))
+            basis = hstack([basis, csr_matrix(gradient @ offsets[:, open_loop])], format='csr')
+        return basis
 
     # --- applied field along periodic cuts --------------------------------------------------------------------------
     def _cut_images(self, axis) -> np.ndarray:

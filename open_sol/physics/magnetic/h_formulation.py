@@ -17,13 +17,15 @@ co-energy term (1 / dt) sum_q w_q [c0 W(H_q) - B_hist . H_q] at the points of a 
 planar degree 2, axisymmetric degree 3 with r in the weights), out of M. The BDF history is that of B, not H: the
 committed flux functional b (h_common), so a permeability changed between steps (heat_T, t) conserves B and its H
 dmu/dt induces E.
-Anisotropic saturation, hysteresis and remanence are not modelled (J_s with differing mu_dc axes raises; the type has
-no ja_* / remanence properties). The external field is held as H_t whatever the material on the face, so a saturable
-element there is well defined (its B is B(H), not the B0 of the feature). Element weights w_K: planar |K| (per depth: x
-thickness in the scalars), axisymmetric int r dA = r_c |K| per radian (x 2 pi): the r-weighted Whitney mass (exact
-cubic moments of the barycentrics), the curl term w_K E c and tangent w_K dE/dJ c c^T, so the r weights live in the
-element blocks and a step costs the same as planar. The axis x_lo (r = 0) is natural: its edges (H_z) stay free, the
-boundary term vanishes with r, and H_r on the axis needs no condition (its r-weighted energy vanishes there).
+Linear permanent magnets (remanence_x / _y: B = mu0 mu_dc H + B_r) act through the flux functional b and the state the
+run starts from: h_common (static start, ramp, energies). Anisotropic saturation, hysteresis and the nonlinear magnet
+law are not modelled (J_s with differing mu_dc axes raises; the type has no ja_* / magnet_* properties). The external
+field is held as H_t whatever the material on the face, so a saturable element there is well defined (its B is B(H), not
+the B0 of the feature). Element weights w_K: planar |K| (per depth: x thickness in the scalars), axisymmetric int r dA =
+r_c |K| per radian (x 2 pi): the r-weighted Whitney mass (exact cubic moments of the barycentrics), the curl term w_K E
+c and tangent w_K dE/dJ c c^T, so the r weights live in the element blocks and a step costs the same as planar. The axis
+x_lo (r = 0) is natural: its edges (H_z) stay free, the boundary term vanishes with r, and H_r on the axis needs no
+condition (its r-weighted energy vanishes there).
 
 Per step (backward Euler, or variable BDF2 dH/dt ~ (c0 h - hist) / dt, core.time_stepping) the field minimises the
 convex Phi(h) = (c0 / 2 dt) h^T M h - h^T b_hist / dt + Phi_mag(h) + sum_K w_K U(J_K) (U' = E) over the free edges
@@ -111,8 +113,9 @@ odd plane raises; a driven conductor between two planes on one axis (an infinite
 Energy per accepted step (per depth, x depth and the window mirror factor in the scalars): input = dt (-sum lambda_c I_c
 + h_held^T R_held), loss = dt sum w_K E J, magnetic W = (1/2) h^T M h + the saturable points' int H dB = H . B - W(H)
 (not mu H^2 / 2), numerical dissipation h^T (c0 b - b_hist) - dW (backward Euler, linear, constant mu: (1/2) dh^T M
-dh; it also holds the energy int (1/2) H^2 dmu a changing permeability exchanges with its cause); energy_balance_error =
-input - W - loss - dissipation (the Newton residual outside span C).
+dh; it also holds the energy int (1/2) H^2 dmu a changing permeability exchanges with its cause); a changing remanence
+adds the work that magnetises the magnet to the input (h_common); energy_balance_error = input - W - loss - dissipation
+(the Newton residual outside span C).
 The transport voltage V_c = depth (-lambda_c + p_c . R_held) (lambda_c the least-squares multiplier of the converged
 residual, p_c the conductor's held line-field profile per unit drawn current, R_held the held rows' residual): the
 terminal voltage with the window edge as the return path, so sum_c V_c I_c + the applied field's h_ext . R_held f is
@@ -163,9 +166,10 @@ from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
-from .h_common import CONVERGED, RETRY, HTransientBase, NewtonExits, check_conducting, row_labels
+from .h_common import (CONVERGED, DEFAULT_MAGNET_RAMP_TIME, MAGNET_STARTS, RETRY, HTransientBase, NewtonExits,
+                       check_conducting, row_labels)
 from .h_saturation import SaturableMass, saturating_elements
-from .materials import MAGNETIC_AC_SCHEMA, SATURATION_ARRAY, check_vacuum_layer
+from .materials import MAGNETIC_AC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
 from .renderer import MAGNETIC_H_FIELD_INFOS
 from .superconductor import SuperconductorRegion, cycle_energy
@@ -197,9 +201,10 @@ _A, _B = np.array([1, 2, 0]), np.array([2, 0, 1])
 # h_held^T R_held, Newton iterations, the saturable elements' (stored energy, b (n_dofs), element-mean B (p, 2)) or
 # None without them, the conductors' circuit currents before the attempt (restored when it is dropped), the factor f(t)
 # of an external field that enters as a load (beside infinite elements, along periodic cuts; 0 without), its (input,
-# work) corrections of the energy bookkeeping or None
+# work) corrections of the energy bookkeeping or None, the permanent magnets' (s L, its history combination, s) or None
+# (h_common._magnet_terms)
 _HStep = namedtuple('_HStep', 'time dt values flux_history scale current field critical currents multipliers voltages '
-                              'held_power iterations saturable saved lift layer')
+                              'held_power iterations saturable saved lift layer magnet')
 
 
 def refuse_hidden_surfaces(recorders, hidden, label) -> None:
@@ -287,6 +292,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
     name = 'magnetic'
     type_label = 'magnetic_fields_h_transient'
     material_schema = dict(MAGNETIC_AC_SCHEMA)
+    remanence_arrays = REMANENCE_ARRAYS
 
     THROUGH_BODIES_REMEDY = ('Give each of them its own conductor feature with current 0 (one body may go without; '
                              'off the window edge; the domains of one feature are in parallel), or draw one body per '
@@ -295,7 +301,8 @@ class MagneticHTransientFEMPhysics(HTransientBase):
     def __init__(self, domain, time_step: float, thickness: float = 1.0,
                  air_resistivity: float = DEFAULT_AIR_RESISTIVITY, nonlinear_tolerance: float = 1e-6,
                  nonlinear_max_iterations: int = 50, host_solver=None, time_scheme='backward_euler',
-                 adaptive_time_step=False, time_tolerance=DEFAULT_TIME_TOLERANCE, axisymmetric=False):
+                 adaptive_time_step=False, time_tolerance=DEFAULT_TIME_TOLERANCE, axisymmetric=False,
+                 magnet_start=MAGNET_STARTS[0], magnet_ramp_time=DEFAULT_MAGNET_RAMP_TIME):
         if not (math.isfinite(time_step) and time_step > 0.0):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
         if not (math.isfinite(thickness) and thickness > 0.0):
@@ -317,6 +324,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self.axisymmetric = bool(axisymmetric)   # Session ring-weights the derived values reading its fields
         self.depth = 2.0 * math.pi if self.axisymmetric else self.thickness   # totals per depth unit x depth
         self._curl_sign = -1.0 if self.axisymmetric else 1.0   # J_phi = -curl_z H in (x, y) = (r, z)
+        self._set_magnet_start(magnet_start, magnet_ramp_time)
         self.mirror_faces = {}   # {face: sign of J} (set_mirror_faces)
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
@@ -395,7 +403,8 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._linear_key = None       # (c0 / dt, operator, revision) of the kept factor of a linear model
         self._response_cache = None   # (revision, Z rows, S) of the conductor responses
         self._controller = None
-        self._history = []            # [(t, h, lift factor, b)] newest first since the last restart (up to 4)
+        self._history = []            # [(t, h, lift factor, b, s L)] newest first since the last restart (up to 4)
+        self._remanence = self._remanence_load = None   # permanent magnets (build: h_common._bind_remanence)
         self._rest()
 
     def _rest(self) -> None:
@@ -418,13 +427,14 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in H_FIELD_NAMES}
         self._controller = None
         self._history = []
+        self._rest_magnets()
         for region in (*self.superconductors, *self.conductors):
             region.clear()
         if self.circuit is not None:
             self.circuit.reset()
 
     def materials_changed(self, names) -> None:
-        if set(names) & (set(self.material_schema) | {SATURATION_ARRAY}):
+        if set(names) & {*self.material_schema, SATURATION_ARRAY, *self.remanence_arrays}:
             self._built = False
             self._linear_key = None
 
@@ -531,6 +541,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
     def solution_state(self, materials=False) -> dict:
         state = {'values': self.values.copy(), 'time': self.time, 'n_steps': self.n_steps, 'peak': self._peak,
                  'lift_factor': self._lift_factor, 'flux': self._flux.copy(),
+                 'remanent': None if self._remanent is None else self._remanent.copy(),
                  'energies': dict(self._energies),
                  'loss_window': (self._loss_energy.copy(), self._loss_time),
                  'mean_flux': self._mean_flux.copy(),
@@ -543,7 +554,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
                  'circuit': None if self.circuit is None else self.circuit.snapshot()}
         if materials:
             state['materials'] = {name: np.asarray(to_host(getattr(self.domain.materials, name))).copy()
-                                  for name in ('mu_dc_xx', 'mu_dc_yy', 'sigma_dc_xx')}
+                                  for name in ('mu_dc_xx', 'mu_dc_yy', 'sigma_dc_xx', *self._remanence_present())}
         return state
 
     def restore_solution(self, state) -> None:
@@ -555,6 +566,8 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self.time, self.n_steps, self._peak = state['time'], state['n_steps'], state['peak']
         self._lift_factor = state.get('lift_factor', 0.0)
         self._flux = state['flux'].copy()
+        self._remanent = state.get('remanent')
+        self._start_pending = self._start_pending and self.n_steps == 0
         self._energies = dict(state['energies'])
         loss_energy, self._loss_time = state['loss_window']
         self._loss_energy = loss_energy.copy()
@@ -901,6 +914,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._bind_held()
         self._bind_cut_drive(superconducting | (sigma > 0.0))
         self._bind_conductors(superconducting, sigma)
+        self._bind_remanence(self._weight, self._hidden_positions)
         self._region_faces = [self._touched(region.positions) for region in (*self.superconductors, *self.conductors)]
         self._region_copies = [self.sector_factor if self._cut[self._element_dofs[region.positions].ravel()].any()
                                else 1 for region in (*self.superconductors, *self.conductors)]
@@ -1183,6 +1197,14 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         return [(condition, destination, source) for condition, destination, source, _ in self._periodic_conditions
                 if condition.symmetry.kind == 'translation']
 
+    def _tied_edges(self) -> list:
+        """[(condition, destination dofs, source dofs, sign x orientation)] of every periodic condition."""
+        return self._periodic_conditions
+
+    def _edge_ends(self) -> tuple:
+        """(dofs (k,), their mesh nodes (k, 2) lower, higher) of the window edges."""
+        return np.arange(self.dofs.n_dofs), self.domain.mesh.edges[self.dofs.global_ids].astype(np.int64)
+
     def _through_bodies(self, conducting, axis, across) -> int:
         """Number of separate conducting bodies (elements joined by shared edges, also through the cut across `axis`)
         outside every conductor feature: all run along z without end, a conductor feature holds the net current of its
@@ -1449,18 +1471,22 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             history = history + weight_previous * self._history[1][1]
             lift_history += weight_previous * self._history[1][2]
             flux_history = flux_history + weight_previous * self._history[1][3]
+        magnet = self._magnet_terms(time, weight, weight_previous)
         saved = [conductor.circuit_current for conductor in self.conductors]
         try:
-            return self._newton(time, dt, scale, history, flux_history, coefficients, saved, lift_history)
+            return self._newton(time, dt, scale, history, flux_history, coefficients, saved, lift_history, magnet)
         except Exception:
             for conductor, current in zip(self.conductors, saved):
                 conductor.circuit_current = current
             raise
 
-    def _newton(self, time, dt, scale, history, flux_history, coefficients, saved, lift_history) -> _HStep:
+    def _newton(self, time, dt, scale, history, flux_history, coefficients, saved, lift_history,
+                magnet) -> _HStep:
         """The Newton loop of _attempt (history, flux_history, lift_history: w_n and w_prev combinations of the
-        committed h, b and external-field factors f)."""
+        committed h, b and external-field factors f; magnet: h_common._magnet_terms or None)."""
         mass_history = flux_history / dt
+        if magnet is not None:   # b of the step holds s L too: (c0 / dt) s L on the right-hand side
+            mass_history = mass_history - scale * magnet[0]
         lift, rate = self._drive_rate(time, scale, lift_history / dt)
         offset = None
         if self._lift_unit is not None:   # external field beside infinite elements: the layer reads h - f g
@@ -1572,7 +1598,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             supplied = lift * weighted - dt * rate * lift * self._lift_energy + dt * (lift * curl + rate * boundary)
             layer = (-supplied, -(dt * rate * reduced + lift * weighted))
         return _HStep(time, dt, values, flux_history, scale, current, electric, critical, currents, multipliers,
-                      voltages, held_power, iterations, saturable, saved, lift, layer)
+                      voltages, held_power, iterations, saturable, saved, lift, layer, magnet)
 
     def _coupled_step(self, values, residual, currents, time, dt, coefficients, matrix, revision) -> np.ndarray:
         """Newton step (n_dofs: the held edges' moves included) of the linearised field with the external circuit
@@ -1736,6 +1762,11 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             raise FieldNotConverged(f'{self._label()}: the line search found no decrease at t = {time:.9g} s')
         return alpha
 
+    def _static_search(self, values, update, residual, magnetic) -> float:
+        """_line_search of a static curl-free update (no current; scale 1: h_common._static_field)."""
+        idle = np.zeros(self.elements.size)
+        return self._line_search(values, update, idle, idle, residual, 1.0, self._critical(), self.time, magnetic)
+
     def _accept(self, step) -> tuple:
         """Commit the step: the external circuit (returns its switches flipped at the step end, () without one), h,
         history, energies, region records, element fields."""
@@ -1746,10 +1777,16 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         if step.saturable is not None:   # int H dB = H . B - W and b of the saturable points
             energy_new += step.saturable[0]
             flux = flux + step.saturable[1]
+        if step.magnet is not None:   # s L of the magnets
+            flux = flux + step.magnet[0]
         work = float(step.values @ (step.scale * flux - step.flux_history / step.dt)) * step.dt   # H . (c0 B - B_hist)
         supplied = 0.0
+        if step.magnet is not None:   # what magnetises the magnets is input, not stored in H
+            supplied = self._magnetising_work(step)
+            work += supplied
         if step.layer is not None:   # the reduced field in the layer (_newton)
-            supplied, layer_work = step.layer
+            layer_input, layer_work = step.layer
+            supplied += layer_input
             work += layer_work
         density = step.field * step.current                     # W/m^3 per window element
         power = float(self._weight @ density)
@@ -1777,7 +1814,8 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self.n_steps += 1
         self._peak = max(self._peak, float(np.abs(step.values).max(initial=0.0)))
         self._flux = flux
-        self._history = [(step.time, step.values, step.lift, flux)] + self._history[:3]
+        self._remanent = None if step.magnet is None else step.magnet[0]
+        self._history = [(step.time, step.values, step.lift, flux, self._remanent)] + self._history[:3]
         self._element_current = step.current
         self._set_fields(step, density)
         for recorder in self.step_recorders:
@@ -1801,6 +1839,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             current, electric, density = current.copy(), electric.copy(), density.copy()
             current[hidden] = electric[hidden] = density[hidden] = 0.0
         flux = self._mu * mean_field
+        self._add_remanence(flux, step)
         if step.saturable is not None:   # the (r-weighted) point mean of B(H)
             flux[self._saturable.positions] = step.saturable[2]
         self._mean_flux = flux

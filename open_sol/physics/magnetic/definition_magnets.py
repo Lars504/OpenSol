@@ -25,8 +25,9 @@ _MAGNET_HELP = (
     'magnetic_fields_transient every point settles on the recoil line through the lowest H of its own steady cycle '
     '(or stays on the one it starts from, if that is lower); a start-up transient that overshoots the cycle would '
     'demagnetise more. Not beside saturation_polarization, a '
-    'bh_curve or ja_ms; tensor meshes refuse it; the AC and H types and magnetostrictive_vibration do not use it '
-    '(validation error, a warning for a library magnet: set 0 on the material).')
+    'bh_curve or ja_ms; tensor meshes refuse it; the AC types and magnetostrictive_vibration do not use it '
+    '(validation error, a warning for a library magnet: set 0 on the material), the H types take linear magnets only '
+    '(validation error beside a remanence: set 0).')
 MAGNET_PARAMS = (
     Param(MAGNET_COERCIVITY, 'float', None, label='Intrinsic coercivity', unit='A/m', min=0.0, optional=True,
           field_dependent=True, state_dependent=True, expands_to=(MAGNET_COERCIVITY,),
@@ -69,6 +70,10 @@ _MAGNET_LAW_TYPES = ('magnetostatics on triangles, magnetostatics_3d on tetrahed
 IGNORED_MAGNET_LAW_NO_REMANENCE = {MAGNET_COERCIVITY: (
     'this type has neither the nonlinear magnet law nor a remanence, so the magnet acts as a linear material of '
     f'permeability mu_dc (its recoil permeability); the law runs in {_MAGNET_LAW_TYPES}')}
+# The H-formulation types: a linear remanence, no magnet law (beside a remanence magnet_refusal_issues refuses it).
+IGNORED_MAGNET_LAW_LINEAR_REMANENCE = {MAGNET_COERCIVITY: (
+    'permanent magnets are linear in this type (a remanence with the recoil permeability mu_dc, nothing demagnetises); '
+    f'the law runs in {_MAGNET_LAW_TYPES}')}
 
 
 def library_curve_note(material, properties) -> str:

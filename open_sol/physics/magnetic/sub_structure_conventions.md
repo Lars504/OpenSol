@@ -13,7 +13,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`definition_h.py`, planar or axisymmetric triangles; it reuses the mu_dc / sigma_dc Params, the magnetostatics J_s /
   bh_curve Params with H-formulation help texts and the superconductor FeatureType of
   `definition_magnets.superconductor_feature(grids, description=)`; its saturation helpers `h_saturation_issues`,
-  `add_h_bh_curves`, `h_saturable_fraction` are public for the 3D type), then magnetic_fields_h_transient_3d
+  `add_h_bh_curves`, `h_saturable_fraction` and the magnet ones, `H_MAGNET_SETTINGS`, `H_REMANENCE_HELP`, `h_magnet_*`,
+  are public for the 3D type), then magnetic_fields_h_transient_3d
   (`definition_h3d.py`, tetrahedra; the magnetostatics_3d mu_dc, J_s and bh_curve and AC 3D sigma_dc Params, the
   `INFINITE_ELEMENTS_H_3D` feature of `infinite_elements.py`), then
   magnetostrictive_vibration
@@ -1697,7 +1698,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   beside saturation_polarization / bh_curve / ja_ms (validation and the solvers refuse). Tensor magnetostatics refuses
   it in validation, 2D and magnetostatics_3d alike (`magnet_refusal_issues`; also a library value, naming its opt-out:
   `library_magnet_note`). The AC and H types and magnetostrictive_vibration do not list the Params; they declare
-  `PhysicsType.ignored_material_properties` (`IGNORED_MAGNET_LAW_NO_REMANENCE`: what the magnet does there), so model
+  `PhysicsType.ignored_material_properties` (`IGNORED_MAGNET_LAW_NO_REMANENCE`, the H types
+  `IGNORED_MAGNET_LAW_LINEAR_REMANENCE`: linear magnets, the law beside a remanence is an error there: what the magnet
+  does there), so model
   validation warns about a set magnet_coercivity, a user's or a library magnet's (ndfeb_n42, smco_2_17), saying what
   the type computes instead; the opt-out is magnet_coercivity 0. A new magnetic type without the law declares it (or a
   text of its own; no per-type check).
@@ -1762,7 +1765,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   H0 . edge on the interface dofs (`_lift_unit`); `_current(values, offset)` subtracts f J(g) on the layer, the
   residual adds rate (L - M_L g) (`_lift_load`, L the interface load int E0 W . t of E0 = mu0 (H0y (x - xc) - H0x
   (y - yc)) f', axisymmetric -B_z r / 2: B_n continuous), rate the BDF rate of the lift factor; `_history` entries
-  are (t, h, lift factor) and the committed `_lift_factor` is saved / restored; the energies add the lift terms
+  are (t, h, lift factor, b, R) and the committed `_lift_factor` is saved / restored; the energies add the lift terms
   (`_lift_stored`, the layer work in `_HStep.layer`). Transport currents: no held line field beside the layer; planar
   the driven currents must sum to 0 per step (`_check_net_current`, after the circuit solve) unless an odd mirror
   plane gives the image return (2D inductance diverges logarithmically); axisymmetric free. Refused both orders:
@@ -1842,12 +1845,32 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   and the flux b in `_accept`, the element B (point mean) of the fields and of Kim's J_c. `_nonlinear` means
   superconductors or saturation (3D: `_superconducting` for the power-law parts).
   Refused: J_s beside differing mu_dc axes (build ValueError, validation error via `definition_h.h_saturation_issues`),
-  a table beside J_s (refuse_curve_conflicts); no hysteresis / remanence / Curie properties exist in these types. The
+  a table beside J_s (refuse_curve_conflicts); no hysteresis / Curie properties exist in these types. The
   external field is held as H_t (n x H) whatever the face material, so saturable elements on held faces are well
   defined (the feature's B is mu0 x the applied H, not the B there).
 - The BDF history of both H types is of B: `_flux` / `_history[k][3]` keep each accepted step's flux functional b = M h
   + the saturable points' part, taken with that step's curves. Never rebuild it from an old h with the current M: a
   changed mu_dc / J_s would lose H dmu/dt. It is part of the solution state.
+- Linear permanent magnets (both H types; `h_common`, module header; settings, texts and checks `definition_h.h_magnet_*`
+  / `H_MAGNET_SETTINGS`): B = mu H + s(t) B_r, b = M h + b_sat + R with R = s L, L_e = int B_r . W_e. A constant R drops
+  out of every step, so the magnets act through the start state: `magnet_start` 'magnetized' = the static field, no
+  current (`_magnet_start`: at `finalize`, again before the first step after `reset_records` or a rebuild), 'ramped' =
+  s = sin^2(pi t / 2T) from h = 0. Never add a way for s to jump (a ramped run that starts at t > 0 raises): the step
+  length would set the induced currents. `_history[k][4]` / `_remanent` keep each committed R (B_r(T) then induces E,
+  as a changed mu does); `_flux` holds the total b, so a reader of `_flux` minus M h finds R in it.
+  - The static start minimises 1/2 h . M h + W_sat + h . L over h = Q y (`_curl_free_basis`): discrete gradients of the
+    window nodes with the ends of every held edge tied (+1) and the periodic node ties from the edge ties; plus one jump
+    column per periodic (+1) translation (the free mean H of a cell: `tie_offsets`), none beside an antiperiodic
+    condition. A new kind of held edge or tie needs nothing here as long as it is in `_held` / `_tied_edges`. Equal to
+    the P1 scalar potential of magnetostatics_3d on the same mesh. Its nodal factor is a separate RecycledFactor; an
+    'auto' runtime decides its back end by the step operator's size first.
+  - Energy: magnetic_energy counts (1/2) mu H^2 in a magnet; -h . (c0 R - R_hist) (`_magnetising_work`) is input and
+    leaves the work H . dB in `_accept`, so the balance stays exact. A magnetized start books its stored energy as input.
+  - Moment and `_magnetization_*` are those of the currents, never B_r V / mu0. Element B includes s B_r (Kim J_c and
+    the force stress read it).
+  - Refused: a saturating element with a remanence (ValueError; validation), magnet_coercivity > 0 beside a remanence
+    (validation), a remanence in the infinite-element layer or beyond (overridable). A magnet element on a held edge of
+    the applied profile (a default outer face: n x H = the applied field, ideal iron to the magnet) warns at the build.
 - Energies per depth inside, x depth (thickness / 2 pi) x the window mirror factor in `scalars`; the balance error is
   dt (-lambda . I - h_free . r_free): it measures the Newton residual outside span C, so keep the multiplier the
   least-squares one of the converged residual.
@@ -1953,7 +1976,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`_bind_infinite_external`): lift g on the interface edges (inner and layer), `_lift_current` per layer element,
   the interface load over the inner / layer faces of Faraday's E0 / f' = -B0 x (x - c) / 2 (n_L out of the layer,
   triangle rule 2); refused: n x E0 != 0 on a natural face, n x B0 != 0 on a held-at-zero face (beyond-owned faces
-  exempt). `_current(values, offset)`, rate (L - M_L g) in the history term, `_history` (t, h, lift factor), the saved
+  exempt). `_current(values, offset)`, rate (L - M_L g) in the history term, `_history`, the saved
   `lift_factor` and the energy terms (`_HStep3.lift / .layer`, `_lift_stored`) are the 2D ones. Element fields and
   `_element_current` (the moment) read 0 on `_hidden`. Refused (build, both orders where it applies): anything but air
   in or beyond the layer (mu 1, sigma 0, no superconductor / saturable / bh_curve; mu, sigma and saturation overridable:
@@ -2157,6 +2180,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `magnetic_h_periodic_applied_field` and `magnetic_h_permeability_history` (scripted, a few triangles): eddy losses at
   uniform dB/dt, exact on structured right triangles (centroid values of a linear E), for the E-jump drive and for a
   permeability changing at constant H; the first also runs a 2D half-turn sector against its full model.
+  `magnetic_h_permanent_magnets` (scripted, 24 triangles): a stack of layers magnetised along them that no flux leaves,
+  so H is uniform and in closed form on any mesh: planar, x periodic (the jump column), axisymmetric, with saturating
+  iron (the static Newton), and a ramped remanence beside copper (loss, balance, the same end state).
 - `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks
@@ -2181,7 +2207,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   >= 2x worse, the energy balance. A seventh, scripted (`magnetic_h3d_closed_ring`, `_ring_model`, 450 tetrahedra): a
   3 x 3 cube ring with near-ideal corner cubes, so R = 4 / (sigma h) is exact on any mesh; end states per drive
   (voltage, circuit, current with superconducting legs, half ring on an odd plane), the voltage / current duality over
-  a transient, the refusals of a block, a two-hole plate and a voltage on a crossing bar.
+  a transient, the refusals of a block, a two-hole plate and a voltage on a crossing bar. An eighth, scripted
+  (`magnetic_h3d_permanent_magnet`, 288 tetrahedra): a magnet beside iron and copper, element B against
+  magnetostatics_3d order 1 on the same mesh (the same discrete field), as a box, an antiperiodic quarter and the end of
+  a ramp.
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in

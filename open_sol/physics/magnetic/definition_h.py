@@ -1,8 +1,10 @@
 """Model-layer definition of the 'magnetic_fields_h_transient' physics type (2D H formulation of time-domain magnetics
 on triangles, planar or axisymmetric (r, z), with model mirror planes and periodic / sector conditions: E-J power-law
-superconductors, normal conductors, transport currents per conductor, an applied uniform field; settings, materials,
-features, validation, estimates, scalars) and its selftest loader; registered through definition.py. The create
-builds MagneticHTransientFEMPhysics (h_formulation.py). Imports no cupy at module level."""
+superconductors, normal conductors, transport currents per conductor, an applied uniform field, linear permanent
+magnets; settings, materials, features, validation, estimates, scalars) and its selftest loader; registered through
+definition.py. The create builds MagneticHTransientFEMPhysics (h_formulation.py). The magnet settings, texts and
+checks (H_MAGNET_SETTINGS, H_REMANENCE_HELP, h_magnet_issues, h_magnet_*) are shared with definition_h3d. Imports no
+cupy at module level."""
 import math
 from dataclasses import replace
 
@@ -36,10 +38,11 @@ from .definition_curie import IGNORED_CURIE
 from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES,
                                          _curve_material_issues, external_field_mirror_issues,
                                          mirror_plane_issues, validate_whole_window)
-from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, superconductor_feature
+from .definition_magnets import (IGNORED_MAGNET_LAW_LINEAR_REMANENCE, library_curve_note, magnet_refusal_issues,
+                                 superconductor_feature)
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .infinite_elements import INFINITE_ELEMENTS_H_2D, has_infinite_elements
-from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, SATURATION_ARRAY
+from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, h_periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_H_FIELD_INFOS
 from .superconductor import SUPERCONDUCTOR_FEATURE
@@ -73,6 +76,32 @@ _GEOMETRY_PARAM = geometry_param(
     'Currents circle the axis; results are for the whole ring.',
     axis_text='natural: H_z there is solved for, the r weight removes any condition on H_r; a face feature on x_lo is '
               'a validation error')
+_MAGNET_STARTS = ('magnetized', 'ramped')            # = h_common.MAGNET_STARTS (that module imports cupy)
+_MAGNET_RAMP_TIME = 1e-2                             # s, = h_common.DEFAULT_MAGNET_RAMP_TIME
+_MAGNET_RAMP_STEPS = 5   # fewer time steps on the ramp of the remanence: a warning
+H_MAGNET_SETTINGS = (
+    Param('magnet_start', 'choice', 'magnetized', label='Permanent magnets at the start', choices=_MAGNET_STARTS,
+          choice_labels=(('magnetized', 'Magnetised, no currents (field cooled)'),
+                         ('ramped', 'Magnetised during the run (zero-field cooled)')),
+          help="Used only when a material has a remanence. 'magnetized': the run starts in the static field of the "
+               'magnets (curl H = 0, div B = 0, solved once at the build) without any current: conductors and '
+               'superconductors already hold the flux of the magnets and react only to changes from there, as after '
+               "cooling in the field. 'ramped': H = 0 and B = 0 at t = 0, and the remanence rises as B_r sin^2(pi t / "
+               '(2 magnet_ramp_time)), then stays: the rising flux induces currents, so a superconductor shields the '
+               'magnets, as when a magnet is brought up (or magnetised in place) after cooling. The remanence never '
+               'jumps: a jump would induce currents that depend on the length of the first step. External fields and '
+               'transport currents start from 0 in either case, on top of the field of the magnets. (When a material '
+               'property changes B_r during the run, by temperature or time, that change induces currents as well.)',
+          tip='Whether superconductors and conductors already hold the field of the magnets at the start (cooled in '
+              'the field), or the magnets are magnetised during the run and induce currents.\n\nOnly matters when a '
+              'material has a remanence.'),
+    Param('magnet_ramp_time', 'float', _MAGNET_RAMP_TIME, label='Magnetising time', unit='s', min=0.0,
+          min_exclusive=True, visible_if=(('magnet_start', ('ramped',)),),
+          help='Duration of the smooth rise of the remanence from 0 at t = 0 (magnet_start ramped). Give it many '
+               f'time steps (a warning below {_MAGNET_RAMP_STEPS}); the result depends on it where normal conductors '
+               'are near, a superconductor of large power_index hardly depends on it.',
+          tip='How long the magnets take to reach their full strength.'),
+)
 _SETTINGS = (
     _GEOMETRY_PARAM,
     Param('time_step', 'float', 1e-3, label='Time step', unit='s', min=0.0, min_exclusive=True,
@@ -121,6 +150,7 @@ _SETTINGS = (
           help='A step that has not converged by then is retaken at a quarter of its length (the run stops only when '
                'the step falls below 1e-9 time_step).',
           tip='Most Newton iterations per step before the step is retaken shorter.'),
+    *H_MAGNET_SETTINGS,
 )
 
 
@@ -143,15 +173,34 @@ H_BH_CURVE_HELP = (
     'tangent, exact stored energy. Not with saturation_polarization in the same material (validation error). A '
     'constant table per material (entries may be parameter expressions). A library material with a B-H table fills '
     'it when left unset (use_library_curve = false drops it).')
+H_REMANENCE_HELP = (
+    'Remanent flux density B_r along {axis} of a linear permanent magnet: B = mu0 mu_dc H + B_r, mu_dc the recoil '
+    'permeability (NdFeB, SmCo about 1.05, ferrite 1.1). May depend on position (a magnet array), and on temperature '
+    'or time (the change induces currents). The setting magnet_start says what the magnets do at the start of the run. '
+    'A magnet may conduct (sigma_dc). Never demagnetises: not beside magnet_coercivity > 0 in the same material, nor '
+    'beside saturation_polarization or a bh_curve (validation errors); not inside an infinite-element layer. An outer '
+    'face without a feature holds the applied field alone, so it acts on the field of the magnet like ideal iron: '
+    'keep it several magnet sizes away, or use infinite_elements. Typical: NdFeB 1.0 - 1.4 T, SmCo 1.0 T, ferrite '
+    '0.4 T. Unset = 0.')
+_REMANENCE_AXES = {'remanence_x': ('x (axisymmetric: radial)', 'x (away from the axis in axisymmetric models)'),
+                   'remanence_y': ('y (axisymmetric: along the axis z)', 'y (along the axis in axisymmetric models)')}
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (shared Param objects)
     *(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy')),
     replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, SATURATION_ARRAY), help=H_SATURATION_HELP),
     replace(_BH_CURVE, help=H_BH_CURVE_HELP),
     USE_LIBRARY_CURVE,
+    *(replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, name), help=H_REMANENCE_HELP.format(axis=axis),
+              tip=f'Built-in magnetisation of a permanent magnet along {plain}, as a flux density.\n\n'
+                  'Typical: neodymium magnets about 1.3.')
+      for name, (axis, plain) in _REMANENCE_AXES.items()),
 )
-# saturation_polarization: allocated only when a material sets it (h_formulation reads it when present)
-H_OPTIONAL_MATERIAL_SCHEMA = {SATURATION_ARRAY: (0.0, (SATURATION_ARRAY,))}
+
+
+def h_optional_schema(remanence_names) -> dict:
+    """saturation_polarization and the type's remanence arrays: allocated only when a material sets them (the solvers
+    read them when present)."""
+    return {name: (0.0, (name,)) for name in (SATURATION_ARRAY, *remanence_names)}
 
 
 def h_saturates(properties, parameters) -> bool:
@@ -178,6 +227,69 @@ def h_saturation_issues(vctx, physics_spec, type_name, permeability_names) -> li
                                     f"{' / '.join(permeability_names[1:])}: the H formulation's saturating curve is "
                                     'isotropic (one co-energy of |H|); give one mu_dc'))
     return issues
+
+
+def h_magnet_issues(vctx, physics_spec, type_name, remanence_names, settings_values) -> list:
+    """Materials with a remanence (remanence_names), once per model: errors beside a saturating curve or
+    magnet_coercivity > 0; per physics a warning for a magnetising ramp of fewer than _MAGNET_RAMP_STEPS time steps."""
+    parameters = vctx.parameters
+    magnets = [(material, properties) for material, properties, _ in selected_material_data(vctx.spec)
+               if h_magnetised(properties, parameters, remanence_names)]
+    if not magnets:
+        return []
+    issues = []
+    if reports_model_checks(vctx, physics_spec, type_name):
+        issues += [Issue('error', ('material', material.name),
+                         f"material '{material.name}' sets a remanence beside {SATURATION_ARRAY} or a "
+                         f'{BH_CURVE_PROPERTY}: permanent magnets are linear in {type_name} (B = mu0 mu_dc H + B_r); '
+                         f'give the magnet mu_dc only{library_curve_note(material, properties)}')
+                   for material, properties in magnets if h_saturates(properties, parameters)]
+        issues += magnet_refusal_issues(magnets, parameters, type_name,
+                                        'its magnets are linear: a remanence with the recoil permeability mu_dc')
+    settings = settings_values or {}
+    ramp, step = settings.get('magnet_ramp_time'), settings.get('time_step')
+    if (settings.get('magnet_start') == 'ramped' and isinstance(ramp, (int, float)) and isinstance(step, (int, float))
+            and ramp < _MAGNET_RAMP_STEPS * step):
+        issues.append(Issue('warning', ('physics', physics_spec.name),
+                            f'magnet_ramp_time {ramp:g} s is shorter than {_MAGNET_RAMP_STEPS} time steps: the '
+                            'currents induced while the magnets are magnetised then depend on the step length; lower '
+                            'time_step or raise magnet_ramp_time'))
+    return issues
+
+
+def h_magnetised(properties, parameters, remanence_names) -> bool:
+    """A nonzero remanence (an expression counts) in merged material properties."""
+    return any(evaluates_to(properties.get(name), parameters, lambda value: value != 0.0) for name in remanence_names)
+
+
+def h_magnet_memory_items(context, remanence_names, dofs, elements) -> tuple:
+    """Host items of permanent magnets (none without): B_r per element (every element: an upper figure) and the
+    remanence functional, the committed one of the 4 history entries, the step's and its history (8 per dof). The static
+    start's nodal system and factor are freed before the first tangent and smaller than its factor: not booked."""
+    if not any(context.material_sets(name) for name in remanence_names):
+        return ()
+    return (('permanent magnets: remanence and its load vectors (host float64)',
+             FLOAT64_BYTES * (len(remanence_names) * elements + 8 * dofs)),)
+
+
+def h_magnet_missing(settings_values, context, remanence_names) -> tuple:
+    """(label, present) of the static start's solve, for not_estimated (one nodal solve, fewer unknowns than a step;
+    a few with saturating materials)."""
+    return ('static field of the permanent magnets at the start (a nodal solve, less than one step)',
+            (settings_values or {}).get('magnet_start', 'magnetized') == 'magnetized'
+            and any(context.material_sets(name) for name in remanence_names))
+
+
+def h_magnet_method(spec, settings_values, parameters, remanence_names) -> str:
+    """_mesh_method sentence of a model with permanent magnets, else ''."""
+    names = [material.name for material, properties, _ in selected_material_data(spec)
+             if h_magnetised(properties, parameters, remanence_names)]
+    if not names:
+        return ''
+    start = ('the remanence is ramped up from zero at the start of the run'
+             if (settings_values or {}).get('magnet_start') == 'ramped'
+             else 'the run starts from their static field, without currents')
+    return f' Linear permanent magnets ({", ".join(names)}): {start}.'
 
 
 def add_h_bh_curves(ctx, solver) -> None:
@@ -294,14 +406,15 @@ def _validate_h(vctx, physics_spec, settings_values):
     axisymmetric x_lo / x_hi are no planes, a warning per plane of another physics no face feature sets); the
     axisymmetric axis rules; at most one external field; a transport current beside a face feature on a face that is
     no mirror plane (magnetic_insulation: the build's overridable refusal; not beside infinite elements: no held line
-    field there), or between two mirror planes on one axis (errors); the saturation material rules
-    (h_saturation_issues, once per model); scipy; a cusolver_qr node; the host direct size limits; the air-resistivity
-    conditioning (warning)."""
+    field there), or between two mirror planes on one axis (errors); the saturation and magnet material
+    rules (h_saturation_issues, h_magnet_issues); scipy; a cusolver_qr node; the host direct size limits; the
+    air-resistivity conditioning (warning)."""
     path = ('physics', physics_spec.name)
     axisymmetric = is_axisymmetric(settings_values)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = face_conflicts(vctx, physics_spec, _FACE_FEATURES, path)
     issues.extend(h_saturation_issues(vctx, physics_spec, MAGNETIC_H_TYPE_NAME, ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')))
+    issues.extend(h_magnet_issues(vctx, physics_spec, MAGNETIC_H_TYPE_NAME, REMANENCE_ARRAYS, settings_values))
     issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, axisymmetric, choose_text=_CHOOSE_PARITY))
     mirrors = mirror_faces(vctx.spec, physics_spec.name)
     if axisymmetric:
@@ -375,7 +488,8 @@ def _create(ctx, physics_spec, values):
                                           time_scheme=values['time_scheme'],
                                           adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
                                           time_tolerance=values[TIME_TOLERANCE_SETTING],
-                                          axisymmetric=is_axisymmetric(values))
+                                          axisymmetric=is_axisymmetric(values), magnet_start=values['magnet_start'],
+                                          magnet_ramp_time=values['magnet_ramp_time'])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)   # edge ties and copy factor (checked at the build)
     add_h_bh_curves(ctx, solver)
@@ -468,6 +582,7 @@ def _memory_estimate(settings_values, mesh, context):
     if saturable:
         built_items += (('saturable elements: Whitney functions, weights and curve terms at the points (host float64)',
                          SATURABLE_ELEMENT_VALUES_2D * FLOAT64_BYTES * saturable),)
+    built_items += h_magnet_memory_items(context, REMANENCE_ARRAYS, dofs, elements)
     ports = _circuit_ports(context)
     if ports:   # core.circuit.FieldCircuit: responses per port and operator (LRU), the tangent's unmasked held columns
         built_items += (('external-circuit port responses (host float64)',
@@ -613,6 +728,7 @@ def _time_estimate(settings_values, mesh, context):
         ('adaptive sub-steps, error rejections and Newton retakes',
          bool((settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING)) or nonlinear),
         ('external circuit network solve', circuit),
+        h_magnet_missing(settings_values, context, REMANENCE_ARRAYS),
         ('operator rebuilds after state-dependent materials (e.g. sigma_dc of heat_T)',
          material_follows_state(context, tuple(param.name for param in _MATERIAL_PROPERTIES)))) if present)
     items += force_time_items(context.physics_spec, mesh)   # force_calculation: the surface stress per step
@@ -649,6 +765,7 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                   if h_saturates(properties, parameters)]
     curves = (f' Saturation of {", ".join(saturating)} enters the Newton loop as the co-energy of its B-H curve.'
               if saturating else '')
+    curves += h_magnet_method(spec, settings_values, parameters, REMANENCE_ARRAYS)
     return (f'Lowest-order edge (Whitney) elements on triangles for the in-plane magnetic field{ring}, {scheme} in '
             'time with a Newton loop per step on the superconductors and saturating materials and one multiplier per '
             f'transport-current conductor.{curves}', [])
@@ -737,8 +854,9 @@ _PROBE_DESCRIPTION = 'An element value (B, H, J_z, E_z, q_loss or J_ratio) at th
 _SCALARS_HELP = (
     'Energy bookkeeping (cumulative, J, for the thickness; axisymmetric whole rings; with model mirror planes x 2 per '
     'plane: the images count): input_energy = sum dt (V I of the conductors + the work of the held boundary field '
-    'h_held . R_held + that of an applied field entering through a periodic cut or infinite elements); '
-    'magnetic_energy = int H dB dV ((1/2) mu H^2 in linear elements, H . B - W(H) with W the '
+    'h_held . R_held + that of an applied field entering through a periodic cut or infinite elements) + the work that '
+    'magnetises permanent magnets, -int H . dB_r dV (magnetised from the start: the energy of their static field); '
+    'magnetic_energy = int H dB dV ((1/2) mu H^2 in linear elements and permanent magnets, H . B - W(H) with W the '
     'co-energy in saturating ones); loss_energy = int int E . J dV dt (superconductors, '
     'normal conductors and the air resistivity); loss_power [W] at the latest step; numerical_dissipation = the '
     'algorithmic loss of the time scheme ((1/2) dH . mu dH per linear backward-Euler step) and, where mu_dc or the '
@@ -749,6 +867,7 @@ _SCALARS_HELP = (
     'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (the loss over the last whole '
     'common period of the drive waveforms, 0 before one; x 2 per mirror plane the region reaches; x the periodic '
     'copies when it reaches a periodic cut, else one copy), _magnetization_x / _y [A/m] '
+    'of its currents, without the remanence of a magnet '
     '(planar: area mean of (y - y_c) J and -(x - x_c) J about its centroid; axisymmetric: 0 and the axial moment pi '
     'int r^2 J_phi dA over the ring volume 2 pi int r dA; of the region joined with its images across the mirror '
     'planes it reaches, of its drawn part across periodic cuts); per conductor <feature>_current [A] (of the joined '
@@ -772,9 +891,12 @@ _PHYSICS_DESCRIPTION = (
     'and magnetisation per superconductor and conductor, transport voltages, the energy balance, force and torque '
     'per selected body (force_calculation, per step: e.g. superconductor levitation). Refused: tensor '
     'meshes and tetrahedra. Permeability: linear (diagonal mu_dc) or saturating (saturation_polarization or a '
-    'bh_curve: isotropic anhysteretic B(H), Newton on the step co-energy); no hysteresis, no remanence.')
+    'bh_curve: isotropic anhysteretic B(H), Newton on the step co-energy). Linear permanent magnets (remanence_x / _y: '
+    'B = mu0 mu_dc H + B_r): the run starts in their static field without currents (field cooled) or magnetises them '
+    'over a ramp (magnet_start). No hysteresis, no demagnetisation of the magnets.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D by the H formulation, for superconductors (E-J power law) and '
-                    'conductors with transport currents: AC losses, magnetisation and voltages.')
+                    'conductors with transport currents: AC losses, magnetisation and voltages. Permanent magnets may '
+                    'stand beside them.')
 
 _FEATURES = (
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
@@ -849,9 +971,9 @@ MAGNETIC_FIELDS_H_TRANSIENT = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
-    ignored_material_properties={**IGNORED_MAGNET_LAW_NO_REMANENCE, **IGNORED_CURIE},
+    ignored_material_properties={**IGNORED_MAGNET_LAW_LINEAR_REMANENCE, **IGNORED_CURIE},
     material_schema=dict(MAGNETIC_AC_SCHEMA),
-    optional_material_schema=dict(H_OPTIONAL_MATERIAL_SCHEMA),
+    optional_material_schema=h_optional_schema(REMANENCE_ARRAYS),
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     supported_studies=(TIME_DEPENDENT_STUDY,),

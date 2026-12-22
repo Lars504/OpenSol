@@ -25,6 +25,9 @@ Case seven, scripted on a few hundred tetrahedra: a square ring closed inside th
 legs between nearly ideal corner cubes give its resistance in closed form, driven by a voltage, by a current (also as a
 superconductor), by an external circuit and as half a ring on an odd mirror plane; the duality of the two drives over a
 transient; the refusals of bodies that are no single ring.
+Case eight, scripted on a few hundred tetrahedra: a permanent magnet beside iron and copper against the linear elements
+of magnetostatics_3d on the same mesh (the static start is the same discrete field), kept by the steps, as an
+antiperiodic quarter too, and as the end state of a ramped remanence.
 Registered by definition_h3d (H3D_SELFTEST_CASES)."""
 import cmath
 import math
@@ -859,6 +862,95 @@ def _check_rings(results_by_name):
     return checks.result(ring_resistance_ohm=_RING_RESISTANCE, transient_current_A=currents.tolist())
 
 
+# ---- permanent magnets: a block with an oblique remanence beside iron, under a copper layer, z_lo a perfect magnetic
+# conductor, the other faces natural (B . n = 0) ----
+_MAGNET_CUBES = (4, 4, 3)                             # Kuhn cubes of _TURN_CUBE
+_MAGNET_REMANENCE, _MAGNET_MU = (0.3, -0.2, 1.1), 1.05   # T, recoil permeability
+_MAGNET_SLOW = 100.0                                  # step / (mu0 sigma width^2)
+_MAGNET_STEPS, _MAGNET_RAMP_STEPS, _MAGNET_RAMP_RUN = 2, 4, 8   # steps of the rest runs; of the ramp, of its run
+_MAGNET_TOLERANCE = 1e-7                              # relative B: two direct solves of one discrete field
+_MAGNET_RAMP_TOLERANCE = 1e-5                         # relative B: what 4 steps leave of the eddy field
+
+
+def _magnet_box(quarter):
+    """(mesh, material arrays, periodic condition or None): the box, quarter: 90 deg antiperiodic about z."""
+    from ...fem.mesh3d import structured_box_mesh
+    from .periodic import periodic_condition
+    mesh = structured_box_mesh(*(_TURN_CUBE * np.arange(count + 1) for count in _MAGNET_CUBES))
+    i, j, k = np.floor(mesh.centroids() / _TURN_CUBE).astype(np.int64).T
+    magnet = (i >= 1) & (i <= 2) & (j >= 1) & (j <= 2) & (k == 0)
+    iron = (i == 3) & (j <= 1) & (k <= 1)
+    mu = np.where(magnet, _MAGNET_MU, np.where(iron, _TURN_MU, 1.0))
+    sigma = np.where(k == 2, _TURN_SIGMA, 0.0)
+    properties = {**dict.fromkeys(_CELL_MU_ARRAYS, mu),
+                  **{f'sigma_dc_{axis}': sigma for axis in ('xx', 'yy', 'zz')},
+                  **{f'remanence_{axis}': np.where(magnet, value, 0.0)
+                     for axis, value in zip('xyz', _MAGNET_REMANENCE)}}
+    condition = periodic_condition('pole', ['x_lo'], {'source_face': 'y_lo', 'periodicity': 'antiperiodic',
+                                                      'transform': 'rotation', 'sector_angle': 90.0, 'axis': 'z'},
+                                   mesh.window) if quarter else None
+    return mesh, {name: values.astype(np.float32) for name, values in properties.items()}, condition
+
+
+def _check_magnets(_):
+    """Element B of the magnetized start after _MAGNET_STEPS steps (the box, its antiperiodic quarter) and of a ramped
+    run against magnetostatics_3d (linear elements); the energies."""
+    from ...core.fv_diffusion import BCSide
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import window_faces
+    from .h_formulation3d import MagneticHTransientFEMPhysics3D
+    from .selftests_periodic_symmetry import _assign
+    from .solver_fem3d import MagneticFEMPhysics3D
+    checks = SubChecks()
+    step = _MAGNET_SLOW * MU0 * _TURN_SIGMA * (_MAGNET_CUBES[0] * _TURN_CUBE) ** 2
+
+    def static(mesh, properties, condition):
+        domain = TetrahedronDomain(mesh, backend='cpu')
+        physics = MagneticFEMPhysics3D(domain, order=1)
+        _assign(domain, properties)
+        if condition is not None:
+            physics.add_periodic_condition(condition)
+        physics.set_face_bc('z_lo', BCSide('dirichlet', value=0.0))
+        physics.finalize()
+        physics.step()
+        return np.stack([physics._values[f'B_{axis}'] for axis in 'xyz'], axis=1)
+
+    def transient(mesh, properties, condition, steps, **settings):
+        domain = TetrahedronDomain(mesh, backend='cpu')
+        physics = MagneticHTransientFEMPhysics3D(domain, step, air_resistivity=_TURN_AIR_RESISTIVITY, **settings)
+        _assign(domain, properties)
+        if condition is not None:
+            physics.add_periodic_condition(condition)
+        for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_hi'):
+            if condition is None or face not in ('x_lo', 'y_lo'):   # (the quarter's cuts are tied)
+                physics.set_insulation(window_faces(mesh, face))
+        physics.set_perfect_magnetic_conductor(window_faces(mesh, 'z_lo'))
+        physics.finalize()
+        for index in range(steps):
+            physics.step(index * step, step)
+        return np.stack([physics._element_values[f'B_{axis}'] for axis in 'xyz'], axis=1), physics.scalars()
+
+    box, quarter = _magnet_box(False), _magnet_box(True)
+    expected = {name: static(*model) for name, model in (('box', box), ('quarter', quarter))}
+    ramp = dict(magnet_start='ramped', magnet_ramp_time=_MAGNET_RAMP_STEPS * step)
+    for name, model, steps, settings, tolerance in (
+            ('box', box, _MAGNET_STEPS, dict(time_scheme='bdf2'), _MAGNET_TOLERANCE),
+            ('quarter', quarter, _MAGNET_STEPS, {}, _MAGNET_TOLERANCE),
+            ('ramped', box, _MAGNET_RAMP_RUN, ramp, _MAGNET_RAMP_TOLERANCE)):
+        reference = expected['quarter' if name == 'quarter' else 'box']
+        flux, scalars = transient(*model, steps, **settings)
+        checks.add_error(f'{name}_B_elements', float(np.abs(flux - reference).max() / np.abs(reference).max()),
+                         tolerance)
+        energy = scalars['magnetic_energy']
+        checks.add_error(f'{name}_energy_balance', abs(scalars['energy_balance_error']) / energy, _BALANCE_TOLERANCE)
+        if name == 'ramped':
+            checks.add('ramped_loss', scalars['loss_energy'] > 1e-5 * energy, scalars['loss_energy'] / energy)
+        else:   # the stored energy of the start is the only input
+            checks.add_relative(f'{name}_input_energy', scalars['input_energy'], energy, _BALANCE_TOLERANCE)
+            checks.add_error(f'{name}_loss', abs(scalars['loss_energy']) / energy, _BALANCE_TOLERANCE)
+    return checks.result(elements=box[0].n_elements)
+
+
 H3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h3d_slab_and_uniform_field',
@@ -1028,4 +1120,21 @@ H3D_SELFTEST_CASES = (
             f'{_BALANCE_TOLERANCE:g} of the input). Refused: a filled block (no loop), a plate with two holes (two '
             'loops), a voltage around a bar that crosses the window.'),
         specs=lambda: {}, check=_check_rings),
+    SelfTestCase(
+        name='magnetic_h3d_permanent_magnet',
+        label='Magnetic fields, H formulation 3D: a linear permanent magnet, static start and ramped remanence, '
+              'against magnetostatics_3d',
+        description=(
+            'magnetic_fields_h_transient_3d, scripted (CPU), '
+            f'{" x ".join(str(count) for count in _MAGNET_CUBES)} Kuhn cubes of {_TURN_CUBE * 1e3:g} mm: '
+            f'a magnet block (B_r {_MAGNET_REMANENCE} T, mu_dc {_MAGNET_MU:g}) beside '
+            f'iron (mu_dc {_TURN_MU:g}) under a copper layer (sigma_dc {_TURN_SIGMA:g} S/m), z_lo a perfect magnetic '
+            'conductor, no flux through the other faces; also as a quarter, 90 deg antiperiodic about z. Magnetized '
+            f'start, {_MAGNET_STEPS} steps: every element B against magnetostatics_3d with linear elements on the same '
+            f'mesh (relative to the largest {_MAGNET_TOLERANCE:g}: the gradients of the nodal functions are the '
+            'curl-free edge functions, one discrete field), input_energy = magnetic_energy, loss_energy 0. Ramped '
+            f'start ({_MAGNET_RAMP_STEPS} steps of ramp, {_MAGNET_RAMP_RUN - _MAGNET_RAMP_STEPS} after it, each '
+            f'{_MAGNET_SLOW:g} mu0 sigma width^2): the same end state ({_MAGNET_RAMP_TOLERANCE:g}), a loss in the '
+            f'copper, |energy_balance_error| / magnetic_energy <= {_BALANCE_TOLERANCE:g}.'),
+        specs=lambda: {}, check=_check_magnets),
 )

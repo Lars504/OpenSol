@@ -8,7 +8,9 @@ its DC end state V / (R + R_wire), the field's input energy matching the circuit
 step on a copper strip one cell of a periodic row (x_lo -> x_hi) against the slab flux-diffusion series of
 selftests_transient3d (the tied edge circulations and the cell count of the totals); an applied field along the cut
 (the eddy loss of a row of plates) and a half-turn sector against its full model. A permeability changing at constant H
-(the loss of dB/dt). Infinite elements: the
+(the loss of dB/dt). Linear permanent
+magnets: a closed stack of layers against its magnetic circuit (the static start, kept by the steps, and a ramp of the
+remanence beside copper). Infinite elements: the
 conducting permeable cylinder / sphere of selftests_infinite's transient case in a stepped field applied at infinity,
 at its DC limit against the closed forms, with the energy balance of the lifted field. Registered by definition_h
 (H_FORMULATION_SELFTEST_CASES)."""
@@ -535,14 +537,23 @@ _HISTORY_MU = (2.0, 2.0, 3.0, 5.0)                 # mu_dc per step (linear runs
 _HISTORY_KNEE_MU, _HISTORY_POLARIZATION = 5.0, (0.02, 0.02, 0.015, 0.01)   # mu_dc, J_s [T] per step (saturable run)
 _HISTORY_RUNS = (('backward_euler', False), ('bdf2', False), ('bdf2', True))   # (time_scheme, saturable)
 _HISTORY_TOLERANCE = 5e-4                          # relative: the eddy field's own dB/dt, ~1 / _DRIVE_SLOW
+# magnetic_h_permanent_magnets: one cell of a stack of layers, (mu_dc, B_r [T] along the layers, sigma_dc) per cell row:
+# a magnet, iron, copper, air. No flux leaves the stack, so the flux through its cross-section is 0: H along the
+# layers is uniform, sum_i w_i (B_i(H) + B_r,i) = 0 (exact on Whitney elements)
+_MAGNET_STACK = ((1.05, 0.6, 0.0), (1.05, 0.6, 0.0), (4.0, 0.0, 0.0), (1.0, 0.0, _DRIVE_SIGMA),
+                 (1.0, 0.0, _DRIVE_SIGMA), (1.0, 0.0, 0.0))
+_MAGNET_IRON, _MAGNET_IRON_MU, _MAGNET_IRON_POLARIZATION = 2, 1000.0, 1.5   # row, mu_dc, J_s [T] of the saturable run
+_MAGNET_SLOW = 100.0                               # step / (mu0 sigma height^2): eddy currents decay by >1e2 a step
+_MAGNET_STEPS, _MAGNET_RAMP_STEPS, _MAGNET_RAMP_RUN = 3, 4, 8   # steps of the rest runs; of the ramp, of the ramped run
+_MAGNET_TOLERANCE = 1e-6                           # relative: direct solves, what a ramp leaves of the eddy field
 
 
 def _scripted_run(mesh, properties, condition, flux, waveform, step, steps, changes=None, conductors=(), pmc=(),
                   insulated=(), air_resistivity=_DRIVE_AIR_RESISTIVITY, model_check=None, **settings):
     """MagneticHTransientFEMPhysics on a TriangleMesh after `steps` steps: element arrays `properties`, a
-    PeriodicCondition or None, an external field; changes(index): material arrays written before step `index`;
-    conductors: element masks of conductor features with current 0; pmc, insulated: outer faces; model_check: the
-    domain's core.model_check.ModelCheck."""
+    PeriodicCondition or None, an external field (flux None: none); changes(index): material arrays written before step
+    `index`; conductors: element masks of conductor features with current 0; pmc, insulated: outer faces; model_check:
+    the domain's core.model_check.ModelCheck."""
     from ...fem.diffusion import window_face_edges
     from ...fem.domain import TriangleDomain
     from .h_formulation import MagneticHTransientFEMPhysics
@@ -559,7 +570,8 @@ def _scripted_run(mesh, properties, condition, flux, waveform, step, steps, chan
         physics.set_perfect_magnetic_conductor(window_face_edges(mesh, face))
     for face in insulated:
         physics.set_insulation(window_face_edges(mesh, face))
-    physics.add_external_field('applied', *flux, waveform=waveform)
+    if flux is not None:
+        physics.add_external_field('applied', *flux, waveform=waveform)
     physics.finalize()
     for index in range(steps):
         if changes is not None:
@@ -724,6 +736,86 @@ def _check_permeability_history(_):
     return checks.result()
 
 
+def _magnet_stack(axisymmetric=False, saturable=False) -> tuple:
+    """(mesh, material arrays, H along the layers [A/m], magnetic energy [J]) of _MAGNET_STACK, two cells long: planar
+    the rows along y (H along x, per metre), axisymmetric along r (H along z, whole rings); saturable: its iron row
+    with the J_s curve, H by root finding."""
+    import numpy as np
+    from .selftests_h_formulation3d import saturated_stored_energy
+    from .selftests_periodic_symmetry import _grid, _triangle_mesh
+    rows = len(_MAGNET_STACK)
+    counts = (rows, 2) if axisymmetric else (2, rows)
+    mesh = _triangle_mesh(*_grid(0.0, 0.0, *(count * _DRIVE_CELL for count in counts), *counts))
+    centres = mesh.centroids()
+    row = np.floor(centres[:, 0 if axisymmetric else 1] / _DRIVE_CELL).astype(np.int64)
+    mu, remanence, sigma = np.array(_MAGNET_STACK, dtype=np.float32)[row].T
+    iron = (row == _MAGNET_IRON) & saturable
+    mu = np.where(iron, np.float32(_MAGNET_IRON_MU), mu)
+    properties = {**_uniform_properties(mu, sigma), f"remanence_{'y' if axisymmetric else 'x'}": remanence}
+    if saturable:
+        properties['saturation_polarization'] = np.where(iron, _MAGNET_IRON_POLARIZATION, 0.0).astype(np.float32)
+    weights = mesh.areas() * (2.0 * math.pi * centres[:, 0] if axisymmetric else 1.0)
+    reluctant = MU0 * float(weights[~iron] @ mu[~iron].astype(np.float64))
+    source, core = float(weights @ remanence.astype(np.float64)), float(weights[iron].sum())
+    field = -source / reluctant
+    energy = 0.5 * reluctant * field ** 2
+    if saturable:
+        from scipy.optimize import brentq
+
+        def curve(strength):
+            return saturated_stored_energy(strength, _MAGNET_IRON_MU, _MAGNET_IRON_POLARIZATION)
+
+        strength = brentq(lambda value: reluctant * value + core * curve(value)[0] - source, 0.0, -field, xtol=1e-9,
+                          rtol=1e-14)
+        field, energy = -strength, 0.5 * reluctant * strength ** 2 + core * curve(strength)[1]
+    return mesh, properties, field, energy
+
+
+def _check_magnets(_):
+    """The rest state of _MAGNET_STACK after a few steps from the magnetized start (planar between perfect magnetic
+    conductors, x periodic, axisymmetric, with saturating iron): H, B in the linear layers, the energies, no loss; the
+    ramped remanence beside copper: the same end state, a loss, the energy balance; a saturating magnet refused."""
+    import numpy as np
+    from .selftests_periodic_symmetry import _raises
+    checks = SubChecks()
+    step = _MAGNET_SLOW * MU0 * _DRIVE_SIGMA * (len(_MAGNET_STACK) * _DRIVE_CELL) ** 2
+    ends = dict(pmc=('x_lo', 'x_hi'), insulated=('y_lo', 'y_hi'))
+    ring = dict(pmc=('y_lo', 'y_hi'), insulated=('x_hi',), axisymmetric=True)
+    ramp = dict(magnet_start='ramped', magnet_ramp_time=_MAGNET_RAMP_STEPS * step)
+    fields = {}
+    for name, stack, periodic, options in (
+            ('planar', {}, False, dict(ends, time_scheme='bdf2')),
+            ('periodic', {}, True, dict(insulated=ends['insulated'])),
+            ('axisymmetric', dict(axisymmetric=True), False, ring),
+            ('saturable', dict(saturable=True), False, dict(ends, nonlinear_tolerance=1e-9)),
+            ('ramped', {}, False, dict(ends, **ramp))):
+        mesh, properties, field, energy = _magnet_stack(**stack)
+        physics = _scripted_run(mesh, properties, _cell(mesh, 1) if periodic else None, None, None, step,
+                                _MAGNET_RAMP_RUN if name == 'ramped' else _MAGNET_STEPS, **options)
+        axis = 'y' if name == 'axisymmetric' else 'x'
+        linear = properties.get('saturation_polarization', np.zeros(mesh.n_elements)) == 0.0
+        flux = (MU0 * properties[f'mu_dc_{axis}{axis}'].astype(np.float64) * field
+                + properties[f'remanence_{axis}'])[linear]
+        fields[name] = field
+        checks.add_error(f'{name}_H', float(np.abs(physics._element_values[f'H_{axis}'] - field).max()) / abs(field),
+                         _MAGNET_TOLERANCE)
+        checks.add_error(f'{name}_B', float(np.abs(physics._element_values[f'B_{axis}'][linear] - flux).max())
+                         / float(np.abs(flux).max()), _MAGNET_TOLERANCE)
+        scalars = physics.scalars()
+        checks.add_relative(f'{name}_magnetic_energy', scalars['magnetic_energy'], energy, _MAGNET_TOLERANCE)
+        checks.add_error(f'{name}_energy_balance', abs(scalars['energy_balance_error']) / energy, _DRIVE_BALANCE)
+        if name == 'ramped':
+            checks.add('ramped_loss', scalars['loss_energy'] > 1e-5 * energy, scalars['loss_energy'] / energy)
+        else:   # the stored energy of the start is the only input
+            checks.add_relative(f'{name}_input_energy', scalars['input_energy'], energy, _MAGNET_TOLERANCE)
+            checks.add_error(f'{name}_loss', abs(scalars['loss_energy']) / energy, _MAGNET_TOLERANCE)
+    mesh, properties, *_ = _magnet_stack()
+    properties['saturation_polarization'] = np.ones(mesh.n_elements, dtype=np.float32)
+    _raises(checks, 'saturating_magnet_refused',
+            lambda: _scripted_run(mesh, properties, None, None, None, step, 0, **ends), 'is linear here')
+    return checks.result(field_A_per_m=fields)
+
+
 H_FORMULATION_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_norris_round_wire',
@@ -864,4 +956,21 @@ H_FORMULATION_SELFTEST_CASES = (
                      'history of H instead of B gives no loss. |energy_balance_error| / |input_energy| <= '
                      f'{_DRIVE_BALANCE:g}.'),
         specs=lambda: {}, check=_check_permeability_history),
+    SelfTestCase(
+        name='magnetic_h_permanent_magnets',
+        label='Magnetic fields, H formulation: linear permanent magnets, the static start and a ramped remanence',
+        description=(f'CPU, scripted, structured {_DRIVE_CELL * 1e3:g} mm right triangles: a stack of layers (mu_dc, '
+                     f'B_r [T], sigma_dc per cell row {_MAGNET_STACK}) magnetised along the layers whose flux cannot '
+                     'leave, so H along them is uniform and sum mu_i t_i H = -sum B_r t_i (exact on the elements; '
+                     'axisymmetric t = the ring areas). Magnetized start: planar between perfect_magnetic_conductor '
+                     'faces (BDF2), x periodic (the free mean H across the cell), axisymmetric with axial '
+                     f'magnetisation, and with the iron row saturating (mu_dc {_MAGNET_IRON_MU:g}, J_s '
+                     f'{_MAGNET_IRON_POLARIZATION:g} T: the circuit solved for H). After {_MAGNET_STEPS} steps of '
+                     f'{_MAGNET_SLOW:g} mu0 sigma height^2 the field is unchanged: element H and B, magnetic_energy = '
+                     f'input_energy = the closed form, loss_energy 0 (relative {_MAGNET_TOLERANCE:g}). Ramped start: '
+                     f'{_MAGNET_RAMP_STEPS} steps of ramp, {_MAGNET_RAMP_RUN - _MAGNET_RAMP_STEPS} after it: the same '
+                     'end state, a loss in the copper, |energy_balance_error| / magnetic_energy <= '
+                     f'{_DRIVE_BALANCE:g} (the input: the work that magnetises the magnet). A magnet with '
+                     'saturation_polarization is refused.'),
+        specs=lambda: {}, check=_check_magnets),
 )
