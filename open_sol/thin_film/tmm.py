@@ -5,10 +5,10 @@ with incoherent (thick) ones.
 
 Conventions (sub file): exp(+j omega t) and N = n - j k (absorbing: Im N < 0); k_z = k0 sqrt(eps - beta^2), beta = n_a
 sin(angle) conserved, on the branch Im k_z <= 0 (decay along +z; Re k_z >= 0 when real), which also fixes evanescent
-and complex-angle waves beyond the critical angle. The field quantity psi is E_y for s and eta0 H_y for p; r_p is the
-H_y ratio (= -r_s at normal incidence: Delta = 180 deg for a bare substrate below Brewster, the ellipsometry
-convention); t_s / t_p are E amplitude ratios (t_p = H_y ratio x n_ambient / n_substrate). Powers are z fluxes
-normalised to the incident one.
+and complex-angle waves beyond the critical angle (a substrate with gain: `_solve`). The field quantity psi is E_y for s
+and eta0 H_y for p; r_p is the H_y ratio (= -r_s at normal incidence: Delta = 180 deg for a bare substrate below
+Brewster, the ellipsometry convention); t_s / t_p are E amplitude ratios (t_p = H_y ratio x n_ambient / n_substrate).
+Powers are z fluxes normalised to the incident one.
 
 Numerics: no transfer matrix is multiplied out. A backward sweep carries the bounded ratio Gamma = B / A of backward
 to forward amplitude (Airy / Parratt recursion; every layer factor is exp(-j k_z d) with |.| <= 1), a forward sweep
@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..core.constants import C0
+from ..core.model_check import SCRIPT_STRICT
 from .stack import Stack, _wavelength_array
 
 POLARISATIONS = ('s', 'p')
@@ -210,17 +211,22 @@ def _masked_group(kz, admittance, thickness, k0, lit):
                   np.where(lit, group.transmittance, 0.0), np.where(lit, group.absorption, 0.0))
 
 
-def _solve(stack, wavelengths, angles):
-    """_Solution of a Stack over vacuum wavelengths [m] x incidence angles [rad] (both pre-checked 1D arrays)."""
+def _solve(stack, wavelengths, angles, model_check):
+    """_Solution of a Stack over vacuum wavelengths [m] x incidence angles [rad] (both pre-checked 1D arrays);
+    model_check: Stack.indices."""
     if not isinstance(stack, Stack):
         raise TypeError(f'stack must be a thin_film.Stack, got {type(stack).__name__}')
-    index = stack.indices(wavelengths)                              # (M, W)
+    index = stack.indices(wavelengths, model_check)                 # (M, W)
     permittivity = (index ** 2)[:, :, None]                         # (M, W, 1)
     if np.any(permittivity == 0.0):
         raise ValueError('a medium has permittivity exactly 0: the p admittance k_z / eps is undefined')
     k0 = (2.0 * math.pi / wavelengths)[:, None]                     # (W, 1)
     beta = index[0].real[:, None] * np.sin(angles)[None, :]         # (W, A)
     kz = normal_wavenumber(permittivity, beta ** 2)                 # (M, W, A)
+    # a layer's result does not depend on the sign of its k_z; a substrate with gain needs the wave that leaves the
+    # stack (Re k_z > 0, growing) where the lossless one propagates, not the decaying one coming from infinity
+    incoming = (permittivity[-1].real > beta ** 2) & (kz[-1].real < 0.0)
+    kz[-1] = np.where(incoming, -kz[-1], kz[-1])
     thickness = stack.thicknesses
     coherent = stack.coherent_flags
     with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
@@ -307,14 +313,16 @@ class ThinFilmResult:
         return np.angle(r_p * np.conj(r_s))
 
 
-def solve(stack, wavelengths, angles=0.0):
+def solve(stack, wavelengths, angles=0.0, model_check=SCRIPT_STRICT):
     """Reflectance, transmittance, absorption per layer (and, for a coherent stack, the complex amplitudes) of a Stack
     for every vacuum wavelength [m] x incidence angle [rad] in the ambient (scalars or 1D arrays; outputs always
-    (n_wavelengths, n_angles)); s and p are both solved (unpolarised = their mean). Raises for an absorbing ambient,
-    gain (Im N > 0), angles outside [0, pi / 2) and non-finite responses."""
+    (n_wavelengths, n_angles)); s and p are both solved (unpolarised = their mean). model_check (core.model_check;
+    ModelCheck('warning') overrides) decides on an absorbing ambient (its real index; k / n <=
+    stack.SMALL_AMBIENT_LOSS only warns), gain (Im N > 0) and wavelengths outside a library n, k table. Raises for
+    angles outside [0, pi / 2) and non-finite responses."""
     wavelengths = _wavelength_array(wavelengths)
     angles = _angle_array(angles)
-    solution = _solve(stack, wavelengths, angles)
+    solution = _solve(stack, wavelengths, angles, model_check)
     amplitudes = {'r_s': None, 'r_p': None, 't_s': None, 't_p': None}
     if solution.coherent:
         index = solution.index
@@ -435,20 +443,20 @@ def _profile_energy(solution, polarisation, z):
     return energy, medium
 
 
-def field_profile(stack, wavelengths, angles, z):
+def field_profile(stack, wavelengths, angles, z, model_check=SCRIPT_STRICT):
     """|E|^2(z) and the absorbed power density through a Stack (ThinFilmProfile) for vacuum wavelengths [m] x
     incidence angles [rad] at positions z [m] (1D; z = 0 the ambient / first-layer interface, z < 0 the ambient with
     the incident and reflected waves, z beyond the last interface the substrate). A position on an interface belongs
-    to the medium below it."""
+    to the medium below it. model_check: `solve`."""
     wavelengths = _wavelength_array(wavelengths)
     angles = _angle_array(angles)
     z = np.atleast_1d(np.asarray(z, dtype=np.float64))
     if z.ndim != 1 or not np.all(np.isfinite(z)):
         raise ValueError('field_profile needs finite positions z as a 1D array [m]')
-    solution = _solve(stack, wavelengths, angles)
+    solution = _solve(stack, wavelengths, angles, model_check)
     kz0 = solution.kz[0].real[..., None]                    # n_a cos(angle), > 0
     k0 = solution.k0[..., None]
-    loss = -solution.permittivity.imag                      # (M, W, 1), >= 0
+    loss = -solution.permittivity.imag                      # (M, W, 1), >= 0 (gain: < 0)
     outputs = {}
     for polarisation in POLARISATIONS:
         energy, medium = _profile_energy(solution, polarisation, z)
@@ -475,12 +483,13 @@ class GroupDelay:
     gdd_p: np.ndarray
 
 
-def group_delay(stack, wavelengths, angles=0.0, coefficient='r', relative_step=DEFAULT_RELATIVE_STEP):
+def group_delay(stack, wavelengths, angles=0.0, coefficient='r', relative_step=DEFAULT_RELATIVE_STEP,
+                model_check=SCRIPT_STRICT):
     """Group delay and group-delay dispersion of the reflection ('r') or transmission ('t') amplitude of a coherent
     Stack at fixed incidence angles [rad], by central differences at omega (1 +- relative_step) (one vectorised solve
     of 3 x n_wavelengths; material dispersion enters through the media's index per wavelength). The step must resolve
     the narrowest spectral feature (relative linewidth >> relative_step); near a zero of the coefficient its phase,
-    and so tau, is undefined."""
+    and so tau, is undefined. model_check: `solve`."""
     if coefficient not in COEFFICIENTS:
         raise ValueError(f"coefficient must be one of {', '.join(COEFFICIENTS)}, got {coefficient!r}")
     step = float(relative_step)
@@ -490,7 +499,7 @@ def group_delay(stack, wavelengths, angles=0.0, coefficient='r', relative_step=D
     angles = _angle_array(angles)
     count = wavelengths.size
     stacked = np.concatenate((wavelengths, wavelengths / (1.0 + step), wavelengths / (1.0 - step)))
-    result = solve(stack, stacked, angles)
+    result = solve(stack, stacked, angles, model_check)
     if not result.coherent:
         raise ValueError('group_delay needs a coherent stack (incoherent layers carry no phase)')
     omega = (2.0 * math.pi * C0 / wavelengths)[:, None]

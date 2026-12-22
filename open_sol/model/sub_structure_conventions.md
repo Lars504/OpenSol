@@ -303,6 +303,17 @@ templates, describe. Current state, no changelog.
   Budgets: builder = `gpu_memory.budget_bytes()` minus the pool bytes of other live sessions and
   `host_memory.available_bytes()`; GUI = the worker's last MemoryStatus; CLI check / show = host RAM; api.check only
   its arguments.
+- Overridable refusals (`core.model_check`, root rule): `solver_defaults.model_check`, read by
+  `schema.model_check_level`; validation reports one with `schema.refusal_issue`, the builder hangs one `ModelCheck` per
+  build on every mesh's domain (solvers and features: `model_check_of(domain).refuse`). A second evaluation of a model
+  already judged (estimates, the build after its validation) passes `reported_elsewhere()`, never STRICT: it would undo
+  the override. A function without a build or domain takes `model_check=SCRIPT_STRICT`. A refusal that validation and build both judge: `definition_helpers.build_refusal_issues` (the error;
+  nothing once overridden, so the build's warning is the only one).
+- Soft range of a Param (`soft_min` / `soft_max` inside `min` / `max`, the default inside, `soft_consequence`): the one
+  way to refuse a computable value by default. `check_value` / `resolve_values` judge the hard limits only; validation
+  judges numbers and parameter expressions (`_check_soft_range`), the builder what validation cannot (x, y, state and t
+  expressions, values followed by a reused sweep build): its `_check_range` calls that pass `model_check`, once per
+  text. A constant is not judged at the build again, so it is reported once. GUI: `FormContext.problem` / `readback` / `soft_mark`.
 - No refusal on estimated element counts: a memory or solver-size refusal is an error only on built element meshes
   (`meshing.awaits_built_mesh`); before, validate reports it as a warning with `Issue.awaits_mesh`, so the GUIs let
   Compute through. A type's validate callback just returns its size error: `_Validator._awaiting_mesh` asks it again on
@@ -378,7 +389,8 @@ templates, describe. Current state, no changelog.
   `periodic_conditions(ctx, physics_spec)` is the one build-time list of a physics' conditions (the force feature
   reads sector copies from it).
 - force_calculation (body force / torque totals, `definition_force`): a type passes its stress-field reader
-  (solver -> (flux, intensity): electric (D, E), magnetic (B, H)) and texts to `force_feature_type`, wraps its
+  (solver -> (flux, intensity): electric (D, E), magnetic (B, H)), a `stress_gaps` reader when it has unmeshed thin
+  gaps (bound at the first evaluation, after every feature was applied) and texts to `force_feature_type`, wraps its
   scalar_outputs with `with_force_scalars(own, dims)` and appends `force_scalars_help(dims)`, never a copy. Its
   runtime `ForceTotal` reports the scalars itself: `solver_hooks.ScalarFeature.feature_scalars(solver)`, merged by
   `Session._physics_scalars` into the solver's `scalars()` (the one scalar read), so a new feature total needs no
@@ -387,7 +399,8 @@ templates, describe. Current state, no changelog.
   the force names raise), so planar 2D declares force_x / _y, torque_z only and ForceTotal reports the same
   (declared_force_suffixes of the model's dimensions). Mirror planes, sector copies and the
   infinite-element layer are resolved at apply (build errors where geometry decides; validation repeats them on
-  bounding boxes / shared objects).
+  bounding boxes / shared objects). A body crossing both cuts of a translation is an overridable refusal: the cut faces
+  leave the surface (`_leave_out_cut`), the force is one period's, the torque NaN (`ForceTotal.per_period`).
 - Time-stepped force types (`force_feature_type(transient=True)`: magnetic_fields_transient / _3d,
   magnetic_fields_h_transient / _3d, electric_currents_transient): the runtime is a `ForceSeries`, registered at apply through the solver's
   `add_step_recorder` (a new time-stepped type needs that hook: record(solver) after each step whose fields are
@@ -462,8 +475,7 @@ templates, describe. Current state, no changelog.
   and the valid alternatives. Material properties per present type are judged in `check_materials`, the one place:
   user-set ones no present type reads warn (`_check_unread_properties`; library-merged ones are never "unread"), and
   a property a present type declares in `PhysicsType.ignored_material_properties` (another type reads it, this one
-  runs without it) is an error when user-set (a warning when another present type reads it) and a warning naming the
-  library material when merged from one
+  runs without it) is a warning saying what the type computes instead, naming the library material when merged from one
   (`_check_ignored_properties`, selected materials only): a type that silently drops a property that changes the
   physics declares it there instead of a check of its own. Checks see the base parameter values only; `_check_sweep` re-runs parameters, geometry,
   domain size, `estimate_mesh` and (with a budget) `estimate_memory` per sweep value.
@@ -499,7 +511,9 @@ templates, describe. Current state, no changelog.
 - Reused sweep builds (`SweepSpec.reuse_build`, `sweep_reuse.py`): `reuse_issues` lists what refuses it (validate
   `_check_sweep` reports them at their node paths, `_run_sweep` fails a refused spec through `_fail_sweep_setup`);
   what follows the sweep is a `Param.follows_parameters` feature value / physics setting of parameters only, or a
-  material value `_material_follows` accepts (every type reading it non-EM and the property `state_dependent`: the
+  material value `_material_follows` accepts (every type reading it non-EM and the property `state_dependent`, none of
+  its arrays in the `CouplingType.kept_material_arrays` of an enabled coupling acting on the material, else a
+  `refusal_issue`, which `_run_sweep` answers with one build per value when overridden: the
   "materials_changed of an array it reads re-solves" contract, coupling sub file). The first build gets
   `live_parameters` (builder.build keyword: a custom build callback must accept and pass `**options`, as api's
   `_BuildRecorder`); a flagged value's apply (a setting's: the create) sets its build value, then calls

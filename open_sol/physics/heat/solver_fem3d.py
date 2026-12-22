@@ -75,7 +75,8 @@ class FEMHeatPhysics3D(FEMHeatMixin, FEMDiffusionPhysicsBase3D):
         self.system.set_surface_condition(handle, condition)
 
     def _entity_rise(self, faces) -> np.ndarray:
-        """Rise at the face centroids (P2: -1/9 of each corner + 4/9 of each edge dof; P1: the corner mean)."""
+        """Rise at the face centroids (P2: -1/9 of each corner + 4/9 of each edge dof; P1: the corner mean), beside a
+        contact layer from the conducting element's side (face_local_dofs)."""
         local = self.system.full.face_local_dofs(faces)   # corners, then (P2) the edges ab, ac, bc
         values = self.system.values[local]
         if self.system.order == 2:

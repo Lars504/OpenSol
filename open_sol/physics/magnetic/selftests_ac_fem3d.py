@@ -4,7 +4,8 @@ displacement_current), a coil around a permeable core (no conductor): the energy
 model cut by its midplane (also in magnetostatics_3d), the inductance against magnetostatics_3d and the cpu vs gpu
 backends, the coil in an external circuit, a solid-conductor busbar (DC resistance, drives, skin-effect impedance, the
 Poynting identity, a circuit) and the proximity loss of a litz ring in a uniform field.
-Specs built fresh; registered by definition_ac3d (the busbar and coil builders are reused by selftests_mirror3d and
+The skin slab also with sigma_dc_xx / _yy / _zz all different, driven along x and along y. Specs built fresh;
+registered by definition_ac3d (the busbar and coil builders are reused by selftests_mirror3d and
 selftests_transient3d)."""
 import cmath
 import math
@@ -53,17 +54,22 @@ _SLAB_FIELD = 1e3                      # A/m, applied H_x on both slab sides
 _SLAB_TOLERANCES = {'quadratic': 1e-2, 'linear': 3e-2}
 
 
-def _slab_spec(order):
-    """Copper slab between two air layers, H_x applied on z_lo / z_hi, PMC on the x faces, insulation on the y faces:
-    the 1D field A_y(z) of an infinite slab in a uniform tangential field."""
+def _slab_spec(order, field_axis='x', properties=None):
+    """Copper slab between two air layers, H along field_axis ('x' / 'y') applied on z_lo / z_hi, PMC on the
+    field_axis faces, insulation on the other transverse faces: the 1D field of an infinite slab in a uniform
+    tangential field (H_x: A_y(z), the eddy current along y; H_y: along x). properties: the slab material (default
+    sigma_dc _SLAB_SIGMA)."""
+    other = {'x': 'y', 'y': 'x'}[field_axis]
     centre = (0.5 * _SLAB_SIZE[0], 0.5 * _SLAB_SIZE[1], 0.5 * sum(_SLAB_RANGE))
+    field = {f'H_{axis}': _SLAB_FIELD if axis == field_axis else 0.0 for axis in 'xyz'}
     spec = _ac_spec(
         f'3D eddy currents: copper slab in a tangential field ({order})', _SLAB_SIZE,
-        [FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
-         FeatureSpec('walls', 'magnetic_insulation', ['y_lo', 'y_hi']),
-         FeatureSpec('applied', 'magnetic_field', ['z_lo', 'z_hi'], {'H_x': _SLAB_FIELD, 'H_y': 0.0, 'H_z': 0.0}),
+        [FeatureSpec('sides', 'perfect_magnetic_conductor', [f'{field_axis}_lo', f'{field_axis}_hi']),
+         FeatureSpec('walls', 'magnetic_insulation', [f'{other}_lo', f'{other}_hi']),
+         FeatureSpec('applied', 'magnetic_field', ['z_lo', 'z_hi'], field),
          FeatureSpec('centre_B', 'probe', ['centre_point'], {'component': 'B_abs'})],
-        _SLAB_CELL, materials=[MaterialSpec('copper', properties={'sigma_dc': _SLAB_SIGMA}, selection=['slab'])],
+        _SLAB_CELL, materials=[MaterialSpec('copper', properties=dict(properties or {'sigma_dc': _SLAB_SIGMA}),
+                                            selection=['slab'])],
         geometry=[_box('slab', (0.0, 0.0, _SLAB_RANGE[0]), (_SLAB_SIZE[0], _SLAB_SIZE[1], _SLAB_RANGE[1])),
                   GeometrySpec('centre_point', 'point', dict(zip('xyz', centre)))],
         settings={'frequency': _SLAB_FREQUENCY, 'discretization': order})
@@ -71,14 +77,15 @@ def _slab_spec(order):
     return spec
 
 
-def _slab_expected():
-    """(eddy loss [W] over the window cross-section, |B| at the slab centre [T]) of the 1D phasor solution: H_x(z) =
-    H0 cosh(k (z - zc)) / cosh(k d / 2), k = (1 + j) / delta; loss per area H0^2 Re(k tanh(k d / 2)) / sigma."""
+def _slab_expected(sigma=_SLAB_SIGMA):
+    """(eddy loss [W] over the window cross-section, |B| at the slab centre [T], skin depth [m]) of the 1D phasor
+    solution with the conductivity sigma along the eddy current: H(z) = H0 cosh(k (z - zc)) / cosh(k d / 2), k = (1 +
+    j) / delta; loss per area H0^2 Re(k tanh(k d / 2)) / sigma."""
     omega = 2.0 * math.pi * _SLAB_FREQUENCY
-    depth = math.sqrt(2.0 / (omega * MU0 * _SLAB_SIGMA))
+    depth = math.sqrt(2.0 / (omega * MU0 * sigma))
     wavenumber = (1.0 + 1.0j) / depth
     half = 0.5 * (_SLAB_RANGE[1] - _SLAB_RANGE[0])
-    per_area = _SLAB_FIELD ** 2 * (wavenumber * cmath.tanh(wavenumber * half)).real / _SLAB_SIGMA
+    per_area = _SLAB_FIELD ** 2 * (wavenumber * cmath.tanh(wavenumber * half)).real / sigma
     return per_area * _SLAB_SIZE[0] * _SLAB_SIZE[1], MU0 * _SLAB_FIELD / abs(cmath.cosh(wavenumber * half)), depth
 
 
@@ -90,6 +97,41 @@ def _check_slab(results_by_name):
         checks.add_relative(f'{order}_eddy_loss', _derived(results, _EDDY_LOSS_VALUE), loss, tolerance)
         checks.add_relative(f'{order}_centre_B', last_value(results, _MAGNETIC, 'centre_B'), centre, tolerance)
     return checks.result(skin_depth=depth)
+
+
+# ---- magnetic_ac_3d_anisotropic_slab ----
+# The skin-effect slab with sigma_dc_xx / _yy / _zz all different (no sigma_dc). An applied H_x drives the eddy
+# current along y, H_y along x; J_z = 0 in both, so each run's loss and centre field follow ONE component (field_x:
+# sigma_yy, field_y: sigma_xx). The 1D losses of the three values are 0.58, 1.57 and 0.15 uW: any permutation of the
+# components hands at least one run another value, its loss off by >= 2.7x (the tolerance is 1e-4). sigma_yy is the
+# copper of magnetic_ac_3d_slab_skin_effect (the field_x run is that run's layout); the others have larger skin depths,
+# so the same cubes resolve them better.
+_ANISOTROPIC_SIGMA = {'x': _SLAB_SIGMA / 4.0, 'y': _SLAB_SIGMA, 'z': _SLAB_SIGMA / 16.0}   # S/m: delta 4.2, 2.1, 8.4 mm
+_ANISOTROPIC_RUNS = {'field_x': ('x', 'y'), 'field_y': ('y', 'x')}   # run: (applied H axis, eddy current axis)
+_ANISOTROPIC_TOLERANCE = 1e-4      # relative: measured <= 3e-6 (P2 on these cubes; the 1D losses differ >= 2.7x)
+
+
+def _anisotropic_slab_runs():
+    runs = {}
+    for run, (field_axis, _) in _ANISOTROPIC_RUNS.items():
+        spec = _slab_spec('quadratic', field_axis,
+                          {f'sigma_dc_{axis}{axis}': value for axis, value in _ANISOTROPIC_SIGMA.items()})
+        spec.title = f'3D eddy currents: anisotropic-sigma slab in a tangential H_{field_axis} (quadratic)'
+        runs[run] = spec
+    return runs
+
+
+def _check_anisotropic_slab(results_by_name):
+    checks = SubChecks()
+    depths = {}
+    for run, (_, current_axis) in _ANISOTROPIC_RUNS.items():
+        loss, centre, depths[run] = _slab_expected(_ANISOTROPIC_SIGMA[current_axis])
+        results = results_by_name[run]
+        checks.add_relative(f'{run}_eddy_loss', _derived(results, _EDDY_LOSS_VALUE), loss, _ANISOTROPIC_TOLERANCE)
+        checks.add_relative(f'{run}_centre_B', last_value(results, _MAGNETIC, 'centre_B'), centre,
+                            _ANISOTROPIC_TOLERANCE)
+    return checks.result(skin_depths=depths, sigma=_ANISOTROPIC_SIGMA,
+                         losses_by_sigma={axis: _slab_expected(value)[0] for axis, value in _ANISOTROPIC_SIGMA.items()})
 
 
 # ---- magnetic_ac_3d_displacement_slab ----
@@ -454,6 +496,21 @@ AC_FEM_3D_SELFTEST_CASES = (
                      'against mu0 H0 / |cosh(k d / 2)|; relative tolerances '
                      f"{_SLAB_TOLERANCES['quadratic']:g} (quadratic) and {_SLAB_TOLERANCES['linear']:g} (linear)."),
         specs=lambda: {order: _slab_spec(order) for order in _SLAB_TOLERANCES}, check=_check_slab),
+    SelfTestCase(
+        name='magnetic_ac_3d_anisotropic_slab',
+        label='Magnetic fields AC 3D: skin effect in a slab of anisotropic conductivity',
+        description=('The magnetic_ac_3d_slab_skin_effect layout (quadratic) with sigma_dc_xx '
+                     f"{_ANISOTROPIC_SIGMA['x']:g}, sigma_dc_yy {_ANISOTROPIC_SIGMA['y']:g}, sigma_dc_zz "
+                     f"{_ANISOTROPIC_SIGMA['z']:g} S/m (skin depths 4.18, 2.09, 8.36 mm) in the slab. field_x: H_x on "
+                     'z_lo / z_hi, perfect magnetic conductor on the x faces, insulation on the y faces (eddy current '
+                     'along y); field_y: H_y, the x and y faces swapped (eddy current along x). J_z = 0 in both, so '
+                     'each run is the 1D phasor solution of the one component along its current: eddy_loss against '
+                     'H0^2 Re(k tanh(k d / 2)) / sigma x the cross-section and the B_abs probe at the slab centre '
+                     'against mu0 H0 / |cosh(k d / 2)|, k = (1 + j) / delta(sigma_yy) resp. delta(sigma_xx); relative '
+                     f'tolerance {_ANISOTROPIC_TOLERANCE:g} (measured <= 3e-6). The three 1D losses differ by >= '
+                     '2.7x, so any permutation of the tensor components (or one component read for all) fails the '
+                     'loss of at least one run by far.'),
+        specs=_anisotropic_slab_runs, check=_check_anisotropic_slab),
     SelfTestCase(
         name='magnetic_ac_3d_displacement_slab',
         label='Magnetic fields AC 3D: displacement current in a lossy-dielectric slab',

@@ -18,8 +18,9 @@ from ..core.fv_diffusion import BCSide, restore_solve_record, solve_record
 from ..core.memory_estimate import (CAPACITY_REFRESH_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                     INT32_BYTES, REASSEMBLY_PHASE, MemoryEstimate, combine, host_real_lu_bytes,
                                     solver_item, solver_items)
+from ..core.model_check import model_check_of
 from ..core.monitors import FieldProbe
-from ..core.solver_base import PhysicsSolver
+from ..core.solver_base import ONE_LONG_STEP, PhysicsSolver
 from .assembly import (SplitCoefficient, _element_groups, _lagrange_at, _weights, assemble_edge_load,
                        assemble_edge_mass, assemble_load, assemble_mass, assemble_stiffness, element_basis_integrals,
                        element_gradient_integrals, pattern_sum, scatter_local, stiffness_degree)
@@ -1454,6 +1455,7 @@ class FEMDiffusionPhysicsCommon(PhysicsSolver):
 
     coordinate_grids = ('cartesian',)
     conformal_locator = None     # moot on element meshes: the elements follow the drawn outlines / interfaces
+    long_step = ONE_LONG_STEP    # transient steps are implicit
     reference_value = 0.0
     slot_names = ()              # inject_source names (per element, like every state field)
     _probe_field = 'u'
@@ -1579,7 +1581,8 @@ class FEMDiffusionPhysicsCommon(PhysicsSolver):
         element_nodes = mesh.triangles if mesh.points.shape[1] == 2 else mesh.tets
         mapping = infinite_element_map(mesh.points, element_nodes, window, self.element_mask(mask) & window, kind,
                                        center, axis=axis, pole_distance=float(pole_distance),
-                                       axisymmetric=self.axisymmetric, label=f'{system.label()} infinite elements')
+                                       axisymmetric=self.axisymmetric, label=f'{system.label()} infinite elements',
+                                       model_check=model_check_of(self.domain))
         for face in mapping.layer_faces:
             self._check_layer_face(face, self.bcs[face])
         system.set_infinite_elements(mapping)

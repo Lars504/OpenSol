@@ -12,19 +12,20 @@ import numpy as np
 
 from ...core.backend import array_module_of, host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, FACES
+from ...core.model_check import model_check_of
 from .lattice import (FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL, MAGIC_LAMBDA, N_DIRECTIONS,
                       velocity_check)
 from .lattice_models import N_POROUS_VALUES_2D, model_step_kernel
 from .rans3d import KE_MODE_INITIALIZE, KE_MODE_MIXING, KE_MODE_TRANSPORT, N_KE_PARAMS, ke_params, ke_update
 from .solver import (_AXIS_FACES, GRAPH_STEPS, MACH_LIMIT, MACH_WARNING, MIN_TAU_OFFSET, STORE_LATTICE,
-                     TAU_OFFSET_WARNING, FluidPhysics)
+                     TAU_OFFSET_WARNING, FluidPhysics, refuse_mach)
 from .solver3d import (KARMAN_CONSTANT, N_MODEL_PARAMS, TAU_CEILING, TURBULENCE_MODELS, VISCOSITY_MODELS,
                        FluidPhysics3D)
 
 # DIRECTION tables of the wall points (lattice.DIRECTION_X / _Y order)
 _LINK_X = (0, 1, 0, -1, 0, 1, -1, -1, 1)
 _LINK_Y = (0, 0, 1, 0, -1, 1, 1, -1, -1)
-POROUS_PRESSURE_ROWS = 2   # porous cells this close to a pressure face are refused (the face rule's neighbour velocity)
+POROUS_PRESSURE_ROWS = 2   # porous cells this close to a pressure face are refused (_check_porous_faces)
 
 
 class FluidModelPhysics(FluidPhysics):
@@ -226,7 +227,7 @@ class FluidModelPhysics(FluidPhysics):
 
     def _check_one_fluid(self):
         """A viscosity model or k-epsilon needs one fluid material (uniform viscosity and density: the model constants
-        are scalars); sets _fluid_density. Carreau needs viscosity_infinity below the material viscosity mu0."""
+        are scalars); sets _fluid_density, and checks Carreau's mu_inf."""
         xp = self.xp
         density = self._mass_density
         rho_min, rho_max = (float(value) for value in to_host(xp.stack([
@@ -237,11 +238,8 @@ class FluidModelPhysics(FluidPhysics):
                              f'density), got several kinematic viscosities or density {rho_min:.4g} .. {rho_max:.4g} '
                              'kg/m^3')
         self._fluid_density = rho_max
-        mu0 = self._uniform_viscosity * rho_max
-        if self.viscosity_model == 'carreau' and not self.viscosity_infinity < mu0:
-            raise ValueError(f"laminar flow '{self.name}': carreau viscosity_infinity "
-                             f'{self.viscosity_infinity:.4g} Pa s must lie below the zero-shear viscosity mu0 = the '
-                             f'material viscosity {mu0:.4g} Pa s')
+        if self.viscosity_model == 'carreau':
+            FluidPhysics3D._check_carreau(self, self._uniform_viscosity * rho_max, 'laminar flow')
 
     def _refresh_mixing_length(self):
         """Per-cell l^2 [cells^2] of the mixing length: l = kappa d (capped at mixing_length_max), d the distance from
@@ -403,9 +401,9 @@ class FluidModelPhysics(FluidPhysics):
                 self._uploaded_face_kinds = step_kinds
 
     def _check_porous_faces(self):
-        """Porous cells (finite K or eps < 1) within POROUS_PRESSURE_ROWS of a pressure face are an error: the face
-        rule's TRT shear term rebuilds the neighbours' velocity as m - G / 2 (lattice.neighbour_velocity), not the
-        Guo-Zhao u (one host read per face refresh)."""
+        """Porous cells (finite K or eps < 1) within POROUS_PRESSURE_ROWS of a pressure face are refused (model_check):
+        the face rule's TRT shear term rebuilds the neighbours' velocity as m - G / 2 (lattice.neighbour_velocity), not
+        the Guo-Zhao u (one host read per face refresh)."""
         faces = [face for face in FACES if self.faces[face].kind == FACE_PRESSURE]
         if not faces:
             return
@@ -417,9 +415,13 @@ class FluidModelPhysics(FluidPhysics):
         counts = [int(value) for value in to_host(xp.stack([edges[face].sum() for face in faces]))]
         touching = [face for face, count in zip(faces, counts) if count]
         if touching:
-            raise ValueError(f"laminar flow '{self.name}': porous medium within {rows} cells of the pressure face(s) "
-                             f"{', '.join(touching)}: the pressure rule needs plain fluid there; leave a gap of open "
-                             'fluid, or drive the flow by a body force / velocity inlet')
+            model_check_of(self.domain).refuse(
+                f"laminar flow '{self.name}': porous medium within {rows} cells of the pressure face(s) "
+                f"{', '.join(touching)}: the pressure rule needs plain fluid there; leave a gap of open fluid, or "
+                'drive the flow by a body force / velocity inlet',
+                'the pressure rule takes the velocity gradient beside those faces without the porous drag: pressure '
+                'and velocity are off in the first cells there (the more, the lower the permeability), and with them '
+                'the flow rate the pressure drives', key=(self.name, 'porous pressure face'))
 
     def _check_wall_function_faces(self):
         """k_epsilon: stationary wall faces only (the wall function takes the cell velocity relative to a wall at
@@ -542,10 +544,8 @@ class FluidModelPhysics(FluidPhysics):
         mach = math.sqrt(3.0) * peak
         self.peak_mach = max(self.peak_mach, mach)
         if mach > MACH_LIMIT:
-            raise RuntimeError(f"laminar flow '{self.name}': lattice Mach number {mach:.3g} > {MACH_LIMIT:g} (the "
-                               'lattice-Boltzmann equilibrium fails); lower relaxation_time, refine the mesh or lower '
-                               'the driving velocity / pressure / force')
-        if mach > MACH_WARNING and not self._mach_warned:
+            refuse_mach(self, f"laminar flow '{self.name}'", mach)
+        elif mach > MACH_WARNING and not self._mach_warned:
             self._mach_warned = True
             self.runtime_warnings.append(f'lattice Mach number {mach:.3g} > {MACH_WARNING:g}: compressibility errors '
                                          'grow as Ma^2; lower relaxation_time or refine the mesh')

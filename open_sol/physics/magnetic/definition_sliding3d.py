@@ -7,7 +7,7 @@ import math
 
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
-from ...model.definition_helpers import enabled_feature_entities
+from ...model.definition_helpers import build_refusal_issues, enabled_feature_entities
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .definition_transient import load_torque_function, load_torque_issues
 
@@ -58,7 +58,9 @@ _DESCRIPTION = (
     'cylinder centred there whose radius is a ring of that mesh (the build checks the surface); the rotor is '
     'step-locked: it turns a whole '
     'number of segments per time step (speed x time_step a multiple of 60 / segments rpm s, initial_angle a multiple '
-    'of 360 / segments deg; every step a whole time_step). At each position the rotor-side surface edges are tied to '
+    'of 360 / segments deg; every step a whole time_step); otherwise refused, or with the solver setting model_check '
+    "'warning' the field takes the mesh position nearest the angle at each step end (torque and induced voltage then "
+    "ripple with that rounding). At each position the rotor-side surface edges are tied to "
     'the stator edges they lie on (a permutation of the edge dofs with orientation signs; a periodic / antiperiodic '
     'sector about the same axis wraps them with its sign): the rotor stiffness is assembled once, a linear model keeps '
     'one factorisation per distinct position (cache_factors; period / gcd(segments per step, period) positions, the '
@@ -126,8 +128,8 @@ def _whole(value) -> bool:
 
 def _validate_sliding(vctx, physics_spec, feature_spec, values):
     """Errors: quadratic elements, a second sliding interface, the refused features, a prescribed rotor that is not
-    step-locked (literal values), an initial angle off the mesh positions, a dynamic rotor's load_torque, mirror planes
-    containing the axis, a moving_conductor sharing an object with the rotor."""
+    step-locked (literal values) or an initial angle off the mesh positions (both overridable), a dynamic
+    rotor's load_torque, mirror planes containing the axis, a moving_conductor sharing an object with the rotor."""
     path = feature_path(physics_spec, feature_spec)
     settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
     issues = []
@@ -149,12 +151,13 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
     if segments and segments >= 3:
         if (not dynamic and speed is not None and time_step is not None
                 and not _whole(speed * time_step * segments / 60.0)):
-            issues.append(Issue('error', path, f'the rotor turns {speed * time_step * segments / 60.0:.6g} segments '
-                                               f'per time step: choose speed x time_step a multiple of '
-                                               f'{60.0 / segments:.6g} rpm s (step-locked positions)'))
+            issues.extend(build_refusal_issues(
+                vctx.spec, path, f'the rotor turns {speed * time_step * segments / 60.0:.6g} segments per time step: '
+                                 f'choose speed x time_step a multiple of {60.0 / segments:.6g} rpm s (step-locked '
+                                 'positions)'))
         if angle is not None and not _whole(angle * segments / 360.0):
-            issues.append(Issue('error', path, f'initial_angle must be a multiple of 360 / {int(segments)} = '
-                                               f'{360.0 / segments:.6g} deg'))
+            issues.extend(build_refusal_issues(vctx.spec, path, f'initial_angle must be a multiple of 360 / '
+                                                                f'{int(segments)} = {360.0 / segments:.6g} deg'))
     axis = values.get('axis', 'z')
     issues.extend(_mesh_issues(vctx, path, values, segments, axis))
     tilted = sorted(face for face in mirror_faces(vctx.spec, physics_spec.name) if face[0] != axis)
@@ -210,7 +213,7 @@ def _mesh_issues(vctx, path, values, segments, axis) -> list:
 def sliding_positions(physics_spec) -> tuple:
     """(enabled sliding feature or None, distinct rotor positions a run visits, cache_factors): the positions of the
     full model's period N (a sector has fewer: an upper figure) at the literal speed and time_step, N when not
-    literal or for a dynamic rotor."""
+    literal, off the step lock or for a dynamic rotor."""
     feature = next((feature for feature in physics_spec.features
                     if feature.enabled and feature.type == SLIDING_FEATURE), None)
     if feature is None:
@@ -222,8 +225,9 @@ def sliding_positions(physics_spec) -> tuple:
     speed, time_step = _number(params.get('speed', 0.0)), _number(settings.get('time_step', 1e-4))
     distinct = segments
     if speed is not None and time_step is not None and params.get('motion', 'prescribed') != 'dynamic':
-        per_step = abs(int(round(speed * time_step * segments / 60.0)))
-        distinct = segments // math.gcd(per_step % segments, segments)
+        per_step = speed * time_step * segments / 60.0
+        if _whole(per_step):   # (off the step lock, overridden: any position)
+            distinct = segments // math.gcd(abs(int(round(per_step))) % segments, segments)
     return feature, distinct, bool(params.get('cache_factors', True))
 
 

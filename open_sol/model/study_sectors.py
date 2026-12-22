@@ -311,7 +311,8 @@ def _combined_source_value(spec, session, derived_spec, combined_results, earlie
             result = derived_curve_result(spec.derived_curve(derived_spec.source), fetch, session.parameters)
         else:
             result = fetch(derived_spec.source)
-        return float(result_value(result, derived_spec, {**earlier, **session.parameters}))
+        return float(result_value(result, derived_spec, {**earlier, **session.parameters},
+                                  session.derived_warning(derived_spec.name)))
     except Exception:   # any failure of user input -> NaN (reported with the uncombined values)
         return math.nan
 

@@ -6,7 +6,8 @@ from ...core.memory_estimate import FLOAT32_BYTES, MemoryEstimate, window_cell_c
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import plain_number, resolved_stepper_precision
 from ...model.schema import FeatureType, Issue, Param, feature_path
-from .phase_field import MAX_MOBILITY, MIN_INTERFACE_WIDTH, N_PHASE_DERIVATIVES
+from .phase_field import (INTERFACE_WIDTH_CONSEQUENCE, MAX_INTERFACE_WIDTH, MAX_MOBILITY, MIN_INTERFACE_WIDTH,
+                          N_PHASE_DERIVATIVES, THINNEST_INTERFACE)
 from .solver_phase import MULTIPHASE_MODELS
 
 _PHASE_TEXT = " Ignored unless multiphase is 'phase_field'."
@@ -38,7 +39,8 @@ PHASE_FIELD_SETTINGS = (
           tip='Surface tension between the two fluids (water / air 0.072 N/m, water / oil ~0.03 N/m).',
           help='sigma per unit z length: the Laplace jump sigma / R across a 2D drop (a cylinder) of radius R.'
                + _PHASE_TEXT),
-    Param('interface_width', 'float', 4.0, label='Interface width', unit='cells', min=MIN_INTERFACE_WIDTH, max=10.0,
+    Param('interface_width', 'float', 4.0, label='Interface width', unit='cells', min=THINNEST_INTERFACE,
+          soft_min=MIN_INTERFACE_WIDTH, soft_max=MAX_INTERFACE_WIDTH, soft_consequence=INTERFACE_WIDTH_CONSEQUENCE,
           tip='Thickness of the smeared interface in cells; 3 to 5 is usual (thinner is sharper but less smooth).',
           help='W of the tanh profile phi = (1 + tanh(2 xi / W)) / 2 [cells]. Drops need radii >> W (errors ~ (W / '
                'R)^2).' + _PHASE_TEXT),

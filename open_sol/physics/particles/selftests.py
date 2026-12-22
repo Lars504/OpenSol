@@ -2,7 +2,9 @@
 quarter-period end point, energy to round-off), electrons accelerated between plates (final energy e V, relativistic
 transit time, the collector's count), the relativistic E x B cycloid over one period (cusp at rest, drift distance),
 the same gyration about the axis of an axisymmetric model and the cycloid on tetrahedra; uniform fields from
-electrostatics / magnetostatics(_3d) runs; specs built fresh, no physics imports. Registered by definition.register."""
+electrostatics / magnetostatics(_3d) runs; straight beams at walls (a specular circular cavity, an absorbing slab and
+the dwell time under adaptive steps, the max_steps warning). Specs built fresh, no physics imports. Registered by
+definition.register."""
 import math
 
 from ...core.constants import C0, ELECTRON_MASS, ELEMENTARY_CHARGE, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -74,9 +76,9 @@ def _point_release(point, energy, vector):
                                                           'dir_z': vector[2]})
 
 
-def _particles(name, electric, magnetic, features, max_time, step, geometry='planar'):
+def _particles(name, electric, magnetic, features, max_time, step, geometry='planar', **extra):
     settings = {'electric_field_physics': electric, 'magnetic_field_physics': magnetic, 'max_time': max_time,
-                'time_step': step, 'max_steps': 100_000}
+                'time_step': step, 'max_steps': 100_000, **extra}
     if geometry != 'planar':
         settings['geometry'] = geometry
     return PhysicsSpec(name, TYPE_NAME, settings=settings, features=features)
@@ -205,6 +207,99 @@ def _check(results_by_name):
     return scaled_worst_result(errors, tolerances, values=details)
 
 
+# ---- charged_particle_tracing_walls ----
+# straight beams (1 mV across the window: a relative energy change of 1e-7) on P2 triangles of 2 mm, chord angle
+# 2 mm / (2 R) = 7 deg on the cavity
+_BEAM_WINDOW = (40.0 * _MM, 20.0 * _MM)
+_BEAM_CELL = 2.0 * _MM
+_BEAM_VOLTAGE = 1e-3            # V
+_CAVITY = (10.0 * _MM, 10.0 * _MM, 8.0 * _MM)   # centre, radius R of the hole in the block x < 20 mm
+_GRAZING = math.radians(15.0)   # angle to the wall, kept by a circle: hits 2 R sin apart, each turned by 2 x 15 deg
+_REFLECTIONS = 12               # 12 x 30 deg: back at the start
+_CAVITY_STEPS = 200             # Boris steps of the round trip
+_SLAB = (26.0 * _MM, 33.0 * _MM)             # x of the slab (y 5 .. 15 mm)
+_BEAM_START = (21.0 * _MM, 9.7 * _MM)
+_BEAM_PATH = 16.0 * _MM         # = the first adaptive step asked for: its stages (1/5, 3/10, 4/5, 8/9, 1) miss the slab
+_BEAM_CURRENT = 1e-3            # A/m
+_CUT_STEPS = 5
+_CAVITY_TOLERANCE = 1e-2        # end point / R: the normals of the P2 edges are good to 1e-4 rad (1e-4 .. 2e-3 here;
+#                                 chord normals 0.09 and more, or fewer hits)
+_SLAB_TOLERANCE = 1e-6          # hit point / path, float64 straight line
+_TOTAL_DWELL_TOLERANCE = 1e-4   # whole charge of the cavity beam (float32 densities); half a step lost per bounce: 0.03
+_DWELL_TOLERANCE = 0.2          # a step's time is booked on its first element: a quarter element at either slab face
+
+
+def _beam_speed():
+    u, _, _ = _gyration()
+    return u / math.sqrt(1.0 + (u / C0) ** 2)
+
+
+def _walls_spec():
+    """cavity (Boris, specular circle), beam (adaptive, onto the absorbing slab), through (adaptive, the slab free) and
+    cut (Boris, max_steps short of max_time)."""
+    cx, cy, radius = _CAVITY
+    period = _REFLECTIONS * 2.0 * radius * math.sin(_GRAZING) / _beam_speed()
+    flight = _BEAM_PATH / _beam_speed()
+
+    def beam(point='p_beam'):
+        release = _point_release(point, _ENERGY, (1, 0, 0))
+        release.params['current'] = _BEAM_CURRENT
+        return release
+
+    return ModelSpec(
+        title='Self-test: charged particles at walls (planar triangles)',
+        domain=DomainSpec(size_x=_BEAM_WINDOW[0], size_y=_BEAM_WINDOW[1]),
+        geometry=[GeometrySpec('block', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': 2.0 * cx,
+                                                      'y1': _BEAM_WINDOW[1]}),
+                  GeometrySpec('hole', 'circle', {'cx': cx, 'cy': cy, 'r': radius}),
+                  GeometrySpec('shell', 'difference', {'base': 'block', 'subtract': ['hole']}),
+                  GeometrySpec('slab', 'rectangle', {'x0': _SLAB[0], 'y0': 5.0 * _MM, 'x1': _SLAB[1],
+                                                     'y1': 15.0 * _MM}),
+                  GeometrySpec('p_cavity', 'point', {'x': cx, 'y': cy - radius * math.cos(_GRAZING)}),
+                  GeometrySpec('p_beam', 'point', {'x': _BEAM_START[0], 'y': _BEAM_START[1]})],
+        physics=[PhysicsSpec(_ELECTROSTATICS, _ELECTROSTATICS, features=[
+                     FeatureSpec('low', 'voltage', ['x_lo'], {'voltage': 0.0}),
+                     FeatureSpec('high', 'voltage', ['x_hi'], {'voltage': _BEAM_VOLTAGE})]),
+                 _particles('cavity', _ELECTROSTATICS, None, [
+                     beam('p_cavity'),
+                     FeatureSpec('mirror', 'particle_obstacle', ['shell'], {'interaction': 'specular'})],
+                     period, period / _CAVITY_STEPS),
+                 _particles('beam', _ELECTROSTATICS, None, [
+                     beam(), FeatureSpec('target', 'particle_obstacle', ['slab'], {'interaction': 'stop'})],
+                     flight, flight, integrator='adaptive'),
+                 _particles('through', _ELECTROSTATICS, None, [beam()], flight, flight, integrator='adaptive'),
+                 _particles('cut', _ELECTROSTATICS, None, [beam()], flight, flight / 50.0, max_steps=_CUT_STEPS)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BEAM_CELL)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[DerivedValueSpec('slab_charge', 'through_space_charge', ['slab'], 'integral'),
+                        DerivedValueSpec('cavity_charge', 'cavity_space_charge', [], 'integral')])
+
+
+def _check_walls(results_by_name):
+    """Each quantity against its closed form over its tolerance (constants above); error = the worst ratio."""
+    results = results_by_name['walls']
+    cx, cy, radius = _CAVITY
+    hits = _columns(results.result('cavity', 'mirror'))
+    round_trip = _columns(results.result('cavity', 'beam'))
+    start = (cx, cy - radius * math.cos(_GRAZING))
+    beam = _columns(results.result('beam', 'beam'))
+    charge = -_BEAM_CURRENT * (_SLAB[1] - _SLAB[0]) / _beam_speed()   # I x the time in the slab (electrons)
+    cavity_charge = -_BEAM_CURRENT * _REFLECTIONS * 2.0 * radius * math.sin(_GRAZING) / _beam_speed()   # I x the time
+    warned = any(f'cut at max_steps {_CUT_STEPS}' in str(text) for text in results.summary()['warnings'])
+    errors = {
+        'cavity_hits': abs(len(hits['time']) - _REFLECTIONS),
+        'cavity_end': math.hypot(round_trip['end_x'][0] - start[0], round_trip['end_y'][0] - start[1]) / radius,
+        'beam_wall': float(beam['wall'][0] != 'target'),
+        'beam_end': abs(beam['end_x'][0] - _SLAB[0]) / _BEAM_PATH,
+        'slab_charge': abs(results.summary()['derived']['slab_charge'] / charge - 1.0),
+        'cavity_charge': abs(results.summary()['derived']['cavity_charge'] / cavity_charge - 1.0),
+        'max_steps_warning': float(not warned)}
+    tolerances = {'cavity_hits': 0.5, 'cavity_end': _CAVITY_TOLERANCE, 'beam_wall': 0.5, 'beam_end': _SLAB_TOLERANCE,
+                  'slab_charge': _DWELL_TOLERANCE, 'cavity_charge': _TOTAL_DWELL_TOLERANCE, 'max_steps_warning': 0.5}
+    return scaled_worst_result(errors, tolerances, hits=len(hits['time']), expected_slab_charge=charge)
+
+
 PARTICLE_SELFTEST_CASES = (
     SelfTestCase(
         name='charged_particle_tracing_uniform_fields',
@@ -229,4 +324,20 @@ PARTICLE_SELFTEST_CASES = (
                        'tetrahedra': _tetrahedra_spec()},
         check=_check,
         variants=(SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('planar',)),)),
+    SelfTestCase(
+        name='charged_particle_tracing_walls',
+        label='Charged particle tracing: curved mirror, obstacle and dwell time of adaptive steps',
+        description=(f'{_ENERGY:g} eV electrons on straight paths, P2 triangles of {_BEAM_CELL / _MM:g} mm (cpu). '
+                     f'cavity (Boris): inside a specular circle R = {_CAVITY[2] / _MM:g} mm at '
+                     f'{math.degrees(_GRAZING):g} deg to the wall the angle is kept, so {_REFLECTIONS} reflections, '
+                     f'each turning the path by {2.0 * math.degrees(_GRAZING):g} deg, lead back to the start '
+                     f'({_CAVITY_TOLERANCE:g} R, from the P2 edges), and the space_charge integral = current x flight '
+                     f'time ({_TOTAL_DWELL_TOLERANCE:g}: no time lost at the bounces). beam (adaptive, first step '
+                     f'{_BEAM_PATH / _MM:g} mm long): absorbed by the front face of a '
+                     f'{(_SLAB[1] - _SLAB[0]) / _MM:g} mm slab ({_SLAB_TOLERANCE:g} of the path). through (the same '
+                     'without the slab as an obstacle): the space_charge integral over the slab = current x thickness '
+                     f'/ speed ({_DWELL_TOLERANCE:g} relative: a step is booked on its first element). cut: '
+                     f'max_steps {_CUT_STEPS} of 50 raises the warning. error = the worst deviation over its '
+                     'tolerance.'),
+        specs=lambda: {'walls': _walls_spec()}, check=_check_walls),
 )

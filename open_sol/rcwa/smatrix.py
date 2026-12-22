@@ -66,9 +66,14 @@ def block_matrix(b00, b01, b10, b11):
     return dense
 
 
-def uniform_modes(kx, ky, eps, where) -> Modes:
-    """Modes of a uniform isotropic medium (solver-convention permittivity) for normalised kx, ky (b, nh)."""
-    kz = forward_root(eps - kx * kx - ky * ky)
+def uniform_modes(kx, ky, eps, where, outgoing=False) -> Modes:
+    """Modes of a uniform isotropic medium (solver-convention permittivity) for normalised kx, ky (b, nh). A layer's
+    result does not depend on the sign of k_z; outgoing (a substrate that may have gain): Re k_z > 0 where the lossless
+    order propagates, so a wave in a gain medium leaves the stack and grows."""
+    squared = eps - kx * kx - ky * ky
+    kz = forward_root(squared)
+    if outgoing:
+        kz = np.where((np.real(squared) > 0.0) & (kz.real < 0.0), -kz, kz)
     _check_grazing(kz, where)
     v, v_inverse = uniform_blocks(kx, ky, eps, kz)
     return Modes(w=None, w_inverse=None, v=block_matrix(*v), v_inverse=block_matrix(*v_inverse),

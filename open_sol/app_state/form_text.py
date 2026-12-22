@@ -7,11 +7,12 @@ import numbers
 from dataclasses import replace
 
 from ..core.constants import FACE_LABELS, FACE_LABELS_3D, FACES, FACES_3D
+from ..core.model_check import ERROR as MODEL_CHECK_ERROR, refusal_text
 from ..model.analytic import split_curve_input
 from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier, referenced_names
 from ..model.geometry import (GEOMETRY_KINDS, boundary_entities, domain_entities, interface_entities, line_entities,
                               point_entities)
-from ..model.schema import check_value
+from ..model.schema import check_value, model_check_level, soft_range_problem
 
 NO_VALUE = '–'                   # text of a missing / non-finite number
 SELECTION_KIND_LABELS = (('domain', 'Domain'), ('boundary', 'Boundary'), ('point', 'Point'), ('line', 'Line'),
@@ -224,6 +225,12 @@ def param_tooltip(param):
         paragraphs.append('Can be an expression of position x and y.')
     elif param.kind == 'float' and param.time_dependent:
         paragraphs.append('Can be an expression of time t, for example a value that switches on or oscillates.')
+    if param.has_soft_range:
+        bounds = [f'{sign} {display_number(bound)}' for sign, bound in (('at least', param.soft_min),
+                                                                        ('at most', param.soft_max))
+                  if bound is not None]
+        paragraphs.append(f"Should be {' and '.join(bounds)}; a value beyond that runs only with 'Override model "
+                          "checks' (Solvers).")
     return '\n\n'.join(paragraph for paragraph in paragraphs if paragraph)
 
 
@@ -283,18 +290,27 @@ class FormContext:
         return f"depends on parameter '{min(failed)}', which has an error" if failed else None
 
     def problem(self, param, raw, allowed_names=None):
-        """check_value's problem of raw (a failed referenced parameter named instead), else None; allowed_names None =
-        allowed_names(param)."""
+        """check_value's problem of raw (a failed referenced parameter named instead), else the refusal of a value
+        outside param's soft range unless the model overrides it (then readback marks it), else None; allowed_names
+        None = allowed_names(param)."""
         problem = check_value(param, raw, self.parameters,
                               self.allowed_names(param) if allowed_names is None else allowed_names,
                               functions=self.functions if param.kind == 'expression' else None)
         if problem is None:
-            return None
+            soft = soft_range_problem(param, raw, self.parameters)
+            if soft is None or model_check_level(self.document.spec) != MODEL_CHECK_ERROR:
+                return None
+            return refusal_text(MODEL_CHECK_ERROR, soft, param.soft_consequence)
         return self.failed_parameter_problem(raw) or problem
 
     def readback(self, param, raw):
-        """readback_text of raw over the evaluated parameters."""
-        return readback_text(param, raw, self.parameters)
+        """readback_text of raw over the evaluated parameters, with the soft bound it leaves (soft_mark)."""
+        return f'{readback_text(param, raw, self.parameters)} {self.soft_mark(param, raw)}'.strip()
+
+    def soft_mark(self, param, raw):
+        """'(should be >= 0)' of a value (or an item of a list / table) outside param's soft range, else ''."""
+        soft = soft_range_problem(param, raw, self.parameters)
+        return '' if soft is None else f"({soft.partition(',')[0]})"
 
     def allowed_names(self, param):
         """Names beyond parameters (and x, y) that check_value accepts for `param`."""

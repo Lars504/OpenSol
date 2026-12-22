@@ -20,9 +20,10 @@ helpers are shared with the magnetic thin layers. Host numpy, scipy inside funct
 #     stay shared: the jump is forced to 0 at the end (conforming; the error stays in the end elements);
 #   * junctions (three or more films at a node / edge): one dof per side, each facet couples its own two sides
 #     (`junctions=False` refuses them: the magnetic sheet two-port holds two sides only).
-#   Elements outside the set never join two sides and keep the original entities (a PML ring reads one side). A
-#   physics passes the elements that carry its unknown (potential: conducting ones), so a film ending on an insulator
-#   is split up to its end.
+#   Elements outside the set never join two sides and keep the original entities (a PML ring reads one side), so a
+#   facet between the set and the rest takes its trace from the set's element (fem.dofs3d.member_side). A physics
+#   passes the elements that carry its unknown (potential: conducting ones), so a film ending on an insulator is split
+#   up to its end.
 # - Nedelec (split_nedelec_interface, family 'nedelec'): the entities are the mesh edges of the interface faces, grouped
 #   as above (a rim edge where the faces end inside the set stays shared: the tangential trace is continuous there,
 #   conforming), plus for degree 2 the faces' own two dofs (always two sides: the higher element takes the copy).
@@ -39,7 +40,8 @@ import numpy as np
 
 from .assembly import _to_csr, append_blocks
 from .dofs import _compress
-from .dofs3d import _face_edges, element_entities as _element_entities_3d, face_entities as _face_entities_3d
+from .dofs3d import (_face_edges, element_entities as _element_entities_3d, face_entities as _face_entities_3d,
+                     member_side)
 from .elements import edge_geometry
 from .quadrature import gauss_line
 
@@ -299,7 +301,7 @@ def split_dof_map(dofs, split):
 def split_dof_map_3d(dofs, split):
     """Full-mesh tetrahedron Lagrange (split_interface) or Nedelec (split_nedelec_interface) DofMap3D with the copies
     of `split` (None: `dofs` itself): n_dofs = n_entities + n_copies, originals keep their numbers, copy_origin set
-    (fem.dofs3d.DofMap3D); the side-1 elements' element_dofs name the copies."""
+    (fem.dofs3d.DofMap3D), split_elements the split set; the side-1 elements' element_dofs name the copies."""
     if split is None:
         return dofs
     _check_split(dofs, split)
@@ -307,7 +309,8 @@ def split_dof_map_3d(dofs, split):
         raise ValueError('split_dof_map_3d: the map is not the full-mesh map of the split')
     element_dofs = dofs.element_dofs.copy()
     element_dofs[split.incidence_elements, split.incidence_slots] = split.n_entities + split.incidence_copies
-    return replace(dofs, element_dofs=element_dofs, n_dofs=split.n_dofs, copy_origin=split.origin)
+    return replace(dofs, element_dofs=element_dofs, n_dofs=split.n_dofs, copy_origin=split.origin,
+                   split_elements=split.elements)
 
 
 def _check_split(dofs, split) -> None:
@@ -430,6 +433,12 @@ def facet_trace_dofs(dofs, facets, elements) -> np.ndarray:
     if (positions < 0).any():
         raise ValueError('facet_trace_dofs: an element is not in the map')
     return edge_local_dofs(dofs, dofs.element_dofs, facets, positions)
+
+
+def split_side_elements(split, mesh, facets) -> np.ndarray:
+    """(k,) int64 element beside each facet (2D edges, 3D faces) whose trace a one-sided term or reading on it takes
+    (facet_trace_dofs): member_side in the split set, on facets of no interface layer."""
+    return member_side(_facet_elements(mesh)[np.asarray(facets, dtype=np.int64)], split.elements)
 
 
 def facet_trace_weights(dofs, facets, coefficient=None, *, axisymmetric=False) -> np.ndarray:

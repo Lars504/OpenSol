@@ -66,6 +66,7 @@ from .circuit_mna import ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL, RELTOL, Circuit
 from .circuit_netlist import (BRANCH_KINDS, ELEMENT_KINDS, GROUND_NAMES, NONLINEAR_KINDS,  # noqa: F401 (re-exported)
                               Element, Netlist, parse_netlist)
 from .circuit_sources import SourceSpec, parse_source, parse_value  # noqa: F401 (re-exported)
+from .model_check import STRICT
 
 ANALYSES = ('stationary', 'harmonic', 'transient')
 # Element result columns (FieldCircuit.result_table)
@@ -150,11 +151,12 @@ class FieldCircuit:
     """An external circuit held by a field physics (its `circuit` attribute): a CircuitSystem of the netlist with the
     field devices (X elements) as V = Z I + V0 of the field's Schur complement. Stationary (solve_stationary), harmonic
     (solve_harmonic, the physics' omega) or transient (solve_transient, then commit() / discard()); module header:
-    protocols. Keyword options go to CircuitSystem (reltol, vntol, abstol, gmin, event_fraction)."""
+    protocols. model_check: parse_netlist's. Keyword options go to CircuitSystem (reltol, vntol, abstol, gmin,
+    event_fraction)."""
 
-    def __init__(self, netlist_text, label='external_circuit', **options):
+    def __init__(self, netlist_text, label='external_circuit', model_check=STRICT, **options):
         self.label = label
-        self.netlist = parse_netlist(netlist_text, label)
+        self.netlist = parse_netlist(netlist_text, label, model_check)
         self.system = CircuitSystem(self.netlist, label, **options)
         self._device_names = frozenset(element.device for element in self.netlist.devices)
         self._n_ports = len(self.system.port_names)

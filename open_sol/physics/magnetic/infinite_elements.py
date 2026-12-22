@@ -38,14 +38,20 @@ _DESCRIPTION = (
     "z separately (a cylinder shell and its end caps), 3D radial about the line through the centre along `axis` plus "
     "the end caps along it; 'spherical': 3D radial about the centre, axisymmetric radial in the (r, z) plane about a "
     'centre on the axis (center_x = 0; planar 2D: an error). The inner surface of a radial layer must be a circle / '
-    'sphere about the centre (checked at build). Elements beyond the outer surface (the corners of a ring inscribed in '
+    'sphere about the centre (else refused at build, overridable by model_check). Elements beyond the outer surface '
+    '(the corners of a ring inscribed in '
     'the window) are held at the far-field value 0. Weak forms: the mapped Jacobian F enters the element assembly '
     "(2D: B' = F B / det F, dV' = det F dV, axisymmetric the A / r term at the mapped radius; 3D: mu det F F^-1 F^-T) at "
-    'a rule 2 degrees higher; the layer must be air (mu_dc = 1, no remanence, saturation, current, conductor, ideal '
-    'iron or held potential there: build error). With external_field the field is applied at infinity: the unknown is '
-    'the total potential in the modelled region and the reduced one (total minus the applied A = B_x (y - c_y) - B_y '
-    '(x - c_x) / axisymmetric B_y r / 2 / 3D phi_m = -B . (x - c) / mu0, c = the centre) in the layer, coupled by a '
-    'load on the dofs next to the inner surface; a magnetic insulation face the layer does not reach then holds the '
+    'a rule 2 degrees higher; the layer must be air (mu_dc = 1, up to 1e-3 off it a warning, no remanence, saturation, '
+    'current, conductor, ideal iron or held potential there: build error; '
+    "solver_defaults.model_check 'warning' runs another mu_dc (in the static and AC types) and, in magnetic_fields_ac "
+    'on triangles, a sigma_dc there as an unbounded exterior of that medium, not beside external_field; '
+    'magnetic_fields_transient ignores both there). With external_field the field is applied at '
+    'infinity: the unknown is the total potential in the modelled region and the reduced one (total minus the '
+    'applied A = B_x (y - c_y) - B_y (x - c_x) / axisymmetric B_y r / 2 / 3D phi_m = -B . (x - c) / mu0, c = the '
+    'centre) in the '
+    'layer, coupled by a load on the dofs next to the inner surface; a magnetic insulation face the layer does not '
+    'reach then holds the '
     'total applied potential, and a symmetry face (2D) or insulation face (3D) the layer does not reach must be crossed '
     'normally / passed tangentially by the applied field (build error; with this feature external_field may be combined '
     'with mirror planes). Totals: energy and losses include the layer (the exterior energy; with external_field the '
@@ -116,15 +122,19 @@ _NEDELEC_MAP = (
     "w)); slope 1 at the inner surface. 'cartesian' stretches each axis beyond the inner box (faces without a layer, "
     "e.g. mirror planes, are not stretched); 'cylindrical' radially about the line through the centre along `axis` "
     "plus the end caps; 'spherical' radially about the centre. The inner surface of a radial layer must be a sphere / "
-    'cylinder about the centre (checked at build). Weak form: in the layer A is the covariant pullback F^T A\' (F = '
+    'cylinder about the centre (else refused at build, overridable by model_check). Weak form: in the layer A is the '
+    'covariant pullback F^T A\' (F = '
     "dx'/dx; tangential traces, so the edge dofs, unchanged), the curl-curl term takes F^T nu F / det F and the mass "
     'terms (the gauge regularisation) det F F^-1 m F^-T, at a rule 2 degrees higher; the tangential dofs of the outer '
     'surface are held at 0 (the far field) and the elements beyond it (the corners of a shell inscribed in the window) '
-    'leave the solve. The layer is source-free lossless linear air: mu_dc = 1, no sigma_dc, coil (winding or its '
-    'opening), solid or moving conductor, saturating, hysteretic or magnet material there or beyond it, no applied-'
-    'field face on it (build errors; features sharing domain objects with the layer: validation errors), and window '
-    'faces on its outer surface stay magnetic insulation. Totals: the energy includes the layer (the exterior field '
-    "energy, from the layer's mapped curl matrix). Element fields: B in the layer is the pulled-back curl A = det F "
+    'leave the solve. The layer is source-free lossless linear air: mu_dc = 1 (up to 1e-3 off it a '
+    'warning; further off refused, overridable by model_check without an applied field), no sigma_dc '
+    '(never overridable here), coil (winding '
+    'or its opening), solid or moving conductor, saturating, '
+    'hysteretic or magnet material there or beyond it, no applied-field face on it (build errors; features '
+    'sharing domain objects with the layer: validation errors), and window faces on its outer surface stay magnetic '
+    "insulation. Totals: the energy includes the layer (the exterior field energy, from the layer's mapped curl "
+    "matrix). Element fields: B in the layer is the pulled-back curl A = det F "
     "F^-1 B' (equal to the field at the inner surface, not the physical field deeper in), w_mag and H read 0 there; "
     'probes placed in the layer read the pulled-back B. One per physics.')
 _AC_3D_DESCRIPTION = (
@@ -221,8 +231,9 @@ INFINITE_ELEMENTS_TRANSIENT_3D = infinite_elements_feature_type(
 # ---- magnetic_fields_transient (2D, P1 triangles) ----
 _TRANSIENT_2D_DESCRIPTION = (
     _DESCRIPTION + ' magnetic_fields_transient: the layer and the elements beyond it leave the time-stepped elements; '
-    'the layer adds only its constant mapped curl-curl matrix to the stiffness of every step (sigma_dc must be 0 in '
-    'it and beyond it: no eddy current, no mass term), so the step operators and their cache are unchanged otherwise. '
+    'the layer adds only its constant mapped curl-curl matrix to the stiffness of every step (no eddy '
+    'current, no mass term: sigma_dc != 0 in it or beyond it is refused by default, with solver_defaults.model_check '
+    "'warning' it is ignored there), so the step operators and their cache are unchanged otherwise. "
     'No coil, solid conductor, superconductor, laminated core, core_loss region, bh_loop point, bh_curve, '
     'Jiles-Atherton or magnet material there (build errors; features sharing domain objects with the layer: '
     'validation errors); a moving band must not touch it. Not beside periodic / sector conditions or thin layers, gaps '
@@ -293,13 +304,16 @@ _H_2D_DESCRIPTION = (
     "surface. 'cartesian' stretches each axis beyond the inner box (faces without a layer, e.g. mirror planes, are not"
     " stretched); 'cylindrical': planar radial about (center_x, center_y), axisymmetric r and z separately; "
     "'spherical' (axisymmetric only) radial in the (r, z) plane about a centre on the axis. The inner surface of a "
-    'radial layer must be a circle about the centre (checked at build). Weak form: in the layer H is the pullback F^T '
+    'radial layer must be a circle about the centre (else refused at build, overridable by model_check). Weak form: in '
+    'the layer H is the pullback F^T '
     "H' (the edge circulations unchanged), so its edge-element mass takes mu0 det F F^-1 F^-T and its curl term "
     "rho_air / det F (the 2D curl is a density; axisymmetric with r' / r), at a rule 2 degrees higher; the layer joins"
     ' the constant part of the step operator (the kept factor and its reuse are unchanged). The tangential field of '
     'the outer surface and every edge of the elements beyond it (the corners of a ring inscribed in the window) are '
     'held at 0; magnetic_insulation on a stretched window face is a build error. The layer is air (mu_dc = 1, sigma_dc'
-    ' = 0: only the air_resistivity), no superconductor, conductor, saturating material or probe in it or beyond it '
+    " = 0: only the air_resistivity; others are refused by default, with solver_defaults.model_check 'warning' both "
+    'are ignored and the layer stays air), no superconductor, conductor, saturating material or probe in it or beyond '
+    'it '
     '(build errors; features sharing domain objects with the layer: validation errors), no periodic / sector '
     'condition. Transport currents: the layer carries their field to infinity (no held line field); planar currents '
     'must sum to zero at every time (a go and a return conductor: a net 2D current has a logarithmically divergent '
@@ -379,13 +393,15 @@ _H_3D_DESCRIPTION = (
     "the layer thickness: the outer surface at infinity, the default); slope 1 at the inner surface. 'cartesian' "
     "stretches each axis beyond the inner box (faces without a layer, e.g. mirror planes, are not stretched); "
     "'cylindrical' radially about the line through the centre along `axis` plus the end caps; 'spherical' radially "
-    'about the centre. The inner surface of a radial layer must be a sphere / cylinder about the centre (checked at '
-    "build). Weak form: in the layer H is the covariant pullback F^T H' (the edge circulations unchanged) and J = curl "
+    'about the centre. The inner surface of a radial layer must be a sphere / cylinder about the centre (else refused '
+    "at build, overridable by model_check). Weak form: in the layer H is the covariant pullback F^T H' (the edge "
+    'circulations unchanged) and J = curl '
     "H the contravariant det F F^-1 J', so its edge-element mass takes mu0 det F F^-1 F^-T and its curl term rho_air "
     'F^T F / det F, at a rule 2 degrees higher; the layer joins the constant part of the step operator (the kept '
     'factor and its reuse are unchanged). The tangential field of the outer surface and every edge of the elements '
     'beyond it (the corners of a shell inscribed in the window) are held at 0; magnetic_insulation on a stretched '
-    'window face is a build error. The layer is air (mu_dc = 1, sigma_dc = 0: only the air_resistivity), no '
+    'window face is a build error. The layer is air (mu_dc = 1, sigma_dc = 0: only the air_resistivity; others are '
+    "refused by default, with solver_defaults.model_check 'warning' both are ignored and the layer stays air), no "
     'superconductor, saturating material or probe in it or beyond it (build errors; features sharing domain objects '
     'with the layer: validation errors); no conductor feature (a 3D transport conductor crosses the window, which the '
     'layer closes) and no periodic / sector condition beside it. With external_field the field is applied at '

@@ -14,6 +14,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   on `ctx.domain.grid_kind`. Rules both mesh kinds follow are module functions of `solver.py` (`_face_held_by`,
   `held_face_bc`, `ionic_medium`, `electrolyte_scalars`, `faces_touch_mirror`, `HELD_SCALAR_PREFIXES`): call them,
   never a copy.
+- eps_dc and its components come from `model.definition_helpers.static_permittivity_param` in every folder that declares
+  them (> 0, below 1 overridable). Below 1 nothing needs a refusal of its own, transient types included: C (eps_inf > 0)
+  is positive definite and the steps are implicit.
 - The material vocabulary always carries the `_dc` infix (sigma_dc, eps_dc), never the optical sigma_e / eps_r; the
   electrostatics charge field is `rho_free` (`rho` is heat's density, which would force qualified names). Heat ->
   currents feedback is a state-dependent `sigma_dc` expression of `heat_T` (a DynamicMaterialUpdate), not a coupling.
@@ -147,8 +150,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `drive_solve_text`.
 - Validation: drive rules in `drive_issues` (waveform / Stern / nonlinear electrolyte / periodic cuts errors, contact
   warnings by bounding boxes: element meshes refuse a shared node at build), matrix rules in `_validate_matrix`,
-  optimization refusals through `design_refusal` (reported at the design features). Self-test:
-  `selftests_terminals.py` (the three-electrode chain on cells, triangles, tetrahedra).
+  optimization refusals through `design_refusal` (reported at the design features). Self-tests:
+  `selftests_terminals.py` (the three-electrode chain on cells, triangles, tetrahedra; `potential_matrix_reciprocity`:
+  three unequal conductors on P2 triangles, C, G and Y against runs driving one conductor at a time).
 
 ## Forces (`forces.py`, the shared force_calculation of `model.definition_force`)
 - electrostatics (every mesh kind), electric_currents_ac and electric_currents_transient (per step, a ForceSeries
@@ -160,7 +164,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   ferroelectric P + the Debye / Lorentz pole polarisations `TransientPoles.polarisation_terms`, the D of its charge
   balance), both times the thickness in planar 2D (whole-device totals like its terminal currents). The stress is
   taken beside the body (core sub file "Forces"), so held electrodes (E = D = 0) need no special case. Refused
-  beside an electrolyte (osmotic pressure missing) and on a moving mesh (the surface is the reference mesh's; ALE has
+  in a model with an electrolyte (osmotic pressure missing; with model_check 'warning' only for a body touching it:
+  `forces._refuse_touching_electrolyte`) and on a moving mesh (the surface is the reference mesh's; ALE has
   its own electrostatic force).
 - Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half) and the magnetic
   `magnet_force_gap`: the shared surface path; the AC and transient electric readers are not separately checked.
@@ -199,7 +204,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 
 ## Breakdown integral (`breakdown.py`, over core.field_lines)
 - electrostatics only (every mesh kind, Cartesian 2D / tetrahedra); a ScalarFeature evaluated on read, kept per digest
-  of the host field (tensor: E window + held mask; element meshes: the nodal V), so repeated scalar reads and the
+  of the host field and stop mask (tensor: E window; element meshes: the nodal V), so repeated scalar reads and the
   table result trace once per changed field. definition.py only wires it (feature tuple, `with_breakdown_scalars`,
   `with_breakdown_time`): rules and texts stay in breakdown.py.
 - Start points on curved element boundaries lie on the P2 geometry (`element_surface`: midside node / face point),
@@ -208,10 +213,14 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   diagonal outward.
 - Tensor lines stop in held cells (`system.fixed_user`) and interpolate around them; element-mesh lines read the FE
   gradient per element and stop by the weak field inside conductors (voltage outlines hold only the outline, the
-  interior is solved field-free), in the PML ring and infinite-element layers.
+  interior is solved field-free), in the PML ring and infinite-element layers. Both stop at cells / elements whose
+  eps_dc of the last assembly exceeds gas_permittivity_max (solids, liquids): ionisation counts in the gas only, and a
+  gap behind a barrier needs start points of its own.
 - The inception scale multiplies every source of the linear problem (held voltages, surface / space charges);
-  reference_voltage 0 = the spread of the held voltages. Electrolytes are not refused (E is E) but make the problem
-  nonlinear in the nonlinear model, where the scale is no longer exact.
+  reference_voltage 0 = the spread of the held voltages at the time of the field (`solver.voltage`, never
+  `region.voltage`, the amplitude of a waveform; refused at a zero crossing, model_check overridden: the amplitudes).
+  Electrolytes are not refused (E is E) but make the problem nonlinear in the nonlinear model, where the scale is no
+  longer exact.
 
 ## Element meshes
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
@@ -390,14 +399,18 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   magnitudes are not halved (`_mean_square`: q_joule = sigma E^2, power = V I, w_e from the kept `_permittivity`), and
   the circuit solves its DC values (`solve_stationary`).
 - Dispersion (`core.dielectric_dispersion`, pure numpy, exp(+j omega t): lossy Im eps < 0): eps_dc and sigma_dc stay
-  the STATIC values (eps_inf = eps_dc - sum of strengths, must stay > 0: `_dispersion` and validation raise). Scalar
-  models are optional MaterialGrid arrays (`fields_ac.OPTIONAL_DISPERSION_SCHEMA`: eps_dc_loss, the relaxation_* group
-  under one trigger, drude_tau; allocated only when a material sets one, so a model without dispersion costs
-  nothing); the model is picked by which properties are set (no material 'choice' Param exists). Pole lists are
-  per-region 'table' properties (debye_poles, lorentz_poles) read at create from `ctx.material_regions`
-  (`apply_pole_tables` -> `add_dispersion_poles`): not per-element arrays, not state-dependent (a sweep inside them
-  rebuilds). The pole regions and `_dispersion` (ElementDispersion of the window) are `solver_ac_fem.DispersionHost`,
-  shared by the AC and transient solvers; validation is `dispersion_issues(vctx, time_domain)` for both types.
+  the STATIC values (eps_inf = eps_dc - sum of strengths, must stay > 0: refused by validation and
+  `_admittivity`; model_check 'warning' runs it here, never on the transient type). An active medium (negative
+  eps_dc_loss, strength or Lorentz gamma) is a soft range of the Params: overridable here, refused by the transient
+  type without override (`fields_ac.ACTIVE_POLE_TEXT`: validation and `transient_poles`, as its terms are built from
+  strengths > 0 only). Scalar models are optional MaterialGrid arrays (`fields_ac.OPTIONAL_DISPERSION_SCHEMA`:
+  eps_dc_loss, the relaxation_* group under one trigger, drude_tau; allocated only when a material sets one, so a model
+  without dispersion costs nothing); the model is picked by which properties are set (no material 'choice' Param
+  exists). Pole lists are per-region 'table' properties (debye_poles, lorentz_poles) read at create from
+  `ctx.material_regions` (`apply_pole_tables` -> `add_dispersion_poles`): not per-element arrays, not state-dependent
+  (a sweep inside them rebuilds). The pole regions and `_dispersion` (ElementDispersion of the window) are
+  `solver_ac_fem.DispersionHost`, shared by the AC and transient solvers; validation is
+  `dispersion_issues(vctx, time_domain)` for both types.
 - With dispersion every frequency re-assembles the operator (`_build_host`, same slot maps) and needs a new factor:
   a factor is never exact for another frequency (a kept one is only a GMRES preconditioner). The admittivity must
   be finite (an undamped Lorentz pole at its omega_0 raises).
@@ -435,6 +448,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   Adaptive steps run on the dt ladder (time_step / 2^k, core sub file "Time stepping"), so their few c0 / dt recur;
   without it every adaptive step would refactorise.
   A material change rebuilds G / C and drops every kept factor (circuit operator_changed()).
+- The history of a step is the charge, not the potential: when eps_dc / relaxation_delta_eps change during the run
+  `_carry_charge` keeps each `_past` point's charge defect against the new host (None while they are constant), which
+  `_attempt`, `_finish` and `_publish` take into the right-hand side, the reactions and J_disp. Anything new that joins
+  C (or replaces the host) must leave `_charge_state` complete, or an isolated electrode loses charge.
 - Fields are published lazily (`_fields_dirty`, set per accepted sub-step): the first read after it (state(),
   fem_field / lagrange_field, displacement_fields, an element-valued probe, solution_state) runs `_publish`; step()
   itself never does. A new reader of `_element_values` / `_state` must call `_publish()` first, or it reads a stale
@@ -499,12 +516,13 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   sub-increment loop exists twice (numpy `_integrate_host` and the numba twin, 'potential.ferroelectric_jiles_atherton'
   / 'potential.ferroelectric_vector_jiles_atherton'): change both together (case
   currents_transient_ferroelectric_numba). The parameter rules live once in `fields_transient.ferro_parameter_problems`
-  (solver models and validation), including the feedback bound that keeps dP/dE >= 0 (symmetric positive tangent, real
-  LDL^T; the vector form obeys the same bound on the largest eigenvalue, derived in its docstring). Material points: one
-  per linear element (mean gradient, consistent field / load / tangent), triangle_rule(2) / tetrahedron_rule(2) points
-  for quadratic ones. The state is never written in place (evaluate(state, E) returns a trial); it rides in `_past` as
-  the 4th entry (BDF2 history of P on the same points; BDF2 is allowed, as on the magnetic side), in `solution_state`
-  and the restore.
+  (solver models and validation), including the feedback bound < 1 that keeps dP/dE >= 0 (symmetric positive tangent,
+  real LDL^T; the vector form obeys the same bound on the largest eigenvalue, derived in its docstring); from
+  MAX_FERRO_FEEDBACK on `ferro_feedback_refusal` refuses (overridable: sub-increments shorten as 1 - feedback). Material
+  points: one per linear element (mean gradient, consistent field / load / tangent), triangle_rule(2) /
+  tetrahedron_rule(2) points for quadratic ones. The state is never written in place (evaluate(state, E) returns a
+  trial); it rides in `_past` as the 4th entry (BDF2 history of P on the same points; BDF2 is allowed, as on the
+  magnetic side), in `solution_state` and the restore.
 - With hysteresis every step is a Newton (`_ferro_solve`): the kept operator of c0 / dt lends only its MATRIX, the
   tangent J = A + s K_chi (SPD) gets a new revision every iteration on one RecycledFactor (`_tangent_factor`, revision
   counter; circuit response key per iteration), so `kept_factor_count(hysteresis=True)` books one factor. That factor
@@ -641,8 +659,17 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   electrostatics, AC, transient) and on builtin Kuhn tetrahedra (an eighth sphere on three symmetry planes in a
   cartesian layer: loose C, tight far field and Gauss); periodic cells on planar triangles (electrostatics, transient,
   and an AC strip cell whose second current path exists only through the cut); on rectangular cells two square
-  terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated). Breakdown (`selftests_breakdown.py`):
-  plates (tensor), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
+  terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated).
+  Breakdown (`selftests_breakdown.py`): plates (tensor; also under a cw voltage, and with a dielectric barrier on
+  tensor and P2), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
+- Reciprocity (`potential_matrix_reciprocity`): the matrix features build every column by their own solve and never
+  symmetrise, but the matrix's own symmetry cannot catch a transposed or relabelled matrix, so the reference is
+  runs driving one conductor at a time through plain voltage features (another code path: the ordinary solve and its
+  held reactions). Every held flux on element meshes is a reaction K u of the symmetric Galerkin
+  operator, so reciprocity, flux balance and matrix-vs-run agreement are round-off identities (1e-9); a flux taken
+  as a boundary integral of the field would make them discretisation-limited. Re Y = G and Im Y = omega C hold
+  exactly only when every medium has the same relaxation time eps0 eps_dc / sigma_dc (otherwise the Schur complement
+  of the complex operator mixes them: Maxwell-Wagner).
 - Element-mesh features with an analytic example each (cpu, listed in examples/README.md): capacitance /
   conductance / admittance matrices, force_calculation, infinite_elements, periodic_condition, contact_layer,
   current_shell, breakdown_integral, an external_circuit `.subckt`, 3D tetrahedra with symmetry planes. Matrix

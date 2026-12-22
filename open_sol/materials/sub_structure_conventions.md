@@ -20,7 +20,7 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   a plain dielectric one: every electric type but electric_currents_transient refuses a selected material with
   ferro_ps, and eps_dc there is the background permittivity beside the hysteresis.
 - Formula-backed entries (`index_formulas.IndexFormula`: Sellmeier / custom n^2 with source and validity range,
-  ValueError outside it): the optical value is `formula.permittivity(wavelength)` evaluated at import, never a typed
+  refused outside it unless `index(wavelength, model_check)` overrides it): the optical value is `formula.permittivity(wavelength)` evaluated at import, never a typed
   copy, and the entry joins `INDEX_FORMULAS` (materials `__init__`), which the self-test em_library_index_formulas
   (physics/em/selftests_material_fit) checks against the entry and its table; a new coefficient set also gets an
   independent reference index in `_INDEX_REFERENCES` there (catches transcription typos). Its `nk_table()` spans

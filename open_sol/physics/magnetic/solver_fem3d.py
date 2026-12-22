@@ -14,6 +14,7 @@ from ...core.body_totals import reached_planes, totals_scalars, unfold_totals
 from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import quasi_static_step
 from ...fem.assembly3d import (assemble_lagrange_gradient_load_3d, assemble_lagrange_stiffness_3d, point_values_3d,
@@ -30,7 +31,7 @@ from .coils_general3d import coil_per_ampere, open_terminal
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS)
 from .materials import (MAGNETIC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS,
-                        SATURATION_ARRAY)
+                        SATURATION_ARRAY, check_vacuum_layer)
 from .lorentz3d import rule_positions
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_3D_FIELD_INFOS
@@ -378,7 +379,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         window = self.system.window_elements
         mapping = infinite_element_map(mesh.points, mesh.tets, window, self.element_mask(mask) & window, kind, center,
                                        axis=axis, pole_distance=float(pole_distance),
-                                       label=f"{self.type_label} '{self.name}' infinite elements")
+                                       label=f"{self.type_label} '{self.name}' infinite elements",
+                                       model_check=model_check_of(self.domain))
         self._infinite = mapping
         self.system.stretch = mapping
         if mapping.outside.any():
@@ -421,12 +423,12 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         return load
 
     def _check_infinite_layer(self) -> None:
-        """The layer is air: mu_dc = 1 on every axis, no remanence, no ideal iron, saturation or coil field there."""
+        """The layer is air: mu_dc = 1 on every axis (check_vacuum_layer), no remanence, no ideal iron, saturation or
+        coil field there."""
         layer = self._infinite.layer
         label = f"{self.type_label} '{self.name}'"
-        if not np.allclose(self._permeability[layer], 1.0, rtol=1e-9, atol=0.0):
-            raise ValueError(f'{label}: the infinite-element layer must be vacuum / air (mu_dc = 1): it represents '
-                             'the unbounded exterior; put magnetic materials inside it')
+        check_vacuum_layer(self._permeability[layer], label, model_check_of(self.domain),
+                           self._applied is not None)
         remanence = self._remanence()
         if remanence is not None and remanence[layer].any():
             raise ValueError(f'{label}: a remanence reaches the infinite-element layer: keep magnets inside it')
@@ -1057,9 +1059,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         w_mag[chunk[kept]] = np.einsum('mq,mq->m', density, weights[kept]) / volume[kept]
 
     def _layer_energy(self) -> float:
-        """int |B'|^2 / (2 mu0) dV' of the infinite-element layer at its rule (B' = -F^-T grad (u - g) of the reduced
-        potential, g the background lift with an applied field): the exterior's energy (with an applied field the
-        energy of the field it scatters)."""
+        """int B'^2 / (2 mu0 mu_r) dV' of the infinite-element layer at its rule (B' = -mu_r F^-T grad (u - g) of the
+        reduced potential, mu_r = 1 unless model_check is overridden, g the background lift with an applied field): the
+        exterior's energy (with an applied field the energy of the field it scatters)."""
         mapping, system = self._infinite, self.system
         elements = np.flatnonzero(system.active & mapping.layer)
         degree = mapping.quadrature_degree(RULE_DEGREE)
@@ -1071,7 +1073,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             _, gradient, weights = rule_values_3d(system.full, values, chunk, degree)
             points = tetrahedron_geometry(self.domain.mesh, chunk).points(reference)
             physical, volume = mapping.gradient_transform(points, gradient)
-            energy += float(np.einsum('mqc,mqc,mq,mq->', physical, physical, weights, volume)) / (2.0 * MU0)
+            energy += float(np.einsum('mqc,mqc,mc,mq,mq->', physical, physical, self._permeability[chunk], weights,
+                                      volume, optimize=True)) / (2.0 * MU0)
         return energy
 
     def _write_current_density(self):

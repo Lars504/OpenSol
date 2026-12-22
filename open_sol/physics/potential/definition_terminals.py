@@ -8,6 +8,7 @@ from ...core import time_estimate as te
 from ...core.circuit_export import REFERENCE_PIN
 from ...core.constants import FACES_3D, FREE_MESH_KINDS, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, window_cell_count
+from ...core.model_check import model_check_of
 from ...model.definition_helpers import (EXPORT_CLASH_NOTE, apply_matrix_marker, enabled_feature_entities,
                                          held_outline, mesh_kind_of)
 from ...model.definition_periodic import enabled_periodic, periodic_faces
@@ -368,7 +369,8 @@ def _matrix_result(kind):
         comment = (f'{feature_spec.name}: Maxwell {quantity} matrix of the terminals of {solver.spec.label} '
                    f"'{solver.name}'; pin {REFERENCE_PIN} = the reference (an electrolyte bulk, infinite elements; "
                    f"none: no branch to it){export['note']}")
-        result.update(node_subckt_export(feature_spec.name, names, **{quantity: maxwell},
+        result.update(node_subckt_export(feature_spec.name, names, model_check=model_check_of(solver.domain),
+                                         **{quantity: maxwell},
                                          per_length=export['per_length'], length=export['length'], comment=comment))
         return result
     return matrix_result

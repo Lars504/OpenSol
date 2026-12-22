@@ -97,9 +97,9 @@ and docstrings; settings: their help texts.
 - Wall distance (mixing_length, k_epsilon): cKDTree over sampled wall points (`_wall_points`: Bouzidi fractions on
   interpolated links, 1/2 on halfway links, half-cell samples on wall faces, slip faces mirrored, periodic copies at
   +- the period), rebuilt with the lattice.
-- Porous cells within POROUS_PRESSURE_ROWS of a pressure face raise (`_check_porous_faces`, one host read per face
-  refresh): the face rule rebuilds the neighbour velocity as m - G / 2 without the porous drag. The published pressure
-  is eps p (Guo-Zhao), u the superficial velocity.
+- Porous cells within POROUS_PRESSURE_ROWS of a pressure face are refused (overridable; `_check_porous_faces`, one
+  host read per face refresh): the face rule rebuilds the neighbour velocity as m - G / 2 without the porous drag. The
+  published pressure is eps p (Guo-Zhao), u the superficial velocity.
 - `effective_viscosity_window` lives on FluidPhysics (the materials' viscosity) so the renderer's
   `effective_viscosity` output works for every laminar_flow; FluidModelPhysics returns the local one from
   `_omega_effective`.
@@ -169,7 +169,8 @@ and docstrings; settings: their help texts.
   both): two fixed-point passes per step from `_omega_effective` (not a closed form: |S| depends on tau), constants in
   model_params[3:6] rebuilt per dt (`_viscosity_model_params`). The material viscosity is the power-law cap / Carreau
   mu0 / Bingham mu_p and sets dt_lbm and the automatic step limit, so shear thinning marches slower than that limit
-  assumes (set max_steps; the selftests do). One fluid only (`_check_one_fluid`: the constants are scalars, no per-cell
+  assumes (set max_steps; the selftests do). Carreau with mu_inf >= mu0 (shear thickening, tau above relaxation_time)
+  warns, with n > 1 it raises (viscosity below 0): `_check_carreau`, both dimensions. One fluid only (`_check_one_fluid`: the constants are scalars, no per-cell
   density in the kernel).
 - multiphase 'phase_field': three raw twins per lattice step in `phase_field3d.py` (`phase_extend`: wetting values
   on solid cells; `phase_derivatives`: isotropic D3Q19 gradient + Laplacian, out-of-window links clamp into the window
@@ -235,7 +236,7 @@ and docstrings; settings: their help texts.
   rho g), and hydrostatic ghosts at wall / slip / isothermal faces along the gravity axis. Changing one (e.g. the
   limiter on rho / p, or a plain rho g source) breaks the hydrostatic selftest at ~1e-4 Mach. Only isothermal
   equilibria are exact (others second order); inflow / outflow / pressure faces along gravity are not balanced and
-  periodic faces along it are refused (solver and validation).
+  periodic faces along it are refused (solver and validation; overridden: a uniform body force).
 - isothermal_wall: the wall temperature enters only the conductive flux (ghost T = 2 T_w - T overridden in
   `_subtract_viscous`); the Riemann flux and the ghost density / pressure stay the adiabatic mirror, and the ghost
   tangential velocity is 2 U - u (moving wall). No isothermal interior solids (they stay adiabatic).

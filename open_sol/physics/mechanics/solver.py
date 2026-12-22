@@ -13,6 +13,7 @@ from ...core.backend import to_host
 
 from ...core.constants import DTYPE, FACES
 from ...core.fv_diffusion import edge_extension_views
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import ResultNotSolved
 from ...fem.dofs import bloch_prolongation
@@ -1093,7 +1094,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         lame_lambda, mu, _ = self._element_lame()
         stiffness = element_stiffness(lame_lambda, mu, self._tensor_arrays(), self.system.dtype)
         check_plane_stiffness(stiffness, self.system.label, self._axisymmetric, self.out_of_plane == PLANE_STRAIN,
-                              self.out_of_plane)
+                              self.out_of_plane, model_check_of(self.domain))
         return stiffness
 
     def _assemble_piezo(self):

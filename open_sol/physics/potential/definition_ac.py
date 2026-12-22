@@ -8,21 +8,24 @@ definition.register (this module imports definition's sigma_dc / eps_dc Params, 
 equal). The create builds PotentialACFEMPhysics (solver_ac_fem.py). Imports no cupy at module level."""
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.dielectric_dispersion import DEBYE_POLE_COLUMNS, LORENTZ_POLE_COLUMNS
+from ...core.dielectric_dispersion import (ACTIVE_MEDIUM_CONSEQUENCE, DEBYE_POLE_COLUMNS,
+                                           LORENTZ_POLE_COLUMNS)
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, combine, host_lu_bytes)
 from ...core.mirror import feature_mirror_faces, mirror_faces
+from ...core.model_check import ERROR
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, coupling_target, element_order, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
                                          merged_materials, mirror_face_issues, mirror_feature_issues,
-                                         optional_material_param, own_mirror_face_conflicts, plain_number,
-                                         spec_merged_materials, validate_points_inside)
+                                         own_mirror_face_conflicts, plain_number, spec_merged_materials,
+                                         validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, resolve_values
+from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, model_check_level, refusal_issue,
+                             resolve_values)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
 from ...solvers.roles import SolverRole
@@ -40,10 +43,11 @@ from .definition_matrices import admittance_matrix_feature, admittance_memory_it
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .piezoresistive import (OPTIONAL_PIEZORESISTIVE_SCHEMA, PIEZORESISTIVE_ARRAYS, RESISTIVITY_CHANGE_SLOT,
                              piezoresistive_coupled)
-from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
-                        DISPERSION_PROPERTY_NAMES, EXTERIOR_CURRENT_KEYS, OPTIONAL_DISPERSION_SCHEMA,
-                        POLE_TABLE_PROPERTIES, PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES,
-                        TERMINAL_RESULT_KEYS, TERMINAL_RESULT_UNITS, element_field_names)
+from .fields_ac import (ACTIVE_POLE_TEXT, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA,
+                        DISPERSION_ARRAYS, DISPERSION_PROPERTY_NAMES, EXTERIOR_CURRENT_KEYS,
+                        NEGATIVE_EPS_INF_CONSEQUENCE, OPTIONAL_DISPERSION_SCHEMA, POLE_TABLE_PROPERTIES,
+                        PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES, TERMINAL_RESULT_KEYS,
+                        TERMINAL_RESULT_UNITS, element_field_names)
 
 CURRENTS_AC_TYPE_NAME = 'electric_currents_ac'   # = selftests_ac.CURRENTS_AC_TYPE_NAME (not imported)
 _GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
@@ -106,37 +110,37 @@ _DISPERSION_FORMULA = (
     '1 / (1 + (j omega relaxation_tau)^(1 - relaxation_alpha))^relaxation_beta (exp(+j omega t): lossy Im eps < 0)')
 
 
-def _dispersion_property(name, label, unit, help_text, tip, minimum=0.0, maximum=None, min_exclusive=False):
-    """A dispersion material property: optional float (field / state dependent), its own optional array."""
-    param = optional_material_param(name, label, unit, (name,), minimum, help_text, tip)
-    if maximum is None and not min_exclusive:
-        return param
-    return Param(param.name, 'float', None, label=label, unit=unit, min=minimum, max=maximum,
-                 min_exclusive=min_exclusive, help=help_text, tip=tip, optional=True, field_dependent=True,
-                 state_dependent=True, expands_to=(name,))
+def _dispersion_property(name, label, unit, help_text, tip, maximum=None, min_exclusive=False, active=False):
+    """A dispersion material property: optional float (field / state dependent), its own optional array; >= 0 (> 0:
+    min_exclusive), with active a negative value (a medium with gain) refused unless overridden."""
+    bounds = ({'soft_min': 0.0, 'soft_consequence': ACTIVE_MEDIUM_CONSEQUENCE} if active else
+              {'min': 0.0, 'max': maximum, 'min_exclusive': min_exclusive})
+    return Param(name, 'float', None, label=label, unit=unit, help=help_text, tip=tip, optional=True,
+                 field_dependent=True, state_dependent=True, expands_to=(name,), **bounds)
 
 
 _POLE_PARAMS = (
-    Param('debye_poles', 'table', None, label='Debye relaxation poles', min=0.0, optional=True,
-          columns=DEBYE_POLE_COLUMNS,
+    Param('debye_poles', 'table', None, label='Debye relaxation poles', soft_min=0.0,
+          soft_consequence=ACTIVE_MEDIUM_CONSEQUENCE, optional=True, columns=DEBYE_POLE_COLUMNS,
           help='Debye relaxations [[delta_eps, tau], ...] of the material: each adds delta_eps (1 / (1 + j omega tau) '
                '- 1) to eps(omega) (' + _DISPERSION_FORMULA + '); tau > 0 (a run error otherwise). Their strengths '
-               'count in eps_inf = eps_dc - sum delta_eps (> 0). For multi-pole fits of measured spectra, beside or '
-               'instead of the relaxation_* term. Read per material region at build (a swept parameter in it '
-               'rebuilds per value). electric_currents_transient steps each pole as an auxiliary polarisation '
-               '(tau dP/dt + P = eps0 delta_eps E).',
+               'count in eps_inf = eps_dc - sum delta_eps (see relaxation_delta_eps). For multi-pole fits of measured '
+               'spectra, beside or instead of the relaxation_* term. Read per material region at build (a swept '
+               'parameter in it rebuilds per value). electric_currents_transient steps each pole as an auxiliary '
+               'polarisation (tau dP/dt + P = eps0 delta_eps E) and refuses a negative strength.',
           tip='Dielectric relaxations of the material, one per line: the drop of the permittivity and its relaxation '
               'time. The permittivity falls by the drop around a frequency set by the time (the shorter the time, '
               'the higher the frequency), and the material absorbs there.\n\nThe static relative permittivity '
               'stays the value at low frequency.'),
-    Param('lorentz_poles', 'table', None, label='Lorentz resonances', min=0.0, optional=True,
-          columns=LORENTZ_POLE_COLUMNS,
+    Param('lorentz_poles', 'table', None, label='Lorentz resonances', soft_min=0.0,
+          soft_consequence=ACTIVE_MEDIUM_CONSEQUENCE, optional=True, columns=LORENTZ_POLE_COLUMNS,
           help='Resonances [[delta_eps, omega_0, gamma], ...] (rad/s): each adds delta_eps (omega_0^2 / (omega_0^2 - '
                'omega^2 + j omega gamma) - 1) to eps(omega) (' + _DISPERSION_FORMULA + '); omega_0 > 0, gamma >= 0 '
                '(gamma 0 is infinite at omega_0: a run error there, a validation warning). Strengths count in eps_inf. '
                'Above a resonance Re eps may turn negative (electric_energy is then no stored energy). Read per '
                'material region at build. electric_currents_transient steps each as d2P/dt2 + gamma dP/dt + '
-               'omega_0^2 P = eps0 delta_eps omega_0^2 E (gamma 0 allowed there: a lossless oscillator).',
+               'omega_0^2 P = eps0 delta_eps omega_0^2 E (gamma 0 allowed there: a lossless oscillator; a negative '
+               'strength or gamma refused).',
           tip='Resonances of the material, one per line: the permittivity they add at low frequency, the angular '
               'resonance frequency and its damping (both in radians per second). Rarely needed below microwave '
               'frequencies.'),
@@ -150,21 +154,22 @@ _DISPERSION_PROPERTIES = (
         'that varies with frequency: the relaxation_* or pole properties (' + _DISPERSION_FORMULA + '). '
         'electric_currents_transient refuses it (no time-domain form).',
         'Imaginary part of the relative permittivity: how much the insulator heats per cycle. Empty means no '
-        'dielectric loss.\n\nIt is the loss tangent times the static relative permittivity.'),
+        'dielectric loss.\n\nIt is the loss tangent times the static relative permittivity.', active=True),
     _dispersion_property(
         'relaxation_delta_eps', 'Relaxation strength', '1',
         'Strength delta_eps = eps_s - eps_inf of one dielectric relaxation: ' + _DISPERSION_FORMULA + '. Havriliak-'
         'Negami; alpha 0 and beta 1: Debye, beta 1: Cole-Cole, alpha 0: Cole-Davidson. eps_dc stays the STATIC value '
-        'eps_s (what the DC types use), so eps_inf = eps_dc - delta_eps - the pole strengths must be > 0 (a run '
-        'error otherwise). Unset = 0: no relaxation. Setting any relaxation_* property allocates the four arrays. '
+        'eps_s (what the DC types use), so eps_inf = eps_dc - delta_eps - the pole strengths must be > 0 (an '
+        "error otherwise; electric_currents_ac runs it with model_check 'warning': Re eps < 0 at high "
+        'frequency). Unset = 0: no relaxation. Setting any relaxation_* property allocates the four arrays. '
         'Pure water at 20 C about 74.6 (eps_s 80.2, eps_inf 5.6, tau 9.4e-12 s: library water_microwave).',
         'How much the relative permittivity drops across the dielectric relaxation, from its static value to its '
         'high-frequency value. Empty means none.\n\nWater: about 75, from 80 to about 6 above some tens of '
-        'gigahertz.'),
+        'gigahertz.', active=True),
     _dispersion_property(
         'relaxation_tau', 'Relaxation time', 's',
-        'Relaxation time of the relaxation_delta_eps term: > 0 where delta_eps > 0 (a run error otherwise); the loss '
-        'peaks near f = 1 / (2 pi tau) (Debye). Pure water at 20 C about 9.4e-12 s. An expression of heat_T '
+        'Relaxation time of the relaxation_delta_eps term: > 0 where delta_eps is not 0 (a run error otherwise); the '
+        'loss peaks near f = 1 / (2 pi tau) (Debye). Pure water at 20 C about 9.4e-12 s. An expression of heat_T '
         're-assembles the operator when the temperature changes.',
         'Time constant of the dielectric relaxation: the permittivity drops and the material absorbs most around a '
         'frequency set by it (the shorter the time, the higher the frequency).'),
@@ -358,7 +363,7 @@ def _pole_rows(properties, name, parameters):
     return [[plain_number(value, parameters) for value in row] for row in rows if isinstance(row, (list, tuple))]
 
 
-def _material_dispersion_issues(material, properties, parameters, axes, time_domain=False) -> list:
+def _material_dispersion_issues(spec, material, properties, parameters, axes, time_domain=False) -> list:
     """One selected material's dispersion values where they are plain numbers (field- / state-dependent ones are
     checked by the solver at run time): see dispersion_issues."""
     path = ('material', material.name)
@@ -368,7 +373,7 @@ def _material_dispersion_issues(material, properties, parameters, axes, time_dom
     if 'relaxation_delta_eps' not in relaxation and relaxation:
         issues.append(Issue('warning', path, f"{', '.join(sorted(relaxation))} without relaxation_delta_eps has no "
                                              'effect: the relaxation strength is 0'))
-    elif delta is None or delta > 0.0:
+    elif delta is None or delta != 0.0:
         tau = relaxation.get('relaxation_tau', 0.0)
         if tau is not None and tau <= 0.0:
             issues.append(Issue('error', path, 'relaxation_delta_eps needs relaxation_tau > 0 (the relaxation time in '
@@ -383,17 +388,22 @@ def _material_dispersion_issues(material, properties, parameters, axes, time_dom
     if time_domain:
         issues.extend(_time_domain_issues(path, properties, relaxation, delta, parameters))
     strengths = [delta]
+    active = delta is not None and delta < 0.0
     for row in _pole_rows(properties, 'debye_poles', parameters):
+        active = active or (row and row[0] is not None and row[0] < 0.0)
         strengths.append(row[0] if row else None)
         if len(row) == 2 and row[1] is not None and row[1] <= 0.0:
             issues.append(Issue('error', path, f'debye_poles: tau must be > 0, got {row[1]:g}'))
     for row in _pole_rows(properties, 'lorentz_poles', parameters):
+        active = active or any(value is not None and value < 0.0 for value in (*row[:1], *row[2:]))
         strengths.append(row[0] if row else None)
         if len(row) == 3 and row[1] is not None and row[1] <= 0.0:
             issues.append(Issue('error', path, f'lorentz_poles: omega_0 must be > 0 rad/s, got {row[1]:g}'))
         elif len(row) == 3 and row[2] == 0.0 and not time_domain:
             issues.append(Issue('warning', path, 'lorentz_poles: an undamped resonance (gamma 0) is infinite at '
                                                  'omega_0 (a run error at that frequency); give it a damping'))
+    if active and time_domain:   # electric_currents_ac: the Params' soft range
+        issues.append(Issue('error', path, ACTIVE_POLE_TEXT))
     if any(value is None for value in strengths):
         return issues
     static = []
@@ -402,9 +412,13 @@ def _material_dispersion_issues(material, properties, parameters, axes, time_dom
         value = properties.get('eps_dc') if value is None else value
         static.append(1.0 if value is None else plain_number(value, parameters))
     if all(value is not None for value in static) and min(static) - sum(strengths) <= 0.0:
-        issues.append(Issue('error', path, f'eps_inf = eps_dc - sum delta_eps = {min(static) - sum(strengths):g} <= 0: '
-                                           'eps_dc is the STATIC permittivity eps_s = eps_inf + the relaxation / pole '
-                                           'strengths (set eps_dc to the low-frequency value, not to eps_inf)'))
+        text = (f'eps_inf = eps_dc - sum delta_eps = {min(static) - sum(strengths):g} <= 0: eps_dc is the STATIC '
+                'permittivity eps_s = eps_inf + the relaxation / pole strengths (set eps_dc to the low-frequency '
+                'value, not to eps_inf)')
+        if time_domain:   # no override: C would be indefinite and the time stepping unstable
+            issues.append(Issue('error', path, text))
+        elif model_check_level(spec) == ERROR:   # overridden: the solver reports it (_admittivity)
+            issues.append(refusal_issue(spec, path, text, NEGATIVE_EPS_INF_CONSEQUENCE))
     return issues
 
 
@@ -419,7 +433,7 @@ def _time_domain_issues(path, properties, relaxation, delta, parameters) -> list
         issues.append(Issue('error', path, 'eps_dc_loss (a frequency-independent dielectric loss) has no time-domain '
                                            f'form: {_TRANSIENT_NAME} refuses it; remove it or fit the loss over the '
                                            'band of interest with debye_poles'))
-    if delta is None or delta > 0.0:
+    if delta is None or delta != 0.0:
         alpha, beta = relaxation.get('relaxation_alpha', 0.0), relaxation.get('relaxation_beta', 1.0)
         if (alpha is not None and alpha != 0.0) or (beta is not None and beta != 1.0):
             issues.append(Issue('error', path, 'relaxation_alpha != 0 or relaxation_beta != 1 (Cole-Cole / '
@@ -441,17 +455,19 @@ _VARYING_TIME_TEXT = (
 
 
 def dispersion_issues(vctx, time_domain=False) -> list:
-    """Dispersion values of every selected material (library merged) where plain numbers: relaxation_delta_eps > 0
+    """Dispersion values of every selected material (library merged) where plain numbers: relaxation_delta_eps != 0
     without relaxation_tau > 0, relaxation_alpha >= 1, a pole tau / omega_0 <= 0, eps_inf = eps_dc - sum delta_eps
-    <= 0 (errors, at the material); relaxation_* without a strength, drude_tau without sigma_dc (warnings); an undamped
-    Lorentz pole (warning, frequency domain only); time_domain (electric_currents_transient): _time_domain_issues."""
+    <= 0 (errors, at the material; the last one overridable in the frequency domain); relaxation_* without a strength,
+    drude_tau without sigma_dc (warnings); an undamped Lorentz pole (warning, frequency domain only); time_domain
+    (electric_currents_transient): _time_domain_issues."""
     axes = 'xyz' if vctx.spec.is_3d else 'xy'
     issues = []
     for material, properties, _ in merged_materials(vctx):
         if properties is None or not material.selection:
             continue
         if any(properties.get(name) is not None for name in DISPERSION_PROPERTY_NAMES):
-            issues.extend(_material_dispersion_issues(material, properties, vctx.parameters, axes, time_domain))
+            issues.extend(_material_dispersion_issues(vctx.spec, material, properties, vctx.parameters, axes,
+                                                      time_domain))
     return issues
 
 

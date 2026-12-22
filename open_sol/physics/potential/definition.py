@@ -27,13 +27,13 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          merged_materials,
                                          mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
                                          optional_material_param, own_mirror_face_conflicts,
-                                         possible_material_names, reports_model_checks, validate_points_inside,
-                                         validated_linear_precision)
+                                         possible_material_names, reports_model_checks, static_permittivity_param,
+                                         validate_points_inside, validated_linear_precision)
 from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
 from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
-                             Issue, Param, PhysicsType, feature_path)
+                             Issue, Param, PhysicsType, feature_path, refusal_issue)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, periodic_mesh_axes
@@ -169,6 +169,11 @@ _FEM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)   # ... and on tetra
 
 
 # ---- material vocabulary ----
+def _permittivity_property(name, label, help_text='', tip=''):
+    """eps_dc or a diagonal component of it (definition_helpers.static_permittivity_param)."""
+    return static_permittivity_param(name, label, POTENTIAL_PROPERTY_ARRAYS[name], help_text, tip)
+
+
 def _material_property(name, label, unit, minimum=None, help_text='', tip=''):
     """Potential material property Param (default None: unset properties are never written)."""
     return optional_material_param(name, label, unit, POTENTIAL_PROPERTY_ARRAYS[name], minimum, help_text, tip)
@@ -284,18 +289,18 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
                            tip=_GAUGE_FACTOR_TIP),
     ),
     'electrostatics': (
-        _material_property('eps_dc', 'Static relative permittivity', '1', 1.0, _EPS_DC_HELP, tip=_EPS_DC_TIP),
-        _material_property('eps_dc_xx', 'Static relative permittivity along x', '1', 1.0,
-                           'Overrides eps_dc for this axis.',
-                           tip=_EPS_DC_COMPONENT_TIP.format(axis='x')),
-        _material_property('eps_dc_yy', 'Static relative permittivity along y', '1', 1.0,
-                           'Overrides eps_dc for this axis.',
-                           tip=_EPS_DC_COMPONENT_TIP.format(axis='y')),
-        _material_property('eps_dc_zz', 'Static relative permittivity along z', '1', 1.0,
-                           'Overrides eps_dc for this axis (3D tetrahedra electrostatics, solid_mechanics_3d with '
-                           'piezoelectric on; 2D ignores it).',
-                           tip="Static relative permittivity along z, used only in 3D models. Replaces 'Static "
-                               "relative permittivity' for this direction."),
+        _permittivity_property('eps_dc', 'Static relative permittivity', _EPS_DC_HELP, tip=_EPS_DC_TIP),
+        _permittivity_property('eps_dc_xx', 'Static relative permittivity along x',
+                               'Overrides eps_dc for this axis.',
+                               tip=_EPS_DC_COMPONENT_TIP.format(axis='x')),
+        _permittivity_property('eps_dc_yy', 'Static relative permittivity along y',
+                               'Overrides eps_dc for this axis.',
+                               tip=_EPS_DC_COMPONENT_TIP.format(axis='y')),
+        _permittivity_property('eps_dc_zz', 'Static relative permittivity along z',
+                               'Overrides eps_dc for this axis (3D tetrahedra electrostatics, solid_mechanics_3d with '
+                               'piezoelectric on; 2D ignores it).',
+                               tip="Static relative permittivity along z, used only in 3D models. Replaces 'Static "
+                                   "relative permittivity' for this direction."),
         _material_property('eps_dc_xy', 'Static relative permittivity, cross term', '1',
                            help_text=_XY_HELP.format(**_XY_HELP_TEXTS['electrostatics']),
                            tip='Cross term of a rotated crystal. Usually empty.' + _CROSS_TERM_TIP_END),
@@ -419,7 +424,9 @@ _SOURCE_SUMMARIES = {
 _ELECTROLYTE_PARAMS = (
     Param('concentrations', 'float_list', [1e-3, 1e-3], label='Ion concentrations', unit='mol/L', min=0.0,
           help='Bulk concentration c_i per species (1 mM = 1e-3), in the order of valences; the bulk must be '
-               'neutral, sum z_i c_i = 0 (validation error). Uniform over the selection.',
+               'neutral, sum z_i c_i = 0 (validation error; model_check \'warning\' runs it: the linear model then '
+               'keeps its screening, the nonlinear one settles where the ion charge is 0, not at bulk_potential). '
+               'Uniform over the selection.',
           tip='Concentration of each kind of ion far from any charge, in moles per litre, in the same order as the '
               "'Ion valences'.\n\nExample for 1 millimolar table salt: 1e-3, 1e-3."),
     Param('valences', 'float_list', [1.0, -1.0], label='Ion valences', unit='1',
@@ -491,9 +498,17 @@ def _validate_electrolyte(vctx, physics_spec, feature_spec, values):
                                              f'a concentration field ({ION_CONCENTRATION_FIELDS[0]} .. '
                                              f'{ION_CONCENTRATION_FIELDS[-1]}); every species enters the solve'))
     if abs(net) > _NEUTRALITY_TOLERANCE * scale:
-        issues.append(Issue('error', path, f'the bulk electrolyte is not neutral: sum z_i c_i = {net:.4g} mol/L; both '
-                                           'electrolyte models need sum z_i c_i = 0 (e.g. CaCl2: valences 2, -1 with '
-                                           'concentrations c, 2 c)'))
+        if values['model'] == 'nonlinear':
+            consequence = ('the bulk ions carry a net charge, so far from every electrode V drifts to the level where '
+                           'the ion charge vanishes instead of bulk_potential (without bound when all ions have one '
+                           'sign), and the reported Debye length refers to the unbalanced concentrations')
+        else:
+            consequence = ('the linear model uses only the screening coefficient sum z_i^2 c_i, so the net charge is '
+                           'left out: V decays to bulk_potential as in a neutral salt of the same ionic strength')
+        issues.append(refusal_issue(
+            vctx.spec, path, f'the bulk electrolyte is not neutral: sum z_i c_i = {net:.4g} mol/L; both electrolyte '
+                             'models need sum z_i c_i = 0 (e.g. CaCl2: valences 2, -1 with concentrations c, 2 c)',
+            consequence))
     coefficient = screening_coefficient(concentrations, valences, values['temperature'])
     issues.append(Issue('info', path, f'ionic strength {ionic_strength(concentrations, valences):.4g} mol/L, Debye '
                                       f'length {debye_length(1.0, coefficient):.4g} m x sqrt(eps_dc) '
@@ -847,17 +862,20 @@ def _has_anchor(vctx, physics_spec, settings_values=None):
     return any(anchors(feature) or _electrolyte_anchors(vctx, feature) for feature in physics_spec.features)
 
 
-def _double_pockels_issues(material_name, properties, parameters, path) -> list:
-    """Error when a material sets both the diagonal r / r_ii and the crystal tensor pockels_r<I><k>: the Pockels
-    transform adds them (e.g. library lithium_niobate_x_cut with a crystal entry counts r33 twice)."""
+def _double_pockels_issues(spec, material_name, properties, parameters, path) -> list:
+    """Refusal (overridable) of a material setting both the diagonal r / r_ii and the crystal tensor pockels_r<I><k>:
+    the Pockels transform adds them (e.g. library lithium_niobate_x_cut with a crystal entry counts r33 twice)."""
     def nonzero(names):
         return [name for name in names if evaluates_to(properties.get(name), parameters, lambda value: value != 0.0)]
     diagonal, tensor = nonzero(('r', 'r_xx', 'r_yy', 'r_zz')), nonzero(POCKELS_TENSOR_ARRAYS)
     if not (diagonal and tensor):
         return []
-    return [Issue('error', path, f"material '{material_name}' sets both {', '.join(diagonal)} and the crystal tensor "
-                                 f"{', '.join(tensor)}: electrostatics_em_pockels adds them, counting the Pockels "
-                                 'effect twice. Keep one: clear r / r_ii (set 0) or drop the crystal entry')]
+    return [refusal_issue(
+        spec, path, f"material '{material_name}' sets both {', '.join(diagonal)} and the crystal tensor "
+                    f"{', '.join(tensor)}: electrostatics_em_pockels adds them, counting the Pockels effect twice. "
+                    'Keep one: clear r / r_ii (set 0) or drop the crystal entry',
+        'the index change is the sum of both, twice the real one where they describe the same coefficients (right '
+        'only when each holds a different part of the tensor)')]
 
 
 def _seebeck_issues(vctx, physics_spec, path):
@@ -921,7 +939,7 @@ def _material_issues(vctx, physics_spec, kind, path):
             if indefinite is not None:
                 issues.append(indefinite)
         if kind == 'electrostatics':
-            issues.extend(_double_pockels_issues(material.name, properties, parameters, path))
+            issues.extend(_double_pockels_issues(vctx.spec, material.name, properties, parameters, path))
 
     if kind == 'currents':
         issues.extend(_seebeck_issues(vctx, physics_spec, path))

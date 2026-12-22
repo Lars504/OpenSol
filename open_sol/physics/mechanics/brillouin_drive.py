@@ -67,14 +67,17 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import TENSOR_MESH
+from ...core.model_check import model_check_of
 from ...fem.elastic_drives import assemble_edge_drive, assemble_stress_drive, drive_points, edge_drive_points
 from ...model.solver_hooks import DriveOpticsSolver
-from .brillouin import (AZIMUTHAL_PARTS, REFERENCES, BrillouinSpectra, _checked_detection, _temperature,
+from .brillouin import (AZIMUTHAL_PARTS, REFERENCES, SEVERAL_MATERIALS_CONSEQUENCE, UNEVEN_CONSEQUENCE,
+                        WAVELENGTH_CONSEQUENCE, BrillouinSpectra, _checked_detection, _temperature,
                         amplitude_prefactor, azimuthal_interface_traction, azimuthal_parts, bilinear_sample,
                         bilinear_weights, brillouin_result, cell_stress_drive, crystal_regions_checked,
                         edges_to_centres, face_drive, fdt_psd, field_products, homogeneous_reference,
                         interface_traction, local_reference, local_wavenumbers, longitudinal_function,
                         moving_boundary_traction, optical_stress, phase_corrected_sample, solid_rows)
+from .plate_shell_dynamics import validated_check
 from .viscoelastic import parameter_groups
 
 TORSION_WARNING = 1e-3   # bind warns when the dropped m = 0 torsion share of a cross-polarised drive exceeds it
@@ -277,12 +280,16 @@ def _nearest_cells(x, y, points) -> np.ndarray:
     return indices[0] * len(y) + indices[1]
 
 
-def _uniform_spacing(centres, what) -> float:
-    """The cell-centre spacing of a run of centres; ValueError when it is not uniform or shorter than 2 cells."""
+def _uniform_spacing(centres, what, model_check) -> float:
+    """The mean cell-centre spacing of a run of centres; ValueError when it is shorter than 2 cells, refused when it is
+    not uniform."""
     steps = np.diff(np.asarray(centres, dtype=np.float64))
-    if not steps.size or float(np.ptp(steps)) > _SPACING_RTOL * float(steps.mean()):
-        raise ValueError(f'{what}: the homogeneous reference needs uniform optical cells (>= 2 per axis) over the '
-                         "drive region's box; use reference 'local'")
+    text = (f'{what}: the homogeneous reference needs uniform optical cells (>= 2 per axis) over the box of the drive '
+            "region; use reference 'local'")
+    if not steps.size:
+        raise ValueError(text)
+    if float(np.ptp(steps)) > _SPACING_RTOL * float(steps.mean()):
+        model_check.refuse(text, UNEVEN_CONSEQUENCE)
     return float(steps.mean())
 
 
@@ -680,7 +687,7 @@ class BrillouinDrive:
 
     def __init__(self, name, optical_physics, collection_physics, incident_source, collection_source, detection,
                  temperature, photoelastic, moving_boundary, axial_length, scan_offsets, reference, fit_peak,
-                 element_mask, mirror_factor, crystal_regions):
+                 element_mask, mirror_factor, crystal_regions, domain=None):
         label = f"brillouin_scattering '{name}'"
         if not isinstance(optical_physics, str) or not optical_physics:
             raise ValueError(f'{label}: optical_physics must name an optical physics, got {optical_physics!r}')
@@ -705,6 +712,7 @@ class BrillouinDrive:
                              f'(brillouin.scan_positions), got shape {offsets.shape}')
         offsets.flags.writeable = False
         self.name = name
+        self.domain = domain   # the solid's: its model_check decides on the overridable refusals (None: refused)
         self.optical_physics = optical_physics
         self.collection_physics = collection_physics or optical_physics
         self.incident_source = incident_source
@@ -970,8 +978,9 @@ class BrillouinDrive:
         if collection_check is not None:
             collection_omega, collection_x, collection_y, collection_grids = collection_check
             if abs(collection_omega - omega) > _OMEGA_RTOL * omega:
-                raise ValueError(f"{label}: collection_physics '{self.collection_physics}' solves omega "
-                                 f'{collection_omega:.9g} rad/s, the optics {omega:.9g} rad/s: one wavelength')
+                validated_check(self.domain).refuse(
+                    f"{label}: collection_physics '{self.collection_physics}' solves omega {collection_omega:.9g} "
+                    f'rad/s, the optics {omega:.9g} rad/s: one wavelength', WAVELENGTH_CONSEQUENCE)
             if not (np.array_equal(collection_x, x) and np.array_equal(collection_y, y)
                     and _same_grids(collection_grids, optical.grids)):
                 raise ValueError(f"{label}: collection_physics '{self.collection_physics}' runs on another optical "
@@ -1092,7 +1101,8 @@ class BrillouinDrive:
         return mean, tuple(lines)
 
     def _raster_cells(self, solid, geometry, selection, x, y, eps, element_laws) -> _Raster:
-        """_Raster of the optical cells whose centres lie in the drive selection (one uniform isotropic material)."""
+        """_Raster of the optical cells whose centres lie in the drive selection (one uniform isotropic material;
+        overridden: the law of the material with the most cells, the mean spacing of uneven cells)."""
         label = self._label
         if any(mask[selection].any() for mask, _ in self.crystal_regions):
             raise ValueError(f"{label}: reference 'homogeneous' needs an isotropic medium (a crystal region lies in "
@@ -1100,18 +1110,23 @@ class BrillouinDrive:
         cells, cell_elements = geometry.raster_cells(x, y, selection)
         if not cells.size:
             raise ValueError(f"{label}: reference 'homogeneous': no optical cell centre lies in the drive selection")
-        cell_laws = np.unique(element_laws[cell_elements])
-        if cell_laws.size != 1 or cell_laws[0] < 0:
-            raise ValueError(f"{label}: reference 'homogeneous' needs one uniform material over the drive selection, "
-                             f"got {cell_laws.size} (moduli, loss and density sets): use reference 'local'")
+        cell_laws, law_cells = np.unique(element_laws[cell_elements], return_counts=True)
+        text = (f"{label}: reference 'homogeneous' needs one uniform material over the drive selection, got "
+                f"{cell_laws.size} (moduli, loss and density sets): use reference 'local'")
+        if cell_laws[0] < 0:   # sorted: a cell without a reference law
+            raise ValueError(text)
+        check = validated_check(self.domain)
+        if cell_laws.size != 1:
+            check.refuse(text, SEVERAL_MATERIALS_CONSEQUENCE)
         i, j = np.unravel_index(cells, (len(x), len(y)))
         i0, j0 = int(i.min()), int(j.min())
         shape = (int(i.max()) - i0 + 1, int(j.max()) - j0 + 1)
-        dx = _uniform_spacing(x[i0:i0 + shape[0]], f'{label} x')
-        dy = _uniform_spacing(y[j0:j0 + shape[1]], f'{label} y')
+        dx = _uniform_spacing(x[i0:i0 + shape[0]], f'{label} x', check)
+        dy = _uniform_spacing(y[j0:j0 + shape[1]], f'{label} y', check)
         p11, p12, p44 = self._photoelastic(solid, cell_elements)
-        return _Raster(cells=cells, i=i - i0, j=j - j0, shape=shape, dx=dx, dy=dy, law=int(cell_laws[0]), p11=p11,
-                       p12=p12, p44=p44, eps={key: values.reshape(-1)[cells] for key, values in eps.items()})
+        return _Raster(cells=cells, i=i - i0, j=j - j0, shape=shape, dx=dx, dy=dy,
+                       law=int(cell_laws[np.argmax(law_cells)]), p11=p11, p12=p12, p44=p44,
+                       eps={key: values.reshape(-1)[cells] for key, values in eps.items()})
 
     def _raster_values(self, raster, grid, partner, same_field, kappa) -> np.ndarray:
         """kappa sigma~ (3, n_x, n_y) rows (xx, yy, xy) of one position on the raster box (0 outside the region), of the
@@ -1128,17 +1143,15 @@ class BrillouinDrive:
     # ---- records and result ----
     def record(self, frequency, readouts) -> None:
         """Record one frequency [Hz]: readouts w^H u (complex, one per column in bind's order) -> psd per position
-        (fdt_psd x scale, parts summed); ValueError on an active readout."""
+        (fdt_psd x scale, parts summed); an active readout is refused (override: 0 there)."""
         bound = self._require_bound()
         readouts = np.asarray(readouts, dtype=np.complex128).reshape(-1)
         if readouts.size != self.n_positions * bound.n_parts:
             raise ValueError(f'{self._label}: {readouts.size} readouts, the drive has '
                              f'{self.n_positions * bound.n_parts} columns')
         frequency = float(frequency)
-        try:
-            psd = fdt_psd(2.0 * math.pi * frequency, readouts, self.temperature, bound.scale)
-        except ValueError as exc:
-            raise ValueError(f'{self._label} at {frequency:.6g} Hz: {exc}') from exc
+        psd = fdt_psd(2.0 * math.pi * frequency, readouts, self.temperature, bound.scale, self._label,
+                      model_check_of(self.domain))
         self._records.append((frequency, psd.reshape(self.n_positions, bound.n_parts).sum(axis=1)))
         self._changed()
 

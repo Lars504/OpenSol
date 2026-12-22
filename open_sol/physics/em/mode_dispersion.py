@@ -22,7 +22,12 @@ from ...core.constants import C0
 
 DISPERSION_STEP_MULTIPLES = (1, -1, 2, -2)   # stencil offsets in units of the relative step h (0 = the main solve)
 DEFAULT_DISPERSION_STEP = 1e-2
-DISPERSION_STEP_LIMITS = (1e-4, 0.05)        # inclusive range of the em_modes dispersion_step setting
+DISPERSION_STEP_LIMITS = (1e-6, 0.2)         # inclusive range the stencil computes with (omega (1 - 2 h) well above 0)
+DISPERSION_STEP_SOFT_LIMITS = (1e-4, 0.05)   # range of the em_modes dispersion_step unless model_check is 'warning'
+DISPERSION_STEP_CONSEQUENCE = (
+    'the stencil runs with this step. Below 1e-4 the round-off of beta2 (as 1 / h^2) and beta3 (as 1 / h^3) can exceed '
+    'the value; above 0.05 the truncation error (as h^4, beta3 as h^2) grows, and a mode that changes too much between '
+    'the frequencies is lost (NaN with a warning)')
 PS_PER_NM_KM = 1e6                           # D [s/m^2] -> ps/(nm km): 1e12 ps/s / (1e9 nm/m x 1e-3 km/m)
 _DISPERSION_LOST = 'n_group, beta2, beta3 NaN'
 

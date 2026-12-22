@@ -3,7 +3,8 @@ elements of a domain selection) turned rigidly about an axis at a prescribed spe
 mesh faces between them (the sliding surface). Both sides of the surface are meshed with N equal angular segments, so
 its face pattern repeats under a turn by the pitch 2 pi / N. Every surface edge gets one rotor-side copy (a one-time
 dof split, fem.interface_layers.InterfaceSplit); at rotor position theta = m 2 pi / N (step-locked: theta / pitch is an
-integer at every step end) each copy is tied with its orientation sign to the stator edge it lies on, x_copy = s x_edge
+integer at every step end, else refused; core.model_check overridden: m = the nearest one, SlidingInterface3D.locked)
+each copy is tied with its orientation sign to the stator edge it lies on, x_copy = s x_edge
 (fem.periodic_constraints.PeriodicConstraints.attached on the base periodic classes): a per-position permutation P_m
 and the step operator P_m^T K P_m on the fixed assembled pattern (the rotor stiffness is assembled once). A periodic /
 antiperiodic sector about the axis wraps the copies turned beyond the cut onto its start with the condition's sign, and
@@ -47,6 +48,10 @@ CURL_FREE_TOLERANCE = 1e-6     # relative residual of G psi = T on a side's edge
 AIR_TOLERANCE = 1e-6           # |mu_r - 1| of the air elements at the sliding surface
 WRAP_FRACTION = 1e-6           # x pitch: an image node this far beyond a sector cut wraps to its start
 MOTIONS = ('prescribed', 'dynamic')
+OFF_LOCK_CONSEQUENCE = (   # of an overridden step lock (SlidingInterface3D.locked)
+    "the field's rotor stands at the mesh position nearest its angle, up to half a segment off, and moves in uneven "
+    'jumps: the torque, induced voltages and mechanical power ripple from step to step, only their averages over many '
+    'segments are meaningful')
 
 
 @dataclass(eq=False)
@@ -57,8 +62,8 @@ class SlidingInterface3D:
     position), motion 'prescribed' / 'dynamic' (mechanics: the moving_band.RigidRotor of the equation of motion, whole
     machine; max_iterations: trial positions per step). bind() fixes the surface, the dof split and the position
     pattern, bind_torque() the stress elements. State of the latest accepted step: whole (the field's mesh position,
-    pitches from the drawn one), theta [rad] (mechanical angle; prescribed: whole x pitch), omega [rad/s]; torque [N m],
-    power [W] (the field's work rate on the rotor) and work [J] (cumulative) of the drawn window; the step series
+    pitches from the drawn one), theta [rad] (mechanical angle; step-locked: whole x pitch), omega [rad/s]; torque
+    [N m], power [W] (the field's work rate on the rotor) and work [J] (cumulative) of the drawn window; the step series
     times / angles [deg] / speeds [rpm] / torques [N m, drawn window]."""
     name: str
     mask: np.ndarray
@@ -117,21 +122,28 @@ class SlidingInterface3D:
 
     @property
     def field_angle(self) -> float:
-        """Angle [rad] the field's rotor stands at (the mesh position: whole x pitch; = theta when prescribed)."""
+        """Angle [rad] the field's rotor stands at (the mesh position: whole x pitch; = theta when step-locked)."""
         return self.whole * self.pitch
 
-    def locked(self, time, label) -> int:
-        """The whole segments turned at `time` (prescribed speed); ValueError when the rotor is between mesh
-        positions."""
-        position = self.position(time)
-        whole = round(position)
+    def nearest(self, time) -> int:
+        """The mesh position (whole segments) nearest the prescribed angle at `time` (half-way: the next one)."""
+        return math.floor(self.position(time) + 0.5 + STEP_LOCK_TOLERANCE)
+
+    def lock_key(self, label) -> str:
+        """Key of the step-lock refusal: reported once per build and run."""
+        return f"{label}: sliding interface '{self.name}': step lock"
+
+    def locked(self, time, label, check) -> int:
+        """The whole segments turned at `time` (prescribed speed): a rotor between mesh positions is refused through
+        the ModelCheck `check`, overridden it stands at the nearest one."""
+        position, whole = self.position(time), self.nearest(time)
         if abs(position - whole) > STEP_LOCK_TOLERANCE:
-            raise ValueError(f"{label}: sliding interface '{self.name}' is not step-locked at t = {time:.9g} s: the "
-                             f'rotor stands {position:.9g} segments of 360 / {self.segments} deg from its zero (an '
-                             'integer is needed). Choose speed x time_step a multiple of 60 / segments rpm s and the '
-                             'initial angle a multiple of the pitch; every step (study duration, output times) must '
-                             'be whole time steps')
-        return int(whole)
+            check.refuse(f"{label}: sliding interface '{self.name}' is not step-locked at t = {time:.9g} s: the "
+                         f'rotor stands {position:.9g} segments of 360 / {self.segments} deg from its zero (an '
+                         'integer is needed). Choose speed x time_step a multiple of 60 / segments rpm s and the '
+                         'initial angle a multiple of the pitch; every step (study duration, output times) must '
+                         'be whole time steps', OFF_LOCK_CONSEQUENCE, key=self.lock_key(label))
+        return whole
 
     def slot_of(self, whole) -> int:
         """The tie pattern's position index of mesh position `whole` (whole segments modulo period)."""
@@ -353,7 +365,7 @@ class SlidingInterface3D:
     def reset(self) -> None:
         """Back to rest at t = 0: the initial position, angle and speed, zero torque / work, no series."""
         self.torque = self.power = self.work = 0.0
-        self.whole = int(round(self.position(0.0)))
+        self.whole = self.nearest(0.0)
         self.theta = math.radians(self.initial_angle)
         self.omega = self.speed * 2.0 * math.pi / 60.0
         if self.mechanics is not None:

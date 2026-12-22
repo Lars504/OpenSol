@@ -33,8 +33,9 @@ factorisations with the 2D nlfd mixing table and iteration loops (Picard + Ander
 # channels are prepared again at a channel's omega before its wave_amplitudes / result (and at the pump omega at the
 # end). Wave ports get one twin set per non-pump channel name, kept across wavelengths (mode tracking).
 # Power sweep: natural continuation along the given power list (warm-started from the previous point; the store is
-# cleared per wavelength); an unconverged point is retried once from zero, then RuntimeError (bistable branches need
-# the ordered list up then down, and newton near a fold). Not built: pseudo-arclength, mirror faces / Bloch k (refused:
+# cleared per wavelength); an unconverged point is retried once from zero, then RuntimeError, or with fem.model_check
+# overriding it the last finite iterate (converged False; bistable branches need the ordered list up then down, and
+# newton near a fold). Not built: pseudo-arclength, mirror faces / Bloch k (refused:
 # fem_nonlinear3d.nonlinear_boundary_issue), the nedelec_krylov solver and reduced sweeps (refused), free carriers,
 # Miller scaling, adjoints; host only (numpy; cuDSS only behind the factors' solve_host_block).
 import math
@@ -43,6 +44,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
+from ...core.model_check import model_check_of
 from ..nlfd.iteration import PumpDepletedSettings, solve_newton_krylov, solve_pump_depleted
 from ..nlfd.mixing import (ChannelSpec, MediumTensor, build_mixing_table, describe_mixing, resolve_channels,
                            solve_order, source_text)
@@ -497,7 +499,8 @@ class NonlinearMixing3D:
         store.clear()
         for number, power in enumerate(self.powers):
             loads[pump_index].amplitude = math.sqrt(power)
-            record, restarted = self._iterate(physics, channels, order, store, linearization, after_sweep, number)
+            record, restarted = self._iterate(physics, channels, order, store, linearization, after_sweep, number,
+                                              model_check_of(fem))
             points.append(self._point(fem, channels, inputs, prepared, store, physics, driven, loads, linear, shared,
                                       power, record, restarted))
         names = [channel.name for channel in channels]
@@ -523,9 +526,10 @@ class NonlinearMixing3D:
             shown = (store.full(index), channels[index].omega, prepared[index].wave_vector)
         return result, shown
 
-    def _iterate(self, physics, channels, order, store, linearization, after_sweep, number) -> tuple:
+    def _iterate(self, physics, channels, order, store, linearization, after_sweep, number, model_check) -> tuple:
         """(CascadeRecord, restarted) of one power: warm-started from the store, one cold restart (store cleared) for a
-        later power point that does not converge or diverges, then RuntimeError."""
+        later power point that does not converge or diverges, then RuntimeError (diverged, or model_check does not
+        override a finite unconverged one)."""
         attempts = (False, True) if number > 0 else (False,)
         failure = None
         for restarted in attempts:
@@ -539,7 +543,7 @@ class NonlinearMixing3D:
                     record = solve_pump_depleted(physics, channels, order, store, {}, self.settings,
                                                  (MixingSource3D, TangentSource3D), after_sweep=after_sweep)
             except RuntimeError as exc:   # non-finite fields (diverged) or a failed channel solve
-                failure = str(exc)
+                record, failure = None, str(exc)
                 continue
             self.counters['sweeps'] += record.sweeps
             self.counters['channel_solves'] += record.channel_solves
@@ -548,9 +552,18 @@ class NonlinearMixing3D:
                 return record, restarted
             failure = (f'{record.method} stopped after {record.sweeps} sweeps at a relative change '
                        f'{record.residual:.3g} > tolerance {record.tolerance:g}')
-        raise RuntimeError(f"nonlinear mixing '{self.label}' at pump power {self.powers[number]:.6g} W: {failure}"
-                           f"{' (also after a cold restart)' if number > 0 else ''}; try method 'newton', relaxation "
-                           '< 1, a finer power_sweep (natural continuation) or more max_iterations')
+        text = (f"nonlinear mixing '{self.label}' at pump power {self.powers[number]:.6g} W: {failure}"
+                f"{' (also after a cold restart)' if number > 0 else ''}; try method 'newton', relaxation < 1, a finer "
+                'power_sweep (natural continuation) or more max_iterations')
+        if record is None or not math.isfinite(record.residual):
+            raise RuntimeError(text)
+        try:   # the store holds the last iterate
+            model_check.refuse(text, 'the powers and phases of this point are those of the last iterate: the channels '
+                               'do not fit each other, so energy balance and conversion are off by about that change '
+                               'or more')
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from None
+        return record, restarted
 
     def _point(self, fem, channels, inputs, prepared, store, physics, driven, loads, linear, shared, power, record,
                restarted) -> dict:

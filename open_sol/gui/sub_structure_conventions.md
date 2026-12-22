@@ -100,6 +100,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   `schema.PHYSICS_GROUPS` entry; misfits (`physics_type_misfit`, also a missing `solver_backend`) disabled under 'Not
   available in this model' with the reason as tooltip. Only the physics present restrict it: `add_physics` switches
   2D <-> 3D in the same edit when the picked space needs it.
+- `solver_defaults.model_check` is the 'Override model checks' tick box of the Solvers node's defaults
+  (`node_forms.MODEL_OVERRIDE`, both GUIs): a bool in the form, 'warning' / 'error' in the spec.
 - Memory budget: `solver_defaults.memory_check` is edited only by the mesh form's 'Override memory warning' tick box
   (`mesh_form._MEMORY_OVERRIDE`), shown on the mesh the budget issue is reported at (`document.memory_verdict()`)
   while over a budget or overridden. Built element counts (previews, built meshes, the meshes a failed build kept)

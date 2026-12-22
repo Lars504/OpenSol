@@ -20,12 +20,12 @@ from ...fem.assembly import COO_BATCH_ENTRIES
 from ...fem.diffusion import painted_fraction
 from ...model.definition_helpers import (azimuthal_order_of, evaluates_to, is_axisymmetric, plain_number,
                                          reports_model_checks, selected_material_data)
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, Issue
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, Issue, refusal_issue
 from .definition_common import LOCKING_POISSON_RATIO
 from .materials import (BULK_BRANCH_ARRAYS, LOSS_ARRAYS, MODULUS_ARRAYS, SHEAR_BRANCH_ARRAYS, STIFFNESS_TENSOR_ARRAYS,
                         STIFFNESS_TENSOR_ARRAYS_3D, VISCOELASTIC_ARRAYS, VISCOELASTIC_BRANCHES,
                         VISCOELASTIC_PROPERTY_NAMES)
-from .viscoelastic import DISPLACEMENT, MAX_GROUPS, MIXED
+from .viscoelastic import DISPLACEMENT, LIQUID_CONSEQUENCE, MAX_GROUPS, MIXED
 
 _FREQUENCY_NAMES = tuple(name for name in VISCOELASTIC_PROPERTY_NAMES if name in VISCOELASTIC_ARRAYS)
 _LAMINAR_FLOW_TYPE = 'laminar_flow'   # shares the viscosity property (> 0 there: a fluid cell)
@@ -98,7 +98,7 @@ def viscoelastic_issues(vctx, physics_spec, settings_values, path, fem, dimensio
     if reports_model_checks(vctx, physics_spec, physics_spec.type):
         issues.extend(_material_route_issues(materials))
         issues.extend(_laminar_flow_issues(vctx, materials))
-    issues.extend(_formulation_material_issues(materials, study, response, mixed, fem, physics_spec.name))
+    issues.extend(_formulation_material_issues(vctx.spec, materials, study, response, mixed, fem, physics_spec.name))
     return issues
 
 
@@ -222,7 +222,7 @@ def _laminar_flow_issues(vctx, materials) -> list:
             for material in materials if material.viscous and material.stiff]
 
 
-def _formulation_material_issues(materials, study, response, mixed, fem, physics_name) -> list:
+def _formulation_material_issues(spec, materials, study, response, mixed, fem, physics_name) -> list:
     """V12 .. V18 and V21 at the materials."""
     issues = []
     for material in materials:
@@ -241,9 +241,10 @@ def _formulation_material_issues(materials, study, response, mixed, fem, physics
                                                         f'{physics_name} needs bulk_modulus (or formulation mixed in '
                                                         'a frequency response: unset = incompressible)'))
         elif response and not mixed and material.shear_zero and solid_vocabulary:   # V13
-            issues.append(Issue('error', material_path, f"material '{name}' has no shear stiffness (bulk_modulus "
-                                                        'only, shear_modulus 0 or relaxation branches alone): a '
-                                                        'liquid cell, use formulation mixed'))
+            text = (f"material '{name}' has no shear stiffness (bulk_modulus only, shear_modulus 0 or relaxation "
+                    'branches alone): a liquid cell, use formulation mixed')
+            issues.append(refusal_issue(spec, material_path, text, LIQUID_CONSEQUENCE) if material.bulk_set
+                          else Issue('error', material_path, text))   # no relaxed modulus: nothing to assemble
         if response and mixed and (material.bulk_set or material.bulk_parts) and not material.shear_alive:   # V14
             issues.append(Issue('error', material_path, f"material '{name}' has no shear stiffness or viscosity "
                                                         '(bulk_modulus only): G* = 0, nothing for the mixed '

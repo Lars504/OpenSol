@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..core.model_check import model_check_of
 from .definition_helpers import study_frequencies
 from .definition_quantum import (CAVITY_DRIVE_FEATURE, LOSS_BUDGET_FEATURE, MECHANICAL_BATH_FEATURE,
                                  NONLINEAR_COUPLING_FEATURE, OPTICAL_MODE_PARAM, OPTICAL_QUANTUM_FEATURES,
@@ -269,7 +270,7 @@ def _solve_cavity_drive(run, records):
     covariance = drive_input_covariance(values['input_state'], values['squeezing_db'], values['antisqueezing_db'],
                                         math.radians(values['squeezing_angle']), values['excess_noise'])
     drive = DriveData(float(values['power']), detunings, covariance, values['detuning_reference'])
-    numbers = cooling(optical, mechanical, drive)
+    numbers = cooling(optical, mechanical, drive, model_check_of(run.session.domain))
     run.drive = {'record': record, 'optical': optical, 'mechanical': mechanical, 'drive': drive, 'cooling': numbers}
     order = np.argsort(detunings, kind='stable')
     series = {'photon_number': numbers['photon_number'][order],
@@ -353,7 +354,8 @@ def _solve_quantum_readout(run, records):
         readout = ReadoutData('homodyne', math.radians(values['quadrature_angle']),
                               float(values['detection_efficiency']), _readout_reference(record, mechanical),
                               values.get(DRIVE_PORT_PARAM) or '')
-        numbers = readout_spectra(drive['optical'], mechanical, 0, drive['drive'], readout, run.frequencies)
+        numbers = readout_spectra(drive['optical'], mechanical, 0, drive['drive'], readout, run.frequencies,
+                                  model_check_of(run.session.domain))
         run.readouts[record.feature] = readout
         optimal = values['quadrature'] == 'optimal'
         noise = numbers['output_noise_min'] if optimal else numbers['output_noise']
@@ -418,12 +420,12 @@ def _solve_feedback_cooling(run, records):
                              'coupled to the driven resonance (it needs a mechanical_bath row and a g0 row)')
         dampings = hz_to_rad(values['feedback_damping']) if values['feedback_damping'] else None
         numbers = feedback(drive['optical'], mechanical, drive['drive'], run.readouts[name], index, dampings,
-                           hz_to_rad(values['filter_bandwidth']))
+                           hz_to_rad(values['filter_bandwidth']), model_check_of(run.session.domain))
         conditional = float(numbers['conditional_occupation'])
         series = {'occupation': numbers['occupation'], 'occupation_rotating_wave': numbers['occupation_rotating_wave'],
                   'realised_damping': rad_to_hz(numbers['realised_damping']),
                   'conditional_occupation': np.full(numbers['dampings'].size, conditional)}
-        notes = []
+        notes = list(numbers['warnings'])
         if numbers['optimum_at_edge']:
             notes.append('the optimum lies at an end of the feedback damping range: widen it')
         if not math.isfinite(numbers['minimum_occupation_rotating_wave']):
@@ -576,12 +578,13 @@ def _parametric_numbers(run, record) -> dict:
         if coupling is None:
             raise ValueError(f'{label}: kerr needs pump = pump_power with a kerr {NONLINEAR_COUPLING_FEATURE}')
         numbers = kerr_squeezing(signal, float(coupling.result['rates']['self_kerr']), float(values[PUMP_POWER_INPUT]),
-                                 hz_to_rad(values['pump_detuning']), detection, run.frequencies)
+                                 hz_to_rad(values['pump_detuning']), detection, run.frequencies,
+                                 model_check_of(run.session.domain))
     else:
         pump = None if coupling is None else _pump_data(record, coupling)
         numbers = parametric_squeezing(signal, detection, run.frequencies, process,
                                        None if pump is not None else float(values['pump_parameter']), pump, idler,
-                                       hz_to_rad(values['signal_detuning']))
+                                       hz_to_rad(values['signal_detuning']), model_check_of(run.session.domain))
         if coupling is not None:
             notes += _coupling_notes(record, coupling, signal, numbers)
     run.parametric[record.feature] = point = {'numbers': numbers, 'signal': signal, 'idler': idler,

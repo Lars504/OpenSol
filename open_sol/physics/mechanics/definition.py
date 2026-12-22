@@ -31,7 +31,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
 from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
-                             Issue, Param, PhysicsType, SolverRole, feature_path)
+                             Issue, Param, PhysicsType, SolverRole, feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label
@@ -52,8 +52,9 @@ from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
-                                PIEZO_MATERIAL_PROPERTIES, ROLLER_FEATURES, STIFFNESS_TENSOR_PROPERTIES,
-                                STRESS_STIFFENING_PARAM, SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP,
+                                PIEZO_MATERIAL_PROPERTIES, PML_FACE_CONSEQUENCE, ROLLER_FEATURES,
+                                STIFFNESS_TENSOR_PROPERTIES, STRESS_STIFFENING_PARAM, SUPPORT_FEATURES,
+                                SYMMETRY_FEATURE, SYMMETRY_HELP,
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
                                 apply_temperature_change, background_context, displacement_param,
                                 duffing_features, duffing_static_solves, eigen_search_issues,
@@ -634,8 +635,8 @@ _GPS_TERM_AXES = {1: 'x', 2: 'y'}   # generalized plane strain terms h_1 = x - x
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     """symmetry: the shared solid rules (definition_common.symmetry_issues; mirror_feature_issues refuses x_lo / x_hi
-    of geometry axisymmetric), then errors for a generalized plane strain bending term varying across the plane and an
-    elastic PML (triangles) on a face meeting it."""
+    of geometry axisymmetric), then an error for a generalized plane strain bending term varying across the plane and a
+    warning for an elastic PML (triangles) on a face meeting it."""
     issues = symmetry_issues(vctx, physics_spec, feature_spec, SOLID_MECHANICS.settings, FACES,
                              STIFFNESS_TENSOR_ARRAYS)
     settings = vctx.values(SOLID_MECHANICS.settings, physics_spec.settings)
@@ -960,9 +961,10 @@ def _pml_issues(vctx, physics_spec, settings_values, path, triangles):
             continue
         held = [face for face in outer_faces(vctx, feature, FACES) if face in faces]
         if held:
-            issues.append(Issue('error', feature_path(physics_spec, feature),
-                                f"{feature.type} on the PML face(s) {', '.join(held)}: that face is the inner side of "
-                                'the absorbing ring, a hold or load there would reflect the waves; select other faces'))
+            issues.append(refusal_issue(
+                vctx.spec, feature_path(physics_spec, feature),
+                f"{feature.type} on the PML face(s) {', '.join(held)}: that face is the inner side of the absorbing "
+                'ring, a hold or load there would reflect the waves; select other faces', PML_FACE_CONSEQUENCE))
     return issues
 
 

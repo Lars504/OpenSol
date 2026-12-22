@@ -31,8 +31,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.model_check import STRICT
+
 # cond(A_e) above which the excitation columns are refused (a channel the loads do not launch: S undefined)
 MAX_EXCITATION_CONDITION = 1e8
+SINGULAR_CONDITION = 1e15       # no correct digit left: refused at every model_check level
 # largest |incident amplitude| of a non-excited channel per unit excited incident amplitude without a warning
 LEAKAGE_WARNING = 1e-2
 
@@ -44,7 +47,8 @@ class ElasticTermInputs:
     element), stiffness (n_elements, 6, 6) Voigt C [Pa] float64, loss_factor (n_elements,) eta (0 off the solid),
     density (n_elements,) rho [kg/m^3] (0 off the solid), frequency_dependent (bool per element: viscoelastic members
     whose moduli depend on omega; None when there are none), free (3 n_dofs,) bool free vector rows, pml
-    (pml3d.ElasticPMLShell3D or None), key (identity tuple of the assembly: a term caches geometry while it holds)."""
+    (pml3d.ElasticPMLShell3D or None), key (identity tuple of the assembly: a term caches geometry while it holds),
+    model_check (core.model_check.ModelCheck of the build)."""
     mesh: object
     dofs: object
     solid: np.ndarray
@@ -56,6 +60,7 @@ class ElasticTermInputs:
     free: np.ndarray
     pml: object
     key: tuple
+    model_check: object = STRICT
 
 
 class ElasticBoundaryTerm3D(ABC):
@@ -153,10 +158,11 @@ def _amplitudes(term, omega, solution, excitation) -> tuple:
     return values[0], values[1]
 
 
-def scattering_record(terms, omega, solutions, owners, warnings=()) -> ScatteringRecord3D:
+def scattering_record(terms, omega, solutions, owners, warnings=(), model_check=STRICT) -> ScatteringRecord3D:
     """ScatteringRecord3D at omega [rad/s] of the excitation solutions (3 n_dofs, m) complex (column j driven by
     owners[j] = (term index, excitation)): A, B of every channel per column, S = B A_e^-1 (module header);
-    ValueError when A_e is singular or worse conditioned than MAX_EXCITATION_CONDITION. term results and warnings
+    ValueError when A_e is singular (SINGULAR_CONDITION), model_check.refuse when it is worse conditioned than
+    MAX_EXCITATION_CONDITION. term results and warnings
     collected after the amplitudes (warnings: texts of the caller to add)."""
     labels = tuple(label for term in terms for label in term.channel_labels())
     offsets = np.cumsum([0] + [int(term.n_channels) for term in terms])
@@ -183,10 +189,14 @@ def scattering_record(terms, omega, solutions, owners, warnings=()) -> Scatterin
         excited = incident[rows]                                                   # A_e (m, m)
         condition = np.linalg.cond(excited)
         if not (np.isfinite(condition) and condition <= MAX_EXCITATION_CONDITION):
-            raise ValueError(f'the incident amplitudes of the excitation columns at {omega / (2.0 * np.pi):.6g} Hz '
-                             f'are singular (cond {condition:.3g} > {MAX_EXCITATION_CONDITION:g}): a port load does '
-                             'not launch its mode (a mode the cross-section mesh cannot carry, or a port plane on '
-                             'held dofs)')
+            text = (f'the incident amplitudes of the excitation columns at {omega / (2.0 * np.pi):.6g} Hz are singular '
+                    f'(cond {condition:.3g} > {MAX_EXCITATION_CONDITION:g}): a port load does not launch its mode (a '
+                    'mode the cross-section mesh cannot carry, or a port plane on held dofs)')
+            if not (np.isfinite(condition) and condition <= SINGULAR_CONDITION):
+                raise ValueError(text)
+            model_check.refuse(text, 'S = B A^-1 loses about as many digits as the condition number has, most in the '
+                                     'columns of the mode that is not launched (reported at the first frequency)',
+                               key='scattering condition')
         s = np.linalg.solve(excited.T, outgoing.T).T                              # B A_e^-1
         others = np.setdiff1d(np.arange(len(labels)), rows)
         if others.size:

@@ -1,9 +1,11 @@
 """Shared base of the H-formulation transient solvers (magnetic_fields_h_transient on triangles, h_formulation, and
 magnetic_fields_h_transient_3d on tetrahedra, h_formulation3d): HTransientBase (the step / sub-step driver over
-core.sub_steps.SubStepLoop, held values and drawn currents, the Kim J_c lag, the saturable history, probes, counters)
-and NewtonExits, the one convergence rule of both Newton loops (h_formulation module docstring: max-norm and
-energy-norm exits; a coupled step ends only on the settled circuit test) with its iteration-log stream. A subclass
-keeps its own discretisation, Newton loop body, operator and fields."""
+core.sub_steps.SubStepLoop, held values and drawn currents, the drive of an applied field along periodic cuts, the Kim
+J_c lag, the saturable terms, probes, counters) and NewtonExits, the one convergence rule of both Newton loops
+(h_formulation module docstring: max-norm and energy-norm exits; a coupled step ends only on the settled
+circuit test) with its iteration-log stream. A subclass keeps its own discretisation, Newton loop body, operator and
+fields. check_conducting (a conductor of which only a part conducts: a warning through core.model_check) also serves the
+A-formulation transients solver_transient_fem and solver_transient_fem3d."""
 import math
 
 import numpy as np
@@ -11,13 +13,46 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.iteration_log import IterationStream, active_log
 from ...core.mirror import touch_factor
-from ...core.solver_base import PhysicsSolver
-from ...core.sub_steps import SubStepLoop, controller_at, start_controller
+from ...core.model_check import model_check_of
+from ...core.solver_base import SUB_STEPS, PhysicsSolver
+from ...core.sub_steps import SubStepLoop, check_step_control, controller_at, start_controller
 from ...core.time_stepping import bdf_local_error, error_norm
+from ...fem.assembly import scatter_local
 from .saturation import bh_curve
 
 CONVERGED = 'converged'   # NewtonExits: the step's Newton loop ends
 RETRY = 'retry'           # NewtonExits: a coupled step takes another iteration (only the circuit test may end it)
+SPAN_TOLERANCE = 1e-6     # x the longest held-edge extent [m]: a held edge shorter along an axis is normal to it
+
+
+def check_conducting(solver, what, conducting, condition, consequence) -> None:
+    """The conducting (bool per element) share of a conductor: ValueError when no element conducts, a warning
+    (consequence) when only some do; condition: what makes an element conduct."""
+    if conducting.all():
+        return
+    if not conducting.any():
+        raise ValueError(f'{what} has no element with {condition}: nothing there can carry its current')
+    model_check_of(solver.domain).warn(
+        f'{what}: {int(conducting.size - conducting.sum())} of its {conducting.size} elements are without {condition}',
+        consequence, key=(what, 'conducting'))
+
+
+def row_labels(keys) -> tuple:
+    """(int labels (n,), count) of the connected components of rows of non-negative int keys (n, k): rows sharing a key
+    are connected."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+    rows, width = keys.shape
+    if rows == 0:
+        return np.zeros(0, dtype=np.int64), 0
+    incidence = csr_matrix((np.ones(keys.size), keys.ravel(), np.arange(0, keys.size + 1, width)))
+    count, labels = connected_components(incidence @ incidence.T, directed=False)
+    return labels, count
+
+
+def cut_faces(entry) -> str:
+    """'x_hi/x_lo' of a (condition, destination, source) entry of _translations."""
+    return '/'.join(sorted(entry[0].faces))
 
 
 class NewtonExits:
@@ -79,8 +114,16 @@ class NewtonExits:
 
 class HTransientBase(SubStepLoop, PhysicsSolver):
     """What the 2D and 3D H-formulation solvers share (module header). The subclass provides the attributes the
-    methods read (conductors, superconductors, external, circuit, probes, _held / profiles, _history, _saturable,
-    _mean_flux, _element_values, counters) and _build / _attempt / _accept."""
+    methods read (conductors, superconductors, external, circuit, probes, _held / profiles, _history, _flux, _mass,
+    _saturable, _mean_flux, _element_values, counters) and _build / _attempt / _accept, for periodic conditions also
+    _periodic_conditions, _translations, _natural_on, _cut_integral, _through_bodies and THROUGH_BODIES_REMEDY.
+
+    History: [(t, h, lift factor, b)] newest first, b = M h + sum_q w_q W . B(H_q) (n_dofs) the flux functional int B .
+    W_e dV of the committed step under the permeability it was solved with (_flux: the latest). The BDF history combines
+    b, never the current M with an old h, so a step conserves B when mu changes between steps (materials_changed ->
+    _build)."""
+
+    long_step = SUB_STEPS   # every step runs the sub-step loop, also without a circuit
 
     def finalize(self) -> None:
         """Materials, regions, held edges, conductor constraints and the operator pattern now (bad inputs fail before
@@ -90,6 +133,7 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         if unbound:
             raise ValueError(f"{self._label()}: conductor(s) {', '.join(unbound)} have drive 'circuit' but no "
                              'external_circuit feature names them')
+        check_step_control(self, needs_circuit=False)
         self._build()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
@@ -150,7 +194,7 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         if not controller_at(self._controller, t):
             self._controller = start_controller(t, self.circuit, self.time_scheme, self.time_step,
                                                 self.adaptive_time_step, self._label())
-            self._history = [(self._controller.t, self.values.copy(), self._lift_factor)]
+            self._history = [(self._controller.t, self.values.copy(), self._lift_factor, self._flux)]
         self._run_sub_steps(self._controller, t_end)
 
     def _sub_step_error(self, attempt, previous, order) -> float:
@@ -204,35 +248,129 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         parts = [region.critical(self._mean_flux[region.positions]) for region in self.superconductors]
         return np.concatenate(parts) if parts else np.zeros(0)
 
-    def _flux_history(self, weight, weight_previous, dt):
-        """B_hist / dt (p, q, d) at the saturable points: the BDF history combines B, not H (w_n B(H_n) + w_prev
-        B(H_n-1)), B re-evaluated from the kept h of those steps (single-valued curve); None without saturable
-        elements."""
-        mass = self._saturable
-        if mass is None:
-            return None
-        flux = weight * mass.terms(mass.field(self.values)).flux
-        if weight_previous:
-            flux = flux + weight_previous * mass.terms(mass.field(self._history[1][1])).flux
-        return flux / dt
-
-    def _magnetic(self, values, scale, flux_history):
-        """(point H, h_saturation.CurvePoints, point forces (c0 B - B_hist) / dt) of the saturable elements at h;
-        None without them."""
+    def _magnetic(self, values):
+        """(point H, h_saturation.CurvePoints, sum_q w_q W . B per element (p, k)) of the saturable elements at h (their
+        part of the flux functional b); None without them."""
         mass = self._saturable
         if mass is None:
             return None
         field = mass.field(values)
         terms = mass.terms(field)
-        return field, terms, scale * terms.flux - flux_history
+        return field, terms, mass.forces(terms.flux)
 
-    def _saturable_energy(self, values) -> float:
-        """Stored energy int H dB of the saturable elements at h (0 without them)."""
+    def _saturable_step(self, magnetic):
+        """Of the converged _magnetic: (stored energy int H dB, b of the saturable elements (n_dofs), element-mean B);
+        None without them."""
+        if magnetic is None:
+            return None
+        field, terms, forces = magnetic
         mass = self._saturable
-        if mass is None:
-            return 0.0
-        field = mass.field(values)
-        return mass.stored_energy(field, mass.terms(field))
+        return (mass.stored_energy(field, terms), scatter_local(self.values.size, mass.dofs, forces),
+                mass.mean_flux(terms))
+
+    def _drive_rate(self, time, scale, lift_history) -> tuple:
+        """(f, BDF rate of f) of the external field when it enters as a load (the lift of an infinite-element layer, the
+        E jump on periodic cuts), (0, 0) otherwise; lift_history = w_n f_n + w_prev f_n-1 over dt, f = 0 at rest."""
+        if self._lift_unit is None and self._cut_load is None:
+            return 0.0, 0.0
+        factor = self.external.factor(time)
+        return factor, scale * factor - lift_history
+
+    # --- applied field along periodic cuts --------------------------------------------------------------------------
+    def _cut_images(self, axis) -> np.ndarray:
+        """Int64 (n_dofs,): the source dof of every destination dof of the translation along `axis`, else the dof."""
+        images = np.arange(self.values.size, dtype=np.int64)
+        for condition, destination, source in self._translations():
+            if condition.symmetry.shift[axis] != 0.0:
+                images[destination] = source
+        return images
+
+    def _bind_cut_drive(self, conducting) -> None:
+        """_cut_load G (n_dofs; None: every component acts through held edges) of the applied components B_k beside
+        periodic conditions that no held edge carries, because every outer face along axis k is a cut or natural;
+        conducting: bool per window element (superconducting or sigma_dc > 0).
+
+        H is periodic across a translation by p a (a a unit axis, p > 0), but E is not: the flux p B_k f per length
+        between a face and its image needs the jump E(x + p a) - E(x) = p f' a x B_k (curl E = -f' B_k in the mean). The
+        boundary term of the two cut faces of the weak form is then f' G, G_e = p int_cut W_e . B_k dS over the face at
+        the upper end of the axis (the ties add the two faces), on the right-hand side of mu dH/dt + curl E = 0; it
+        feeds in f' G . h per unit time, the Poynting input through the cuts. The jump sits in the air of the seam, so
+        each component takes a cut that no conducting region crosses.
+
+        Bodies that run on without end along a x B_k (every body in 2D) are joined at infinity inside the cell, but not
+        with their images across the jump: with several of them the loop currents would depend on where the cell is cut,
+        so all but one need a zero net current of their own (_through_bodies). Refused otherwise, and for a component
+        with no such cut, one along a face held at 0 (beside a face that holds B_k a net current through the cell) and
+        one across a natural face (E_t = 0 there lets no flux through). Without periodic conditions a component that no
+        face carries is refused too. The refusals go through core.model_check: overridden, a component without a usable
+        cut is left out of the model, one held at 0 on another face acts through the held faces alone, and one whose
+        cut a conductor crosses or whose cell holds several bodies is driven across the cut as drawn. Beside infinite
+        elements the field is applied at infinity (_bind_infinite_external)."""
+        self._cut_load = None
+        if self.external is None or self._infinite is not None:
+            return
+        refuse = model_check_of(self.domain).refuse
+        periodic = bool(self._periodic_conditions)
+        spans = np.abs(self._held_high - self._held_low)
+        limit = SPAN_TOLERANCE * float(spans.max(initial=0.0))
+        carried = spans[self._applied].max(axis=0, initial=0.0) > limit
+        zeroed = spans[~self._applied].max(axis=0, initial=0.0) > limit
+        conductive = np.zeros(self.values.size, dtype=bool)
+        conductive[self._element_dofs[conducting].ravel()] = True
+        for axis, strength in enumerate(self.external.flux):
+            if strength == 0.0 or (carried[axis] and not (periodic and zeroed[axis])):
+                continue
+            name = 'xyz'[axis]
+            text = f"{self._label()}: external_field '{self.external.name}' component B_{name} = {strength:g} T "
+            left_out = f'B_{name} is left out: the model runs as if the component were 0'
+            if carried[axis]:
+                refuse(f'{text}lies along a perfect magnetic conductor / symmetry face (H_t = 0) and along a face that '
+                       'holds the applied field: beside the periodic condition their difference is a net current '
+                       'through the cell. Remove that face condition, or set the component to 0',
+                       f'B_{name} is held on its own faces and 0 on the other, so the conductors carry the net current '
+                       'of that difference, with its losses')
+                continue
+            text += 'lies along no outer face that holds the applied field: '
+            if not periodic or zeroed[axis]:
+                refuse(f'{text}every face along {name} is a perfect magnetic conductor / symmetry face (H_t = 0), '
+                       'magnetic insulation or a periodic cut, so it would have no effect. Leave the faces along '
+                       f'{name} without a feature, or set the component to 0', left_out)
+                continue
+            if any(self._natural_on(f'{name}_{end}') for end in ('lo', 'hi')):
+                refuse(f'{text}it would enter by the jump of E across a periodic cut, but magnetic insulation on a '
+                       f'face normal to {name} lets no flux through. Remove that insulation, or set the component to 0',
+                       left_out)
+                continue
+            cuts = [entry for entry in self._translations() if entry[0].symmetry.shift[axis] == 0.0]
+            if not cuts:
+                refuse(f'{text}every face along {name} is magnetic insulation or a rotational cut, and no periodic '
+                       'translation cut runs along it to carry the field. Leave one face without a feature, or set the '
+                       'component to 0', left_out)
+                continue
+            clear = [entry for entry in cuts if not (conductive[entry[1]] & conductive[entry[2]]).any()]
+            if not clear:
+                faces = '; '.join(cut_faces(entry) for entry in cuts)
+                refuse(f'{text}it enters by the jump of E across a periodic cut along {name} ({faces}), but a '
+                       'conducting region crosses the cut and would join all copies: no periodic solution. Move the '
+                       'window so that the cut lies in air between the copies, or set the component to 0',
+                       f'the jump of E is applied at the cut {cut_faces(cuts[0])}, inside that region: the mean '
+                       f'B_{name} over the cell is right, the current and losses in the region depend on where the '
+                       'cell is cut')
+                clear = cuts
+            bodies = self._through_bodies(conducting, axis, int(np.argmax(np.abs(clear[0][0].symmetry.shift))))
+            if bodies > 1:
+                refuse(f'{text}it enters by the jump of E across the periodic cut {cut_faces(clear[0])}, and {bodies} '
+                       'separate conducting bodies run through the cell: joined at infinity inside the cell but not '
+                       f'with their copies, their currents would depend on where the cell is cut. '
+                       f'{self.THROUGH_BODIES_REMEDY}',
+                       f'the bodies stay joined at infinity and the field enters at the cut {cut_faces(clear[0])}: the '
+                       f'mean B_{name} over the cell is right, the currents and losses hold only for this placement of '
+                       'the cut')
+            condition = clear[0][0]
+            face = next(face for face in condition.faces if face.endswith('_hi'))
+            length = float(np.abs(condition.symmetry.shift).max())
+            load = length * strength * self._cut_integral(face, axis)
+            self._cut_load = load if self._cut_load is None else self._cut_load + load
 
     def _drive_waveforms(self) -> list:
         waveforms = [conductor.waveform for conductor in self.conductors if conductor.amplitude != 0.0]

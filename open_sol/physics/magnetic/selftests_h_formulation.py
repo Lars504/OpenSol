@@ -6,7 +6,9 @@ applied field over a saturating window (planar bh_curve table, axisymmetric J_s 
 stored energy (H0 B(H0) - W(H0)) V. External circuit: a wire driven by a voltage source through a resistor reaching
 its DC end state V / (R + R_wire), the field's input energy matching the circuit's V I. Periodic condition: a field
 step on a copper strip one cell of a periodic row (x_lo -> x_hi) against the slab flux-diffusion series of
-selftests_transient3d (the tied edge circulations and the cell count of the totals). Infinite elements: the
+selftests_transient3d (the tied edge circulations and the cell count of the totals); an applied field along the cut
+(the eddy loss of a row of plates) and a half-turn sector against its full model. A permeability changing at constant H
+(the loss of dB/dt). Infinite elements: the
 conducting permeable cylinder / sphere of selftests_infinite's transient case in a stepped field applied at infinity,
 at its DC limit against the closed forms, with the energy balance of the lifted field. Registered by definition_h
 (H_FORMULATION_SELFTEST_CASES)."""
@@ -507,6 +509,221 @@ def _check_layer(results_by_name):
     return checks.result(truncated_errors=truncated, balances=balances)
 
 
+# ---- magnetic_h_periodic_applied_field and magnetic_h_permeability_history (scripted) ----
+# Structured right triangles (legs c) and steps long against the eddy time, so dB/dt is uniform and E_z = B' (x - x_c)
+# linear across the conductor. The constant element E of the lowest-order edge solution is then exactly the mean of that
+# E over the element (curl W is constant), its value at the centroid: a conductor N cells thick loses sigma B'^2 d^3 /
+# 12 (1 - 2 / (3 N^2)) per unit area, with no discretisation error left
+_DRIVE_CELL = 1e-3                                 # m: c
+_DRIVE_SIGMA, _DRIVE_AIR_RESISTIVITY = 1e6, 1e-3   # S/m, Ohm m (air: 1000 x the conductor's resistivity)
+_DRIVE_THICKNESS = 4                               # cells across the conductor (N)
+_DRIVE_ROW = (8, 2)                                # cells of the periodic window: the plate and 2 air cells either side
+_DRIVE_COPIES = 3                                  # cells of the row the totals count
+_DRIVE_FLUX = 0.01                                 # T: rise per step of B_y; B0 of the permeability case
+_DRIVE_STEPS = 3
+_DRIVE_SLOW = 1e4                                  # step / (mu0 mu sigma width^2)
+_DRIVE_TOLERANCE = 1e-5                            # relative: what the steps leave of the eddy field (<= 3e-7)
+_DRIVE_BALANCE = 1e-6                              # |energy_balance_error| / input_energy (direct solves)
+_SEAM_CELLS, _SEAMS = (9, 4), ((1, 5), (1, 6))     # window cells; left cells of two 2 x 2 cell bodies, per cut
+_SEAM_SLOW = 100.0                                 # step / (mu0 sigma (2 c)^2)
+_SEAM_TOLERANCE = 1e-3                             # relative: the air currents (rho_air 1 Ohm m: ~1e-5)
+_TURN_CELLS = (4, 2)                               # cells of the half-turn sector (y_lo onto itself about its midpoint)
+_TURN_MU, _TURN_FLUX = 5.0, (2e-3, -1e-3)          # relative mu of the block at the cut, T
+_TURN_STEP, _TURN_STEPS = 1e-6, 2                  # s (mu0 sigma c^2 ~ 1.3 steps), backward-Euler steps
+_TURN_TOLERANCE = 1e-6                             # relative: sector vs full, two direct solves
+_HISTORY_MU = (2.0, 2.0, 3.0, 5.0)                 # mu_dc per step (linear runs)
+_HISTORY_KNEE_MU, _HISTORY_POLARIZATION = 5.0, (0.02, 0.02, 0.015, 0.01)   # mu_dc, J_s [T] per step (saturable run)
+_HISTORY_RUNS = (('backward_euler', False), ('bdf2', False), ('bdf2', True))   # (time_scheme, saturable)
+_HISTORY_TOLERANCE = 5e-4                          # relative: the eddy field's own dB/dt, ~1 / _DRIVE_SLOW
+
+
+def _scripted_run(mesh, properties, condition, flux, waveform, step, steps, changes=None, conductors=(), pmc=(),
+                  insulated=(), air_resistivity=_DRIVE_AIR_RESISTIVITY, model_check=None, **settings):
+    """MagneticHTransientFEMPhysics on a TriangleMesh after `steps` steps: element arrays `properties`, a
+    PeriodicCondition or None, an external field; changes(index): material arrays written before step `index`;
+    conductors: element masks of conductor features with current 0; pmc, insulated: outer faces; model_check: the
+    domain's core.model_check.ModelCheck."""
+    from ...fem.diffusion import window_face_edges
+    from ...fem.domain import TriangleDomain
+    from .h_formulation import MagneticHTransientFEMPhysics
+    from .selftests_periodic_symmetry import _assign
+    domain = TriangleDomain(mesh, backend='cpu')
+    domain.model_check = model_check
+    physics = MagneticHTransientFEMPhysics(domain, step, air_resistivity=air_resistivity, **settings)
+    _assign(domain, properties)
+    if condition is not None:
+        physics.add_periodic_condition(condition)
+    for index, mask in enumerate(conductors):
+        physics.add_conductor(f'body_{index}', mask, 0.0)
+    for face in pmc:
+        physics.set_perfect_magnetic_conductor(window_face_edges(mesh, face))
+    for face in insulated:
+        physics.set_insulation(window_face_edges(mesh, face))
+    physics.add_external_field('applied', *flux, waveform=waveform)
+    physics.finalize()
+    for index in range(steps):
+        if changes is not None:
+            arrays = changes(index)
+            for name, values in arrays.items():
+                domain.materials.assign(name, None, values)
+            physics.materials_changed(frozenset(arrays))
+        physics.step(index * step, step)
+    return physics
+
+
+def _cell(mesh, copies, axis='x'):
+    from .periodic import periodic_condition
+    return periodic_condition(f'cell_{axis}', [f'{axis}_hi'], {
+        'source_face': f'{axis}_lo', 'periodicity': 'periodic', 'transform': 'translation', 'cells': copies},
+        mesh.window)
+
+
+def _seam_losses() -> list:
+    """loss_energy of one array of isolated square bodies (each a conductor feature with current 0) in a B_y stepped on
+    along the x cut, the periodic cell cut once in either of its two unequal gaps (_SEAMS)."""
+    import numpy as np
+    from .selftests_periodic_symmetry import _grid, _triangle_mesh
+    nx, ny = _SEAM_CELLS
+    mesh = _triangle_mesh(*_grid(0.0, 0.0, nx * _DRIVE_CELL, ny * _DRIVE_CELL, nx, ny))
+    x, y = mesh.centroids().T / _DRIVE_CELL
+    step = _SEAM_SLOW * MU0 * _DRIVE_SIGMA * (2 * _DRIVE_CELL) ** 2
+    losses = []
+    for starts in _SEAMS:
+        bodies = [(x > start) & (x < start + 2) & (y > 1) & (y < 3) for start in starts]
+        sigma = np.where(bodies[0] | bodies[1], _DRIVE_SIGMA, 0.0).astype(np.float32)
+        physics = _scripted_run(mesh, _uniform_properties(np.ones(mesh.n_elements, dtype=np.float32), sigma),
+                                _cell(mesh, 1), (0.0, _DRIVE_FLUX), 'constant', step, 1, conductors=bodies,
+                                air_resistivity=1.0)
+        losses.append(physics.scalars()['loss_energy'])
+    return losses
+
+
+def _uniform_properties(mu, sigma):
+    return {'mu_dc_xx': mu, 'mu_dc_yy': mu, 'sigma_dc_xx': sigma, 'sigma_dc_yy': sigma}
+
+
+def _half_turn_pair():
+    """(sector, full model): the sector [0, 4 c] x [0, 2 c], half-turn antiperiodic about (2 c, 0) on y_lo, with a
+    conducting permeable block against the cut, and its two copies (copy 0 first), under the constant _TURN_FLUX."""
+    import numpy as np
+    from ...fem.periodic_constraints import SymmetryMap
+    from .periodic import periodic_condition
+    from .selftests_periodic_symmetry import _grid, _merged, _tiled, _triangle_mesh
+    nx, ny = _TURN_CELLS
+    size, centre = _DRIVE_CELL, 0.5 * nx * _DRIVE_CELL
+    points, triangles = _grid(0.0, 0.0, nx * size, ny * size, nx, ny)
+    sector_mesh = _triangle_mesh(points, triangles)
+    maps, signs = [None, SymmetryMap('rotation', angle=math.pi, centre=(centre, 0.0))], [1.0, -1.0]
+    full_mesh = _triangle_mesh(*_merged(points, triangles, maps, size))
+    x, y = sector_mesh.centroids().T
+    block = (x > centre) & (x < centre + size) & (y < size)
+    properties = {name: values.astype(np.float32) for name, values in _uniform_properties(
+        np.where(block, _TURN_MU, 1.0), np.where(block, _DRIVE_SIGMA, 0.0)).items()}
+    condition = periodic_condition('turn', ['y_lo'], {'source_face': 'y_lo', 'periodicity': 'antiperiodic',
+                                                      'transform': 'rotation', 'sector_angle': 180.0,
+                                                      'centre_x': centre, 'centre_y': 0.0}, sector_mesh.window)
+    sector = _scripted_run(sector_mesh, properties, condition, _TURN_FLUX, 'constant', _TURN_STEP, _TURN_STEPS)
+    full = _scripted_run(full_mesh, _tiled(properties, maps, signs), None, _TURN_FLUX, 'constant', _TURN_STEP,
+                         _TURN_STEPS)
+    return sector, full, maps, signs
+
+
+def _check_periodic_drive(_):
+    """A row of conducting plates in a field B_y rising by _DRIVE_FLUX per step, x periodic: loss, magnetic energy (B_y
+    everywhere the applied value) and energy balance per scheme; the refusals and their overridden runs (the mean B_y
+    of a cell driven across the cut is the applied one however the conductors lie); the loss of two isolated bodies
+    per cell for two cuts of the array; the half-turn sector vs its full model."""
+    import numpy as np
+    from .selftests_periodic_symmetry import _error, _flux_error, _grid, _overridable, _triangle_mesh
+    from .waveforms import Waveform
+    nx, ny = _DRIVE_ROW
+    width, height = nx * _DRIVE_CELL, ny * _DRIVE_CELL
+    mesh = _triangle_mesh(*_grid(0.0, 0.0, width, height, nx, ny))
+    distance = np.abs(mesh.centroids()[:, 0] - 0.5 * width)
+    thickness = _DRIVE_THICKNESS * _DRIVE_CELL
+    plate = distance < 0.5 * thickness
+    step = _DRIVE_SLOW * MU0 * _DRIVE_SIGMA * width ** 2
+    ramp = Waveform('expression', function=lambda time: time / step, text='t / step')
+    rate = _DRIVE_FLUX / step                                                                    # T/s
+    resistivity = np.where(plate, 1.0 / _DRIVE_SIGMA, _DRIVE_AIR_RESISTIVITY)
+    loss = _DRIVE_COPIES * float(np.sum(mesh.areas() * (rate * distance) ** 2 / resistivity))    # W per metre
+    energy = _DRIVE_COPIES * 0.5 * (_DRIVE_STEPS * _DRIVE_FLUX) ** 2 / MU0 * width * height      # J per metre
+    checks = SubChecks()
+
+    def run(conducting, axis='x', **faces):
+        properties = _uniform_properties(np.ones(mesh.n_elements, dtype=np.float32),
+                                         np.where(conducting, _DRIVE_SIGMA, 0.0).astype(np.float32))
+        return lambda check=None, scheme='backward_euler': _scripted_run(
+            mesh, properties, _cell(mesh, _DRIVE_COPIES, axis) if axis else None, (0.0, _DRIVE_FLUX), ramp, step,
+            _DRIVE_STEPS, model_check=check, time_scheme=scheme, **faces)
+
+    for scheme in ('backward_euler', 'bdf2'):
+        scalars = run(plate)(scheme=scheme).scalars()
+        checks.add_relative(f'{scheme}_loss_power', scalars['loss_power'], loss, _DRIVE_TOLERANCE)
+        checks.add_relative(f'{scheme}_magnetic_energy', scalars['magnetic_energy'], energy, _DRIVE_TOLERANCE)
+        checks.add_error(f'{scheme}_energy_balance', abs(scalars['energy_balance_error']) / energy, _DRIVE_BALANCE)
+    driven = {name: _overridable(checks, name, run(conducting), fragment) for name, conducting, fragment in (
+        ('conductor_across_the_cut', np.ones_like(plate), 'crosses the cut'),
+        ('two_bodies', plate & (distance > 0.25 * thickness), 'separate conducting bodies'))}
+    for name, physics in driven.items():
+        mean = float(np.average(np.asarray(physics._element_values['B_y'], dtype=np.float64), weights=mesh.areas()))
+        checks.add_relative(f'{name}_mean_B_y', mean, _DRIVE_STEPS * _DRIVE_FLUX, _DRIVE_TOLERANCE)
+    _overridable(checks, 'one_sided_pmc', run(plate, 'y', pmc=['x_lo']), 'net current through the cell')
+    _overridable(checks, 'field_without_effect', run(plate, None, insulated=['x_lo', 'x_hi']), 'no effect')
+    checks.add_relative('loss_independent_of_the_seam', *_seam_losses(), _SEAM_TOLERANCE)
+    sector, full, maps, signs = _half_turn_pair()
+    flux = [np.stack([physics._element_values['B_x'], physics._element_values['B_y']], axis=1)
+            for physics in (sector, full)]
+    current = [physics._element_values['J_z'] for physics in (sector, full)]
+    checks.add('turn_sector_factor', sector.window_mirror_factor == 2.0, sector.window_mirror_factor)
+    checks.add_error('turn_B_elements', _flux_error(*flux, maps, signs), _TURN_TOLERANCE)
+    checks.add_error('turn_J_elements', _error(current[1], np.concatenate([sign * current[0] for sign in signs])),
+                     _TURN_TOLERANCE)
+    sector_scalars, full_scalars = sector.scalars(), full.scalars()
+    for name in ('magnetic_energy', 'loss_energy', 'input_energy'):
+        checks.add_relative(f'turn_{name}', sector_scalars[name], full_scalars[name], _TURN_TOLERANCE)
+    return checks.result(loss_power_expected_W=loss, turn_loss_energy_J=full_scalars['loss_energy'])
+
+
+def _check_permeability_history(_):
+    """A conducting slab between faces holding H0 whose permeability changes before each step: the last step's loss
+    against B' = its BDF difference of B(H0) at the changed curves."""
+    import numpy as np
+    from .selftests_h_formulation3d import saturated_stored_energy
+    from .selftests_periodic_symmetry import _grid, _triangle_mesh
+    height = _DRIVE_THICKNESS * _DRIVE_CELL
+    mesh = _triangle_mesh(*_grid(0.0, 0.0, 2 * _DRIVE_CELL, height, 2, _DRIVE_THICKNESS))
+    ones = np.ones(mesh.n_elements, dtype=np.float32)
+    step = _DRIVE_SLOW * MU0 * max(_HISTORY_MU) * _DRIVE_SIGMA * height ** 2
+    field = _DRIVE_FLUX / MU0                                                                    # A/m: H0
+    discrete = 1.0 - 2.0 / (3.0 * _DRIVE_THICKNESS ** 2)
+    checks = SubChecks()
+    for scheme, saturable in _HISTORY_RUNS:
+        if saturable:
+            flux = [saturated_stored_energy(field, _HISTORY_KNEE_MU, value)[0] for value in _HISTORY_POLARIZATION]
+            properties = {**_uniform_properties(_HISTORY_KNEE_MU * ones, _DRIVE_SIGMA * ones),
+                          'saturation_polarization': _HISTORY_POLARIZATION[0] * ones}
+
+            def changes(index):
+                return {'saturation_polarization': _HISTORY_POLARIZATION[index] * ones}
+        else:
+            flux = [value * _DRIVE_FLUX for value in _HISTORY_MU]
+            properties = _uniform_properties(_HISTORY_MU[0] * ones, _DRIVE_SIGMA * ones)
+
+            def changes(index):
+                return {'mu_dc_xx': _HISTORY_MU[index] * ones, 'mu_dc_yy': _HISTORY_MU[index] * ones}
+        physics = _scripted_run(mesh, properties, _cell(mesh, 1), (_DRIVE_FLUX, 0.0), 'constant', step, len(flux),
+                                changes, time_scheme=scheme, nonlinear_tolerance=1e-10)
+        rate = (1.5 * flux[-1] - 2.0 * flux[-2] + 0.5 * flux[-3] if scheme == 'bdf2' else flux[-1] - flux[-2]) / step
+        expected = _DRIVE_SIGMA * rate ** 2 * height ** 3 / 12.0 * discrete * 2 * _DRIVE_CELL     # W per metre
+        scalars = physics.scalars()
+        name = f"{scheme}_{'saturable' if saturable else 'linear'}"
+        checks.add_relative(f'{name}_loss_power', scalars['loss_power'], expected, _HISTORY_TOLERANCE)
+        checks.add_error(f'{name}_energy_balance',
+                         abs(scalars['energy_balance_error']) / abs(scalars['input_energy']), _DRIVE_BALANCE)
+    return checks.result()
+
+
 H_FORMULATION_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_norris_round_wire',
@@ -610,4 +827,41 @@ H_FORMULATION_SELFTEST_CASES = (
                      f'{_IMPROVEMENT:g}); |energy_balance_error| / input_energy <= {_LAYER_BALANCE_TOLERANCE:g} in '
                      'the layer runs (the reduced field in the layer, the lift work and the interface load).'),
         specs=lambda: {run: _layer_spec(run) for run in _LAYER_RUNS}, check=_check_layer),
+    SelfTestCase(
+        name='magnetic_h_periodic_applied_field',
+        label='Magnetic fields, H formulation: applied field along a periodic cut (eddy loss of a row of plates) and a '
+              'half-turn sector',
+        description=(f'CPU, scripted, structured {_DRIVE_CELL * 1e3:g} mm right triangles. A row of plates (sigma '
+                     f'{_DRIVE_SIGMA:g} S/m, thickness d = {_DRIVE_THICKNESS * _DRIVE_CELL * 1e3:g} mm, N = '
+                     f'{_DRIVE_THICKNESS} cells) with air between them, one {_DRIVE_ROW[0] * _DRIVE_CELL * 1e3:g} mm '
+                     'cell with x_lo -> x_hi periodic, in an applied B_y along the cut rising linearly: no held face '
+                     f"carries B_y, only the jump of E_z across the cut. {_DRIVE_STEPS} steps of {_DRIVE_SLOW:g} mu0 "
+                     'sigma width^2, backward Euler and BDF2: loss_power against sigma dB/dt^2 d^3 / 12 (1 - 2 / (3 '
+                     'N^2)) per plate face area plus the same sum over the air elements (the exact element means of '
+                     'the linear E), magnetic_energy against B_y^2 / (2 mu0) of the applied field, both relative '
+                     f'{_DRIVE_TOLERANCE:g} (the remaining eddy field); |energy_balance_error| / magnetic energy <= '
+                     f'{_DRIVE_BALANCE:g} (the input through the cut). A conductor across the cut, two plates in one '
+                     'cell, a one-sided perfect magnetic conductor along B_y and a B_y with every face along it '
+                     'insulated (no periodic condition) must be refused, and run with one warning with model_check '
+                     "'warning' (the first two: the mean B_y of the cell the applied one). Two isolated bodies per "
+                     'cell (conductor '
+                     'features, current 0): the same loss_energy whichever gap of the array the cell is cut in '
+                     f'(relative {_SEAM_TOLERANCE:g}). A 180 deg antiperiodic sector (a conducting block of mu '
+                     f'{_TURN_MU:g} at the cut, a stepped oblique field, {_TURN_STEPS} steps) against its full model: '
+                     f'element B and J, energies within {_TURN_TOLERANCE:g}.'),
+        specs=lambda: {}, check=_check_periodic_drive),
+    SelfTestCase(
+        name='magnetic_h_permeability_history',
+        label='Magnetic fields, H formulation: eddy loss of a permeability that changes at constant H (flux history)',
+        description=(f'CPU, scripted, structured {_DRIVE_CELL * 1e3:g} mm right triangles: a conducting slab (sigma '
+                     f'{_DRIVE_SIGMA:g} S/m, d = {_DRIVE_THICKNESS * _DRIVE_CELL * 1e3:g} mm, N = {_DRIVE_THICKNESS} '
+                     f'cells) between faces holding H0 = {_DRIVE_FLUX:g} T / mu0, x periodic, steps of {_DRIVE_SLOW:g} '
+                     'mu sigma d^2. The permeability changes before each step: mu_dc '
+                     f'{_HISTORY_MU} (backward Euler and BDF2) or J_s {_HISTORY_POLARIZATION} T at mu_dc '
+                     f'{_HISTORY_KNEE_MU:g} (BDF2). H stays H0, so B(H0) changes and induces E: the last loss_power '
+                     "against sigma B'^2 d^3 / 12 (1 - 2 / (3 N^2)) per slab face area with B' the scheme's difference "
+                     f'of the three latest B(H0) (relative {_HISTORY_TOLERANCE:g}: the eddy field of the steps); a '
+                     'history of H instead of B gives no loss. |energy_balance_error| / |input_energy| <= '
+                     f'{_DRIVE_BALANCE:g}.'),
+        specs=lambda: {}, check=_check_permeability_history),
 )

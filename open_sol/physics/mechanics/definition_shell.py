@@ -63,7 +63,7 @@ _SETTINGS = (
     Param('closed_seam', 'bool', False, label='Closed seam (full turn)', visible_if=_RADIUS_VISIBLE,
           help='Join x_lo to x_hi: the mesh spans one turn along x (domain size_x = 2 pi R) and is meshed with '
                'matching side nodes; each x_hi node takes the dofs of its x_lo partner (a closed tube or a full '
-               'spherical band). Without it a full turn is refused.',
+               'spherical band). Without it a full turn is refused (overridable: a tube slit along the seam).',
           tip='Tick for a closed cylinder or a full spherical band: the two x ends are joined.'),
     Param('thickness', 'float', 1e-3, label='Shell thickness', unit='m', min=0.0, min_exclusive=True,
           help='h: membrane stiffness E h / (1 - nu^2), bending stiffness E h^3 / (12 (1 - nu^2)), shear stiffness '

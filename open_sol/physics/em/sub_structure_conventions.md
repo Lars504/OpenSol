@@ -34,6 +34,14 @@ type's vocabulary and refusals are in its help texts and validation.
   the mechanics Brillouin self-tests import): grep the sibling imports before writing one.
 
 ## FDTD and shared EM
+- A formula for a lossless outer (incidence, exterior, surrounding) medium takes eps / mu through
+  `materials.outer_medium_value`: the real part, with a `model_check` warning for a loss tangent up to
+  SMALL_LOSS_TANGENT, an overridable refusal above, a plain ValueError for gain or a real part <= 0 (thin_film and
+  rcwa: their own rule, which also overrides gain). A formula whose caller has reported the medium already passes
+  `reported_elsewhere()`.
+- A refusal judged at validation is reported there: the feature's apply passes `reported_elsewhere()` to the solver
+  call, whose default is the domain's ModelCheck (scripts). One that validation only previews (focused-beam media) is an
+  error there at level 'error' and is reported by the solve at 'warning'.
 - Permittivity array / slot names per polarisation only from `placement.PERMITTIVITY_ARRAYS` / `PERMITTIVITY_SLOTS`
   (hz reads eps_xx / eps_yy, never eps_r), never literals. A direct MaterialGrid write is followed by
   `em.materials_changed({...})`, else coefficients, source calibrations and the sigma_e loss boxes stay stale (a
@@ -158,7 +166,10 @@ type's vocabulary and refusals are in its help texts and validation.
 - Courant: `EMPhysics.finalize` checks Yee + leap-frog pole stability per cell incl. PML (poles are NOT stable whenever
   Yee is: eps_inf = 1 aluminium needs dx <= ~5 nm; selftest em_drude_courant_bound), then the subpixel-averaged eps at
   every interface location with the face-mean pole weight (a Kottke mean can fall below a pole cell's eps_inf:
-  `_check_smoothed_courant`); scripts skipping `finalize` and runtime slot rewrites are unchecked.
+  `_check_smoothed_courant`); scripts skipping `finalize` and runtime slot rewrites are unchecked. A run past an
+  overridden check (also the BOR stepper's, and a phase-change medium with a phase of Re eps < 1) sets
+  `watch_divergence`: `stop_if_diverged` looks at the fields every DIVERGENCE_CHECK_STEPS steps and raises. Other
+  time_dependent runs have no such look (the pulse and coupling loops have their own).
 - J.E accounting runs only while `engine.enable_q_accum` (the model enables it for track_absorption or any reference:
   `definition_common._q_accum_referenced`); `absorbed_power` = the current window, else `last_q_accum`, else zeros;
   without em_heat_joule the window is the whole run. `last_q_accum` is a HOST array (gpu: pinned, filled by an async
@@ -253,7 +264,8 @@ type's vocabulary and refusals are in its help texts and validation.
 
 ## Nonlinear and gain media (C5; solvers/fdtd_nonlinear, solvers/fdtd_gain, definition_nonlinear)
 - Domain features `nonlinear_medium` / `gain_medium` of em_fdtd_ez / _hz only, not material properties (allocated on
-  their selection's bounding box); frequency_domain studies, Bloch k != 0 and the double stepper are refused. Kernel
+  their selection's bounding box); Bloch k != 0 and the double stepper are refused, frequency_domain studies too
+  (model_check overrides: a spectrum valid only for this pulse amplitude). Kernel
   physics: the module headers and `_correction_kernel`; step order: `update_e` / `_e_media_after` (nonlinear `correct` stays the
   last correction: it subtracts the linear update). Cached box views of `_nonlinear_components()` assume those
   arrays are rewritten in place only: without a gain medium `store_previous` / `correct` replay inside the E step
@@ -584,7 +596,8 @@ type's vocabulary and refusals are in its help texts and validation.
   (rescales its solved incident phasors; power <= 0 raises at the run, not at validation), focused beam.
 - Focused beams (`focused_beam.py`, `fdfd_sources.FocusedBeamPhasor`; feature focused_beam, tensor meshes only): the
   incident field is a sum of discrete plane waves of the line medium, read per right-hand side from the assembled
-  operator (face weights, cell term) on the rows line_cell +- `NORMAL_RANGE` (a non-uniform block raises), so the launch
+  operator (face weights, cell term) on the rows line_cell +- `NORMAL_RANGE` (a non-uniform block is refused;
+  overridden: the medium at the middle of the line, mean spacings), so the launch
   is exact and `power` is the discrete interface flux (unfolded over a mirror plane the line ends on, the focus on it).
   Exact only on the operator's spacings: `FocusedBeamLine` takes `grid_cell_widths` (float32 grid.dx, ~1e-8 off
   `Domain.cell_widths()`, which gave a 1.2e-8 launch residual) and steps its wave coordinates by them; incident values
@@ -672,8 +685,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - Material dispersion enters only through poles / sigma_e (materials re-evaluated per stencil omega): a Sellmeier
   material is given as lossless Lorentz poles (B, omega_0 = 2 pi C0 / lambda_i).
 - roughness_loss and fibre_coupling read the Yee fields (tensor meshes only), the whole unmirrored cross-section; their
-  monitors raise at record time where validation errors (mirrors; roughness: Bloch k, bend, a wall next to pec;
-  fibre: periodic faces). Roughness radiates into one homogeneous cladding (outer cells must agree, else
+  monitors raise at record time where validation errors (mirrors; roughness: Bloch k, a wall next to pec, a bend unless
+  overridden; fibre: periodic faces). Roughness radiates into one homogeneous cladding (outer cells must agree, else
   cladding_index); a wall spanning a periodic axis uses the infinite-wall formula and needs period < lambda /
   n_cladding. The finite-wall (3D angular) branch has no analytic self-test, only the slab (periodic) branch.
 - Fibre coupling normalisation = mode_overlap's (|S_E S_H| / (|C_ww| I), I analytic): changing CrossSectionMode's Yee
@@ -802,7 +815,8 @@ type's vocabulary and refusals are in its help texts and validation.
   their Yee points (E_r on the r edges from the axis, E_z on the z edges: `yee_e_fields`), what
   brillouin.azimuthal_parts reads). Self-tests em_bor_focused_beam_* (selftests_focused_beam), em_bor_cpu_gpu.
 - Optical force (feature optical_force, `BORForceMonitor`, `body_of_revolution.box_force_z`): Maxwell stress F_z on
-  a closed (r, z) box whose face cells hold one lossless isotropic medium (`box_face_medium`, a run error otherwise);
+  a closed (r, z) box whose face cells hold one lossless isotropic medium (`box_face_medium`, an overridable run refusal
+  otherwise; loss: `materials.outer_medium_value`);
   ring weight 2 pi for a travelling order, `ring_angle(1)` when a focused beam drives (the beam's physical force, its
   power convention); an order sum adds its orders (cross terms vanish over phi). It sees the whole structure (the
   coverslip interface and the bead's reflections included): the cross-check of the em_fdfd_sphere optical_trap,
@@ -864,7 +878,9 @@ type's vocabulary and refusals are in its help texts and validation.
   display fields. `coordinate_grids` holds 'cartesian' only because the schema requires one; the geometry setting is
   fixed to 'axisymmetric' so `_check_coordinate_grid` refuses slabs, cylinders and polar (r, phi).
 - No BoundaryConfig, no PML: the outer 'radiation' end is the exact outgoing term per multipole term with the last
-  cell's medium continued to infinity (it must not be PEC; plane waves need it lossless: `_lossless_exterior`).
+  cell's medium continued to infinity (it must not be PEC; plane waves need it lossless: `_lossless_exterior`; a
+  loss tangent up to 1e-3 runs with a warning, a larger one by override, and sigma_ext / sigma_abs then include about
+  alpha 4 pi R^3 / 3 of the medium itself: `report_exterior_loss`).
 - Shown fields are sphere-RMS sums over every solved term and source class (`SpherePhysics._show`): non-negative
   magnitudes, so no parity and no Re / phase; a probe phase exists only for one term and class (`single_phasors`).
   e_intensity / q_abs are sphere means, so Session integrals over the whole-shell metric volumes are 3D integrals
@@ -913,7 +929,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - Identity, sign and unit conventions (kappa = 2 Im omega, energy rate; table columns in Hz = kappa / (2 pi)): the
   `resonance_budget` header. The pencil part must run on the host operator before the solver drops it (fdfd_2d:
   before `del host_operator` / parking), so `request_loss_budget` comes before the eigen solve (the feature's apply);
-  `loss_budget(number)` raises without it.
+  `loss_budget(number)` raises without it. A budget_residual above LOSS_BUDGET_WARNING is a run warning (budget notes),
+  never a refusal.
 - Window-edge faces are stretched (PML / wrap): the budget sums only interior window rows (`interior_window_rows`)
   and folds their couplings to outside rows into the S' diagonal; a new boundary kind keeps that row set exact.
 - A requested budget skips the E2 Rayleigh polish (`rayleigh_symmetrizer` None): the residual is ~ vector error x
@@ -943,7 +960,8 @@ type's vocabulary and refusals are in its help texts and validation.
   the eigen solve skip the E2 polish, as a budget does, but only `loss_budget_request` computes the pencil budget
   (it is None with kept fields alone: never read its keys on the polish-skip flag).
 - Refused at run time (validation where the spec shows it): polar grid, Bloch phase, mirror faces, conformal PEC
-  (fields / areas of cut cells), triangles (feature grids), Kerr on anisotropic hz cells, Kerr with a partner.
+  (fields / areas of cut cells), triangles (feature grids), Kerr with a partner; overridable (the mean n0^2, isotropic):
+  Kerr on anisotropic hz cells.
 - Evaluation: eigenfrequency after `_solve_resonance_snapshots` (all physics solved), quantum_noise after the
   optical stage; `record.result` holds the table, `result['rates']` the rad/s numbers the parametric source reads.
 - squeezing_transfer finds its source / monitor objects through `session.features` at result time (they may be built
@@ -1013,4 +1031,5 @@ type's vocabulary and refusals are in its help texts and validation.
 ## Effective index 2.5D (effective_index, definition_effective_index)
 - Feature `effective_index` writes n_eff^2 in its apply, before finalize, so ports, the Courant check and the heat n0
   see it; a state-dependent permittivity overwrites it (dynamic updates run after features). Method, polarisation
-  pairing and the 'tm' face weight: `effective_index` header and `_stack_line`.
+  pairing and the 'tm' face weight: `effective_index` header and `_stack_line`. The cached `_effective_index` returns
+  the tail depth beside n_eff, so the overridable refusal of a barely guided mode never sits in the cache.

@@ -29,6 +29,9 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
 - Values of t (temperature, heat_flux, heat_source Q, point_heat_source P) are taken at the step start t_n while the
   implicit step solves for t_n + dt: a first-order lag, the convention of every value of t. With every > 1 in a
   multiphysics run heat steps at its window end (coupling sub file "Trailing solvers"), so T is at the runner time.
+  A window longer than time_step only warns (`_cadence_issues`: implicit Euler, stable).
+- out_of_plane_convection is a volumetric loss (h sides / thickness): in 1D the fin equation (validation warning), in
+  3D an error (the model has the faces).
 - 3D tensor object surfaces: temperature holds `perimeter_mask` cells; heat_flux, convection (`add_perimeter_loss`,
   an `add_cell_loss` on the weighted cells, not `add_volumetric_loss`) and radiation read the `BoxValues` of
   `perimeter_flux_weights` on its box. A k = 0 neighbour is no wall: the surface is the object union's voxel faces
@@ -94,8 +97,9 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   the coefficient object and version repeat). Its scalars (`ContactLayer.feature_scalars`) read cached traces keyed
   on the assembly map (2D `system.dofs`, 3D `system.full`) and the coefficient version, and take the mirror
   touch_factor of the planes the facets reach. heat_fluid excludes the feature (its convection operator and scalar
-  outputs are not wired). Not covered by a self-test: the tetrahedron path (the 2D one by
-  `examples/heat/contact_resistance_slabs`).
+  outputs are not wired). A radiating facet that meets the layer at its rim reads T on its conducting element's side
+  (`_entity_rise`), never by node id (the originals may be the other block's). Covered by
+  `examples/heat/contact_resistance_slabs` (2D flow and jump) and `heat_contact_layer_gap_radiation` (both meshes).
 - The 'velocity' slot value (tensor and FEM) is ONE float32 array (n_axes + 1, *cells): the components, then the
   flowing row (> 0.5 = fluid); one array so relaxed / Anderson stationary loops can mix it (`velocity_slot_parts`).
   `velocity_axes` (2 / 3) is what fluid_heat_fluid_velocity checks against the flow.

@@ -29,14 +29,16 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo
-from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
-from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, check_rigid_motions, energy_monitor, host_solve,
-                                   host_superlu, record_energy_monitors, restrict, time_callable)
+from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, check_rigid_motions, check_structure_poisson,
+                                   energy_monitor, host_solve, host_superlu, record_energy_monitors, restrict,
+                                   time_callable)
 from .plate_shell_dynamics import energies as state_energies
 
 COMPONENTS = 3            # w, beta_x, beta_y per node
@@ -147,6 +149,8 @@ def mitc3_blocks(points, flexural, shear, nu, label) -> Mitc3Blocks:
 class MindlinPlatePhysics(PhysicsSolver):
     """MITC3 Reissner-Mindlin plate on the window elements with youngs_modulus > 0 (module header)."""
 
+    long_step = ONE_LONG_STEP
+
     def __init__(self, domain, thickness=1e-3, shear_correction=5.0 / 6.0, target_frequency=0.0, stepping=False,
                  time_integration='newmark', time_step=1e-4, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
                  prestress=(0.0, 0.0, 0.0)):
@@ -171,7 +175,8 @@ class MindlinPlatePhysics(PhysicsSolver):
         self.time_step = float(time_step)
         self.prestress = prestress
         # validates the scheme constants now; bound to K and M at every assembly
-        self.dynamics = (LinearDynamics('plate', time_integration, rho_infinity, rayleigh_alpha, rayleigh_beta)
+        self.dynamics = (LinearDynamics('plate', time_integration, rho_infinity, rayleigh_alpha, rayleigh_beta,
+                                         domain)
                          if self.dynamic else None)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
         self.prepare(domain)   # features add supports / loads right after create, before finalize
@@ -389,8 +394,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         plate = self._window & (youngs > 0.0)
         if not plate.any():
             raise ValueError(f'{self._label()}: no window element has youngs_modulus > 0')
-        if np.any((poisson[plate] <= -1.0) | (poisson[plate] >= 0.5)):
-            raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every plate element')
+        check_structure_poisson(self.domain, self._label(), poisson[plate], 'every plate element')
         self.elements = np.flatnonzero(plate)
         mesh = self.domain.mesh
         corners = mesh.triangles[self.elements][:, :3].astype(np.int64)
@@ -495,7 +499,8 @@ class MindlinPlatePhysics(PhysicsSolver):
             self._check_rigid_motions()
             self._static_factor = host_superlu(restrict(self.stiffness, free), self._label(),
                                                'plate stiffness (hold w on a line or at three points not in a line; '
-                                               'a compressive prestress at or beyond buckling)')
+                                               'a compressive prestress at or beyond buckling)',
+                                               model_check_of(self.domain))
             self.n_static_factorizations += 1
         solution = np.zeros(self.n_dofs)
         solution[free] = host_solve(self._static_factor, loads[free], self._label())
@@ -595,7 +600,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         stiffness = _scaled(stiffness, scale).tocsc()
         pencil = _scaled(-restrict(self._geometric, free), scale)
         factor = host_superlu(stiffness, self._label(), 'plate stiffness (hold w on a line or at three points not in a '
-                                                       'line)')
+                                                       'line)', model_check_of(self.domain))
         factor_seconds = time.perf_counter() - started
         inverse = scipy.sparse.linalg.LinearOperator(stiffness.shape, matvec=lambda b: host_solve(factor, b,
                                                                                                     self._label()),

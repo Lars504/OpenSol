@@ -39,6 +39,7 @@ _LITZ_FIELD, _LITZ_FREQUENCY = 1e3, 500.0     # A/m amplitude, Hz
 _LITZ_DT, _LITZ_STEPS = 1e-5, 200             # one period
 _LITZ_BAND = (10.0, 2e4)                      # Hz: covers 1 / (2 pi dt) = 15.9 kHz
 _FITTED_POLES = 6
+_FITTED_MU = 0.9995            # mu_dc of the fitted run's strands: taken as 1 (materials.NEAR_VACUUM), with a warning
 _CLASSICAL_TOLERANCE = 1e-3    # mean discrete loss over the period against phi sigma a^2 omega^2 B0^2 / 8: the
                                # backward-Euler rate of the sine ((omega dt)^2 / 12 ~ 1e-4) and omega T phi / 4 ~ 1e-4
 
@@ -147,11 +148,12 @@ def _check_lamination(results_by_name):
 
 # ---- litz bundle under a sinusoidal field ----
 def _litz_specs():
-    """The whole window a litz coil at zero current (copper strands, mu_dc 1), H_y = H0 sin(omega t) at x_hi: the
-    low-order proximity model (backward Euler) and the fitted one (BDF2)."""
-    materials = [MaterialSpec('strands', properties={'mu_dc': 1.0, 'sigma_dc': _COPPER}, selection=['block'])]
+    """The whole window a litz coil at zero current (copper strands), H_y = H0 sin(omega t) at x_hi: the low-order
+    proximity model (backward Euler, mu_dc 1) and the fitted one (BDF2, mu_dc _FITTED_MU: computed as 1)."""
     specs = {}
-    for label, poles, scheme in (('low_order', 0, 'backward_euler'), ('fitted', _FITTED_POLES, 'bdf2')):
+    for label, poles, scheme, mu in (('low_order', 0, 'backward_euler', 1.0),
+                                     ('fitted', _FITTED_POLES, 'bdf2', _FITTED_MU)):
+        materials = [MaterialSpec('strands', properties={'mu_dc': mu, 'sigma_dc': _COPPER}, selection=['block'])]
         features = [FeatureSpec('winding', 'coil', ['block'],
                                 {'drive': 'current', 'current': 0.0, 'waveform': 'constant', 'turns': 1,
                                  'winding': 'litz', 'strands': _STRANDS, 'strand_diameter': _STRAND_DIAMETER,
@@ -226,7 +228,8 @@ TRANSIENT_HOMOGENIZATION_CASES = (
                      f'current ({_STRANDS} copper strands of {_STRAND_DIAMETER * 1e3:g} mm, fill '
                      f'{_litz_fill():.3f}), H_y = {_LITZ_FIELD:g} sin(2 pi {_LITZ_FREQUENCY:g} t) A/m at x_hi, '
                      f'one period of {_LITZ_STEPS} steps: the low-order proximity model (backward Euler) and the '
-                     f'{_FITTED_POLES}-branch fit over {_LITZ_BAND[0]:g} .. {_LITZ_BAND[1]:g} Hz (BDF2). The B_y '
+                     f'{_FITTED_POLES}-branch fit over {_LITZ_BAND[0]:g} .. {_LITZ_BAND[1]:g} Hz (BDF2; its strands of '
+                     f'mu_dc {_FITTED_MU:g} are computed as mu_dc 1, with a warning). The B_y '
                      f'probe against the replayed recursion relative {_REPLAY_TOLERANCE:g}, '
                      f'winding_proximity_loss and homogenized_loss_energy against the replay '
                      f'{_LOSS_TOLERANCE:g}, |energy_balance_error| / input_energy 1e-8; the low-order mean loss '

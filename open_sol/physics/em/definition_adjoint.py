@@ -47,18 +47,19 @@ _SUMMARY = ('Marks a power measurement on a line as a goal, so the solver also m
 
 
 def _undesigned_objective_issues(vctx, physics_spec, feature_spec):
-    """Optimization study: error when no enabled design_region of an em_fdfd type of this physics' polarisation
+    """Optimization study: warning when no enabled design_region of an em_fdfd type of this physics' polarisation
     exists, since no design then writes the permittivity it reads (ez eps_r, hz eps_xx / eps_yy): a constant J term."""
     if vctx.study_type != OPTIMIZATION_STUDY:
         return []
     if any(feature.enabled and feature.type == 'design_region'
            for physics in vctx.spec.physics if physics.type == physics_spec.type for feature in physics.features):
         return []
-    return [Issue('error', feature_path(physics_spec, feature_spec),
+    return [Issue('warning', feature_path(physics_spec, feature_spec),
                   f'no enabled design_region on an {physics_spec.type} physics writes the permittivity this objective '
-                  'reads (em_fdfd_ez regions write eps_r, em_fdfd_hz regions eps_xx / eps_yy), so it adds a constant '
-                  f'to J and no gradient; add a design_region to an {physics_spec.type} physics or disable this '
-                  'objective')]
+                  'reads (em_fdfd_ez regions write eps_r, em_fdfd_hz regions eps_xx / eps_yy): unless a region of '
+                  'another physics type writes it on the same mesh, the design does not change this objective, which '
+                  'adds a constant to J and no gradient (one solve per evaluation for nothing); add a design_region '
+                  f'to an {physics_spec.type} physics or disable this objective')]
 
 
 def _make_validate(polarization):

@@ -42,9 +42,10 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo
-from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.dofs import lagrange_dofs
 from ...fem.elasticity import COMPONENTS, assemble_edge_traction
 from ...fem.finite_strain import FiniteStrainAssembler
@@ -52,6 +53,7 @@ from ...fem.renderer import FEMFieldRenderer
 from . import constitutive
 from .contact import ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
+from .plate_shell_dynamics import checked_rayleigh, validated_check
 from .system_fem import ElasticFEMSystem
 
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}
@@ -68,6 +70,14 @@ _MODEL_PARAMETERS = {
     'norton_creep': ('creep_coefficient', 'creep_exponent'),
     'garofalo_creep': ('creep_coefficient', 'creep_exponent', 'creep_reference_stress'),
 }
+
+SOFTENING_CONSEQUENCE = ('the softening law is used as given: where H_iso + H_kin is negative the plastic strain '
+                         'localises in a band one element wide, so the load after the peak and the strains depend on '
+                         'the mesh; the solve stops where the yield stress is used up or Newton finds no equilibrium '
+                         '(follow the softening branch with prescribed displacements)')
+MOONEY_CONSEQUENCE = ('the energy is used as given (small-strain shear modulus 2 (c10 + c01)): with a negative '
+                      'constant it is not polyconvex, so at large strain the material can soften and turn unstable and '
+                      'the solution may be one of several; trust it only within the strain range of the fit')
 
 FIELD_INFOS = {info.name: info for info in (
     FieldInfo('u_abs', 'Displacement magnitude', unit='m', primary=True),
@@ -122,6 +132,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
     constants (constitutive.Parameters names, plain numbers)."""
 
     material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
+    long_step = ONE_LONG_STEP
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, geometry='planar',
                  discretization='quadratic', stepping=False, time_integration='quasi_static', time_step=1e-3,
@@ -138,14 +149,12 @@ class NonlinearSolidPhysics(PhysicsSolver):
             raise ValueError(f'time_step must be finite and > 0 [s], got {time_step!r}')
         if not 0.0 <= float(rho_infinity) <= 1.0:
             raise ValueError(f'rho_infinity must lie in [0, 1], got {rho_infinity!r}')
-        if float(rayleigh_alpha) < 0.0 or float(rayleigh_beta) < 0.0:
-            raise ValueError(f'Rayleigh coefficients must be >= 0, got {rayleigh_alpha!r}, {rayleigh_beta!r}')
         if int(load_steps) < 1 or int(max_iterations) < 1 or int(max_cuts) < 0 or int(contact_iterations) < 1:
             raise ValueError('load_steps, max_iterations and contact_iterations must be >= 1, max_cuts >= 0')
         if not (float(tolerance) > 0.0 and float(contact_tolerance) > 0.0):
             raise ValueError('tolerance and contact_tolerance must be > 0')
         self.material_model = material_model
-        self._model_constants = self._checked_constants(material_model, dict(material_parameters or {}))
+        self._model_constants = self._checked_constants(domain, material_model, dict(material_parameters or {}))
         self.axisymmetric = geometry == 'axisymmetric'
         self.order = DISCRETIZATIONS[discretization]
         self.stepping = bool(stepping)
@@ -153,7 +162,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self.dynamic = self.stepping and time_integration in DYNAMIC_INTEGRATIONS
         self.time_step = float(time_step)
         self._alpha_m, self._alpha_f, self._gamma, self._beta = time_parameters(time_integration, rho_infinity)
-        self.rayleigh = (float(rayleigh_alpha), float(rayleigh_beta))
+        self.rayleigh = checked_rayleigh(domain, 'nonlinear solid', rayleigh_alpha, rayleigh_beta)
         self.load_steps = int(load_steps)
         self.tolerance = float(tolerance)
         self.max_iterations = int(max_iterations)
@@ -169,25 +178,48 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self.prepare(domain)
 
     @staticmethod
-    def _checked_constants(model, values) -> dict:
-        """The model's constants as floats; ValueError for a missing or out-of-range one."""
+    def _checked_constants(domain, model, values) -> dict:
+        """The model's constants as floats; ValueError for a missing or out-of-range one; softening (hardening < 0) and
+        a negative Mooney-Rivlin constant refused with the override."""
         names = _MODEL_PARAMETERS.get(model, ())
         missing = [name for name in names if values.get(name) is None]
         if missing:
             raise ValueError(f"material_model {model} needs {', '.join(missing)}")
         constants = {name: float(values[name]) for name in names}
-        if model == 'j2_plasticity' and not (constants['yield_stress'] > 0.0 and constants['isotropic_hardening'] >= 0.0
-                                             and constants['kinematic_hardening'] >= 0.0):
-            raise ValueError('j2_plasticity needs yield_stress > 0 and hardening moduli >= 0')
-        if model == 'mooney_rivlin' and not (constants['c10'] + constants['c01'] > 0.0 and constants['c10'] >= 0.0
-                                             and constants['c01'] >= 0.0 and constants['bulk_modulus'] > 0.0):
-            raise ValueError('mooney_rivlin needs c10, c01 >= 0 with c10 + c01 > 0 and bulk_modulus > 0')
+        infinite = [name for name in names if not math.isfinite(constants[name])]
+        if infinite:
+            raise ValueError(f"material_model {model} needs finite {', '.join(infinite)}")
+        if model == 'j2_plasticity':
+            if not constants['yield_stress'] > 0.0:
+                raise ValueError('j2_plasticity needs yield_stress > 0')
+            if min(constants['isotropic_hardening'], constants['kinematic_hardening']) < 0.0:
+                validated_check(domain).refuse('j2_plasticity needs hardening moduli >= 0', SOFTENING_CONSEQUENCE)
+        if model == 'mooney_rivlin':
+            if not (constants['c10'] + constants['c01'] > 0.0 and constants['bulk_modulus'] > 0.0):
+                raise ValueError('mooney_rivlin needs c10 + c01 > 0 and bulk_modulus > 0')
+            if min(constants['c10'], constants['c01']) < 0.0:
+                validated_check(domain).refuse('mooney_rivlin needs c10, c01 >= 0', MOONEY_CONSEQUENCE)
         if model in constitutive.CREEP and not (constants['creep_coefficient'] >= 0.0
                                                 and constants['creep_exponent'] >= 1.0):
-            raise ValueError('creep needs creep_coefficient >= 0 and creep_exponent >= 1')
+            raise ValueError('creep needs creep_coefficient >= 0 and creep_exponent >= 1 (below 1 the rate has an '
+                             'infinite slope at zero stress and the backward-Euler return does not converge)')
         if model == 'garofalo_creep' and not constants['creep_reference_stress'] > 0.0:
             raise ValueError('garofalo_creep needs creep_reference_stress > 0')
         return constants
+
+    def _check_softening(self, shear) -> None:
+        """ValueError when the hardening moduli sum to -3 G or less on a solid element (shear: G > 0 of those): the
+        plastic return has no solution there."""
+        if self.material_model == 'j2_plasticity':
+            total = self._model_constants['isotropic_hardening'] + self._model_constants['kinematic_hardening']
+            if not 3.0 * float(np.min(shear)) + total > 0.0:
+                raise ValueError(f'{self._label()}: isotropic_hardening + kinematic_hardening = {total:g} Pa must lie '
+                                 f'above -3 G = {-3.0 * float(np.min(shear)):g} Pa')
+
+    def _maybe_indefinite(self) -> bool:
+        """A negative (overridden) hardening modulus, Mooney-Rivlin constant or Rayleigh coefficient: the tangent may
+        be indefinite, so it is factorised as LDL^T."""
+        return min(self.rayleigh) < 0.0 or min(self._model_constants.values(), default=0.0) < 0.0
 
     def _label(self):
         return f"nonlinear solid '{self.name}'"
@@ -387,6 +419,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
         if np.any((poisson[solid] <= -1.0) | (poisson[solid] >= 0.5)):
             raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every solid element')
         shear = youngs / (2.0 * (1.0 + poisson))
+        self._check_softening(shear[solid])
         lame = np.where(solid, youngs * poisson / ((1.0 + poisson) * (1.0 - 2.0 * np.where(solid, poisson, 0.0))), 0.0)
         coefficients = {'c11': lame + 2.0 * shear, 'c12': lame, 'c22': lame + 2.0 * shear, 'c66': shear}
         if self.axisymmetric:
@@ -397,7 +430,8 @@ class NonlinearSolidPhysics(PhysicsSolver):
         for contact in self.contacts:
             contact.bind(dofs, system.full_dofs, system.n_global, self.axisymmetric, float(youngs[solid].max()))
         # curved obstacles and mortar pairs add geometric stiffness (p H_g, q H_s): an indefinite tangent, LDL^T
-        system.linear_solver.positive_definite = not any(contact.curved for contact in self.contacts)
+        system.linear_solver.positive_definite = not (self._maybe_indefinite()
+                                                      or any(contact.curved for contact in self.contacts))
         assembler = FiniteStrainAssembler(dofs, self.axisymmetric, free=system.free, extra_groups=self._contact_groups())
         self._assembler = assembler
         elements = assembler.point_elements()
@@ -451,11 +485,11 @@ class NonlinearSolidPhysics(PhysicsSolver):
         mass_data = assembler.mass_data(self._density)
         damping_data = None
         alpha, beta = self.rayleigh
-        if alpha > 0.0 or beta > 0.0:
+        if alpha != 0.0 or beta != 0.0:
             damping_data = alpha * mass_data
-            if beta > 0.0 and self._elastic is not None:
+            if beta != 0.0 and self._elastic is not None:
                 damping_data = damping_data + beta * self._elastic[0]
-            elif beta > 0.0:
+            elif beta != 0.0:
                 damping_data = assembler.tangent_data(self._reference_moduli(), scale=beta, data=damping_data)
         self._mass = (mass_data, assembler.pattern.full(mass_data))
         self._damping = None if damping_data is None else (damping_data, assembler.pattern.full(damping_data))
@@ -605,7 +639,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
     def _increment(self, displacement, t, external, history_dt, dynamic, motion_scale):
         """One increment: Newton (contacts that need rounds: augmented-Lagrangian Uzawa updates and frozen friction
         bounds, one Newton solve per round) and the commit; the contacts' multipliers and bounds are restored when it
-        fails (_NotConverged)."""
+        fails (_NotConverged). Rounds that do not settle are refused (override: the last round is committed)."""
         rounds = any(contact.needs_rounds for contact in self.contacts)
         saved = [contact.save() for contact in self.contacts]
         try:
@@ -622,9 +656,13 @@ class NonlinearSolidPhysics(PhysicsSolver):
                     break
                 displacement = solution.u
             else:
-                raise RuntimeError(f'{self._label()}: the contact pressures / friction tractions still change by '
-                                   f'{change:.3g} (relative) after {self.contact_iterations} rounds; raise '
-                                   'contact_iterations or the penalty_factor')
+                model_check_of(self.domain).refuse(
+                    f'{self._label()}: at t = {t:.6g} s the contact pressures / friction tractions still change by '
+                    f'{change:.3g} (relative; contact_tolerance {self.contact_tolerance:g}) after '
+                    f'{self.contact_iterations} rounds; raise contact_iterations or the penalty_factor',
+                    'the state of the last round is kept (balanced for its own contact tractions): penetration, '
+                    'pressure and friction are off by about that change, and later steps start from them; reported '
+                    'once', key=(self.name, 'contact rounds'))
         except _NotConverged:
             for contact, state in zip(self.contacts, saved):
                 contact.restore(state)

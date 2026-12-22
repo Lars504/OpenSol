@@ -298,6 +298,50 @@ def _quantum_check(name):
     return check
 
 
+def _check_soft_limits(results_by_name):
+    """Param soft range (validation text, builder range check at both levels) and the runner's long steps."""
+    from ..core.model_check import ERROR, WARNING, ModelCheck
+    from ..core.solver_base import ONE_LONG_STEP, SUB_STEPS
+    from ..coupling.runner import MultiphysicsRunner
+    from .builder import _check_range
+    from .schema import Param, check_value, soft_range_problem
+
+    checks = SubChecks()
+    param = Param('eps', 'float', 2.0, min=0.0, soft_min=1.0, soft_max=10.0, soft_consequence='it runs')
+    plain = Param('eps', 'float', 2.0, min=0.0)
+    problems = [soft_range_problem(param, raw, {'p': 0.5}) for raw in (1.0, 10.0, 'x', 'p', 11.0)]
+    checks.add('soft_problem', problems[:3] == [None] * 3 and all(problems[3:]), value=problems)
+    checks.add('soft_value_is_valid', check_value(param, 0.5, {}) is None and check_value(param, -1.0, {}) is not None
+               and soft_range_problem(plain, 0.5, {}) is None)
+    checks.add_raises('soft_outside_hard', lambda: Param('eps', 'float', 2.0, min=0.0, soft_min=-1.0,
+                                                         soft_consequence='it runs'))
+    checks.add_raises('needs_consequence', lambda: Param('eps', 'float', 2.0, soft_min=1.0))
+    reports = []
+    override, strict = ModelCheck(WARNING, reports.append), ModelCheck(ERROR, reports.append)
+    checks.add_raises('refused', lambda: _check_range('x', param, 0.5, 2.0, model_check=strict))
+    checks.add_raises('hard_limit_stays', lambda: _check_range('x', param, -1.0, 2.0, model_check=override))
+    for lowest in (0.5, 0.4, 1.0):
+        _check_range('x', param, lowest, 2.0, model_check=override)
+    checks.add('overridden_reports_once', len(reports) == 1 and reports[0].endswith('it runs'), value=list(reports))
+
+    class Solver:
+        def __init__(self, limit, long_step=None):
+            self.limit, self.long_step = limit, long_step
+
+        def dt_limit(self):
+            return self.limit
+
+    def prepared(long_step, every):
+        runner = MultiphysicsRunner()
+        runner.add('fast', Solver(1.0))
+        runner.add('slow', Solver(2.0, long_step), every=every)
+        return runner.prepare()
+    checks.add_raises('explicit_long_step', lambda: prepared(None, 3))
+    checks.add('implicit_long_step', [len(prepared(step, every)) for step, every in (
+        (ONE_LONG_STEP, 3), (ONE_LONG_STEP, 2), (SUB_STEPS, 3), (None, 2))] == [1, 0, 0, 0])
+    return checks.result()
+
+
 def _thin_film_check(name):
     """Case check running thin_film.selftests.<name> (the checks live in thin_film, which imports no model)."""
     def check(results_by_name):
@@ -691,7 +735,8 @@ ANALYTIC_SELFTEST_CASES = (
                     'realised damping (3e-3), the levitated conditional state (exact and rotating-wave), the '
                     'equilibrium n_th + Gamma_rec / Gamma_gas, dipole detection hemispheres summing to 1, the total '
                     'recoil heating, and optomechanical cold damping through the cavity (damping Gamma_m + Gamma_fb '
-                    '(cos phi - e sin phi), readout phase atan(2 Omega / kappa); feedback cools, conditional below). '
+                    '(cos phi - e sin phi), readout phase atan(2 Omega / kappa); feedback cools, conditional below), '
+                    'the same law with a warning at phi = 63 deg and the refusal of a quadrature without motion. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_quantum_check('check_quantum_feedback'),
@@ -743,6 +788,17 @@ ANALYTIC_SELFTEST_CASES = (
         check=_circuit_check('check_circuit_envelope'),
         max_wall_time=10.0),
     SelfTestCase(
+        name='soft_limits',
+        label='Soft parameter limits and steps longer than a time step',
+        description='CPU checks (no model run) of a parameter with the soft range 1..10 above the limit 0: values '
+                    'inside it pass, 0.5 is valid but refused by default and, overridden, reported once with its '
+                    'consequence, -1 stays refused; a parameter without a soft range is unchanged. The runner with a '
+                    'step of 3 above a limit of 2 refuses an explicit solver, warns for an implicit one and accepts a '
+                    'sub-stepping one. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_soft_limits,
+        max_wall_time=10.0),
+    SelfTestCase(
         name='thin_film_coherent',
         label='Thin films: Fresnel, Airy films, antireflection, Bragg mirror, energy balance, ellipsometry, GDD',
         description='CPU checks of the thin_film transfer-matrix solver on coherent stacks (no model run): one '
@@ -772,7 +828,8 @@ ANALYTIC_SELFTEST_CASES = (
                     'profile per layer; library indices (silica / silicon model data, the gold table interpolated, '
                     "the gold Drude pole at 1.55 um ~ -116 - 10.6j, 'auto' refusing a table covering only part of "
                     'the wavelengths, anisotropic and unknown materials refused) and refusals (gain, absorbing '
-                    'ambient, grazing incidence, negative thickness, psi / group delay of incoherent stacks). '
+                    'ambient, grazing incidence, negative thickness, psi / group delay of incoherent stacks); an '
+                    'ambient with k / n = 7e-5 (up to 1e-3 allowed) gives the real-index amplitudes and warns once. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_thin_film_check('check_thin_film_incoherent'),
@@ -871,8 +928,10 @@ ANALYTIC_SELFTEST_CASES = (
                     'X1.mid and the operating point of the hand-written flat netlist (1e-9); .param numbers, chains '
                     'and {name} / bare names inside PULSE / PWM; refusals of unknown / out-of-bounds model '
                     'parameters, an unknown model type, a missing / wrong-device / duplicate model, .model inside a '
-                    '.subckt, an unknown parameter, an undeclared override, a pin-count mismatch and an unknown card. '
-                    'error = number of failed sub-checks, tolerance 0.',
+                    '.subckt, an unknown parameter, an undeclared override, a pin-count mismatch, an unknown card and '
+                    'three coupled inductors with K = 0.9, 0.9, -0.9 (eigenvalue -0.8: not passive; with model_check '
+                    "'warning' the netlist and one report; three times 0.9 or 1 is accepted)."
+                    ' error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_netlist'),
         max_wall_time=10.0),
@@ -964,5 +1023,21 @@ ANALYTIC_SELFTEST_CASES = (
                     'bad names. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_field_port'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='mna_step_end_edges',
+        label='Electrical circuits: ideal edges on the step ends of the sub-step loop',
+        description='CPU checks of core.circuit_mna.CircuitSystem.breakpoints and core.sub_steps.SubStepLoop (no model '
+                    'run, ~200 steps): a PWM source, a time-controlled switch and one with 10 us ramps (crossing 0.5 '
+                    'mid-ramp), 2 edges per period at T / 4 and 3 T / 4: 192 windows of T / 12 meeting at accumulated '
+                    'times hold each edge exactly once; fixed BDF2 steps of T / 12 of an R-L (1 mH, 10 ohm fake field '
+                    'port) over 4 periods restart at each of the 8 edges and stay within 1.5 % of the piecewise '
+                    'exponential current, for the switch (1 mohm / 10 ohm) and for the 0 / 1 V source with the step '
+                    'ends on the edges and 1e-10 (relative) past and before them. Distinct c0 / dt (operator '
+                    'factorisations): 2 (backward Euler 1 / h, BDF2 1.5 / h); 5 with the ends past the edges, whose '
+                    'first step exceeds max_step = h and is split in halves (2 / h, 3 / h, then (5 / 3) / h). '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_step_end_edges'),
         max_wall_time=10.0),
 )

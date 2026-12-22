@@ -39,6 +39,7 @@ import math
 import numpy as np
 
 from ...core.constants import LUMPED_PORT_SHEET, MU0, RESISTIVE_SHEET
+from ...core.model_check import STRICT
 from ...fem.assembly import scatter_local
 from ...fem.assembly3d import element_blocks_csr
 from ...fem.mesh3d import plane_slack
@@ -113,17 +114,24 @@ def _outer_face_set(fem, faces, owner):
     return face_set(mesh, rows, mesh.face_elements[rows, 0])
 
 
+# an overridden Re Z_s < 0 (core.model_check), for the validation and the build
+ACTIVE_SURFACE_CONSEQUENCE = (
+    'the surface feeds power into the fields instead of taking it: its loss is counted negative, |S| can exceed 1, and '
+    'where the gain outweighs the losses the steady state solved for is not the one a real structure settles in')
+
+
 class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
     """Impedance surface (module header) on outer faces ('x_lo' ...; boundary type pmc), on the surface of a conductor
     region (member: bool per element; the feature makes those elements PEC) or on a resistive sheet (its label in
     TetrahedronMesh.sheets); Z_s from a conductivity [S/m] (mu_r, roughness model and rms roughness [m]) or a fixed
-    complex surface_impedance [ohm] (sheets: the sheet impedance, ohm per square). Passive (n_excitations 0); as a
-    driven monitor it records the loss 1/2 Re(1 / Z_s) e^H T e [W] of every solved column (`losses`)."""
+    complex surface_impedance [ohm] (sheets: the sheet impedance, ohm per square; Re < 0 through model_check). Without
+    sources (n_excitations 0); as a driven monitor it records the loss 1/2 Re(1 / Z_s) e^H T e [W] of every solved
+    column (`losses`)."""
 
     envelope_safe = True   # e^H T e: the beam-envelope phase cancels pointwise (fem_driven_terms3d header)
 
     def __init__(self, label, outer_faces=(), member=None, sheet=None, conductivity=None, surface_impedance=None,
-                 mu_r=1.0, roughness='none', rms_roughness=0.0):
+                 mu_r=1.0, roughness='none', rms_roughness=0.0, model_check=STRICT):
         targets = int(bool(outer_faces)) + int(member is not None) + int(sheet is not None)
         if targets != 1:
             raise ValueError(f"surface impedance '{label}': give exactly one of outer_faces, member and sheet")
@@ -138,10 +146,13 @@ class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
         self.mu_r = float(mu_r)
         self.roughness = roughness
         self.rms_roughness = float(rms_roughness)
-        if self.fixed_impedance is not None and not (np.isfinite(self.fixed_impedance) and self.fixed_impedance != 0.0
-                                                     and self.fixed_impedance.real >= 0.0):
-            raise ValueError(f"surface impedance '{label}': Z_s must be finite, nonzero and passive (Re >= 0), got "
-                             f'{surface_impedance!r}')
+        if self.fixed_impedance is not None:
+            if not (np.isfinite(self.fixed_impedance) and self.fixed_impedance != 0.0):
+                raise ValueError(f"surface impedance '{label}': Z_s must be finite and nonzero, got "
+                                 f'{surface_impedance!r}')
+            if self.fixed_impedance.real < 0.0:
+                model_check.refuse(f"surface impedance '{label}': Z_s = {self.fixed_impedance:.6g} ohm is active (Re < "
+                                   '0), a passive surface has Re >= 0', ACTIVE_SURFACE_CONSEQUENCE)
         if self.conductivity is not None:
             conductor_surface_impedance(1.0, self.conductivity, self.mu_r, roughness, rms_roughness)   # checks now
         self.faces = None          # FaceSet (built at the first claimed_dofs / prepare; the mesh does not change)

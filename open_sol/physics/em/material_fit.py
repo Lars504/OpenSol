@@ -101,7 +101,8 @@ def table_samples(table_wavelengths, table_n, table_k, wavelength_start, wavelen
     lowest, highest = float(wavelengths[0]), float(wavelengths[-1])
     if wavelength_start < lowest * (1.0 - 1e-9) or wavelength_stop > highest * (1.0 + 1e-9):
         raise ValueError(f'fit range {wavelength_start * 1e9:.4g}-{wavelength_stop * 1e9:.4g} nm leaves the '
-                         f'tabulated {lowest * 1e9:.4g}-{highest * 1e9:.4g} nm')
+                         f'tabulated {lowest * 1e9:.4g}-{highest * 1e9:.4g} nm; fit inside the table (the fitted poles '
+                         'extrapolate beyond it, with a warning)')
     start, stop = max(wavelength_start, lowest), min(wavelength_stop, highest)
     inside = wavelengths[(wavelengths > start) & (wavelengths < stop)]
     samples = np.unique(np.concatenate(([start], inside, [stop])))

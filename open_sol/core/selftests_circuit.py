@@ -3,9 +3,9 @@ Jacobians against central differences and the limiting round trip (circuit_devic
 parsing (circuit_netlist), the lumped_subckt export read back by ac_sweep (circuit_export), PULSE / PWM values,
 period means and breakpoints (circuit_sources) with their exact landing in simulate_transient, analytic transients
 and operating points (circuit_transient on circuit_mna.CircuitSystem), a voltage-controlled switch flipped by an
-ideal gate edge (the switch_event start probe) and FieldCircuit with a one-unknown fake field
-port (circuit). The SelfTestCases live in model.selftests_analytic, which passes its SubChecks.add (core imports no
-model).
+ideal gate edge (the switch_event start probe), FieldCircuit with a one-unknown fake field port (circuit) and
+ideal edges on the step ends of the field solvers' sub-step loop (sub_steps). The SelfTestCases live in
+model.selftests_analytic, which passes its SubChecks.add (core imports no model).
 
 Every tolerance below is set from the expected error of each comparison (round-off, central-difference truncation,
 the approximation behind a textbook formula, the local-error tolerance of an adaptive run).
@@ -41,6 +41,9 @@ _RECTIFIER_DROP = (0.5, 1.0)  # [V] Vp - peak of the half-wave rectifier (diode 
 _RIPPLE_RTOL = 0.3            # rectifier ripple vs I / (f C) (the formula ignores the exponential decay, ~10 %)
 _BUCK_AVERAGE_RTOL = 0.02     # buck average output vs D Vin - (1 - D) Vd - D RON I
 _BUCK_RIPPLE_RTOL = 0.1       # inductor ripple vs (Vin - RON I - Vout) D T / L (output ripple ignored)
+_STEP_END_RTOL = 1.5e-2       # R-L at 12 fixed BDF2 steps per period, restarted at every edge: 0.6 % (source edges),
+#                               1.0 % (switch edges) of the peak current; without the restarts 5.7 % and 2.0 %, with
+#                               the edge read one step early 8.6 %
 _TINY = 1e-300
 
 
@@ -239,10 +242,16 @@ R9 c 0 3k
 _FLAT_NODES = {'a': 'a', 'X1.mid': 'm1', 'b': 'b', 'X2.mid': 'm2', 'c': 'c'}
 
 
+# three equal inductors, k13 and k12 = k23 given
+_COUPLED_NETLIST = ('V1 a 0 1\nL1 a 0 1m\nL2 b 0 1m\nL3 c 0 1m\nR2 b 0 1\nR3 c 0 1\nK13 L1 L3 {0}\n'
+                    'K12 L1 L2 {1}\nK23 L2 L3 {1}\n')
+
+
 def check_circuit_netlist(add):
     """Fill the sub-checks through add(name, passed, value=None, **details) (model's SubChecks.add)."""
     from .circuit_netlist import parse_netlist
     from .circuit_transient import operating_point
+    from .model_check import ModelCheck
 
     netlist = parse_netlist(_SUBCKT_NETLIST, 'subckt')
     names = [element.name for element in netlist.elements]
@@ -287,8 +296,19 @@ def check_circuit_netlist(add):
             ('subckt_undeclared_override', '.subckt s p q PARAMS: RS=1\nR1 p q {RS}\n.ends\n' + body
              + 'X1 b 0 s RQ=2\n'),
             ('subckt_pin_count', '.subckt s p q\nR1 p q 1\n.ends\n' + body + 'X1 a b 0 s\n'),
-            ('unknown_card', body + '.tran 1u 1m\n')):
+            ('unknown_card', body + '.tran 1u 1m\n'),
+            ('couplings_not_passive', _COUPLED_NETLIST.format(-0.9, 0.9))):   # smallest eigenvalue 1 - 2 x 0.9 = -0.8
         _raises(add, f'refuses_{label}', lambda text=text, label=label: parse_netlist(text, label))
+    reports = []
+    netlist = parse_netlist(_COUPLED_NETLIST.format(-0.9, 0.9), 'k', ModelCheck('warning', reports.append))
+    add('couplings_not_passive_overridden', len(netlist.couplings) == 3 and len(reports) == 1, reports)
+    divider = parse_netlist('V1 a 0 1\nR1 a b 1k\nR2 b 0 -500\n', 'divider', ModelCheck('warning', reports.append))
+    voltage = operating_point(divider)['node_voltages']['b']   # -500 / (1000 - 500)
+    add('negative_resistor_overridden', abs(voltage + 1.0) <= _EXACT_RTOL and len(reports) == 2, voltage,
+        tolerance=_EXACT_RTOL)
+    for label, factors in (('same_sign', (0.9, 0.9)), ('perfect', (1.0, 1.0))):   # eigenvalues >= 0.1 and >= 0
+        couplings = parse_netlist(_COUPLED_NETLIST.format(*factors), label).couplings
+        add(f'accepts_couplings_{label}', len(couplings) == 3, len(couplings))
 
 
 # --- 3. lumped export read back ------------------------------------------------------------------------------------
@@ -697,3 +717,99 @@ def check_circuit_field_port(add):
     for label, bad in (('node_case', 'V(A)'), ('element', 'I(R9)'), ('three_nodes', 'V(a, b, c)'),
                        ('letter', 'P(a)'), ('two_elements', 'I(R1, R2)')):
         _raises(add, f'series_refuses_{label}', lambda bad=bad: circuit.series(bad))
+
+
+# --- 7. ideal edges on the step ends of the field solvers' sub-step loop --------------------------------------------
+
+# 1 mH in series with the fake field's resistance; 0 / 1 V source or a switch (1 mohm / 10 ohm) with its edges at
+# T / 4 and 3 T / 4, which 12 steps per period T put on step ends
+_EDGE_PERIOD, _EDGE_STEPS, _EDGE_RESISTANCE, _EDGE_INDUCTANCE = 1e-4, 12, 10.0, 1e-3
+_EDGE_SWITCH = '.model swt SW(RON=1m ROFF=10)\nV1 in 0 DC 1\nS1 in b swt '
+_SOURCE_EDGES = 'V1 b 0 PWM(0 1 10k 0.5)\nL1 b a 1m\nX1 a 0 coil\n'
+_SWITCH_EDGES = _EDGE_SWITCH + 'PWM(0 1 10k 0.5)\nL1 b a 1m\nX1 a 0 coil\n'
+_SWITCH_RAMPS = _EDGE_SWITCH + 'PWM(0 1 10k 0.5 0 10u 10u)\nL1 b a 1m\nX1 a 0 coil\n'   # crossing 0.5 mid-ramp
+
+
+def _edge_stepper(netlist, label):
+    """A fixed-step BDF2 field solver of one unknown (_FakeField) on core.sub_steps.SubStepLoop."""
+    from .circuit import FieldCircuit
+    from .sub_steps import SubStepLoop, start_controller
+
+    class Stepper(SubStepLoop):
+        time_scheme, adaptive_time_step, time_tolerance, n_steps = 'bdf2', False, 1e-3, 0
+
+        def __init__(self):
+            self.circuit = FieldCircuit(netlist, label)
+            self.field = _FakeField(_EDGE_RESISTANCE)
+            self.operators = set()   # c0 / dt to 13 digits, the operator key of the magnetic solvers
+            self.controller = start_controller(0.0, self.circuit, self.time_scheme, _EDGE_PERIOD / _EDGE_STEPS, False,
+                                               label)
+
+        def _label(self):
+            return label
+
+        def _attempt(self, time, dt, previous, coefficients):
+            self.operators.add(f'{coefficients.c:.12e}')
+            return self.circuit.solve_transient(self.field, None, np.zeros(1), time, dt, coefficients=coefficients)
+
+        def _discard(self, attempt):
+            self.circuit.discard()
+
+        def _accept(self, attempt):
+            self.n_steps += 1
+            return self.circuit.commit()
+
+    return Stepper()
+
+
+def _edge_current(times, edges, voltages, resistances) -> np.ndarray:
+    """Exact R-L current from rest: (voltage, resistance) alternate between the off and the on pair at the edges."""
+    bounds = np.concatenate(([0.0], edges, [math.inf]))
+    current, exact = 0.0, np.zeros(times.size)
+    for k in range(bounds.size - 1):
+        voltage, resistance = voltages[k % 2], resistances[k % 2]
+        rate, final = resistance / _EDGE_INDUCTANCE, voltage / resistance
+        inside = (times > bounds[k]) & (times <= bounds[k + 1])
+        exact[inside] = final + (current - final) * np.exp(-rate * (times[inside] - bounds[k]))
+        current = final + (current - final) * math.exp(-rate * (bounds[k + 1] - bounds[k]))
+    return exact
+
+
+def check_circuit_step_end_edges(add):
+    """Fill the sub-checks through add(name, passed, value=None, **details) (model's SubChecks.add)."""
+    from .circuit_mna import CircuitSystem
+    from .circuit_netlist import parse_netlist
+
+    step = _EDGE_PERIOD / _EDGE_STEPS
+    # windows that meet at accumulated times t + dt hold every corner / crossing exactly once (2 per period)
+    periods = 16
+    for label, netlist in (('source', _SOURCE_EDGES), ('switch', _SWITCH_EDGES), ('switch_ramp', _SWITCH_RAMPS)):
+        system = CircuitSystem(parse_netlist(netlist, label), label)
+        t, count = 0.0, 0
+        for _ in range(periods * _EDGE_STEPS):
+            count += system.breakpoints(t, t + step).size
+            t += step
+        add(f'windows_hold_each_{label}_edge_once', count == 2 * periods, count, expected=2 * periods)
+
+    # the sub-step loop: a restart at every edge and the exact piecewise-exponential current, with the step ends on
+    # the edges, a hair past them (the end must still read the old level) and a hair before them. The edges must not
+    # vary c0 / dt: 1 / h (backward Euler after an edge) and 1.5 / h (BDF2). Ends a hair past the edges make the
+    # first step longer than max_step = h, so it is split in two halves: 2 / h, 3 / h and, for the ratio 2 after
+    # them, (5 / 3) / h come once each
+    periods = 4
+    edges = (np.arange(2 * periods) + 0.5) * 0.5 * _EDGE_PERIOD
+    on_off = (_EDGE_RESISTANCE + 10.0, _EDGE_RESISTANCE + 1e-3)
+    for label, netlist, offset, operators, voltages, resistances in (
+            ('switch', _SWITCH_EDGES, 0.0, 2, (1.0, 1.0), on_off),
+            ('source', _SOURCE_EDGES, 0.0, 2, (0.0, 1.0), (_EDGE_RESISTANCE,) * 2),
+            ('source_before_end', _SOURCE_EDGES, 1e-10, 5, (0.0, 1.0), (_EDGE_RESISTANCE,) * 2),
+            ('source_after_end', _SOURCE_EDGES, -1e-10, 2, (0.0, 1.0), (_EDGE_RESISTANCE,) * 2)):
+        stepper = _edge_stepper(netlist, label)
+        for n in range(1, periods * _EDGE_STEPS + 1):
+            stepper._run_sub_steps(stepper.controller, n * step * (1.0 + offset))
+        restarts = stepper.controller.restarts
+        add(f'{label}_restarts', restarts == edges.size, restarts, expected=int(edges.size))
+        add(f'{label}_operators', len(stepper.operators) == operators, len(stepper.operators), expected=operators)
+        times, current, _ = stepper.circuit.series('I(L1)')
+        error = _relative_max(current, _edge_current(np.asarray(times), edges, voltages, resistances))
+        add(f'{label}_current', error <= _STEP_END_RTOL, error, tolerance=_STEP_END_RTOL, steps=stepper.n_steps)

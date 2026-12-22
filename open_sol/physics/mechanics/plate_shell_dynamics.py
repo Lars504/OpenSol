@@ -2,7 +2,8 @@
 acceleration: alpha_m = alpha_f = 0) steps of M a + C v + K u = f(t) on the free dofs with Rayleigh damping C = alpha
 M + beta K, one host SuperLU factor of the effective matrix kept per step size, the rest-start acceleration, energies
 and end-of-step reactions. Also the equilibrated host SuperLU of the plate, shell and frame types (plate / shell factors
-refused below PIVOT_FLOOR) and the plate / shell rigid-motion check."""
+refused below PIVOT_FLOOR), the plate / shell rigid-motion check and the checks of values with a soft range (negative
+Rayleigh coefficients, poisson_ratio >= 0.5) shared by the mechanics solvers."""
 # The scheme is the beam's (beam.BeamPhysics._dynamic_step) with nonlinear_solid.time_parameters: unknown u1, a1 =
 # (u1 - u0 - dt v0) / (beta dt^2) - (1 / (2 beta) - 1) a0, v1 = v0 + dt ((1 - gamma) a0 + gamma a1), residual R(u1) =
 # M ((1 - am) a1 + am a0) + C ((1 - af) v1 + af v0) + K ((1 - af) u1 + af u0) - ((1 - af) f1 + af f0), linear in u1,
@@ -11,6 +12,8 @@ refused below PIVOT_FLOOR) and the plate / shell rigid-motion check."""
 # full ones. Undamped Newmark conserves 1/2 v.M v + 1/2 u.K u exactly when f = 0 (the trapezoidal rule); generalised-
 # alpha damps the modes near the Nyquist step by rho_infinity. Reactions: M a1 + C v1 + K u1 - f1 at the held dofs.
 import numpy as np
+
+from ...core.model_check import ERROR, STRICT, model_check_of, reported_elsewhere
 
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
 DYNAMIC_INTEGRATIONS = ('newmark', 'generalized_alpha')
@@ -21,6 +24,46 @@ _KEPT_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner
 # primary test), several 1e-15 .. 7e-13; supported shells and plates >= 1e-3 at dx ~ 3 h, 9e-8 at dx = 300 h (the
 # pivots fall as (h / dx)^2: refused beyond dx ~ 3000 h). The frame keeps its own floor (frame.PIVOT_FLOOR).
 PIVOT_FLOOR = 1e-9
+PIVOT_CONSEQUENCE = ('the solution may hold an arbitrary share of a nearly free motion, and about as many digits are '
+                     'lost as the pivot ratio has zeros: compare with stiffer supports or other element sizes')
+MAX_STRUCTURE_POISSON = 1.0      # plane-stress constants of plates, shells, frames and beams: 1 / (1 - nu^2)
+POISSON_CONSEQUENCE = ('plates, shells, frames and beams compute with it (plane-stress stiffness 1 / (1 - nu^2) and '
+                       'shear modulus E / (2 (1 + nu)), both stable below 1); a 3D isotropic material is unstable '
+                       'there, so it only stands for an effective in-plane ratio (2D / 3D solids and elastic waves '
+                       'refuse it)')
+RAYLEIGH_CONSEQUENCE = ('the damping C = alpha M + beta K is used as given: modes whose damping ratio '
+                        'alpha / (2 omega) + beta omega / 2 is negative grow exponentially in time (with a '
+                        'negative beta the finest modes first, so the result depends on the mesh), and a beta below '
+                        'about -time_step / 2 can stop the solve')
+
+
+def validated_check(domain):
+    """The ModelCheck of what the model validation has already judged (Param.soft_min / soft_max, refusal_issue): the
+    domain's own, but silent when overridden on a model build (domain.mesh_name set), whose validation reported it."""
+    check = model_check_of(domain)
+    return reported_elsewhere() if check.level != ERROR and getattr(domain, 'mesh_name', '') else check
+
+
+def checked_rayleigh(domain, label, alpha, beta) -> tuple:
+    """(alpha [1/s], beta [s]) of C = alpha M + beta K as floats: finite; a negative one is refused with the
+    override."""
+    alpha, beta = float(alpha), float(beta)
+    for name, value in (('rayleigh_alpha', alpha), ('rayleigh_beta', beta)):
+        if not np.isfinite(value):
+            raise ValueError(f'{label}: {name} must be finite, got {value!r}')
+        if value < 0.0:
+            validated_check(domain).refuse(f'{label}: {name} must be >= 0, got {value:g}', RAYLEIGH_CONSEQUENCE)
+    return alpha, beta
+
+
+def check_structure_poisson(domain, label, poisson, where) -> None:
+    """poisson_ratio values of a plate, shell, frame or beam: ValueError outside (-1, 1); from 0.5 up refused with the
+    override (material_params.POISSON_RATIO_PARAM). where: 'every plate element', ..."""
+    if np.any(~((poisson > -1.0) & (poisson < MAX_STRUCTURE_POISSON))):
+        raise ValueError(f'{label}: poisson_ratio must lie in (-1, {MAX_STRUCTURE_POISSON:g}) on {where}')
+    if np.any(poisson >= 0.5):
+        validated_check(domain).refuse(f'{label}: poisson_ratio must lie in (-1, 0.5) on {where}, got up to '
+                                       f'{float(np.max(poisson)):g}', POISSON_CONSEQUENCE)
 
 
 def time_callable(value):
@@ -64,10 +107,10 @@ def pivot_ratio(lu) -> float:
     return float(pivots.min()) / largest if largest > 0.0 else 0.0
 
 
-def host_superlu(matrix, label, what) -> HostFactor:
+def host_superlu(matrix, label, what, model_check=STRICT) -> HostFactor:
     """Checked HostFactor (equilibrated_superlu) of a host sparse matrix; ValueError naming `what` for a zero diagonal,
-    an exactly singular factor or a pivot ratio below PIVOT_FLOOR (SuperLU returns an arbitrary null-space part for a
-    singular-to-round-off matrix instead of refusing it)."""
+    an exactly singular factor or (model_check.refuse) a pivot ratio below PIVOT_FLOOR: SuperLU returns an arbitrary
+    null-space part for a singular-to-round-off matrix instead of refusing it."""
     empty = int(np.count_nonzero(~(np.abs(matrix.diagonal()) > 0.0)))
     if empty:
         raise ValueError(f'{label}: singular {what}: {empty} free dof(s) have a zero diagonal')
@@ -78,9 +121,10 @@ def host_superlu(matrix, label, what) -> HostFactor:
                          'point constraints') from None
     ratio = pivot_ratio(factor.lu)
     if not ratio > PIVOT_FLOOR:
-        raise ValueError(f'{label}: singular {what}: the smallest / largest pivot of the equilibrated factor is '
-                         f'{ratio:.1e} (< {PIVOT_FLOOR:g}): a free rigid-body motion or a mechanism; add supports or '
-                         'point constraints')
+        model_check.refuse(f'{label}: singular {what}: the smallest / largest pivot of the equilibrated factor is '
+                           f'{ratio:.1e} (< {PIVOT_FLOOR:g}): a free rigid-body motion or a mechanism (add supports or '
+                           'point constraints), or elements thousands of times wider than the thickness',
+                           PIVOT_CONSEQUENCE, key=(label, what, 'pivot'))
     return factor
 
 
@@ -174,21 +218,21 @@ def record_energy_monitors(monitors, values, t, replace_same_time) -> None:
 
 class LinearDynamics:
     """Newmark / generalised-alpha stepping of one host-assembled linear structure (module header). bind() takes the
-    operators of each assembly; step() advances (u, v, a) by dt with the kept factor of that step size."""
+    operators of each assembly; step() advances (u, v, a) by dt with the kept factor of that step size. domain: the one
+    whose model_check decides on negative Rayleigh coefficients and near-singular factors (None: refused)."""
 
-    def __init__(self, label, time_integration, rho_infinity, rayleigh_alpha=0.0, rayleigh_beta=0.0):
+    def __init__(self, label, time_integration, rho_infinity, rayleigh_alpha=0.0, rayleigh_beta=0.0,
+                 domain=None):
         from .nonlinear_solid import time_parameters
         if time_integration not in DYNAMIC_INTEGRATIONS:
             raise ValueError(f"{label}: dynamics needs time_integration {' or '.join(DYNAMIC_INTEGRATIONS)}, got "
                              f'{time_integration!r}')
         if not 0.0 <= float(rho_infinity) <= 1.0:
             raise ValueError(f'{label}: rho_infinity must lie in [0, 1], got {rho_infinity!r}')
-        for name, value in (('rayleigh_alpha', rayleigh_alpha), ('rayleigh_beta', rayleigh_beta)):
-            if not (np.isfinite(float(value)) and float(value) >= 0.0):
-                raise ValueError(f'{label}: {name} must be finite and >= 0, got {value!r}')
+        self.rayleigh = checked_rayleigh(domain, label, rayleigh_alpha, rayleigh_beta)
         self.label = label
+        self._model_check = model_check_of(domain)
         self.alpha_m, self.alpha_f, self.gamma, self.beta = time_parameters(time_integration, rho_infinity)
-        self.rayleigh = (float(rayleigh_alpha), float(rayleigh_beta))
         self.n_factorizations = 0
         self.free = None
         self.stiffness = self.mass = self.damping = None
@@ -201,7 +245,7 @@ class LinearDynamics:
         self.stiffness, self.mass = stiffness, mass
         self._k, self._m = restrict(stiffness, self.free), restrict(mass, self.free)
         alpha, beta = self.rayleigh
-        if alpha > 0.0 or beta > 0.0:
+        if alpha != 0.0 or beta != 0.0:
             self.damping = (alpha * mass + beta * stiffness).tocsr()
             self._c = restrict(self.damping, self.free)
         else:
@@ -218,7 +262,7 @@ class LinearDynamics:
         rhs = loads[free] - self._k @ displacement[free]
         if self._c is not None:
             rhs = rhs - self._c @ velocity[free]
-        factor = host_superlu(self._m, self.label, 'mass matrix (every element needs rho > 0)')
+        factor = host_superlu(self._m, self.label, 'mass matrix (every element needs rho > 0)', self._model_check)
         self.n_factorizations += 1
         acceleration = np.zeros_like(displacement)
         acceleration[free] = host_solve(factor, rhs, self.label)
@@ -233,7 +277,7 @@ class LinearDynamics:
                 matrix = matrix + ((1.0 - self.alpha_f) * self.gamma / (self.beta * dt)) * self._c
             if len(self._factors) >= _KEPT_FACTORS:
                 self._factors.pop(next(iter(self._factors)))
-            factor = host_superlu(matrix, self.label, 'effective dynamic matrix')
+            factor = host_superlu(matrix, self.label, 'effective dynamic matrix', self._model_check)
             self._factors[key] = factor
             self.n_factorizations += 1
         return factor

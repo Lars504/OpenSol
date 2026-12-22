@@ -230,6 +230,7 @@ class FEMPhysics3D:
         if unknown:
             raise ValueError(f'FEMPhysics3D: materials for regions the mesh does not have: {unknown}')
         self.mesh = mesh
+        self.model_check = None         # core.model_check.ModelCheck of the terms and solves (None: STRICT)
         self.boundary_config = boundary_config
         self.materials = materials if callable(materials) else dict(materials or {})
         self.background = FEMMaterial3D() if background is None else background

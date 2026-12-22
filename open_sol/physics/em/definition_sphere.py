@@ -97,7 +97,8 @@ _SETTINGS = (
           help="Outer end r = R of the radial line: 'radiation' (default) continues the last cell's medium to "
                'infinity with the exact outgoing spherical wave of each multipole term (Riccati-Hankel xi_l(k r), a '
                'Dirichlet-to-Neumann condition: no PML, no reflection at any l, so the domain may end just outside '
-               'the structure; the last cell must not be pec_domain; a plane wave needs it and a lossless last cell); '
+               'the structure; the last cell must not be pec_domain; a plane wave needs it and a lossless last cell, '
+               'loss tangent up to 1e-3 with a warning, above it an error that model_check overrides); '
                "'pec' / 'pmc' close a spherical metal / magnetic cavity at R.",
           tip='Open: waves leave the outer end without reflection, into the material of the last cell continued to '
               'infinity. Metal or magnetic wall: a closed spherical cavity.'),
@@ -420,7 +421,10 @@ _FEATURES = (
     FeatureType('plane_wave', 'Plane wave', 'source', None, params=_PLANE_WAVE_PARAMS, result_kind='xy',
                 description=(
                     'Incident plane wave of amplitude E0 (x-polarised, along +z) in the exterior medium (the last '
-                    "radial cell, continued to infinity; needs bc_x_hi 'radiation' and a lossless last cell): per "
+                    "radial cell, continued to infinity; needs bc_x_hi 'radiation' and a lossless last cell; with a "
+                    'loss tangent up to 1e-3 a run warning, above an error that model_check overrides: sigma_ext and '
+                    'sigma_abs then include the absorption of the '
+                    'medium inside the outer radius): per '
                     'listed order and family its regular multipole wave (both m = +-1) enters through the outgoing '
                     'condition, and the outgoing coefficient gives the Mie coefficient (a_l: er, b_l: hr; the complex '
                     'conjugate of Bohren and Huffman\'s, since fields go as exp(+j omega t)). Result \'xy\' versus '

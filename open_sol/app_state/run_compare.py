@@ -235,6 +235,7 @@ def _flatten(spec, registry, parameters):
     flat.params(defaults, default_params, {param.name: getattr(spec.solver_defaults, param.name)
                                            for param in default_params})
     flat.set(defaults, 'memory_check', 'Memory check', _text(spec.solver_defaults.memory_check))
+    flat.set(defaults, 'model_check', 'Model check', _text(spec.solver_defaults.model_check))
     study_type = _lookup(registry.study_type, spec.study.type)
     study = flat.item(('study',), 'Study', 'Study')
     flat.set(study, 'type', 'Type', study_type.label if study_type is not None else spec.study.type)

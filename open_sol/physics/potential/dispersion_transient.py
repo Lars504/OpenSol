@@ -28,6 +28,8 @@ then q = (c + H_q / dt) / s (Debye, Lorentz; r = c) or u = c. Eliminating c, the
 sigma (0 on Drude elements) + s eps0 eps_inf + sum (eps0 delta or sigma_dc) beta per element (coefficient(scale)): it
 depends on dt only through s = c0 / dt, one operator per scale as without dispersion; the history S^T K alpha goes to
 the right-hand side (load). At s = 0 (the DC start) beta is 0 (Debye, Lorentz) or 1 (Drude).
+A strength delta that changes during the run keeps q: P = -eps0 delta grad q follows it at once (the solver's charge
+defects carry the change of S^T K q into the displacement current), q relaxes with tau as before.
 
 Energies and losses (quadratic forms of K per term dof group): Debye stored q.K q / 2, loss tau c.K c; Lorentz stored
 (q.K q + r.K r / w0^2) / 2, loss gamma r.K r / w0^2; Drude dissipation u.K u (a Joule loss), kinetic energy
@@ -40,6 +42,7 @@ from ...core.constants import EPS0
 from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES
 from ...fem.assembly import assemble_stiffness
 from ...fem.assembly3d import assemble_lagrange_stiffness_3d
+from .fields_ac import ACTIVE_POLE_TEXT
 from .solver_ac_fem import POST_CHUNK, element_rule_values
 
 POLE_KINDS = ('debye', 'lorentz', 'drude')
@@ -251,6 +254,12 @@ class TransientPoles:
         """S^T K vector (n_dofs,): the field-equation load of pole-dof currents `vector` (per unit depth / radian)."""
         return np.bincount(self.gather, weights=self.stiffness @ vector, minlength=self.n_dofs)
 
+    def charge(self, state) -> np.ndarray:
+        """S^T K q (n_dofs,) of the Debye / Lorentz terms: their polarisation charge, which with C phi makes the charge
+        vector of a state (per unit depth / radian)."""
+        product = self.stiffness @ state.q
+        return np.bincount(self._gather_polar, weights=product[self._polar], minlength=self.n_dofs)
+
     def advance(self, values, scale, dt, beta, alpha, history) -> PoleState:
         """The state at the step end from the solved potential `values` (n_dofs,) (step_terms' beta, alpha and the
         history of the same step)."""
@@ -342,12 +351,16 @@ def transient_poles(dispersion, sigma, dofs, dimensions, axisymmetric, label) ->
     window and the static conductivity sigma (n_elements, d) (0 off the window): a Debye term of the per-element
     relaxation (debye_relaxation: ValueError for Cole-Cole / Havriliak-Negami), one per Debye / Lorentz row of each
     material region, one Drude term of the elements with drude_tau > 0 and sigma_dc > 0 (their conduction moves into
-    it: drude marks them). ValueError for a constant loss eps_dc_loss (no time-domain form)."""
+    it: drude marks them). ValueError for a constant loss eps_dc_loss (no time-domain form) and for an active medium (a
+    negative strength or Lorentz damping; no override)."""
     if dispersion.eps_loss is not None and dispersion.eps_loss.any():
         raise ValueError(f'{label}: a frequency-independent dielectric loss (eps_dc_loss) has no time-domain form (no '
                          'finite set of relaxations gives a constant loss at every frequency): remove it, or fit the '
                          'loss over the band of interest with debye_poles')
     delta, tau = dispersion.debye_relaxation()   # ValueError: alpha != 0 or beta != 1
+    if (delta < 0.0).any() or any(row[0] < 0.0 or row[-1] < 0.0 for _, poles in dispersion.poles
+                                  for row in (*poles.debye, *poles.lorentz)):
+        raise ValueError(f'{label}: {ACTIVE_POLE_TEXT}')
     d = int(dimensions)
     terms = []
     relaxing = np.flatnonzero(delta > 0.0)       # delta is 0 off the active (window) elements

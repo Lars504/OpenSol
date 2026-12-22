@@ -8,6 +8,7 @@ import math
 
 import numpy as np
 
+from ..core.model_check import ModelCheck
 from ..model.selftest_helpers import max_relative_error, raises
 
 # Numbers: a 400 MHz mode of 3e-15 kg, hardening backbone 2e13 1/m^2, intrinsic and external Q 2e4 (reflection port)
@@ -340,6 +341,9 @@ def check_circuit_network(add):
     _close(add, 'line_fit_dispersion', fitted.dispersion, beta2 * length, 1e-6)
     _close(add, 'line_fit_transfer', fitted.transfer(omegas), dispersive.transfer(omegas), _CLOSED)
     _raises(add, 'line_fit_refuses_gain', lambda: line_from_s21(omegas, 1.1 * line.transfer(omegas)))
+    amplifier = 2.0 / math.sqrt(line.transmission) * line.transfer(omegas)   # |S21|^2 = 4
+    _close(add, 'line_fit_gain_overridden', line_from_s21(omegas, amplifier, model_check=ModelCheck('warning', str))
+           .transmission, 4.0, _CLOSED)
 
     _check_fits(add, omega0)
 

@@ -18,7 +18,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINE
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
                                          host_direct_back_end, is_axisymmetric, linear_solver_cudss,
                                          material_follows_state, merged_materials, mirror_feature_issues,
-                                         numpy_calls, reports_model_checks, resolved_back_end)
+                                         numpy_calls, reports_model_checks, resolved_back_end,
+                                         static_permittivity_param)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
                               Param, PhysicsType, resolve_values, solver_backend)
@@ -137,6 +138,11 @@ _SETTINGS = (
 
 
 # ---- material vocabulary ----
+def _permittivity_property(name, label, help_text='', tip=''):
+    """eps_dc or a diagonal component of it (definition_helpers.static_permittivity_param)."""
+    return static_permittivity_param(name, label, SEMICONDUCTOR_PROPERTY_ARRAYS[name], help_text, tip)
+
+
 def _material_property(name, label, unit, minimum=None, help_text='', tip='', min_exclusive=False):
     """Field- / state-dependent drift-diffusion material property (default None: unset properties are never written)."""
     return Param(name, 'float', None, label=label, unit=unit, min=minimum, min_exclusive=min_exclusive,
@@ -147,21 +153,20 @@ def _material_property(name, label, unit, minimum=None, help_text='', tip='', mi
 _EPS_DC_TIP = ('Relative permittivity for static fields; empty means vacuum, 1.\n\n'
                'Often far above the optical value: silica 3.9 against 2.1, silicon 11.7.')
 _MATERIAL_PROPERTIES = (
-    # eps_dc, eps_dc_xx / _yy: kind, unit, bounds and flags as the electrostatics entries (registry rule)
-    _material_property('eps_dc', 'Static relative permittivity', '1', 1.0,
-                       'Sets eps_dc_xx, eps_dc_yy and eps_dc_zz (component entries override it; zz read only in 3D '
-                       'models); unset = 1. Silicon 11.7, silica 3.9.',
-                       tip=_EPS_DC_TIP),
-    _material_property('eps_dc_xx', 'Static relative permittivity along x', '1', 1.0,
-                       'Overrides eps_dc for this axis.',
-                       tip="Static relative permittivity along x; replaces 'Static relative permittivity' there."),
-    _material_property('eps_dc_yy', 'Static relative permittivity along y', '1', 1.0,
-                       'Overrides eps_dc for this axis.',
-                       tip="Static relative permittivity along y; replaces 'Static relative permittivity' there."),
-    _material_property('eps_dc_zz', 'Static relative permittivity along z', '1', 1.0,
-                       'Overrides eps_dc for this axis (3D models; 2D ignores it).',
-                       tip="Static relative permittivity along z, used only in 3D models. Replaces 'Static relative "
-                           "permittivity' for this direction."),
+    _permittivity_property('eps_dc', 'Static relative permittivity',
+                           'Sets eps_dc_xx, eps_dc_yy and eps_dc_zz (component entries override it; zz read only in 3D '
+                           'models); unset = 1. Silicon 11.7, silica 3.9.',
+                           tip=_EPS_DC_TIP),
+    _permittivity_property('eps_dc_xx', 'Static relative permittivity along x',
+                           'Overrides eps_dc for this axis.',
+                           tip="Static relative permittivity along x; replaces 'Static relative permittivity' there."),
+    _permittivity_property('eps_dc_yy', 'Static relative permittivity along y',
+                           'Overrides eps_dc for this axis.',
+                           tip="Static relative permittivity along y; replaces 'Static relative permittivity' there."),
+    _permittivity_property('eps_dc_zz', 'Static relative permittivity along z',
+                           'Overrides eps_dc for this axis (3D models; 2D ignores it).',
+                           tip="Static relative permittivity along z, used only in 3D models. Replaces 'Static "
+                               "relative permittivity' for this direction."),
     _material_property('n_intrinsic', 'Intrinsic carrier density', '1/m^3', 0.0,
                        'n_i: cells with n_i > 0 are semiconductor, the rest insulators (Poisson only). Silicon 1.0e16 '
                        'at 300 K (1e10 cm^-3), GaAs 2.1e12, germanium 2.0e19. band_model intrinsic_density: where n_i '
@@ -1162,7 +1167,9 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                 'footprint per material; a gmsh mesh may have obtuse elements, which give negative edge '
                 'coefficients (a run warning) or a refused node. Every setting works here, and every feature except '
                 'trap-assisted tunnelling, thermionic emission, Schottky contacts, non-local tunnelling and the '
-                'semiconductor probe; no EM couplings; permittivity anisotropic only on axis-aligned edges; the linear solver must be the direct solver on the CPU or cuDSS on the GPU.',
+                'semiconductor probe; no EM couplings; permittivity anisotropic only on axis-aligned edges (a rough '
+                "approximation elsewhere, with model_check 'warning'); "
+                'the linear solver must be the direct solver on the CPU or cuDSS on the GPU.',
                 [])
     return ('Charge and current balance in each rectangular cell, with face currents that stay accurate across steep '
             'density changes.', [])

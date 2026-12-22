@@ -137,8 +137,8 @@ def _integrand_spec(study_type):
 
 # ---- cavity drive, quantum readout, feedback cooling ----
 # Hz, kappa / (2 pi) = kappa_ex / (2 pi): a lossless one-port cavity in the bad-cavity regime (2 Omega / kappa ~ 0.08
-# at Omega / 2 pi ~ 1.9 GHz). Cold damping needs the motion in the readout within 60 deg of phase; at zero detuning
-# that phase is atan(2 Omega / kappa) (resolved sidebands, kappa / 2 pi = 2e8 Hz: ~86 deg, refused)
+# at Omega / 2 pi ~ 1.9 GHz). Cold damping wants the motion in the readout within 60 deg of phase; at zero detuning
+# that phase is atan(2 Omega / kappa) (resolved sidebands, kappa / 2 pi = 2e8 Hz: ~86 deg, hardly any damping)
 _DRIVE_LINEWIDTH = 5e10
 # Hz, the solid's target_frequency: the radial breathing mode (1.94 GHz on the 46 nm grid). The template's 1.6 GHz
 # lands nearest a 1.34 GHz wine-glass mode whose g0 vanishes by symmetry (standing whispering-gallery intensity)

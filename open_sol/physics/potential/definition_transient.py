@@ -19,6 +19,7 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                      MemoryEstimate, combine, host_lu_bytes)
 from ...core.mirror import mirror_faces
+from ...core.model_check import ModelCheck, reported_elsewhere
 from ...core.time_stepping import BDF_SCHEMES
 from ...fem.diffusion import FEM_FILL_FACTOR, gradient_load_estimates, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
@@ -31,8 +32,8 @@ from ...model.definition_force import (EVERY_PARAM, FORCE_FEATURE, force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
 from ...model.expressions import ExpressionError, referenced_names
-from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values,
-                             state_field_names)
+from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
+                             model_check_level, resolve_values, state_field_names)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
 from ...solvers.roles import SolverRole
@@ -94,6 +95,7 @@ _OPERATOR_PROPERTY_NAMES = ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_
 _FERRO_EVALUATIONS_PER_ITERATION = 1.5
 _FERRO_SUBSTEPS_GUESS = 100
 _CONDUCTIVITY_NAMES = _OPERATOR_PROPERTY_NAMES[:4]
+_PERMITTIVITY_NAMES = (*_OPERATOR_PROPERTY_NAMES[4:8], 'relaxation_delta_eps')   # the capacitance operator's
 
 
 # ---- settings ----
@@ -143,7 +145,8 @@ def _step_params():
                 'Relative local-error tolerance of an adaptive step on the potential and the pole states (absolute '
                 'floor 1e-6 V), the ferroelectric P (floor 1e-6 ferro_ps) and, with an external circuit, its charges, '
                 'fluxes and currents: a step whose error norm exceeds 1 is '
-                'retaken shorter. Unused with a fixed step.')))
+                'retaken shorter. Above 0.1 the run warns: it is coarse in time and the result can be far off. Unused '
+                'with a fixed step.')))
 
 
 _INITIAL_PARAM = Param(
@@ -355,7 +358,7 @@ def _circuit_ic_issues(physics_spec) -> list:
     issues = []
     for feature in _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
         try:
-            ic = ic_elements(parse_netlist(_params(feature).get('netlist'), feature.name))
+            ic = ic_elements(parse_netlist(_params(feature).get('netlist'), feature.name, reported_elsewhere()))
         except (ValueError, TypeError):
             continue
         if ic:
@@ -430,15 +433,19 @@ def _settings_of(vctx, physics_spec):
 
 
 def _waveform_issues(vctx, physics_spec, feature_spec, values):
-    """The waveform text parses as a SPICE source (error otherwise; the steppers land on every PULSE / PWM corner)."""
+    """The waveform text parses as a SPICE source (error otherwise; the steppers land on every PULSE / PWM corner); an
+    undersampled PWM is refused unless overridden (core.circuit_sources)."""
     text = _waveform(values)
     if text is None or (feature_spec.type == 'terminal' and values.get('drive') not in _DRIVEN):
         return []
+    path, issues = feature_path(physics_spec, feature_spec), []
     try:
-        parse_source(text.split(), f"waveform of '{feature_spec.name}'")
+        parse_source(text.split(), f"waveform of '{feature_spec.name}'",
+                     ModelCheck(model_check_level(vctx.spec),
+                                lambda message: issues.append(Issue('warning', path, message))))
     except ValueError as exc:
-        return [Issue('error', feature_path(physics_spec, feature_spec), str(exc))]
-    return []
+        return [Issue('error', path, str(exc))]
+    return issues
 
 
 def _validate_terminal(vctx, physics_spec, feature_spec, values):
@@ -497,9 +504,9 @@ def _sources(physics_spec) -> list:
                                                        params.get('drive', 'voltage') in _DRIVEN):
                 text = _waveform(params)
                 if text is not None:
-                    sources.append(parse_source(text.split(), feature.name))
+                    sources.append(parse_source(text.split(), feature.name, reported_elsewhere()))
             elif feature.type == EXTERNAL_CIRCUIT_FEATURE:
-                netlist = parse_netlist(params.get('netlist'), feature.name)
+                netlist = parse_netlist(params.get('netlist'), feature.name, reported_elsewhere())
                 sources.extend(element.source for element in netlist.elements
                                if element.kind in 'VIS' and element.source is not None)
         except (ValueError, TypeError):
@@ -611,7 +618,8 @@ def _memory_estimate(settings_values, mesh, context):
                                    pole_term_rows=poles['rows'], ferro_elements=ferro_elements,
                                    ferro_vector=settings_values[FERRO_MODEL_SETTING] == 'vector', seebeck=seebeck,
                                    peltier_window=_peltier_coupled(context.spec, physics_spec), strained=strained,
-                                   axisymmetric=is_axisymmetric(settings_values))
+                                   axisymmetric=is_axisymmetric(settings_values),
+                                   changing_permittivity=material_follows_state(context, _PERMITTIVITY_NAMES))
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
@@ -850,7 +858,8 @@ _SOURCE_DESCRIPTION = (
     "their currents, so terminals + grounds + sources sum to zero. Result 'table': its whole-device current [A] at the "
     'latest step (x 2 per symmetry plane its elements reach).')
 _PROBE_DESCRIPTION = ('V (point value), |E|, |J|, |J_cond|, |J_disp|, E per axis or the ferroelectric polarisation P '
-                      '(|P|, per axis) (element means; J = J_cond + J_disp, J_disp = eps0 eps dE/dt of the time scheme '
+                      '(|P|, per axis) (element means; J = J_cond + J_disp, J_disp = d(eps0 eps E)/dt of the time '
+                      'scheme '
                       '+ dP/dt) at the point at the end of every study step.')
 _SCALARS_HELP = (
     'joule_loss [W]: int sigma_dc |E|^2 at the latest step (int J_cond . E with a Seebeck current; with drude_tau '
@@ -860,7 +869,8 @@ _SCALARS_HELP = (
     'polarisations); kinetic_energy [J]: the Drude carriers\' tau |J|^2 / (2 sigma_dc) (0 without); '
     'dissipated_energy [J]: int (joule_loss + dielectric_loss) dt; input_energy [J]: int (sum of terminal V I + '
     'source power) dt; numerical_dissipation [J]: input - dissipated - change of electric + kinetic energy (the time '
-    'scheme\'s own loss, >= 0 for backward Euler; with ferroelectrics also minus hysteresis_energy); '
+    'scheme\'s own loss, >= 0 for backward Euler; with ferroelectrics also minus hysteresis_energy; with a '
+    'changing permittivity plus the work int E^2 d(eps0 eps) / 2 dV it takes up); '
     'hysteresis_energy [J]: the polarisation work int int E . dP dV of ferroelectric materials since the start '
     '(trapezoid per step; after whole cycles the hysteresis loss, the loop area x volume; 0 without); per enabled '
     'terminal <terminal>_'
@@ -871,9 +881,11 @@ _SCALARS_HELP = (
     'the images of terminals off a plane too, so the energy balance holds). Terminal and ground currents are into the '
     'domain.')
 _PHYSICS_DESCRIPTION = (
-    'Electric currents in the time domain: -div(sigma_dc grad V) - div(eps0 eps_dc d/dt grad V) = q, conduction and '
+    'Electric currents in the time domain: -div(sigma_dc grad V) - d/dt div(eps0 eps_dc grad V) = q, conduction and '
     'displacement currents in every material (insulators carry displacement current only; charge relaxation, '
-    'Maxwell-Wagner interface charging, capacitive switching transients), diagonal tensors per axis (sigma a full '
+    'Maxwell-Wagner interface charging, capacitive switching transients; with eps_dc an expression of t or another '
+    'physics\' field the charge is conserved: an isolated electrode keeps Q = C V, a held one draws V dC/dt), diagonal '
+    'tensors per axis (sigma a full '
     'tensor where solid_currents_piezoresistive strains it). Lagrange '
     'elements (setting discretization) on triangles (2D planar with an out-of-plane thickness, or axisymmetric) or '
     'straight tetrahedra (3D); boundaries without a feature are insulating (n . J = 0). Grounds hold V = 0; terminals '

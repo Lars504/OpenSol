@@ -1,0 +1,70 @@
+{
+  "title": "Off-centre wire in a rectangular shield: TEM line identity L' C' = mu0 eps0 eps_r (electrostatics + magnetostatics, analytic)",
+  "description": "The capacitance and the external inductance per metre of a shielded line with no closed form, from two separate physics on one mesh: their product must be mu0 eps0 eps_r for any cross-section.\n\n### Model\n- A long round wire (`core`, radius `a_core`) inside a rectangular perfect-conductor shield (the four window faces, `W_box` x `H_box`), filled with a dielectric `eps_fill`. The wire sits off the centre in x (by `e_x`, swept) and in y, so the cross-section has no mirror symmetry and no closed-form C' or L'.\n- `electrostatics`: `core` a terminal at `V0` (its elements held), `shield` a voltage of 0 V on the four faces. C' = charge of `core` / `V0`.\n- `magnetic` (`magnetostatics`): a perfect conductor keeps the field out and B along its surface, so the vector potential A_z is constant on each conductor; `core` a fixed_potential at `A0`, `shield` magnetic insulation (A = 0) on the four faces. A0 is the flux per metre between wire and shield, Phi' = L' I, and the field energy is W' = Phi'^2 / (2 L'), so L' = `A0`^2 / (2 W').\n- No coupling: two independent solves on the same quadratic (P2) triangles of `h_el`, curved along the wire.\n- Sweep over `e_x`: 0.5, 1.0, 1.5 mm.\n\n### Analytic\n- A transmission line of perfect conductors in a uniform medium carries a TEM wave at the speed of light in the medium, 1 / sqrt(L' C') = c / sqrt(eps_r), whatever the cross-section: L' C' = mu0 eps0 eps_r.\n- Here both sides solve the Laplace equation between the same two conductors, the potential V and the vector potential A_z with the same held values per conductor, so the identity holds also on the mesh: same elements, same held nodes, the discrete fields are V / V0 = A_z / A0. The product is exact up to round-off on any mesh (both kinds read the same float32 material values); C' and L' themselves carry the discretisation error, which cancels.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `C_per_m` | capacitance per metre: charge of `core` / `V0` [F/m] | no reference (no closed form) |\n| `L_per_m` | external inductance per metre: `A0`^2 / (2 W') [H/m] | no reference |\n| `LC_ratio` | `C_per_m` `L_per_m` / (mu0 eps0 `eps_fill`) | exact: 1 to 1e-9 (round-off; the suspicious_exact flag of the example self-test is expected here) |\n| `charge_balance` | (charge of `core` + charge of `shield`) / charge of `core`: all the flux of the wire ends on the shield | 0 to 1e-9 |\n\n### Sweep tab\n`LC_ratio` against `e_x` with the dashed line at 1: C' grows and L' falls as the wire nears the shield, their product does not move.\n\n### Field tab\n`electrostatics.V` and `magnetic.A` show the same picture: the equipotentials are the magnetic field lines.\n\n### Notes\n- Small: a few thousand unknowns per physics, one direct solve each per sweep value (cpu backend).\n- The identity needs one homogeneous medium: with two dielectrics the electric field (and C') changes while the magnetic one does not, and L' C' is then no longer mu0 eps0 eps_r for any single eps_r.",
+  "version": 1,
+  "parameters": [
+    {"name": "V0", "expression": 1.0, "description": "voltage of the wire against the shield [V]"},
+    {"name": "A0", "expression": 0.001, "description": "vector potential of the wire, the shield at 0: the flux per metre between them [T m]"},
+    {"name": "eps_fill", "expression": 2.25, "description": "relative permittivity of the filling (polyethylene)"},
+    {"name": "W_box", "expression": "6*mm", "description": "inner width of the shield [m]"},
+    {"name": "H_box", "expression": "4*mm", "description": "inner height of the shield [m]"},
+    {"name": "a_core", "expression": "0.6*mm", "description": "radius of the wire [m]"},
+    {"name": "e_x", "expression": "1.0*mm", "description": "offset of the wire to the left of the shield centre [m]; swept"},
+    {"name": "y_core", "expression": "1.4*mm", "description": "height of the wire axis above the bottom wall [m]; below the centre"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "W_box", "size_y": "H_box"},
+  "geometry": [
+    {"name": "core", "kind": "circle", "params": {"cx": "W_box/2 - e_x", "cy": "y_core", "r": "a_core"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "fill", "library": null, "properties": {"eps_dc": "eps_fill", "mu_dc": 1.0}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "core", "type": "terminal", "selection": ["core"], "params": {"voltage": "V0"}, "enabled": true},
+        {"name": "shield", "type": "voltage", "selection": ["x_lo", "x_hi", "y_lo", "y_hi"],
+         "params": {"voltage": 0.0}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    },
+    {
+      "name": "magnetic",
+      "type": "magnetostatics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "core", "type": "fixed_potential", "selection": ["core"], "params": {"potential": "A0"},
+         "enabled": true},
+        {"name": "shield", "type": "magnetic_insulation", "selection": ["x_lo", "x_hi", "y_lo", "y_hi"],
+         "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["electrostatics.V", "magnetic.A"],
+            "sweep": {"parameter": "e_x", "values": ["0.5*mm", "1.5*mm", "1.0*mm"]}},
+  "derived_values": [
+    {"name": "C_per_m", "expression": "electrostatics_charge_core/V0", "selection": [], "operation": "expression"},
+    {"name": "L_per_m", "expression": "A0**2/(2*magnetic_energy)", "selection": [], "operation": "expression"},
+    {"name": "LC_ratio", "expression": "C_per_m*L_per_m/(mu0_const*eps0_const*eps_fill)", "selection": [],
+     "operation": "expression", "reference": 1.0, "tolerance": 1e-09},
+    {"name": "charge_balance",
+     "expression": "(electrostatics_charge_core + electrostatics_charge_shield)/electrostatics_charge_core",
+     "selection": [], "operation": "expression", "reference": 0.0, "tolerance": 1e-09}
+  ],
+  "analytic_curves": [
+    {"name": "LC_vs_offset", "target": "sweep", "series": "LC_ratio", "expression": "1", "tolerance": 1e-09}
+  ]
+}

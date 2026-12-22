@@ -47,6 +47,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...core.constants import C0, MU0
+from ...core.model_check import STRICT, model_check_of
 from ...fem.indicators import lagrange_at, nedelec_at
 from ...fem.mesh import FACE_BITS
 from ...fem.mesh3d import plane_slack
@@ -105,10 +106,15 @@ def _rephased(mode, phase) -> PortMode:
                    line_integral=mode.line_integral * phase, norm=mode.norm * phase ** 2)
 
 
-def port_boundary_config(port, boundary_config) -> BoundaryConfig:
+WINDOW_OUTLINE_CONSEQUENCE = (
+    'the port mode is solved with a metal wall on that outline while the 3D field continues into the PML: a mode with '
+    'field there is distorted, so its n_eff, impedance and S-parameters are unreliable')
+
+
+def port_boundary_config(port, boundary_config, model_check=STRICT) -> BoundaryConfig:
     """2D BoundaryConfig of the mode solve on a PortFace (module header: walls) with the CPML settings of the 3D
-    BoundaryConfig3D; ValueError for a port touching a mirror / periodic face, entering a PML shell only partly or
-    ending on a PML window plane."""
+    BoundaryConfig3D; ValueError for a port touching a mirror / periodic face or entering a PML shell only partly; an
+    outline on a PML window plane through model_check (a PEC wall there)."""
     mesh = port.face_set.mesh
     u, v, _ = port.frame
     low, high = port.mesh.points.min(axis=0), port.mesh.points.max(axis=0)
@@ -129,9 +135,9 @@ def port_boundary_config(port, boundary_config) -> BoundaryConfig:
                 raise ValueError(f'wave port: it ends inside the PML shell beyond {name}; extend it through the whole '
                                  'shell (whole face) or keep its outline inside the window')
             if not ring and on_window:
-                raise ValueError(f'wave port: its outline lies on the PML window plane of {name}, where the field '
-                                 'continues into the shell; extend the port through the shell (whole face) or keep '
-                                 'its outline on conductors inside the window')
+                model_check.refuse(f'wave port: its outline lies on the PML window plane of {name}, where the field '
+                                   'continues into the shell; extend the port through the shell (whole face) or keep '
+                                   'its outline on conductors inside the window', WINDOW_OUTLINE_CONSEQUENCE)
             kinds[face] = 'cpml' if ring else 'pec'
         elif reaches and (kind in MIRROR_TYPES_3D or kind == 'periodic'):
             raise ValueError(f'wave port: it touches the {kind} face {name}; ports on mirror or periodic faces are not '
@@ -195,16 +201,17 @@ class WavePort3D(DrivenBoundaryTerm3D):
     face / plane), n_modes modes (n_eff_guess None: fem_modes' default shift), reference_shift [m], impedance 'none' /
     'power_voltage' (line ((u0, v0), (u1, v1)) [m]) / 'power_current' (line = the corners of the current loop
     rectangle); reference_impedance [ohm] (None: none) is read by the feature result's renormalisation; eigen_solver
-    None = the FEMPhysics3D's eigen runtime. Modes are tracked across frequencies (module header); `warnings` lists
-    tracking warnings."""
+    None = the FEMPhysics3D's eigen runtime; model_check None = the FEMPhysics3D's (port_boundary_config). Modes are
+    tracked across frequencies (module header); `warnings` lists tracking warnings."""
 
     def __init__(self, label, face=None, bounds=None, n_modes=1, n_eff_guess=None, reference_shift=0.0,
                  impedance='none', line=None, reference_impedance=None, eigen_solver=None, axis=None, position=None,
-                 inside=None):
+                 inside=None, model_check=None):
         self._arguments = dict(face=face, bounds=bounds, n_modes=n_modes, n_eff_guess=n_eff_guess,
                                reference_shift=reference_shift, impedance=impedance, line=line,
                                reference_impedance=reference_impedance, eigen_solver=eigen_solver, axis=axis,
-                               position=position, inside=inside)   # harmonic_twin
+                               position=position, inside=inside, model_check=model_check)   # harmonic_twin
+        self._model_check = model_check
         self.interior = face is None
         if self.interior:
             if axis not in (0, 1, 2) or position is None or inside not in (1, -1):
@@ -273,7 +280,8 @@ class WavePort3D(DrivenBoundaryTerm3D):
                                  'shell there); a port face needs the mesh to end on it')
             port = port_face_mesh(mesh, self.axis, position, bounds=self.bounds)
         port_dofs = np.unique(face_local_dofs(port.face_set, fem.dofs))
-        self._plane_config = port_boundary_config(port, fem.boundary_config)
+        check = model_check_of(fem) if self._model_check is None else self._model_check
+        self._plane_config = port_boundary_config(port, fem.boundary_config, check)
         self.port, self.port_dofs = port, port_dofs
         self._weights = port.face_set.rule_points(port_rule_degree(fem.element_order))[1]
         if self.line is not None:

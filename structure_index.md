@@ -8,37 +8,37 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 49-58
 - open_sol/app_state/: lines 60-109
 - open_sol/circuit/: lines 111-121
-- open_sol/core/: lines 123-183
-- open_sol/coupling/: lines 185-229
-- open_sol/fem/: lines 231-328
-- open_sol/gui/: lines 330-366
-- open_sol/io/: lines 368-374
-- open_sol/materials/: lines 376-429
-- open_sol/mesh_study/: lines 431-441
-- open_sol/model/: lines 443-544
-- open_sol/physics/: lines 546-550
-- open_sol/physics/acoustics/: lines 552-605
-- open_sol/physics/ale/: lines 607-613
-- open_sol/physics/em/: lines 615-751
-- open_sol/physics/em/solvers/: lines 753-777
-- open_sol/physics/em3d/: lines 779-851
-- open_sol/physics/eme/: lines 853-871
-- open_sol/physics/fluid/: lines 873-904
-- open_sol/physics/heat/: lines 906-941
-- open_sol/physics/magnetic/: lines 943-1072
-- open_sol/physics/mechanics/: lines 1074-1219
-- open_sol/physics/membrane/: lines 1221-1247
-- open_sol/physics/nlfd/: lines 1249-1269
-- open_sol/physics/particles/: lines 1271-1277
-- open_sol/physics/pde/: lines 1279-1291
-- open_sol/physics/potential/: lines 1293-1348
-- open_sol/physics/semiconductor/: lines 1350-1387
-- open_sol/quantum/: lines 1389-1399
-- open_sol/rcwa/: lines 1401-1410
-- open_sol/solvers/: lines 1412-1433
-- open_sol/thin_film/: lines 1435-1441
-- open_sol/viz/: lines 1443-1457
-- open_sol/web/: lines 1459-1490
+- open_sol/core/: lines 123-184
+- open_sol/coupling/: lines 186-230
+- open_sol/fem/: lines 232-329
+- open_sol/gui/: lines 331-367
+- open_sol/io/: lines 369-375
+- open_sol/materials/: lines 377-430
+- open_sol/mesh_study/: lines 432-442
+- open_sol/model/: lines 444-545
+- open_sol/physics/: lines 547-551
+- open_sol/physics/acoustics/: lines 553-606
+- open_sol/physics/ale/: lines 608-614
+- open_sol/physics/em/: lines 616-752
+- open_sol/physics/em/solvers/: lines 754-778
+- open_sol/physics/em3d/: lines 780-852
+- open_sol/physics/eme/: lines 854-872
+- open_sol/physics/fluid/: lines 874-905
+- open_sol/physics/heat/: lines 907-942
+- open_sol/physics/magnetic/: lines 944-1073
+- open_sol/physics/mechanics/: lines 1075-1220
+- open_sol/physics/membrane/: lines 1222-1248
+- open_sol/physics/nlfd/: lines 1250-1270
+- open_sol/physics/particles/: lines 1272-1278
+- open_sol/physics/pde/: lines 1280-1292
+- open_sol/physics/potential/: lines 1294-1349
+- open_sol/physics/semiconductor/: lines 1351-1388
+- open_sol/quantum/: lines 1390-1400
+- open_sol/rcwa/: lines 1402-1411
+- open_sol/solvers/: lines 1413-1434
+- open_sol/thin_film/: lines 1436-1442
+- open_sol/viz/: lines 1444-1458
+- open_sol/web/: lines 1460-1491
 
 ## open_sol/
 
@@ -118,7 +118,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests.py`: Self-test checks of the circuit package (CPU, no model run) against closed forms: Kerr resonator bistability (onset and hysteresis turning points from root counting, network continuation and time-domain sweeps; the Duffing-table conversion ...
 - `selftests_lle.py`: Self-test checks of circuit.lugiato_lefever (CPU, no model run) against closed forms: the homogeneous steady state (cubic, KerrResonator travelling geometry, thermal equilibrium), modulational instability (threshold f^2 = 1, first ...
 - `selftests_sparameter_network.py`: Self-test checks of the shared S-parameter format (core.sparameters) and the photonic circuit solver (circuit.sparameter_network) against closed forms (CPU, no model run): result and Touchstone round trips, port-sweep assembly, ...
-- `sparameter_network.py`: Photonic circuits of S-parameter components on plain numbers (host numpy): components from Touchstone files or in-memory core.sparameters data (interpolated onto the circuit's frequencies, never extrapolated) and compact models (waveguide, ...
+- `sparameter_network.py`: Photonic circuits of S-parameter components on plain numbers (host numpy): components from Touchstone files or in-memory core.sparameters data (interpolated onto the circuit's frequencies, not extrapolated) and compact models (waveguide, ...
 
 ## open_sol/core/
 
@@ -163,6 +163,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh.py`: Physics-neutral non-uniform meshing with geometry-aware refinement (cell spacings for any solver).
 - `metric.py`: Coordinate metric of the 2D window (numpy only, GUI-thread safe): the Domain's in-plane grid (Coordinates: Cartesian or polar) times the solve's out-of-plane reduction (planar or axisymmetric) gives exact, separable face areas, physical ...
 - `mirror.py`: Mirror planes on the window edge (symmetry 2.5): the model's mirror faces, the image sign of a field component, the total factor of a selection touching a plane, TFSF boxes opening onto a plane, the unfolded copy of a field and the ...
+- `model_check.py`: Refusals of models that could still be computed, and their override. solver_defaults.model_check (a level of MODEL_CHECKS) decides: 'error' raises, 'warning' runs the model and reports what may be wrong with its result.
 - `monitors.py`: FieldProbe: time trace of one field component at one grid cell, buffered on the field's backend, its probe_result dict, and the step-graph sample tables (ProbeRows; FieldProbeRows: every FieldProbe of an engine in one launch).
 - `renderer.py`: FieldInfo (label, unit, colormap, mirror parity of one field component), polar relabelling and the PhysicsRenderer ABC that maps a solver's state to fields over the physical window.
 - `resonance.py`: Harmonic inversion of time-stepped probe signals (the resonance_monitor of every time-stepped physics), host numpy only: mix the band down, Kaiser anti-alias FIR, decimate, matrix pencil -> frequency, decay rate, Q, amplitude and phase per ...
@@ -400,7 +401,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `gold.py`: Library material GOLD: a Drude pole fitted to Johnson & Christy (about 0.6-2 um), thermal, elastic and DC-conductivity data and its n, k table.
 - `gst.py`: Library materials GST_225_AMORPHOUS / _CRYSTALLINE: Ge2Sb2Te5 phase-change alloy, eps_r and sigma_e at 1.55 um from physics.em.phase_change.GST_225, plus thermal data.
 - `heavy_water.py`: Library material HEAVY_WATER: D2O at 1.55 um and 20 C with its absorption as sigma_e, thermal, DC (eps_dc) and viscosity data.
-- `index_formulas.py`: Refractive-index formulas of the library materials: IndexFormula (n^2 as a function of the vacuum wavelength with its source and validity range; ValueError outside it), the Sellmeier form and the Afromowitz AlGaAs model.
+- `index_formulas.py`: Refractive-index formulas of the library materials: IndexFormula (n^2 as a function of the vacuum wavelength with its source and validity range; refused outside it unless model_check overrides it), the Sellmeier form and the Afromowitz ...
 - `indium_phosphide.py`: Library material INDIUM_PHOSPHIDE: InP at 1.55 um from the Pettit and Turner 1965 Sellmeier formula (0.95-10 um table for nk_fit), with thermal, elastic and drift-diffusion data.
 - `indium_tin_oxide.py`: Library material INDIUM_TIN_OXIDE: a representative sputtered ITO film as one Drude pole (free carriers, epsilon- near-zero near 1.24 um) with its DC conductivity; film properties are process-dependent.
 - `lithium_niobate.py`: Library materials LITHIUM_NIOBATE_Z_CUT / _X_CUT: uniaxial lithium niobate films at 1.55 um (n_o / n_e along the optic axis), thermal, elastic and DC data, Pockels r on the x cut.
@@ -913,7 +914,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `fields.py`: TemperatureField2D / TemperatureField3D: full-grid temperature T [K], coupled heat source Q and applied heat source Q_ext [W/m^3] of HeatPhysics; heat_state, the state() vocabulary of every heat solver.
 - `materials.py`: Thermal material vocabulary: THERMAL_SCHEMA (MaterialGrid arrays and defaults), THERMAL_PROPERTY_ARRAYS and attach_thermal_properties.
 - `renderer.py`: HeatRenderer: window-shaped temperature, temperature rise, heat source and heat-flux fields of a HeatPhysics.
-- `selftests.py`: Analytic heat validation cases (the heated slab by mixed-precision CG, a uniform k_xy box on a graded mesh, the graded k_xy convergence order and flux / dissipation post-processing (CPU), Robin strips along x and y), the point source under ...
+- `selftests.py`: Analytic heat validation cases (the heated slab by mixed-precision CG, a uniform k_xy box on a graded mesh, the graded k_xy convergence order and flux / dissipation post-processing (CPU), Robin strips along x and y, a 1D fin), the point ...
 - `selftests_3d.py`: Analytic validation of 3D heat (B3, 7-point stencil): a Robin slab along z on a graded z axis (exact discrete identity), z-dependent k_zz and Q, the exact product-of-sines eigenvector read through cuts / segments / the volume, plus the ...
 - `selftests_axisymmetric.py`: Analytic validation of axisymmetric (r, z) heat (B4): a tube heated through its inner perimeter (exact discrete identity) and the azimuthal order 2 harmonic (symmetry 2.14); registered by definition.register.
 - `selftests_backend.py`: CPU vs GPU backend case of the DiffusionSystem physics: heat and electric_currents models solved on solver_defaults.backend 'cpu' (numpy / scipy: Automatic = host SuperLU, or a pcg node on numpy) against the same models on 'gpu' and the ...
@@ -1343,7 +1344,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_bem.py`: electrostatics_bem on a triangle (planar or axisymmetric (r, z) 2D) or tetrahedron (3D) mesh (ElectrostaticsBEMPhysics): conductors in an unbounded homogeneous dielectric by Laplace boundary elements on the conductor surfaces ...
 - `solver_fem.py`: Electric currents / electrostatics on a triangle mesh: FEMPotentialPhysics, P1 / P2 Lagrange V on the window (fem.diffusion), planar or axisymmetric (r, z); the PotentialPhysics field names, slots, held regions (floating / charge / current ...
 - `solver_fem3d.py`: Electric currents / electrostatics on a tetrahedron mesh (the 3D analogue of solver_fem.py): FEMPotentialPhysics3D, P1 / P2 Lagrange V on the window elements (fem.diffusion3d), diagonal sigma_dc / eps_dc tensors; the PotentialPhysics field ...
-- `solver_transient_fem.py`: Electric currents in the time domain (conduction plus displacement) on triangle (planar / axisymmetric) or tetrahedron meshes (PotentialTransientFEMPhysics): -div(sigma grad phi) - div(eps0 eps d/dt grad phi) = q by real Lagrange P1 / P2 ...
+- `solver_transient_fem.py`: Electric currents in the time domain (conduction plus displacement) on triangle (planar / axisymmetric) or tetrahedron meshes (PotentialTransientFEMPhysics): -div(sigma grad phi) - d/dt div(eps0 eps grad phi) = q by real Lagrange P1 / P2 ...
 - `terminal_matrix.py`: Terminal (Maxwell) matrices of the DC potential solvers: the capacitance matrix of electrostatics, the conductance matrix of electric currents, over every held region in add order (voltage regions and floating / charge / current-driven ...
 - `terminal_network.py`: Dense algebra of terminal networks (numpy only, real or complex): the principal pivot transform between a hybrid matrix and the Maxwell (short-circuit) matrix, the mutual convention, the small Schur solve of the unit potentials of ...
 

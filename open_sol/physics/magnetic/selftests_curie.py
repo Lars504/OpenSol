@@ -3,10 +3,10 @@ the scaled B-H table evaluations without a run (against tables rebuilt with the 
 around a linear core in magnetostatics on P2 triangles held at a uniform temperature by a heat physics (the core field,
 so the winding's inductance, from the iron value through the Curie law to the air value above T_c), a permanent
 magnet in an ideal-iron circuit (perfect magnetic conductor faces) of magnetic_fields_transient whose flux density
-follows B_r(T) = B_r0 (1 + alpha_Br (T - T_ref)) and drops to the floor above T_c, the induction heating of a
-conducting iron slab under a surface field in magnetic_fields_ac on P2 triangles with boundary layers (surface
-impedance against the skin-depth closed form below and above T_c), and an iron box in a uniform applied field in
-magnetostatics_3d on Kuhn tetrahedra (B = mu_r(T) B_ext). Registered by coupling/definitions_curie."""
+follows B_r(T) = B_r0 (1 + alpha_Br (T - T_ref)) from the first step on and drops to the floor above T_c, the
+induction heating of a conducting iron slab under a surface field in magnetic_fields_ac on P2 triangles with boundary
+layers (surface impedance against the skin-depth closed form below and above T_c), and an iron box in a uniform
+applied field in magnetostatics_3d on Kuhn tetrahedra (B = mu_r(T) B_ext). Registered by coupling/definitions_curie."""
 import numpy as np
 
 from ...core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -176,19 +176,25 @@ _MAGNET_SIZE, _MAGNET_ELEMENT = (4e-3, 4e-3), 1e-3   # m
 _MAGNET = {'mu_dc': 1.05, 'remanence_x': 1.2, 'magnet_coercivity': 5e5, 'magnet_knee_width': 5e4,
            'curie_temperature': 583.0, 'curie_reference_temperature': 300.0,
            'remanence_temperature_coefficient': -0.0012, 'coercivity_temperature_coefficient': -0.006}
-_MAGNET_TEMPERATURES = {'reference': 300.0, 'hot': 400.0, 'above': 700.0}   # K (exact in float32)
-_MAGNET_STEP, _MAGNET_STEPS = 1e-3, 2   # s: the first step runs at the reference values (transfer after the heat)
+_MAGNET_HEAT = {'k': 9.0, 'rho': 7500.0, 'cp': 450.0}   # W/(m K), kg/m^3, J/(kg K): any (T is uniform and constant)
+_MAGNET_TEMPERATURES = {'reference': 300.0, 'hot': 400.0, 'above': 700.0,   # K (exact in float32)
+                        'transient_heat': 400.0}   # this one starts and stays there in transient heat, T0 = T
+_MAGNET_STEP, _MAGNET_STEPS = 1e-3, 2   # s: the heat's start temperature reaches the first step (initial transfer)
 _MAGNET_TOLERANCE = 1e-9          # of B_r0: H = 0 exactly, B = J(0) = B_r(T) of float32 values
 
 
-def _magnet_spec(temperature):
+def _magnet_spec(run):
     length, height = _MAGNET_SIZE
+    temperature = _MAGNET_TEMPERATURES[run]
+    heat = _heat_physics(temperature)
+    if run == 'transient_heat':
+        heat.settings.update(T0=temperature, time_mode='transient', time_step=_MAGNET_STEP)
     return ModelSpec(
-        title=f'Self-test: Curie law, magnet remanence at {temperature:g} K (magnetic fields transient)',
+        title=f'Self-test: Curie law, magnet remanence at {temperature:g} K (magnetic fields transient, {run})',
         domain=DomainSpec(size_x=length, size_y=height),
         geometry=[GeometrySpec('centre', 'point', {'x': 2.3e-3, 'y': 2.2e-3})],
-        materials=[MaterialSpec('ndfeb', properties={**_MAGNET, 'k': 9.0}, selection=['all'])],
-        physics=[_heat_physics(temperature),
+        materials=[MaterialSpec('ndfeb', properties={**_MAGNET, **_MAGNET_HEAT}, selection=['all'])],
+        physics=[heat,
                  PhysicsSpec(_MAGNETIC, TRANSIENT_TYPE_NAME,
                              settings={'time_step': _MAGNET_STEP, 'nonlinear_tolerance': 1e-12},
                              features=[FeatureSpec('faces', 'perfect_magnetic_conductor',
@@ -212,16 +218,18 @@ def _magnet_remanence(temperature):
 
 
 def _check_magnet(results_by_name):
-    """The last step's B_x against B_r(T) and H_x = 0 per run."""
+    """Every step's B_x against B_r(T) and H_x = 0 per run (the first step too: the initial transfer)."""
     checks = SubChecks()
     scale = _MAGNET['remanence_x']
     for run, temperature in _MAGNET_TEMPERATURES.items():
         loop = results_by_name[run].result(_MAGNETIC, 'loop')
-        flux, field = float(loop['series']['B_x'][-1]), float(loop['x'][-1])
+        flux, field = (np.asarray(values, dtype=np.float64) for values in (loop['series']['B_x'], loop['x']))
+        checks.add(f'{run}_steps', flux.size == _MAGNET_STEPS, {'steps': int(flux.size)})
         expected = _magnet_remanence(temperature)
-        checks.add_error(f'{run}_remanence', abs(flux - expected) / scale, _MAGNET_TOLERANCE, measured=flux,
-                         expected=expected, temperature=temperature)
-        checks.add_error(f'{run}_field', abs(field) / _MAGNET['magnet_coercivity'], _MAGNET_TOLERANCE)
+        checks.add_error(f'{run}_remanence', float(np.max(np.abs(flux - expected), initial=0.0)) / scale,
+                         _MAGNET_TOLERANCE, measured=flux.tolist(), expected=expected, temperature=temperature)
+        checks.add_error(f'{run}_field', float(np.max(np.abs(field), initial=0.0)) / _MAGNET['magnet_coercivity'],
+                         _MAGNET_TOLERANCE)
     return checks.result()
 
 
@@ -369,11 +377,12 @@ CURIE_CASES = (
         description=(f'magnetic_fields_transient: a nonlinear magnet ({_MAGNET}) fills a '
                      f'{_MAGNET_SIZE[0] * 1e3:g} mm square of {_MAGNET_ELEMENT * 1e3:g} mm triangles with perfect '
                      'magnetic conductor faces (an ideal-iron circuit: H = 0, B = B_r); a steady heat physics with '
-                     'x_lo at T holds T uniform and heat_magnetic_curie scales the magnet arrays after each heat '
-                     f'step; {_MAGNET_STEPS} steps (the first at the reference values). The last B_x against B_r0 (1 + '
-                     'alpha_Br (T - T_ref)) (float32) below T_c and B_r0 1e-6 above, H_x = 0, at '
+                     'x_lo at T holds T uniform (transient_heat: a transient one starting at T0 = T) and '
+                     'heat_magnetic_curie scales the magnet arrays before the first step (initial transfer) and after '
+                     f'each heat step; {_MAGNET_STEPS} steps. B_x of every step, the first included, against B_r0 (1 '
+                     '+ alpha_Br (T - T_ref)) (float32) below T_c and B_r0 1e-6 above, H_x = 0, at '
                      f'{_MAGNET_TEMPERATURES} K; tolerance {_MAGNET_TOLERANCE:g}.'),
-        specs=lambda: {run: _magnet_spec(value) for run, value in _MAGNET_TEMPERATURES.items()},
+        specs=lambda: {run: _magnet_spec(run) for run in _MAGNET_TEMPERATURES},
         check=_check_magnet),
     SelfTestCase(
         name='magnetic_ac_curie_induction_slab',

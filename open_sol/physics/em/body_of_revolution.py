@@ -57,8 +57,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, EPS0, ETA0, MU0
+from ...core.model_check import STRICT
 from .boundaries import BCType, cpml_axis_profiles
 from .eigenfrequency import EigenSolve, Resonance, solve_resonances
+from .materials import outer_medium_value
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
 from ...solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
 from ...solvers.direct_estimates import size_issue
@@ -724,9 +726,10 @@ def box_force_z(system, fields, r_cells, z_cells, eps_r, mu_r) -> float:
     return 2.0 * math.pi * per_radian
 
 
-def box_face_medium(materials, r_cells, z_cells) -> tuple:
-    """(eps_r, mu_r) real of the cells the faces of a force box sample (one cell either side of each face); ValueError
-    when they differ, are anisotropic, lossy or PEC: the stress needs one lossless isotropic medium around the box."""
+def box_face_medium(materials, r_cells, z_cells, model_check=STRICT) -> tuple:
+    """(eps_r, mu_r) real of the cells the faces of a force box sample (one cell either side of each face); the stress
+    needs one lossless isotropic medium around the box: ValueError for PEC cells, model_check.refuse when the cells
+    differ or are anisotropic (then the values of the first cell), materials.outer_medium_value for a loss."""
     (i0, i1), (j0, j1) = r_cells, z_cells
     nr, nz = materials.eps.shape
     shell = np.zeros((nr, nz), dtype=bool)
@@ -740,13 +743,16 @@ def box_face_medium(materials, r_cells, z_cells) -> tuple:
     for name, array in values.items():
         reference = mu_ref if name == 'mu' else eps_ref
         if np.any(np.abs(array - reference) > 1e-9 * abs(reference)):
-            raise ValueError(f'optical force box: {name} varies on the cells around its faces (from {reference:.6g}); '
-                             'the box must lie in one isotropic medium: enlarge or move it off interfaces')
-    for name, value in (('eps', eps_ref), ('mu', mu_ref)):
-        if abs(value.imag) > 1e-9 * abs(value.real) or value.real <= 0.0:
-            raise ValueError(f'optical force box: the medium around it must be lossless with positive {name}, got '
-                             f'{value:.6g}')
-    return eps_ref.real, mu_ref.real
+            model_check.refuse(
+                f'optical force box: {name} varies on the cells around its faces (from {reference:.6g}); the box must '
+                'lie in one isotropic medium: enlarge or move it off interfaces',
+                f'the stress is that of a uniform medium (eps {eps_ref:.6g}, mu {mu_ref:.6g}, the lowest r and z cell '
+                'around the box) on every face. The force then holds a false part from every other medium the faces '
+                'cross and depends on the box; compare two boxes', key=('optical force box', *r_cells, *z_cells))
+    return tuple(outer_medium_value(name, value, 'optical force box: the medium around it',
+                                    'the force includes the push of the light that medium absorbs inside the box, so '
+                                    'it depends on the box size (keep the box close to the body)', model_check)
+                 for name, value in (('eps', eps_ref), ('mu', mu_ref)))
 
 
 def source_power(system, solution, rhs):

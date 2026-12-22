@@ -34,7 +34,8 @@ live in each module's header comment.
 ## What raises
 - `UnstableSystemError` (a ValueError) at or above a threshold and for an undamped mode in `steady_covariance` /
   spectra; the factories (`optomechanics`, `LightSource`) check stability when built. `conditional_covariance` needs
-  only detectability (a free measured oscillator works). Lyapunov / Riccati residual > 1e-8: RuntimeError.
+  only detectability (a free measured oscillator works). Lyapunov / Riccati residual > 1e-8: RuntimeError, unless
+  `LinearModel.model_check` (default STRICT; set it on the model, with_feedback hands it on) overrides a finite one.
 - scipy's Schur Riccati cannot split Hamiltonian pairs whose damping is ~1e-8 of the largest rate (a high-Q mode
   beside a broad cavity: "Reordering of (A, B) failed ... very ill-conditioned"). It is a numerical limit, not an
   undetectable mode: a stable drift falls back to Newton-Kleinman (`gaussian` header). Only an unstable / undamped
@@ -52,8 +53,9 @@ live in each module's header comment.
 
 ## Feedback
 - `cold_damping` reads the transduction h at Omega_m (1 + 1e-6) (finite for an undamped open loop), uses it as a
-  signed real and refuses a readout phase > 60 degrees; a phase phi leaves damping Gamma_fb (cos phi - e sin phi), e =
-  Omega_m / omega_f (default omega_f = 30 Omega_m). The realised damping comes from the closed-loop eigenvalue.
+  signed real and warns (RuntimeWarning and the result's 'warnings') at a readout phase > 60 degrees, refusing only a
+  quadrature without the motion (|h| at round-off of the orthogonal one); a phase phi leaves damping Gamma_fb
+  (cos phi - e sin phi), e = Omega_m / omega_f (default omega_f = 30 Omega_m). The realised damping comes from the closed-loop eigenvalue.
 - An optimal feedback damping reported to users is the closed loop's minimum (`LevitatedAxis.optimal_feedback_damping`,
   `model.quantum_seam.feedback`), never the rotating-wave closed form alone: with a strong measurement (eta Gamma_rec
   ~ Omega / 4, a backward-detected levitated z axis) that form passes Omega and means nothing; it stays a `_rwa`

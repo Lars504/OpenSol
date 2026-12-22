@@ -12,11 +12,14 @@ from ...core.mirror import MIRROR_SIGNS, plane_wave_mirror_issue
 from ...model.definition_helpers import evaluates_to, validate_points_inside, wavelength_range_issues
 from ...model.expressions import evaluate_scalar
 from ...model.geometry import bounding_box, line_orientation, preview_pixel_centers
-from ...model.schema import PERMITTIVITY_PROPERTY_NAMES, Issue, feature_path, resolve_values
+from ...model.schema import (MODEL_CHECK_ERROR, PERMITTIVITY_PROPERTY_NAMES, Issue, feature_path, model_check_level,
+                             refusal_issue, resolve_values)
 from .boundaries import PINNED_FACE_TYPES, WALL_SIGNS
 from .definition_common import (FOCUSED_BEAM_FEATURE, _effective_material, _refractive_index, _window_axes,
                                 eigen_only_feature_issues, raw_settings, resolved_solved_wavelengths)
-from .focused_beam import FOCUS_TOLERANCE, MIN_SPAN_CELLS, NORMAL_RANGE, continuum_end_levels
+from .fdfd_sources import GRADED_OBLIQUE_CONSEQUENCE
+from .focused_beam import (FOCUS_TOLERANCE, GRADED_LINE_CONSEQUENCE, GRADED_ROWS_CONSEQUENCE, LEAST_SPAN_CELLS,
+                           MIN_SPAN_CELLS, NORMAL_RANGE, SHORT_LINE_CONSEQUENCE, continuum_end_levels)
 from .memory_estimates import _DFT_SPECTRA
 from .placement import TFSF_POLARIZATION_AXES
 
@@ -60,9 +63,13 @@ def _line_axes(line, size):
     return along_axis, normal_axis, position, (start, end)
 
 
+REFUSED = 'refused'   # level of an overridable refusal (level, text, consequence) in the messages of _shape_issues
+
+
 def _shape_issues(vctx, physics_spec, feature_spec, kind, shape_messages, needs_mesh=True):
-    """Issues '<kind> '<name>' <text>' of shape_messages(shape) -> [(level, text)] per selected `kind` shape inside the
-    domain (outside ones are reported by the inside checks); [] without a domain size (or a mesh, with needs_mesh)."""
+    """Issues '<kind> '<name>' <text>' of shape_messages(shape) -> [(level, text) | (REFUSED, text, consequence):
+    schema.refusal_issue] per selected `kind` shape inside the domain (outside ones are reported by the inside checks);
+    [] without a domain size (or a mesh, with needs_mesh)."""
     size = vctx.domain_size
     if size is None or (needs_mesh and vctx.mesh is None):
         return []
@@ -71,7 +78,10 @@ def _shape_issues(vctx, physics_spec, feature_spec, kind, shape_messages, needs_
     for shape in _selected_shapes(vctx, feature_spec, kind):
         if _outside_message(_shape_corners(shape), size):
             continue
-        issues.extend(Issue(level, path, f"{kind} '{shape.name}' {text}") for level, text in shape_messages(shape))
+        for level, text, *consequence in shape_messages(shape):
+            text = f"{kind} '{shape.name}' {text}"
+            issues.append(refusal_issue(vctx.spec, path, text, *consequence) if level == REFUSED
+                          else Issue(level, path, text))
     return issues
 
 
@@ -884,18 +894,21 @@ _FOCUSED_BEAM_REFUSED_FEATURES = {'pec_domain': 'PEC', 'conducting_sheet': 'cond
 
 
 def _focused_beam_row_messages(vctx, physics_spec, along_axis, position, span, neighbours, normal_range):
-    """Errors for several media or an eps_xy / gyration_z material on a focused beam's line cells and the rows at
-    `neighbours` (material preview); warnings for a pec_domain / conducting_sheet object of the physics whose bounding
-    box reaches the band span x normal_range [m] (the run refuses PEC or a sheet on those cells)."""
+    """Refusals of several media or an eps_xy / gyration_z material on a focused beam's line cells and the rows at
+    `neighbours` (material preview), errors only: with model_check 'warning' the solve reports what it finds on the
+    built cells (FocusedBeamPhasor / BORFocusedBeam._medium), so nothing here; warnings for a pec_domain /
+    conducting_sheet object of the physics whose bounding box reaches the band span x normal_range [m] (the run refuses
+    PEC or a sheet on those cells)."""
     messages = []
-    found = _line_material_indices(vctx, along_axis, position, span, None, 'ez', neighbours)
+    strict = model_check_level(vctx.spec) == MODEL_CHECK_ERROR
+    found = _line_material_indices(vctx, along_axis, position, span, None, 'ez', neighbours) if strict else None
     if found is not None:
         indices, names = found
         media = _distinct_media(vctx, indices, names)
         if media:
-            messages.append(('error', f"crosses different media {', '.join(media)} on its cells or the "
+            messages.append((REFUSED, f"crosses different media {', '.join(media)} on its cells or the "
                                       f'{NORMAL_RANGE} rows either side: the beam is computed for one homogeneous '
-                                      'medium there; move the line into a uniform region'))
+                                      'medium there; move the line into a uniform region', ''))
         for index in sorted(index for index in indices if index > 0):
             material = vctx.spec.materials[index - 1]
             try:
@@ -904,9 +917,9 @@ def _focused_beam_row_messages(vctx, physics_spec, along_axis, position, span, n
                 continue
             for name in _FOCUSED_BEAM_REFUSED_PROPERTIES:   # a field-dependent value counts as non-zero
                 if evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0):
-                    messages.append(('error', f"has material '{material.name}' with {name} on its rows: the beam is a "
+                    messages.append((REFUSED, f"has material '{material.name}' with {name} on its rows: the beam is a "
                                               'sum of plane waves of a diagonal medium; keep the line in an isotropic, '
-                                              'unrotated, unmagnetised medium'))
+                                              'unrotated, unmagnetised medium', ''))
     along_index = 'xy'.index(along_axis)
     band = [None, None]
     band[along_index], band[1 - along_index] = tuple(sorted(span)), tuple(normal_range)
@@ -921,9 +934,22 @@ def _focused_beam_row_messages(vctx, physics_spec, along_axis, position, span, n
             box = ((min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1)))
             if all(lo <= band_hi and band_lo <= hi for (lo, hi), (band_lo, band_hi) in zip(box, band)):
                 messages.append(('warning', f"may put {kind} cells of '{feature.name}' (object '{name}') on its line "
-                                            f'or the {NORMAL_RANGE} rows either side, which the run refuses (the beam '
-                                            'needs one dielectric medium there); keep the object away from the line'))
+                                            f'or the {NORMAL_RANGE} rows either side, which '
+                                            + ('the run refuses' if strict or kind == 'PEC'
+                                               else 'the launch leaves out')
+                                            + ' (the beam needs one dielectric medium there); keep the object away '
+                                              'from the line'))
     return messages
+
+
+def short_line_messages(n_cells, cells_text):
+    """[message] of a focused-beam line of n_cells < MIN_SPAN_CELLS cells ('<n> <cells_text>'; 2D and BOR): REFUSED, an
+    error below LEAST_SPAN_CELLS (nothing to launch); [] otherwise."""
+    if n_cells >= MIN_SPAN_CELLS:
+        return []
+    text = (f'covers {n_cells} {cells_text}; a focused beam needs at least {MIN_SPAN_CELLS} (and should span the whole '
+            'beam)')
+    return [('error', text) if n_cells < LEAST_SPAN_CELLS else (REFUSED, text, SHORT_LINE_CONSEQUENCE)]
 
 
 def _focused_beam_messages(vctx, physics_spec, line, settings, polarization, values, physics_type, wavelengths):
@@ -973,26 +999,26 @@ def _focused_beam_messages(vctx, physics_spec, line, settings, polarization, val
         along_widths, along_edges, along_first, along_last = axes[along_axis]
         span_lo = containing_cell(start, along_edges, along_first, along_last)
         span_hi = containing_cell(end, along_edges, along_first, along_last) + 1
-        if span_hi - span_lo < MIN_SPAN_CELLS:
-            messages.append(('error', f'covers {span_hi - span_lo} cell(s) along {along_axis}; a focused beam needs at '
-                                      f'least {MIN_SPAN_CELLS} (and should span the whole beam)'))
-        elif not has_uniform_spacing(along_widths[span_lo:span_hi]):
-            messages.append(('error', f'has non-uniform cells along {along_axis} ('
+        messages += short_line_messages(span_hi - span_lo, f'cell(s) along {along_axis}')
+        if not has_uniform_spacing(along_widths[span_lo:span_hi]):
+            messages.append((REFUSED, f'has non-uniform cells along {along_axis} ('
                                       f'{float(np.min(along_widths[span_lo:span_hi])):.4g} .. '
                                       f'{float(np.max(along_widths[span_lo:span_hi])):.4g} m): the beam is a sum of '
-                                      'plane waves of uniform cells; keep the line in a uniform part of the mesh'))
+                                      'plane waves of uniform cells; keep the line in a uniform part of the mesh',
+                             GRADED_LINE_CONSEQUENCE))
         widths, edges, first, last = axes[normal_axis]
         line_cell = containing_cell(position, edges, first, last)
         rows = np.arange(line_cell - NORMAL_RANGE, line_cell + NORMAL_RANGE + 1)
         if rows[0] < first or rows[-1] > last:
             messages.append(('error', f'lies within {NORMAL_RANGE} cells of the {normal_axis} window edge: the launch '
                                       f'reads {NORMAL_RANGE} uniform cells on either side of the line; move it inside'))
-        elif not has_uniform_spacing(widths[rows]):
-            messages.append(('error', f'lies where the cell widths along {normal_axis} change ('
-                                      f'{float(widths[rows].min()):.4g} .. {float(widths[rows].max()):.4g} m over the '
-                                      f'{NORMAL_RANGE} cells either side): the one-sided launch leaks upstream on '
-                                      'graded rows; keep the line in a uniform part of the mesh'))
         else:
+            if not has_uniform_spacing(widths[rows]):
+                messages.append((REFUSED, f'lies where the cell widths along {normal_axis} change ('
+                                          f'{float(widths[rows].min()):.4g} .. {float(widths[rows].max()):.4g} m over '
+                                          f'the {NORMAL_RANGE} cells either side): the one-sided launch leaks upstream '
+                                          'on graded rows; keep the line in a uniform part of the mesh',
+                                 GRADED_ROWS_CONSEQUENCE))
             neighbours = [0.5 * (edges[row] + edges[row + 1]) for row in rows if row != line_cell]
             messages += _focused_beam_row_messages(vctx, physics_spec, along_axis, position, (start, end),
                                                    neighbours, (float(edges[rows[0]]), float(edges[rows[-1] + 1])))
@@ -1306,7 +1332,7 @@ def validate_tfsf(vctx, physics_spec, feature_spec, values):
 
 def validate_harmonic_tfsf(vctx, physics_spec, feature_spec, values):
     """FDFD TFSF box: as validate_tfsf, but it may cover a periodic y axis and needs one uniform outline medium; an
-    oblique wave (Bloch ky != 0 on periodic y) needs uniform y cells (error on a graded y axis)."""
+    oblique wave (Bloch ky != 0 on periodic y) on a graded y axis is an overridable refusal."""
     issues = _tfsf_issues(vctx, physics_spec, feature_spec, harmonic=True)
     settings = raw_settings(physics_spec)
     if vctx.mesh is None or settings.get('bc_y_lo') != 'periodic' or settings.get('bc_y_hi') != 'periodic':
@@ -1317,11 +1343,12 @@ def validate_harmonic_tfsf(vctx, physics_spec, feature_spec, values):
         return issues
     if bloch_ky != 0.0 and not has_uniform_spacing(vctx.mesh.dy_cells):
         dy_cells = np.asarray(vctx.mesh.dy_cells, dtype=np.float64)
-        issues.append(Issue('error', feature_path(physics_spec, feature_spec),
-                            f'an oblique plane wave (bloch_ky = {bloch_ky:.4g} rad/m) needs uniform y cells, but the '
-                            f'mesh grades y ({dy_cells.min():.4g} .. {dy_cells.max():.4g} m): exp(-j ky y) is no Bloch '
-                            'wave of graded rows, so incident light would leak; refine along x only (refinement dx_y '
-                            'equal to the base cell, or a vertical refinement line) or set bloch_ky = 0'))
+        issues.append(refusal_issue(
+            vctx.spec, feature_path(physics_spec, feature_spec),
+            f'an oblique plane wave (bloch_ky = {bloch_ky:.4g} rad/m) needs uniform y cells, but the mesh grades y '
+            f'({dy_cells.min():.4g} .. {dy_cells.max():.4g} m): exp(-j ky y) is no Bloch wave of graded rows, so '
+            'incident light would leak; refine along x only (refinement dx_y equal to the base cell, or a vertical '
+            'refinement line) or set bloch_ky = 0', GRADED_OBLIQUE_CONSEQUENCE))
     return issues
 
 

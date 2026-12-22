@@ -7,15 +7,21 @@ only; the formulas live in each module's header and docstrings.
 - `stack` (Layer, Stack, media indices, design helpers) <- `tmm` (solver, results, profiles, group delay);
   `analytic` (closed forms) imports neither, so the self-tests compare two independent codes: keep it that way.
 - Plain-number package like quantum / circuit: no PhysicsType, study or GUI node; scripts use `open_sol.thin_film`
-  (the root `__init__` does not import it). Module level: core.constants and itself only; `open_sol.materials` inside
-  functions (contracts `thin_film_pure` / `thin_film_module_level`). Inside the package only selftests modules import
-  it (`thin_film_importers`; e.g. an EM self-test using `solve` as the analytic reference of a 1D em_fdfd slab).
+  (the root `__init__` does not import it). Module level: core.constants, core.model_check and itself only;
+  `open_sol.materials` inside functions (contracts `thin_film_pure` / `thin_film_module_level`). Inside the package only
+  selftests modules import it (`thin_film_importers`; e.g. an EM self-test using `solve` as the analytic reference of a
+  1D em_fdfd slab).
 
 ## Conventions
-- exp(+j omega t) as the rest of the package: absorbing N = n - j k, Im eps <= 0. An index with Im > 0 raises (gain
-  and the exp(-i omega t) typo n + i k look the same); `nk(n, k)` is the safe spelling.
+- exp(+j omega t) as the rest of the package: absorbing N = n - j k, Im eps <= 0. An index with Im > 0 is refused
+  (gain and the exp(-i omega t) typo n + i k look the same); `nk(n, k)` is the safe spelling.
+- Overrides: `solve`, `field_profile`, `group_delay`, `Stack.indices`, `medium_index`, `library_index` and `nk` take
+  `model_check` (default SCRIPT_STRICT; pass ModelCheck('warning')). Overridden gain: a coherent layer's result does not
+  depend on the sign of its k_z; the substrate takes the outgoing wave (Re k_z > 0, growing: `tmm._solve`); gain in an
+  incoherent layer always raises (the intensity recursion would drop the light crossing it).
 - k_z branch: Im k_z <= 0, Re k_z >= 0 when real (`tmm.normal_wavenumber`, `analytic.normal_index` are deliberate
-  twins). beta = n_ambient sin(angle) is conserved, so the ambient must be lossless (raises otherwise).
+  twins). beta = n_ambient sin(angle) is conserved, so the ambient must be lossless (k / n <= SMALL_AMBIENT_LOSS:
+  its real index with a warning; refused above and for gain, overridden: also the real index).
 - psi = E_y (s) / eta0 H_y (p). r_p is the H_y ratio: r_p = -r_s at normal incidence and Delta = pi for a bare
   transparent substrate below Brewster (ellipsometry convention). t_s / t_p are E ratios (t_p = t_H n_a / n_s with the
   complex substrate index). Reference planes: z = 0 for r, the last interface for t.
@@ -30,7 +36,7 @@ only; the formulas live in each module's header and docstrings.
   Profiles evaluate the backward wave from the layer's bottom for the same reason.
 - Loops run over layers only; every array is (n_media, n_wavelengths, n_angles). A new output stays vectorised.
 - `group_delay` solves 3 x n_wavelengths in one call; the relative step must resolve the narrowest feature, and a
-  library material with source 'auto' near its table edge can switch source between the three points (it raises).
+  library material with source 'auto' near its table edge can switch source between the three points (it is refused).
 
 ## Incoherent layers
 - Incoherent layers split the stack into coherent groups (each solved lit from above and, unless it ends on the
@@ -44,7 +50,8 @@ only; the formulas live in each module's header and docstrings.
 ## Library materials
 - `library_index` sources: 'table' (nk_table, linear in wavelength), 'model' (the EM model data: eps_r or Drude eps_inf,
   sigma_e, Drude / Lorentz poles; constant without poles), 'auto' (table if it covers every wavelength, model if it
-  covers none, raises when partial). An unknown pole model, anisotropy, mu_r != 1 or gyration raises.
+  covers none, refused when partial). Overridden outside the table: n, k of the nearest table end, never a switch of
+  source inside a sweep. An unknown pole model, anisotropy, mu_r != 1 or gyration raises.
 - It always runs `effective_material_data` (also for 'table'): that executes materials code, so selftest reuse sees
   the library folder as a dependency (model sub file `_DATA_FOLDER_READERS`). Keep that call.
 

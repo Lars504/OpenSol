@@ -18,8 +18,9 @@ import numpy as np
 from ...core.backend import array_module_of, host_copy, to_host, write_host_into
 from ...core.box_values import BoxValues
 from ...core.constants import DTYPE, FACES_3D
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
-from ...core.solver_base import PhysicsSolver
+from ...core.solver_base import SUB_STEPS, PhysicsSolver
 from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL,
                       MAGIC_LAMBDA, force_to_lattice)
 from .bouzidi import HALFWAY, N_LINKS_3D, wall_links_3d
@@ -28,12 +29,13 @@ from .lattice3d import (N_DIRECTIONS_3D, N_FACE_VALUES, N_POROUS_VALUES, VELOCIT
                         velocity_check_3d, wall_force_3d)
 from .rans3d import (C_MU, K_FLOOR, EPS_FLOOR, KE_CFL, KE_MODE_INITIALIZE, KE_MODE_MIXING, KE_MODE_TRANSPORT,
                      KE_MODE_URANS, N_KE_PARAMS, NU_T_MAX, SIGMA_K, ke_params, ke_update)
-from .phase_field3d import (MAX_MOBILITY, MIN_INTERFACE_WIDTH, N_PHASE_DERIVATIVES, phase_advance, phase_derivatives,
+from .phase_field import THINNEST_INTERFACE, check_interface_width
+from .phase_field3d import (MAX_MOBILITY, N_PHASE_DERIVATIVES, phase_advance, phase_derivatives,
                             phase_extend)
 from .renderer import FluidRenderer3D
 from .solver import (FLOAT32_STALL_CHANGE, FLUID_SCHEMA, MACH_LIMIT, MACH_WARNING, MIN_CHECK_DECAY, MIN_TAU_OFFSET,
                      NOISE_FLOOR_GROWTH, TAU_OFFSET_WARNING, TIME_MODES, FaceCondition, decay_per_check,
-                     steady_march_steps)
+                     refuse_mach, refuse_relaxation, steady_march_steps)
 
 FORCE_SLOTS_3D = ('body_force_x', 'body_force_y', 'body_force_z')
 PROBE_QUANTITIES_3D = {'u_abs': 'm/s', 'u_x': 'm/s', 'u_y': 'm/s', 'u_z': 'm/s', 'pressure': 'Pa'}
@@ -112,6 +114,7 @@ class FluidPhysics3D(PhysicsSolver):
     places the fluids (default: phase 1 everywhere)."""
 
     name = 'fluid'
+    long_step = SUB_STEPS   # a runner step takes as many lattice steps as it needs
     type_label = 'fluid flow 3D'
 
     def __init__(self, domain, time_mode: str = 'stationary', relaxation_time: float = 1.0, tolerance: float = 1e-6,
@@ -150,6 +153,8 @@ class FluidPhysics3D(PhysicsSolver):
         self._local_relaxation = bool(self._turbulence_code or self._viscosity_code)
         self._check_multiphase(multiphase, time_mode, surface_tension, interface_width, phase_mobility, contact_angle,
                                second_viscosity, second_density, (gravity_x, gravity_y, gravity_z))
+        if multiphase != 'none':
+            check_interface_width(domain, interface_width)
         self.multiphase = multiphase
         self.surface_tension = float(surface_tension)
         self.interface_width = float(interface_width)
@@ -726,8 +731,8 @@ class FluidPhysics3D(PhysicsSolver):
             raise ValueError(f"multiphase 'phase_field' takes no {self._local_model_label} (pick one)")
         bad = [text for text, good in (
             (f'surface_tension = {surface_tension} (>= 0)', surface_tension >= 0.0),
-            (f'interface_width = {interface_width} cells (>= {MIN_INTERFACE_WIDTH:g})',
-             interface_width >= MIN_INTERFACE_WIDTH),
+            (f'interface_width = {interface_width} cells (>= {THINNEST_INTERFACE:g})',
+             THINNEST_INTERFACE <= interface_width < math.inf),
             (f'phase_mobility = {phase_mobility} (in (0, {MAX_MOBILITY:.4g}]: the explicit diffusion limit)',
              0.0 < phase_mobility <= MAX_MOBILITY),
             (f'contact_angle = {contact_angle} deg (in (0, 180))', 0.0 < contact_angle < 180.0),
@@ -874,8 +879,7 @@ class FluidPhysics3D(PhysicsSolver):
 
     def _check_one_fluid(self, nu_max, nu_min):
         """A viscosity model or a phase field needs one fluid material (uniform viscosity and density: the model
-        constants are scalars; the phase field's phase 1); sets _fluid_density. Carreau needs viscosity_infinity below
-        the material viscosity mu0."""
+        constants are scalars; the phase field's phase 1); sets _fluid_density, and checks Carreau's mu_inf."""
         xp = self.xp
         density = self._mass_density
         rho_min, rho_max = (float(value) for value in to_host(xp.stack([
@@ -888,10 +892,31 @@ class FluidPhysics3D(PhysicsSolver):
                              f'and density), got kinematic viscosity {nu_min:.4g} .. {nu_max:.4g} m^2/s and density '
                              f'{rho_min:.4g} .. {rho_max:.4g} kg/m^3')
         self._fluid_density = rho_max
-        if self.viscosity_model == 'carreau' and not self.viscosity_infinity < nu_max * rho_max:
-            raise ValueError(f"{self.type_label} '{self.name}': carreau viscosity_infinity {self.viscosity_infinity:.4g} "
-                             f'Pa s must lie below the zero-shear viscosity mu0 = the material viscosity '
-                             f'{nu_max * rho_max:.4g} Pa s')
+        if self.viscosity_model == 'carreau':
+            self._check_carreau(nu_max * rho_max, self.type_label)
+
+    def _check_carreau(self, mu0, label):
+        """viscosity_infinity at or above mu0 (the material viscosity): a warning for flow_index < 1 (the law rises to
+        mu_inf: shear thickening, or constant), an error for flow_index > 1 (it falls below 0 at high shear). Shared
+        with the 2D solver; label: its name in the text."""
+        mu_inf = self.viscosity_infinity
+        constant = math.isclose(mu_inf, mu0, rel_tol=1e-6)   # mu0 comes from float32 arrays
+        if (mu_inf < mu0 and not constant) or self.flow_index == 1.0:   # n = 1: Newtonian mu0 for any mu_inf
+            return
+        head = (f"{label} '{self.name}': carreau viscosity_infinity {mu_inf:.4g} Pa s is not below the "
+                f'zero-shear viscosity mu0 = the material viscosity {mu0:.4g} Pa s')
+        if constant:
+            consequence = 'the viscosity is mu0 at every shear rate, a Newtonian fluid'
+        elif self.flow_index > 1.0:
+            raise ValueError(f'{head}, and with flow_index {self.flow_index:.4g} > 1 the law mu_inf + (mu0 - mu_inf) '
+                             '(1 + (lambda |S|)^2)^((n-1)/2) falls below zero at high shear; use flow_index < 1 (it '
+                             'then rises from mu0 to viscosity_infinity)')
+        else:
+            consequence = ('the fluid thickens with shear, from mu0 up to viscosity_infinity. relaxation_time holds at '
+                           f'mu0, so tau - 1/2 grows up to {mu_inf / mu0:.4g} times in sheared cells: the '
+                           "lattice's truncation errors grow with it (lower relaxation_time), and beyond a ratio of "
+                           'about 30 the lagged viscosity may oscillate instead of settling')
+        model_check_of(self.domain).warn(head, consequence, key=(self.name, 'carreau viscosity_infinity'))
 
     def _refresh_mixing_length(self):
         """Per-cell l^2 [cells^2] of the mixing-length closure: l = kappa d (capped at mixing_length_max), d the
@@ -1091,8 +1116,8 @@ class FluidPhysics3D(PhysicsSolver):
         self._porous_dirty = False
 
     def _check_tau_offset(self, dt, smallest):
-        """Raise below MIN_TAU_OFFSET, warn below TAU_OFFSET_WARNING (smallest lattice tau+ - 1/2); k_epsilon: warn
-        only (the eddy viscosity carries the stability; the step clamps cells below the limit)."""
+        """Refuse (model_check) below MIN_TAU_OFFSET, warn below TAU_OFFSET_WARNING (smallest lattice tau+ - 1/2);
+        k_epsilon: warn only (the eddy viscosity carries the stability; the step clamps cells below the limit)."""
         if self._k_epsilon and smallest < TAU_OFFSET_WARNING:
             self.runtime_warnings.append(
                 f'molecular lattice relaxation time 0.5 + {smallest:.3g} (k_epsilon): stable only where the eddy '
@@ -1100,11 +1125,8 @@ class FluidPhysics3D(PhysicsSolver):
                 'summary): a high-Reynolds-number RANS run on a coarse mesh')
             return
         if smallest < MIN_TAU_OFFSET:
-            raise ValueError(f"{self.type_label} '{self.name}': time step {dt:.4g} s gives a lattice relaxation time "
-                             f'tau = 0.5 + {smallest:.3g} in the least viscous fluid (needs > 0.5 + '
-                             f'{MIN_TAU_OFFSET:g}): a shorter step than the fluid can take, or viscosities that differ '
-                             'too much between the fluids')
-        if smallest < TAU_OFFSET_WARNING:
+            refuse_relaxation(self, f"{self.type_label} '{self.name}'", dt, smallest)
+        elif smallest < TAU_OFFSET_WARNING:
             self.runtime_warnings.append(f'lattice relaxation time 0.5 + {smallest:.3g} in the least viscous fluid: '
                                          'close to the stability limit (raise relaxation_time)')
 
@@ -1369,10 +1391,8 @@ class FluidPhysics3D(PhysicsSolver):
         mach = math.sqrt(3.0) * peak
         self.peak_mach = max(self.peak_mach, mach)
         if mach > MACH_LIMIT:
-            raise RuntimeError(f"{self.type_label} '{self.name}': lattice Mach number {mach:.3g} > {MACH_LIMIT:g} (the "
-                               'lattice-Boltzmann equilibrium fails); lower relaxation_time, refine the mesh or lower '
-                               'the driving velocity / pressure / force')
-        if mach > MACH_WARNING and not self._mach_warned:
+            refuse_mach(self, f"{self.type_label} '{self.name}'", mach)
+        elif mach > MACH_WARNING and not self._mach_warned:
             self._mach_warned = True
             self.runtime_warnings.append(f'lattice Mach number {mach:.3g} > {MACH_WARNING:g}: compressibility errors '
                                          'grow as Ma^2; lower relaxation_time or refine the mesh')

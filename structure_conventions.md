@@ -265,6 +265,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   public, unknown slots raise. Quasi-static solvers (steady heat, potential, FDFD) have dt_limit inf, solve in
   `step(t, inf)` and record probes with `replace_same_time=t > 0.0` (a re-solve at the same time replaces the sample):
   a new one writes its step as `core.solver_base.quasi_static_step` (magnetic, potential, mechanics do), never a copy.
+- A time-stepping solver declares `long_step` (`core.solver_base`): ONE_LONG_STEP (one implicit step over any dt: the
+  runner warns above dt_limit), SUB_STEPS (sub-steps inside: silent), None (explicit: the runner refuses).
 - Studies reach solvers only through the runtime-checkable Protocols of `model/solver_hooks.py` (`isinstance`, never
   `hasattr`). The builder raises right after create when a solver satisfies none of the `StudyType.solver_protocols`
   of a study its type lists, so a new solver variant of a type needs the hooks of every study the type lists (unless
@@ -298,8 +300,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   field (`ez`, `hz`), never TE / TM. Same-named material properties of several types (rho, k, cp, ...) are one
   property: `register_physics` raises unless kind, unit, bounds and flags agree. A type that runs without a property
   another type reads and that changes the physics (magnet_coercivity: the magnet law) lists it in
-  `PhysicsType.ignored_material_properties`, so validate refuses a user-set value (warns when another present type
-  reads it) and warns for a library-merged one
+  `PhysicsType.ignored_material_properties`, so validate warns what the type computes instead
   (model sub file, bullet "Validation never raises"), never silently.
 - A new EM type sets `family='em'` (coupling/definitions builds heat_em_thermo_optic / em_heat_joule from the
   registered family-'em' types), keeps `state()['q_accum']` (None allowed) and the EM loss protocol when it absorbs
@@ -310,10 +311,16 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   `solver_hooks.PhysicsDriveSolver`, the physics it reads a `DriveOpticsSolver`; magnetic AC small signal:
   `BiasedSolver.bind_bias` after the stationary study solved its `MagneticBiasSource` group first), never in its apply:
   build order is not solve order. Such a read is no coupling (coupling sub file "Not a coupling"). The one exception,
-  charged_particle_tracing, reads its sources lazily on every read and re-traces when their fields' digest changed
-  (particles sub file "Sources"), never in its apply either.
+  charged_particle_tracing, reads its sources lazily on every read and re-traces when their fields' digest changed,
+  at the latest in `solver_hooks.SourceReadingSolver.read_sources` at the end of the study's solve (particles sub file
+  "Sources"), never in its apply either.
 - A type solving on several mesh kinds (one solver class per kind) keeps the rules every kind follows as module
   functions of its tensor `solver.py` that the element solvers call, never a copy (potential / heat sub files).
+- A refusal of a model that could still be computed goes through `core.model_check` (`ModelCheck.refuse`, in
+  validation `schema.refusal_issue`) and so has an override: its message says what the overridden run computes and what
+  is unreliable in it. A plain exception only where nothing can be computed (model sub file "Overridable refusals").
+  A run that is merely approximate warns (`ModelCheck.warn`, a 'warning' Issue), whatever the override. Limits of a
+  Param: `min` / `max` where nothing can be computed beyond, `soft_min` / `soft_max` + `soft_consequence` where it can.
 - Source slot writers: every CouplingType declares `writes(vctx, spec)` (schema comment); validate allows one
   overwriting writer per (target, slot) or several contributors of one kind and one every, summed by one SlotSum per
   slot. A new coupling into an existing slot is a contributor (API: coupling sub file "Additive source slots"). A
@@ -649,7 +656,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   co-energy, external circuit), magnetic_fields_h_transient_3d (3D H formulation: transport currents of crossing
   conductors, their external circuit through the held boundary, mirror planes, periodic / sector conditions on the
   free set), self-tests.
-- `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (no study hook),
+- `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (on every read and by the hook `read_sources`),
   free space and walls (no thin walls), weights and space charge, estimates.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries, tabulated

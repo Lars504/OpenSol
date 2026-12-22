@@ -5,16 +5,18 @@ and the memory / run-time estimate additions. Light at import (transient.py is n
 from ...core import time_estimate as te
 from ...core.constants import FACES
 from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, solver_item
+from ...core.model_check import reported_elsewhere
 from ...model.definition_helpers import (cudss_external, evaluates_to, on_triangles, resolved_back_end,
                                          selected_material_data, uses_time)
 from ...model.expressions import Expression, evaluate_scalar
 from ...model.geometry import expand_entities
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 from ...solvers.device_matrices import device_matrix_bytes
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .materials import BENDING_ARRAY, LOSS_ARRAY
-from .transient import (DEFAULT_ABSORBING_REFLECTION, ENERGY_QUANTITIES, ENVELOPES, INITIAL_STATES, TIME_INTEGRATIONS,
-                        SERIES_INITIAL_ROWS, Envelope, MembraneDynamics, TimeDomainPort)
+from .transient import (DEFAULT_ABSORBING_REFLECTION, ENERGY_QUANTITIES, ENVELOPES, INITIAL_STATES,
+                        PLATE_PORT_CONSEQUENCE, SERIES_INITIAL_ROWS, TIME_INTEGRATIONS, Envelope, MembraneDynamics,
+                        TimeDomainPort)
 
 INITIAL_VALUES_FEATURE = 'initial_values'
 ENERGY_MONITOR_FEATURE = 'energy_monitor'
@@ -50,7 +52,8 @@ TRANSIENT_PARAMS = (
                          ('static_equilibrium', 'Static equilibrium of the start loads')),
           help='time_dependent study only. rest: w = 0, v = 0. initial_values: w0 and v0 from the initial_values '
                'features (0 elsewhere; held dofs stay 0). static_equilibrium: w0 = K^-1 f(t0) (a release from the '
-               'loaded state, e.g. a pressure with time_function where(t > 0, 0, 1)), v0 from the features. The start '
+               'loaded state, e.g. a pressure with time_function where(t > 0, 0, 1)), v0 from the features; with '
+               'stretching_stiffness it is not the equilibrium and needs model_check. The start '
                'acceleration solves M a0 = f(t0) - K w0 - C v0.',
           tip='How the membrane starts: at rest, from given displacement and velocity, or from its loaded '
               'equilibrium.'),
@@ -145,7 +148,7 @@ def _apply_time_port(ctx, solver, feature_spec, values, selection):
     port = TimeDomainPort(feature_spec.name, faces[0], values['mode_count'], values['incident_mode'],
                           values['amplitude'], values['phase'], values['carrier_frequency'], envelope,
                           tension_tolerance=values['tension_tolerance'])
-    return solver.add_time_port(port)
+    return solver.add_time_port(port, model_check=reported_elsewhere())   # transient_issues judged a plate guide
 
 
 def _time_port_result(session, solver, port, feature_spec, options):
@@ -225,7 +228,8 @@ TIME_PORT_FEATURE_TYPE = FeatureType(
                   tip='How much the medium may vary along the port before it is refused.')),
     summary='Sends a guided mode into a membrane strip in a time-dependent study through an absorbing border and '
             'reports the modal power going in and coming back out over time.',
-    description='time_dependent, triangle meshes, film guides (no bending_stiffness at the port), on an outer face '
+    description='time_dependent, triangle meshes, film guides (a plate, bending_stiffness set, needs '
+                'model_check and is driven as a film: right while its tension dominates), on an outer face '
                 'with pml_<face> on: the ring is the absorbing layer, the drive a line force sum_m 2 T_nn beta_m '
                 'g_m(t) int phi_m v ds on the window edge of the face (g_m = -A env(t) sin(omega0 t + phase): it '
                 'launches A env phi_m cos(omega0 t + phase) both ways, the outward half absorbed). Each step records '
@@ -259,8 +263,8 @@ def _plain(value) -> bool:
 
 def transient_issues(vctx, physics_spec, settings_values, path, pml_faces, periodic_axes, one_d) -> list:
     """Errors of the time domain (loss_factor, periodic axes, axial_wavenumber, a load phase, a time-domain port off a
-    ringed face or on a plate guide, initial_values with initial_state rest) and of time-domain features in other
-    studies; warnings for a time function outside the time domain."""
+    ringed face, on a plate guide unless overridden (core.model_check), initial_values with initial_state rest) and of
+    time-domain features in other studies; warnings for a time function outside the time domain."""
     study = vctx.spec.study
     dynamic = vctx.study_type == TIME_DEPENDENT_STUDY and study.solves(physics_spec.name)
     issues = []
@@ -316,7 +320,9 @@ def transient_issues(vctx, physics_spec, settings_values, path, pml_faces, perio
                 feature_issues.append(f"shares {face} with {port_faces[face]}: one time-domain port per face")
             port_faces.setdefault(face, f"'{feature.name}'")
         if plate:
-            feature_issues.append('drives film guides only (a material sets bending_stiffness)')
+            issues.append(refusal_issue(vctx.spec, feature_path(physics_spec, feature),
+                                        f"{TIME_PORT_FEATURE} '{feature.name}' drives film guides only (a material "
+                                        'sets bending_stiffness)', PLATE_PORT_CONSEQUENCE))
         count = feature.params.get('mode_count', 4)
         mode = feature.params.get('incident_mode', 1)
         if _plain(count) and _plain(mode) and mode > count:

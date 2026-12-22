@@ -572,7 +572,8 @@ def _channel_feature_type(name):
 _CASCADE_ADJOINT_TEXT = (
     'Here eps_sensitivity is dJ/d eps of J summed over every channel\'s objectives through the coupled channels '
     '(undepleted: one transposed solve per channel in reverse order; pump_depleted: the transposed fixed point (I - '
-    'T) nu = T(c) by real GMRES to the physics tolerance, then one gradient sweep, as accurate as that tolerance); '
+    'T) nu = T(c) by real GMRES to the physics tolerance, then one gradient sweep, as accurate as that tolerance; '
+    'a residual above 1e-4 is a run warning); '
     'nonlinear sources, back-action, SPM / XPM, sheet sites and free carriers (newton) back-propagated exactly; an '
     'isotropic change adds the eps_r, eps_xx, eps_yy terms. Not differentiated: pump_depleted picard with a chi3 '
     'medium (use newton) and an em_fdfd_hz eps_xy (error with a weighted objective; validation error in an '

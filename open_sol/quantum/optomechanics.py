@@ -35,6 +35,7 @@ budget)."""
 # 1/2 parts, measured = S_yy / (eta |h|^2), cross = the rest; SQL 2 hbar |chi_eff|, chi_eff [m/N] the response to a
 # force on the mode with the optical spring and damping.
 import math
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -51,6 +52,7 @@ BATH_MODELS = ('brownian', 'lindblad')
 _TWO_PI = 2.0 * math.pi
 _NEWTON_STEPS = 50
 _ROOT_IMAG = 1e-7      # |Im| / max(1, |root|) below which a cubic root counts as real before polishing
+_MOTION_RTOL = 1e-6    # relative disagreement of a mode's zero-point motion and effective mass above which it warns
 _ROOT_MERGE = 1e-9     # relative distance below which two polished roots are one
 
 
@@ -58,7 +60,8 @@ _ROOT_MERGE = 1e-9     # relative distance below which two polished roots are on
 class MechanicalMode:
     """One mechanical mode: frequency Omega_m / (2 pi) [Hz], quality factor Q_m = Omega_m / Gamma_m, vacuum coupling g0 /
     (2 pi) [Hz] (sign kept), bath temperature [K], effective mass [kg] or zero-point motion x_zpf [m] (0 = from the
-    other; both given must agree), bath 'brownian' (default) or 'lindblad' (rotating-wave)."""
+    other; both given: a disagreement above _MOTION_RTOL warns, every displacement uses x_zpf), bath
+    'brownian' (default) or 'lindblad' (rotating-wave)."""
     name: str
     frequency: float
     quality_factor: float
@@ -82,9 +85,11 @@ class MechanicalMode:
             raise ValueError(f"mode '{self.name}': give effective_mass or zero_point_motion")
         if mass > 0.0 and motion > 0.0:
             expected = math.sqrt(HBAR / (2.0 * mass * self.omega))
-            if abs(motion - expected) > 1e-6 * expected:
-                raise ValueError(f"mode '{self.name}': zero_point_motion {motion!r} m disagrees with sqrt(hbar / (2 "
-                                 f'm_eff Omega_m)) = {expected!r} m of the effective mass')
+            if abs(motion - expected) > _MOTION_RTOL * expected:
+                warnings.warn(f"mode '{self.name}': zero_point_motion {motion:.9g} m differs by "
+                              f'{motion / expected - 1.0:+.3g} (relative) from sqrt(hbar / (2 m_eff Omega_m)) = '
+                              f'{expected:.9g} m of the effective mass; the displacement spectra and noise budget use '
+                              'zero_point_motion, the effective mass is only reported', RuntimeWarning, stacklevel=3)
         if self.bath not in BATH_MODELS:
             raise ValueError(f"mode '{self.name}': bath must be one of {BATH_MODELS}, got {self.bath!r}")
         if self.bath == 'brownian' and self.quality_factor <= 0.5:

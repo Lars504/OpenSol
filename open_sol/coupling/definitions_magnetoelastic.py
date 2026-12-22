@@ -7,6 +7,7 @@ from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue, Param
 from ..physics.magnetic.magnetoelastic import (MagnetostrictionStress, VillariPermeability,
                                                make_maxwell_force_transforms)
+from ..physics.magnetic.materials import SATURATION_ARRAY
 from ..physics.mechanics.materials import PRESTRESS_ARRAYS, PRESTRESS_ARRAYS_3D
 from .coupling_term import CouplingGroup, CouplingTerm
 from .index_terms import after_source_step, physics_and_type
@@ -156,7 +157,9 @@ _MAXWELL_TEXT = (
     'the sum of T . n dA over its faces divided by its volume, the face value taken from the more vacuum-like side '
     '(|B - mu0 H| / |B| smaller; equal: the mean), so the force summed over a body surrounded by air equals the '
     'vacuum Maxwell stress over its outer faces: the total force is exact for the discrete field, while the interface '
-    'force lands in the first layer of cells / elements of the body (resolve that layer for local stress). '
+    'force lands in the first layer of cells / elements of the body (resolve that layer for local stress). On a '
+    'thin_gap each of the two touching parts gets the stress in the gap, so the pull across it presses them '
+    'together. '
     'B and H are the solver\'s own element / cell values of its last solve or step (H from its constitutive law: '
     'saturation curves, Jiles-Atherton hysteresis, remanence; magnetic_fields_ac / _ac_3d the complex H = nu B with '
     'mu_dc_loss, effective_curve or the small-signal tensor, and the time average 1/2 Re, the 2 omega part dropped; '
@@ -213,7 +216,8 @@ MAGNETIC_SOLID_MAGNETOSTRICTION = CouplingType(
                 'magneto-elastic energy).',
     create=_create_magnetostriction,
     validate=_validate_magnetostriction,
-    target_material_arrays=tuple(dict.fromkeys((*PRESTRESS_ARRAYS, *PRESTRESS_ARRAYS_3D))))
+    target_material_arrays=tuple(dict.fromkeys((*PRESTRESS_ARRAYS, *PRESTRESS_ARRAYS_3D))),
+    kept_material_arrays=(*PRESTRESS_ARRAYS, *PRESTRESS_ARRAYS_3D))   # _MaterialWriter.base
 
 SOLID_MAGNETIC_STRESS_PERMEABILITY = CouplingType(
     VILLARI_COUPLING_NAME, 'Stress-dependent permeability (solid mechanics -> magnetic fields)',
@@ -226,19 +230,22 @@ SOLID_MAGNETIC_STRESS_PERMEABILITY = CouplingType(
                 f'of {MAGNETOSTRICTION_COUPLING_NAME}, so chi_ii = chi0_ii / (1 - 3 chi0_ii lambda_s sigma\'_ii mu0 / '
                 'J_s^2) per axis of the diagonal mu_dc (chi0 = the material\'s mu_dc - 1, read once; positive '
                 'lambda_s: tension raises the permeability along it). Shear stress has no image in the diagonal '
-                'permeability and is not represented (exact for stress along the axes). Fails loudly when the '
-                'denominator drops below 0.05 (the material would saturate) and for saturating or hysteretic '
-                'material under entities (saturation_polarization, ja_*; a bh_curve table is not detected: keep it '
-                'out). Both physics on one triangle / tetrahedron mesh. Rewrites mu_dc after each solid solve; with '
+                'permeability and is not represented (exact for stress along the axes). Refused where the '
+                "denominator drops below 0.05 (the material would saturate; model_check 'warning' runs it down to 0, "
+                'with a mu_dc far too large) and raises for saturating or hysteretic material under entities '
+                '(saturation_polarization, ja_*; a bh_curve table is not detected: keep it out). Both physics on one '
+                'triangle / tetrahedron mesh. Rewrites mu_dc after each solid solve; with '
                 f'{MAGNETOSTRICTION_COUPLING_NAME} the pair is a loop-back the stationary study iterates.',
     create=_create_villari,
-    validate=_validate_villari)
+    validate=_validate_villari,
+    kept_material_arrays=('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz', SATURATION_ARRAY, 'ja_ms'))   # its base, build check
 
 
 def _selftest_cases():
     """The magneto-elastic SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from ..physics.magnetic.selftests_body_force import BODY_FORCE_COUPLING_SELFTEST_CASES
     from ..physics.magnetic.selftests_magnetoelastic import MAGNETOELASTIC_CASES
-    return MAGNETOELASTIC_CASES
+    return MAGNETOELASTIC_CASES + BODY_FORCE_COUPLING_SELFTEST_CASES
 
 
 def register(registry, physics):

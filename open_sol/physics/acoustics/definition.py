@@ -30,7 +30,8 @@ from ...solvers.explicit_kernels import stepper_precision
 from .renderer import AcousticRenderer
 from .selftests import PHOTOACOUSTIC_DESCRIPTION, PHOTOACOUSTIC_SUMMARY, photoacoustic_disc_spec
 from .solver import (ACOUSTIC_PROPERTY_ARRAYS, ACOUSTIC_SCHEMA, BOUNDARY_TYPES, COEFFICIENT_INPUTS,
-                     ELECTRIC_FIELD_SLOTS, HEATING_SLOT, MONOCLINIC_ARRAYS, OPTIONAL_ACOUSTIC_SCHEMA, PARKABLE_ARRAYS,
+                     ELECTRIC_FIELD_SLOTS, HEATING_SLOT, MAX_POISSON_RATIO, MONOCLINIC_ARRAYS,
+                     OPTIONAL_ACOUSTIC_SCHEMA, PARKABLE_ARRAYS,
                      PHOTOELASTIC_TENSOR_ARRAYS, PIEZO_ARRAYS, STEP_GRAPHS, AcousticPhysics)
 from .sources import PROBE_COMPONENTS, VELOCITY_COMPONENTS, HeatingPulse, make_waveform
 
@@ -663,6 +664,21 @@ def _highest_source_frequency(vctx, physics_spec):
     return highest
 
 
+def _poisson_error(name, properties, parameters):
+    """Error text of a plain poisson_ratio above MAX_POISSON_RATIO that sets the stiffness of a material (its
+    youngs_modulus is used: no sound_speed, some c_ij unset), else None; expressions: the solver's build."""
+    youngs = properties.get('youngs_modulus')
+    if (youngs is None or plain_number(youngs, parameters) == 0.0 or properties.get('sound_speed') is not None
+            or all(properties.get(entry) is not None for entry in ('c11', 'c12', 'c22'))):
+        return None
+    poisson = plain_number(properties.get('poisson_ratio'), parameters)
+    if poisson is None or poisson <= MAX_POISSON_RATIO:
+        return None
+    return (f"material '{name}': poisson_ratio {poisson:g} > {MAX_POISSON_RATIO:g} with youngs_modulus gives "
+            'elastic_waves lambda = E nu / ((1 + nu) (1 - 2 nu)), infinite at 0.5 and negative above (no stable time '
+            'step): lower it, or set sound_speed (and shear_speed) of the nearly incompressible material')
+
+
 def _material_issues(vctx, physics_spec, path):
     """Material rules (density, positive-definite stiffness), the resolution warning and the time step info."""
     parameters = vctx.parameters
@@ -687,6 +703,9 @@ def _material_issues(vctx, physics_spec, path):
                                             _material_monoclinic(properties, parameters)) if dense else None)
         if stiffness_error:
             issues.append(Issue('error', material_path, stiffness_error))
+        poisson_error = _poisson_error(material.name, properties, parameters) if dense else None
+        if poisson_error:
+            issues.append(Issue('error', material_path, poisson_error))
         for speed in (longitudinal, shear):
             if speed is not None and speed > 0.0:
                 slowest = speed if slowest is None else min(slowest, speed)

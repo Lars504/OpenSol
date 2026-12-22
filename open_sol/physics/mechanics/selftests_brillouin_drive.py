@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 from ...core.constants import EPS0, HBAR, K_B
+from ...core.model_check import ModelCheck
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks, max_relative_error, no_runs, norm_relative_error, random_complex
 
@@ -292,6 +293,11 @@ def _check_fdt_oscillator(_):
     checks.add_relative('sum_rule', 2.0 * float(band_integral(grid / (2.0 * math.pi), psd)), static, _SUM_RULE_RTOL)
     active = np.array([np.conj(drive) @ np.linalg.solve(stiffness * (1.0 - 1j * _LOSS_FACTOR) - 1.0 * mass, drive)])
     checks.add_raises('active_operator_raises', lambda: fdt_psd(np.array([1.0]), active, _TEMPERATURE, 1.0))
+    reports = []
+    overridden = fdt_psd(np.array([1.0]), active, _TEMPERATURE, 1.0,
+                         model_check=ModelCheck('warning', report=reports.append))
+    checks.add('active_operator_overridden_reads_zero', overridden[0] == 0.0 and len(reports) == 1,
+               value=float(overridden[0]))
     frequencies = np.array([1e9, 7.5e9, 3e11])
     stokes, anti_stokes = sideband_factors(frequencies, _TEMPERATURE)
     x = HBAR * 2.0 * math.pi * frequencies / (K_B * _TEMPERATURE)
@@ -527,7 +533,8 @@ BRILLOUIN_DRIVE_CASES = (
           'modal closed form (2 k_B T / Omega) sum |phi^T w|^2 lambda eta / |lambda (1 + j eta) - Omega^2|^2 x scale '
           '(1e-12); the sum rule 2 int_0^inf psd df = k_B T w^H K^-1 w with Kelvin-Voigt damping C = 2e-3 K on a '
           'fine grid (1e-4; a constant loss factor has a log-divergent 1 / f tail, so it is not used here); an active '
-          'operator (1 - j eta) raises; quantum sideband factors x (n + 1) - x n = x and their ratio e^x, both equal '
+          'operator (1 - j eta) raises, and reads 0 with model_check warning; quantum sideband factors x (n + 1) - '
+          'x n = x and their ratio e^x, both equal '
           'to quantum.fdt_sideband_prefactors / (2 k_B T) and the anti-Stokes one to x quantum.thermal_occupation '
           '(1e-12).',
           _check_fdt_oscillator),

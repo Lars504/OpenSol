@@ -27,7 +27,7 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
                                          spec_merged_materials, validate_points_inside, validated_linear_precision)
 from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
-                             PhysicsType, feature_path)
+                             PhysicsType, feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS,
                                             LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size)
 from ...solvers.host_direct import factor_label
@@ -44,7 +44,8 @@ from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES_3D,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
-                                PIEZO_MATERIAL_PROPERTIES_3D, ROLLER_FEATURES, STIFFNESS_TENSOR_PROPERTIES_3D, STRESS_STIFFENING_PARAM,
+                                PIEZO_MATERIAL_PROPERTIES_3D, PML_FACE_CONSEQUENCE, ROLLER_FEATURES,
+                                STIFFNESS_TENSOR_PROPERTIES_3D, STRESS_STIFFENING_PARAM,
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
                                 VISCOELASTIC_PROPERTIES, apply_body_force, apply_temperature_change, background_context,
                                 displacement_param, duffing_features, duffing_static_solves, eigen_search_issues,
@@ -830,9 +831,11 @@ def _pml_issues(vctx, physics_spec, settings_values, path, tetrahedra):
             continue
         held = [face for face in outer_faces(vctx, feature, FACES_3D) if face in faces]
         if held:
-            issues.append(Issue('error', feature_path(physics_spec, feature),
-                                f"{feature.type} on the PML face(s) {', '.join(held)}: that face is the inner side of "
-                                'the absorbing shell, a hold or load there would reflect the waves; select other faces'))
+            path_there = feature_path(physics_spec, feature)
+            text = (f"{feature.type} on the PML face(s) {', '.join(held)}: that face is the inner side of the "
+                    'absorbing shell, a hold or load there would reflect the waves; select other faces')
+            issues.append(Issue('error', path_there, text) if feature.type in _ELECTRODE_FEATURES
+                          else refusal_issue(vctx.spec, path_there, text, PML_FACE_CONSEQUENCE))
     return issues
 
 
@@ -850,9 +853,10 @@ def _ring_optics(vctx, feature) -> bool:
 
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
-    """symmetry: the shared solid rules (definition_common.symmetry_issues), then errors for an elastic PML (tetrahedra)
-    on a face meeting the plane, an optomechanical_coupling with em_fdfd_bor optics (its ring sampling about the axis
-    needs the whole body; em_fdfd_3d optics take half / quarter models) and a squeeze film whose gap side is the plane (the gap would lie beyond the mirror)."""
+    """symmetry: the shared solid rules (definition_common.symmetry_issues), then a warning for an elastic PML
+    (tetrahedra) on a face meeting the plane and errors for an optomechanical_coupling with em_fdfd_bor optics (its
+    ring sampling about the axis needs the whole body; em_fdfd_3d optics take half / quarter models) and a squeeze
+    film whose gap side is the plane (the gap would lie beyond the mirror)."""
     issues = symmetry_issues(vctx, physics_spec, feature_spec, SOLID_MECHANICS_3D.settings, FACES_3D,
                              STIFFNESS_TENSOR_ARRAYS_3D)
     settings = vctx.values(SOLID_MECHANICS_3D.settings, physics_spec.settings)

@@ -32,8 +32,11 @@ Kerr mapping; lugiato_lefever: the LLE, its normalisation, the literature mappin
 ## What raises
 - ValueError: non-finite or negative rates, an unknown geometry / parity, powers for a portless mode, the onset of a
   linear mode, a channel joined twice, an undamped loop (cond(1 - T C_ii) > 1e12 at some omega), a dispersive line or a
-  delay below dt in the time domain, an RK4 dt beyond the stability bound, |S|^2 fits that need a regime or complex
-  data, a fitted kappa_e outside [0, kappa], an S21 with gain or negative group delay, beta2 gamma >= 0 for a soliton.
+  delay below dt in the time domain, |S|^2 fits that need a regime or complex data, a fitted kappa_e outside [0,
+  kappa], an S21 with negative group delay, beta2 gamma >= 0 for a soliton.
+- ValueError unless the function's `model_check=ModelCheck('warning')` (default core.model_check.SCRIPT_STRICT)
+  overrides it: gain (a line transmission > 1, attenuation, loss or alpha < 0), solve frequencies outside a tabulated
+  component (its end value held), an RK4 dt beyond the stability bound.
 - RuntimeError: Newton or the continuation corrector not converging, the arclength step below min_step, max_points
   reached, a sweep point that does not settle (it sits on a fold).
 - Not raised but marked: NaN fold powers / detunings outside the bistable side, NaN middle roots where one real root

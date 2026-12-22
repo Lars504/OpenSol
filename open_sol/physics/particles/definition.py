@@ -13,7 +13,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, axisymmetr
                                          geometry_param, is_axisymmetric, validate_points_inside)
 from ...model.definition_infinite import INFINITE_ELEMENTS_FEATURE
 from ...model.definition_periodic import PERIODIC_FEATURE
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
+from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue,
+                             resolve_values)
 from .solver import FIELD_INFOS, STATE_NAMES, TYPE_NAME
 from .tracer import DWELL_CHUNK, INTERACTIONS, METHODS
 
@@ -110,13 +111,14 @@ _SETTINGS = (
           choice_labels=(('boris', 'Boris (fixed step)'), ('adaptive', 'Adaptive step')),
           help="'boris': relativistic Boris leapfrog at the fixed time_step (energy exact in a pure B, E x B drift "
                "exact, gyro-phase error (omega dt)^3 / 12 per step); 'adaptive': Dormand-Prince 5(4) with a step per "
-               'particle to the tolerance (energy drifts with the tolerance in a pure B).',
+               'particle to the tolerance, at most a quarter of its element (the smallest height) per step so that no '
+               'wall or element is jumped (energy drifts with the tolerance in a pure B).',
           tip='How the equations of motion are stepped; the fixed-step method conserves energy in magnetic fields.'),
     Param('time_step', 'float', 0.0, min=0.0, label='Time step', unit='s',
           help='Step of the Boris push (adaptive: the first step); 0 = automatic: the least of max_time, 1 / '
                'steps_per_gyration of the shortest gyration period 2 pi m / (|q| B_max) and a quarter of a small '
                'element (10th percentile of the free element sizes) over the top speed (start energy plus |q| times '
-               'the electric potential span). A step longer than a thin wall can jump it.',
+               'the electric potential span). A Boris step longer than a thin wall can jump it.',
           tip='Time per step; zero chooses it from the fields, the mesh and the particle speed.'),
     Param('steps_per_gyration', 'int', 32, min=4, max=1_000_000, label='Steps per gyration',
           help='Automatic time step: steps per gyration period at the largest |B| (Boris radius error ~ (2 pi / '
@@ -130,8 +132,9 @@ _SETTINGS = (
           help='Particles still flying at this time end there (status flying).',
           tip='How long each particle is followed at most.'),
     Param('max_steps', 'int', 100_000, min=1, max=10 ** 9, label='Maximum steps',
-          help='Integrator rounds per trace at most (Boris: steps; adaptive: accepted steps per particle); particles '
-               'still flying end with status max_steps.', tip='Upper limit of steps per particle.'),
+          help='Integrator rounds per trace at most (Boris: steps; adaptive: accepted steps and wall contacts per '
+               'particle, about 5 or more per element crossed); particles still flying end with status max_steps and a '
+               'warning gives their number.', tip='Upper limit of steps per particle.'),
     Param('wall_interaction', 'choice', 'stop', choices=INTERACTIONS, label='Wall interaction',
           choice_labels=(('stop', 'Absorb (stop)'), ('specular', 'Reflect like a mirror'),
                          ('diffuse', 'Reflect diffusely')),
@@ -295,7 +298,7 @@ def _source_issues(vctx, physics_spec, settings_values, path, setting, allowed):
 
 def _validate(vctx, physics_spec, settings_values):
     """Sources (static types on this mesh, solved, same geometry), at least one release, species mass, no mirror
-    planes, 3D planar."""
+    planes (overridable), 3D planar."""
     path = ('physics', physics_spec.name)
     if not settings_values:
         return []
@@ -313,8 +316,13 @@ def _validate(vctx, physics_spec, settings_values):
     elif is_axisymmetric(settings_values):
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, 'charged particle tracing'))
     if mirror_faces(vctx.spec):
-        issues.append(Issue('error', path, 'the model has symmetry / mirror planes: particles cross them and are not '
-                                           'mirrored; model the whole geometry'))
+        issues.append(refusal_issue(
+            vctx.spec, path, 'the model has symmetry / mirror planes: particles cross them and are not mirrored; model '
+                             'the whole geometry',
+            "a mirror plane is a window wall for the particles: they stop there (wall_interaction 'stop') or, with "
+            "'specular', turn back as the partner from the other half would arrive (right where the field is even "
+            'about the plane, not where it changes sign); released and collected currents and counts are those of the '
+            'modelled half only'))
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     if not any(feature.type in ('point_release', 'boundary_release') for feature in enabled):
         issues.append(Issue('error', path, 'no release: add a point_release or boundary_release'))

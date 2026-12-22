@@ -93,9 +93,9 @@ def coil_drive(name, conductor, drive, current, voltage, phase, turns, fill_fact
 
 def stranded_resistance(turns, fill_factor, area, path, sigma) -> float:
     """R_dc = turns^2 / (fill_factor area^2) sum(path / sigma) over the coil's conducting cells / elements (path: area x
-    loop length per cell; sigma 0 cells skipped)."""
+    loop length per cell; sigma 0 cells skipped, a negative sigma kept: an overridden gain)."""
     return (turns ** 2 / (fill_factor * area ** 2)
-            * float(np.sum(np.where(sigma > 0.0, path / np.where(sigma > 0.0, sigma, 1.0), 0.0))))
+            * float(np.sum(np.where(sigma != 0.0, path / np.where(sigma != 0.0, sigma, 1.0), 0.0))))
 
 
 def triangle_size_issue(n_unknowns, order, back_end='scipy_splu'):

@@ -2,6 +2,7 @@
 applies the couplings."""
 import math
 
+from ..core.solver_base import ONE_LONG_STEP, SUB_STEPS
 from .slot_sum import LOSS_FIELDS, SlotSum, slot_contributions, written_slots
 
 
@@ -30,6 +31,7 @@ class MultiphysicsRunner:
         self._hand_off = None   # the uncoupled stride-1 solvers advance hands whole chunks to in turn, None = tick loop
         self._initial_couplings = ()   # couplings with initial_transfer: transferred once before tick 0 of a run
         self.prepare_warnings = []
+        self.long_step_warnings = {}   # physics name -> its part of prepare_warnings the builder reports (_long_steps)
 
     def add(self, name: str, solver, every: int = 1):
         if name in self.physics:
@@ -79,19 +81,14 @@ class MultiphysicsRunner:
 
     def prepare(self) -> list:
         """Cache dt_sync, validate strides and couplings, enable loss accounting read by couplings; returns (and keeps
-        as prepare_warnings) the messages of _stride_cost_warnings and _resolve_couplings."""
+        as prepare_warnings) the messages of _long_steps, _stride_cost_warnings and _resolve_couplings."""
         limits = {name: float(solver.dt_limit()) for name, solver in self.physics.items()}
         dt_sync = min(limits.values(), default=math.inf)
         if not dt_sync > 0:
             raise ValueError(f"dt_limit must be positive; got {limits}")
-        for name, limit in limits.items():
-            span = self.strides[name] * dt_sync
-            if limit < span * (1.0 - 1e-9):
-                raise ValueError(
-                    f"physics '{name}' advances at most {limit:.4e} s per step, but every="
-                    f"{self.strides[name]} makes it cover {span:.4e} s per step; use every=1 "
-                    f"for it (sync dt = {dt_sync:.4e} s)")
-        self.prepare_warnings = self._stride_cost_warnings(limits, dt_sync) + self._resolve_couplings()
+        self.long_step_warnings = self._long_steps(limits, dt_sync)
+        self.prepare_warnings = (list(self.long_step_warnings.values()) + self._stride_cost_warnings(limits, dt_sync)
+                                 + self._resolve_couplings())
         self._enable_loss_accounting()
         self._dt_sync = dt_sync
         trailing = {name for name, limit in limits.items() if self.strides[name] > 1 and math.isfinite(limit)}
@@ -122,6 +119,29 @@ class MultiphysicsRunner:
                                                        for solver in solvers) else None)
         self._prepared = True
         return self.prepare_warnings
+
+    def _long_steps(self, limits, dt_sync) -> dict:
+        """{physics name: message} of the solvers whose every * dt_sync exceeds their dt_limit and that take it as one
+        implicit step (PhysicsSolver.long_step); sub-stepping ones lose nothing, ValueError for the others (an explicit
+        step above its stability limit)."""
+        messages = {}
+        for name, limit in limits.items():
+            stride = self.strides[name]
+            span = stride * dt_sync
+            if limit >= span * (1.0 - 1e-9):
+                continue
+            long_step = getattr(self.physics[name], 'long_step', None)
+            if long_step == ONE_LONG_STEP:
+                messages[name] = (
+                    f"physics '{name}' takes implicit steps of every * dt_sync = {stride} * {dt_sync:.4e} s = "
+                    f"{span:.4e} s, longer than its time step {limit:.4e} s: stable, but its time error grows with the "
+                    f"step and changes faster than {span:.4e} s are smeared or missed; lower every (1 keeps the time "
+                    "step) or raise the time step")
+            elif long_step != SUB_STEPS:
+                raise ValueError(
+                    f"physics '{name}' advances at most {limit:.4e} s per step, but every={stride} makes it cover "
+                    f"{span:.4e} s per step; use every=1 for it (sync dt = {dt_sync:.4e} s)")
+        return messages
 
     def _follows_trailing(self, coupling, trailing) -> bool:
         """True for a coupling that runs right after a trailing solver steps: after_source_step reading one whose

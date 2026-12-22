@@ -23,10 +23,10 @@ class RCWAResult:
     wavelengths (nw,) [m]; theta_deg / phi_deg (na,) incidence polar angle from the stack normal and azimuth from x;
     orders (nh, 2) diffraction orders (m, n) (n = 0 for 1D gratings); kx / ky (nw, na, nh) in-plane wave vectors
     [rad/m]; kz_r / kz_t (nw, na, nh) complex |z| wave numbers of the reflected / transmitted orders [rad/m]
-    (exp(+j omega t): Im <= 0 decays away from the stack); eps_superstrate / eps_substrate (nw,); e_r / h_r / e_t / h_t
-    (nw, na, 2 in, 2 (x, y), nh) tangential Fourier amplitudes of E [V/m per V/m incident] and of Z0 H [V/m];
-    amplitudes_r / amplitudes_t (nw, na, 2 in, 2 out (s, p), nh); incident_flux (nw, na, 2) 1/2 Re(E x Z0 H*)_z of the
-    unit incident wave."""
+    (exp(+j omega t): Im <= 0 decays away from the stack; a substrate with gain: Im > 0); eps_superstrate /
+    eps_substrate (nw,); e_r / h_r / e_t / h_t (nw, na, 2 in, 2 (x, y), nh) tangential Fourier amplitudes of E [V/m per
+    V/m incident] and of Z0 H [V/m]; amplitudes_r / amplitudes_t (nw, na, 2 in, 2 out (s, p), nh); incident_flux (nw,
+    na, 2) 1/2 Re(E x Z0 H*)_z of the unit incident wave."""
     wavelengths: np.ndarray
     theta_deg: np.ndarray
     phi_deg: np.ndarray

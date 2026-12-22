@@ -10,8 +10,8 @@ import numpy as np
 from ..core.constants import TETRAHEDRON_MESH
 from .schema import FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from .selftest_helpers import relative_error
-from .spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
-                   PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
+from .spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec,
+                   ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
 
 _SWEEP = 'sweep'
 _POWERS = (1.0, 2.0)                  # W/m of the mode source per sweep value (a linear problem: dndT = 0)
@@ -230,9 +230,11 @@ def _check_reuse_parity(results_by_name):
 
 def _check_reuse_blockers(_results_by_name):
     """CPU: sweep_reuse.reuse_issues lists a swept parameter (or one depending on it) in an x-dependent material value,
-    an unflagged physics setting, a mesh size, an x-dependent following load and a time_dependent study at their node
-    paths, and nothing for loads, held values, a uniform (repainted) material value and derived values of parameters
-    only; live_parameter_names follows dependencies transitively; validate reports the issues as errors."""
+    an unflagged physics setting, a mesh size, an x-dependent following load, a time_dependent study and a material
+    value an enabled coupling that acts on the material keeps (CouplingType.kept_material_arrays; model_check
+    'warning' makes that one a warning) at their node paths, and nothing for loads, held values, a uniform (repainted)
+    material value and derived values of parameters only;
+    live_parameter_names follows dependencies transitively; validate reports the issues as errors."""
     from .schema import get_registry
     from .sweep_reuse import live_parameter_names, reuse_issues
     from .validate import validate
@@ -249,8 +251,25 @@ def _check_reuse_blockers(_results_by_name):
     def set_body_force(value):
         return lambda spec: spec.physics_by_name('solid').feature('load').params.__setitem__('f_z', value)
 
+    def swept_beside(coupling_type, source, target, value_name, enabled=True, **properties):
+        def change(spec):   # value_name (uniform, swept) of the string beside a material-writing coupling
+            types = {'solid': None, 'heat': 'heat', 'magnetic': 'magnetostatics_3d'}
+            spec.physics += [PhysicsSpec(name, types[name]) for name in (source, target) if types[name] is not None]
+            spec.couplings.append(CouplingSpec('writer', coupling_type, source, target, enabled=enabled))
+            spec.materials[0].properties.update({**properties, value_name: '100 + 0*pull'})
+        return change
+
+    curie, law = ('heat_magnetic_curie', 'heat', 'magnetic'), ('magnetic_solid_magnetoelastic', 'magnetic', 'solid')
+    kept = {('material', 'string')}
     cases = {
         'loads only': (None, set()),
+        'Curie law, permeability': (swept_beside(*curie, 'mu_dc', curie_temperature=600.0), kept),
+        'Curie law, conductivity': (swept_beside(*curie, 'k', curie_temperature=600.0), set()),
+        'Curie law, no curie_temperature': (swept_beside(*curie, 'mu_dc'), set()),
+        'Curie law off': (swept_beside(*curie, 'mu_dc', enabled=False, curie_temperature=600.0), set()),
+        'Villari, permeability': (swept_beside('solid_magnetic_stress_permeability', 'solid', 'magnetic', 'mu_dc'),
+                                  kept),
+        'magneto-elastic law, stiffness': (swept_beside(*law, 'youngs_modulus'), kept),
         'material': (lambda spec: spec.materials[0].properties.__setitem__('youngs_modulus',
                                                                             '250e9 + 0*pull*x'),
                      {('material', 'string')}),
@@ -268,9 +287,15 @@ def _check_reuse_blockers(_results_by_name):
     failed = []
     for name, (change, expected) in cases.items():
         spec = string(change)
-        paths = {tuple(path) for path, _ in reuse_issues(spec, registry)}
-        if paths != expected:
-            failed.append(f'{name}: reuse issues at {sorted(paths)}, expected {sorted(expected)}')
+        issues = reuse_issues(spec, registry)
+        paths = {tuple(issue.path) for issue in issues if issue.level == 'error'}
+        if paths != expected or any(issue.level != 'error' for issue in issues):
+            failed.append(f'{name}: reuse issues {issues}, expected errors at {sorted(expected)}')
+        if name == 'Curie law, permeability':
+            spec.solver_defaults.model_check = 'warning'
+            levels = [issue.level for issue in reuse_issues(spec, registry)]
+            if levels != ['warning']:
+                failed.append(f'{name}, model_check warning: levels {levels}, expected one warning')
         if name == 'material':
             errors = {tuple(issue.path) for issue in validate(spec, registry) if issue.level == 'error'
                       and 'reuse_build' in issue.message}
@@ -429,7 +454,10 @@ SWEEP_SELFTEST_CASES = (
                     'modulus (repainted) and derived values of the swept q0 and of parameters depending on it give no '
                     'issue; q0 or a dependent in an x-dependent material property, an unflagged physics setting, the '
                     'mesh size, an x-dependent body force and a time_dependent study give one issue at the node path '
-                    '(material, physics, mesh, feature, study); a parameter not '
+                    '(material, physics, mesh, feature, study), as does a uniform mu_dc beside an enabled Curie '
+                    "(material with curie_temperature; a warning with model_check 'warning') or Villari coupling and "
+                    'a uniform Young\'s modulus beside the magneto-elastic law (they read it once), not beside a '
+                    'disabled one or the Curie law without curie_temperature; a parameter not '
                     'depending on q0 gives none; live_parameter_names = {q0, pull, q_top}; validate reports the '
                     'material case as an error. error = the number of failed checks, tolerance 0.',
         specs=lambda: {}, check=_check_reuse_blockers),

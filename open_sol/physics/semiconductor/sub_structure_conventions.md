@@ -36,9 +36,11 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   are fine on a per-material Delaunay footprint; gmsh meshes may be obtuse (refused nodes or the warning). Kuhn
   diagonals stay faces with ~0 coefficient: `_ELEMENT_FIELD_BLOCKS` needs every node pair of an element to be a face.
   Anisotropic eps: t . diag(eps) . t per edge, refused when an element with unequal components has a weighted
-  off-axis edge. Not on tetrahedra: trap-assisted tunnelling, thermionic emission, schottky_contact and
-  nonlocal_band_to_band_tunneling (tensor face / grid-line geometry; feature grids), transient_probe (no point node on
-  tetrahedra: `definition_transient._PROBE_GRIDS`), EM couplings (`_three_d_issues`); no GPU twin, host float64 only. The transient (time_term, carrier_storage, `site_generation`,
+  off-axis edge (overridable: `system.model_check`, handed over by the physics' prepare). Not on
+  tetrahedra: trap-assisted tunnelling, thermionic emission, schottky_contact and nonlocal_band_to_band_tunneling
+  (tensor face / grid-line geometry; feature grids), transient_probe (no point node on tetrahedra:
+  `definition_transient._PROBE_GRIDS`), EM couplings (`_three_d_issues`); no GPU twin, host float64 only. The transient
+  (time_term, carrier_storage, `site_generation`,
   `_set_system_inputs` / `_write_outputs` of FEMDriftDiffusionPhysics) is mesh-generic and runs there, with
   transient_current; only its Jacobian term is self-tested on tetrahedra (no model transient run).
 - Face coefficients: a flux reads `_face_coefficients(u)` (carrier_n / _p times the field_dependent_mobility factor

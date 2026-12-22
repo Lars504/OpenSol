@@ -14,6 +14,7 @@ from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT32_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes, solver_item)
 from ...core.mirror import feature_mirror_faces, mirror_faces
+from ...core.model_check import reported_elsewhere
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
@@ -34,14 +35,14 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import expand_entities, point_z
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
-                             SolverRole, feature_path)
+                             SolverRole, feature_path, refusal_issue)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.direct_estimates import CUDSS_SOLVE_PHASE, device_pencil_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.solve_steps import frequency_sweep_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
 from .definition import ELASTIC_WAVES
-from .definition_coupling import STRUCTURE_COUPLING_FEATURES, coupled, coupled_size
+from .definition_coupling import STRUCTURE_COUPLING_FEATURES, coupled, coupled_size, validate_impedance
 from .selftests_harmonic import RIGID_DISK_DESCRIPTION, RIGID_DISK_LABEL, RIGID_DISK_SUMMARY, rigid_disk_spec
 from .solver_harmonic_fem import (ACOUSTIC_HARMONIC_SCHEMA, BACKGROUND_KINDS, FIELD_INFOS, SIDES, STATE_NAMES,
                                   BackgroundPressure)
@@ -199,9 +200,12 @@ _PRESSURE_PARAMS = (
     _phase_param('the held pressure'),
 )
 _IMPEDANCE_PARAMS = (
-    Param('impedance', 'float', None, label='Acoustic impedance', unit='Pa s/m', min=0.0, min_exclusive=True,
-          optional=True,
-          help='Specific impedance Z = p / v_n (v_n out of the fluid), real; empty = rho c of the adjacent fluid '
+    Param('impedance', 'float', None, label='Acoustic impedance', unit='Pa s/m', soft_min=0.0,
+          soft_consequence='a wall of negative impedance feeds sound power into the fluid: absorbed powers come out '
+                           'negative, resonances can have a negative Q, and where the gain outweighs the losses the '
+                           'steady state solved for is not the one a real system settles in', optional=True,
+          help='Specific impedance Z = p / v_n (v_n out of the fluid), real, not 0 (a sound-soft wall; < 0, an active '
+               'wall, needs model_check); empty = rho c of the adjacent fluid '
                'element, the first-order absorber (no reflection at normal incidence, growing with the angle). Air '
                '413, water 1.48e6.',
           tip='Pressure over the normal velocity at the boundary.\n\nLeave empty for the impedance of the fluid itself, '
@@ -408,7 +412,7 @@ def _make_boundary_apply(kind):
         if kind == 'pressure':
             options['value'] = complex_function(values['pressure'], values['phase'], ctx.parameters)
         elif kind == 'impedance':
-            options['impedance'] = values['impedance']
+            options.update(impedance=values['impedance'], model_check=reported_elsewhere())   # the param's soft range
         elif kind == 'motion':
             quantity = values['quantity']
             options['value'] = complex_function(values[quantity], values['phase'], ctx.parameters)
@@ -647,11 +651,16 @@ def _plane_coordinates(vctx) -> dict:
     return coordinates
 
 
+_IMAGE_WAVE_CONSEQUENCE = (
+    'the half model solves the mirrored model lit by this wave and by its mirror image together (sign reversed about '
+    'an antisymmetry plane), not by the one incident wave: fields and scattered powers are those of the pair')
+
+
 def _background_mirror_issues(vctx, physics_spec, planes, coordinates):
     """The background wave of the last background_pressure_field against the mirror planes {face: sign of p}: a plane
     wave must travel along every even plane, a standing wave have its rigid plane on an even plane normal to its axis,
-    neither is ever odd (errors); an expression is not checked (info); parity_sectors refuse a background (each sector
-    would need the parity part of p_b)."""
+    neither is ever odd (refused unless overridden: core.model_check); an expression is not checked (info);
+    parity_sectors refuse a background (each sector would need the parity part of p_b)."""
     backgrounds = [feature for feature in physics_spec.features
                    if feature.enabled and feature.type == 'background_pressure_field']
     if not backgrounds:
@@ -677,10 +686,10 @@ def _background_mirror_issues(vctx, physics_spec, planes, coordinates):
         return issues
     wave = values['wave']
     if odd:
-        issues.append(Issue('error', path, f"a {wave} is never odd about a plane, but {', '.join(odd)} "
-                                           f"{'is an' if len(odd) == 1 else 'are'} antisymmetry (odd) mirror "
-                                           f"plane(s) of '{physics_spec.name}': use an expression background odd "
-                                           'about it, or a symmetry face'))
+        issues.append(refusal_issue(vctx.spec, path, f"a {wave} is never odd about a plane, but {', '.join(odd)} "
+                                    f"{'is an' if len(odd) == 1 else 'are'} antisymmetry (odd) mirror plane(s) of "
+                                    f"'{physics_spec.name}': use an expression background odd about it, or a symmetry "
+                                    'face', _IMAGE_WAVE_CONSEQUENCE))
     try:
         direction = _direction_vector(values, 3 if vctx.spec.is_3d else 2)
     except ValueError:   # reported by _validate_background
@@ -691,19 +700,19 @@ def _background_mirror_issues(vctx, physics_spec, planes, coordinates):
         if axis >= len(direction):
             continue
         if wave == 'plane_wave' and abs(direction[axis]) > _PLANE_RTOL:
-            issues.append(Issue('error', path, f'the plane wave travels with a component {direction[axis]:.4g} normal '
-                                               f'to the mirror plane {face}, so its mirror image travels another way '
-                                               'and the unfolded model is lit by both: choose a direction along the '
-                                               'plane (normal incidence onto it: a standing_wave with its rigid plane '
-                                               'on the face), or model the full structure'))
+            issues.append(refusal_issue(vctx.spec, path, f'the plane wave travels with a component '
+                                        f'{direction[axis]:.4g} normal to the mirror plane {face}, so its mirror image '
+                                        'travels another way and the unfolded model is lit by both: choose a direction '
+                                        'along the plane (normal incidence onto it: a standing_wave with its rigid '
+                                        'plane on the face), or model the full structure', _IMAGE_WAVE_CONSEQUENCE))
         elif wave == 'standing_wave' and abs(direction[axis]) > 0.5 and face in coordinates:
             plane = coordinates[face]
             if abs(values['plane_position'] - plane) > _PLANE_RTOL * scale:
-                issues.append(Issue('error', path, f"the standing wave along {face[0]} is even only about its rigid "
-                                                   f"plane {face[0]} = {values['plane_position']:.10g} m (at every "
-                                                   f'frequency), not about the mirror plane {face} at {face[0]} = '
-                                                   f'{plane:.10g} m: set plane_position to {plane:.10g}, or model the '
-                                                   'full structure'))
+                issues.append(refusal_issue(vctx.spec, path, f'the standing wave along {face[0]} is even only about '
+                                            f"its rigid plane {face[0]} = {values['plane_position']:.10g} m (at every "
+                                            f'frequency), not about the mirror plane {face} at {face[0]} = '
+                                            f'{plane:.10g} m: set plane_position to {plane:.10g}, or model the full '
+                                            'structure', _IMAGE_WAVE_CONSEQUENCE))
     return issues
 
 
@@ -1310,7 +1319,7 @@ _FEATURES = (
                 description='p = pressure exp(j phase) (total field); along a PML side the wall stays sound hard. The '
                             'later held value wins shared nodes.'),
     FeatureType('impedance', 'Impedance', 'boundary_condition', 'boundary', params=_IMPEDANCE_PARAMS,
-                apply=_make_boundary_apply('impedance'), grids=_GRIDS,
+                apply=_make_boundary_apply('impedance'), validate=validate_impedance, grids=_GRIDS,
                 summary='A boundary that absorbs part of the sound, given by its acoustic impedance; empty absorbs a '
                         'wave arriving straight on completely.',
                 description='Robin condition n_out . grad p / rho = -j omega p / Z on the total field.'),

@@ -13,9 +13,13 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import array_module_of, to_host
+from ...core.model_check import STRICT
 from .materials import SHEAR_COUPLING_ARRAYS, STIFFNESS_TENSOR_ARRAYS
 
 _INDICES = {'1': 0, '2': 1, '3': 2, '6': 3}   # Voigt index -> row of the 4 x 4 (1, 2, 3, 6) block
+INDEFINITE_CONSEQUENCE = ('some strain has zero or negative energy there, so the solid may be unstable: static '
+                          'displacements can have the wrong sign or be arbitrarily large, modes with omega^2 <= 0 are '
+                          'dropped from the list, and an iterative solver may stop (a direct one factorises LDL^T)')
 _DEFINITE_TOLERANCE = 1e-9                     # smallest eigenvalue / largest |eigenvalue| of a positive definite block
 # fem.elasticity coefficient names of the in-plane operator and (axisymmetric) its hoop entries
 OPERATOR_NAMES = ('c11', 'c12', 'c22', 'c66', 'c16', 'c26')
@@ -117,25 +121,27 @@ def harmonic_stiffness_pair(stiffness, shear, bulk, loss, frequency_elements, de
     return ElementStiffness(storage_values, *flags), ElementStiffness(loss_values, *flags)
 
 
-def check_plane_stiffness(stiffness, label, axisymmetric, plane_strain, condition):
+def check_plane_stiffness(stiffness, label, axisymmetric, plane_strain, condition, model_check=STRICT):
     """ValueError for c_ij entries the 2D formulation cannot take (both mesh kinds): c16 / c26 / c36 in an axisymmetric
-    solid, and a block it reads that is not positive definite (axisymmetric: rr, zz, hoop and rz shear; planar
-    plane_strain: the in-plane 126 block; any other planar `condition` (plane stress, generalized plane strain): 1236
-    with the zz row). label: () -> the physics' name."""
+    solid, and (model_check.refuse) a block it reads that is not positive definite (axisymmetric: rr, zz,
+    hoop and rz shear; planar plane_strain: the in-plane 126 block; any other planar `condition` (plane stress,
+    generalized plane strain): 1236 with the zz row). label: () -> the physics' name."""
     if axisymmetric:
         if stiffness.monoclinic:
             raise ValueError(f'{label()}: an axisymmetric solid takes orthotropic c_ij only (c16 = c26 = c36 = 0): the '
                              'hoop terms have no shear coupling')
-        check_positive_definite(stiffness, '1236', label, 'axisymmetric: rr, zz, hoop and rz shear')
+        check_positive_definite(stiffness, '1236', label, 'axisymmetric: rr, zz, hoop and rz shear', model_check)
     elif plane_strain:
-        check_positive_definite(stiffness, '126', label, 'plane strain: in-plane block')
+        check_positive_definite(stiffness, '126', label, 'plane strain: in-plane block', model_check)
     else:
-        check_positive_definite(stiffness, '1236', label, f'{condition}: with the zz row')
+        check_positive_definite(stiffness, '1236', label, f'{condition}: with the zz row', model_check,
+                                positive_rows='3')   # plane stress divides by c33
 
 
-def check_positive_definite(stiffness, rows, label, what):
-    """ValueError when the symmetric block of Voigt `rows` (e.g. '1236') is not positive definite in a solid cell of an
-    anisotropic ElementStiffness (isotropic cells are, by the poisson_ratio check); label: () -> the physics' name."""
+def check_positive_definite(stiffness, rows, label, what, model_check=STRICT, positive_rows=''):
+    """model_check.refuse when the symmetric block of Voigt `rows` (e.g. '1236') is not positive definite in a solid
+    cell of an anisotropic ElementStiffness (isotropic cells are, by the poisson_ratio check); ValueError at any
+    level for a c_II < 0 (positive_rows: or 0); label: () -> the physics' name."""
     if not stiffness.anisotropic:
         return
     solid = np.asarray(to_host(stiffness.solid), dtype=bool)
@@ -147,14 +153,20 @@ def check_positive_definite(stiffness, rows, label, what):
         for b in range(a, size):
             block[:, a, b] = np.asarray(to_host(stiffness.entry(row, rows[b])), dtype=np.float64)[solid]
             block[:, b, a] = block[:, a, b]
+    for index, row in enumerate(rows):   # the diagonal scalings of the solvers take square roots of these
+        if np.any(block[:, index, index] < 0.0) or (row in positive_rows and np.any(block[:, index, index] == 0.0)):
+            bound = '> 0' if row in positive_rows else '>= 0'
+            raise ValueError(f'{label()}: c{row}{row} must be {bound} in every solid cell ({what}), got '
+                             f'down to {float(block[:, index, index].min()):g} Pa')
     eigenvalues = np.linalg.eigvalsh(block)
     scale = np.max(np.abs(eigenvalues), axis=1)
     indefinite = eigenvalues[:, 0] <= _DEFINITE_TOLERANCE * scale
     if indefinite.any():
         names = ', '.join(f'c{row}{column}' for a, row in enumerate(rows) for column in rows[a:])
-        raise ValueError(f'{label()}: {int(np.count_nonzero(indefinite))} solid cell(s) have a stiffness that is not '
-                         f'positive definite ({what}: the symmetric block of {names}); check the c_ij entries (a '
-                         'crystal entry is positive definite, a hand-written set may not be)')
+        model_check.refuse(f'{label()}: {int(np.count_nonzero(indefinite))} solid cell(s) have a stiffness that is not '
+                           f'positive definite ({what}: the symmetric block of {names}); check the c_ij entries (a '
+                           'crystal entry is positive definite, a hand-written set may not be)',
+                           INDEFINITE_CONSEQUENCE, key=(label(), 'c_ij'))
 
 
 def operator_coefficients(stiffness, plane_stress):

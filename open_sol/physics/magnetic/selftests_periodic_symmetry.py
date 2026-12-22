@@ -211,6 +211,17 @@ def _raises(checks, name, function, fragment):
     checks.add(name, False, 'nothing raised')
 
 
+def _overridable(checks, name, build, fragment):
+    """_raises of build(ModelCheck()) as '<name>_refused', and that build(check) with an overriding check passes with
+    one report holding `fragment`; returns what the overridden build returns."""
+    from ...core.model_check import ModelCheck
+    _raises(checks, f'{name}_refused', lambda: build(ModelCheck()), fragment)
+    reports = []
+    built = build(ModelCheck('warning', reports.append))
+    checks.add(f'{name}_overridden', len(reports) == 1 and fragment in reports[0], reports)
+    return built
+
+
 # ---- the 4-pole machine ----
 def _machine(centroids, variant):
     """(float32 material arrays, {coil: (mask, sign)}) of one pole in the quarter: rotor iron, a radially magnetised

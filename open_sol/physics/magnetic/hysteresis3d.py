@@ -11,6 +11,7 @@ dH / dB (six pair entries), its eigenvalues floored at the same value. Host only
 import numpy as np
 
 from ...core.constants import MU0
+from ...core.model_check import STRICT
 from .hysteresis import JilesAtherton
 from .solver_transient_fem import MIN_TANGENT_FRACTION
 from .vector_hysteresis import VectorJilesAtherton
@@ -22,10 +23,11 @@ _PAIR_ROWS, _PAIR_COLUMNS = (0, 1, 2, 0, 0, 1), (0, 1, 2, 1, 2, 2)   # fem.assem
 class HysteresisPoints3D:
     """JA rows of the hysteretic window elements `elements` (window positions, ascending): parameters (ms, a, k, c,
     alpha) per element, points = 1 (degree 1) or the Newton rule's point count (degree 2), model 'component' or 'vector'
-    (HYSTERESIS_MODELS). evaluate() collects the trial pieces of one pass over the elements (begin() clears them),
-    commit() accepts them as the new state."""
+    (HYSTERESIS_MODELS), check: the ModelCheck of the parameter rule (hysteresis.JilesAtherton).
+    evaluate() collects the trial pieces of one pass over the elements (begin() clears them), commit() accepts them as
+    the new state."""
 
-    def __init__(self, elements, parameters, points, label, model='component'):
+    def __init__(self, elements, parameters, points, label, model='component', check=STRICT):
         if model not in HYSTERESIS_MODELS:
             raise ValueError(f"{label}: hysteresis model must be one of {', '.join(HYSTERESIS_MODELS)}, got {model!r}")
         self.kind = model
@@ -35,7 +37,7 @@ class HysteresisPoints3D:
             raise ValueError(f'{label}: needs points >= 1, got {points}')
         law = JilesAtherton if model == 'component' else VectorJilesAtherton
         self.model = law(*(np.repeat(np.asarray(value, dtype=np.float64), self.points)
-                                     for value in parameters), label=label, components=3)
+                                     for value in parameters), label=label, components=3, check=check)
         self._pending = []
         self._first_pass = False
         self._tangents = True

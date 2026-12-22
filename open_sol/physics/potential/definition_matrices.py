@@ -8,6 +8,7 @@ import numpy as np
 
 from ...core.circuit_export import REFERENCE_PIN, lumped_subckt, spice_name
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, solver_items
+from ...core.model_check import model_check_of
 from ...fem.diffusion import cudss_back_end
 from ...model.definition_helpers import EXPORT_CLASH_NOTE, apply_matrix_marker, subckt_export
 from ...model.schema import FeatureType, Issue, feature_path
@@ -48,13 +49,14 @@ def matrix_tables(names, parts) -> dict:
     return merged
 
 
-def node_subckt_export(feature_name, names, *, capacitance=None, conductance=None, admittance=None, frequency=None,
-                       per_length=False, length=None, comment=None) -> dict:
+def node_subckt_export(feature_name, names, *, model_check, capacitance=None, conductance=None, admittance=None,
+                       frequency=None, per_length=False, length=None, comment=None) -> dict:
     """Result keys of a terminal network's SPICE subcircuit (core.circuit_export.lumped_subckt kind 'node': pins = the
     terminals, then 'ref' = the grounds / reference): export_file '<feature>.sub' + export_text, or export_note with
     the reason when the matrices are no passive branch network (a negative branch beyond round-off, e.g. the
-    capacitance part of a Maxwell-Wagner admittance; a nonsymmetric matrix of mixed mirror factors) or the names do
-    not fit SPICE. Matrices are whole-device totals; per_length True divides them by `length` and lets the export
+    capacitance part of a Maxwell-Wagner admittance: written as it is when model_check, the domain's
+    core.model_check.ModelCheck, overrides; a nonsymmetric matrix of mixed mirror factors) or the names do not fit
+    SPICE. Matrices are whole-device totals; per_length True divides them by `length` and lets the export
     multiply them back (the subcircuit states that length)."""
     scale = float(length) if per_length else 1.0
     matrices = {'capacitance': None if capacitance is None else np.asarray(capacitance) / scale,
@@ -62,7 +64,7 @@ def node_subckt_export(feature_name, names, *, capacitance=None, conductance=Non
                 'admittance': None if admittance is None else np.asarray(admittance) / scale}
     return subckt_export(feature_name, lambda: lumped_subckt(
         feature_name, names, kind='node', frequency=frequency, per_length=per_length,
-        length=length if per_length else None, comment=comment, **matrices))
+        length=length if per_length else None, comment=comment, model_check=model_check, **matrices))
 
 
 # ---- admittance_matrix of electric_currents_ac ----
@@ -86,7 +88,8 @@ def _admittance_result(session, solver, marker, feature_spec, options):
     comment = (f"{feature_spec.name}: Maxwell admittance of the terminals of electric_currents_ac; pin "
                f"{REFERENCE_PIN} = the grounds" + (' (DC conductance, 0 Hz)' if stationary else ''))
     result.update(node_subckt_export(
-        feature_spec.name, names, conductance=admittance.real if stationary else None,
+        feature_spec.name, names, model_check=model_check_of(solver.domain),
+        conductance=admittance.real if stationary else None,
         admittance=None if stationary else admittance, frequency=None if stationary else solver.frequency,
         per_length=planar, length=solver.thickness if planar else None, comment=comment))
     return result

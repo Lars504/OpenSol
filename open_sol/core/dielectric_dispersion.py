@@ -2,8 +2,10 @@
 complex conductivity sigma(omega) (Havriliak-Negami / Cole-Cole / Debye relaxation, Debye and Lorentz pole lists, a
 constant loss, Drude carriers) in the exp(+j omega t) convention, pure numpy, vectorised over elements.
 
-Passive media have Im eps_r <= 0 and Re sigma >= 0 for omega >= 0; the admittivity is Y = sigma(omega) + j omega eps0
-eps_r(omega), so the loss density of peak phasors is Re(Y) |E|^2 / 2 = (Re sigma + omega eps0 (-Im eps_r)) |E|^2 / 2.
+Passive media have Im eps_r <= 0 and Re sigma >= 0 for omega >= 0: a negative strength, loss or Lorentz damping is
+refused unless model_check overrides it (core.model_check; every formula holds for it, the medium has gain). The
+admittivity is Y = sigma(omega) + j omega eps0 eps_r(omega), so the loss density of peak phasors is Re(Y) |E|^2 / 2 =
+(Re sigma + omega eps0 (-Im eps_r)) |E|^2 / 2.
 
   eps_r(omega) = eps_s - j eps_loss + delta (H(omega) - 1) + sum_k delta_k (D_k(omega) - 1)
                  + sum_l delta_l (L_l(omega) - 1)
@@ -28,7 +30,10 @@ import math
 import numpy as np
 
 from .constants import EPS0
+from .model_check import STRICT
 
+ACTIVE_MEDIUM_CONSEQUENCE = ('the value is used as given: the medium can have gain, so its dielectric losses can be '
+                             'negative and resonances may not settle; losses and heat sources are unreliable')
 DEBYE_POLE_COLUMNS = (('delta_eps', '1'), ('tau', 's'))
 LORENTZ_POLE_COLUMNS = (('delta_eps', '1'), ('omega_0', 'rad/s'), ('gamma', 'rad/s'))
 
@@ -104,22 +109,27 @@ def _floats(rows, width, what, label) -> tuple:
 
 class PoleTerms:
     """Debye poles ((delta_eps, tau [s]), ...) and Lorentz poles ((delta_eps, omega_0 [rad/s], gamma [rad/s]), ...)
-    of one material as builtin float tuples: delta_eps finite >= 0, tau finite > 0, omega_0 finite > 0, gamma finite
-    >= 0 (ValueError naming `label` otherwise; an undamped Lorentz pole is infinite at its resonance)."""
+    of one material as builtin float tuples: finite, tau > 0, omega_0 > 0 (ValueError naming `label` otherwise; an
+    undamped Lorentz pole is infinite at its resonance); delta_eps < 0 or gamma < 0 goes to model_check.refuse."""
 
-    def __init__(self, debye_poles=(), lorentz_poles=(), label='dispersion poles'):
+    def __init__(self, debye_poles=(), lorentz_poles=(), label='dispersion poles', model_check=STRICT):
         self.label = label
         self.debye = _floats(debye_poles, 2, 'Debye pole', label)
         self.lorentz = _floats(lorentz_poles, 3, 'Lorentz pole', label)
         for index, (delta, tau) in enumerate(self.debye):
-            if not (math.isfinite(delta) and delta >= 0.0 and math.isfinite(tau) and tau > 0.0):
-                raise ValueError(f'{label}: Debye pole {index + 1} needs delta_eps >= 0 and tau > 0 (finite), got '
-                                 f'({delta:g}, {tau:g})')
+            text = (f'{label}: Debye pole {index + 1} needs delta_eps >= 0 and tau > 0 (finite), got ({delta:g}, '
+                    f'{tau:g})')
+            if not (math.isfinite(delta) and math.isfinite(tau) and tau > 0.0):
+                raise ValueError(text)
+            if delta < 0.0:
+                model_check.refuse(text, ACTIVE_MEDIUM_CONSEQUENCE)
         for index, (delta, omega_0, gamma) in enumerate(self.lorentz):
-            if not (math.isfinite(delta) and delta >= 0.0 and math.isfinite(omega_0) and omega_0 > 0.0
-                    and math.isfinite(gamma) and gamma >= 0.0):
-                raise ValueError(f'{label}: Lorentz pole {index + 1} needs delta_eps >= 0, omega_0 > 0 and gamma >= 0 '
-                                 f'(finite), got ({delta:g}, {omega_0:g}, {gamma:g})')
+            text = (f'{label}: Lorentz pole {index + 1} needs delta_eps >= 0, omega_0 > 0 and gamma >= 0 (finite), '
+                    f'got ({delta:g}, {omega_0:g}, {gamma:g})')
+            if not (math.isfinite(delta) and math.isfinite(omega_0) and omega_0 > 0.0 and math.isfinite(gamma)):
+                raise ValueError(text)
+            if delta < 0.0 or gamma < 0.0:
+                model_check.refuse(text, ACTIVE_MEDIUM_CONSEQUENCE)
 
     @property
     def empty(self) -> bool:
@@ -150,21 +160,26 @@ def _element_values(values, n, what, label) -> np.ndarray:
 class ElementDispersion:
     """Dispersion of n elements: per-element arrays (the solver's material arrays on the host) and the pole terms of
     material regions, checked on the `active` (n,) bool elements (ValueError naming `label`): eps_loss (n,) finite
-    >= 0 or None; relaxation (delta, tau, alpha, beta), each (n,), or None (delta finite >= 0; where delta > 0: tau
-    finite > 0, 0 <= alpha < 1, 0 < beta <= 1); drude_tau (n,) finite >= 0 or None; poles ((elements (n,) bool,
-    PoleTerms), ...), each adding to its elements. Values off the active elements are ignored (shift / factor 0 / 1
-    there). The evaluation per frequency touches only the elements a term covers."""
+    >= 0 or None; relaxation (delta, tau, alpha, beta), each (n,), or None (delta finite >= 0; where delta != 0: tau
+    finite > 0, 0 <= alpha < 1, 0 < beta <= 1); a negative eps_loss or delta goes to model_check.refuse;
+    drude_tau (n,) finite >= 0 or None; poles ((elements (n,) bool, PoleTerms), ...), each adding to its elements.
+    Values off the active elements are ignored (shift / factor 0 / 1 there). The evaluation per frequency touches only
+    the elements a term covers."""
 
     def __init__(self, active, *, eps_loss=None, relaxation=None, drude_tau=None, poles=(),
-                 label='dielectric dispersion'):
+                 label='dielectric dispersion', model_check=STRICT):
         self.label = label
         self.active = np.asarray(active, dtype=bool).reshape(-1)
         n = self.n = self.active.size
         self.eps_loss = None
         if eps_loss is not None:
             loss = _element_values(eps_loss, n, 'the dielectric loss', label)
-            if not (np.isfinite(loss[self.active]).all() and (loss[self.active] >= 0.0).all()):
-                raise ValueError(f'{label}: the dielectric loss (imaginary permittivity) must be finite and >= 0')
+            text = f'{label}: the dielectric loss (imaginary permittivity) must be finite and >= 0'
+            if not np.isfinite(loss[self.active]).all():
+                raise ValueError(text)
+            if not (loss[self.active] >= 0.0).all():
+                model_check.refuse(f'{text} (smallest {float(loss[self.active].min()):g})', ACTIVE_MEDIUM_CONSEQUENCE,
+                                   key=text)
             self.eps_loss = np.where(self.active, loss, 0.0)
         self.relaxation = None
         self._relaxing = np.zeros(0, dtype=np.int64)
@@ -172,13 +187,17 @@ class ElementDispersion:
             delta, tau, alpha, beta = (_element_values(values, n, what, label) for values, what in
                                        zip(relaxation, ('relaxation delta_eps', 'relaxation tau', 'relaxation alpha',
                                                         'relaxation beta')))
-            if not (np.isfinite(delta[self.active]).all() and (delta[self.active] >= 0.0).all()):
-                raise ValueError(f'{label}: the relaxation strength delta_eps must be finite and >= 0')
-            relaxing = np.flatnonzero(self.active & (delta > 0.0))
+            text = f'{label}: the relaxation strength delta_eps must be finite and >= 0'
+            if not np.isfinite(delta[self.active]).all():
+                raise ValueError(text)
+            if not (delta[self.active] >= 0.0).all():
+                model_check.refuse(f'{text} (smallest {float(delta[self.active].min()):g})', ACTIVE_MEDIUM_CONSEQUENCE,
+                                   key=text)
+            relaxing = np.flatnonzero(self.active & (delta != 0.0))
             tau_r, alpha_r, beta_r = tau[relaxing], alpha[relaxing], beta[relaxing]
             if not (np.isfinite(tau_r).all() and (tau_r > 0.0).all()):
                 raise ValueError(f'{label}: the relaxation time tau must be finite and > 0 wherever the relaxation '
-                                 f'strength delta_eps > 0 (smallest {float(np.nanmin(tau_r)):g} s)')
+                                 f'strength delta_eps is not 0 (smallest {float(np.nanmin(tau_r)):g} s)')
             if not ((alpha_r >= 0.0) & (alpha_r < 1.0)).all():
                 raise ValueError(f'{label}: the relaxation broadening alpha must lie in [0, 1) (Cole-Cole / '
                                  'Havriliak-Negami; 0 = Debye)')
@@ -249,4 +268,4 @@ class ElementDispersion:
         if fractional.size:
             raise ValueError(f'{self.label}: {fractional.size} elements relax with alpha != 0 or beta != 1 '
                              '(Cole-Cole / Havriliak-Negami): no Debye pole form')
-        return delta, np.where(delta > 0.0, tau, 0.0)
+        return delta, np.where(delta != 0.0, tau, 0.0)

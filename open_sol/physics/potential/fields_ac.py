@@ -26,6 +26,15 @@ OPTIONAL_DISPERSION_SCHEMA = {name: (_DISPERSION_DEFAULTS[name], RELAXATION_ARRA
                                      else (name,)) for name in DISPERSION_ARRAYS}
 POLE_TABLE_PROPERTIES = ('debye_poles', 'lorentz_poles')
 DISPERSION_PROPERTY_NAMES = (*DISPERSION_ARRAYS, *POLE_TABLE_PROPERTIES)
+# the time domain takes no active medium (definition_ac validation, dispersion_transient.transient_poles)
+ACTIVE_POLE_TEXT = (
+    'a negative dispersion strength or Lorentz damping gives energy to the field, so a transient can grow without '
+    'bound: electric_currents_transient refuses it (no override); electric_currents_ac can run it')
+# of a run overriding the check eps_inf = eps_dc - sum delta_eps > 0 (core.model_check; electric_currents_ac only)
+NEGATIVE_EPS_INF_CONSEQUENCE = (
+    'the phasor solve takes the formula as it stands; well above the relaxation frequencies Re eps is negative there, '
+    'which no passive insulator has: potentials, currents and forces at those frequencies are unreliable and '
+    'electric_energy is no stored energy')
 AC_OPERATOR_ARRAYS = OPERATOR_ARRAYS | frozenset(DISPERSION_ARRAYS)   # the AC / transient operators read these too
 # voltage: held at its phasor; current: a floating equipotential carrying a given current; floating: one with net
 # current 0 (unknown potential, reported); circuit: current set by an external circuit

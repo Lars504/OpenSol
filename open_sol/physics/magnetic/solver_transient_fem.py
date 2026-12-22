@@ -97,9 +97,11 @@ from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.constants import DTYPE, MU0, TRIANGLE_MESH
 from ...core.damped_iteration import DampingSettings
 from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
-from ...core.sub_steps import FieldNotConverged, SubStepLoop, controller_at, start_controller
+from ...core.sub_steps import (FieldNotConverged, SubStepLoop, check_step_control, check_time_tolerance, controller_at,
+                               start_controller)
 from ...core.time_stepping import BDF_SCHEMES, StepController, bdf_coefficients
 from ...fem.assembly import assemble_edge_load, blocks_csr, element_basis_integrals, scatter_local
 from ...fem.diffusion import window_face_edges
@@ -118,11 +120,13 @@ from .displacement import (absolute_permittivity, acceleration, displacement_loa
                            out_of_plane_permittivity, permittivity_columns, rate_history)
 from .foster_series import FIT_TOLERANCE, FosterSeries, check_band
 from .homogenization import WINDINGS, litz_conductivity, litz_winding
+from .h_common import check_conducting
 from .hysteresis import JA_PARAMETERS, JilesAtherton
 from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays,
                          magnetize_ja)
 from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMITTIVITY_ARRAYS,
-                        REMANENCE_ARRAYS, SATURATION_ARRAY, TRANSIENT_OPERATOR_ARRAYS)
+                        REMANENCE_ARRAYS, SATURATION_ARRAY, TRANSIENT_OPERATOR_ARRAYS, check_vacuum_layer,
+                        check_vacuum_winding)
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .motion2d import (bind_region, motion_terms, moving_conductor_2d, part_forces, record_outputs,
                        region_scalars, still_parts)
@@ -160,6 +164,9 @@ LINEAR, SATURATION_CURVE, HYSTERETIC = -2, -1, -3   # curve index of an element 
 MAGNET = -4                     # curve index of a nonlinear magnet (magnet_law.MagnetLaw)
 DISPERSIVE = -5                 # curve index of a laminated core / litz winding element (transient_homogenization)
 DEFAULT_TIME_TOLERANCE = 1e-3   # = physics.circuit_feature.DEFAULT_TIME_TOLERANCE (adaptive steps)
+FIXED_REMANENCE = (   # consequence of an overridden remanence on a moving conductor (2D and 3D)
+    'B_r stays fixed in space while the conductor moves through it: right only where the motion leaves the B_r pattern '
+    'unchanged (an axially magnetised disc turning about its axis, a long bar sliding along itself)')
 _FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), 'y_hi': (0.0, 1.0)}
 # cumulative energies [J] of the bookkeeping (scalars x the window mirror factor; energy_balance_error from them)
@@ -394,15 +401,13 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         if hysteresis_model not in HYSTERESIS_MODELS:
             raise ValueError(f'{self.type_label}: hysteresis_model must be one of {HYSTERESIS_MODELS}, got '
                              f'{hysteresis_model!r}')
-        if not 0.0 < time_tolerance <= 0.1:
-            raise ValueError(f'{self.type_label}: time_tolerance must be in (0, 0.1], got {time_tolerance}')
         self.time_step = float(time_step)
         # built for the periodic_steady_state study only: the harmonic balance takes the exact per-harmonic laws, so
         # no time-domain series is built (litz proximity fit and skin ladder, impedance-boundary fit: their build
         # errors and fit warnings would be spurious) and step raises
         self.periodic_study = bool(periodic_study)
         self.adaptive_time_step = bool(adaptive_time_step)
-        self.time_tolerance = float(time_tolerance)
+        self.time_tolerance = check_time_tolerance(self.type_label, time_tolerance)
         self.thickness = float(thickness)
         self.axisymmetric = bool(axisymmetric)
         self.depth = 2.0 * math.pi if self.axisymmetric else self.thickness   # totals per depth unit x depth
@@ -596,18 +601,16 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
 
     def finalize(self) -> None:
         """Materials, held dofs and coil data now (bad inputs fail before the first step); a circuit coil no
-        external circuit names is an error, and so are adaptive steps without an external circuit (their error is
-        the circuit's and its coil flux linkages'). finalize_warnings: litz proximity models whose error over their
-        band exceeds FIT_TOLERANCE."""
+        external circuit names is an error; adaptive steps without an external circuit (their error is the circuit's
+        and its coil flux linkages') warn and are fixed steps (check_step_control). finalize_warnings: litz proximity
+        models whose error over their band exceeds FIT_TOLERANCE."""
         unbound = [coil.name for coil in self.coils
                    if coil.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(coil))]
         if unbound:
             raise ValueError(f"{self._label()}: coil(s) {', '.join(unbound)} have drive 'circuit' but no "
                              'external_circuit feature names them')
-        if self.adaptive_time_step and self.circuit is None:
-            raise ValueError(f'{self._label()}: adaptive_time_step needs an external circuit (the step error is '
-                             "measured on the circuit and its coils' flux linkages); without one every step is "
-                             'time_step')
+        if not self.periodic_study:   # (no time steps there)
+            check_step_control(self, needs_circuit=True)
         self._build_linear()
         self.finalize_warnings = [
             f"{self._label()}: litz coil '{coil.name}': the {'low-order' if not coil.proximity_poles else 'fitted'} "
@@ -1249,7 +1252,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                              f'({mesh.n_elements})')
         self._infinite = infinite_element_map(mesh.points, mesh.triangles, self.window, layer & self.window, kind,
                                               center, pole_distance=float(pole_distance),
-                                              axisymmetric=self.axisymmetric, label=f'{label} infinite elements')
+                                              axisymmetric=self.axisymmetric, label=f'{label} infinite elements',
+                                              model_check=model_check_of(self.domain))
         self._set_active(self._solved_elements())
         self._linear_dirty = True
         return self._infinite
@@ -1742,8 +1746,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         label = f'{self._label()} Jiles-Atherton'
         if self.hysteresis_model == 'vector':
             from .vector_hysteresis import VectorJilesAtherton   # lazy: only the vector model needs it
-            return VectorJilesAtherton(*parameters, label=label, components=2)
-        return JilesAtherton(*parameters, label=label)
+            return VectorJilesAtherton(*parameters, label=label, components=2, check=model_check_of(self.domain))
+        return JilesAtherton(*parameters, label=label, check=model_check_of(self.domain))
 
     def _set_materials(self, names) -> np.ndarray:
         """Reluctivities, remanence, curve index (LINEAR, SATURATION_CURVE, a bh_curve index, HYSTERETIC) and the
@@ -1902,8 +1906,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
     def _bind_dispersive(self, mu, sigma, curve_index) -> None:
         """The laminated cores and litz windings (transient_homogenization; curve index DISPERSIVE): their series from
         the elements' linear isotropic mu_dc and sigma_dc (laminations: sigma_dc > 0, mu_normal static on the normal
-        component; litz: mu_dc 1, uniform sigma_dc > 0, the fill from turns x strands in the drawn area), the
-        DispersiveRegions (a rebuild keeps their branch states: DispersiveRegion.adopt) and the litz skin ladders.
+        component; litz: taken as mu_dc 1 (materials.check_vacuum_winding), uniform sigma_dc > 0, the
+        fill from turns x strands in the drawn area), the DispersiveRegions (a rebuild keeps their branch states:
+        DispersiveRegion.adopt) and the litz skin ladders.
         Refuses (ValueError) elements with another law (saturation, bh_curve, ja_ms, magnet_coercivity), laminations
         in the moving band, an impedance conductor, a coil, a solid conductor, a superconductor or another
         lamination, litz windings beside a lamination."""
@@ -1956,12 +1961,11 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             if (coil.winding & self._laminated).any():
                 raise ValueError(f'{label}: {what} overlaps a laminated core')
             positions = positions_of(coil.winding, what)
-            if (np.abs(mu[positions] - 1.0) > 1e-6).any():
-                raise ValueError(f'{label}: {what}: the winding cross-section must be non-magnetic (mu_dc = 1): the '
-                                 'strands sit in vacuum in the proximity model')
-            conductivity = litz_conductivity(sigma[positions], f'{label}: {what}')
+            check_vacuum_winding(mu[positions], f'{label}: {what}', model_check_of(self.domain))
+            conductivity = litz_conductivity(sigma[positions], f'{label}: {what}', model_check_of(self.domain))
             fill, radius = litz_winding(coil.name, 'stranded', 'litz', coil.turns, coil.strands, coil.strand_diameter,
-                                        coil.fill_factor, float(self._section[positions].sum()))
+                                        coil.fill_factor, float(self._section[positions].sum()),
+                                        model_check_of(self.domain))
             coil.litz_fill, coil.strand_radius, coil.strand_conductivity = fill, radius, conductivity
             if self.periodic_study:   # the exact per-harmonic laws only: the series' dc value 1, no branch, no ladder
                 series = FosterSeries(1.0, 0.0, np.zeros(0), np.zeros(0))
@@ -1976,7 +1980,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                 continue
             # a rebuild during a run keeps the ladder's states
             coil.skin = adopted_skin_ladder(coil.skin, conductivity, radius, fill, coil.litz_band[1],
-                                            f"{label} litz coil '{coil.name}' skin ladder", bool(self.n_steps))
+                                            f"{label} litz coil '{coil.name}' skin ladder", bool(self.n_steps),
+                                            model_check_of(self.domain))
 
     def _dispersive_region(self, name, kind, positions, series, components, static, previous) -> DispersiveRegion:
         """A DispersiveRegion over the FEM elements at `positions` with its curl Gram blocks int Q_c^T Q_c dV; the
@@ -2026,7 +2031,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
     def _bind_superconductors(self, winding) -> None:
         """The superconducting FEM elements and their degree-4 rule (weights x r axisymmetric, per depth); each
         feature off the windings, the solid conductors, the band and the other superconductors, with sigma_dc = 0
-        (J(E) replaces sigma E there)."""
+        (J(E) replaces sigma E there; overridden, sigma E adds to it)."""
         self._sc = None
         if not self.superconductors:
             return
@@ -2046,8 +2051,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             taken |= mask
             region.positions = np.searchsorted(self.elements, np.flatnonzero(mask))
             if (self._sigma_eddy[region.positions] > 0.0).any():
-                raise ValueError(f'{self._label()}: {label} has elements with sigma_dc > 0: the power law J(E) '
-                                 'replaces sigma E there (set sigma_dc 0 in its material)')
+                model_check_of(self.domain).refuse(
+                    f'{self._label()}: {label} has elements with sigma_dc > 0: the power law J(E) replaces sigma E '
+                    'there (set sigma_dc 0 in its material)',
+                    'sigma_dc conducts in parallel with the power law, J = J(E) + sigma E, as a stabiliser mixed '
+                    f'evenly into the superconductor; {region.name}_loss and its energy count the power-law part only, '
+                    'the eddy loss both')
         positions = np.flatnonzero(taken[self.elements])
         rule = triangle_rule(SUPERCONDUCTOR_RULE_DEGREE)
         geometry = element_geometry(self.dofs.mesh, self.elements[positions], rule.points, self.dofs.geometry_order)
@@ -2103,8 +2112,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             return mask
 
         stateful = element_mask((self._curve_index == HYSTERETIC) | (self._curve_index == MAGNET))
-        if self._linear_remanence is not None:
-            stateful |= element_mask(self._linear_remanence.any(axis=1))
+        remanent = (np.zeros(count, dtype=bool) if self._linear_remanence is None
+                    else element_mask(self._linear_remanence.any(axis=1)))
         sheets = [np.concatenate([item.edges, getattr(item, 'outer_edges', np.zeros(0, dtype=np.int64))])
                   for item in self._layers]
         beside_layers = np.zeros(count, dtype=bool)
@@ -2112,14 +2121,17 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             owners = mesh.edge_elements[np.concatenate(sheets).astype(np.int64)].astype(np.int64)
             beside_layers[owners[owners >= 0]] = True
         claims = [('a coil winding', winding), ('a laminated core', self._laminated),
-                  ('a Jiles-Atherton, nonlinear-magnet or remanent element (its state or B_r would have to move with '
-                   'it)', stateful),
+                  ('a Jiles-Atherton or nonlinear-magnet element (its state would have to move with it)', stateful),
                   ('a thin layer, thin gap or impedance boundary (keep them off moving conductors)', beside_layers)]
         claims += [(f"solid conductor '{conductor.name}' (drive it as a moving region instead: not built)",
                     conductor.mask) for conductor in self.conductors]
         claims += [(f"superconductor '{region.name}'", region.mask) for region in self.superconductors]
         taken = np.zeros(count, dtype=bool)
         for region in self.moving:
+            if (region.mask & remanent).any():
+                model_check_of(self.domain).refuse(
+                    f"{label}: moving conductor '{region.name}' overlaps a remanent element (its B_r would have to "
+                    'move with it)', FIXED_REMANENCE)
             bind_region(region, self.domain, solved, sigma, permeability, tensor,
                         claims + [('another moving conductor', taken)], self.mirror_faces, label,
                         self._motion_warnings)
@@ -2211,8 +2223,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         the coil windings and laminated cores, like sigma_eddy), its mass blocks and CSR M_eps (displacement module
         header: the step matrix gains (c0 / dt)^2 M_eps). Refuses (ValueError) solid conductors (the rate state has no
         g v part), moving conductors and a moving band (the motion terms and the band annulus carry no rate state),
-        the periodic_steady_state study (the harmonic balance takes no displacement term) and eps_dc != 1 in an
-        infinite-element layer or beyond it (quasi-static empty space: no displacement current there);
+        the periodic_steady_state study (the harmonic balance takes no displacement term) and, overridable, eps_dc !=
+        1 in an infinite-element layer or beyond it (quasi-static empty space: no displacement current there);
         NotImplementedError for eps_dc_xx != eps_dc_yy. Thin layers' sheets carry none."""
         self._permittivity = self._permittivity_blocks = self._permittivity_mass = None
         if not self.displacement:
@@ -2234,8 +2246,11 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                                                      dtype=np.float64).reshape(-1), 1.0), label)
         eps = np.ones(window.size) if values is None else out_of_plane_permittivity(values, label)
         if (eps[self._layer_mask()] != 1.0).any():
-            raise ValueError(f'{label}: eps_dc is not 1 in the infinite-element layer or beyond it: the layer '
-                             'represents quasi-static empty space; keep dielectrics inside it')
+            model_check_of(self.domain).refuse(
+                f'{label}: eps_dc is not 1 in the infinite-element layer or beyond it: the layer represents '
+                'quasi-static empty space; keep dielectrics inside it',
+                'eps_dc is ignored there: the exterior carries no displacement current at all, and its electric energy '
+                'is missing')
         self._permittivity = absolute_permittivity(np.where((winding | self._laminated)[self.elements], 0.0,
                                                             eps[self.elements]))
         self._permittivity_blocks = self._scalar_mass_blocks(self._permittivity)
@@ -2549,9 +2564,10 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._core_time = TimeDomainCoreLoss(core, items)
 
     def _bind_infinite(self, winding, names) -> None:
-        """The infinite-element layer of the build: refuses (ValueError) anything but source-free linear air in it
-        (mu_dc 1, no remanence, saturation, Jiles-Atherton, magnet law or bh_curve) and in it or beyond it (sigma_dc,
-        a coil, solid conductor, superconductor, laminated core, core_loss region or bh_loop point; a moving band
+        """The infinite-element layer of the build: refuses anything but source-free linear air in it (mu_dc:
+        materials.check_vacuum_layer, taken as 1; no remanence, saturation, Jiles-Atherton, magnet law or bh_curve)
+        and in it or beyond it (sigma_dc: overridable, ignored then; a coil, solid conductor, superconductor, laminated
+        core, core_loss region or bh_loop point; a moving band
         touching it, and one beside an external field: the applied load of the modelled region would miss the band
         annulus); then its element blocks, the operator's block rows and the layer CSR. The lift and the applied load
         of an external field follow in _bind_held."""
@@ -2569,12 +2585,13 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         def material(name, where):
             return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)[where]
         if (material('sigma_dc_xx', beyond) != 0.0).any():
-            raise ValueError(f'{label} or the elements beyond it have sigma_dc != 0: it represents empty space (no '
-                             'eddy current there); keep conductors inside it')
+            model_check_of(self.domain).refuse(
+                f'{label} or the elements beyond it have sigma_dc != 0: it represents empty space (no eddy current '
+                'there); keep conductors inside it',
+                'sigma_dc is ignored there: the eddy currents of the layer and beyond it, their losses and their '
+                'shielding of the field are missing')
         mu = np.stack([material('mu_dc_xx', layer), material('mu_dc_yy', layer)])
-        if not np.allclose(mu, 1.0, rtol=0.0, atol=1e-9):
-            raise ValueError(f'{label} must be vacuum / air (mu_dc = 1): it represents the unbounded exterior; put '
-                             'magnetic materials inside it')
+        check_vacuum_layer(mu, self._label(), model_check_of(self.domain))
         for name in ('ja_ms', SATURATION_ARRAY, MAGNET_COERCIVITY, *REMANENCE_ARRAYS):
             if name in names and (material(name, layer) != 0.0).any():
                 raise ValueError(f'{label} has {name} != 0: the layer is linear air; keep magnets, hysteretic and '
@@ -2645,8 +2662,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
 
     def _bind_conductors(self, winding) -> None:
         """Coupling vectors int sigma g phi dV and conductances int sigma g^2 dV (per depth; g = 1 planar, 1 / r
-        axisymmetric) of the solid conductors; each must lie on FEM elements with sigma_dc > 0, off the windings, the
-        band, the other conductors and (axisymmetric) the axis. The current-driven ones get the border rows."""
+        axisymmetric) of the solid conductors; each must lie on FEM elements (sigma_dc > 0 in some; a warning when not
+        in all: the others carry no current), off the windings, the band, the other conductors and (axisymmetric) the
+        axis. The current-driven ones get the border rows."""
         claimed = winding.copy()
         self._element_drive = np.zeros(self.elements.size)
         points = self.dofs.dof_points()
@@ -2660,9 +2678,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             claimed |= conductor.mask
             positions = conductor.mask[self.elements]
             sigma = self._sigma_eddy[positions]
-            if not (sigma > 0.0).all():
-                raise ValueError(f'{self._label()}: {label} has {int((sigma <= 0.0).sum())} elements without '
-                                 'sigma_dc > 0 (its conductance would vanish there)')
+            check_conducting(self, f'{self._label()}: {label}', sigma > 0.0, 'sigma_dc > 0',
+                             'they carry no current; the conductance, current and loss are those of the others')
             if self.axisymmetric and (points[self._local_dofs[positions], 0] <= tolerance).any():
                 raise ValueError(f'{self._label()}: {label} touches the axis r = 0, where its drive V / (2 pi r) '
                                  'diverges: keep it off the axis')
@@ -2673,26 +2690,31 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._bordered = [conductor for conductor in self.conductors if conductor.drive == 'current']
 
     def _bind_band(self, winding, names) -> None:
-        """Check the band (air: mu_dc 1, no sigma_dc, no hysteresis, saturation or remanence, no coil, loop or A_z
-        probe in it; its two circles mesh lines; every FEM element inside the inner circle (rotor) or outside the
-        outer one (stator)) and bind its circle dofs."""
+        """Check the band (air: mu_dc 1 and no sigma_dc, overridable; no hysteresis, saturation or remanence, no coil,
+        loop or A_z probe in it; its two circles mesh lines; every FEM element inside the inner circle (rotor)
+        or outside the outer one (stator)) and bind its circle dofs."""
         band = self.band
         label = f"moving band '{band.name}'"
         inside = np.flatnonzero(self._band_elements)
 
         def full(name):
             return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)[inside]
-        air = ((np.abs(full('mu_dc_xx') - 1.0) <= 1e-6) & (np.abs(full('mu_dc_yy') - 1.0) <= 1e-6)
-               & (full('sigma_dc_xx') == 0.0))
+        air = np.ones(inside.size, dtype=bool)
         for name in ('ja_ms', SATURATION_ARRAY, *REMANENCE_ARRAYS):
             if name in names:
                 air &= full(name) == 0.0
         for mask, _ in self._bh_curves:
             air &= ~mask[inside]
         if not air.all():
-            raise ValueError(f'{label}: the band annulus must be air (mu_dc 1, no sigma_dc, no Jiles-Atherton, no '
-                             'saturation, no remanence); '
+            raise ValueError(f'{label}: the band annulus must be air (no Jiles-Atherton, no saturation, no remanence); '
                              f'{int((~air).sum())} of its elements are not')
+        medium = ~((np.abs(full('mu_dc_xx') - 1.0) <= 1e-6) & (np.abs(full('mu_dc_yy') - 1.0) <= 1e-6)
+                   & (full('sigma_dc_xx') == 0.0))
+        if medium.any():
+            model_check_of(self.domain).refuse(
+                f'{label}: the band annulus must be air (mu_dc 1, no sigma_dc); {int(medium.sum())} of its elements '
+                'are not', 'mu_dc and sigma_dc of the annulus are ignored: its field and the torque are those of an '
+                'air gap, without eddy currents or losses there')
         if (winding & self._band_elements).any():
             raise ValueError(f'{label}: a coil lies in the band annulus')
         if any(not self.active[loop.element] for loop in self.bh_loops) or any(
@@ -2715,7 +2737,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             raise ValueError(f'{label}: {int((~(rotor | stator)).sum())} elements straddle the band circles')
         inner, outer = shared[on_inner], shared[on_outer]
         band.bind(inner, points[inner], outer, points[outer], self.dofs.n_dofs,
-                  self.domain.host_centroids(clamp_to_physical=False)[inside])
+                  self.domain.host_centroids(clamp_to_physical=False)[inside],
+                  check=model_check_of(self.domain))
         ties = self._periodic_ties
         for start, end in band.sector_ends:   # each arc's end node is the tied image of its start node
             position = np.searchsorted(ties.tied, [start, end])

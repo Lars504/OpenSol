@@ -6,6 +6,7 @@ import math
 from ...core.constants import FACES, TENSOR_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, window_cell_count
 from ...core.mirror import feature_mirror_faces, mirror_faces
+from ...core.model_check import ERROR
 from ...core.monitors import probe_result
 from ...core.solve_method import MethodStep, SolveMethod
 from ...core.time_estimate import HostStream, TimeEstimate, TimeItem, explicit_step_estimate, explicit_step_label
@@ -16,7 +17,7 @@ from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, evaluates_to
 from ...solvers.explicit_kernels import stepper_precision
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                              coupling_writes, feature_path, solver_backend)
+                              coupling_writes, feature_path, model_check_level, refusal_issue, solver_backend)
 from .definition_models import (POROUS_FEATURE_2D, TURBULENCE_SETTINGS_2D, VISCOSITY_MODEL_SETTINGS_2D,
                                 model_arguments, model_issues, model_memory_items, uses_models)
 from .definition_phase import (INITIAL_PHASE_FEATURE, PHASE_FIELD_SETTINGS, phase_arguments, phase_field_issues,
@@ -28,7 +29,8 @@ from .rans3d import C_EPS1, C_EPS2, C_MU, PRODUCTION_LIMIT, SIGMA_EPS, SIGMA_K
 from .renderer import FluidRenderer
 from .selftests import HEATED_MICROCHANNEL_DESCRIPTION, HEATED_MICROCHANNEL_LABEL, heated_microchannel_spec
 from .solver import (FLUID_PROPERTY_ARRAYS, FLUID_SCHEMA, MACH_LIMIT, MACH_WARNING, MIN_TAU_OFFSET, PROBE_QUANTITIES,
-                     TAU_OFFSET_WARNING, FluidPhysics, march_steps_estimate, steady_march_steps)
+                     RELAXATION_CONSEQUENCE, TAU_OFFSET_WARNING, FluidPhysics, march_steps_estimate,
+                     steady_march_steps)
 from .solver3d import TURBULENCE_MODELS, VISCOSITY_MODELS
 from .solver_models import FluidModelPhysics
 from .solver_phase import TwoPhaseFluidPhysics
@@ -355,7 +357,7 @@ def _window_dx(mesh):
 
 
 def _wave_step_issues(vctx, fluids, path):
-    """Transient flow beside a wave physics: an EM FDTD step always fails; an elastic_waves step fails when its
+    """Transient flow beside a wave physics: an EM FDTD step always fails; an elastic_waves step is refused when its
     estimated dt gives tau+ - 1/2 = 3 nu dt / dx^2 below MIN_TAU_OFFSET in the least viscous fluid (warns below
     TAU_OFFSET_WARNING); the build's acoustic dt is this estimate or smaller."""
     if getattr(vctx.mesh, 'dt', None):
@@ -373,12 +375,14 @@ def _wave_step_issues(vctx, fluids, path):
         offset = 3.0 * min(kinematic) * dt / _window_dx(vctx.mesh) ** 2
         if offset < TAU_OFFSET_WARNING:
             fails = offset < MIN_TAU_OFFSET
-            issues.append(Issue('error' if fails else 'warning', path,
-                                f"transient laminar flow steps on the acoustic time step of '{physics.name}' (about "
-                                f'{dt:.3g} s): the least viscous fluid gets a lattice relaxation time 0.5 + '
-                                f'{offset:.3g} ({"needs" if fails else "stable only above about"} 0.5 + '
-                                f'{MIN_TAU_OFFSET if fails else TAU_OFFSET_WARNING:g}); use time_mode '
-                                "'stationary'"))
+            text = (f"transient laminar flow steps on the acoustic time step of '{physics.name}' (about {dt:.3g} s): "
+                    f'the least viscous fluid gets a lattice relaxation time 0.5 + {offset:.3g} '
+                    f'({"needs" if fails else "stable only above about"} 0.5 + '
+                    f"{MIN_TAU_OFFSET if fails else TAU_OFFSET_WARNING:g}); use time_mode 'stationary'")
+            if not fails:
+                issues.append(Issue('warning', path, text))
+            elif model_check_level(vctx.spec) == ERROR:   # overridden: the solver reports it (refuse_relaxation)
+                issues.append(refusal_issue(vctx.spec, path, text, RELAXATION_CONSEQUENCE))
     return issues
 
 
@@ -1180,9 +1184,9 @@ LAMINAR_FLOW = PhysicsType(
                 '(Papanastasiou, no rigid plug; one fluid, no closure with it); both relax each cell at its own rate '
                 '(effective_viscosity output). porous_medium: Brinkman-Darcy-Forchheimer by the Guo-Zhao model '
                 '(implicit drag, superficial velocity, diagonal permeability; no closure or viscosity model with it, '
-                'no porous cells within 2 cells of a pressure face). Not here: VOF / level set, phase change, '
-                'axisymmetric (r, z) flow (laminar_flow is planar), k-omega / SST, low-Reynolds damping, '
-                'viscoelasticity, a rotated permeability tensor.',
+                "no porous cells within 2 cells of a pressure face unless model_check is 'warning'). Not here: VOF / "
+                'level set, phase change, axisymmetric (r, z) flow (laminar_flow is planar), k-omega / SST, '
+                'low-Reynolds damping, viscoelasticity, a rotated permeability tensor.',
     settings=_SETTINGS + PHASE_FIELD_SETTINGS + TURBULENCE_SETTINGS_2D + VISCOSITY_MODEL_SETTINGS_2D,
     features=_FEATURES + (INITIAL_PHASE_FEATURE,),
     material_properties=_MATERIAL_PROPERTIES,

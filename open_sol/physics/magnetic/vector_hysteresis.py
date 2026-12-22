@@ -26,6 +26,7 @@ import numpy as np
 
 from ...core.constants import MU0
 from ...core.kernels import host_twin
+from ...core.model_check import STRICT
 from .hysteresis import (_COLD_VALUES, _PASS_OVERHEAD_VALUES, _SINH_LIMIT, _SMALL_ARGUMENT, MAX_SUBSTEP_FRACTION,
                          MAX_SUBSTEPS, JAState, JilesAtherton, langevin)
 
@@ -262,8 +263,8 @@ class VectorJilesAtherton:
     evaluate -> (H (n, c), dH / dB (n, c, c) symmetric or None, trial JAState), reversible_slope -> (n, c, c). JAState.direction
     holds the unit direction of the last B increment per row (0 before the first)."""
 
-    def __init__(self, ms, a, k, c, alpha, label='Jiles-Atherton', components=2):
-        checked = JilesAtherton(ms, a, k, c, alpha, label=label, components=components)   # the parameter rules
+    def __init__(self, ms, a, k, c, alpha, label='Jiles-Atherton', components=2, check=STRICT):
+        checked = JilesAtherton(ms, a, k, c, alpha, label=label, components=components, check=check)   # the rules
         self.label = label
         self.components = checked.components
         self.ms, self.a, self.k, self.c, self.alpha = checked.ms, checked.a, checked.k, checked.c, checked.alpha

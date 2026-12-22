@@ -4,7 +4,7 @@ cells, stepped by the heat temperature history through the coupling heat_em_phas
 and self-tests."""
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import study_duration
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 from .definition_common import _source_values, auto_mesh_issues, resolved_solved_wavelengths
 from .phase_change import (FEATURE_NAME, GST_225, GST_225_REFERENCES, MIXING_RULES, Kinetics, Optics,
                            add_phase_change_medium)
@@ -158,10 +158,18 @@ def _validate(vctx, physics_spec, feature_spec, values):
                         + f" at {values['wavelength']:.4g} m"))
     time_stepped = physics_type.steps_in_time is not None
     low = [phase for phase, eps in phases.items() if eps.real < 1.0]
-    if time_stepped and low:
-        issues.append(Issue('error', path, f"{' and '.join(low)} phase with Re eps = n^2 - k^2 < 1: the time step is "
-                                           'checked only at the build (initial state), and Re eps >= 1 keeps every '
-                                           'later mix stable; this medium needs a frequency-domain type'))
+    metallic = [phase for phase, eps in phases.items() if eps.real <= 0.0]
+    if time_stepped and metallic:
+        issues.append(Issue('error', path, f"{' and '.join(metallic)} phase with Re eps = n^2 - k^2 <= 0: the fields "
+                                           'of a time-stepped type grow without bound in it; this medium needs a '
+                                           'frequency-domain type'))
+    elif time_stepped and low:
+        issues.append(refusal_issue(
+            vctx.spec, path, f"{' and '.join(low)} phase with Re eps = n^2 - k^2 < 1: the time step is checked only at "
+            'the build (initial state), and Re eps >= 1 keeps every later mix stable; this medium needs a '
+            'frequency-domain type', 'the time step is not checked again as the crystallinity changes: a mix whose eps '
+            'falls below its limit can make the fields grow without bound, and the run stops only once they are '
+            'non-finite. A lower courant_factor (below sqrt(Re eps) of the phase) keeps it stable'))
     issues.extend(auto_mesh_issues(vctx, physics_spec, path, 'the auto mesh sizes cells from the material indices, not '
                                                               f"from n_crystalline = {values['n_crystalline']:.4g}: "
                                                               'give the selected domains a material of that index '

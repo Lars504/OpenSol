@@ -53,6 +53,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, EPS0, HBAR
+from ...core.model_check import model_check_of
 from ...model.definition_quantum import (NONLINEAR_COUPLING_COLUMNS, NONLINEAR_COUPLING_UNITS, OPTICAL_MODE_PARAM,
                                          PARTNER_MODE_PARAM, PARTNER_PHYSICS_PARAM, hz_to_rad, rad_to_hz)
 
@@ -293,7 +294,8 @@ class NonlinearModeCoupling:
 
     def evaluate(self, solver, physics_by_name):
         """Fill record.result (table) and rates from the stored fields of `solver` (the owner) and its partner in
-        physics_by_name; ValueError for missing solves / modes, an empty overlap region or anisotropic Kerr cells."""
+        physics_by_name; ValueError for missing solves / modes or an empty overlap region; the
+        domain's model_check decides on anisotropic Kerr cells."""
         notes = []
         values = self.record.values
         window = solver.mode_window
@@ -329,7 +331,8 @@ class NonlinearModeCoupling:
         if self.process in CHI2_PROCESSES:
             self._chi2(row, rates, notes, solver, partner_solver, signal, partner, idler, own, areas, flat, values)
         else:
-            self._kerr(row, rates, notes, window, signal, partner, idler, own, areas, own_columns)
+            self._kerr(row, rates, notes, window, signal, partner, idler, own, areas, own_columns,
+                       model_check_of(solver.domain))
         columns = [column for column in NONLINEAR_COUPLING_COLUMNS if column in row]
         units = [unit for column, unit in zip(NONLINEAR_COUPLING_COLUMNS, NONLINEAR_COUPLING_UNITS) if column in row]
         self.rates = rates
@@ -385,12 +388,15 @@ class NonlinearModeCoupling:
             notes.append('the chi2 overlap is 0 (the d tensor sees none of these fields, or the mode symmetries '
                          'cancel it): threshold inf')
 
-    def _kerr(self, row, rates, notes, window, signal, partner, idler, own, areas, own_columns):
+    def _kerr(self, row, rates, notes, window, signal, partner, idler, own, areas, own_columns, model_check):
         anisotropic = int(np.count_nonzero(~window.isotropic[own_columns]))
         if anisotropic:
-            raise ValueError(f'{self.label}: {anisotropic} selected cell(s) have an anisotropic permittivity '
-                             '(eps_xx != eps_yy, eps_xy or gyration_z): the isotropic Kerr tensor n0^2 n2 is '
-                             'undefined there; select isotropic cells only')
+            model_check.refuse(
+                f'{self.label}: {anisotropic} selected cell(s) have an anisotropic permittivity (eps_xx != eps_yy, '
+                'eps_xy or gyration_z): the isotropic Kerr tensor n0^2 n2 is undefined there; select isotropic cells '
+                'only', 'those cells take the isotropic tensor with n0^2 = (eps_xx + eps_yy) / 2. The Kerr rates are '
+                'off by about the relative difference of the permittivities, and more where the real chi3 is itself '
+                'anisotropic (crystals)', key=(self.label, 'anisotropic Kerr'))
         weights = window.n0_squared[own_columns] * self.n2 * areas
         scale = signal.scale(self.length)
         kerr = self_kerr(own(signal), weights, scale, self.length)

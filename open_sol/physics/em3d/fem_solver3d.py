@@ -38,6 +38,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import C0, DTYPE, TETRAHEDRON_MESH
 from ...core.iteration_log import IterationStream, active_log
+from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from ...fem.mesh3d import POOR_RADIUS_RATIO
 from ..em.materials import material_solution_state, restore_material_solution
@@ -111,6 +112,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.fem = FEMPhysics3D(domain.mesh, boundary_config, materials=self._element_materials,
                                 element_order=element_order, wavelength=wavelength, eigen_solver=eigen_solver,
                                 linear_solver=linear_solver)
+        self.fem.model_check = model_check_of(domain)
 
     @property
     def omega(self) -> float:

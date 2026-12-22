@@ -12,6 +12,7 @@ from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
 from ...core.damped_iteration import AndersonHistory
 from ...core.iteration_log import IterationStream, active_log
 from ...core.metric import CARTESIAN, window_metric
+from ...core.model_check import STRICT
 from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, HostDirectAccuracyError
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
@@ -222,6 +223,7 @@ class DriftDiffusionCore:
         self._lagged_sources = None
         self._mixing = {}                # lagged term name -> AndersonHistory of the current solve
         self.runtime_warnings = []       # append-only run warnings (DriftDiffusionPhysics.runtime_warnings)
+        self.model_check = STRICT        # core.model_check.ModelCheck (the physics hands over its domain's)
 
     def set_carrier_models(self, models) -> None:
         """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
@@ -1090,7 +1092,7 @@ class DriftDiffusionCore:
     def _schottky_equilibrium(self):
         """Hold the Schottky contact cells at the metal equilibrium of their barrier (u = -Phi_B / V_T - theta_n, n and
         p of statistics.equilibrium there; _targets, pinning and the equilibrium start are then unchanged); sets
-        schottky_cells. ValueError without band_model band_edges or for Phi_B >= E_g."""
+        schottky_cells. ValueError without band_model band_edges; Phi_B >= E_g is refused (model_check)."""
         self.schottky_cells = np.zeros(self.n_cells, dtype=bool)
         if not self.schottky_contacts:
             return
@@ -1103,8 +1105,12 @@ class DriftDiffusionCore:
         cells = np.isfinite(barrier)
         gap = -self.vt * (self.statistics.band_n + self.statistics.band_p)
         if np.any(barrier[cells] >= gap[cells]):
-            raise ValueError(f'{self.label()}: a schottky_contact barrier height must be below the band gap of its '
-                             'cells (the hole barrier is E_g - Phi_B)')
+            self.model_check.refuse(
+                f'{self.label()}: a schottky_contact barrier height must be below the band gap of its cells (the hole '
+                'barrier is E_g - Phi_B)',
+                'the metal Fermi level lies in the valence band, so the contact cells hold a hole density above N_v '
+                "(far too high with statistics 'boltzmann'), there is no hole barrier and no hole tunnelling, "
+                'and the solve may not converge')
         self.schottky_cells = cells
         u = np.where(cells, -np.where(cells, barrier, 0.0) / self.vt - self.statistics.band_n, self.u_equilibrium)
         electrons, holes, _, _ = self.statistics.equilibrium(u)

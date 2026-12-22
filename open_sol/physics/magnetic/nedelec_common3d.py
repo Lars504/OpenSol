@@ -18,6 +18,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import FACES_3D
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
 from ...fem.assembly import pattern_sum
@@ -32,7 +33,7 @@ from ...fem.nedelec_faces3d import (assemble_tangential_load, face_local_dofs, f
                                     tangential_mass_blocks)
 from ...fem.quadrature3d import tetrahedron_rule
 from .displacement import permittivity_columns
-from .materials import PERMITTIVITY_3D_ARRAYS
+from .materials import PERMITTIVITY_3D_ARRAYS, check_vacuum_layer
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .thin_layers import LAYER_BACKINGS, thin_gap_3d
 
@@ -449,7 +450,8 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         mesh = self.domain.mesh
         layer = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
         mapping = infinite_element_map(mesh.points, mesh.tets, self.window, layer, kind, center, axis=axis,
-                                       pole_distance=float(pole_distance), label=f'{self._label()} infinite elements')
+                                       pole_distance=float(pole_distance), label=f'{self._label()} infinite elements',
+                                       model_check=model_check_of(self.domain))
         # faces of the layer towards the outside elements or no element (never the inner region), of those the ones
         # on the outer surface. Window faces count only on the sides a cartesian layer stretches: a face on a mirror
         # plane (or another unstretched side) whose corners each touch some outer face (a frame corner) is no part of
@@ -524,16 +526,18 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         return np.where(first, pairs[:, 0], pairs[:, 1]).astype(np.int64)
 
     def _check_infinite_layer(self, permeability, sigma) -> None:
-        """ValueError unless the infinite-element layer is source-free air: mu_dc = 1 on every axis, no sigma_dc, coil
-        (winding or its field T), solid conductor there or beyond it, no applied-field face on it and only magnetic
-        insulation on its outer surface (held at the far field). permeability, sigma: (n_elements, 3)."""
+        """ValueError unless the infinite-element layer is source-free air: mu_dc = 1 on every axis (check_vacuum_layer:
+        a warning up to NEAR_VACUUM, beyond it overridable without an external field), no sigma_dc (final: the eddy
+        mass is assembled unmapped), coil (winding or its field T), solid conductor there or beyond it,
+        no applied-field face on it and only magnetic insulation on its outer surface (held at the far field).
+        permeability, sigma: (n_elements, 3)."""
         mapping = self._infinite
         label = self._label()
         layer = mapping.layer & self.window
         beyond = (mapping.layer | mapping.outside) & self.window
-        if not np.allclose(permeability[layer], 1.0, rtol=1e-9, atol=0.0):
-            raise ValueError(f'{label}: the infinite-element layer must be vacuum / air (mu_dc = 1): it represents '
-                             'the unbounded exterior; put magnetic materials inside it')
+        # AC keeps one applied field in _external, the transient type its waveforms in external_fields
+        applied_field = getattr(self, '_external', None) is not None or bool(getattr(self, 'external_fields', ()))
+        check_vacuum_layer(permeability[layer], label, model_check_of(self.domain), applied_field)
         if (sigma[beyond] != 0.0).any():
             raise ValueError(f'{label}: sigma_dc is non-zero in the infinite-element layer or beyond it: the layer is '
                              'non-conducting air (keep conductors inside it)')

@@ -35,6 +35,25 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   isotropic E / nu pair is not exact even then (its float32 storage shifts frequencies ~7e-9), so exact roller boxes
   use orthotropic c_ij.
 
+## Overridable refusals (`core.model_check`, root rule)
+- Values with a soft range are judged by the validation (Param `soft_min` / `soft_max`, `refusal_issue`); the solver's
+  own check of them goes through `plate_shell_dynamics.validated_check(domain)`, silent on an overridden model build
+  (already reported) and the domain's policy in a script. Refusals the validation cannot foresee use
+  `model_check_of(domain)`; give a `key` when the text holds numbers that change per step or frequency.
+- poisson_ratio (one Param, `material_params.POISSON_RATIO_PARAM`): soft up to 0.499, hard 0.99. Only plates, shells,
+  frames and beams compute beyond (`check_structure_poisson`: plane-stress constants, stable below 1); 2D / 3D solids
+  refuse at every level (`material_issues`, their own < 0.5 checks): a new reader of lambda = E nu / ((1 + nu)(1 - 2
+  nu)) needs its own check.
+- Rayleigh coefficients, hardening moduli, Mooney constants and frame springs may be negative when overridden: switches
+  test `!= 0`, never `> 0` (a lone negative value would be dropped), and an operator that can turn indefinite must not
+  be declared positive definite (`_maybe_indefinite`). Hard limits remain: 3 G + H > 0, c10 + c01 > 0, a yield stress
+  used up by softening (FloatingPointError: a step cut), creep_exponent >= 1 (below 1 the backward-Euler return does
+  not converge).
+- c_ij that are not positive definite: refused by `check_positive_definite` / `_3d`; a negative diagonal entry stays an
+  error (diagonal scalings take its root; plane stress also needs c33 > 0).
+- Beam, frame, plate, shell, nonlinear solids and dynamic FEM solids set `long_step = ONE_LONG_STEP`: their implicit
+  step takes any dt, a longer one than time_step only loses accuracy.
+
 ## Backends (gpu and cpu)
 - Both types run on 'gpu' and 'cpu'; modal, guided and piezo solves are host on both.
 - 3D: every kernels3d / multigrid3d RawKernel is a twin. The numpy twins allocate per call, so a cpu CG iteration is
@@ -78,11 +97,13 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - `symmetry` (`definition_common.SYMMETRY_FEATURE`) = the Roller apply / result whose faces are model mirror planes
   (s = +1). It is in `SUPPORT_FEATURES` and `ROLLER_FEATURES`: code testing `feature.type == 'roller'` for the normal
   hold tests ROLLER_FEATURES instead.
-- Validation (`definition_common.symmetry_issues` + `pml_crossing_issues`, a PML on a face of another axis crosses the
-  plane): errors for piezoelectric, materials failing `mirror_violation`, uniform shear initial stress with a normal
-  index; 2D generalized plane strain bending terms across the plane, a 3D optomechanical_coupling with em_fdfd_bor
-  optics (ring sampling: em_fdfd_3d optics take half / quarter models) and a squeeze film gap side on the plane. Physics level: `own_mirror_face_conflicts`, `model_mirror_issues` (warning per model mirror plane
-  no Roller / Symmetry / Fixed holds).
+- Validation (`definition_common.symmetry_issues`): errors for piezoelectric, materials failing
+  `mirror_violation`, uniform shear initial stress with a normal index; 2D generalized plane strain bending terms
+  across the plane, a 3D optomechanical_coupling with em_fdfd_bor optics (ring sampling: em_fdfd_3d optics take half /
+  quarter models) and a squeeze film gap side on the plane. Physics level: `own_mirror_face_conflicts`,
+  `model_mirror_issues` (warning per model mirror plane no Roller / Symmetry / Fixed holds).
+- A PML on a face of another axis crosses the plane (`pml_crossing_issues`, a warning): `hold_face` covers the window
+  face only, so the ring / shell's own edge on the plane is traction free, for a Symmetry as for a Roller.
 - Results the solid reports itself stay those of the drawn part (support / harmonic reaction tables, squeeze-film c /
   k); the optomechanics m_eff and the brillouin_scattering psd are the unfolded body's (a solid symmetry face forces
   the optics to mirror it; em_fdfd_bor / em_fdfd_3d optics: `OptomechanicalCoupling.mirror_factor` from
@@ -344,6 +365,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   scan offset along its normal, none with em_fdfd_bor, none with reference 'homogeneous' (the FFT needs the unfolded
   drive) (`_mirror_issues`, errors; the planes it reports skip the generic `model_mirror_issues` warning, which counts
   Fixed as a holder: `brillouin_issues(reported_planes=)`).
+- Overridable (texts shared by validation and bind, `brillouin.*_CONSEQUENCE`): other sources or beams in the optics
+  solve, another collection wavelength or other collection boundaries, a drive region upstream of the beam line, an
+  active readout (0 there), and for reference 'homogeneous' several materials (the one with the most drive cells) or
+  uneven cells (their mean spacing).
 - Window rule: a sampler covers the hull of its sample coordinates plus one spacing (`brillouin.bilinear_weights`
   raises beyond), so validation keeps the drive box inside the first / last window cell centre on every face but the
   mirror planes and the BOR axis x_lo (`_window_issues`): change the clamp and the check together. Along the beam the
@@ -492,6 +517,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   refuse free bodies.
 
 ## Waveguide ports (feature waveguide_port; `driven_terms3d.py`, `safe_modes3d.py`, `ports_fem3d.py`, `definition_ports3d.py`)
+- Overridable refusals of a port: a solid section that changes behind the plane, ill-conditioned launch loads
+  (LAUNCH_CONDITION) and excitation amplitudes (MAX_EXCITATION_CONDITION); from SINGULAR_CONDITION on they stay errors.
+  A term reads the policy from `ElasticTermInputs.model_check`.
 - Conventions (SAFE operators, pairing, 1 W reciprocity normalisation R(U_+, U_-) = 4 j / omega, phase rule,
   ranking, launch, amplitudes, S = B A^-1): the module headers; `selftests_ports3d` pins them (a uniform bar gives S21 =
   e^{-j k L} only because both ports use the same phase rule on translated trace meshes: change both or neither).
@@ -592,9 +620,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   StressField object per increment, so the 3D device assembler re-uploads S0 once per increment), and an increment that
   does not converge is retried from the last converged state at half size (`MAX_STEP_CUTS` per ramp, growing back
   after each success). `latest` carries the stress fraction: a force kept from a partial-stress increment is never the
-  final residual. `solve_static_state` raises (`_require_converged_state`) on an unconverged state: the pencils never
-  linearise about one; a stationary solve keeps the warning path. duffing_coefficients passes `max_cuts=0` (its
-  amplitude search retries smaller itself).
+  final residual. `solve_static_state` refuses an unconverged state (`_require_converged_state`; overridable: the
+  pencils then linearise about the last iterate; a non-finite one always raises); a stationary solve keeps the
+  warning path. duffing_coefficients passes `max_cuts=0` (its amplitude search retries smaller itself).
 - Case gotcha: prescribed_displacement_domain on every node of a 3D selection locks cross-section rotation; a deflection
   hold on a whole end face of a thin structure adds a spurious quartic energy (Duffing alpha + 2 .. 5 %): the Duffing
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
@@ -745,9 +773,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Singular systems (plate and shell): SuperLU factors a K singular to round-off without complaint and the solve
   returns an arbitrary null-space part, so every `host_superlu` (static, buckling, mass, effective dynamic matrix)
   factors the equilibrated matrix (symmetric mode: unequilibrated, translation and rotation rows of other units
-  defeat the pivot test, and the fill is 2 - 3x) and refuses a smallest / largest pivot below PIVOT_FLOOR. That floor
-  is a backstop (the round-off pivot of a free motion grows with the mesh): the static and buckling solves first run
-  `_check_rigid_motions` (the 3D solid's Gram rank test per connected part on the held dofs, naming the motion). The
+  defeat the pivot test, and the fill is 2 - 3x) and refuses (overridable) a smallest / largest pivot below
+  PIVOT_FLOOR. That floor is a backstop (the round-off pivot of a free motion grows with the mesh): the static and
+  buckling solves first run `_check_rigid_motions` (the 3D solid's Gram rank test per connected part on the held
+  dofs, naming the motion). The
   dynamics and eigen solves skip it (a free body is valid there; the eigen solve refuses omega^2 <= 0). Validation
   catches the common cases without a mesh: a shell with no hold on some translation (no symmetry face), a plate held
   only by simply_supported on one straight face. Rigid motions in the dof conventions: `_check_rigid_motions`.
@@ -834,8 +863,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   ranked by |omega - omega_target| from the solid's target_frequency, so mode 1 may be a mode the light does not
   couple to (g0 ~ 0: no cooling, a readout that carries nothing). Templates and examples pick the coupled mode from
   the g0 table (target_frequency on it, or mechanical_mode) and say so.
-- feedback_cooling through a cavity readout needs a bad cavity: the readout phase atan(2 Omega_m / kappa) above 60
-  degrees is refused at run time (quantum sub file "Feedback"), so a resolved-sideband cooling model and a feedback
+- feedback_cooling through a cavity readout needs a bad cavity: at a readout phase atan(2 Omega_m / kappa) above 60
+  degrees little of the feedback damps (a run warning with the share; only zero transduction is refused: quantum sub
+  file "Feedback"), so a resolved-sideband cooling model and a feedback
   model use different linewidths (examples `multiphysics/analytic_quantum_noise_disk_*`).
 
 ## Duffing models of the modes (`duffing.py`, features duffing_coefficients / duffing_response; definition_common)
@@ -859,6 +889,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   read it, never a local copy.
 - Results are cached in the runtime per `eigen_solve` identity (`DuffingCoefficients.current_fits`): a re-solve or
   another study reads as stale and raises. duffing_response reads the coefficients runtime by name at result time.
+- Above MAX_BACKBONE_SHIFT (peak shift 0.5) `driven_response` evaluates the same equation and `DuffingResponse.result`
+  warns once per build (`ModelCheck.warn`); a softening shift <= -1 has no peak above 0 Hz: peak_frequency None.
 - Estimates: the Newton time item counts `1 + duffing_static_solves(context, load_steps)` (the one-step Duffing
   solves in units of load_steps-step static solves; no separate time label); memory is a host item under the
   feature (`_duffing_memory`, memory_estimate_context for the P1 / P2 dof count), the tangent / factor are the

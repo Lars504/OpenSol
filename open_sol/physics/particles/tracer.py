@@ -9,11 +9,13 @@ ParticleFields object (module header)."""
 # its left edge): space (X, Y, Z) with Z the axis, plane point (hypot(X, Y), Z), plane vectors (F_r, F_z) -> (F_r X / r,
 # F_r Y / r, F_z) (no azimuthal E or B), the azimuth is free (canonical angular momentum is conserved by the field, to
 # the step accuracy by the push). '3d': plane = space.
-# ParticleFields contract: frame, dimensions (d of the plane), n_elements, length_scale [m];
+# ParticleFields contract: frame, dimensions (d of the plane), n_elements, length_scale [m], element_height
+#   (n_elements,) [m] (the smallest height of each element: limits the adaptive step);
 #   locate(plane (n, d)) -> located set with .element (n,) int64 (-1 outside), .free (n,) bool, .take(index) and
 #   .replaced(rows, other); sample(located, plane) -> (E (n, d), B (n, d), V (n,)) plane components (0 where absent or
 #   outside); wall(element (k,), plane (k, d)) -> (wall index (k,) int64, unit normal (k, d) out of the free region) of
-#   the face of the free element `element` that a crossing point lies on.
+#   the face of the free element `element` that a crossing point lies on: the normal of the surface locate() ends the
+#   free region at, in that point (on a curved wall a chord's normal can send a grazing particle back into the wall).
 # Boris (fixed step): x at whole steps, u at half steps (u^-1/2 from a backward half push, the end u from a forward
 # one), the magnetic rotation with t = (q dt / 2 m gamma-) B, s = 2 t / (1 + t^2): |u| is exact in a pure B (energy to
 # round-off), the rotation angle per step 2 atan(omega dt / 2) (gyro-phase error (omega dt)^3 / 12 per step, radius
@@ -22,10 +24,16 @@ ParticleFields object (module header)."""
 # CROSSING_TOLERANCE x length_scale; the hit's u is u^n+1/2 + (q / m) E (s - 1/2) dt (exact in a uniform E). A specular
 # wall mirrors the step end through the wall plane (no lost time), a diffuse one restarts the particle at the last free
 # point with a Lambert direction; a step that jumps a wall thinner than its length is not seen (keep steps short: the
-# automatic step does).
+# automatic step does). Dwell time of a reflected step: up to the hit on the first element, the rest on the end element.
 # Adaptive (Dormand-Prince 5(4) on (x, u), FSAL): error per step max(|dx| / (tolerance L), |du| / (tolerance (|u| +
 # speed_scale))) <= 1; a step with a stage outside the free region is halved, and at min_step a straight probe of 2
-# min_step finds the wall (or moves on). Energy is not exact in a pure B (drifts with the tolerance).
+# min_step finds the wall (or moves on). Energy is not exact in a pure B (drifts with the tolerance). A step moves at
+# most TRANSIT_FRACTION of the particle's element height (_transit_step): the error test cannot see a wall between the
+# stages (field-free steps would grow without bound), and the dwell time of a step is booked on its first element.
+# steps counts accepted steps, wall contacts and probes.
+# Sticking: STALL_CONTACTS reflections in successive steps that leave the particle in place mark it as stuck (counter
+# 'stuck_particles'): a corner narrower than the step, or a force pressing it on the wall. Boris carries on (it may come
+# free); an adaptive particle ends (step_underflow), as its time hardly advances.
 from dataclasses import dataclass
 import math
 
@@ -48,6 +56,10 @@ _SAFETY = 0.9
 _GROWTH_LIMITS = (0.2, 5.0)
 _ITERATIONS_PER_STEP = 8     # adaptive loop guard: iterations per allowed step (rejections included)
 _REGROW_STEPS = 16.0         # x min_step: the step after a wall event or probe
+_MIN_STEP_FRACTION = 1e-6    # default min_step: x the shorter of the first step and the shortest start _transit_step
+TRANSIT_FRACTION = 0.25      # at most this fraction of an element crossed per adaptive (and automatic Boris) step
+STALL_CONTACTS = 100         # successive reflections without moving: stuck
+_STALL_LENGTHS = 10.0        # x the crossing tolerance: 'without moving'
 _C2 = C0 * C0
 
 
@@ -280,6 +292,9 @@ class _Run:
         self.end_time = np.zeros(count)
         self.end_potential = np.zeros(count)
         self.wall = np.full(count, -1, dtype=np.int64)
+        self.stalls = np.zeros(count, dtype=np.int64)            # successive reflections without moving
+        self.stall_step = np.full(count, -2, dtype=np.int64)     # steps at the latest of them
+        self.stuck = np.zeros(count, dtype=bool)
         self.hits = []
         self.counters = {'iterations': 0, 'located_points': 0, 'sampled_points': 0, 'bisections': 0,
                          'wall_hits': 0, 'reflections': 0}   # iterations: rounds of the integrator loop
@@ -327,6 +342,16 @@ class _Run:
         self.hits.append((particles, wall, time, to_plane(self.frame, crossing), kinetic_energy(momentum, self.mass),
                           reflected))
 
+    def note_reflections(self, particles, moved) -> None:
+        """Reflected particles that moved by `moved` (k,) [m] in this step (steps not yet counted up): marks those
+        stuck after STALL_CONTACTS successive steps without moving."""
+        still = moved <= _STALL_LENGTHS * self.tolerance
+        successive = self.stall_step[particles] == self.steps[particles] - 1
+        stalls = np.where(still, np.where(successive, self.stalls[particles], 0) + 1, 0)
+        self.stalls[particles] = stalls
+        self.stall_step[particles] = np.where(still, self.steps[particles], -2)
+        self.stuck[particles[stalls >= STALL_CONTACTS]] = True
+
     def lambert(self, momentum, normal) -> np.ndarray:
         """Momenta of the same size in cosine-law directions about -normal (into the free region)."""
         cosine = np.sqrt(self.rng.random(len(momentum)))
@@ -356,6 +381,7 @@ class _Run:
             hits = [np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros(0), np.zeros((0, dims)),
                     np.zeros(0), np.zeros(0, dtype=bool)]
         points, line_start = self.trajectories.polylines()
+        self.counters['stuck_particles'] = int(np.count_nonzero(self.stuck))
         end_plane = np.full((len(self.status), dims), np.nan)
         ended = np.isfinite(self.end_position).all(axis=1)
         end_plane[ended] = to_plane(self.frame, self.end_position[ended])
@@ -372,8 +398,8 @@ def trace_particles(fields, charge, mass, start, momentum, weight, *, max_time, 
     through `fields` (module header) until max_time [s], max_steps, or a stopping wall. charge [C], mass [kg] > 0;
     weight (n,) [A]: the charge flow each particle stands for (dwell charge). interactions: per wall index of
     fields.wall, one of STOP / SPECULAR / DIFFUSE. method 'boris': fixed time_step [s]; 'adaptive': Dormand-Prince
-    5(4) from time_step, error tolerance (relative to length_scale and |u| + speed_scale [m/s]), min_step [s] (default
-    1e-6 x time_step). seed: the diffuse-wall draws."""
+    5(4) from time_step, error tolerance (relative to length_scale and |u| + speed_scale [m/s]), each step at most
+    TRANSIT_FRACTION of an element, min_step [s] (None: _MIN_STEP_FRACTION). seed: the diffuse-wall draws."""
     if method not in METHODS:
         raise ValueError(f"trace_particles: method must be one of {', '.join(METHODS)}, got {method!r}")
     if fields.frame not in FRAMES:
@@ -404,7 +430,7 @@ def trace_particles(fields, charge, mass, start, momentum, weight, *, max_time, 
             _boris(run, state, float(max_time), float(time_step), int(max_steps))
         else:
             _adaptive(run, state, float(max_time), float(time_step), int(max_steps), float(tolerance),
-                      float(speed_scale), 1e-6 * float(time_step) if min_step is None else float(min_step))
+                      float(speed_scale), min_step)
     return run.result(start_energy, start_potential)
 
 
@@ -464,6 +490,10 @@ def _boris(run, state, max_time, dt, max_steps) -> None:
                     x_new[rows[lost]] = fallback[lost]
                     relocated = run.locate(x_new[rows])
                 located_new = located_new.replaced(rows, relocated)
+                run.note_reflections(ids[rows], _norm(x_new[rows] - x[rows]))
+            reflected = blocked[~stop]   # their clock runs on to the step end
+            if reflected.size:
+                run.dwell.add(located_new.element[reflected], (1.0 - fraction[~stop]) * dt, run.weight[ids[reflected]])
         run.dwell.add(located.element, duration, run.weight[ids])
         time = (step + 1) * dt
         if stopped.any():
@@ -478,6 +508,16 @@ def _boris(run, state, max_time, dt, max_steps) -> None:
                    FLYING if n_steps == needed else MAX_STEPS, potential=potential)
 
 
+def _transit_step(run, element, velocity, acceleration) -> np.ndarray:
+    """Longest step [s] (n,) that moves a particle at most TRANSIT_FRACTION of its element's height: v h + a h^2 / 2 =
+    d with a = |du/dt| (>= |dv/dt|), solved without cancellation (from rest sqrt(2 d / a); inf without speed and
+    force). Planar: v in the plane only (z meets nothing)."""
+    distance = TRANSIT_FRACTION * run.fields.element_height[element]
+    speed = _norm(velocity[:, :2] if run.frame == PLANAR else velocity)
+    rate = speed + np.sqrt(speed * speed + 2.0 * _norm(acceleration) * distance)
+    return np.where(rate > 0.0, 2.0 * distance / np.maximum(rate, 1e-300), np.inf)
+
+
 def _adaptive(run, state, max_time, initial_step, max_steps, tolerance, speed_scale, min_step) -> None:
     """Dormand-Prince 5(4) per particle (module header)."""
     ids, x, u, located, E, B = state
@@ -486,14 +526,16 @@ def _adaptive(run, state, max_time, initial_step, max_steps, tolerance, speed_sc
     kx, ku = _rhs(u, E, B, charge_mass)
     time = np.zeros(len(ids))
     h = np.full(len(ids), min(initial_step, max_time))
-    max_step = max(initial_step, max_time)
+    transit = _transit_step(run, located.element, kx, ku)
+    if min_step is None:
+        min_step = _MIN_STEP_FRACTION * min(initial_step, float(transit.min()))
     if not 0.0 < min_step < initial_step:
         raise ValueError(f'trace_particles: need 0 < min_step ({min_step:g}) < time_step ({initial_step:g})')
     for _ in range((max_steps + 4) * _ITERATIONS_PER_STEP):
         if not ids.size:
             break
         run.counters['iterations'] += 1
-        h = np.minimum(np.minimum(h, max_step), np.maximum(max_time - time, min_step))
+        h = np.minimum(np.minimum(h, transit), np.maximum(max_time - time, min_step))
         stages_x, stages_u = [kx], [ku]
         blocked = np.zeros(len(ids), dtype=bool)
         for row in DORMAND_PRINCE_A[1:]:
@@ -529,9 +571,14 @@ def _adaptive(run, state, max_time, initial_step, max_steps, tolerance, speed_sc
         probe = np.flatnonzero(small & blocked)
         if probe.size:
             stopped = _probe_walls(run, ids, probe, x, u, kx, ku, time, located, 2.0 * min_step)
+            run.steps[ids[probe]] += 1
             ended[probe[stopped]] = STOPPED
             refreshed = probe[~stopped]
             if refreshed.size:   # moved, reflected or restarted: the new state's derivative
+                particles = ids[refreshed]
+                ended[refreshed[run.steps[particles] >= max_steps]] = MAX_STEPS
+                ended[refreshed[run.stuck[particles]]] = STEP_UNDERFLOW
+                ended[refreshed[time[refreshed] >= max_time * (1.0 - 1e-12)]] = FLYING
                 fresh = run.locate(x[refreshed])
                 located = located.replaced(refreshed, fresh)
                 E, B, _ = run.sample(fresh, x[refreshed])
@@ -552,6 +599,7 @@ def _adaptive(run, state, max_time, initial_step, max_steps, tolerance, speed_sc
             ids, x, u, kx, ku, time, h_next = ids[keep], x[keep], u[keep], kx[keep], ku[keep], time[keep], h_next[keep]
             located = located.take(keep)
         h = h_next
+        transit = _transit_step(run, located.element, kx, ku)
     if ids.size:   # loop guard: rejections without end
         run.finish(ids, x, u, time, MAX_STEPS, located=located)
 
@@ -596,6 +644,7 @@ def _probe_walls(run, ids, rows, x, u, kx, ku, time, located, length) -> np.ndar
         if diffuse.any():
             reflected[diffuse] = run.lambert(hit_u[bounce][diffuse], n[diffuse])
         u[targets] = reflected
+        run.note_reflections(ids[targets], _norm(inside[bounce] - x[targets]))
         x[targets] = inside[bounce]
         time[targets] = hit_time[bounce]
     return stopped

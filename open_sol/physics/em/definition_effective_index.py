@@ -1,6 +1,7 @@
 """Model feature 'effective_index' of the in-plane EM types (em_fdtd_* / em_fdfd_*): the effective-index 2.5D bridge
 (B4) writing eps = n_eff^2 of a vertical layer stack into the selected domains at build time."""
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...core.model_check import ModelCheck, reported_elsewhere
+from ...model.schema import FeatureType, Issue, Param, feature_path, model_check_level
 from .definition_common import auto_mesh_issues
 from .effective_index import SLAB_POLARIZATIONS, effective_index
 from .placement import PERMITTIVITY_ARRAYS
@@ -48,15 +49,15 @@ def _params(polarization):
     )
 
 
-def _stack_index(values):
-    """n_eff of the feature's stack (ValueError with the user-facing reason)."""
+def _stack_index(values, model_check):
+    """n_eff of the feature's stack (ValueError with the user-facing reason, model_check: effective_index)."""
     return effective_index(values['layer_indices'], values['layer_thicknesses'], values['wavelength'],
-                           values['slab_polarization'], values['mode_number'])
+                           values['slab_polarization'], values['mode_number'], model_check=model_check)
 
 
 def _apply_effective_index(ctx, solver, feature_spec, values, selection):
     """Write n_eff^2 into every permittivity array of the solver on the selected cells (PML included under 'all')."""
-    n_eff = _stack_index(values)
+    n_eff = _stack_index(values, reported_elsewhere())   # validation refused or reported a weakly guided mode
     mask = ctx.domain_mask(selection.entities)
     arrays = tuple(solver.permittivity_arrays)
     for array in arrays:
@@ -70,11 +71,13 @@ def _make_validate(polarization):
     """Stack errors, the computed n_eff (info), a slab / top-view polarisation mismatch and the auto mesh caveat."""
     def validate(vctx, physics_spec, feature_spec, values):
         path = feature_path(physics_spec, feature_spec)
+        reports = []
         try:
-            n_eff = _stack_index(values)
+            n_eff = _stack_index(values, ModelCheck(model_check_level(vctx.spec), reports.append))
         except ValueError as exc:
             return [Issue('error', path, f'effective index: {exc}')]
-        issues = [Issue('info', path, f"{values['slab_polarization'].upper()} mode {values['mode_number']} of the "
+        issues = [Issue('warning', path, f'effective index: {text}') for text in reports]
+        issues += [Issue('info', path, f"{values['slab_polarization'].upper()} mode {values['mode_number']} of the "
                                       f'stack: n_eff = {n_eff:.6g}, eps = {n_eff ** 2:.6g} on the selected cells')]
         matching = MATCHING_SLAB_POLARIZATION[polarization]
         if values['slab_polarization'] != matching:

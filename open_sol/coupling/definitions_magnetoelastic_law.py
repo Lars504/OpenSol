@@ -3,12 +3,12 @@ physics/magnetic/magnetoelastic_writers.py): magnetic_solid_magnetoelastic (the 
 solid's initial stress) and solid_magnetic_magnetoelastic (the law's field at the solid's strain as the magnetic
 permeability and remanence); a pair on the same physics and entities is the stationary loop-back that solves both
 directions of one energy; discovered and registered by definitions.register."""
-from ..model.definition_helpers import is_axisymmetric
-from ..model.schema import CouplingType, Issue, Param
+from ..model.definition_helpers import build_refusal_issues, is_axisymmetric
+from ..model.schema import CouplingType, Issue, Param, refusal_issue
 from ..physics.magnetic.magnetoelastic_writers import (CUBIC, ISOTROPIC, SYMMETRIES, MagnetoelasticPermeability,
                                                        MagnetoelasticStress)
-from ..physics.magnetic.materials import REMANENCE_3D_ARRAYS
-from ..physics.mechanics.materials import PRESTRESS_ARRAYS, PRESTRESS_ARRAYS_3D
+from ..physics.magnetic.materials import REMANENCE_3D_ARRAYS, SATURATION_ARRAY
+from ..physics.mechanics.materials import PRESTRESS_ARRAYS, PRESTRESS_ARRAYS_3D, STIFFNESS_ARRAYS
 from .index_terms import after_source_step, physics_and_type
 
 # = the physics.magnetic / physics.mechanics type names and the older writer couplings (not imported here)
@@ -31,15 +31,17 @@ _EULER_HELP = ('Crystal orientation as z-x-z Euler angles [deg]: R = Rz(phi) Rx(
 LAW_PARAMS = (
     Param('entities', 'names', (), label='Domains', ref_kind='geometry',
           help='Domain objects of the magnetostrictive material; empty = every element. Every element under it takes '
-               'the law (one uniform stiffness: void or other solid material under it raises), so name the '
-               'magnetostrictive parts. A forward / backward pair on the same physics needs the same entities and '
-               'law values (one energy).',
+               'the law (one uniform stiffness: void under it raises, other solid material is refused), so '
+               'name the magnetostrictive parts. A forward / backward pair on the same physics needs the same '
+               "entities and law values (one energy; other values are refused unless solver_defaults.model_check is "
+               "'warning').",
           tip='The parts made of the magnetostrictive material; empty means everywhere.'),
     Param('symmetry', 'choice', ISOTROPIC, label='Magnetostriction symmetry', choices=SYMMETRIES,
           choice_labels=((ISOTROPIC, 'Isotropic (polycrystal)'), (CUBIC, 'Cubic crystal')),
           help='isotropic: eps_m = 3/2 lambda_s (m m - |m|^2 / 3 I); cubic: crystal-axes eps_ii = 3/2 lambda_100 (m_i^2 '
                '- |m|^2 / 3), engineering shear eps_ij = 3 lambda_111 m_i m_j, rotated by the Euler angles. '
-               'Axisymmetric models: isotropic only.',
+               "Axisymmetric models: isotropic (cubic is refused unless solver_defaults.model_check is 'warning': the "
+               'crystal axes then follow r, z and phi around the ring).',
           tip='Whether the material behaves the same along every direction (a polycrystal) or is a single cubic '
               'crystal with its own axes.'),
     Param('magnetostriction', 'float', 0.0, label='Saturation magnetostriction', unit='1', visible_if=_ISOTROPIC_ONLY,
@@ -82,7 +84,8 @@ _LAW_TEXT = ('One magneto-elastic energy psi(eps, B) = 1/2 (eps - eps_m(B)) . C 
              'entities (isotropic youngs_modulus / poisson_ratio; 3D also c_ij; uniform: one material per coupling). '
              'Static only: magnetostatics on triangles or magnetostatics_3d on tetrahedra with solid_mechanics / '
              'solid_mechanics_3d on the same mesh, both 2D (plane strain, plane stress or axisymmetric; '
-             'axisymmetric needs the isotropic law) or both 3D. ')
+             "axisymmetric needs the isotropic law; a cubic one runs with model_check 'warning' as a texture whose "
+             'axes follow r, z and phi) or both 3D. ')
 MAGNETIC_SOLID_MAGNETOELASTIC = CouplingType(
     FORWARD_NAME, 'Magneto-elastic law: magnetostriction (magnetostatics -> solid mechanics)',
     MAGNETOSTATIC_TYPE_NAMES, SOLID_TYPE_NAMES,
@@ -98,7 +101,8 @@ MAGNETIC_SOLID_MAGNETOELASTIC = CouplingType(
     create=lambda ctx, spec, values, every: MagnetoelasticStress(*_arguments(ctx, spec, values, every,
                                                                             spec.source, spec.target)),
     validate=lambda vctx, spec, values: _validate(vctx, spec, values, spec.source, spec.target),
-    target_material_arrays=tuple(dict.fromkeys((*PRESTRESS_ARRAYS, *PRESTRESS_ARRAYS_3D))))
+    target_material_arrays=tuple(dict.fromkeys((*PRESTRESS_ARRAYS, *PRESTRESS_ARRAYS_3D))),
+    kept_material_arrays=(*PRESTRESS_ARRAYS, *PRESTRESS_ARRAYS_3D, *STIFFNESS_ARRAYS))   # its base, the law's C
 
 SOLID_MAGNETIC_MAGNETOELASTIC = CouplingType(
     BACKWARD_NAME, 'Magneto-elastic law: stress effect on the magnetic field (solid mechanics -> magnetostatics)',
@@ -113,13 +117,15 @@ SOLID_MAGNETIC_MAGNETOELASTIC = CouplingType(
                 'off-diagonal part is large, so the step contracts) and a remanence B_r = B - H / nu, so the next '
                 'solve reproduces H = dpsi/dB wherever B stops changing (a flux-held field after one sweep). '
                 'Overwrites mu_dc and remanence under entities (allocated by the coupling); a saturating or '
-                'hysteretic material there raises (a bh_curve table is not detected: keep it out). Fails loudly '
-                'where the stress makes dH/dB indefinite. Not beside solid_magnetic_stress_permeability on the same '
+                'hysteretic material there raises (a bh_curve table is not detected: keep it out). Refused '
+                "where the stress makes dH/dB indefinite (model_check 'warning' runs on while its diagonal is "
+                'positive). Not beside solid_magnetic_stress_permeability on the same '
                 'magnetic physics.',
     create=lambda ctx, spec, values, every: MagnetoelasticPermeability(*_arguments(ctx, spec, values, every,
                                                                                   spec.target, spec.source)),
     validate=lambda vctx, spec, values: _validate(vctx, spec, values, spec.target, spec.source),
-    target_material_arrays=REMANENCE_3D_ARRAYS)
+    target_material_arrays=REMANENCE_3D_ARRAYS,
+    kept_material_arrays=(*STIFFNESS_ARRAYS, SATURATION_ARRAY, 'ja_ms'))   # the law's C, the build check
 
 
 # ---- create (worker thread) ----
@@ -155,8 +161,9 @@ def _validate(vctx, coupling_spec, values, magnetic, solid):
             issues.append(Issue('error', path, f"'{magnetic}' and '{solid}' must both be planar or both axisymmetric "
                                                '(setting geometry)'))
         elif axisymmetric[0] and values.get('symmetry') == CUBIC:
-            issues.append(Issue('error', path, 'an axisymmetric model needs symmetry isotropic (a cubic crystal is not '
-                                               'symmetric about the axis)'))
+            issues.extend(build_refusal_issues(   # overridden: the writers report it (_LawWriter.check_geometry)
+                vctx.spec, path, 'an axisymmetric model needs symmetry isotropic (a cubic crystal is not symmetric '
+                                 'about the axis)'))
     strain = (values.get('magnetostriction') if values.get('symmetry') == ISOTROPIC
               else values.get('lambda_100') or values.get('lambda_111'))
     if not strain:
@@ -180,9 +187,12 @@ def _validate(vctx, coupling_spec, values, magnetic, solid):
             differing = [name for name in LAW_PARAM_NAMES
                          if other_values is not None and other_values.get(name) != values.get(name)]
             if differing:
-                issues.append(Issue('error', path, f"'{other.name}' couples the same material with other law values "
-                                                   f"({', '.join(differing)}): the two directions are one energy, "
-                                                   'give them the same values'))
+                issues.append(refusal_issue(
+                    vctx.spec, path, f"'{other.name}' couples the same material with other law values "
+                                     f"({', '.join(differing)}): the two directions are one energy, give them the "
+                                     'same values',
+                    'each direction uses its own values, so the pair is no longer derived from one energy: the '
+                    'work exchanged between the fields does not balance and the iteration may not converge'))
     return issues
 
 

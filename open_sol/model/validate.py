@@ -39,15 +39,16 @@ from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT
 from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS,
                      GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
                      SOURCE_FREE_DERIVED_OPERATIONS, INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES,
-                     FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS,
+                     FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS, MODEL_CHECKS,
                      GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
                      SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES,
                      THERMAL_NOISE_STUDY, Issue, ValidationContext, check_value, conformal_boundaries_physics,
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
                      effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
                      fill_defaults, get_registry, memory_check_level, output_field_names, param_visible,
-                     physics_scalar_outputs, restricted_feature_precisions, short_repr, solver_backend, solver_grid,
-                     solver_misfit, state_field_names, subpixel_smoothing_physics, valid_every)
+                     physics_scalar_outputs, refusal_issue, restricted_feature_precisions, short_repr,
+                     soft_range_problem, solver_backend, solver_grid, solver_misfit, state_field_names,
+                     subpixel_smoothing_physics, valid_every)
 from .spec import OUTER_FACES, OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
 from .symmetry_check import symmetry_issues
 from .triangle_meshing import mirror_mismatch
@@ -598,6 +599,8 @@ class _Validator:
                 message = self._value_message(param, raw, self.state_names)
                 if message is not None:
                     self.error(path, f"property '{key}': {message}")
+                else:
+                    self._check_soft_range(path, f"property '{key}'", param, raw)
             if present_reads is not None:
                 self._check_unread_properties(path, properties, property_params, *present_reads, ignored)
             self._check_table_opt_outs(path, material.library, properties)
@@ -674,9 +677,9 @@ class _Validator:
 
     def _check_ignored_properties(self, path, material, properties, merged, ignored, read_names=()):
         """For a selected material, per present type that ignores a property it carries non-zero
-        (PhysicsType.ignored_material_properties): an error when the user set it and no other present type reads it
-        (read_names), else a warning (naming the library material when the merge brought it in; merged None: the merge
-        failed, reported above)."""
+        (PhysicsType.ignored_material_properties): a warning saying what the type computes instead, whether another
+        present type reads it (read_names), and naming the library material when the merge brought it in (merged None:
+        the merge failed, reported above)."""
         for name, readers in ignored.items():
             raw = properties.get(name)
             from_library = raw is None and merged is not None and material.library not in (None, '')
@@ -688,8 +691,8 @@ class _Validator:
                     self.warning(path, f"material '{material.name}' sets {name}, which {type_name} does not use "
                                        f'(another physics of the model does): {consequence} in {type_name}')
                 elif raw is not None:
-                    self.error(path, f"material '{material.name}' sets {name}, which {type_name} does not use: "
-                                     f'{consequence}. Remove it (or set it 0) while {type_name} is in the model')
+                    self.warning(path, f"material '{material.name}' sets {name}, which {type_name} does not use: "
+                                       f'{consequence}. Remove it (or set it 0) to silence this')
                 else:
                     self.warning(path, f"material '{material.name}': {name} = {short_repr(value)} comes from library "
                                        f"material '{material.library}', which {type_name} does not use: "
@@ -1763,6 +1766,9 @@ class _Validator:
         if spec.solver_defaults.memory_check not in MEMORY_CHECKS:
             self.error(('solvers',), f'memory_check {short_repr(spec.solver_defaults.memory_check)} is not one of '
                                      f"{', '.join(MEMORY_CHECKS)}")
+        if spec.solver_defaults.model_check not in MODEL_CHECKS:
+            self.error(('solvers',), f'model_check {short_repr(spec.solver_defaults.model_check)} is not one of '
+                                     f"{', '.join(MODEL_CHECKS)}")
         self._check_default_precision()
         self._check_subpixel_smoothing()
         self._check_conformal_boundaries()
@@ -2249,8 +2255,8 @@ class _Validator:
         elif sweep.reuse_build:
             from .sweep_reuse import reuse_issues   # only reused sweeps load it
             issues, ok = self._call(path, 'the reuse_build check', reuse_issues, self.spec, self.registry)
-            for issue_path, message in (issues if ok else ()):
-                self.error(issue_path, message)
+            for issue in (issues if ok else ()):
+                self.append(issue)
         if not isinstance(sweep.values, list):
             self.error(path, f'the sweep values must be a list of numbers, got {short_repr(sweep.values)}')
             return
@@ -2821,7 +2827,8 @@ class _Validator:
 
     # ---- value helpers ----
     def _check_values(self, path, params, raw_values, what, allowed_names, check_refs=True):
-        """Report unknown keys and problems of every visible param; True when there are none."""
+        """Report unknown keys and problems of every visible param; True when there are none (a value outside its soft
+        range is reported but can be computed: True)."""
         if not isinstance(raw_values, dict):
             self.error(path, f'{what}s must be a mapping of name -> value, got {short_repr(raw_values)}')
             return False
@@ -2837,14 +2844,22 @@ class _Validator:
             if not param_visible(param, filled):
                 continue
             raw = filled[param.name]
+            where = f'{param.label} [{param.name}]' if param.label and param.label != param.name else param.name
             message = self._value_message(param, raw, allowed_names)
             if message is None and check_refs:
                 message = self._reference_problem(param, raw)
             if message is not None:
-                where = f'{param.label} [{param.name}]' if param.label and param.label != param.name else param.name
                 self.error(path, f'{where}: {message}')
                 values_ok = False
+            else:
+                self._check_soft_range(path, where, param, raw)
         return values_ok
+
+    def _check_soft_range(self, path, where, param, raw):
+        """The overridable refusal of a valid value outside param's soft range (Param.soft_min / soft_max)."""
+        problem = soft_range_problem(param, raw, self.vctx.parameters)
+        if problem is not None:
+            self.append(refusal_issue(self.spec, path, f'{where}: {problem}', param.soft_consequence))
 
     def _value_message(self, param, raw, allowed_names):
         """check_value message, replaced by a pointer to the failed parameter the value depends on; z in a 2D model

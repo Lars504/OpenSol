@@ -50,6 +50,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, EPS0, ETA0, MU0
+from ...core.model_check import STRICT
+from .materials import outer_medium_value
 
 SPHERE_FAMILIES = ('er', 'hr')
 FAMILY_TEXTS = {'er': 'electric', 'hr': 'magnetic'}
@@ -58,7 +60,6 @@ OUTER_FACES = ('radiation', 'pec', 'pmc')
 DIPOLE_ORIENTATIONS = ('radial', 'tangential')
 SPHERE_FIELD_COMPONENTS = ('er', 'et', 'hr', 'ht')   # sphere-RMS radial functions of E_r, E_t, H_r, H_t
 COMPONENT_UNITS = {'er': 'V/m', 'et': 'V/m', 'hr': 'A/m', 'ht': 'A/m'}
-LOSSLESS_RELATIVE_IMAG = 1e-12    # |Im| below this times |Re| of eps / mu: lossless (plane-wave cross sections)
 REFINE_MAX_ITERATIONS = 40        # Rayleigh-functional inverse iterations per resonance candidate
 REFINE_TOLERANCE = 1e-12          # relative k change that ends the refinement
 REFINE_RESIDUAL_LIMIT = 1e-6      # relative residual |T x| / (|T|_diag |x|) above which a refined candidate is dropped
@@ -157,6 +158,7 @@ class SphereSystem:
     mass: object
     boundary_row: int | None
     exterior: tuple | None    # (p_ext, eps_ext, mu_ext) of the radiation boundary, else None
+    model_check: object = STRICT   # ModelCheck of a lossy exterior medium (_lossless_exterior)
 
     @property
     def angular(self) -> float:
@@ -232,7 +234,8 @@ def _family_coefficients(family, materials):
     return np.where(pec, zero, p), np.where(pec, zero, p), np.where(pec, zero, m)
 
 
-def assemble_sphere(grid, materials, family, order, omega, inner='centre', outer='radiation') -> SphereSystem:
+def assemble_sphere(grid, materials, family, order, omega, inner='centre', outer='radiation',
+                    model_check=STRICT) -> SphereSystem:
     """SphereSystem of one term (family, order l >= 1) at omega [rad/s] with the inner / outer face conditions
     (INNER_FACES / OUTER_FACES; 'centre' needs radius_min 0 and is required there); ValueError for a radiation face on a
     PEC last cell, a centre at radius_min > 0 or no free node."""
@@ -297,11 +300,13 @@ def assemble_sphere(grid, materials, family, order, omega, inner='centre', outer
     stiffness = base
     if exterior is not None:
         boundary_row = int(np.flatnonzero(free == n_cells)[0])
-        system = SphereSystem(grid, materials, family, order, omega, free, base, base, mass, boundary_row, exterior)
+        system = SphereSystem(grid, materials, family, order, omega, free, base, base, mass, boundary_row, exterior,
+                              model_check)
         value, _ = system.radiation_term(omega / C0)
         stiffness = (base + scipy.sparse.csr_matrix(([value], ([boundary_row], [boundary_row])),
                                                     shape=base.shape)).tocsr()
-    return SphereSystem(grid, materials, family, order, omega, free, base, stiffness, mass, boundary_row, exterior)
+    return SphereSystem(grid, materials, family, order, omega, free, base, stiffness, mass, boundary_row, exterior,
+                        model_check)
 
 
 # ---- sources ----
@@ -416,17 +421,36 @@ def homogeneous_dipole_power(moment, omega, eps, mu) -> float:
     return ETA0 * math.sqrt(mu / eps) * k ** 2 * abs(complex(moment)) ** 2 / (12.0 * math.pi)
 
 
+_EXTERIOR_TEXT = '{what}: the exterior medium (the last radial cell, continued to infinity)'
+
+
+def report_exterior_loss(materials, omega, outer_radius, model_check) -> None:
+    """model_check report (once; a refusal above materials.SMALL_LOSS_TANGENT) of a plane-wave solve in an absorbing
+    exterior medium (the last cell): the incident wave is the lossless medium's, so the medium's own absorption inside
+    outer_radius R [m], about alpha 4 pi R^3 / 3 with alpha = k (loss tangents of eps + mu), counts in sigma_ext and
+    sigma_abs."""
+    values = {'eps': complex(materials.eps[-1]), 'mu': complex(materials.mu[-1])}
+    if any(value.real <= 0.0 for value in values.values()):
+        return   # refused by _lossless_exterior
+    tangent = sum(-value.imag / value.real for value in values.values())
+    wave_number = omega / C0 * math.sqrt(values['eps'].real * values['mu'].real)
+    absorbed = wave_number * tangent * 4.0 / 3.0 * math.pi * outer_radius ** 3
+    effect = ("the extinction and absorption cross sections include the medium's own absorption inside the outer "
+              f'radius {outer_radius:.4g} m, about {absorbed:.3g} m^2 at {2.0 * math.pi * C0 / omega * 1e9:.4g} nm '
+              '(end the radial line close to the sphere)')
+    for name, value in values.items():
+        outer_medium_value(name, value, _EXTERIOR_TEXT.format(what='plane_wave'), effect, model_check)
+
+
 def _lossless_exterior(system, what):
-    """(k_ext [1/m], real eps_ext, real mu_ext) of a radiation boundary; ValueError without one or for a lossy
-    exterior (no conserved far-field flux)."""
+    """(k_ext [1/m], real eps_ext, real mu_ext) of a radiation boundary; ValueError without one or for gain; a
+    lossy exterior (no conserved far-field flux) takes the real parts, which system.model_check reports or refuses."""
     if not system.radiation:
         raise ValueError(f"{what} needs the outer face 'radiation' (an open exterior)")
     _, eps_ext, mu_ext = system.exterior
-    for name, value in (('eps', eps_ext), ('mu', mu_ext)):
-        if abs(value.imag) > LOSSLESS_RELATIVE_IMAG * abs(value.real) or value.real <= 0.0:
-            raise ValueError(f'{what}: the exterior medium (the last radial cell, continued to infinity) must be '
-                             f'lossless with positive {name}, got {name} = {value:.6g}')
-    eps_ext, mu_ext = eps_ext.real, mu_ext.real
+    eps_ext, mu_ext = (outer_medium_value(name, value, _EXTERIOR_TEXT.format(what=what),
+                                          model_check=system.model_check)
+                       for name, value in (('eps', eps_ext), ('mu', mu_ext)))
     return system.k0 * math.sqrt(eps_ext * mu_ext), eps_ext, mu_ext
 
 

@@ -61,6 +61,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.model_check import SCRIPT_STRICT
+
 GEOMETRIES = ('reflection', 'side', 'travelling', 'inline')
 REGIMES = ('under', 'over')
 _INPUT_FRACTION = {'reflection': 1.0, 'side': 0.5, 'travelling': 1.0, 'inline': 0.5}   # kappa_in / kappa_e
@@ -390,14 +392,16 @@ class KerrResonator:
         energy = max(float(np.max(rate)) / (half * half), float(np.max(np.abs(initial) ** 2)))
         return float(np.max(np.abs(detuning))) + 3.0 * abs(self.kerr) * energy + half
 
-    def _checked_dt(self, dt, bound, default) -> float:
-        """dt, or default / bound when None; ValueError beyond the RK4 stability limit."""
+    def _checked_dt(self, dt, bound, default, model_check) -> float:
+        """dt, or default / bound when None; beyond the RK4 stability limit model_check.refuse."""
         if dt is None:
             return default / bound
         dt = _positive('dt', dt)
         if dt * bound > RK4_STABILITY:
-            raise ValueError(f'KerrResonator: dt = {dt:.4g} s is beyond the RK4 stability limit for rates up to '
-                             f'{bound:.4g} 1/s (dt x rate {dt * bound:.3g} > {RK4_STABILITY}); lower dt')
+            model_check.refuse(f'KerrResonator: dt = {dt:.4g} s is beyond the RK4 stability limit for rates up to '
+                               f'{bound:.4g} 1/s (dt x rate {dt * bound:.3g} > {RK4_STABILITY}); lower dt',
+                               'the run uses this step: it can grow without limit or settle on a state that is only '
+                               'an artefact of the step')
         return dt
 
     def _rk4(self, b, detuning, forcing, dt, steps):
@@ -416,25 +420,28 @@ class KerrResonator:
             b = b + sixth * (k1 + 2.0 * (k2 + k3) + k4)
         return b
 
-    def integrate(self, detuning, duration, dt=None, power=None, drive_rate=None, initial=0.0):
+    def integrate(self, detuning, duration, dt=None, power=None, drive_rate=None, initial=0.0,
+                  model_check=SCRIPT_STRICT):
         """Mode amplitude b [sqrt(J)] in the frame of the drive after `duration` [s] of fixed-step RK4 (steps of at
         most dt; default a quarter of the inverse rate bound) under a constant real drive (port power or drive
-        rate), from `initial`; detuning / drive / initial broadcast (a batch of independent runs)."""
+        rate), from `initial`; detuning / drive / initial broadcast (a batch of independent runs). A dt beyond the RK4
+        stability limit goes to model_check.refuse (core.model_check)."""
         rate = self.drive_rates(power, drive_rate)
         delta, rate, start = np.broadcast_arrays(_finite_array('detuning', detuning), rate,
                                                  np.asarray(initial, dtype=np.complex128))
-        dt = self._checked_dt(dt, self._rate_bound(delta, rate, start), 0.25)
+        dt = self._checked_dt(dt, self._rate_bound(delta, rate, start), 0.25, model_check)
         steps = step_count(duration, dt)
         return self._rk4(start.astype(np.complex128), delta, np.sqrt(rate), float(duration) / steps, steps)
 
-    def sweep(self, detuning, powers=None, drive_rates=None, dt=None, tolerance=1e-10, max_duration=None) -> dict:
+    def sweep(self, detuning, powers=None, drive_rates=None, dt=None, tolerance=1e-10, max_duration=None,
+              model_check=SCRIPT_STRICT) -> dict:
         """Quasi-static drive sweep: powers / drive_rates (n_points, *batch) [W] in sweep order, each held until the
         relative residual |db/dt| / sqrt(R) <= tolerance (checked every 8 / kappa) starting from the previous point's
         state (the first from b = 0); detuning broadcast against the batch; default dt = 1 / the rate bound (only the
         settled states matter: RK4 keeps the exact fixed points at any stable step). {'drive_rate' (n, *batch),
         'energy' (n, *batch) [J], 'amplitude' (n, *batch), 'settle_time' (n,) [s]}. RuntimeError when a point does not
         settle within max_duration [s] (default 4e4 / kappa: a point on a fold settles only algebraically); ValueError
-        for a zero drive."""
+        for a zero drive; model_check: integrate."""
         if (powers is None) == (drive_rates is None):
             raise ValueError('sweep: give exactly one of powers and drive_rates')
         rates = self.drive_rates(power=powers) if powers is not None else self.drive_rates(drive_rate=drive_rates)
@@ -445,7 +452,7 @@ class KerrResonator:
         batch = np.broadcast_shapes(rates.shape[1:], np.shape(detuning))
         rates = np.broadcast_to(rates, (rates.shape[0],) + batch)
         delta = np.broadcast_to(_finite_array('detuning', detuning), batch)
-        dt = self._checked_dt(dt, self._rate_bound(delta, rates, 0.0), 1.0)
+        dt = self._checked_dt(dt, self._rate_bound(delta, rates, 0.0), 1.0, model_check)
         half = 0.5 * self.kappa
         chunk = max(1, int(math.ceil(_SETTLE_CHUNK / (half * dt))))
         limit = _SETTLE_LIMIT / self.kappa if max_duration is None else _positive('max_duration', max_duration)

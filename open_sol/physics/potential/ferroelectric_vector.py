@@ -19,11 +19,12 @@ residual uses the integrated P (exact).
 Integrated like ferroelectric.ElectricJilesAtherton: explicit Euler along the straight path from the committed E to
 the new one, in full sub-increments of |dE| <= SUBSTEP_FRACTION min(a, k) of the path length plus one remainder (P(E)
 continuous); more than MAX_SUBSTEPS raises FerroSubstepError (the solver retakes the step shorter). A sub-increment
-closes at most |dEe| / k <= SUBSTEP_FRACTION / (1 - MAX_FERRO_FEEDBACK) = 2 % of the gap (Pirr moves to a convex
-combination of itself and Pan), so the magnetic inverse model's limiter of the part across the path is not needed
-here. Along one fixed axis every matrix is diagonal and the model is ElectricJilesAtherton exactly (round-off; self-test
-currents_transient_ferroelectric_vector_model); for rotating fields it is rotationally invariant (a field of constant
-magnitude rotating slowly settles to a constant |P| lagging E), which the component model is not.
+closes at most |dEe| / k <= SUBSTEP_FRACTION / (1 - MAX_FERRO_FEEDBACK) = 2 % of the gap (sub-increments shorten as 1 -
+feedback above MAX_FERRO_FEEDBACK; Pirr moves to a convex combination of itself and Pan), so the magnetic inverse
+model's limiter of the part across the path is not needed here. Along one fixed axis every matrix is diagonal and the
+model is ElectricJilesAtherton exactly (round-off; self-test currents_transient_ferroelectric_vector_model); for
+rotating fields it is rotationally invariant (a field of constant magnitude rotating slowly settles to a constant |P|
+lagging E), which the component model is not.
 The tangent: dP / dE of the last sub-increment, the exact derivative along the path direction; across it (turning E
 turns the whole path) it is only the local tensor (the magnetic inverse model takes central differences of the
 integrated path there; here Newton keeps the cheaper tensor and the line search, so a step of a turning field may need

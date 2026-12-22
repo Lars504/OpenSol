@@ -23,6 +23,7 @@ import numpy as np
 
 from ...core.backend import array_module_of
 from ...core.constants import DTYPE
+from ...core.model_check import model_check_of
 
 PIEZORESISTIVE_COUPLING = 'solid_currents_piezoresistive'   # = coupling.definitions_piezoresistive type name
 RESISTIVITY_CHANGE_SLOT = 'resistivity_change'
@@ -48,7 +49,8 @@ STRESS_FIELDS = {2: ('stress_xx', 'stress_yy', 'stress_zz', None, None, 'stress_
                  3: tuple(f'stress_{name}' for name in VOIGT_NAMES)}
 STRAIN_FIELDS = {2: ('strain_xx', 'strain_yy', None, None, None, 'strain_xy'),
                  3: tuple(f'strain_{name}' for name in VOIGT_NAMES)}
-# |Delta_ij| at or above this raises: the linear law is far outside its range (silicon: ~1e-2 at 100 MPa)
+# |Delta_ij| at or above this is refused (model_check): the linear law is far outside its range (silicon:
+# ~1e-2 at 100 MPa)
 MAX_RESISTIVITY_CHANGE = 0.5
 # relative spread of the base conductivity tensor's diagonal (and size of its off-diagonal) accepted as isotropic
 ISOTROPY_TOLERANCE = 1e-6
@@ -96,7 +98,9 @@ class PiezoresistiveChange:
     """CouplingTerm transform (stress_xx, solid, electric_currents) -> Delta, float32 (6, n_elements) on the run
     backend (kept buffer), from the solid's stress / strain of its last solve and the target's pi_11 / pi_12 / pi_44 /
     gauge_factor arrays. Raises on another mesh (element count), a planar / axisymmetric mismatch, a material setting
-    both laws, an anisotropic law on an axisymmetric pair, non-finite values and |Delta| >= MAX_RESISTIVITY_CHANGE."""
+    both laws and non-finite values; an anisotropic law on an axisymmetric pair (run as a texture: the cube axes,
+    turned by the Euler angles, along r, z and phi) and |Delta| >= MAX_RESISTIVITY_CHANGE (I + Delta must then still be
+    positive definite: piezoresistive_tensor) are refused unless model_check is 'warning'."""
 
     def __init__(self, name, rotation):
         self.name = name
@@ -134,8 +138,12 @@ class PiezoresistiveChange:
         if axisymmetric and any_crystal:
             scale = xp.maximum(xp.maximum(xp.abs(pi_11), xp.abs(pi_12)), xp.abs(pi_44))
             if bool((xp.abs(pi_44 - (pi_11 - pi_12)) > ISOTROPIC_PI_TOLERANCE * scale).any()):
-                self._fail('a cubic piezoresistive tensor (pi_44 != pi_11 - pi_12) is not axisymmetric: use a planar '
-                           'or 3D model, or the isotropic gauge_factor')
+                model_check_of(domain).refuse(
+                    f"coupling '{self.name}': a cubic piezoresistive tensor (pi_44 != pi_11 - pi_12) is not "
+                    'axisymmetric: use a planar or 3D model, or the isotropic gauge_factor',
+                    'the crystal axes are taken to turn with the angle around the axis (a texture along r, z and phi, '
+                    'not one crystal), so the resistance of a real single crystal is met only roughly',
+                    key=(self.name, 'cubic crystal in an axisymmetric model'))
         state = solid.state()
         change = xp.zeros((6, n_elements), dtype=xp.float64)
         if any_crystal:
@@ -151,8 +159,12 @@ class PiezoresistiveChange:
             self._fail('the resistivity change is not finite (a non-finite stress, strain or coefficient)')
         largest = float(xp.abs(change).max()) if n_elements else 0.0
         if largest >= MAX_RESISTIVITY_CHANGE:
-            self._fail(f'|Delta rho / rho0| reaches {largest:.3g}: the linear piezoresistive law is far outside its '
-                       'range (check the coefficients [1/Pa] and the stress)')
+            model_check_of(domain).refuse(
+                f"coupling '{self.name}': |Delta rho / rho0| reaches {largest:.3g}: the linear piezoresistive law is "
+                f'far outside its range of {MAX_RESISTIVITY_CHANGE:g} (check the coefficients [1/Pa] and the stress)',
+                'the linear law is applied unchanged, so the resistivity and the currents in the elements beyond the '
+                'range are unreliable; the solve stops where a resistivity would turn negative',
+                key=(self.name, 'piezoresistive range'))
         if self.buffer is None or self.buffer.shape != change.shape or array_module_of(self.buffer) is not xp:
             self.buffer = xp.zeros(change.shape, dtype=DTYPE)
         self.buffer[...] = change

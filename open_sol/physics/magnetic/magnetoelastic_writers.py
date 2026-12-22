@@ -5,9 +5,10 @@ permeability and remanence whose fixed point is H = dpsi/dB exactly).
 
 Rules:
 - The law is built at the first transfer from the coupling values and the solid's stiffness under the mask (isotropic
-  youngs_modulus / poisson_ratio; 3D also the c_ij entries); one uniform stiffness per coupling (a mixed mask raises:
-  one material per coupling, through entities). 2D solids: isotropic stiffness only (their c_ij arrays lack the
-  anti-plane entries the law needs); axisymmetric: an isotropic law only.
+  youngs_modulus / poisson_ratio; 3D also the c_ij entries); one uniform stiffness per coupling (a mixed mask is
+  refused, core.model_check; overridden the plain mean over its elements: one material per coupling, through
+  entities). 2D solids: isotropic stiffness only (their c_ij arrays lack the anti-plane entries the law needs);
+  axisymmetric: an isotropic law (a cubic one overridable: axes turning with phi).
 - Both writers read per-element B (state B_x .. of magnetostatics on triangles / magnetostatics_3d on tetrahedra;
   2D: B_z = 0) and strains (state elastic_strain_xx .. and strain_xy ..; 2D plane stress: eps_zz, eps_yz, eps_xz from
   sigma_zz = sigma_yz = sigma_xz = 0 of the law, `magnetoelastic_law.expand_2d`).
@@ -17,13 +18,14 @@ Rules:
   contracts), B_r = B_k - H* / nu_d: if the next solve returns B_k, its H is H* (the law exactly, shear and
   off-diagonal terms included); a flux-held field is exact after one sweep, a current-held one converges like
   Newton while N is near diagonal. An element whose N block is not positive definite (stress driving the material
-  magnetically unstable) raises.
+  magnetically unstable) is refused, overridable while the diagonal of N is positive (the chord step needs no more).
 - Transfer values are host float64 arrays (n_properties, n_masked) so the stationary loop's relaxation and Anderson
   mixing act on them."""
 import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import MU0
+from ...core.model_check import STRICT, model_check_of
 from .magnetoelastic import _MaterialWriter
 from .magnetoelastic_law import (AXISYMMETRIC, PLANE_STRAIN, PLANE_STRESS, expand_2d, isotropic_stiffness,
                                  law_from_params, pad_2d, reduce_2d)
@@ -56,9 +58,10 @@ def law_from_values(values, stiffness):
                            euler_deg=(values['euler_phi'], values['euler_theta'], values['euler_psi']), **common)
 
 
-def masked_stiffness(materials, host_mask, dims, label) -> np.ndarray:
-    """(6, 6) model-axes stiffness of the solid material under the mask (uniform; ValueError otherwise): the Lame
-    pair of youngs_modulus / poisson_ratio, 3D with the c_ij entries over it (the solid's own rule)."""
+def masked_stiffness(materials, host_mask, dims, label, check=STRICT) -> np.ndarray:
+    """(6, 6) model-axes stiffness of the solid material under the mask: the Lame pair of youngs_modulus /
+    poisson_ratio, 3D with the c_ij entries over it (the solid's own rule). It must be uniform: refused through the
+    ModelCheck `check`, overridden the plain mean over the elements (2D: of E and nu)."""
     names = set(materials.property_names())
 
     def masked(name):
@@ -78,8 +81,10 @@ def masked_stiffness(materials, host_mask, dims, label) -> np.ndarray:
         if not (young.min() > 0.0):
             raise ValueError(f'{label}: void solid elements (youngs_modulus 0) lie under it; give its entities the '
                              'magnetostrictive material only')
-        _require_uniform(label, young, poisson)
-        return isotropic_stiffness(young[0], poisson[0])
+        if all(_uniform(values) for values in (young, poisson)):
+            return isotropic_stiffness(young[0], poisson[0])
+        _refuse_mixed_stiffness(label, check)
+        return isotropic_stiffness(young.mean(), poisson.mean())
     from ..mechanics.stiffness3d import element_stiffness_3d
     lame = np.where(young > 0.0, young * poisson / ((1.0 + poisson) * (1.0 - 2.0 * poisson)), 0.0)
     shear = np.where(young > 0.0, young / (2.0 * (1.0 + poisson)), 0.0)
@@ -89,17 +94,21 @@ def masked_stiffness(materials, host_mask, dims, label) -> np.ndarray:
                          'only')
     scale = float(np.abs(matrix).max())
     if float(np.abs(matrix - matrix[0]).max()) > UNIFORM_TOLERANCE * scale:
-        raise ValueError(f'{label}: the stiffness differs between the elements under it; give each material its own '
-                         'coupling (entities)')
+        _refuse_mixed_stiffness(label, check)
+        return matrix.mean(axis=0)
     return matrix[0].copy()
 
 
-def _require_uniform(label, *arrays):
-    for values in arrays:
-        spread = float(values.max() - values.min())
-        if spread > UNIFORM_TOLERANCE * max(abs(float(values.max())), abs(float(values.min())), 1e-300):
-            raise ValueError(f'{label}: the solid material differs between the elements under it; give each material '
-                             'its own coupling (entities)')
+def _uniform(values) -> bool:
+    spread = float(values.max() - values.min())
+    return spread <= UNIFORM_TOLERANCE * max(abs(float(values.max())), abs(float(values.min())), 1e-300)
+
+
+def _refuse_mixed_stiffness(label, check):
+    check.refuse(f'{label}: the solid stiffness differs between the elements under it; give each material its own '
+                 'coupling (entities)',
+                 'the magneto-elastic law takes the mean stiffness of those elements while the solid keeps its own: '
+                 'the magnetostrictive stress and the effect of stress on the field are off by the ratio of the two')
 
 
 def solid_reduction(solid, label):
@@ -147,6 +156,11 @@ def element_strain(solid, host_mask, dims, law, flux, label):
     return expand_2d(kind, reduced, flux[:, :2], law.stiffness, law.stress(padded, flux))[0], kind
 
 
+_CUBIC_RING_CONSEQUENCE = (
+    'the crystal axes follow r, z and phi around the ring (a radial texture, not one crystal), and the twisting shear '
+    'stress of a rotated crystal is left out')
+
+
 class _LawWriter(_MaterialWriter):
     """_MaterialWriter whose transfer value is one host float64 (n_properties, n_masked) array (relaxation / Anderson
     of the stationary loop act on arrays) and whose law is built at the first transfer."""
@@ -161,9 +175,9 @@ class _LawWriter(_MaterialWriter):
     def label(self):
         return f"coupling '{self.name}'"
 
-    def law(self, solid_materials):
+    def law(self, solid_materials, check=STRICT):
         if self._law is None:
-            stiffness = masked_stiffness(solid_materials, self._host_mask, self.dims, self.label())
+            stiffness = masked_stiffness(solid_materials, self._host_mask, self.dims, self.label(), check)
             law = law_from_values(self.values, stiffness)
             self._law = law
         return self._law
@@ -173,8 +187,9 @@ class _LawWriter(_MaterialWriter):
                                                                                               False)):
             raise ValueError(f'{self.label()}: the magnetic and solid physics must both be planar or both axisymmetric')
         if self.dims == 2 and bool(getattr(solid, 'axisymmetric', False)) and not self._law.isotropic:
-            raise ValueError(f'{self.label()}: an axisymmetric model needs an isotropic law (symmetry isotropic and an '
-                             'isotropic solid)')
+            model_check_of(magnetic.domain).refuse(
+                f'{self.label()}: an axisymmetric model needs an isotropic law (symmetry isotropic and an isotropic '
+                'solid)', _CUBIC_RING_CONSEQUENCE)
 
     def write(self, physics_by_name, value):
         rows = np.asarray(to_host(value), dtype=np.float64).reshape(len(self.properties), -1)
@@ -194,7 +209,7 @@ class MagnetoelasticStress(_LawWriter):
 
     def transfer_value(self, physics_by_name):
         magnetic, solid = physics_by_name[self.source], physics_by_name[self.target]
-        law = self.law(self.materials)
+        law = self.law(self.materials, model_check_of(magnetic.domain))
         self.check_geometry(magnetic, solid)
         flux = element_flux(magnetic, self._host_mask, self.label())
         stress = law.stress(np.zeros((flux.shape[0], 6)), flux)
@@ -227,7 +242,8 @@ class MagnetoelasticPermeability(_LawWriter):
 
     def transfer_value(self, physics_by_name):
         solid, magnetic = physics_by_name[self.source], physics_by_name[self.target]
-        law = self.law(self.materials)
+        check = model_check_of(magnetic.domain)
+        law = self.law(self.materials, check)
         self.check_geometry(magnetic, solid)
         dims = self.dims
         flux = element_flux(magnetic, self._host_mask, self.label())
@@ -243,9 +259,14 @@ class MagnetoelasticPermeability(_LawWriter):
         else:
             unstable |= law.unstable_items(strain, flux)
         if unstable.any():
-            raise ValueError(f'{self.label()}: in {int(unstable.sum())} element(s) the stress makes the magnetic '
-                             'response unstable (dH/dB not positive definite: the magnetisation would turn across '
-                             'the stress); lower the load or the magnetostriction')
+            message = (f'{self.label()}: in {int(unstable.sum())} element(s) the stress makes the magnetic response '
+                       'unstable (dH/dB not positive definite: the magnetisation would turn across the stress); lower '
+                       'the load or the magnetostriction')
+            if not (diagonal > 0.0).all():
+                raise ValueError(f'{message} (a negative slope along an axis: no permeability to write)')
+            check.refuse(message, 'the iteration goes on with the positive slopes along the axes: it may not converge, '
+                                  'and a state it finds can be an unstable equilibrium the real magnetisation leaves',
+                         key=f'{self.label()}: unstable magnetic response')
         root = np.sqrt(diagonal)
         scaled = np.abs(N) / (root[:, :, None] * root[:, None, :])
         bound = scaled.sum(axis=2).max(axis=1)   # 1 + the largest off-diagonal row sum (Gershgorin)

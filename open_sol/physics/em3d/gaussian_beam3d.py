@@ -40,9 +40,11 @@ mirror-parity and truncation rules, and BeamSource3D, the one-sided TFSF plane t
 #   E_u += cb sigma H_v / w,  E_v -= cb sigma H_u / w   (from the incident H at t + dt / 2)
 # Only the physical window's transverse cells are injected (nothing in the CPML), and the ghost cell of a lo mirror
 # face: its edge samples lie on the mirror plane (the engine's mirror rows overwrite the rest of it; the samples on a
-# hi mirror plane belong to the last window cell). The beam must have decayed at the window rim (rim level = largest tangential |E| on the rim over its peak on the plane; RIM_WARN_LEVEL warns,
-# RIM_ERROR_LEVEL refuses; rims on mirror faces do not count). The plane medium (eps, mu of the cell where the beam
-# axis crosses layer c) must be isotropic and lossless (losses warn) and uniform over the beam (warns otherwise).
+# hi mirror plane belong to the last window cell). The beam should have decayed at the window rim (rim level = largest
+# tangential |E| on the rim over its peak on the plane; above RIM_WARN_LEVEL it warns: the cut beam still carries
+# `power`, but its edge diffracts; rims on mirror faces do not count). The plane medium (eps, mu of the cell where the beam
+# axis crosses layer c) must be lossless (losses warn) and uniform over the beam (warns otherwise) and should be
+# isotropic (refused, or overridden (core.model_check): the beam of eps = sum_i pol_i^2 eps_i).
 #
 # Power: the flux a PlaneFlux3D at the interface would read from the incident field, i.e. the mean of the E of the two
 # layers around the H plane times H, times cos(omega dt / 2) (the E / H half-step, as the mode source's flux factor),
@@ -58,13 +60,14 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import C0, DTYPE, ETA0
+from ...core.model_check import model_check_of
 from ..em.mode_ports import _quadrature_warnings
 from .boundaries3d import AXES
 from .mode_ports3d import _mode_port_pair_3d, _plane, plane_coefficients, plane_pair_launch, port_axes
 
 BEAM_PROFILES = ('gaussian', 'focused')
 RIM_WARN_LEVEL = 1e-2       # tangential |E| on the window rim / its peak on the plane: warn above
-RIM_ERROR_LEVEL = 1e-1      # ... refuse above (the truncation diffracts ~ this fraction of the field)
+#                             (the truncation diffracts ~ the rim level's fraction of the field)
 MAX_RAY_ANGLE_DEG = 80.0    # largest angle between the source normal and the beam's plane waves (tilt + spread)
 PARAXIAL_SPREAD = 2.0       # gaussian spread angle = this x the far-field half-angle atan(lambda / (pi n w0))
 SIGNIFICANT_LEVEL = 1e-3    # |E_t| / peak above which a plane cell counts as lit (uniform-medium check)
@@ -73,6 +76,17 @@ MIRROR_TOLERANCE = 1e-9     # direction cosines this close to 0 / 1 count as exa
 UNIFORM_TOLERANCE = 1e-6    # relative eps difference of the E components below which the medium is isotropic
 VALIDATION_RIM_SAMPLES = 129     # samples per window rim side of the validation estimate
 VALIDATION_GRID_SAMPLES = 41     # samples per axis of the coarse peak search of the validation estimate
+# what an overridden refusal (core.model_check) runs instead, for the validation and the build
+PERIODIC_BEAM_CONSEQUENCE = (
+    'periodic faces across the beam make an array of beams, one per period, that interfere where they overlap; along '
+    'the beam it wraps around and enters again behind the source plane, so the fields do not leave and a cw run keeps '
+    'building up')
+MIRROR_BEAM_CONSEQUENCE = (
+    'the drawn part of the beam and its mirror image are launched together, with the field forced to the parity of the '
+    'mirror on its plane; power is the sum of both, so this is not the one beam described')
+RAY_ANGLE_CONSEQUENCE = (
+    'the part of the beam that runs along the source plane or back through it is launched wrongly: it leaks to both '
+    'sides, and the power, focus and shape of the beam are unreliable')
 HOST_BYTES_PER_POINT = 216       # field evaluation: points (24) + E, H (96) + the six kept planes (96) per plane cell
 
 
@@ -306,9 +320,10 @@ class BeamSource3D:
     """One-sided TFSF plane launching `power` [W] of a Gaussian or focused beam (BeamSpec-like `beam` dict: kind,
     frame, waist / numerical_aperture / fill_factor) toward sign x normal from cell layer `cell` (total field from it
     downstream) over the physical window's transverse cells; mirrors = {transverse side 'u_lo' ...: plane sign} of the
-    mirror faces it touches (their rims do not count, power unfolded x 2 each)."""
+    mirror faces it touches (their rims do not count, power unfolded x 2 each); model_check: the ModelCheck of the ray
+    angle (None: the domain's)."""
 
-    def __init__(self, physics, normal_axis, cell, sign, beam, temporal, power, label, mirrors=None):
+    def __init__(self, physics, normal_axis, cell, sign, beam, temporal, power, label, mirrors=None, model_check=None):
         if not hasattr(temporal, 'quadrature'):
             raise TypeError(f'{label} needs a gaussian or cw waveform (the complex profile needs the quadrature '
                             f'carrier), got {type(temporal).__name__}')
@@ -318,6 +333,7 @@ class BeamSource3D:
             raise ValueError(f"{label}: profile must be one of {', '.join(BEAM_PROFILES)}, got {beam['kind']!r}")
         self.physics = physics
         self.label = label
+        self._model_check = model_check_of(physics.domain) if model_check is None else model_check
         self.normal_axis = int(normal_axis)
         self.cell = int(cell)
         self.sign = 1 if sign > 0 else -1
@@ -354,7 +370,8 @@ class BeamSource3D:
         self._launches = {}
 
     def _medium(self, engine, crossing_cell):
-        """(eps, mu, losses, notes) of the table entry of crossing_cell; ValueError for PEC or anisotropy."""
+        """(eps, mu, losses) of the table entry of crossing_cell; ValueError for PEC, anisotropy through the domain's
+        model_check (eps along the polarisation: exact for one along a principal axis)."""
         material = engine.material_id[tuple(crossing_cell)]
         eps_x, eps_y, eps_z, mu, sigma_e, sigma_m = (float(value) for value in to_host(engine.xp.stack([
             table[material] for table in (engine.table_eps_x, engine.table_eps_y, engine.table_eps_z, engine.table_mu,
@@ -363,9 +380,15 @@ class BeamSource3D:
             raise ValueError(f'{self.label}: the cell where the beam axis crosses the source plane is a perfect '
                              'conductor; the beam needs a dielectric background there')
         if max(eps_x, eps_y, eps_z) - min(eps_x, eps_y, eps_z) > UNIFORM_TOLERANCE * max(eps_x, eps_y, eps_z):
-            raise ValueError(f'{self.label}: the source plane medium is anisotropic (eps_xx, eps_yy, eps_zz = '
-                             f'{eps_x:.6g}, {eps_y:.6g}, {eps_z:.6g}); the beam is that of an isotropic medium: launch '
-                             'it from an isotropic layer')
+            eps = float(np.dot(self.beam['frame'].pol ** 2, (eps_x, eps_y, eps_z)))
+            model_check_of(self.physics.domain).refuse(
+                f'{self.label}: the source plane medium is anisotropic (eps_xx, eps_yy, eps_zz = {eps_x:.6g}, '
+                f'{eps_y:.6g}, {eps_z:.6g}); the beam is that of an isotropic medium: launch it from an isotropic '
+                'layer',
+                f'the beam is launched for the permittivity {eps:.6g} along its polarisation: right on its axis for a '
+                'polarisation along x, y or z, but its spread and focus are those of an isotropic medium and the '
+                'launch leaks', key=(self.label, 'anisotropic plane'))
+            return eps, mu, (sigma_e, sigma_m)
         return eps_z, mu, (sigma_e, sigma_m)
 
     def _crossing_cell(self, edges):
@@ -413,7 +436,9 @@ class BeamSource3D:
                                fill_factor=self.beam.get('fill_factor'), label=self.label)
         issue = ray_angle_issue(profile, frame, self.normal_axis, self.sign)
         if issue is not None:
-            raise ValueError(f'{self.label}: {issue}')
+            # validation judges the vacuum beam: a medium of index < 1 spreads it further than what it saw
+            check = self._model_check if index >= 1.0 else model_check_of(self.physics.domain)
+            check.refuse(f'{self.label}: {issue}', RAY_ANGLE_CONSEQUENCE, key=(self.label, 'ray angle'))
         warnings = []
         paraxial = paraxial_issue(profile)
         if paraxial is not None:
@@ -460,13 +485,12 @@ class BeamSource3D:
                              'it travels the other way)')
         open_sides = {side for side in self.mirrors}
         level = rim_level(np.maximum(np.abs(e_u), np.abs(e_v)), open_sides)
-        if level > RIM_ERROR_LEVEL:
-            raise ValueError(f'{self.label}: the beam is truncated by the window: its field on the window rim of the '
-                             f'source plane is {level:.3g} of its peak there (limit {RIM_ERROR_LEVEL:g}); widen the '
-                             'domain across the beam, move the source plane toward the focus or narrow the beam')
         if level > RIM_WARN_LEVEL:
-            warnings.append(f'{self.label}: the field on the window rim of the source plane is {level:.3g} of its peak '
-                            f'(above {RIM_WARN_LEVEL:g}): the cut-off edge diffracts; widen the domain across the beam')
+            warnings.append(f'{self.label}: the window cuts the beam: its field on the window rim of the source plane '
+                            f'is {level:.3g} of its peak (above {RIM_WARN_LEVEL:g}). The cut beam is scaled to the '
+                            'full power and its edge diffracts by about that share of the field, so the focus and the '
+                            'field around it differ from those of the whole beam; widen the domain across the beam, '
+                            'move the source plane toward the focus or narrow the beam')
         warnings += self._uniformity_warnings(engine, np.maximum(np.abs(e_u), np.abs(e_v)))
         amplitude = math.sqrt(self.power / unit_power)
         inverse_h = 1.0 / (0.5 * float(widths[d][self.h_layer] + widths[d][self.h_layer + 1]))

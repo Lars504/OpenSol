@@ -87,8 +87,9 @@ def _settings(polarization):
                     f'mesh: the finest cells). Stable only where {eps_product} * mu_r >= (C0 dt)^2 (1/dx^2 + 1/dy^2) '
                     '+ mu_r P, P = (omega_p dt)^2 / 4 per Drude pole and delta_eps (omega_0 dt)^2 / (4 - (omega_0 '
                     'dt)^2) per Lorentz pole: an eps_inf ~1 metal needs a lower factor at coarse cells. The build '
-                    'checks every cell and names the worst one and the largest stable factor; runtime '
-                    f'{rewritten} rewrites (thermo-optic) are not checked.')
+                    'checks every cell and names the worst one and the largest stable factor (an error; with '
+                    "solver_defaults.model_check 'warning' the run goes on, may blow up and stops once non-finite); "
+                    f'runtime {rewritten} rewrites (thermo-optic) are not checked.')
     return settings_params(bc_help, courant_help, _TRACK_ABSORPTION_HELP[polarization]) + bloch_params()
 
 

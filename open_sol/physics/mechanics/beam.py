@@ -25,8 +25,9 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, TENSOR_MESH
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
-from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh
 
 THEORIES = ('euler_bernoulli', 'timoshenko')
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
@@ -111,6 +112,7 @@ class BeamPhysics(PhysicsSolver):
     properties."""
 
     coordinate_grids = ('cartesian',)
+    long_step = ONE_LONG_STEP
 
     def __init__(self, domain, theory='euler_bernoulli', area=1e-4, second_moment=1e-8, shear_correction=5.0 / 6.0,
                  stepping=False, time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,
@@ -124,10 +126,8 @@ class BeamPhysics(PhysicsSolver):
                              ('time_step', time_step)):
             if not (math.isfinite(float(value)) and float(value) > 0.0):
                 raise ValueError(f'beam: {label} must be finite and > 0, got {value!r}')
-        for label, value in (('rayleigh_alpha', rayleigh_alpha), ('rayleigh_beta', rayleigh_beta),
-                             ('target_frequency', target_frequency)):
-            if not (math.isfinite(float(value)) and float(value) >= 0.0):
-                raise ValueError(f'beam: {label} must be finite and >= 0, got {value!r}')
+        if not (math.isfinite(float(target_frequency)) and float(target_frequency) >= 0.0):
+            raise ValueError(f'beam: target_frequency must be finite and >= 0, got {target_frequency!r}')
         if not 0.0 <= float(rho_infinity) <= 1.0:
             raise ValueError(f'beam: rho_infinity must lie in [0, 1], got {rho_infinity!r}')
         from .nonlinear_solid import time_parameters
@@ -138,7 +138,7 @@ class BeamPhysics(PhysicsSolver):
         self.time_integration = time_integration
         self.dynamic = self.stepping and time_integration != 'quasi_static'
         self.time_step = float(time_step)
-        self.rayleigh = (float(rayleigh_alpha), float(rayleigh_beta))
+        self.rayleigh = checked_rayleigh(domain, 'beam', rayleigh_alpha, rayleigh_beta)
         self.target_frequency = float(target_frequency)
         self._alpha_m, self._alpha_f, self._gamma, self._beta = time_parameters(time_integration, rho_infinity)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
@@ -352,8 +352,7 @@ class BeamPhysics(PhysicsSolver):
         self.axial_stiffness = youngs * area
         self.bending_stiffness = youngs * inertia
         if self.theory == 'timoshenko':
-            if np.any((poisson <= -1.0) | (poisson >= 0.5)):
-                raise ValueError(f'{self._label()}: Timoshenko needs poisson_ratio in (-1, 0.5) on every cell')
+            check_structure_poisson(self.domain, f'{self._label()} (Timoshenko)', poisson, 'every cell')
             self.shear_stiffness = self.shear_correction * area * youngs / (2.0 * (1.0 + poisson))
             self.phi = 12.0 * self.bending_stiffness / (self.shear_stiffness * h ** 2)
         else:
@@ -394,7 +393,7 @@ class BeamPhysics(PhysicsSolver):
         self.stiffness = self._global(stiffness)
         self.mass = self._global(mass)
         alpha, beta = self.rayleigh
-        self.damping = (alpha * self.mass + beta * self.stiffness) if (alpha > 0.0 or beta > 0.0) else None
+        self.damping = (alpha * self.mass + beta * self.stiffness) if (alpha != 0.0 or beta != 0.0) else None
         if self.dynamic and np.any(~(rho > 0.0)):
             raise ValueError(f'{self._label()}: dynamics ({self.time_integration}) needs rho > 0 on every cell')
         self._check_supports()

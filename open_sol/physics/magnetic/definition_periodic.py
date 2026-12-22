@@ -6,6 +6,7 @@ numpy)."""
 import math
 
 from ...core.circuit_netlist import ELEMENT_KINDS, parse_netlist
+from ...core.model_check import reported_elsewhere
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
 from ...model.definition_helpers import plain_number, selected_material_data
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue, feature_path
@@ -81,7 +82,7 @@ def circuit_issues(vctx, path, feature) -> list:
     with the study's period set, source frequencies that are no whole multiple of 1 / period."""
     params = feature.params if isinstance(feature.params, dict) else {}
     try:
-        netlist = parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'")
+        netlist = parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'", reported_elsewhere())
     except (ValueError, TypeError):
         return []
     issues = []
@@ -133,7 +134,8 @@ def periodic_circuit_size(context) -> int:
         if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE:
             params = feature.params if isinstance(feature.params, dict) else {}
             try:
-                return int(parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'").n_unknowns)
+                return int(parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'",
+                                         reported_elsewhere()).n_unknowns)
             except (ValueError, TypeError):
                 return 0
     return 0

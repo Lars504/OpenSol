@@ -8,7 +8,8 @@ feature texts in definition.py.
 - `tracer.py`: the engine on plain host numpy (no model, no domain): `trace_particles` over any ParticleFields
   object. `solver.py`: `MeshParticleFields` (the triangle / tetrahedron provider over `fem.field_samplers`),
   `ChargedParticlePhysics`, the release / wall runtimes. `definition.py`: the `charged_particle_tracing` type.
-  `selftests.py`: one case, three runs (planar, axisymmetric, tetrahedra) plus a gpu variant of the planar run.
+  `selftests.py`: uniform fields (planar, axisymmetric, tetrahedra; a gpu variant of the planar run) and walls (curved
+  mirror, obstacle and dwell time of adaptive steps).
 - The package sorts before `potential` / `magnetic`: source type names are literals in definition.py, never imports.
 
 ## Sources
@@ -21,22 +22,28 @@ feature texts in definition.py.
   `ChargedParticlePhysics._sources`.
 - The 3D digest is the sampler's `fingerprint()` (computed once per source solve: the source keeps the sampler until
   its next solve / restore), so reads stay cheap; the 2D digests hash the coefficient vectors per read.
-- No study hook: every read (step, fields, scalars, results) digests the source fields and re-traces on a change
-  (`_ensure`), so the trace never depends on the runner order. step() traces only once every source has
+- Every read (step, fields, scalars, results) digests the source fields and re-traces on a change (`_ensure`), so the
+  trace never depends on the solve order (physics without couplings may step before their sources). The study's hook
+  `read_sources` (`solver_hooks.SourceReadingSolver`) traces after the last solve: a warning appended by a later read
+  never reaches the log and summary. step() traces only once every source has
   `n_solves > 0`; results raise before that, fields / scalars stay empty. A source must live on the same domain
   object (same mesh), same geometry (planar / axisymmetric), azimuthal order 0, no moving mesh (checked at the trace).
 - The infinite-element layers of the sources (their `infinite_elements` features, read at create) and the PML ring
-  are not free space; periodic sides are plain walls (validate warns); mirror planes are refused (particles would
-  need a mirrored field, not a reflection).
+  are not free space; periodic sides are plain walls (validate warns); mirror planes are refused; with
+  model_check 'warning' they are window walls ('specular' = the mirrored partner where the field is even about the
+  plane), and currents and counts stay those of the modelled half.
 
 ## Walls and records
 - Free space is per element (`ChargedParticlePhysics.free`); a wall is any face between a free element and a
   non-free one or the mesh boundary. A face between two free elements is never a wall, so a `particle_wall` whose faces all
   lie between free elements raises at finalize (`_check_walls`: no thin walls, no counting planes). Wall index 0 = window / unclaimed (setting
   `wall_interaction`); face claims (particle_wall) beat element claims (particle_obstacle).
-- Wall identification at a crossing uses the straight element's barycentric coordinates (`MeshParticleFields.wall`):
-  on curved P2 boundaries the normal is the chord's; fine for counting and specular / diffuse reflection at mesh
-  resolution.
+- Wall identification at a crossing uses the straight element's barycentric coordinates (`MeshParticleFields.wall`): the
+  normal is that of the surface `locate` ends the free region at, in the crossing point (triangles: the P2 edge with a
+  quadratic-geometry source; tetrahedra: the P2 face of a mesh with mid-edge nodes; else straight). Never a chord's
+  normal beside a curved locate: a grazing particle would be reflected into the wall again at every step.
+- The adaptive step is capped per particle at TRANSIT_FRACTION of `element_height` (its error test sees neither walls
+  nor elements between the stages); keep the cap in any new integrator, dwell time and wall hits rest on it.
 - Weights: a release's `current` is shared equally by its particles with the sign of the charge; wall currents and the
   `space_charge` field sum these weights (charge flow x dwell time / element volume: planar per metre of depth,
   axisymmetric whole rings, `ring_angle`). The fields do not see the space charge (no self-consistent iteration).

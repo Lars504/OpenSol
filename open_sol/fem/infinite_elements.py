@@ -42,6 +42,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.model_check import STRICT
+
 INFINITE_ELEMENT_KINDS = ('cartesian', 'cylindrical', 'spherical')
 AXES = 'xyz'
 INFINITE_RULE_EXTRA = 2     # extra quadrature degree on layer elements (rational map; triangles clamp to Dunavant 6)
@@ -407,14 +409,16 @@ def _components(element_nodes, elements, n_points) -> np.ndarray:
 
 
 def infinite_element_map(points, element_nodes, window_elements, layer, kind, center, axis=None, pole_distance=0.0,
-                         axisymmetric=False, window=None, label='infinite elements') -> InfiniteElementMap:
+                         axisymmetric=False, window=None, label='infinite elements',
+                         model_check=STRICT) -> InfiniteElementMap:
     """InfiniteElementMap of a mesh (corner nodes points (n_points, d), element_nodes (n_elements, d + 1)) whose bool
     `layer` elements form the infinite-element layer: the modelled region (`inner`) is the connected part of the other
     window elements holding the element nearest the centre, the rest (`outside`) lies beyond the layer; inner box /
     radius = the inner region's node bounds / largest radius, thickness = the layer nodes' extent beyond them, pole per
     part = pole_distance (> 0) or the thickness (0: the outer surface at infinity). ValueError when the layer is
     empty, does not separate the inner region from the outside, an element between the surfaces is not in the layer,
-    a radial layer's inner surface is no circle / sphere about the centre, or the pole is closer than the thickness."""
+    or the pole is closer than the thickness. A radial layer whose inner surface is no circle / sphere about the centre
+    goes to model_check.refuse (core.model_check): stretched from the largest inner radius when overridden."""
     points = np.asarray(points, dtype=np.float64)
     element_nodes = np.asarray(element_nodes, dtype=np.int64)
     dimensions = points.shape[1]
@@ -450,6 +454,7 @@ def infinite_element_map(points, element_nodes, window_elements, layer, kind, ce
                          'enclose it completely (except on mirror planes)')
     thickness, poles = {}, {}
     radius = radial_pole = 0.0
+    round_surface = True
 
     def pole_of(width, where):
         if pole_distance > 0.0:
@@ -470,9 +475,14 @@ def infinite_element_map(points, element_nodes, window_elements, layer, kind, ce
         if len(radial_axes) == dimensions:   # a pure radial layer: its inner surface is a circle / sphere
             interface = rho[shared]
             if float(interface.max() - interface.min()) > _SURFACE_SPREAD * radius:
-                raise ValueError(f'{label}: the inner surface of the {kind} layer is no circle / sphere about the '
-                                 f"centre ({', '.join(f'{value:.6g}' for value in center)}) m: its node radii range "
-                                 f'{float(interface.min()):.6g} .. {float(interface.max()):.6g} m (check the centre)')
+                round_surface = False
+                model_check.refuse(
+                    f'{label}: the inner surface of the {kind} layer is no circle / sphere about the centre '
+                    f"({', '.join(f'{value:.6g}' for value in center)}) m: its node radii range "
+                    f'{float(interface.min()):.6g} .. {float(interface.max()):.6g} m (check the centre)',
+                    'the layer is stretched only beyond the largest of these radii and is ordinary space nearer in; '
+                    'where its outer surface lies nearer than the largest outer radius the model ends there at a '
+                    'finite distance, so the field near the layer and the totals are less accurate')
         thickness['radial'] = width
         radial_pole = pole_of(width, 'radial')
     bounds = [0.0] * (2 * dimensions)
@@ -493,7 +503,7 @@ def infinite_element_map(points, element_nodes, window_elements, layer, kind, ce
                                  radial_axes=tuple(int(axis_index) for axis_index in radial_axes), radius=radius,
                                  radial_pole=radial_pole, bounds=tuple(bounds), poles=poles, thickness=thickness,
                                  layer=layer, inner=inner, outside=outside)
-    _check_layer_depths(mapping, points, element_nodes, tolerance, label)
+    _check_layer_depths(mapping, points, element_nodes, tolerance, label, round_surface)
     return mapping
 
 
@@ -513,16 +523,17 @@ def _depths(mapping, nodes_points) -> np.ndarray:
     return depth
 
 
-def _check_layer_depths(mapping, points, element_nodes, tolerance, label) -> None:
+def _check_layer_depths(mapping, points, element_nodes, tolerance, label, round_surface) -> None:
     """Every layer element reaches into the layer (some corner deeper than the tolerance; on a pure radial layer also
-    one with every corner on the inner surface: it fills a notch between the facets, where the map is the identity);
+    one with every corner on the inner surface: it fills a notch between the facets, where the map is the identity; not
+    judged without a round_surface, an overridden refusal of infinite_element_map);
     every outside element lies beyond the layer's outer surface (each corner at least the thickness deep)."""
     corners = points[element_nodes]
     depth = _depths(mapping, corners)                      # (n_elements, d + 1)
     shallow = mapping.layer & ~(depth.max(axis=1) > tolerance)
     if len(mapping.radial_axes) == mapping.dimensions:
         shallow &= depth.min(axis=1) < -max(tolerance, _SURFACE_SPREAD * mapping.radius)
-    if shallow.any():
+    if round_surface and shallow.any():
         raise ValueError(f'{label}: {int(shallow.sum())} layer element(s) lie inside the inner surface of the layer '
                          '(the layer selection overlaps the modelled region, or the centre is wrong)')
     if mapping.outside.any():

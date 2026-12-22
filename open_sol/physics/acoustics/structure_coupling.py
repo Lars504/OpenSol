@@ -17,18 +17,21 @@ mechanics, never the reverse: the solid only carries the hook harmonic_coupling 
 # obstacle flux of p_b through the void source terms of the background preparation). The solid's product row A_s u + w
 # S p_tot is handed back as its A x, so its residual (A x - f) holds the support reactions with the fluid traction an
 # external load. One solve per frequency serves both physics (whichever the study calls first solves; each takes its
-# part once). Refused: an azimuthal order m >= 1, the mixed formulation, periodic cells, plane stress / generalized
-# plane strain, physics drives on the solid, different meshes or geometries, reduced sweeps.
+# part once). Refused: an azimuthal order m >= 1, the mixed formulation, periodic cells, generalized plane strain,
+# physics drives on the solid, different meshes or geometries, reduced sweeps; plane stress unless overridden
+# (core.model_check).
 import math
 import time
 
 import numpy as np
 
+from ...core.model_check import model_check_of
 from ...fem.elements import edge_geometry, edge_reference_points, lagrange_values
 from ...fem.quadrature import gauss_line
 from ...solvers.cudss_factor import release_factor
-from ..mechanics.solver import PLANE_STRAIN
+from ..mechanics.solver import PLANE_STRAIN, PLANE_STRESS
 from ..mechanics.solver_fem import SolidMechanicsFEMPhysics
+from .definition_coupling import PLANE_STRESS_CONSEQUENCE
 
 _PARTS = ('solid', 'fluid')
 
@@ -45,6 +48,7 @@ class StructureCoupling:
         self.members = np.asarray(members, dtype=bool)   # the selected solid domains (per mesh element)
         self._physics = physics           # live {name: solver} of the simulation (read at bind)
         self.acoustics = None             # the pressure_acoustics solver (add_structure_coupling)
+        self.model_check = None           # ModelCheck of a plane-stress solid (None: the acoustics domain's)
         self.solid = None                 # the bound SolidMechanicsFEMPhysics
         self._interface = None            # (acoustic system, solid dof map, S CSR (solid unknowns x system dofs))
         self._solid_blocks = None         # (key, free, held, [(free x free, free x held, full) per part]) of the solid
@@ -94,8 +98,11 @@ class StructureCoupling:
             raise ValueError(f'{self._label()}: an azimuthal order m >= 1 of the solid is not coupled (the fluid is '
                              'm = 0)')
         if not solid.axisymmetric and solid.out_of_plane != PLANE_STRAIN:
-            raise ValueError(f'{self._label()}: a planar solid needs out_of_plane plane_strain (the fluid is per metre '
-                             f'of depth), got {solid.out_of_plane}')
+            text = (f'{self._label()}: a planar solid needs out_of_plane plane_strain (the fluid is per metre of '
+                    f'depth), got {solid.out_of_plane}')
+            if solid.out_of_plane != PLANE_STRESS:
+                raise ValueError(text)
+            (self.model_check or model_check_of(acoustics.domain)).refuse(text, PLANE_STRESS_CONSEQUENCE)
         if solid.physics_drives:
             raise ValueError(f"{self._label()}: the solid '{self.solid_name}' has physics drives (brillouin_scattering): "
                              'not with a structure coupling')

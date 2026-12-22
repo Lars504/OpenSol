@@ -58,7 +58,7 @@ JA_INITIAL_3D_PARAMS = tuple(
 JA_INITIAL_PARAMS = JA_INITIAL_3D_PARAMS[:2]
 
 # PhysicsType.ignored_material_properties of the magnetic types without the magnet law: model validation
-# (check_materials) refuses a user-set magnet_coercivity and warns for a library magnet's (ndfeb_n42, smco_2_17). One
+# (check_materials) warns about a set magnet_coercivity, a user's or a library magnet's (ndfeb_n42, smco_2_17). One
 # clause each, after '<type> does not use it: '; the remanence the magnet keeps differs per type.
 _MAGNET_LAW_TYPES = 'magnetostatics on triangles, magnetic_fields_transient and magnetic_fields_transient_3d'
 IGNORED_MAGNET_LAW_LINEAR_RECOIL = {MAGNET_COERCIVITY: (
@@ -152,7 +152,8 @@ _SUPERCONDUCTOR_DESCRIPTION = (
     '(A formulation: E = -dA/dt, the field and current along z; like an eddy region it carries no imposed net current, '
     'so a symmetric drive leaves it at 0). Below E_0 = '
     f'{REGULARISATION:g} E_c a C1 cubic keeps dJ/dE finite (Newton). Kim model J_c(B) = J_c0 / (1 + |B| / B_0) with B '
-    'the element-mean B of the step start (one step lag) when kim_field > 0. Its materials need sigma_dc = 0; not in a '
+    'the element-mean B of the step start (one step lag) when kim_field > 0. Its materials need sigma_dc = 0 '
+    "(else refused; with the solver setting model_check 'warning' sigma_dc conducts in parallel); not in a "
     'coil, solid conductor, moving band or another superconductor. J(E) is integrated at a degree-4 rule. The loss int '
     'J . E dV joins eddy_energy / eddy_loss and q_eddy (so magnetic_heat hands it to a heat physics) and J_z shows the '
     'current. Scalars <feature>_loss [W] (latest step), _energy [J] (cumulative) and _cycle_loss [J]: the energy '

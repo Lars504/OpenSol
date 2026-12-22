@@ -35,7 +35,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from .driven_terms3d import ElasticBoundaryTerm3D
+from .driven_terms3d import SINGULAR_CONDITION, ElasticBoundaryTerm3D
 from .safe_modes3d import BIORTHOGONALITY_WARNING, SectionOperators, section_faces
 
 PORT_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi')
@@ -68,7 +68,7 @@ class _PortGeometry:
                              'along the port axis')
         side = 1 if face.endswith('_lo') else -1
         position = window[axis] + port.inset if side > 0 else window[3 + axis] - port.inset
-        section = section_faces(mesh, axis, position, side, inputs.solid, inputs.window)
+        section = section_faces(mesh, axis, position, side, inputs.solid, inputs.window, inputs.model_check)
         if inputs.frequency_dependent is not None:
             touched = np.asarray(inputs.frequency_dependent, dtype=bool)[np.union1d(section.slab,
                                                                                      section.faces.elements)]
@@ -194,7 +194,7 @@ class WaveguidePort3D(ElasticBoundaryTerm3D):
         self._modes = modes
         self._omega = omega
         self._previous = modes.forward[:, :self.n_modes].copy()
-        self._launch = self._launch_forces(modes, omega, frequency) if self._excited else None
+        self._launch = self._launch_forces(modes, omega, frequency, inputs.model_check) if self._excited else None
 
     def _track(self, modes, frequency) -> list:
         """Propagating mode index per channel (then the other modes in rank order): ranked at the first frequency,
@@ -223,7 +223,7 @@ class WaveguidePort3D(ElasticBoundaryTerm3D):
         rest = [index for index in range(modes.wavenumbers.size) if index not in channels]
         return channels + rest
 
-    def _launch_forces(self, modes, omega, frequency) -> np.ndarray:
+    def _launch_forces(self, modes, omega, frequency, model_check) -> np.ndarray:
         """(N, n_excitations) plane forces launching a = 1 of each excited channel and 0 of every other outgoing SAFE
         mode, propagating or evanescent (module header): one dense LU of the N x N outgoing modal matrix."""
         import scipy.linalg
@@ -239,9 +239,15 @@ class WaveguidePort3D(ElasticBoundaryTerm3D):
         gecon = scipy.linalg.get_lapack_funcs('gecon', (factor[0],))
         rcond, info = gecon(factor[0], np.linalg.norm(constraints, 1), norm='1')
         if info != 0 or not (np.isfinite(rcond) and rcond * LAUNCH_CONDITION >= 1.0):
-            raise ValueError(f"waveguide port '{self.label}' at {frequency:.6g} Hz: the outgoing SAFE modes cannot be "
-                             f'launched independently from the plane (cond_1 ~ {1.0 / max(rcond, 1e-300):.3g} > '
-                             f'{LAUNCH_CONDITION:g}); refine the port cross-section')
+            text = (f"waveguide port '{self.label}' at {frequency:.6g} Hz: the outgoing SAFE modes cannot be launched "
+                    f'independently from the plane (cond_1 ~ {1.0 / max(rcond, 1e-300):.3g} > {LAUNCH_CONDITION:g}); '
+                    'refine the port cross-section')
+            if info != 0 or not (np.isfinite(rcond) and rcond * SINGULAR_CONDITION >= 1.0):
+                raise ValueError(text)
+            model_check.refuse(text, 'the launch loads lose about as many digits as the condition number has, so other '
+                                     'modes are launched along with the excited one: S divides out what the channels '
+                                     'measure, evanescent and unlisted modes stay (reported at the first frequency)',
+                               key=(self.label, 'launch condition'))
         targets = np.zeros((outgoing.shape[1], len(self._excited)), dtype=np.complex128)
         for column, channel in enumerate(self._excited):
             row = slots[channel]

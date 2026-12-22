@@ -10,6 +10,7 @@ import numpy as np
 
 from ....core.backend import check_backend_array, host_copy, to_host
 from ....core.constants import C0, DTYPE
+from ....core.model_check import STRICT, model_check_of, reported_elsewhere
 from ....core.solver_base import PhysicsSolver
 from ....core.wavelengths import wavelength_label
 from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
@@ -17,14 +18,14 @@ from ....solvers.sparse_direct import SparseDirectSolver, scipy_available
 from ..eigenfrequency import q_factor_of, resonance_table_result
 from ..fdfd_monitors import _ascending_wavelength
 from ..harmonic import cell_permeability, cell_permittivity, write_float32
-from ..materials import (DrudePole, LorentzPole, material_solution_state, register_em_arrays,
+from ..materials import (DrudePole, LorentzPole, material_solution_state, outer_medium_value, register_em_arrays,
                          restore_material_solution)
 from ..renderer_sphere import SphereRenderer
 from ..spherical_multipoles import (COMPONENT_UNITS, DIPOLE_ORIENTATIONS, FAMILY_TEXTS, INNER_FACES, OUTER_FACES,
                                     SPHERE_FAMILIES, SPHERE_FIELD_COMPONENTS, SphereDipole, SphereMaterials,
                                     absorbed_power_density, assemble_sphere, centre_fields, homogeneous_dipole_power,
                                     mie_cross_sections, outgoing_coefficient, plane_wave_amplitude, plane_wave_rhs,
-                                    solve_term_resonances, sphere_grid)
+                                    report_exterior_loss, solve_term_resonances, sphere_grid)
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
 
 SPHERE_POLARIZATION = 'sphere'        # no in-plane polarisation (sheet placement helpers refuse it)
@@ -171,17 +172,18 @@ class SphereOpticalTrap:
             magnetic[order] = np.conj(terms[('hr', order)][0])
         materials = physics.host_materials(physics.solved_omega)
         eps_ext, mu_ext = complex(materials.eps[-1]), complex(materials.mu[-1])
-        for name, value in (('eps', eps_ext), ('mu', mu_ext)):
-            if abs(value.imag) > 1e-9 * abs(value.real) or value.real <= 0.0:
-                raise ValueError(f'optical trap: the sample medium (the last radial cell) must be lossless with '
-                                 f'positive {name}, got {value:.6g}')
+        medium_eps, medium_mu = (
+            outer_medium_value(name, value, 'optical trap: the sample medium (the last radial cell)',
+                               'the beam is not attenuated on its way to the bead, and the force includes the push of '
+                               'the light the medium absorbs inside the outer radius', model_check_of(physics.domain))
+            for name, value in (('eps', eps_ext), ('mu', mu_ext)))
         differs = ((np.abs(materials.eps - eps_ext) > 1e-9 * abs(eps_ext))
                    | (np.abs(materials.mu - mu_ext) > 1e-9 * abs(mu_ext)) | materials.pec)
         if not np.any(differs):
             raise ValueError('optical trap: every radial cell holds the sample medium: there is no bead to trap')
         edges = physics.grid.edges
         return SphereScatterer(bead_radius=float(edges[int(np.flatnonzero(differs)[-1]) + 1]),
-                               stress_radius=float(edges[-1]), medium_eps=eps_ext.real, medium_mu=mu_ext.real,
+                               stress_radius=float(edges[-1]), medium_eps=medium_eps, medium_mu=medium_mu,
                                a=electric, b=magnetic)
 
     def optics(self, physics, scatterer):
@@ -259,6 +261,7 @@ class LevitatedBead:
         self.information_patterns = 0   # work counter bead_information_patterns
         self._warned = set()
         self._records = {}   # omega -> optical_trap.LevitatedRecord
+        self.model_check = STRICT   # the domain's from the first record on (the result's quantum numbers)
 
     def trap(self, physics) -> SphereOpticalTrap:
         """The SphereOpticalTrap this bead sits in; ValueError when it is not on the physics (or ambiguous)."""
@@ -282,6 +285,7 @@ class LevitatedBead:
                                 self.density, self.detection_direction, self.detection_na, self.detection_scheme,
                                 self.gas_pressure, self.gas_temperature, self.gas_molecular_mass, self.accommodation)
         self.information_patterns += 1
+        self.model_check = model_check_of(physics.domain)
         self._records[float(physics.solved_omega)] = record
         self._warn(physics, record)
 
@@ -641,8 +645,14 @@ class SpherePhysics(PhysicsSolver):
         single, responses = None, 0
         for source in self.sources:
             source.begin()
+        plane_wave = self.outer_face == 'radiation' and any(name == 'plane_wave' for name, _ in classes)
+        model_check = model_check_of(self.domain)
+        if plane_wave:
+            report_exterior_loss(materials, omega, float(self.grid.edges[-1]), model_check)
+            model_check = reported_elsewhere()
         for family, order in self.terms:
-            system = assemble_sphere(self.grid, materials, family, order, omega, self.inner_face, self.outer_face)
+            system = assemble_sphere(self.grid, materials, family, order, omega, self.inner_face, self.outer_face,
+                                     model_check=model_check)
             work = []
             for class_name, members in classes:
                 if class_name == 'plane_wave':
@@ -709,7 +719,8 @@ class SpherePhysics(PhysicsSolver):
         totals = {'n_unknowns': 0, 'eigen_seconds': 0.0, 'refine_seconds': 0.0, 'operator_applications': 0,
                   'refine_iterations': 0, 'candidates_dropped': 0}
         for family, order in self.terms:
-            system = assemble_sphere(self.grid, materials, family, order, omega, self.inner_face, self.outer_face)
+            system = assemble_sphere(self.grid, materials, family, order, omega, self.inner_face, self.outer_face,
+                                     model_check=model_check_of(self.domain))
             candidates, info = solve_term_resonances(system, n_resonances, self.eigen_solver)
             for key in totals:
                 totals[key] = max(totals[key], info[key]) if key == 'n_unknowns' else totals[key] + info[key]
@@ -910,7 +921,8 @@ def sphere_levitated_bead_result(bead) -> dict:
         quantum = levitated({'trap_frequency': record.omega, 'mass': record.mass,
                              'recoil_heating': record.recoil_heating, 'detection_efficiency': record.collected},
                             {'damping': record.gas_damping, 'temperature': bead.gas_temperature},
-                            {'detector_efficiency': bead.detector_efficiency}, dampings)
+                            {'detector_efficiency': bead.detector_efficiency}, dampings,
+                            model_check=bead.model_check)
         trap_frequency, gas_damping = rad_to_hz(record.omega), float(rad_to_hz(record.gas_damping))
         optimal_damping = rad_to_hz(quantum['optimal_damping'])
         # the closed-loop optimum of cold damping (exact, any Gamma_fb): above the trap frequency it is overdamped

@@ -23,7 +23,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import DTYPE
 from ...core.monitors import FieldProbe
-from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.coefficient_pde import BoundaryTrace, CoefficientSpace, DeformedMesh
 from ...fem.elements import lagrange_basis, physical_gradients
 from ...fem.renderer import FEMFieldRenderer
@@ -94,6 +94,7 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
     name = 'pde'
     type_name = 'coefficient_form_pde'   # physics type of messages and labels (FormPDEPhysics: per instance)
     renderer_name = RENDERER_NAME
+    long_step = ONE_LONG_STEP   # BDF / Newmark steps are implicit
 
     def __init__(self, domain, n_variables=1, order=2, *, time_mode='stationary', time_step=math.inf,
                  time_scheme='bdf2', nonlinear_method='newton', tolerance=1e-8, max_iterations=25, damping=1.0,

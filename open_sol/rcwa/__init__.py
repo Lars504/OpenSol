@@ -1,7 +1,7 @@
 """RCWA package: rigorous coupled-wave analysis (Fourier modal method) of layered periodic structures (1D gratings,
 2D crossed gratings, metasurfaces, photonic-crystal slabs on a rectangular lattice) on host numpy: diffraction
-efficiencies, complex order amplitudes, Jones matrices and fields; imports only core.constants and numpy at module
-level (open_sol.materials inside functions).
+efficiencies, complex order amplitudes, Jones matrices and fields; imports only core.constants,
+core.model_check and numpy at module level (open_sol.materials inside functions).
 
 Scripting API (no model-layer type; a Stack is built in Python, not from a model's geometry):
 

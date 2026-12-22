@@ -11,12 +11,13 @@ kind 'pair' (coils): port k is a two-terminal winding between pins `<port>_p` an
 mutual R_kj] -> [L_k] -> `_n`; the inductances couple through K elements k_ij = L_ij / sqrt(L_ii L_jj) (dots at the
 `_p` side), the mutual (eddy-current) resistances through CCVS H elements sensing the other windings' 0 V sources
 (only written when some mutual R is non-zero). L must be symmetric positive definite, R symmetric positive
-semidefinite.
+semidefinite (_pair_elements: refused, or written with a warning with model_check 'warning').
 
 kind 'node' (terminals): port k is pin `<port>` against the common reference pin `ref` (connect it to '0' for ground
 / infinity). Maxwell matrices become branch elements: to the reference C_k0 = sum_j C_kj, between ports
 C_ij(branch) = -C_ij (resistors R = 1 / G likewise). Branches within round-off of zero (|b| <= clamp_tolerance x the
-largest diagonal entry involved) are dropped; a more negative branch is non-physical and raises.
+largest diagonal entry involved) are dropped; a more negative branch is non-physical and refused (model_check
+'warning': written as a negative element).
 
 Element names are index based and deterministic (port k counts from 1, listed in the header comment): V<k> / R<k> /
 L<k> / H<k>_<j> / K<i>_<j> (pair), C<i>_0 / C<i>_<j> / R<i>_0 / R<i>_<j> (node); internal winding nodes are
@@ -25,6 +26,8 @@ import math
 import re
 
 import numpy as np
+
+from .model_check import STRICT
 
 KINDS = ('pair', 'node')
 REFERENCE_PIN = 'ref'
@@ -103,7 +106,7 @@ def _split_complex(value, count, what, omega, length) -> tuple:
 
 def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=None, capacitance=None,
                   conductance=None, impedance=None, admittance=None, frequency=None, per_length=False, length=None,
-                  comment=None, symmetry_tolerance=1e-6, clamp_tolerance=1e-9) -> str:
+                  comment=None, symmetry_tolerance=1e-6, clamp_tolerance=1e-9, model_check=STRICT) -> str:
     """SPICE `.subckt <name> <pins> ... .ends <name>` text of a lumped port network (module header for the layout).
 
     kind 'pair': resistance [ohm] and / or inductance [H] (n, n), or impedance [ohm] (complex (n, n)) at `frequency`
@@ -115,8 +118,9 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
     otherwise only noted in a comment. comment: text (lines) written as '*' comment lines at the top.
     symmetry_tolerance: allowed max |A - A^T| relative to max |A|; clamp_tolerance: round-off level (relative to the
     largest diagonal entry involved) below which branches / negative eigenvalues count as zero.
-    ValueError on a non-symmetric, indefinite (L) or non-passive (R, branch C / G) matrix, on name collisions and on
-    arguments that do not fit the kind."""
+    ValueError on a non-symmetric matrix, on name collisions and on arguments that do not fit the kind; an indefinite
+    (L) or non-passive (R, branch C / G) matrix goes to model_check.refuse (core.model_check: an error unless
+    overridden, then written as it is)."""
     if kind not in KINDS:
         raise ValueError(f'lumped_subckt: kind must be one of {KINDS}, got {kind!r}')
     label = f"lumped_subckt '{name}'"
@@ -184,7 +188,8 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
             if inductance is not None:
                 inductance = _real_matrix(inductance, count, f'{label} inductance', scale)
         pins = [f'{port}_{side}' for port in ports for side in 'pn']
-        body = _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, clamp_tolerance)
+        body = _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, clamp_tolerance,
+                              model_check)
     else:
         if admittance is not None:
             conductance, capacitance = _split_complex(admittance, count, f'{label} admittance',
@@ -204,7 +209,7 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
             if matrix is not None:
                 body += _node_elements(label, letter, ports, _symmetric(matrix, f'{label} {what}',
                                                                          symmetry_tolerance),
-                                       what, clamp_tolerance)
+                                       what, clamp_tolerance, model_check)
         if not body:
             raise ValueError(f'{label}: every branch is zero (no element to write)')
     lines.append(f'.subckt {subckt} ' + ' '.join(pins))
@@ -213,8 +218,9 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
     return '\n'.join(lines) + '\n'
 
 
-def _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, clamp_tolerance) -> list:
-    """Element lines of the windings (module header chain), K lines last."""
+def _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, clamp_tolerance, model_check) -> list:
+    """Element lines of the windings (module header chain), K lines last. An indefinite L with every self inductance
+    > 0 (the K factors need it) and a negative eigenvalue of R go to model_check.refuse."""
     count = len(ports)
     if inductance is not None:
         inductance = _symmetric(inductance, f'{label} inductance', symmetry_tolerance)
@@ -222,16 +228,24 @@ def _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, cla
             np.linalg.cholesky(inductance)
         except np.linalg.LinAlgError:
             eigenvalues = np.linalg.eigvalsh(inductance)
-            raise ValueError(f'{label}: the inductance matrix is not positive definite (eigenvalues '
-                             f'{", ".join(_number(e) for e in eigenvalues)} H): no passive coupled-inductor model') \
-                from None
+            message = (f'{label}: the inductance matrix is not positive definite (eigenvalues '
+                       f'{", ".join(_number(e) for e in eigenvalues)} H): no passive coupled-inductor model')
+            if not np.all(np.diag(inductance) > 0.0):
+                raise ValueError(message) from None
+            model_check.refuse(message, 'the K lines are written as computed (a factor beyond 1 is refused by many '
+                                        'SPICE programs); the magnetic energy can be negative, so currents of a '
+                                        'transient simulation may grow without limit')
+    drop_negative = 0.0   # a negative R_kk within round-off
     mutual_resistance = False
     if resistance is not None:
         resistance = _symmetric(resistance, f'{label} resistance', symmetry_tolerance)
         eigenvalues = np.linalg.eigvalsh(resistance)
-        if eigenvalues[0] < -clamp_tolerance * float(np.max(np.abs(eigenvalues))):
-            raise ValueError(f'{label}: the resistance matrix is not positive semidefinite (eigenvalues '
-                             f'{", ".join(_number(e) for e in eigenvalues)} ohm): it would generate power')
+        drop_negative = clamp_tolerance * float(np.max(np.abs(eigenvalues)))
+        if eigenvalues[0] < -drop_negative:
+            model_check.refuse(f'{label}: the resistance matrix is not positive semidefinite (eigenvalues '
+                               f'{", ".join(_number(e) for e in eigenvalues)} ohm): it would generate power',
+                               'the resistances are written as computed, negative ones too; the network can release '
+                               'energy, so its losses are unreliable and a transient simulation may grow')
         mutual_resistance = bool(np.any(resistance[~np.eye(count, dtype=bool)] != 0.0))
     lines = []
     for k, port in enumerate(ports):
@@ -239,7 +253,7 @@ def _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, cla
         chain = []   # (element name, value text or controller + value text)
         if mutual_resistance:
             chain.append((f'V{index}', '0'))
-        if resistance is not None and resistance[k, k] > 0.0:
+        if resistance is not None and (resistance[k, k] > 0.0 or resistance[k, k] < -drop_negative):
             chain.append((f'R{index}', _number(resistance[k, k])))
         if mutual_resistance:
             for j in range(count):
@@ -263,9 +277,9 @@ def _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, cla
     return lines
 
 
-def _node_elements(label, letter, ports, matrix, what, clamp_tolerance) -> list:
+def _node_elements(label, letter, ports, matrix, what, clamp_tolerance, model_check) -> list:
     """Branch lines of a symmetric Maxwell matrix: letter 'C' (capacitors = branch values) or 'R' (resistors =
-    1 / branch conductance); round-off branches dropped, negative ones raise."""
+    1 / branch conductance); round-off branches dropped, negative ones go to model_check.refuse."""
     count = len(ports)
     diagonal = np.abs(np.diag(matrix))
     lines = []
@@ -274,8 +288,11 @@ def _node_elements(label, letter, ports, matrix, what, clamp_tolerance) -> list:
         if abs(value) <= clamp_tolerance * scale:
             return
         if value < 0.0:
-            raise ValueError(f"{label}: {what} branch {a}-{b} is {_number(value)} < 0 (beyond round-off "
-                             f"{clamp_tolerance:g} x {_number(scale)}): not a Maxwell matrix of a passive network")
+            model_check.refuse(
+                f'{label}: {what} branch {a}-{b} is {_number(value)} < 0 (beyond round-off {clamp_tolerance:g} x '
+                f'{_number(scale)}): not a Maxwell matrix of a passive network',
+                f"the branch is written as a negative {'capacitor' if letter == 'C' else 'resistor'}: the matrix is "
+                'reproduced, but many SPICE programs refuse it and a transient simulation may grow without limit')
         if letter == 'R':
             value = 1.0 / value
             if not math.isfinite(value):

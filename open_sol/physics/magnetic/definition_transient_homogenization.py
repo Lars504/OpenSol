@@ -14,12 +14,13 @@ from ...core import time_estimate as te
 from ...core.constants import MU0
 from ...core.memory_estimate import FLOAT64_BYTES, INT64_BYTES
 from ...fem.diffusion import painted_fraction
-from ...model.definition_helpers import evaluates_to, numpy_calls, plain_number, spec_merged_materials
+from ...model.definition_helpers import (build_refusal_issues, evaluates_to, numpy_calls, plain_number,
+                                         spec_merged_materials)
 from ...model.schema import Issue, Param, feature_path
 from .definition_homogenization import laminated_core_feature, litz_coil_params
 from .foster_series import MAX_POLES
 from .magnet_law import MAGNET_COERCIVITY
-from .materials import BH_CURVE_PROPERTY, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
+from .materials import BH_CURVE_PROPERTY, NEAR_VACUUM, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
 from .transient_homogenization import (DEFAULT_LAMINATION_MODES, DEFAULT_LITZ_F_MAX, DEFAULT_LITZ_F_MIN,
                                        DEFAULT_PROXIMITY_POLES, MAX_LAMINATION_MODES, MAX_SKIN_TERMS, SKIN_POLE_REACH)
 
@@ -63,7 +64,8 @@ _LAMINATION_DESCRIPTION_3D = (
     '(saturation_polarization, bh_curve, ja_ms), magnet_coercivity or a remanence in its elements, anisotropic mu_dc '
     'or sigma_dc, overlaps with coils, solid or moving conductors, an impedance_boundary conductor, the '
     'infinite-element layer or another laminated core, elements touching a sliding surface or the insulation faces '
-    'that hold an external field, and a normal across the axis of a sector (rotation) periodic condition. The lumped '
+    'that hold an external field, and a normal across the axis of a sector (rotation) periodic condition (this one '
+    "runs with the solver setting model_check 'warning': each copy's sheets turn with it). The lumped "
     'tail approximates the modes above n_modes: a warning when the time step resolves them (raise n_modes).')
 _LITZ_HELP = (
     "'uniform': resistance from fill_factor at DC; 'litz': round strands homogenized in time "
@@ -73,8 +75,8 @@ _LITZ_HELP = (
     'small against the skin depth; >= 1: a passive Foster fit over [litz_f_min, litz_f_max]), auxiliary states per '
     'rule point; the skin effect and the strands\' local field as an RL ladder in the coil voltage (the exact strand '
     'modes below SKIN_POLE_REACH x litz_f_max, the rest by its exact low-frequency inductance). The fill factor phi '
-    'follows turns x strands x pi d^2 / 4 / area (leave fill_factor at 1). Needs mu_dc = 1 and one sigma_dc > 0 (the '
-    'strand metal) on the winding.')
+    'follows turns x strands x pi d^2 / 4 / area (leave fill_factor at 1). Needs mu_dc = 1 (up to 1e-3 off it runs '
+    'as 1, with a warning) and one sigma_dc > 0 (the strand metal) on the winding.')
 _LITZ_PARAMS = (
     *(replace(param, visible_if=() if param.name == 'winding' else _LITZ,
               help=_LITZ_HELP if param.name == 'winding' else param.help)
@@ -144,7 +146,8 @@ LITZ_COIL_DESCRIPTION_3D = (
     'V / int |curl T| dV. Exact: the strand internal impedance modes kept and the low-frequency limits (R_dc, the '
     'proximity loss phi sigma a^2 omega^2 B^2 / 8 per volume); approximated: the strand modes above the band by their '
     'inductance, the proximity response by the fit (error reported) or by its low-order term. resistance in the '
-    'result is R_dc. Refused beside a periodic / sector condition (the strand directions need not repeat).')
+    'result is R_dc. Refused beside a periodic / sector condition (the strand directions need not repeat; the '
+    "solver setting model_check 'warning' runs it with the strands repeating under the periodic map).")
 HOMOGENIZATION_SCALARS_HELP = (
     'per enabled laminated_core <feature>_loss [W] (sheet eddy-current loss at the latest step), per litz coil '
     '<coil>_proximity_loss and <coil>_ohmic_loss [W], and homogenized_loss_energy [J] (the cumulative laminated-core '
@@ -228,11 +231,11 @@ def _axis_value(properties, names, parameters):
 
 
 def homogenization_issues(vctx, physics_spec, settings_values, periodic) -> list:
-    """Errors: the materials of laminated cores / litz coils with non-linear or remanent laws, a litz coil's mu_dc !=
-    1 or fill_factor != 1, a lamination without sigma_dc > 0, a litz band with f_min >= f_max. Warnings (not in a
-    periodic_steady_state study, periodic: the harmonic balance takes the exact frequency-domain laws, no series): the
-    time step resolves a lamination's lumped tail (time_step < tau / q_(N+1)^2), a litz band that misses 1 / (2 pi
-    time_step) (f_max below) or 1 / (2 pi duration) (f_min above)."""
+    """Errors: the materials of laminated cores / litz coils with non-linear or remanent laws, a litz coil's mu_dc off
+    1 by more than NEAR_VACUUM (overridable) or fill_factor != 1, a lamination without sigma_dc > 0, a litz band with
+    f_min >= f_max. Warnings (not in a periodic_steady_state study, periodic: the harmonic balance takes the exact
+    frequency-domain laws, no series): the time step resolves a lamination's lumped tail (time_step < tau /
+    q_(N+1)^2), a litz band that misses 1 / (2 pi time_step) (f_max below) or 1 / (2 pi duration) (f_min above)."""
     cores, litz = _enabled_cores(physics_spec), _enabled_litz(physics_spec)
     if not (cores or litz):
         return []
@@ -265,10 +268,10 @@ def homogenization_issues(vctx, physics_spec, settings_values, periodic) -> list
                 elif None not in (mu, sigma, time_step) and mu > 0.0:
                     issues.extend(_tail_issues(path, feature, mu, sigma, time_step, parameters))
             else:
-                if mu is not None and abs(mu - 1.0) > 1e-6:
-                    issues.append(Issue('error', path, f"material '{material.name}' has mu_dc = {mu:g}: a litz "
-                                                       'winding must be non-magnetic (mu_dc = 1, the strands sit in '
-                                                       'vacuum)'))
+                if mu is not None and abs(mu - 1.0) > NEAR_VACUUM:   # (a smaller one: the build warns)
+                    issues.extend(build_refusal_issues(
+                        vctx.spec, path, f"material '{material.name}' has mu_dc = {mu:g}: a litz winding must be "
+                                         'non-magnetic (mu_dc = 1, the strands sit in vacuum)'))
                 if sigma is not None and not sigma > 0.0:
                     issues.append(Issue('error', path, f"material '{material.name}' has no sigma_dc > 0: a litz "
                                                        'winding needs the strand conductivity'))

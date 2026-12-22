@@ -716,12 +716,13 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
                                                    harmonic_n_eff_guess, ring_crystal))
 
     def add_roughness_loss(self, cell_mask, sigma, correlation_length, autocorrelation='exponential',
-                           walls='vertical', cladding_index=None):
+                           walls='vertical', cladding_index=None, model_check=None):
         """Interface roughness loss of every mode per solve on the walls of a device or host bool (nx, ny) cell mask
-        (roughness_loss.RoughnessLossMonitor); its record raises for mirror faces, a Bloch phase or a bend."""
+        (roughness_loss.RoughnessLossMonitor); its record raises for mirror faces or a Bloch phase, model_check (None:
+        the domain's) decides on a bend."""
         mask = np.asarray(to_host(cell_mask), dtype=bool)
         return self._add_monitor(RoughnessLossMonitor(mask, sigma, correlation_length, autocorrelation, walls,
-                                                      cladding_index))
+                                                      cladding_index, model_check))
 
     def add_fibre_coupling(self, fibre, polarization='x', fibre_x=None, fibre_y=None, scan_range=0.0,
                            scan_points=21):

@@ -17,6 +17,7 @@ from .beam import END_COLUMNS, FIELD_INFOS, REACTION_COLUMNS, SUPPORT_HOLDS, THE
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
+from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 
 BEAM_TYPE_NAME = 'beam'
 _ENDS = FACES[:2]
@@ -60,10 +61,13 @@ _SETTINGS = (
           visible_if=(('time_integration', ('generalized_alpha',)),),
           help='generalized_alpha: 1 = no numerical damping, 0 = the most (high modes removed in one step).',
           tip='Numerical damping of the generalized-alpha scheme: 1 none, 0 the most.'),
-    Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s', min=0.0,
-          visible_if=_DYNAMIC_VISIBLE, help='alpha of the damping C = alpha M + beta K.',
+    Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s',
+          soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
+          visible_if=_DYNAMIC_VISIBLE,
+          help='alpha of the damping C = alpha M + beta K (modal damping ratio alpha / (2 omega) + beta omega / 2).',
           tip='Mass-proportional damping (damps low frequencies).'),
-    Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s', min=0.0,
+    Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s',
+          soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
           visible_if=_DYNAMIC_VISIBLE, help='beta of the damping C = alpha M + beta K.',
           tip='Stiffness-proportional damping (damps high frequencies).'),
 )

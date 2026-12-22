@@ -26,7 +26,9 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    linear_factor_items)
 from .definition_methods import linear_back_end
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
-from .nonlinear_solid import DYNAMIC_INTEGRATIONS, FIELD_INFOS, TIME_INTEGRATIONS, NonlinearSolidPhysics
+from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, FIELD_INFOS, MOONEY_CONSEQUENCE, SOFTENING_CONSEQUENCE,
+                              TIME_INTEGRATIONS, NonlinearSolidPhysics)
+from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_TYPE_NAME = 'nonlinear_solid'
@@ -47,8 +49,9 @@ _PAIR_ROW_WIDTH = (22, 40)            # distinct dofs W of a pair's node rows, P
 
 # 'linear' role: sparse_direct Cholesky of every Newton tangent (symmetric: consistent tangents of associative J2, the
 # creep return, hyperelastic potentials and the contact blocks, friction symmetrised; with a circle obstacle or a
-# contact pair the tangent is indefinite and the runtime factorises LDL^T); double on the gpu ('auto' = cudss: a Newton
-# loop wants the exact tangent, unlike solid_mechanics' cudss_mixed static solves); host SuperLU on the cpu
+# contact pair, or an overridden negative constant, the tangent is indefinite and the runtime factorises LDL^T);
+# double on the gpu ('auto' = cudss: a Newton loop wants the exact tangent, unlike solid_mechanics' cudss_mixed static
+# solves); host SuperLU on the cpu
 NONLINEAR_SOLID_LINEAR_ROLE = SolverRole('spd', 'sparse_direct', precisions=('double',),
                                          setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                          auto_back_ends={TRIANGLE_MESH: 'cudss'}, direct_components=2)
@@ -85,16 +88,22 @@ _SETTINGS = (
     Param('yield_stress', 'float', 250e6, label='Yield stress', unit='Pa', min=0.0, min_exclusive=True,
           visible_if=_J2, help='Initial uniaxial yield stress sigma_y (j2_plasticity).',
           tip='Uniaxial stress at which the material starts to yield.'),
-    Param('isotropic_hardening', 'float', 0.0, label='Isotropic hardening modulus', unit='Pa', min=0.0,
-          visible_if=_J2, help='H_iso: the yield stress grows by H_iso x equivalent plastic strain (j2_plasticity).',
+    Param('isotropic_hardening', 'float', 0.0, label='Isotropic hardening modulus', unit='Pa',
+          soft_min=0.0, soft_consequence=SOFTENING_CONSEQUENCE,
+          visible_if=_J2, help='H_iso: the yield stress grows by H_iso x equivalent plastic strain (j2_plasticity; '
+                               'negative: softening, H_iso + H_kin > -3 G).',
           tip='How fast the yield stress grows with plastic strain.'),
-    Param('kinematic_hardening', 'float', 0.0, label='Kinematic hardening modulus', unit='Pa', min=0.0,
+    Param('kinematic_hardening', 'float', 0.0, label='Kinematic hardening modulus', unit='Pa',
+          soft_min=0.0, soft_consequence=SOFTENING_CONSEQUENCE,
           visible_if=_J2, help='H_kin: the yield surface centre (back stress) moves by 2/3 H_kin x the plastic strain '
                                'increment (Bauschinger effect; j2_plasticity).',
           tip='How far the yield surface shifts with plastic strain (reverse yielding sooner).'),
-    Param('c10', 'float', 0.4e6, label='C10', unit='Pa', min=0.0, visible_if=_MOONEY,
-          help='Mooney-Rivlin C10 (small-strain shear modulus 2 (c10 + c01)).', tip='First Mooney-Rivlin constant.'),
-    Param('c01', 'float', 0.1e6, label='C01', unit='Pa', min=0.0, visible_if=_MOONEY,
+    Param('c10', 'float', 0.4e6, label='C10', unit='Pa', visible_if=_MOONEY,
+          soft_min=0.0, soft_consequence=MOONEY_CONSEQUENCE,
+          help='Mooney-Rivlin C10 (small-strain shear modulus 2 (c10 + c01) > 0).',
+          tip='First Mooney-Rivlin constant.'),
+    Param('c01', 'float', 0.1e6, label='C01', unit='Pa', visible_if=_MOONEY,
+          soft_min=0.0, soft_consequence=MOONEY_CONSEQUENCE,
           help='Mooney-Rivlin C01.', tip='Second Mooney-Rivlin constant.'),
     Param('kappa', 'float', 1e9, label='Bulk modulus', unit='Pa', min=0.0, min_exclusive=True, visible_if=_MOONEY,
           help='Mooney-Rivlin volumetric penalty kappa (U = kappa / 2 (J - 1)^2); >~ 1000 (c10 + c01) is nearly '
@@ -105,7 +114,8 @@ _SETTINGS = (
           help='A of the creep rate: norton_creep A q^n [1/(s Pa^n)], garofalo_creep A sinh(q / sigma_ref)^n [1/s].',
           tip='Scale of the creep strain rate.'),
     Param('creep_exponent', 'float', 1.0, label='Creep exponent', unit='1', min=1.0, visible_if=_CREEP_VISIBLE,
-          help='n of the creep rate (>= 1).', tip='Stress exponent of the creep rate.'),
+          help='n of the creep rate (>= 1: below 1 the rate has an infinite slope at zero stress, where the implicit '
+               'creep update does not converge).', tip='Stress exponent of the creep rate.'),
     Param('creep_reference_stress', 'float', 100e6, label='Creep reference stress', unit='Pa', min=0.0,
           min_exclusive=True, visible_if=(('material_model', ('garofalo_creep',)),),
           help='sigma_ref of garofalo_creep.', tip='Stress scale of the Garofalo (sinh) creep law.'),
@@ -129,10 +139,12 @@ _SETTINGS = (
           help='generalized_alpha rho_infinity: 1 = no numerical damping (the trapezoidal rule), 0 = the highest '
                'frequencies annihilated in one step.',
           tip='Numerical damping of the highest frequencies (1 none, 0 strongest).'),
-    Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s', min=0.0,
+    Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s',
+          soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
           visible_if=_DYNAMIC_VISIBLE, help='alpha_M of C = alpha_M M + beta_K K0 (dynamics).',
           tip='Mass-proportional damping.'),
-    Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s', min=0.0,
+    Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s',
+          soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
           visible_if=_DYNAMIC_VISIBLE, help='beta_K of C = alpha_M M + beta_K K0 (dynamics).',
           tip='Stiffness-proportional damping.'),
     Param('load_steps', 'int', 1, label='Load steps', min=1, max=10000,

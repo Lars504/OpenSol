@@ -17,7 +17,8 @@ end current V / (R + R_bar), the bar voltage, the field's input energy against t
 balance).
 Case five, one run and a scripted pair: a copper slab periodic along x and y (periodic conditions) under a stepped
 field against the 1D diffusion series (probe, loss with the copies, energy balance), and a half-turn antiperiodic
-sector against its full model (element B and J, energies).
+sector against its full model (element B and J, energies); the eddy losses of an applied field along both cuts and of
+a permeability changing at constant H.
 Case six, three runs: a permeable block in a constant field inside a cartesian infinite-element layer against
 magnetostatics_3d (P1) with the same layer (the DC limit: B_abs probes, the energy balance) and the truncated window.
 Registered by definition_h3d (H3D_SELFTEST_CASES)."""
@@ -483,6 +484,12 @@ _TURN_FLUX = (2e-3, -1e-3, 0.0)                       # T: normal to the axis: -
 _TURN_STEP, _TURN_STEPS = 1e-4, 2                     # s, backward-Euler steps
 _TURN_AIR_RESISTIVITY = 1e-3                          # Ohm m: air still ~1e3 x the block's rho, curl-curl / mass ~1e3
 _TURN_TOLERANCE = 1e-9                                # sector vs full: two direct solves of one discrete problem
+# ---- its scripted loss sub-checks (_cell_ratios; the cube, sigma and air resistivity above) ----
+_CELL_LAYERS, _CELL_FLUX = 8, 0.01                    # cubes across the conductor, T: rise per step / the held B0
+_CELL_MU = (2.0, 2.0, 3.0, 5.0)                       # mu_dc per step of the permeability run
+_CELL_MU_ARRAYS = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
+_CELL_SLOW = 1e4                                      # step / (mu0 mu sigma width^2)
+_CELL_TOLERANCE = 0.02                                # Kuhn cubes: the discrete loss lies ~0.9 % low at 8 layers
 
 
 def _periodic_step_spec():
@@ -566,11 +573,66 @@ def _half_turn_models():
     return sector, full, maps, signs
 
 
+def _cell_model(cubes, layers, axes, flux, step, waveform='constant', permeability=1.0, pmc=()):
+    """MagneticHTransientFEMPhysics3D (BDF2, not yet built) on cubes = (nx, ny, nz) Kuhn cubes: conducting where a cube
+    column x index lies in `layers`, periodic along the `axes`, an external field, perfect magnetic conductor faces."""
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import structured_box_mesh, window_faces
+    from .h_formulation3d import MagneticHTransientFEMPhysics3D
+    from .periodic import periodic_condition
+    from .selftests_periodic_symmetry import _assign
+    mesh = structured_box_mesh(*(_TURN_CUBE * np.arange(count + 1) for count in cubes))
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    physics = MagneticHTransientFEMPhysics3D(domain, step, air_resistivity=_TURN_AIR_RESISTIVITY, time_scheme='bdf2')
+    conducting = np.isin(np.floor(mesh.centroids()[:, 0] / _TURN_CUBE).astype(np.int64), list(layers))
+    sigma = np.where(conducting, _TURN_SIGMA, 0.0).astype(np.float32)
+    _assign(domain, {**{key: np.full(mesh.n_elements, permeability, dtype=np.float32) for key in _CELL_MU_ARRAYS},
+                     **{f'sigma_dc_{axis}': sigma for axis in ('xx', 'yy', 'zz')}})
+    for axis in axes:
+        physics.add_periodic_condition(periodic_condition(
+            f'cell_{axis}', [f'{axis}_hi'], {'source_face': f'{axis}_lo', 'periodicity': 'periodic',
+                                             'transform': 'translation', 'cells': 1}, mesh.window))
+    for face in pmc:
+        physics.set_perfect_magnetic_conductor(window_faces(mesh, face))
+    physics.add_external_field('applied', *flux, waveform=waveform)
+    return physics
+
+
+def _cell_ratios() -> dict:
+    """loss_power / (sigma B'^2 d^3 / 12 x face area) of two conductors _CELL_LAYERS cubes thick, one cube along the
+    other axes, x and y periodic (y first), steps long against the eddy time (B' uniform): 'cut_drive', a plate normal
+    to x that crosses the y cut, air at the x cut, in a B_z rising by _CELL_FLUX per step (no held face lies along z);
+    'permeability', a slab normal to z between faces holding H_x while mu_dc takes the values _CELL_MU (BDF2)."""
+    from .waveforms import Waveform
+    ratios = {}
+    thickness = _CELL_LAYERS * _TURN_CUBE
+    step = _CELL_SLOW * MU0 * max(_CELL_MU) * _TURN_SIGMA * (thickness + 2 * _TURN_CUBE) ** 2
+    ramp = Waveform('expression', function=lambda time: time / step, text='t / step')
+    for name, cubes, layers, flux, waveform, mu in (
+            ('cut_drive', (_CELL_LAYERS + 2, 1, 1), range(1, _CELL_LAYERS + 1), (0.0, 0.0, _CELL_FLUX), ramp,
+             (1.0, 1.0)),
+            ('permeability', (1, 1, _CELL_LAYERS), (0,), (_CELL_FLUX, 0.0, 0.0), 'constant', _CELL_MU)):
+        physics = _cell_model(cubes, layers, 'yx', flux, step, waveform, mu[0])
+        physics.finalize()
+        for index, value in enumerate(mu):
+            for key in _CELL_MU_ARRAYS:
+                physics.domain.materials.assign(key, None, value)
+            physics.materials_changed(frozenset(_CELL_MU_ARRAYS))
+            physics.step(index * step, step)
+        change = (_CELL_FLUX if name == 'cut_drive'
+                  else _CELL_FLUX * (1.5 * mu[-1] - 2.0 * mu[-2] + 0.5 * mu[-3]))
+        expected = _TURN_SIGMA * (change / step) ** 2 * thickness ** 3 / 12.0 * _TURN_CUBE ** 2
+        ratios[name] = physics.scalars()['loss_power'] / expected
+    return ratios
+
+
 def _check_periodic_step(results_by_name):
     """The probed B_x (t >= _STEP_SKIP dt) against the slab series (max error / mu0 H0), the final loss_power against
     cells x width^2 x the series loss per unit area (selftests_transient3d's loss over its x y section / that area), the
-    energy balance; the half-turn sector against its full model (element B and J, energies; window_mirror_factor 2)."""
-    from .selftests_periodic_symmetry import _flux_error
+    energy balance; the half-turn sector against its full model (element B and J, energies; window_mirror_factor 2); the
+    eddy losses of an applied field along both cuts and of a changing permeability (_cell_ratios); the refusals of two
+    plates per cell and of a one-sided perfect magnetic conductor along the field, and their overridden builds."""
+    from .selftests_periodic_symmetry import _flux_error, _overridable
     results = results_by_name['run']
     derived = results.summary()['derived']
     probe = results.result(_PHYSICS, 'centre_B')
@@ -597,6 +659,18 @@ def _check_periodic_step(results_by_name):
     sector_scalars, full_scalars = sector.scalars(), full.scalars()
     for name in ('magnetic_energy', 'loss_energy', 'input_energy'):
         checks.add_relative(f'turn_{name}', sector_scalars[name], full_scalars[name], _TURN_TOLERANCE)
+    for name, ratio in _cell_ratios().items():
+        checks.add_relative(f'{name}_loss_power', ratio, 1.0, _CELL_TOLERANCE)
+
+    def build(cubes, layers, axes, pmc=()):
+        def build_checked(check):
+            physics = _cell_model(cubes, layers, axes, (0.0, 0.0, _CELL_FLUX), 1.0, pmc=pmc)
+            physics.domain.model_check = check
+            physics.finalize()
+        return build_checked
+
+    _overridable(checks, 'two_plates', build((5, 1, 1), (1, 3), 'yx'), 'separate conducting bodies')
+    _overridable(checks, 'one_sided_pmc', build((1, 2, 1), (), 'x', ['y_lo']), 'net current through the cell')
     return checks.result(loss_power_expected_W=expected, turn_loss_energy_J=full_scalars['loss_energy'],
                          turn_elements=[sector.domain.mesh.n_elements, full.domain.mesh.n_elements])
 
@@ -796,7 +870,14 @@ H3D_SELFTEST_CASES = (
             '(the sector and its turned copy, nodes merged, materials copied): window_mirror_factor 2, every full '
             'element B and J = -R x the sector element\'s (relative to the largest, '
             f'{_TURN_TOLERANCE:g}), magnetic, loss and input energy (relative {_TURN_TOLERANCE:g}: two direct solves '
-            'of one discrete problem).'),
+            'of one discrete problem). Scripted loss sub-checks (_cell_ratios: x and y periodic, conductors d = '
+            f'{_CELL_LAYERS} cubes thick, BDF2 steps of {_CELL_SLOW:g} mu sigma width^2): a plate normal to x that '
+            'crosses the y cut in a B_z rising linearly, which no held face carries (it enters by the jump of E across '
+            "the x cut, in the air), and a slab between z faces holding H_x whose mu_dc changes before each step (B' "
+            "the scheme's difference of mu H0): loss_power against sigma B'^2 d^3 / 12 per face area (relative "
+            f'{_CELL_TOLERANCE:g}: the Kuhn cubes). Two such plates in one cell and a B_z along a one-sided perfect '
+            'magnetic conductor beside a periodic condition must be refused, and build with one warning with '
+            "model_check 'warning'."),
         specs=lambda: {'run': _periodic_step_spec()}, check=_check_periodic_step),
     SelfTestCase(
         name='magnetic_h3d_infinite_elements',

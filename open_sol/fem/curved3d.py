@@ -14,12 +14,15 @@ with per-point Jacobians, its Newton inverse, and the P2 face map (points, area 
 # change of gmsh's output or cache). Prism lofts (arcs of tapered shapes) and CAD surfaces stay faceted (open).
 # Validity: det J (cubic) at the CHECK_LATTICE lattice points (corners, edges, faces, inside) and the rule points of
 # tetrahedron_rule(CHECK_DEGREE) of every curved element keeps the affine sign and at least MIN_JACOBIAN_RATIO of the
-# affine |det J| (else ValueError: refine near the surface); a sampled bound, not a Bernstein-coefficient proof.
+# affine |det J|: a folded element (det J <= 0) raises, those below the ratio are counted (mesh.thin_elements) and
+# go to model_check.refuse (core.model_check: refuse_thin_elements, for every build, also on a kept mesh); refine near
+# the surface. A sampled bound, not a Bernstein-coefficient proof.
 import hashlib
 from dataclasses import dataclass, replace
 
 import numpy as np
 
+from ..core.model_check import STRICT
 from .elements3d import lagrange_basis_3d, tetrahedron_geometry
 from .quadrature3d import tetrahedron_rule
 
@@ -103,12 +106,12 @@ def surface_faces(mesh) -> np.ndarray:
     return ~inner | separates
 
 
-def curved_mesh(mesh, surfaces):
+def curved_mesh(mesh, surfaces, model_check=STRICT):
     """Copy of a TetrahedronMesh with edge_midpoints: edges of the surface_faces whose three nodes lie on one surface
     take the projected chord midpoint (on two surfaces: their intersection curve, _intersection_midpoints), the rest
     the chord midpoint (interior chords stay straight). Axis-aligned flat faces (cylinder caps, the box / window planes
     clipping a solid) are never curved, though all three nodes may sit on the rim. The mesh itself when nothing curves.
-    Digest updated; ValueError when a curved element fails the validity check (module header)."""
+    Digest updated; validity check: check_curved_elements, refuse_thin_elements."""
     from .dofs3d import _face_edges
     ends = mesh.points[mesh.edges]                       # (n_edges, 2, 3)
     midpoints = ends.mean(axis=1)
@@ -135,7 +138,8 @@ def curved_mesh(mesh, surfaces):
         midpoints[shared] = _intersection_midpoints(midpoints[shared], surfaces, holders[:, shared])
     digest = hashlib.sha256((mesh.digest + 'p2').encode() + midpoints.tobytes()).hexdigest()
     curved = replace(mesh, edge_midpoints=midpoints, digest=digest)
-    check_curved_elements(curved)
+    curved = replace(curved, thin_elements=check_curved_elements(curved))
+    refuse_thin_elements(curved, model_check)
     return curved
 
 
@@ -179,21 +183,35 @@ def p2_determinants(mesh, elements, reference) -> np.ndarray:
     return np.einsum('...c,...c->...', column_0, np.cross(column_1, column_2))
 
 
-def check_curved_elements(mesh) -> None:
-    """ValueError when det J of a curved element changes sign or drops below MIN_JACOBIAN_RATIO of the affine one at
-    the degree-CHECK_LATTICE lattice points (corners, edges, faces, inside) or the CHECK_DEGREE rule points."""
+_REFINE_ADVICE = 'refine the mesh near the curved surfaces (curvature_factor, a surface refinement)'
+
+
+def refuse_thin_elements(mesh, model_check, label='') -> None:
+    """model_check.refuse for a mesh with nearly folded curved elements (mesh.thin_elements)."""
+    if mesh.thin_elements:
+        model_check.refuse(f'{label}curved geometry: {mesh.thin_elements} curved tetrahedra nearly fold (det J below '
+                           f'{MIN_JACOBIAN_RATIO:g} of the straight element); {_REFINE_ADVICE}',
+                           'the elements are used as they are: fields in them are inaccurate and the solver may need '
+                           'more iterations')
+
+
+def check_curved_elements(mesh) -> int:
+    """Number of curved elements whose det J drops below MIN_JACOBIAN_RATIO of the affine one at the
+    degree-CHECK_LATTICE lattice points (corners, edges, faces, inside) or the CHECK_DEGREE rule points; ValueError
+    when it vanishes or changes sign there."""
     elements = np.flatnonzero(mesh.curved_elements())
     points = np.concatenate([_check_points(), tetrahedron_rule(CHECK_DEGREE).points])
-    bad = 0
+    folded = thin = 0
     for start in range(0, elements.size, CHUNK_ELEMENTS):
         chunk = elements[start:start + CHUNK_ELEMENTS]
         determinant = p2_determinants(mesh, chunk, points)
         affine = tetrahedron_geometry(mesh, chunk).determinant
-        bad += int(((determinant / affine[:, None]) < MIN_JACOBIAN_RATIO).any(axis=1).sum())
-    if bad:
-        raise ValueError(f'curved geometry: {bad} curved tetrahedra fold or nearly fold (det J below '
-                         f'{MIN_JACOBIAN_RATIO:g} of the straight element); refine the mesh near the curved surfaces '
-                         '(curvature_factor, a surface refinement)')
+        ratio = (determinant / affine[:, None]).min(axis=1)
+        folded += int((~(ratio > 0.0)).sum())
+        thin += int(((ratio > 0.0) & (ratio < MIN_JACOBIAN_RATIO)).sum())
+    if folded:
+        raise ValueError(f'curved geometry: {folded} curved tetrahedra fold (det J <= 0); {_REFINE_ADVICE}')
+    return thin
 
 
 def p2_nodes(mesh, elements) -> np.ndarray:

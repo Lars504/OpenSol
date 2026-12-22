@@ -9,7 +9,8 @@ beam_spot_coupling feature (triangle meshes)."""
 # |r| = |(n^2 - 1) sin(n k d)| / |(n^2 + 1) sin(n k d) + 2 j n cos(n k d)| (k = 2 pi / lambda, d the thickness); the
 # largest cavity frequency pull dw_c / dx = 2 |r| w_c / L (w_c = 2 pi c / lambda, L the cavity length), or a given pull
 # [Hz/m]; g0 / (2 pi) = (dw_c / dx) x_zpf / (2 pi). Quadrature: the degree 6 triangle rule on the window elements that
-# are no hole (the beam is assumed to miss nothing outside the film: spot_fraction reports the share it hits).
+# are no hole (spot_fraction is the share of the beam on the film; the light that misses it reads no motion, and its
+# clipping at the frame is not modelled: below WARN_SPOT_FRACTION a warning).
 import math
 
 import numpy as np
@@ -21,7 +22,7 @@ BEAM_SPOT_COLUMNS = ('mechanical_mode', 'frequency', 'spot_overlap', 'effective_
                      'reflectivity', 'g0')
 BEAM_SPOT_UNITS = ('1', 'Hz', '1', 'kg', 'm', '1', 'Hz')
 _DEGREE = 6
-MIN_SPOT_FRACTION = 0.5   # below this share of the beam power on the film the spot misses it: ValueError
+WARN_SPOT_FRACTION = 0.5   # share of the beam power on the film below which the spot mostly misses it (warning)
 # waist below this many element sizes (edge of the equilateral triangle of the element's area): the Gaussian is
 # under-resolved by the mode interpolation and the quadrature (validation warning from the mesh estimate, run note)
 SPOT_RESOLUTION_ELEMENTS = 2.0
@@ -61,7 +62,7 @@ def frequency_pull(values) -> tuple:
 
 class BeamSpotCoupling:
     """Runtime of a beam_spot_coupling feature: its resolved values and the table of the last eigen-solve (computed on
-    the first result read, kept while that solve is the solver's)."""
+    the first result read, kept while that solve is the solver's); film_warnings runs when the solver is finalized."""
 
     def __init__(self, name, values):
         self.name = name
@@ -109,6 +110,33 @@ class BeamSpotCoupling:
         return (float(centre[0]) if x_value is None else float(x_value),
                 float(centre[1]) if y_value is None else float(y_value))
 
+    def _on_film(self, solver, label):
+        """_quadrature's tuple, the spot (x0, y0) [m], the squared distances to it [m^2] and the intensity [1/m^2] at
+        the points, and the share of the beam power on the film."""
+        quadrature = self._quadrature(solver, label)
+        points, weights = quadrature[2], quadrature[3]
+        x0, y0 = self._spot(solver)
+        waist = float(self.values['waist'])
+        squared_distance = (points[..., 0] - x0) ** 2 + (points[..., 1] - y0) ** 2
+        intensity = (2.0 / (math.pi * waist * waist)) * np.exp(-2.0 * squared_distance / (waist * waist))
+        return quadrature, (x0, y0), squared_distance, intensity, float(np.sum(weights * intensity))
+
+    def _fraction_warning(self, spot, spot_fraction):
+        """Warning text of a spot that mostly misses the film, else None."""
+        if spot_fraction >= WARN_SPOT_FRACTION:
+            return None
+        return (f"only {spot_fraction:.3g} of the beam power falls on the membrane at spot ({spot[0]:.6g}, "
+                f"{spot[1]:.6g}) m with waist {float(self.values['waist']):.3g} m: the rest reads no motion, so "
+                'spot_overlap and g0 are small and effective_mass large, and the light clipped at the frame (cavity '
+                'loss) is not modelled; move the spot onto the film or shrink the waist')
+
+    def film_warnings(self, solver) -> list:
+        """Build warnings (solver finalize): a spot that mostly misses the film."""
+        label = f"beam_spot_coupling '{self.name}'"
+        _, spot, _, _, spot_fraction = self._on_film(solver, label)
+        text = self._fraction_warning(spot, spot_fraction)
+        return [] if text is None else [f'{label}: {text}']
+
     def _evaluate(self, solver, solve) -> dict:
         label = f"beam_spot_coupling '{self.name}'"
         if getattr(solver, 'bloch_wavenumbers', None):
@@ -117,18 +145,14 @@ class BeamSpotCoupling:
                                                          '_symmetry_edge_sets')):
             raise ValueError(f'{label}: not available with symmetry / antisymmetry faces (the spot would read a '
                              'mirrored film)')
-        local, basis, points, weights, density = self._quadrature(solver, label)
-        x0, y0 = self._spot(solver)
+        quadrature, (x0, y0), squared_distance, intensity, spot_fraction = self._on_film(solver, label)
+        local, basis, _, weights, density = quadrature
         waist = float(self.values['waist'])
-        squared_distance = (points[..., 0] - x0) ** 2 + (points[..., 1] - y0) ** 2
-        intensity = (2.0 / (math.pi * waist * waist)) * np.exp(-2.0 * squared_distance / (waist * waist))
-        spot_fraction = float(np.sum(weights * intensity))
-        if spot_fraction < MIN_SPOT_FRACTION:
-            raise ValueError(f'{label}: only {spot_fraction:.3g} of the beam power falls on the membrane at spot '
-                             f'({x0:.6g}, {y0:.6g}) m with waist {waist:.3g} m: move the spot onto the film or '
-                             'shrink the waist')
         notes = ['g0 is the largest pull of the membrane-in-the-middle cavity (2 |r| w_c / L) unless frequency_pull '
                  'is given; the film is taken as a lossless dielectric slab']
+        missed = self._fraction_warning((x0, y0), spot_fraction)
+        if missed is not None:
+            notes.append(missed)
         # element size at the spot: the largest element with a quadrature point inside the waist (else the nearest)
         within = (squared_distance <= waist * waist).any(axis=1)
         spot_elements = within if within.any() else squared_distance.min(axis=1) == squared_distance.min()
@@ -153,7 +177,7 @@ class BeamSpotCoupling:
             overlap = abs(complex(np.sum(weights * intensity * values)))
             modal_mass = float(np.sum(weights * density[:, None] * np.abs(values) ** 2))
             if overlap > 0.0:
-                effective_mass = modal_mass / overlap ** 2
+                effective_mass = modal_mass / overlap / overlap   # overlap^2 underflows for a spot far off the film
                 zero_point = math.sqrt(HBAR / (2.0 * effective_mass * omega))
             else:   # a node at the spot: the beam reads no motion
                 effective_mass, zero_point = math.inf, 0.0

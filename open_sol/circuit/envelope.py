@@ -31,6 +31,8 @@ import math
 
 import numpy as np
 
+from ..core.model_check import SCRIPT_STRICT
+
 SECH_FWHM = 2.0 * math.log(1.0 + math.sqrt(2.0))   # FWHM of sech^2(T / T0) in units of T0 (1.7627)
 
 
@@ -138,11 +140,12 @@ def time_grid(n_points, window):
 
 
 # ---- propagation ----
-def propagate(envelope, dt, length, steps, beta2, gamma, alpha=0.0, n_records=0) -> dict:
+def propagate(envelope, dt, length, steps, beta2, gamma, alpha=0.0, n_records=0, model_check=SCRIPT_STRICT) -> dict:
     """Split-step Fourier (module header) of envelopes A(T) (..., n) [sqrt(W)] on a uniform periodic T grid of
-    spacing dt [s] over `length` [m] in `steps` equal steps; beta2 [s^2/m], gamma [1/(W m)], alpha [1/m]. {'envelope'
-    (..., n) at length, 'z' (n_records + 1,), 'records' (n_records + 1, ..., n) (with n_records > 0: equally spaced,
-    0 and length included; steps must be a multiple of n_records)}."""
+    spacing dt [s] over `length` [m] in `steps` equal steps; beta2 [s^2/m], gamma [1/(W m)], alpha [1/m] (a gain,
+    alpha < 0, goes to model_check.refuse). {'envelope' (..., n) at length, 'z' (n_records + 1,), 'records' (n_records
+    + 1, ..., n) (with n_records > 0: equally spaced, 0 and length included; steps must be a multiple of
+    n_records)}."""
     field = np.array(envelope, dtype=np.complex128)
     if field.ndim < 1 or field.shape[-1] < 4 or not np.all(np.isfinite(field)):
         raise ValueError('propagate: envelope must be finite with >= 4 samples along its last axis')
@@ -152,7 +155,9 @@ def propagate(envelope, dt, length, steps, beta2, gamma, alpha=0.0, n_records=0)
         raise ValueError(f'propagate: steps >= 1 and a multiple of n_records >= 0, got {steps!r}, {n_records!r}')
     beta2, gamma, alpha = _finite('beta2', beta2), _finite('gamma', gamma), _finite('alpha', alpha)
     if alpha < 0.0:
-        raise ValueError(f'propagate: alpha must be >= 0 (a passive guide), got {alpha!r}')
+        model_check.refuse(f'propagate: alpha must be >= 0 (a passive guide), got {alpha!r}',
+                           'the guide amplifies every frequency by the same constant gain: no gain bandwidth, '
+                           'saturation or noise')
     h = length / steps
     omega = 2.0 * math.pi * np.fft.fftfreq(field.shape[-1], dt)
     half = np.exp(0.5 * h * (-0.5j * beta2 * omega * omega - 0.5 * alpha))

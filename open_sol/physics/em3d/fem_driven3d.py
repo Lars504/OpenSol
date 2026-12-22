@@ -17,7 +17,8 @@ side; FEMPhysics3D.solve_driven calls it)."""
 # term in term order; every column is solved on the one factor by one solve_host_block call (SuperLU, MUMPS / PARDISO:
 # one multi-RHS library solve; cuDSS: one upload, the columns on the device). S[i, j] = term_i.wave_amplitudes(omega, e_j, excitation) over the excitation columns. Equilibration of the
 # factor: (|diag K| + k0^2 |diag M| + sum |diag B|)^-1/2 (the eigen path's rule plus the terms), host SuperLU included
-# (scale_superlu). Every direct solve is checked: a column residual above DIRECT_RESIDUAL_RTOL raises.
+# (scale_superlu). Every direct solve is checked: a column residual above DIRECT_RESIDUAL_RTOL raises (fem.model_check
+# overrides a finite one).
 # Beam envelope (fem_envelope3d header): with a wave vector k the unknowns are the envelope A of E = A e^{-j k.x}; the
 # curl blocks gain the envelope terms (fem.envelope3d), loads of terms are scaled by e^{+j k.x0} of their face and
 # their wave_amplitudes read e e^{-j k.x0}, volume sources load by envelope_moments; info['wave_vector'] keeps k.
@@ -37,6 +38,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, MU0
+from ...core.model_check import STRICT, model_check_of
 from ...fem.assembly import pattern_sum, scatter_local
 from ...fem.curved3d import p2_geometry, p2_reference
 from ...fem.elements3d import nedelec_basis_3d, piola_vectors_3d, tetrahedron_geometry
@@ -367,9 +369,11 @@ def _joined_border(borders) -> _Border:
     return _Border(columns, rows, scipy.linalg.block_diag(*[border[2] for border in borders]))
 
 
-def _check_direct_residual(factor, matrix, solutions, block, omega, rtol=DIRECT_RESIDUAL_RTOL) -> None:
+def _check_direct_residual(factor, matrix, solutions, block, omega, rtol=DIRECT_RESIDUAL_RTOL,
+                           model_check=STRICT) -> None:
     """RuntimeError when a direct factor's worst column residual ||A x - b|| / ||b|| exceeds rtol (an unstable pivot
-    sequence returns garbage silently; the nonlinear mixing passes its iteration tolerance when that is tighter); an
+    sequence returns garbage silently; the nonlinear mixing passes its iteration tolerance when that is tighter) and
+    model_check does not override it (one report per decade of the residual; a non-finite one always raises); an
     iterative KrylovSolve checks its own tolerance."""
     from ...solvers.nedelec_krylov import KrylovSolve
     if isinstance(factor, KrylovSolve):
@@ -380,10 +384,19 @@ def _check_direct_residual(factor, matrix, solutions, block, omega, rtol=DIRECT_
         residual = float(np.linalg.norm(matrix @ solutions[:, column] - block[:, column]))
         residuals.append(residual / norm if norm > 0.0 else residual)
     worst = float(np.max(residuals))   # NaN propagates and fails the check below
-    if not worst <= rtol:
-        raise RuntimeError(f'driven solve at omega {omega:.6g} rad/s: the direct factor left a relative residual '
-                           f'{worst:.3g} (> {rtol:g}): an unstable pivot sequence or a factor less accurate than the '
-                           'nonlinear tolerance; try another linear solver back end')
+    if worst <= rtol:
+        return
+    text = (f'driven solve at omega {omega:.6g} rad/s: the direct factor left a relative residual {worst:.3g} (> '
+            f'{rtol:g}): an unstable pivot sequence or a factor less accurate than the nonlinear tolerance; try '
+            'another linear solver back end')
+    if not math.isfinite(worst):
+        raise RuntimeError(text)
+    try:
+        model_check.refuse(text, 'the fields, powers and S-parameters of this frequency carry that residual: errors of '
+                           'at least its size, larger near a resonance', key=('driven residual',
+                                                                              math.floor(math.log10(worst))))
+    except ValueError as exc:   # the callers' iterations restart on a RuntimeError
+        raise RuntimeError(str(exc)) from None
 
 
 def _term_load(term, omega, excitation, n_dofs):
@@ -428,6 +441,7 @@ class DrivenChannel3D:
                  border, term_phases, labels, loads, owners, source_moments, excitation_labels, volume_parts=None,
                  term_operators=()):
         self.n_dofs = int(fem.dofs.n_dofs)
+        self.model_check = model_check_of(fem)
         self.omega, self.terms, self.sources, self.wave_vector = omega, terms, sources, wave_vector
         self.free, self.prolongation = free, prolongation
         self.operator, self.symmetric, self.row_scale, self.border = operator, symmetric, row_scale, border
@@ -490,7 +504,8 @@ class DrivenChannel3D:
         if self.border is not None:
             block = np.concatenate([block, np.zeros((self.border.rank, block.shape[1]), dtype=np.complex128)])
         solutions = np.asarray(self.factor.solve_host_block(block), dtype=np.complex128)   # every column in one call
-        _check_direct_residual(self.factor, self.factored_matrix, solutions, block, self.omega, rtol)
+        _check_direct_residual(self.factor, self.factored_matrix, solutions, block, self.omega, rtol,
+                               self.model_check)
         return solutions[:len(self.free)]   # drop the border unknowns y = D U_r x
 
     def amplitudes(self, index, solution, excitation) -> np.ndarray:
@@ -592,6 +607,7 @@ def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_ve
     term_operators = []   # (label, restricted matrix or border) per term with one: the sources column's term powers
     term_phases = {}   # term index -> e^{-j k . x0} of its face (beam envelope; 1 without)
     dof_points = None if wave_vector is None else fem.dofs.dof_points()
+    phase_check = getattr(fem.envelope, 'model_check', None) or model_check_of(fem)
     for index, term in enumerate(terms):
         factors = _term_low_rank(term, omega, n_dofs)
         if wave_vector is not None and (factors is not None or int(term.n_excitations) > 0):
@@ -599,7 +615,7 @@ def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_ve
             rows += [np.flatnonzero(_term_load(term, omega, excitation, n_dofs))
                      for excitation in range(int(term.n_excitations))]
             term_phases[index] = term_support_phase(dof_points, wave_vector, np.unique(np.concatenate(rows)),
-                                                    term.label)
+                                                    term.label, phase_check)
         if factors is not None:   # matrix() is not called for a low-rank term
             borders.append(_restricted_border(factors, free, prolongation))
             term_operators.append((term.label, borders[-1]))

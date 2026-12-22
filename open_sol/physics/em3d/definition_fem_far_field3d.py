@@ -44,7 +44,8 @@ _DESCRIPTION = (
     'Far field of the driven field on a tetrahedra mesh (em_fdfd_3d, frequency_domain study) from the equivalent '
     'currents J = n x H, M = -n x E on the inner side of the PML shell (the window faces of every cpml face: mesh '
     'faces by construction), radiated into the homogeneous lossless material that touches them (the shell extrudes it; '
-    'differing or lossy materials or conductors at the window faces are refused); mirror faces unfold by images (at '
+    'differing materials, a loss |Im| / Re above 1e-3 or conductors at the window faces are refused unless overridden '
+    '(model_check), then the material of the largest area counts everywhere); mirror faces unfold by images (at '
     'most one per axis), other face types are refused. Coordinates: the model origin (phases of E_theta / E_phi refer '
     "to it). Result 'far_field' versus wavelength: cut-plane 'angles' and 'power' = radiation intensity U [W/sr] "
     '(amplitude_re / _im Cartesian r E / sqrt(2 eta)); patterns on the (theta, phi) grid: directivity, gain, '
@@ -95,8 +96,8 @@ def _validate_far_field(vctx, physics_spec, feature_spec, values):
             issues.append(Issue('error', path, f"column '{column}' names no feature of this physics: use '' (the "
                                                f"first column), '{SOURCES_COLUMN}' or a wave port name (<name>:<mode> "
                                                'for later modes)'))
-    issues.append(Issue('info', path, 'the materials touching the PML window faces must be one lossless material '
-                                      'without conductors (the build checks; the shell extrudes them outward)'))
+    issues.append(Issue('info', path, 'the materials touching the PML window faces should be one lossless material '
+                                      'without conductors (the solve checks; the shell extrudes them outward)'))
     return issues
 
 

@@ -10,6 +10,7 @@ import numpy as np
 from ...core.backend import array_module, host_copy, ndimage_module, sparse_module, to_host, write_host_into
 from ...core.constants import DTYPE
 from ...core.error_indicators import compliance, face_jump_indicator
+from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.reduced_outputs import field_policy
 from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
@@ -206,15 +207,19 @@ class FEMSolidCommon(HostInputCache):
                 + ('' if converged else ', NOT converged'))
 
     def _require_converged_state(self, purpose) -> None:
-        """ValueError naming the Newton record, the last update, the free residual and the remedies when the last
-        nonlinear static state did not converge (the pencils / responses of `purpose` would linearise about it)."""
+        """Refusal (override: linearise about the last Newton state) naming the Newton record, the last update, the free
+        residual and the remedies when the last nonlinear static state of `purpose` did not converge; ValueError at any
+        level for a non-finite one."""
         record = self._nonlinear_record
         if record is None or record[0]:
             return
         _, warning, iterations, origin = record
         start, newton = self._nonlinear_start, self._newton
         residual, load = self._nonlinear_residual
-        raise ValueError(
+        if not (math.isfinite(residual) and math.isfinite(load)):
+            raise ValueError(f'{self._label()}: the geometrically nonlinear static state for {purpose} did not '
+                             f'converge and is not finite ({warning})')
+        model_check_of(self.domain).refuse(
             f'{self._label()}: the geometrically nonlinear static state for {purpose} did not converge '
             f'({iterations} Newton iteration(s) of at most {newton.settings.max_iterations} per load increment, '
             f'{start.increments} converged increment(s) of load_steps {self.load_steps} after {start.step_cuts} '
@@ -223,7 +228,11 @@ class FEMSolidCommon(HostInputCache):
             f'{load:.3e} N): {warning}. Remedies: raise load_steps (smaller first increments) or '
             "nonlinear_max_iterations, tangent_update 'every_iteration', check that the supports stop every rigid "
             'motion (a buckling or snapping solid has no nearby equilibrium), or lower the initial stress / thermal '
-            'strain')
+            'strain',
+            'modes and responses are linearised about the last Newton state, which is out of balance by that residual '
+            '(it may stop short of the full load or prestress): their frequencies are off by an unknown amount, and '
+            'modes with omega^2 <= 0 are dropped; reported once',
+            key=(self.name, 'unconverged static state'))
 
     @property
     def prestressed(self) -> bool:

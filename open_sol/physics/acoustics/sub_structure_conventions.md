@@ -45,6 +45,8 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - Adjoint pairs (energy conservation; their checks fail otherwise): the monoclinic corner / cell means
   (elastic_monoclinic_plane_waves Q = inf), the axisymmetric velocity / stress updates (ring-volume energy), the piezo
   stress / bound charge (coupling/selftests_piezo piezo_stiffened_bar_resonance Q = inf).
+- `poisson_ratio` with youngs_modulus stiffness stops at `solver.MAX_POISSON_RATIO` (lambda diverges at 0.5): an error
+  in `_material_issues`, a ValueError in `_choose_storage` for expressions, never overridden (no stable time step).
 - No `domain_requirements`: absorbing layers lie inside the window, so elastic_waves never conflicts with an EM boundary
   config. Its dt exists only after the build: check.json dt_estimate / MeshEstimate.dt leave it out; validation logs
   `definition.estimated_time_step` (also read by fluid's validation).
@@ -62,6 +64,8 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - sound_soft / antisymmetry (p = 0) hold the whole face, PML sides included (`face_entities`): a window-only hold left
   the PML strips beside it open. Pressure / impedance stay on the window part (`_window_face_entities`): their values
   are not stretched in the PML.
+- An impedance < 0 (active wall) and a plane / standing background wave that is not even about a mirror plane are
+  refused unless model_check overrides; 1 / Z enters linearly, so nothing else depends on its sign.
 
 ## Solve methods (model sub file "Solve methods")
 - elastic_waves `_time_loop_method` (time loop, worded as em's `fdtd_solve_methods`) and pressure_acoustics

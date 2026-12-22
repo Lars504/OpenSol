@@ -28,6 +28,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.model_check import model_check_of
+
 START_FRACTION = 0.1        # first trial amplitude / the smallest side of the solid's bounding box
 SEARCH_STEPS = 12           # amplitude search steps (a +f and a -f solve each) before giving up
 ACCEPTED_SHARE = (0.7, 1.4)  # accepted nonlinear force share at the largest amplitude / nonlinear_ratio
@@ -37,7 +39,7 @@ FORCE_FACTOR_FLOOR = 0.5    # a softening search never aims below k q x this
 LINEAR_FRACTION = 1e-3      # the symmetric pair of loads that checks k, relative to the largest load
 SEARCH_SOLVES_GUESS = 6     # amplitude search solves per mode (time estimate: ~3 steps of +-f; stops when accepted)
 RESPONSE_WINDOW = 6.0       # the response spans the peak and the linear resonance +- this many gamma
-MAX_BACKBONE_SHIFT = 0.5    # |kappa| a^2 above this is outside the one-mode model (frequency shift of 50 %)
+MAX_BACKBONE_SHIFT = 0.5    # |kappa| a^2 above this is outside the one-mode model (frequency shift of 50 %): warns
 BACKBONE_POINTS = 201
 TABLE_COLUMNS = ('resonance_number', 'frequency', 'modal_mass', 'modal_stiffness', 'quadratic_coefficient',
                  'cubic_coefficient', 'backbone_coefficient', 'nonlinearity', 'critical_amplitude', 'fit_residual',
@@ -270,10 +272,11 @@ def _searched_force(solve, restart, stiffness, start_amplitude, nonlinear_ratio,
 # ---- driven one-mode response ----
 def driven_response(fit, quality_factor, drive_force, n_frequencies) -> dict:
     """{'frequency' (n,) [Hz], 'lower' / 'upper' / 'unstable' (n,) [m] first-harmonic amplitudes (lower = upper where
-    single-valued, unstable NaN there), 'peak_amplitude' F Q / k, 'peak_frequency' f0 (1 + kappa a_p^2), 'bistable'}
-    of the ModalFit driven by the modal force amplitude F at quality factor Q: the grid spans the linear resonance and
-    the peak +- RESPONSE_WINDOW gamma, the peak frequency inserted. ValueError when |kappa| a_p^2 >
-    MAX_BACKBONE_SHIFT (outside the one-mode model)."""
+    single-valued, unstable NaN there), 'peak_amplitude' F Q / k, 'peak_frequency' f0 (1 + kappa a_p^2), 'peak_shift'
+    kappa a_p^2, 'bistable'} of the ModalFit driven by the modal force amplitude F at quality factor Q: the grid spans
+    the linear resonance and the peak +- RESPONSE_WINDOW gamma, the peak frequency inserted. The equation is evaluated
+    at any shift (outside the one-mode model above MAX_BACKBONE_SHIFT: DuffingResponse warns). A softening peak at or
+    below 0 Hz (shift <= -1) is not reached: peak_frequency None, the grid starts just above 0 Hz."""
     q_factor, force = float(quality_factor), float(drive_force)
     if not (q_factor > 0.0 and force > 0.0 and int(n_frequencies) >= 3):
         raise ValueError(f'driven_response: needs Q > 0, a drive force > 0 and >= 3 frequencies, got {quality_factor!r}, '
@@ -283,11 +286,7 @@ def driven_response(fit, quality_factor, drive_force, n_frequencies) -> dict:
     gamma = omega0 / (2.0 * q_factor)
     peak = force * q_factor / fit.stiffness            # = G / gamma
     shift = kappa * peak ** 2
-    if abs(shift) > MAX_BACKBONE_SHIFT:
-        raise ValueError(f'mode {fit.number}: the drive force {force:.4g} moves the peak by kappa a^2 = {shift:.3g} of '
-                         f'the frequency (a_peak = F Q / k = {peak:.4g} m): beyond {MAX_BACKBONE_SHIFT:g} the one-mode '
-                         'Duffing model does not hold; lower drive_force')
-    detuning_peak = omega0 * shift
+    detuning_peak = omega0 * max(shift, -1.0)          # shift <= -1: 0 Hz, which the positive filter drops
     low = min(0.0, detuning_peak) - RESPONSE_WINDOW * gamma
     high = max(0.0, detuning_peak) + RESPONSE_WINDOW * gamma
     detuning = np.unique(np.append(np.linspace(low, high, int(n_frequencies)), detuning_peak))
@@ -304,8 +303,8 @@ def driven_response(fit, quality_factor, drive_force, n_frequencies) -> dict:
         amplitudes = np.sqrt(roots * gamma / abs(b))
         lower, unstable, upper = amplitudes[:, 0], amplitudes[:, 1], amplitudes[:, 2]
     return {'frequency': (omega0 + detuning) / (2.0 * math.pi), 'lower': lower, 'upper': upper, 'unstable': unstable,
-            'peak_amplitude': peak, 'peak_frequency': fit.frequency * (1.0 + shift),
-            'bistable': bool(np.any(np.isfinite(unstable)))}
+            'peak_amplitude': peak, 'peak_frequency': fit.frequency * (1.0 + shift) if shift > -1.0 else None,
+            'peak_shift': shift, 'bistable': bool(np.any(np.isfinite(unstable)))}
 
 
 # ---- feature runtimes ----
@@ -398,10 +397,25 @@ class DuffingResponse:
                              'features: name one in coefficients')
         return features[0]
 
+    def _warn_shift(self, solver, fit, response) -> None:
+        """The warning (once per build) of a drive past MAX_BACKBONE_SHIFT."""
+        consequence = (f'above {MAX_BACKBONE_SHIFT:g} the one-mode Duffing model is extrapolated (it leaves out '
+                       'stiffness terms beyond the cubic one, higher harmonics and the dynamics of the other modes), '
+                       'so the driven curves, peak_frequency and the bistable range are only indicative; lower '
+                       'drive_force for a reliable response')
+        if response['peak_frequency'] is None:
+            consequence += ('. The softening peak lies at or below 0 Hz and is not reached: peak_frequency is empty '
+                            'and the curves start just above 0 Hz')
+        model_check_of(solver.domain).warn(
+            f"duffing_response '{solver.name}.{self.name}': the drive force {self.drive_force:.4g} moves the peak of "
+            f"mode {fit.number} by kappa a^2 = {response['peak_shift']:.3g} of its frequency (a = F Q / k = "
+            f"{response['peak_amplitude']:.4g} m)", consequence, key=('duffing_response', solver.name, self.name))
+
     def result(self, solver) -> dict:
         """'xy' result: x = drive frequency [Hz]; series backbone (its own x: series_x), response_lower /
         response_upper (equal where single-valued) and response_unstable (the middle branch, NaN elsewhere) [m]; the
-        extras of the mode and the drive. No drive_force: the backbone alone (x = its frequencies)."""
+        extras of the mode and the drive. No drive_force: the backbone alone (x = its frequencies). A peak shift above
+        MAX_BACKBONE_SHIFT warns once per build."""
         source = self._source(solver)
         fit = source.fit(solver, self.mode_number)
         kappa = fit.backbone
@@ -423,8 +437,13 @@ class DuffingResponse:
             raise ValueError(f"duffing_response '{self.name}': drive_force needs the quality_factor of "
                              f"duffing_coefficients '{source.name}'")
         response = driven_response(fit, quality, self.drive_force, self.n_frequencies)
+        shift = response['peak_shift']
+        if abs(shift) > MAX_BACKBONE_SHIFT:
+            self._warn_shift(solver, fit, response)
         top = max(extent, 1.1 * response['peak_amplitude'])
-        top = min(top, math.sqrt(MAX_BACKBONE_SHIFT / abs(kappa))) if kappa else top
+        if kappa:   # up to MAX_BACKBONE_SHIFT, or the peak beyond it (softening: at most down to 0 Hz)
+            limit = max(MAX_BACKBONE_SHIFT, abs(shift) if kappa > 0.0 else min(abs(shift), 1.0))
+            top = min(top, math.sqrt(limit / abs(kappa)))
         amplitudes = np.linspace(0.0, top, BACKBONE_POINTS)
         return {'kind': 'xy', 'x': response['frequency'], 'x_label': 'Frequency', 'x_unit': 'Hz',
                 'y_label': 'Amplitude',

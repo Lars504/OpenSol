@@ -8,6 +8,7 @@ import numpy as np
 
 from ....core.backend import check_backend_array, to_host
 from ....core.constants import C0, DTYPE, EPS0, MU0
+from ....core.model_check import model_check_of
 from ....core.monitors import FieldProbe
 from ....core.solver_base import PhysicsSolver
 from .. import _make_temporal, _resolve_frequencies, _resolve_frequency
@@ -18,8 +19,8 @@ from ..fdtd_bor import BOROrderSum, BORTimeStepper, leapfrog_susceptibility, poi
 from ..fdtd_bor_ports import (BORFDTDModeMonitor, BORFDTDModeSource, fdtd_bor_mode_monitor_result,
                               stepped_frequency)
 from ..harmonic_fdtd import HarmonicAccumulatorBase, harmonic_frequencies, inverse_spectrum, shared_pulse
-from ..materials import (DrudePole, LorentzPole, material_solution_state, material_state, register_em_arrays,
-                         restore_material_solution)
+from ..materials import (DIVERGENCE_CHECK_STEPS, DrudePole, LorentzPole, material_solution_state, material_state,
+                         register_em_arrays, restore_material_solution, stop_if_diverged)
 from ..placement import port_cells, window_cell
 from ..renderer_fdtd_bor import BORFDTDRenderer
 from ..sources import _carrier_angular_frequency
@@ -115,7 +116,8 @@ class BORFDTDPhysics(PhysicsSolver):
         materials, sigma_e, sigma_m = self._host_materials()
         arguments = (self.domain.cell_widths(), self.boundary_config, self.pml_dx, materials)
         options = dict(courant=self.courant_factor, sigma_e=sigma_e, sigma_m=sigma_m,
-                       window=self.domain.physical_window(), xp=self.xp, poles=self._host_poles())
+                       window=self.domain.physical_window(), xp=self.xp, poles=self._host_poles(),
+                       model_check=model_check_of(self.domain))
         if self.azimuthal_orders:
             components = {source.component for source in self.sources if isinstance(source, BORCurrentSource)}
             self.engine = BOROrderSum(*arguments, self.azimuthal_orders, components, **options)
@@ -132,6 +134,8 @@ class BORFDTDPhysics(PhysicsSolver):
         the phi = 0 sum)."""
         engine = self._ready()
         engine.step()
+        if engine.stability_overridden and engine.n_step % DIVERGENCE_CHECK_STEPS == 0:
+            stop_if_diverged(engine.field_energy(), f"em_fdtd_bor '{self.name}'", engine.n_step)
         time = engine.time
         for probe in self.probes:
             probe.record_value(engine.probe_value(probe.field_component, (probe.ix, probe.iy)), time)

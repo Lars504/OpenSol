@@ -230,18 +230,21 @@ CONTRACTS = (
              'core: never physics, model, api, gui or io (its selftests module compares against physics inside its '
              'checks)', importers=tree('circuit'), only=tree('circuit', 'core'), skip=SELFTEST_MODULES),
     Contract('circuit_module_level', 'open_sol.circuit imports only core.constants, core.sparameters (the shared '
-             'S-parameter format, numpy only) and itself at module level (numpy there, scipy inside functions): the '
-             'package imports light (its selftests module follows selftests_module_level)', importers=tree('circuit'),
-             scope='module', only=('core.constants', 'core.sparameters') + tree('circuit'), skip=SELFTEST_MODULES),
+             'S-parameter format, numpy only), core.model_check (standard library only) and itself at module level '
+             '(numpy there, scipy inside functions): the package imports light (its selftests module follows '
+             'selftests_module_level)', importers=tree('circuit'),
+             scope='module', only=('core.constants', 'core.sparameters', 'core.model_check') + tree('circuit'),
+             skip=SELFTEST_MODULES),
     Contract('circuit_importers', 'open_sol.circuit is imported by no package module but selftests modules (a seam '
              'that feeds it solved results becomes its one caller here)', importers=('*',), never=tree('circuit'),
              skip=tree('circuit') + SELFTEST_MODULES),
     Contract('rcwa_pure', 'open_sol.rcwa (the Fourier modal method on plain numbers) imports only itself, core and '
              'open_sol.materials (library media): never physics, model, api, gui or io', importers=tree('rcwa'),
              only=tree('rcwa', 'core', 'materials'), skip=SELFTEST_MODULES),
-    Contract('rcwa_module_level', 'open_sol.rcwa imports only core.constants and itself at module level (numpy there; '
-             'open_sol.materials, which imports physics.em, inside functions): the package imports light',
-             importers=tree('rcwa'), scope='module', only=('core.constants',) + tree('rcwa'), skip=SELFTEST_MODULES),
+    Contract('rcwa_module_level', 'open_sol.rcwa imports only core.constants, core.model_check (standard library '
+             'only) and itself at module level (numpy there; open_sol.materials, which imports physics.em, inside '
+             'functions): the package imports light', importers=tree('rcwa'), scope='module',
+             only=('core.constants', 'core.model_check') + tree('rcwa'), skip=SELFTEST_MODULES),
     Contract('quantum_seam_below_runtime', 'model.quantum_seam / definition_quantum (plain records and calls, imported '
              'by physics definitions and the quantum_noise study) never import the model runtime or physics',
              importers=('model.quantum_seam', 'model.definition_quantum'),
@@ -252,9 +255,10 @@ CONTRACTS = (
     Contract('thin_film_pure', 'open_sol.thin_film (the transfer-matrix solver) imports only itself, core and '
              'materials: never physics, model, api, gui or io', importers=tree('thin_film'),
              only=tree('thin_film', 'core', 'materials'), skip=SELFTEST_MODULES),
-    Contract('thin_film_module_level', 'open_sol.thin_film imports only core.constants and itself at module level '
-             '(open_sol.materials inside functions: it imports physics.em)', importers=tree('thin_film'),
-             scope='module', only=('core.constants',) + tree('thin_film')),
+    Contract('thin_film_module_level', 'open_sol.thin_film imports only core.constants, core.model_check (standard '
+             'library only) and itself at module level (open_sol.materials inside functions: it imports physics.em)',
+             importers=tree('thin_film'), scope='module',
+             only=('core.constants', 'core.model_check') + tree('thin_film')),
     Contract('thin_film_importers', 'open_sol.thin_film is imported by no package module but selftests modules (an '
              'analytic reference of EM self-tests; a model seam feeding it would become its one caller here)',
              importers=('*',), never=tree('thin_film'), skip=tree('thin_film') + SELFTEST_MODULES),
@@ -303,9 +307,9 @@ CONTRACTS = (
              allowed=(('model.selftest_helpers', 'solvers.cudss_factor', 'function'),
                       ('model.selftest_helpers', 'solvers.arpack_shift_invert', 'function'),
                       ('model.selftest_helpers', 'solvers.host_direct', 'function'))),
-    Contract('coupling_runtime', 'coupling runtime modules import only coupling, core.constants and core.backend (and '
-             'the listed E13 helpers)', importers=tree('coupling'),
-             only=tree('coupling') + ('core.constants', 'core.backend'),
+    Contract('coupling_runtime', 'coupling runtime modules import only coupling, core.constants, core.backend and '
+             'core.solver_base (and the listed E13 helpers)', importers=tree('coupling'),
+             only=tree('coupling') + ('core.constants', 'core.backend', 'core.solver_base'),
              skip=('coupling.definitions', 'coupling.definitions_*', *SELFTEST_MODULES),
              allowed=(('coupling.standard', 'physics.heat.coupling'),
                       ('coupling.slot_sum', 'physics.em.index_reference'),

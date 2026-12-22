@@ -69,10 +69,11 @@ import numpy as np
 from ...core.backend import cp, host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, C0, EPS0, MU0
 from ...core.kernels import twin
+from ...core.model_check import STRICT
 from ...core.sources import sampled_waveform_spectrum
 from .body_of_revolution import BOR_SOURCE_COMPONENTS, BORAssembly, _regular_axis, axis_class, mirrored_yee
 from .boundaries import cpml_axis_profiles
-from .materials import DrudePole, LorentzPole, _pole_step_term
+from .materials import DIVERGENCE_CHECK_STEPS, DrudePole, LorentzPole, _pole_step_term
 
 _EIGEN_TOLERANCE = 1e-6          # eigsh tolerance of the largest operator eigenvalue (its Ritz value lies below it)
 _STABILITY_MARGIN = 1e-5         # omega_max x (1 + this) covers that tolerance
@@ -944,20 +945,23 @@ class BORTimeStepper:
 
     def __init__(self, cell_widths, boundary_config, pml_dx, materials, azimuthal_order, courant=0.99, sigma_e=None,
                  sigma_m=None, window=None, xp=np, assembly=None, time_step=None, time_step_limit=None, poles=(),
-                 own_batch=True):
+                 own_batch=True, model_check=STRICT):
         """cell_widths = (dr_cells, dz_cells) [m] (r from the axis), the r_hi / z faces of boundary_config (cpml, pec,
         pmc; pml_dx = CPML grading cell [m]), BORMaterials with real eps / mu (>= 1), integer order, courant in (0, 1]
         of the leap-frog limit, cell conductivities sigma_e [S/m] / sigma_m [Ohm/m] (None: 0); assembly = the
         stretched_assembly of the same grid and PEC to share (None: built here), time_step [s] replaces courant x the
         order's limit (an order sum's lockstep dt: the caller keeps it at or below time_step_limit [s], the order's
         limit, None: assumed equal); poles = [(DrudePole | LorentzPole, float64 (nr, nz) cell share 0..1)], fixed;
-        own_batch False = a member whose _LockstepBatch the caller builds (BOROrderSum): no device state until then."""
+        own_batch False = a member whose _LockstepBatch the caller builds (BOROrderSum): no device state until then;
+        model_check = the core.model_check policy of the time-step bound (refresh_coefficients)."""
         import scipy.sparse
         axis_class(azimuthal_order)
         courant = float(courant)
         if not 0.0 < courant <= 1.0:
             raise ValueError(f'BOR FDTD courant must lie in (0, 1], got {courant!r}')
         self.xp = xp
+        self.model_check = model_check
+        self.stability_overridden = False   # a refusal of refresh_coefficients was overridden
         self.order = int(azimuthal_order)
         self.orders = (self.order,)
         if assembly is None:
@@ -1082,18 +1086,30 @@ class BORTimeStepper:
         """Time [s] of x (h lags it by dt / 2)."""
         return self.n_step * self.dt
 
+    def _refuse_time_step(self, message, kind):
+        self.model_check.refuse(
+            message, 'steps with this time step all the same. The bound is sufficient, not necessary: a few points '
+            'past it can stay stable, but the fields can also grow without bound; the run stops once they are '
+            f'non-finite (looked at every {DIVERGENCE_CHECK_STEPS} steps), and fields that grow after the sources '
+            'ended are wrong before that', key=('em_fdtd_bor time step', kind))
+        self.stability_overridden = True
+
     def refresh_coefficients(self, materials, sigma_e=None, sigma_m=None):
         """Update coefficients from BORMaterials (real eps components, mu; the PEC of the build stays) and cell
-        conductivities sigma_e [S/m], sigma_m [Ohm/m] (None: 0); ValueError for a point eps or mu below 1 or a pole
-        bound eps - sum w P below (dt / limit)^2 (module header). An order-sum member refreshes the host values only
-        (BOROrderSum uploads its batch once)."""
+        conductivities sigma_e [S/m], sigma_m [Ohm/m] (None: 0); model_check.refuse for a point eps or mu below 1 or
+        a pole bound eps - sum w P below (dt / limit)^2 (module header), ValueError for eps or mu <= 0. An order-sum
+        member refreshes the host values only (BOROrderSum uploads its batch once)."""
         assembly, xp, dt = self.assembly, self.xp, self.dt
         eps = assembly.e_point_means(*(materials.component(name).real for name in ('r', 'phi', 'z'))).real
         mu = assembly.a_point_means(np.asarray(materials.mu).real).real
         for name, values, active in (('permittivity', eps, self.e_active), ('permeability', mu, self.a_active)):
-            if active.any() and float(np.min(values[active])) < 1.0 - _UNIT_SLACK:
-                raise ValueError(f'em_fdtd_bor: a relative {name} below 1 ({float(np.min(values[active])):.4g}) at '
-                                 'a field point breaks the time step (computed for eps = mu_r = 1)')
+            lowest = float(np.min(values[active])) if active.any() else 1.0
+            if not lowest > 0.0:
+                raise ValueError(f'em_fdtd_bor: relative {name} {lowest:.4g} at a field point: the fields grow without '
+                                 'bound at any time step; describe a metal by a Drude pole or as PEC')
+            if lowest < 1.0 - _UNIT_SLACK:
+                self._refuse_time_step(f'em_fdtd_bor: a relative {name} below 1 ({lowest:.4g}) at a field point can '
+                                       f'break the time step (computed for eps = mu_r = 1); raise the {name}', name)
         if self._poles and self.e_active.any():
             pole_terms = np.zeros(self.sizes[0])
             for points in self._poles:
@@ -1101,11 +1117,12 @@ class BORTimeStepper:
             margin = eps - pole_terms - self.stability_ratio ** 2
             worst = int(np.argmin(np.where(self.e_active, margin, np.inf)))
             if margin[worst] < -_UNIT_SLACK:
-                raise ValueError(
-                    f'em_fdtd_bor: the dispersive poles break the time step at a field point: eps - P = '
+                self._refuse_time_step(
+                    f'em_fdtd_bor: the dispersive poles can break the time step at a field point: eps - P = '
                     f'{eps[worst] - pole_terms[worst]:.4g} < (time step / its limit)^2 = {self.stability_ratio ** 2:.4g} '
                     '(P = (omega_p dt)^2 / 4 per Drude pole, delta_eps (omega_0 dt)^2 / (4 - (omega_0 dt)^2) per '
-                    'Lorentz pole); refine the mesh or lower courant_factor (both shrink dt), or raise eps_inf')
+                    'Lorentz pole); refine the mesh or lower courant_factor (both shrink dt), or raise eps_inf',
+                    'poles')
         conductivity = (np.zeros(self.sizes[0]) if sigma_e is None
                         else assembly.e_point_means(sigma_e, sigma_e, sigma_e).real)
         loss = conductivity * dt / (2.0 * EPS0 * eps)
@@ -1313,7 +1330,7 @@ class BOROrderSum:
     order_sum = True
 
     def __init__(self, cell_widths, boundary_config, pml_dx, materials, orders, components, courant=0.99, sigma_e=None,
-                 sigma_m=None, window=None, xp=np, poles=()):
+                 sigma_m=None, window=None, xp=np, poles=(), model_check=STRICT):
         """orders = distinct integers >= 0 (each m > 0 stands for +m and -m), components = the point-current components
         the members must carry (order_sum_families); the other arguments as BORTimeStepper."""
         orders = tuple(int(order) for order in orders)
@@ -1333,7 +1350,8 @@ class BOROrderSum:
             OrderMember(order, family, BORTimeStepper(cell_widths, boundary_config, pml_dx, materials, order,
                                                       sigma_e=sigma_e, sigma_m=sigma_m, window=window, xp=xp,
                                                       assembly=self.assembly, time_step=self.dt,
-                                                      time_step_limit=limits[order], poles=poles, own_batch=False))
+                                                      time_step_limit=limits[order], poles=poles, own_batch=False,
+                                                      model_check=model_check))
             for order in orders for family in order_sum_families(order, components))
         self._batch = _LockstepBatch([member.stepper for member in self.members])   # every member in one launch
         self._weights = [(member, phi_zero_weights(member.order, member.family)) for member in self.members]
@@ -1341,6 +1359,10 @@ class BOROrderSum:
     @property
     def n_step(self) -> int:
         return self.members[0].stepper.n_step
+
+    @property
+    def stability_overridden(self) -> bool:
+        return any(member.stepper.stability_overridden for member in self.members)
 
     @property
     def lockstep_batch(self):

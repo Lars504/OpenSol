@@ -10,6 +10,7 @@ from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, EPS0, MU0
 from ...core.cut_cells import union_test
 from ...core.mirror import MIRROR_SIGNS, plane_wave_mirror_issue
+from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from ...solvers.explicit_kernels import SPECTRUM_PRECISIONS
 from ..em import _make_temporal, _pole_label, _pole_step_term, _resolve_frequencies, _resolve_frequency
@@ -18,7 +19,8 @@ from ..em.monitors import dft_sample_interval
 from .boundaries3d import AXES, solver_boundary_config_3d
 from .conformal_pec3d import STABILITY_BAND_CELLS, build_conformal_pec_3d
 from .engine3d import COMPONENT_AXES, MAX_MATERIAL_IDS, FDTDEngine3D
-from .gaussian_beam3d import BEAM_PROFILES, BeamSource3D, beam_frame, mirror_issue
+from .gaussian_beam3d import (BEAM_PROFILES, MIRROR_BEAM_CONSEQUENCE, PERIODIC_BEAM_CONSEQUENCE, BeamSource3D,
+                              beam_frame, mirror_issue)
 from .harmonic3d import HarmonicAccumulator3D
 from .mode_ports3d import MODE_DIRECTIONS, ModeMonitor3D, ModeSource3D, axis_permittivity, port_axes
 from .monitors3d import DFTPlane3D, FluxBox3D, PlaneFlux3D, point_probe
@@ -646,13 +648,16 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
     def add_beam_source(self, direction, position, focus, profile='gaussian', waist_radius=None,
                         numerical_aperture=None, fill_factor=1.0, tilt_angle=0.0, tilt_azimuth=0.0,
                         polarization_angle=0.0, power=1.0, wavelength=None, frequency=None, bandwidth=0.3,
-                        waveform='gaussian'):
+                        waveform='gaussian', model_check=None):
         """Gaussian (paraxial, waist_radius [m]) or focused (Debye, numerical_aperture, fill_factor) beam of `power` W
         launched toward `direction` ('+x' ... '-z') from the cell layer containing `position` [m] along that axis (a
         one-sided TFSF plane over the physical window: total field from it downstream), focused at focus (x, y, z)
         [m], its axis tilted by tilt_angle [deg] from the plane normal toward the in-plane azimuth tilt_azimuth [deg]
         (from the first transverse axis toward the second), E at polarization_angle [deg] from the tilt plane
-        (gaussian_beam3d header); evaluated at the carrier wavelength in the medium where its axis crosses the plane."""
+        (gaussian_beam3d header); evaluated at the carrier wavelength in the medium where its axis crosses the plane.
+        Periodic axes, a mirror the beam is not centred on and too oblique rays go through model_check (None: the
+        domain's)."""
+        check = model_check_of(self.domain) if model_check is None else model_check
         self._require_single('a beam source')
         self._require_cartesian('a beam source')
         if direction not in PLANE_WAVE_DIRECTIONS:
@@ -663,8 +668,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
             raise ValueError(f"beam source waveform must be 'gaussian' or 'cw', got {waveform!r}")
         periodic = [axis for index, axis in enumerate(AXES) if self.engine.periodic[index]]
         if periodic:
-            raise ValueError(f"a beam source needs open (non-periodic) faces, but axis {', '.join(periodic)} is "
-                             'periodic: the period images would make an array of beams')
+            check.refuse(f"a beam source needs open (non-periodic) faces, but axis {', '.join(periodic)} is periodic: "
+                         'the period images would make an array of beams', PERIODIC_BEAM_CONSEQUENCE)
         axis, sign = AXES.index(direction[1]), (1 if direction[0] == '+' else -1)
         start, stop = self._window_edges()[axis]
         cell = getattr(self.domain, f'pos_to_cell_{direction[1]}')(position)
@@ -684,12 +689,12 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
                 problem = mirror_issue(frame, face, MIRROR_SIGNS[getattr(self.boundary_config, face)],
                                        float(edges[transverse][edge]), float(widths[transverse][cell_index]))
                 if problem is not None:
-                    raise ValueError(f'{label} {problem}')
+                    check.refuse(f'{label} {problem}', MIRROR_BEAM_CONSEQUENCE)
                 mirrors[f'{local}_{side}'] = MIRROR_SIGNS[getattr(self.boundary_config, face)]
         beam = {'kind': profile, 'frame': frame, 'waist': waist_radius, 'numerical_aperture': numerical_aperture,
                 'fill_factor': fill_factor}
         temporal = _make_temporal(waveform, _resolve_frequency(wavelength, frequency), bandwidth)
-        source = BeamSource3D(self, axis, cell, sign, beam, temporal, power, label, mirrors)
+        source = BeamSource3D(self, axis, cell, sign, beam, temporal, power, label, mirrors, model_check)
         self.sources.append(source)
         self._materials_dirty = True
         return source

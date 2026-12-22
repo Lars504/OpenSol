@@ -21,10 +21,11 @@ from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
-from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
-                                         element_order, enabled_feature_entities, evaluates_to, face_conflicts,
-                                         linear_solver_cudss, numpy_calls, optional_material_param, plain_number,
-                                         possible_material_names, reports_model_checks, selected_material_data,
+from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
+                                         build_refusal_issues, conducts, element_order, enabled_feature_entities,
+                                         evaluates_to, face_conflicts,
+                                         linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
+                                         reports_model_checks, selected_material_data, static_permittivity_param,
                                          validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...model.expressions import ExpressionError
@@ -114,7 +115,7 @@ _SETTINGS = (
                "'backward_euler': first order, strongly damped. An external_circuit steps with the same scheme, both "
                'restarting by backward Euler after each circuit breakpoint and switching event.',
           tip='Order of the time stepping; BDF2 is more accurate for the same step.'),
-    *circuit_step_params(),   # adaptive_time_step (only beside an external_circuit: validation error), time_tolerance
+    *circuit_step_params(),   # adaptive_time_step (without an external_circuit: fixed steps, warning), time_tolerance
     DISCRETIZATION_PARAM,
     Param('gauge_regularization', 'float', 1e-6, label='Gauge regularisation', unit='1', min=0.0,
           min_exclusive=True, max=1e-2,
@@ -200,13 +201,13 @@ _MATERIAL_PROPERTIES = (
     *MAGNET_PARAMS,          # nonlinear magnets and the initial JA magnetisation (definition_magnets)
     *JA_INITIAL_3D_PARAMS,
     *CURIE_PARAMS,           # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
-    # kind, unit and bounds as the electrostatics eps_dc (min 1); only where sigma_dc > 0 on that axis
-    optional_material_param('eps_dc', 'Static relative permittivity', '1', PERMITTIVITY_3D_ARRAYS, 1.0,
-                            'Read only with the setting displacement_current, and only on the axes where sigma_dc > 0 '
-                            '(then eps0 eps_dc d2A/dt2 joins the eddy term there); elsewhere it must stay unset = 1 '
-                            '(validation / run error: insulators stay quasi-static in this A formulation). The '
-                            'electrostatics eps_dc: sets eps_dc_xx, _yy and _zz. ' + TRANSIENT_EPS_DC_VALUES,
-                            EPS_DC_TIP),
+    # only where sigma_dc > 0 on that axis
+    static_permittivity_param('eps_dc', 'Static relative permittivity', PERMITTIVITY_3D_ARRAYS,
+                              'Read only with the setting displacement_current, and only on the axes where sigma_dc > '
+                              '0 (then eps0 eps_dc d2A/dt2 joins the eddy term there); elsewhere it must stay unset = '
+                              '1 (validation / run error: insulators stay quasi-static in this A formulation). The '
+                              'electrostatics eps_dc: sets eps_dc_xx, _yy and _zz. ' + TRANSIENT_EPS_DC_VALUES,
+                              EPS_DC_TIP),
 )
 _BH_CURVE = _named(_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY)
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_3D_ARRAYS)
@@ -483,13 +484,9 @@ def _highest_frequency(params):
 
 
 def _drive_issues(physics_spec, settings_values, path):
-    """adaptive_time_step without an external circuit, more than one harmonic_analysis (errors); a periodic drive
-    with fewer than MIN_STEPS_PER_PERIOD steps per period of its highest order (warning)."""
+    """More than one harmonic_analysis (error); a periodic drive with fewer than MIN_STEPS_PER_PERIOD steps per period
+    of its highest order (warning)."""
     issues = []
-    if settings_values.get(ADAPTIVE_TIME_STEP_SETTING) and not _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
-        issues.append(Issue('error', path, f'{ADAPTIVE_TIME_STEP_SETTING} needs an external_circuit (the step error '
-                                           "is measured on the circuit and its coils' flux linkages): turn it off or "
-                                           'add the circuit'))
     analyses = _enabled(physics_spec, 'harmonic_analysis')
     if len(analyses) > 1:
         issues.append(Issue('error', path, f'{len(analyses)} harmonic_analysis features: at most one per physics'))
@@ -577,9 +574,10 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
     if _enabled(physics_spec, PERIODIC_FEATURE):   # (the build refuses it too: _bind_dispersive)
         for feature in _enabled(physics_spec, 'coil'):
             if feature.params.get('winding', 'uniform') == 'litz':
-                issues.append(Issue('error', feature_path(physics_spec, feature),
-                                    "a litz winding beside a periodic_condition: its strand directions need not repeat "
-                                    "under the periodic map; use winding 'uniform' or model the full geometry"))
+                issues.extend(build_refusal_issues(
+                    vctx.spec, feature_path(physics_spec, feature),
+                    'a litz winding beside a periodic_condition: its strand directions need not repeat under the '
+                    "periodic map; use winding 'uniform' or model the full geometry"))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_3D_TYPE_NAME} assembles on the host with scipy: pip '
                                            'install scipy'))
@@ -1455,7 +1453,8 @@ _MOVING_DESCRIPTION = (
     '_angle [deg], _kinetic_energy, _friction_energy, _load_energy, _motion_dissipation [J] (the field\'s work on '
     'the conductor less kinetic change, friction and load work); not beside a periodic condition, an external circuit '
     'or external fields. Not on a coil, solid conductor, Jiles-Atherton material or another '
-    'moving conductor; every element needs sigma_dc > 0. The operator becomes nonsymmetric (an LU factor, a residual '
+    'moving conductor; elements without sigma_dc stand still (a warning, an error when none has it). The operator '
+    'becomes nonsymmetric (an LU factor, a residual '
     "line search in Newton). Result 'table': [feature, power, force_x .. torque_z, axis_torque, peclet] at the latest "
     'step; scalars <feature>_power [W] = int v . (J x B) dV (the field\'s work rate on the conductor: negative for a '
     'drag the drive overcomes; the mechanical power delivered by the drive is its negative), <feature>_axis_torque '
@@ -1828,10 +1827,11 @@ def _selftest_cases():
     from .selftests_transient_homogenization import TRANSIENT_HOMOGENIZATION_3D_CASES
     from .selftests_core_loss import CORE_LOSS_TRANSIENT_3D_CASES
     from .selftests_transient_displacement import TRANSIENT_DISPLACEMENT_3D_CASES
+    from .selftests_body_force import BODY_FORCE_TRANSIENT3D_SELFTEST_CASES
     return (*TRANSIENT_3D_SELFTEST_CASES, *MIRROR_TRANSIENT_3D_CASES, *TRANSIENT_3D_HYSTERESIS_CASES,
             *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES,
             *THIN_LAYER_TRANSIENT_3D_CASES, *TRANSIENT_3D_SLIDING_CASES, *TRANSIENT_HOMOGENIZATION_3D_CASES,
-            *CORE_LOSS_TRANSIENT_3D_CASES, *TRANSIENT_DISPLACEMENT_3D_CASES)
+            *CORE_LOSS_TRANSIENT_3D_CASES, *TRANSIENT_DISPLACEMENT_3D_CASES, *BODY_FORCE_TRANSIENT3D_SELFTEST_CASES)
 
 
 def register(registry):

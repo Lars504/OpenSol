@@ -4,6 +4,7 @@ plus its template
 and selftests; shares the face / held-region features, mu_dc Params and validate_magnetic_common with
 definition_magnetostatics. Imports no cupy at module level."""
 import math
+from dataclasses import replace
 
 from .definition_homogenization import impedance_matrix_feature, laminated_core_feature, litz_coil_params
 from ...core import time_estimate as te
@@ -22,7 +23,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          is_axisymmetric, linear_solver_cudss, make_point_probe,
                                          material_follows_state, numpy_calls, on_triangles, optional_material_param,
                                          plain_number, reports_model_checks, resolve_values, selected_material_data,
-                                         validate_points_inside)
+                                         static_permittivity_param, validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import size_issue
@@ -45,7 +46,7 @@ from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CU
                                         _anisotropic_saturation, _apply_current_source, _curve_material_issues,
                                         validate_magnetic_common)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
-                        OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
+                        NEGATIVE_LOSS_CONSEQUENCE, OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
 from .body_force import magnetic_force_feature
 from .infinite_elements import INFINITE_ELEMENTS_2D_TRIANGLES, INFINITE_ELEMENTS_FEATURE
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_mesh_axes
@@ -183,9 +184,10 @@ _MATERIAL_PROPERTIES = (
     *_DC_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
     _DC_BY_NAME[SATURATION_ARRAY], _BH_CURVE,   # read with ac_nonlinearity 'effective_curve' (the curve Params)
     USE_LIBRARY_CURVE,
-    _material_property('mu_dc_loss', 'Magnetic loss (imaginary permeability)', '1', _MU_LOSS_HELP,
-                       'How much magnetic energy the material turns into heat per cycle; empty means none.\n\n'
-                       'Typical soft ferrites 10 to 200, rising with frequency.'),
+    replace(_material_property('mu_dc_loss', 'Magnetic loss (imaginary permeability)', '1', _MU_LOSS_HELP,
+                               'How much magnetic energy the material turns into heat per cycle; empty means none.\n\n'
+                               'Typical soft ferrites 10 to 200, rising with frequency.'),
+            min=None, soft_min=0.0, soft_consequence=NEGATIVE_LOSS_CONSEQUENCE),
     _material_property('sigma_dc', 'Static conductivity', 'S/m', _SIGMA_DC_HELP, _SIGMA_DC_TIP),
     _material_property('sigma_dc_xx', 'Static conductivity along x', 'S/m',
                        'Overrides sigma_dc for this axis; must equal sigma_dc_yy.',
@@ -194,8 +196,8 @@ _MATERIAL_PROPERTIES = (
                        'Overrides sigma_dc for this axis; must equal sigma_dc_xx.',
                        "Static conductivity along y; replaces 'Static conductivity' there."),
     # kind, unit and bounds as the electrostatics eps_dc (min 1)
-    optional_material_param('eps_dc', 'Static relative permittivity', '1', MAGNETIC_PROPERTY_ARRAYS['eps_dc'], 1.0,
-                            _EPS_DC_HELP, _EPS_DC_TIP),
+    static_permittivity_param('eps_dc', 'Static relative permittivity', MAGNETIC_PROPERTY_ARRAYS['eps_dc'],
+                              _EPS_DC_HELP, _EPS_DC_TIP),
     *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 
@@ -244,7 +246,8 @@ _IMPEDANCE_DESCRIPTION = (
     '|H_t|^2 / (2 sigma delta) (a planar sheet in a uniform tangential field) and energy delta |H_t|^2 mu0 mu_r / 8; '
     'result table [feature, loss, energy] and scalar <feature>_loss (not in eddy_loss; magnetic_heat_induction puts it '
     'into the conductor elements along the outline, its skin, or on an outer face into the element beside it). The '
-    'conductor may not overlap fixed_potential regions, coils or a thin_layer.')
+    'conductor may not overlap fixed_potential regions, coils or a thin_layer, nor have a thin_gap on its outline '
+    "(the gap runs with a warning with solver_defaults.model_check 'warning': no reliable force on its faces).")
 _PROBE_DESCRIPTION = ('|A| (planar A_z, axisymmetric A_phi) [T m] of the cell containing the point, one sample per '
                       'solve plus one at the end of the run.')
 _SLOT_DOCS = ('A/m^2', 'J_z (axisymmetric J_phi; field J_coupled), a real amplitude at phase 0 added to the '

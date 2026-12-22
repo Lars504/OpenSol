@@ -22,6 +22,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord
+from ...core.model_check import model_check_of
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.diffusion import window_face_edges
@@ -456,7 +457,7 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
     def _set_laws(self) -> None:
         """One law per distinct material tuple of the window elements: LinearMagnetoelasticLaw where every
         magnetostriction value is 0, else vibration_system.magnetostrictive_law (isotropic: magnetostriction;
-        cubic along the model axes: lambda_100 / lambda_111, planar only)."""
+        cubic along the model axes: lambda_100 / lambda_111; axisymmetric refused, overridable)."""
         names = ('youngs_modulus', 'poisson_ratio', 'mu_dc_xx', 'mu_dc_yy', 'saturation_polarization',
                  *MAGNETOSTRICTION_ARRAYS)
         columns = np.stack([self._element_values(name) for name in names], axis=1)
@@ -480,8 +481,10 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
                 raise ValueError(f'{self._label()}: set either magnetostriction (isotropic) or lambda_100 / '
                                  '_111 (cubic), not both, in one material')
             if cubic and self.axisymmetric:
-                raise ValueError(f'{self._label()}: a cubic magnetostrictive crystal has no axisymmetric form (its '
-                                 'axes do not turn with phi): use the isotropic magnetostriction')
+                model_check_of(self.domain).refuse(
+                    f'{self._label()}: a cubic magnetostrictive crystal has no axisymmetric form (its axes do not turn '
+                    'with phi): use the isotropic magnetostriction',
+                    'the crystal axes follow r, z and phi around the ring: a radial texture, not one crystal')
             laws.append(magnetostrictive_law(
                 values['youngs_modulus'], values['poisson_ratio'], values['mu_dc_xx'],
                 values['saturation_polarization'], magnetostriction=None if cubic else lambda_s,
@@ -511,7 +514,8 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
     def solve_bias(self) -> str:
         """Newton on the static coupled problem (energy-consistent tangent, residual-norm line search on the
         diagonally scaled residual); converged when the u and A parts of the step are each <= nonlinear_tolerance x
-        their state (a linear model: one solve). Builds the bias tangent. -> log text."""
+        their state (a linear model: one solve); else refused, overridable (the last iterate). Builds the bias
+        tangent. -> log text."""
         if not self._finalized:
             raise RuntimeError(f'{self._label()}: not finalized')
         started = time.perf_counter()
@@ -563,8 +567,14 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
                 break
         self.n_newton_iterations += iterations
         if not converged:
-            raise ValueError(f'{self._label()}: the bias Newton loop did not converge in {iterations} iterations '
-                             '(raise nonlinear_max_iterations, or lower the bias: the law may be near saturation)')
+            message = (f'{self._label()}: the bias Newton loop did not converge in {iterations} iterations (raise '
+                       'nonlinear_max_iterations, or lower the bias: the law may be near saturation)')
+            if not np.isfinite(x).all():
+                raise ValueError(f'{message}; its last iterate is not finite')
+            model_check_of(self.domain).refuse(
+                message, 'the last iterate is taken as the bias: vibrations, resonances, impedances and mixing '
+                         'products are linearised about a state that is not in equilibrium',
+                key=f'{self._label()}: bias Newton loop')
         self._bias = x
         self._bias_tangent = system.bias_tangent(x, self._element_values('mechanical_loss_factor'),
                                                  self._element_values('rho'), self._element_values('sigma_dc_xx'))

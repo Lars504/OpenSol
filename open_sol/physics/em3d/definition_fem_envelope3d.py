@@ -9,10 +9,10 @@ from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, MemoryEstimate
 from ...fem.assembly3d import STREAM_ELEMENTS
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path,
-                             resolve_values)
-from .boundaries3d import AXES
+                             refusal_issue, resolve_values)
+from .boundaries3d import AXES, judged_check
 from .definition_fem_ports3d import WAVE_PORT
-from .fem_envelope3d import WAVE_VECTOR_SOURCES, BeamEnvelope3D
+from .fem_envelope3d import VARYING_PHASE_CONSEQUENCE, WAVE_VECTOR_SOURCES, BeamEnvelope3D
 
 BEAM_ENVELOPE = 'beam_envelope'
 # features whose output reads the field itself (not phase-free) or whose load the envelope has no form of
@@ -67,10 +67,11 @@ _DESCRIPTION = (
 def _apply_beam_envelope(ctx, solver, feature_spec, values, selection):
     if values['wave_vector_source'] == 'port':
         envelope = BeamEnvelope3D('port', port=values['port'], mode=int(values['port_mode']) - 1,
-                                  label=feature_spec.name)
+                                  label=feature_spec.name, model_check=judged_check(ctx.domain))
     else:
         envelope = BeamEnvelope3D('direction', direction=tuple(values[f'direction_{axis}'] for axis in AXES),
-                                  phase_index=values['phase_index'], label=feature_spec.name)
+                                  phase_index=values['phase_index'], label=feature_spec.name,
+                                  model_check=judged_check(ctx.domain))
     solver.set_beam_envelope(envelope)
     return envelope
 
@@ -143,9 +144,9 @@ def _port_issues(vctx, physics_spec, path, values):
             continue
         normal = np.eye(3)[_port_axis(port_values)]
         if float(np.linalg.norm(np.cross(axis, normal))) > _PARALLEL_RTOL:
-            issues.append(Issue('error', path, f"wave port '{port}' (axis {AXES[_port_axis(port_values)]}) is not "
-                                               'parallel to the envelope wave vector: its face would see a varying '
-                                               'envelope phase (ports must lie across the beam)'))
+            issues.append(refusal_issue(vctx.spec, path, f"wave port '{port}' (axis {AXES[_port_axis(port_values)]}) "
+                                        'is not parallel to the envelope wave vector: its face would see a varying '
+                                        'envelope phase (ports must lie across the beam)', VARYING_PHASE_CONSEQUENCE))
     return issues
 
 

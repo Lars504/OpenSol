@@ -26,19 +26,22 @@ Waveforms (t in s; every time parameter >= 0):
         regular sampling (fmod > 0 and index > 0 together): d_k = duty + index / 2 sin(2 pi fmod k T + phase), the
         modulation sampled once per carrier period at the period start, so every edge time is closed-form; duty = 0.5
         gives the usual d = (1 + index sin) / 2. Needs 0 <= duty - index / 2 and duty + index / 2 <= 1, fmod < freq / 2
-        (one sample per carrier period), and the edges to fit over the whole duty range:
-        (tr + tf) / 2 <= d T and d <= 1 - max(tr, tf) / T.
+        (one sample per carrier period; above it refused, or aliased with model_check 'warning'), and the edges to fit
+        over the whole duty range: (tr + tf) / 2 <= d T and d <= 1 - max(tr, tf) / T.
 
 Ideal edges: tr = 0 or tf = 0 (PULSE, PWM) is an ideal jump (SPICE instead takes the time step for a zero edge). Every
 jump is left-continuous: the value at the jump time is the level before it, the new level holds for t > jump. So a
 step landing on a breakpoint sees the old level at its end and the next step the new one; a stepper restarts (backward
 Euler) after every breakpoint. Times within rounding (16 eps of the times involved) of a jump or a period boundary
-count as that time, and breakpoints() returns corners within rounding of t0 or of each other once."""
+count as that time. breakpoints() applies that rounding to both ends of its window, so consecutive windows (t0, t1],
+(t1, t2] hold every corner exactly once, also one a rounding error off their common end."""
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 
 import numpy as np
+
+from .model_check import STRICT, reported_elsewhere
 
 _SUFFIXES = {'f': 1e-15, 'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'm': 1e-3, 'k': 1e3, 'meg': 1e6, 'g': 1e9, 't': 1e12}
 _NUMBER = re.compile(r'^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(meg|[fpnumkgt])?[a-z]*$', re.IGNORECASE)
@@ -115,15 +118,17 @@ class SourceSpec:
     """Values of an independent source (module header): DC, the AC phasor and at most one transient waveform as a
     tuple: sin (vo, va, freq, td, theta, phase_deg), pwl ((times, values) float arrays, read-only), pulse (v1, v2, td,
     tr, tf, pw, per, ncycles; ncycles int, 0 = no end) or pwm (vlo, vhi, freq, duty, td, tr, tf, fmod, index,
-    phase_deg). Checked and normalised on construction (ValueError)."""
+    phase_deg). Checked and normalised on construction (ValueError; model_check, not kept: core.model_check, the
+    override of the PWM sampling refusal)."""
     dc: float = 0.0
     ac: complex = 0j
     sin: tuple | None = None
     pwl: tuple | None = None
     pulse: tuple | None = None
     pwm: tuple | None = None
+    model_check: InitVar[object] = STRICT
 
-    def __post_init__(self):
+    def __post_init__(self, model_check):
         given = [name for name in WAVEFORMS if getattr(self, name) is not None]
         if len(given) > 1:
             raise ValueError(f'a source takes one transient waveform, got {" and ".join(n.upper() for n in given)}')
@@ -131,6 +136,7 @@ class SourceSpec:
             raise ValueError(f'source DC / AC values must be finite, got DC {self.dc}, AC {self.ac}')
         for name in given:
             object.__setattr__(self, name, getattr(self, f'_checked_{name}')())
+        self.check_sampling(model_check)
 
     # --- checks (each returns the normalised tuple) -------------------------------------------------------------
     def _checked_sin(self) -> tuple:
@@ -181,9 +187,6 @@ class SourceSpec:
         if (modulation > 0.0) != (index > 0.0):
             raise ValueError(f'PWM fmod and index go together (both > 0: sinusoidal PWM; both 0: fixed duty), got '
                              f'fmod {modulation}, index {index}')
-        if modulation >= 0.5 * frequency:
-            raise ValueError(f'PWM fmod = {modulation} must be < freq / 2 = {0.5 * frequency} (one duty sample per '
-                             'carrier period)')
         low, high = duty - 0.5 * index, duty + 0.5 * index
         if low < 0.0 or high > 1.0:
             raise ValueError(f'PWM duty +- index / 2 must lie in [0, 1], got [{low}, {high}]')
@@ -194,6 +197,18 @@ class SourceSpec:
                              f'duty must stay in [(tr + tf) / (2 T), 1 - max(tr, tf) / T] = [{least:g}, {most:g}], '
                              f'got [{low:g}, {high:g}]')
         return values
+
+    def check_sampling(self, model_check, label='') -> None:
+        """Refusal (model_check) of a PWM modulation at or above half the carrier: one duty sample per period."""
+        if self.pwm is None:
+            return
+        frequency, modulation = self.pwm[2], self.pwm[7]
+        if modulation >= 0.5 * frequency:
+            model_check.refuse(
+                f'{label}PWM fmod = {modulation} must be < freq / 2 = {0.5 * frequency} (one duty sample per carrier '
+                'period)',
+                'the duty is still sampled once per carrier period, so the output carries the aliased modulation '
+                f'frequency {abs(modulation - round(modulation / frequency) * frequency):g} Hz instead of fmod')
 
     # --- evaluation ----------------------------------------------------------------------------------------------
     @property
@@ -259,17 +274,32 @@ class SourceSpec:
             return duty
         return duty + 0.5 * index * np.sin(2.0 * math.pi * modulation / frequency * k + math.radians(phase))
 
+    @property
+    def period(self) -> float:
+        """Repetition period [s] of a PULSE / PWM waveform (of a finished pulse train too); 0 for the others. A corner
+        is followed by the next one within a period, unless the waveform stays flat."""
+        if self.pulse is not None:
+            return self.pulse[6]
+        return 0.0 if self.pwm is None else 1.0 / self.pwm[2]
+
+    def time_tolerance(self, t) -> float:
+        """Rounding [s] within which a corner counts as lying at t: a function of t alone, so that two windows
+        meeting at t agree on which of them holds the corner."""
+        delay = self.pulse[2] if self.pulse is not None else 0.0 if self.pwm is None else self.pwm[4]
+        return _ROUNDING * (2.0 * abs(t) + delay + self.period)
+
     def breakpoints(self, t0, t1) -> np.ndarray:
         """Sorted corner times in (t0, t1] (float64, maybe empty) where the value or its slope jumps: PWL points,
         PULSE / PWM edge starts and ends (one point per ideal edge), the SIN delay; none for a constant source.
-        Corners within rounding of t0 or of each other count once, so a stepper sitting on a corner never gets it
-        again. ValueError for t1 < t0, a non-finite bound or a window over _MAX_PERIODS carrier periods."""
+        Both ends are taken within rounding (time_tolerance): a corner at t0 is left out, one at t1 belongs to the
+        window (its own time is returned, maybe a rounding error past t1), so windows that meet share no corner and
+        lose none; corners within rounding of each other count once. ValueError for t1 < t0, a non-finite bound or
+        a window over _MAX_PERIODS carrier periods."""
         t0, t1 = float(t0), float(t1)
         if not (math.isfinite(t0) and math.isfinite(t1) and t1 >= t0):
             raise ValueError(f'breakpoints need finite t0 <= t1, got ({t0}, {t1})')
         if self.is_constant:
             return np.zeros(0)
-        scale = 0.0
         if self.sin is not None:
             corners = np.array([self.sin[3]])
         elif self.pwl is not None:
@@ -279,7 +309,6 @@ class SourceSpec:
             offsets = np.array([0.0, rise, rise + width, rise + width + fall])
             periods = _period_indices(t0, t1, delay, period, cycles)
             corners = (delay + periods[:, None] * period + offsets).ravel()
-            scale = delay + period
         else:
             _, _, frequency, _, delay, rise, fall, _, _, _ = self.pwm
             period = 1.0 / frequency
@@ -289,17 +318,17 @@ class SourceSpec:
             offsets = np.stack([rise_mid - 0.5 * rise, rise_mid + 0.5 * rise, fall_mid - 0.5 * fall,
                                 fall_mid + 0.5 * fall], axis=1)
             corners = (delay + periods[:, None] * period + offsets).ravel()
-            scale = delay + period
-        tol = _ROUNDING * (abs(t0) + abs(t1) + scale)
-        corners = np.sort(corners[(corners > t0 + tol) & (corners <= t1)])
+        low, high = self.time_tolerance(t0), self.time_tolerance(t1)
+        corners = np.sort(corners[(corners > t0 + low) & (corners <= t1 + high)])
         if corners.size > 1:
-            corners = corners[np.concatenate(([True], np.diff(corners) > tol))]
+            corners = corners[np.concatenate(([True], np.diff(corners) > max(low, high)))]
         return corners
 
 
-def parse_source(tokens, label='source') -> SourceSpec:
+def parse_source(tokens, label='source', model_check=STRICT) -> SourceSpec:
     """SourceSpec of the tokens after a V / I element's nodes (module header grammar); ValueError naming `label` on
-    any error (also a second transient waveform, a repeated DC or AC, a bad waveform parameter)."""
+    any error (also a second transient waveform, a repeated DC or AC, a bad waveform parameter; model_check:
+    SourceSpec)."""
     text = ' '.join(tokens)
     waveforms = _WAVEFORM.findall(text)
     if len(waveforms) > 1:
@@ -343,6 +372,9 @@ def parse_source(tokens, label='source') -> SourceSpec:
             raise ValueError(f'{label}: cannot read {rest[index]!r} (expected DC v, AC mag [phase], SIN(...), '
                              'PWL(...), PULSE(...), PWM(...))')
     try:
-        return SourceSpec(0.0 if dc is None else dc, 0j if ac is None else ac, **waveform)
+        source = SourceSpec(0.0 if dc is None else dc, 0j if ac is None else ac, **waveform,
+                            model_check=reported_elsewhere())
     except ValueError as exc:
         raise ValueError(f'{label}: {exc}') from exc
+    source.check_sampling(model_check, f'{label}: ')
+    return source

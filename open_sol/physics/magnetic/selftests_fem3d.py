@@ -227,6 +227,36 @@ def _check_layered(results_by_name):
     return _report(errors)
 
 
+# ---- magnet3d_fem_anisotropic_slab ----
+# The layered slab normal to z with mu_dc_xx / _yy / _zz all different, driven along each axis in turn: drive z is the
+# normal series (B uniform, H_iron = B / (mu0 mu_zz)), drives x and y are tangential (H uniform, B_iron = mu0 mu_ii
+# H): each run sees exactly one component, exact on the aligned linear elements. Any permutation of the components
+# (or one axis read for all) puts another value in some run: B_iron or H_iron off by >= 20 % of the run's maximum
+# (the least: mu_xx read in the normal run) against the exact 1e-6.
+_ANISOTROPIC_PERMEABILITY = (4.0, 20.0, 2.0)            # mu_dc_xx, _yy, _zz of the slab
+_ANISOTROPIC_RUNS = {f'drive_{axis}': (2, index) for index, axis in enumerate(_AXES)}   # run: (slab axis, drive axis)
+
+
+def _anisotropic_runs():
+    properties = {f'mu_dc_{axis}{axis}': value for axis, value in zip(_AXES, _ANISOTROPIC_PERMEABILITY)}
+    return {run: _slab_spec(*axes, 'linear', _LAYERED_BOX, slab_properties=properties, kind='anisotropic')
+            for run, axes in _ANISOTROPIC_RUNS.items()}
+
+
+def _check_anisotropic(results_by_name):
+    errors = {}
+    for run, (slab_axis, drive_axis) in _ANISOTROPIC_RUNS.items():
+        results = results_by_name[run]
+        centres = _volume(results, 'phi_m')[1]
+        permeability = _ANISOTROPIC_PERMEABILITY[drive_axis]
+        expected = _slab_expected(slab_axis, drive_axis, centres, _LAYERED_BOX,
+                                  iron_field_of_flux=lambda flux, mu=permeability: flux / (MU0 * mu),
+                                  iron_flux_of_field=lambda field, mu=permeability: MU0 * mu * field)
+        for key, value in _slab_errors(results, drive_axis, expected, _HELD_POTENTIAL, shape=None).items():
+            errors[f'{run}_{key}'] = value
+    return _report(errors, permeability=dict(zip(_AXES, _ANISOTROPIC_PERMEABILITY)))
+
+
 def _saturating_runs():
     return {run: _slab_spec(*axes, 'linear', _SATURATING_BOX, slab_properties=_SATURATING_MATERIALS[material](),
                             potential=_SATURATING_POTENTIAL, settings=_SATURATION_SETTINGS,
@@ -410,6 +440,20 @@ FEM_3D_SELFTEST_CASES = (
                      'Omega_0 in the held layer. measured = largest deviation of B, H per component (relative to their '
                      f'maxima) and phi_m (relative to Omega_0) on the sample lattice, tolerance {_TOLERANCE:g}.'),
         specs=_layered_runs, check=_check_layered),
+    SelfTestCase(
+        name='magnet3d_fem_anisotropic_slab',
+        label='Magnetostatics 3D on tetrahedra: anisotropic permeable slab driven along x, y, z',
+        description=('The magnet3d_fem_layered_slab layout (box and Kuhn tetrahedra, ideal-iron first layer at '
+                     f'Omega_0 = {_HELD_POTENTIAL:g} A, symmetry face) with the slab normal to z of mu_dc_xx '
+                     f'{_ANISOTROPIC_PERMEABILITY[0]:g}, mu_dc_yy {_ANISOTROPIC_PERMEABILITY[1]:g}, mu_dc_zz '
+                     f'{_ANISOTROPIC_PERMEABILITY[2]:g}, linear elements, driven along x, y (tangential: H = Omega_0 '
+                     '/ (L - layer), B = mu0 mu_ii H in the slab) and z (normal: B = mu0 Omega_0 / (air length + slab '
+                     'length / mu_zz), H = B / (mu0 mu_zz) in the slab): each run sees one component, exact on the '
+                     'aligned elements. measured = largest deviation of B, H per component (relative to their maxima) '
+                     f'and phi_m (relative to Omega_0) on the sample lattice, tolerance {_TOLERANCE:g}. Any '
+                     'permutation of mu_dc_xx / _yy / _zz (or one read for all) moves B or H in the slab of some run '
+                     'by >= 20 % of its maximum.'),
+        specs=_anisotropic_runs, check=_check_anisotropic),
     SelfTestCase(
         name='magnet3d_fem_saturating_slab',
         label='Magnetostatics 3D on tetrahedra: saturating slab (J_s curve and B-H table)',

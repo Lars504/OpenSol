@@ -374,8 +374,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   mesh: a new Nedelec-path consumer of element geometry must branch on
   `mesh.edge_midpoints is not None` once per call (never per element) and use curved3d's maps.
 - Port faces must be flat (`port_face_mesh` refuses curved rows: the 2D mode mesh is straight, so a curved edge on a
-  port plane, e.g. a coax rim, breaks the exact dof map; open). Validity: `check_curved_elements` refuses folding
-  elements at build (det J sampled on a degree-CHECK_LATTICE lattice plus rule points: a sampled bound, not a proof). An element with all four nodes on one surface (two curved faces bulging into each other) cannot
+  port plane, e.g. a coax rim, breaks the exact dof map; open). Validity: `check_curved_elements` raises for folded
+  elements and counts nearly folded ones (`mesh.thin_elements`), which `model.meshing.make_domain` hands to the
+  build's ModelCheck (`refuse_thin_elements`): element meshes are kept across builds, so a refusal judged in the
+  mesher alone is lost on a reused mesh (det J sampled on a degree-CHECK_LATTICE lattice plus rule points: a sampled bound, not a proof). An element with all four nodes on one surface (two curved faces bulging into each other) cannot
   stay valid: the plain Kuhn split of a cube mapped to a ball has them along the cube edges (selftests_curved3d
   `ball_mesh` splits per octant from the inner corner instead); gmsh meshes rarely do.
 
@@ -553,7 +555,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   1 at the inner surface. The Jacobian is singular ON the outer surface: never evaluate it at nodes there (rule
   points only; `rational_depth` raises at s >= P), and layer elements get `quadrature_degree` (+2, capped).
 - Radial kinds need the inner surface to be a circle / sphere about the centre (checked to 1e-6 relative on the inner
-  nodes): a faceted mesh is fine as long as its vertices lie on the surface (curved / gmsh outlines). A 3D layer
+  nodes): a faceted mesh is fine as long as its vertices lie on the surface (curved / gmsh outlines). Any other
+  surface goes to the refusal of `infinite_element_map(model_check=)` (callers pass `model_check_of(self.domain)`);
+  overridden, the stretch starts at the largest inner radius. A 3D layer
   element may then have all four corners on the inner sphere (a notch between facets): the map is the identity in it.
 - Consumers: `magnetostatics.curl_quadrature` (2D curl blocks: Piola B' = F B / det F), the scalar stiffness via
   `assembly.SplitCoefficient(tensor, map.stiffness_coefficient(tensor, axisymmetric), map.layer[, degree=])`
@@ -618,7 +622,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   its copies filled from the originals (magnetic `_to_solve_map`); interface_coupling_matrix stays Lagrange-only.
 - Copies are numbered after every mesh entity (`DofMap` / `DofMap3D.copy_origin`): entity lookups (`edge_dofs`,
   `node_dofs`, `face_dofs`) return every side of a split entity, element lookups (`element_dofs`, 3D
-  `face_local_dofs(faces, elements)`) the element's own side; `dof_points` / `entity_ids` put a copy at its entity;
+  `face_local_dofs(faces, elements)`) the element's own side. Elements outside the split set keep the originals, so a
+  one-sided face term or trace reading beside an unsolved region must take the set's element: `face_local_dofs`
+  without `elements` does (`DofMap3D.split_elements`, so every `assemble_face_*_3d` too), 2D readings use
+  `split_side_elements` (2D edge terms run on the active map); `dof_points` / `entity_ids` put a copy at its entity;
   `sampling.node_values` (display nodes) shows the first side. Code that reads a split map by entity must decide
   which it wants (held regions: `held_side_dofs`).
 - The split groups on a fixed element set chosen at setup (`interface_elements`, default the window), not the active

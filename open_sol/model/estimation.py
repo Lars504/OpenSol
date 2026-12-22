@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.model_check import STRICT
 from .analytic import derived_curve, is_curve_source, split_curve_input
 from .expressions import error_message, evaluate_scalar
 from .spec import DerivedCurveSpec, EstimatedParameterSpec, EstimationCurveSpec, EstimationTargetSpec
@@ -270,9 +271,10 @@ def curve_model(spec, source, fetch, parameters) -> tuple:
     return np.asarray(abscissa, dtype=np.float64), np.asarray(values, dtype=np.float64)
 
 
-def model_on_data(model_x, model_y, data_x) -> np.ndarray:
-    """Model samples linearly interpolated onto the measured abscissa data_x (finite model samples only); ValueError
-    when a measured x lies outside the model's abscissa range."""
+def model_on_data(model_x, model_y, data_x, model_check=STRICT, label='') -> np.ndarray:
+    """Model samples linearly interpolated onto the measured abscissa data_x (finite model samples only); a measured x
+    outside the model's abscissa range goes to model_check.refuse (core.model_check; label names the curve): the end
+    value is held there when overridden."""
     model_x, model_y = np.asarray(model_x, dtype=np.float64), np.asarray(model_y, dtype=np.float64)
     finite = np.isfinite(model_x) & np.isfinite(model_y)
     x, y = model_x[finite], model_y[finite]
@@ -284,19 +286,23 @@ def model_on_data(model_x, model_y, data_x) -> np.ndarray:
     slack = _EDGE_SLACK * max(float(x[-1] - x[0]), abs(float(x[-1])), 1e-300)
     outside = (data_x < x[0] - slack) | (data_x > x[-1] + slack)
     if np.any(outside):
-        raise ValueError(f'{int(outside.sum())} measured x outside the model abscissa [{x[0]:g}, {x[-1]:g}]')
+        model_check.refuse(f'{label}{int(outside.sum())} measured x outside the model abscissa [{x[0]:g}, {x[-1]:g}]',
+                           'those points are compared with the nearest end value of the model curve, so they can pull '
+                           'the fitted parameters away; leave them out or let the model cover their range',
+                           key=(label, 'measured x outside the model'))
     if x.size == 1:
         return np.full(data_x.shape, float(y[0]))
     return np.interp(data_x, x, y)
 
 
-def weighted_residuals(resolved, derived, curve_models) -> np.ndarray:
+def weighted_residuals(resolved, derived, curve_models, model_check=STRICT) -> np.ndarray:
     """(model - measured) / sigma: the targets in order (derived {name: value}; NaN when missing), then the points of
-    each curve (curve_models: [(abscissa, values)] per resolved curve)."""
+    each curve (curve_models: [(abscissa, values)] per resolved curve; model_check: model_on_data)."""
     parts = [np.array([(float(derived.get(target.derived, math.nan)) - target.value) / target.sigma
                        for target in resolved.targets], dtype=np.float64)]
     for curve, (model_x, model_y) in zip(resolved.curves, curve_models):
-        parts.append((model_on_data(model_x, model_y, curve.x) - curve.y) / curve.sigma)
+        model = model_on_data(model_x, model_y, curve.x, model_check, f"estimation curve '{curve.source}': ")
+        parts.append((model - curve.y) / curve.sigma)
     return np.concatenate(parts)
 
 

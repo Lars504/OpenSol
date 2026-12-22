@@ -81,9 +81,10 @@ _SETTINGS = (
     Param('courant_factor', 'float', 0.99, label='Time step factor', unit='1', min=0.0, min_exclusive=True, max=1.0,
           help='Fraction of the exact leap-frog limit 2 / omega_max of this grid and order (vacuum operator, host '
                'eigen-solve at the build), not the 2D CFL rule; stable for eps >= 1, mu_r >= 1 (the build refuses a '
-               'field point below 1). Poles need eps_inf - P >= courant_factor^2 at every field point, P = (omega_p '
+               'field point below 1, model_check overrides). Poles need eps_inf - P >= courant_factor^2 at every '
+               'field point, P = (omega_p '
                'dt)^2 / 4 per Drude and delta_eps (omega_0 dt)^2 / (4 - (omega_0 dt)^2) per Lorentz pole (else the '
-               'build stops: refine the mesh or lower this).',
+               'build stops: refine the mesh or lower this; model_check overrides, the fields can then blow up).',
           tip='Time step as a fraction of the largest stable time step. Keep 0.99.'),
 )
 

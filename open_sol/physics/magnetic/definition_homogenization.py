@@ -6,6 +6,7 @@ The physics lives in the solvers (inductance_matrix / impedance_matrix / add_lam
 matrix features also write a SPICE subcircuit of the windings (core.circuit_export.lumped_subckt kind 'pair', through
 model.definition_helpers.subckt_export)."""
 from ...core.circuit_export import lumped_subckt
+from ...core.model_check import model_check_of
 from ...model.definition_helpers import (EXPORT_CLASH_NOTE, MatrixMarker, apply_matrix_marker, subckt_export,
                                          subckt_name_issues)
 from ...model.schema import FeatureType, Param, feature_path
@@ -42,7 +43,8 @@ def _inductance_table(solver, marker, feature_spec, per_length):
                + (f'planar: per-metre matrix x {length:.12g} m, no end effects' if per_length else 'whole device')
                + '; no winding resistance)')
     result.update(subckt_export(feature_spec.name, lambda: lumped_subckt(
-        feature_spec.name, names, 'pair', inductance=matrix, per_length=per_length, length=length, comment=comment)))
+        feature_spec.name, names, 'pair', inductance=matrix, per_length=per_length, length=length, comment=comment,
+        model_check=model_check_of(solver.domain))))
     return result
 
 
@@ -74,7 +76,7 @@ def _impedance_result(solver, marker, feature_spec, per_length):
                                                 if per_length else ' (whole device)'))
     result.update(subckt_export(feature_spec.name, lambda: lumped_subckt(
         feature_spec.name, names, 'pair', impedance=matrix, frequency=solver.frequency, per_length=per_length,
-        length=length, comment=comment)))
+        length=length, comment=comment, model_check=model_check_of(solver.domain))))
     return result
 
 
@@ -134,7 +136,8 @@ def inductance_matrix_feature(grids, planar=False, memory_estimate=None) -> Feat
                 '(and nonlinear magnets: their differential recoil permeability) assemble and factorise the frozen '
                 'operator once. The unscaled matrix is checked for reciprocity: result key asymmetry = max |L_ij - '
                 'L_ji| / max |L| before the mirror factors; above the linear solver\'s round-off (1e-6 double, 1e-3 '
-                'single precision, at least 100 x an iterative tolerance) the result fails.')
+                'single precision, at least 100 x an iterative tolerance) the run warns: the entries carry solver '
+                'errors of that size.')
     else:
         text = ' L_ij = flux linkage of coil i per ampere in coil j [H]. Tetrahedra only.'
     return FeatureType(
@@ -223,7 +226,10 @@ def litz_coil_params() -> tuple:
                    'frequency (homogenization.py): proximity loss through a complex permeability of the winding '
                    'cells (Maxwell Garnett of the strands), skin effect and the strands\' local field in a complex '
                    'resistance; the fill factor follows turns x strands x pi d^2 / 4 / area (leave fill_factor at '
-                   '1). Needs mu_dc = 1 and one sigma_dc (the strand metal) on the winding.',
+                   '1). Needs mu_dc = 1 (up to 1e-3 off it, as copper: computed as 1, with a warning), one '
+                   'sigma_dc (the strand metal) on the winding and a fill up to 0.9069 (hexagonal packing); '
+                   "solver_defaults.model_check 'warning' runs others: mu_dc as 1, the mean sigma_dc, a fill "
+                   'up to 1.',
               tip='How the winding wire is modelled: as a uniform copper share or as many thin round strands (litz '
                   'wire).'),
         Param('strands', 'int', 1, label='Strands per turn', unit='1', min=1, visible_if=stranded,

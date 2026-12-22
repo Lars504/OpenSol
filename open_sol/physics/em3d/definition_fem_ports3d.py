@@ -8,11 +8,12 @@ import numpy as np
 from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path,
-                             resolve_values)
+                             refusal_issue, resolve_values)
 from ...solvers.sparse_direct import scipy_available
 from ..em.definition_common import object_result
-from .boundaries3d import AXES, MIRROR_TYPES_3D
-from .fem_ports3d import (IMPEDANCE_DEFINITIONS, PORT_FACE_TYPE, WavePort3D, column_impedances,
+from .boundaries3d import AXES, MIRROR_TYPES_3D, judged_check
+from .fem_ports3d import (IMPEDANCE_DEFINITIONS, PORT_FACE_TYPE, WINDOW_OUTLINE_CONSEQUENCE, WavePort3D,
+                          column_impedances,
                           renormalize_scattering)
 
 WAVE_PORT = 'wave_port'
@@ -141,7 +142,8 @@ def _apply_wave_port(ctx, solver, feature_spec, values, selection):
     port = WavePort3D(feature_spec.name, bounds=bounds, n_modes=int(values['n_modes']),
                       n_eff_guess=values['n_eff_guess'] or None, reference_shift=values['reference_shift'],
                       impedance=values['impedance'], line=line,
-                      reference_impedance=values['reference_impedance'] or None, **placement)
+                      reference_impedance=values['reference_impedance'] or None,
+                      model_check=judged_check(ctx.domain), **placement)
     return solver.add_boundary_term(port)
 
 
@@ -222,7 +224,7 @@ def _port_axes(values):
     return axis, ((axis + 1) % 3, (axis + 2) % 3)
 
 
-def _wall_issues(path, values, settings, sizes):
+def _wall_issues(spec, path, values, settings, sizes):
     """The port face type, mirror / periodic faces it touches, outlines on a PML window plane."""
     issues = []
     if values['location'] == 'outer_face':
@@ -247,10 +249,10 @@ def _wall_issues(path, values, settings, sizes):
                 issues.append(Issue('error', path, f'the port touches the {kind} face {name}: ports on mirror or '
                                                    'periodic faces are not built; model the whole cross-section'))
             elif kind == 'cpml' and rectangle:
-                issues.append(Issue('error', path, f'the port rectangle ends on the PML window plane of {name}, where '
-                                                   'the field continues into the shell: use extent whole_face (the '
-                                                   'mode solve then has the matching PML ring) or keep the outline on '
-                                                   'conductors inside the window'))
+                issues.append(refusal_issue(spec, path, f'the port rectangle ends on the PML window plane of {name}, '
+                                            'where the field continues into the shell: use extent whole_face (the mode '
+                                            'solve then has the matching PML ring) or keep the outline on conductors '
+                                            'inside the window', WINDOW_OUTLINE_CONSEQUENCE))
     return issues
 
 
@@ -403,7 +405,7 @@ def _validate_wave_port(vctx, physics_spec, feature_spec, values):
     settings = _physics_settings(vctx, physics_spec)
     sizes = _domain_sizes(vctx)
     if settings is not None:
-        issues += _wall_issues(path, values, settings, sizes)
+        issues += _wall_issues(vctx.spec, path, values, settings, sizes)
     issues += _rectangle_issues(vctx, path, values, sizes) + _line_issues(path, values)
     issues += _interior_issues(vctx, path, values, sizes)
     issues += _renormalisation_issues(vctx, physics_spec, path, values)

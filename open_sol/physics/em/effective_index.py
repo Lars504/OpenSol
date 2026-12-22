@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
+from ...core.model_check import STRICT
 from .slab_modes import SlabLine, solve_slab_modes
 
 # Vertical slab polarisation -> SlabLine polarisation of a line along the stack normal z (u out of the slab's (s, z)
@@ -69,16 +70,27 @@ def _stack_line(layer_indices, layer_thicknesses, cladding_depths, cell_target, 
 
 
 def effective_index(layer_indices, layer_thicknesses, wavelength, slab_polarization='te', mode_number=1,
-                    cell_size=None):
+                    cell_size=None, model_check=STRICT):
     """n_eff of guided mode mode_number (1 = fundamental) of the stack substrate / films / cover (indices bottom to
-    top, film thicknesses [m]) at the vacuum wavelength [m]; ValueError when the stack does not guide it."""
-    return _effective_index(tuple(float(index) for index in layer_indices),
-                            tuple(float(thickness) for thickness in layer_thicknesses), float(wavelength),
-                            slab_polarization, mode_number, None if cell_size is None else float(cell_size))
+    top, film thicknesses [m]) at the vacuum wavelength [m]; ValueError when the stack does not guide it,
+    model_check.refuse for a mode reaching more than _MAX_CLADDING_WAVELENGTHS into the claddings."""
+    n_eff, reach = _effective_index(tuple(float(index) for index in layer_indices),
+                                    tuple(float(thickness) for thickness in layer_thicknesses), float(wavelength),
+                                    slab_polarization, mode_number, None if cell_size is None else float(cell_size))
+    if reach is not None:
+        model_check.refuse(
+            f'{slab_polarization.upper()} mode {mode_number} reaches {reach / wavelength:.3g} wavelengths into the '
+            f'cladding, more than {_MAX_CLADDING_WAVELENGTHS:g} (n_eff {n_eff:.6g} barely above '
+            f'{max(layer_indices[0], layer_indices[-1]):g}): too weakly guided for the effective-index method',
+            f'n_eff is that of the stack between walls {_MAX_CLADDING_WAVELENGTHS:g} wavelengths deep in the '
+            'claddings. The mode is mostly cladding light, so every other structure within its reach changes it and '
+            'the 2.5D model misses the vertical leakage')
+    return n_eff
 
 
 @functools.lru_cache(maxsize=64)   # validation calls it on every check of an unchanged model
 def _effective_index(layer_indices, layer_thicknesses, wavelength, slab_polarization, mode_number, cell_size):
+    """(n_eff, None | depth [m] of the mode's tail when it exceeds _MAX_CLADDING_WAVELENGTHS) of effective_index."""
     _check_stack(layer_indices, layer_thicknesses, wavelength, slab_polarization, mode_number, cell_size)
     mode_number = int(mode_number)
     cladding_indices = (layer_indices[0], layer_indices[-1])
@@ -101,12 +113,11 @@ def _effective_index(layer_indices, layer_thicknesses, wavelength, slab_polariza
             n_eff = float(guided[mode_number - 1].n_eff.real)
             needed = [_DECAY_LENGTHS / (k0 * math.sqrt(n_eff ** 2 - index ** 2)) for index in cladding_indices]
             if all(need <= depth for need, depth in zip(needed, depths)):
-                return n_eff
-            depths = [max(depth, 1.2 * need) for depth, need in zip(depths, needed)]
-            if max(depths) > max_depth:
-                raise ValueError(f'{slab_polarization.upper()} mode {mode_number} reaches more than '
-                                 f'{_MAX_CLADDING_WAVELENGTHS:g} wavelengths into the cladding (n_eff {n_eff:.6g} '
-                                 f'barely above {cladding_index:g}): too weakly guided for the effective-index method')
+                return n_eff, None
+            deeper = [min(max(depth, 1.2 * need), max_depth) for depth, need in zip(depths, needed)]
+            if deeper == depths:   # every short cladding is at its largest depth
+                return n_eff, max(needed)
+            depths = deeper
         else:   # walls too close can push a weakly guided mode below the cladding index: deepen before giving up
             if max(depths) >= max_depth:
                 raise ValueError(f'the stack guides only {len(guided)} {slab_polarization.upper()} mode(s) at '

@@ -27,8 +27,8 @@ functions."""
 # face-coupled loss, hz eps'': exact sum, approximate location). Gain gives a negative absorption (reported).
 # Exactness: the identity holds for the exact eigenpair; for a computed one T + k^2 E_M = u^H D r (r = the eigen
 # residual), so budget_residual = |kappa - sum| / kappa grows like (vector error) x |k^2| / Im(k^2) ~ (vector error) x
-# 2 Q: it is a measured accuracy, checked at LOSS_BUDGET_TOLERANCE (conservation record) and refused above
-# LOSS_BUDGET_ERROR (ValueError naming the resonance and Q). Units: E_M carries the field's own scale (Resonance.field:
+# 2 Q: it is a measured accuracy, checked at LOSS_BUDGET_TOLERANCE (conservation record) and a run warning above
+# LOSS_BUDGET_WARNING (naming the resonance and Q). Units: E_M carries the field's own scale (Resonance.field:
 # 1 at its peak); the stored energy U = energy_constant x |Re E_M| (2D ez: eps0 / 2 [J/m], hz: mu0 / 2 with M = mu; BOR:
 # eps0 / 2 x ring_angle(m) [J]) is electric + magnetic at resonance, and a port power P_p [W/m or W] in the same scale
 # gives kappa_p = P_p / U; P_out = kappa_out U is the discrete Poynting flux (ez: -Im(T_out) / (2 Re(omega) mu0)).
@@ -44,7 +44,7 @@ from .fdfd_monitors import _ascending_wavelength
 from .fdfd_ports import ModeSourcePhasor
 
 LOSS_BUDGET_TOLERANCE = 1e-3     # budget_residual accepted by the 'resonance_loss_budget' conservation check
-LOSS_BUDGET_ERROR = 0.1          # budget_residual above this: the eigenpair is unusable for a budget (ValueError)
+LOSS_BUDGET_WARNING = 0.1        # budget_residual above this: run warning (the rates miss the solved decay rate)
 PORT_OVERCOUNT_TOLERANCE = 0.02  # kappa_radiation below -this x kappa_out: the ports over-count (conservation failure)
 PORT_REFLECTION_WARNING = 1e-2   # |a_in|^2 / |a_out|^2 of a port above this: run warning
 TARGET_OFFSET_WARNING = 1e-2     # |omega_t - Re omega| / Re omega above this: run warning (port modes at omega_t)
@@ -76,8 +76,9 @@ def pencil_budget(host_operator, mass, omega_target, resonances, weights=None, w
     region_labels (n,) int in [0, len(region_names)) with region_names: per-region absorption. Keys: resonance_number
     (first_number + index), omega, kappa, kappa_mass, kappa_operator, kappa_absorption, kappa_out, kappa_radiation
     (= kappa_out until port_budget), kappa_ports {}, port_reflection {}, kappa_external 0, kappa_regions, stored_energy,
-    energy_weight (Re E_M), budget_residual, target_offset (|omega_t - Re omega| / Re omega), notes []. Rates rad/s.
-    ValueError for a budget_residual above LOSS_BUDGET_ERROR. Cost: three sparse products per resonance."""
+    energy_weight (Re E_M), budget_residual, target_offset (|omega_t - Re omega| / Re omega), notes [text]. Rates rad/s.
+    A budget_residual above LOSS_BUDGET_WARNING is a note (the solver's run warning), a non-finite one a ValueError.
+    Cost: three sparse products per resonance."""
     import scipy.sparse
     if scipy.sparse.issparse(mass):
         raise ValueError('pencil_budget: a sparse (FEM) mass matrix is not supported yet: pass the diagonal mass of a '
@@ -139,12 +140,17 @@ def pencil_budget(host_operator, mass, omega_target, resonances, weights=None, w
         total = kappa_mass + kappa_operator + kappa_out
         reference = max(abs(kappa), LOSSLESS_RELATIVE_RATE * omega.real)
         residual = abs(kappa - total) / reference
-        if not math.isfinite(residual) or residual > LOSS_BUDGET_ERROR:
-            raise ValueError(f'loss budget of resonance {number} ({_resonance_text(omega)}): the rates sum to '
-                             f'{total:.6g} rad/s against the solved decay rate {kappa:.6g} rad/s (budget_residual '
-                             f'{residual:.3g} > {LOSS_BUDGET_ERROR:g}): the eigenvector is not converged enough for a '
-                             'budget (the error grows like the vector error x 2 Q); use a double-precision eigen '
-                             'factorization (not *_mixed) or a target nearer the resonance')
+        if not math.isfinite(residual):
+            raise ValueError(f'loss budget of resonance {number} ({_resonance_text(omega)}): non-finite rates (sum '
+                             f'{total:.6g} rad/s, solved decay rate {kappa:.6g} rad/s)')
+        notes = []
+        if residual > LOSS_BUDGET_WARNING:   # named by wavelength and Q: a caller may renumber the resonances
+            notes.append(f'loss budget of the resonance at {_resonance_text(omega)}: the rates sum to {total:.6g} '
+                         f'rad/s against the solved decay rate {kappa:.6g} rad/s (budget_residual {residual:.3g} > '
+                         f'{LOSS_BUDGET_WARNING:g}): the eigenvector is not converged enough (the error grows like the '
+                         'vector error x 2 Q), so each rate of its row and what derives from it (escape efficiency, '
+                         'photons per watt) can be off by about that share of the decay rate; use a double-precision '
+                         'eigen factorization (not *_mixed) or a target nearer the resonance')
         regions = {}
         if labels is not None:
             row_rates = -scale * (k_squared.real * (weights * mass.imag * np.abs(u) ** 2) + operator_rows)
@@ -156,7 +162,7 @@ def pencil_budget(host_operator, mass, omega_target, resonances, weights=None, w
                         'port_reflection': {}, 'kappa_external': 0.0, 'kappa_regions': regions,
                         'stored_energy': float(energy_constant) * abs(energy.real), 'energy_weight': energy.real,
                         'budget_residual': residual,
-                        'target_offset': abs(omega_target - omega.real) / omega.real, 'notes': []})
+                        'target_offset': abs(omega_target - omega.real) / omega.real, 'notes': notes})
     return budgets
 
 

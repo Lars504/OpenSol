@@ -12,8 +12,8 @@ from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import numpy_calls, plain_number
 from ...model.expressions import is_identifier
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path
-from .machine_outputs import (ALIGNMENTS, CONNECTIONS, DQ_MIN_PHASES, MachineOutputs, allowed_pole_pairs, output_names,
-                              parse_phases, record_columns, series_names)
+from .machine_outputs import (ALIGNMENTS, CONNECTIONS, DQ_MIN_PHASES, MachineOutputs, allowed_pole_pairs,
+                              no_fundamental_text, output_names, parse_phases, record_columns, series_names)
 from .periodic import PERIODIC_FEATURE
 
 MACHINE_FEATURE = 'machine_outputs'
@@ -42,7 +42,8 @@ def _params() -> tuple:
         Param('pole_pairs', 'int', 1, label='Pole pairs', unit='1', min=1,
               help='Pole pairs p of the machine: electrical angle theta_e = p theta_m + offset, electrical frequency '
                    'p f_m. In a sector model p must be an order the sector keeps (periodic: a multiple of the copies, '
-                   'antiperiodic: an odd multiple of copies / 2), else validation / build error.',
+                   'antiperiodic: an odd multiple of copies / 2), else a warning and NaN dq values, phase '
+                   'fundamentals, k_e and k_t.',
               tip='Number of magnetic north-south pole pairs of the rotor.'),
         Param('alignment', 'choice', 'flux', label='d-axis alignment', choices=ALIGNMENTS,
               choice_labels=(('flux', 'Automatic (along the flux of the run)'), ('offset', 'Given offset')),
@@ -73,8 +74,8 @@ def _params() -> tuple:
                    'the recorded steps linearly interpolated onto a uniform grid of as many points as steps in the '
                    'window (identical to the steps when the window is a whole number of fixed steps; adaptive or '
                    "uneven steps are resampled: result 'resampled'). Periodic steady state: the solved period (a "
-                   'nonzero value must be a whole multiple of it). Run at least two periods so the start-up has '
-                   'passed; NaN until the records span one window.',
+                   'nonzero value that is no whole multiple of it is ignored with a warning). Run at least two '
+                   'periods so the start-up has passed; NaN until the records span one window.',
               tip='Length of the time window the averages, ripple and spectra are taken over; 0 means one '
                   'electrical period.'),
         Param('n_harmonics', 'int', 20, label='Torque harmonics', unit='1', min=1,
@@ -121,7 +122,8 @@ def _sector(physics_spec, parameters):
 def _validator(motion_type):
     def validate(vctx, physics_spec, feature_spec, values):
         """The rotor feature (moving_band / sliding_interface) enabled, the phases parse and name enabled coils, an
-        identifier feature name, period 0 only at a prescribed nonzero speed, p an order of the sector."""
+        identifier feature name, period 0 only at a prescribed nonzero speed; a p that is no order of
+        the sector warns (MachineOutputs leaves its dq values NaN)."""
         path = feature_path(physics_spec, feature_spec)
         issues = []
         if not is_identifier(feature_spec.name):
@@ -156,9 +158,7 @@ def _validator(motion_type):
         sector = _sector(physics_spec, vctx.parameters)
         pole_pairs = values.get('pole_pairs')
         if sector is not None and isinstance(pole_pairs, int) and not allowed_pole_pairs(pole_pairs, *sector):
-            issues.append(Issue('error', path, f"pole_pairs {pole_pairs} is no harmonic order of the {sector[0]}-copy "
-                                               f"{'periodic' if sector[1] > 0 else 'antiperiodic'} sector: the "
-                                               "machine's fundamental cannot exist in this sector model"))
+            issues.append(Issue('warning', path, no_fundamental_text(pole_pairs, *sector)))
         return issues
     return validate
 

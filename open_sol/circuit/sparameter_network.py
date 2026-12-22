@@ -1,5 +1,5 @@
 """Photonic circuits of S-parameter components on plain numbers (host numpy): components from Touchstone files or
-in-memory core.sparameters data (interpolated onto the circuit's frequencies, never extrapolated) and compact
+in-memory core.sparameters data (interpolated onto the circuit's frequencies, not extrapolated) and compact
 models (waveguide, directional coupler, Y / MMI splitter, phase shifter, partial reflector, termination, all-pass and
 add-drop rings), a netlist of instances, connections and external ports, and its solve per frequency by sub-network
 connection (vectorised over frequencies, reflections included) to the circuit's SParameters."""
@@ -21,17 +21,21 @@ connection (vectorised over frequencies, reflections included) to the circuit's 
 # stays small.
 # Tabulated data: interpolated per entry onto the solve frequencies, 'polar' (|S| and the unwrapped phase linear in
 # frequency: the default, right for guides whose phase runs over many periods if the table samples it finer than pi per
-# step) or 'linear' (Re / Im linear); a solve frequency outside the table (beyond FREQUENCY_MATCH_RTOL) raises.
+# step) or 'linear' (Re / Im linear); a solve frequency outside the table (beyond FREQUENCY_MATCH_RTOL) goes to
+# model_check.refuse (core.model_check: an error, or the table's end value with a warning), as gain (a loss < 0) does.
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from ..core.constants import C0
+from ..core.model_check import SCRIPT_STRICT, reported_elsewhere
 from ..core.sparameters import FREQUENCY_MATCH_RTOL, NORMALIZATIONS, SParameters
 
 INTERPOLATIONS = ('polar', 'linear')
 _CONDITION_LIMIT = 1e12   # cond(1 - G S_II) above this at a frequency: an undamped loop
+_GAIN_CONSEQUENCE = ('the component amplifies by a fixed factor, without saturation or noise; in a loop whose gain '
+                     'exceeds its loss the solved state is not stable and its S parameters mean nothing')
 
 
 def _finite(name, value) -> float:
@@ -55,11 +59,13 @@ def _frequencies(frequency) -> np.ndarray:
     return frequency
 
 
-def loss_amplitude(loss_db_per_m, length) -> float:
-    """Field factor exp(-alpha L / 2) of a guide with power loss loss_db_per_m [dB/m] over length [m]."""
+def loss_amplitude(loss_db_per_m, length, model_check=SCRIPT_STRICT) -> float:
+    """Field factor exp(-alpha L / 2) of a guide with power loss loss_db_per_m [dB/m] over length [m]; a gain (< 0)
+    goes to model_check.refuse."""
     alpha = _finite('loss_db_per_m', loss_db_per_m) * math.log(10.0) / 10.0
     if alpha < 0.0:
-        raise ValueError(f'loss_db_per_m must be >= 0 (gain is not modelled), got {loss_db_per_m!r}')
+        model_check.refuse(f'loss_db_per_m must be >= 0 (gain is not modelled), got {loss_db_per_m!r}',
+                           _GAIN_CONSEQUENCE)
     return math.exp(-0.5 * alpha * _finite('length', length))
 
 
@@ -129,9 +135,9 @@ def _constant(matrix, ports, label) -> Component:
                      label=label)
 
 
-def tabulated(sp, interpolation='polar', label='') -> Component:
+def tabulated(sp, interpolation='polar', label='', model_check=SCRIPT_STRICT) -> Component:
     """Component of an SParameters table (complete: every column measured), interpolated onto the solve frequencies
-    ('polar' / 'linear', module header) and refusing frequencies outside its range."""
+    ('polar' / 'linear', module header); frequencies outside its range go to model_check.refuse at the solve."""
     if not isinstance(sp, SParameters):
         raise TypeError(f'tabulated needs core.sparameters.SParameters, got {type(sp).__name__}')
     if not sp.complete:
@@ -150,8 +156,11 @@ def tabulated(sp, interpolation='polar', label='') -> Component:
     def evaluate(frequency):
         tolerance = FREQUENCY_MATCH_RTOL * high
         if np.any(frequency < low - tolerance) or np.any(frequency > high + tolerance):
-            raise ValueError(f'component {name!r}: solve frequencies {frequency.min():.9g} .. {frequency.max():.9g} Hz '
-                             f'leave its data range {low:.9g} .. {high:.9g} Hz (no extrapolation)')
+            model_check.refuse(
+                f'component {name!r}: solve frequencies {frequency.min():.9g} .. {frequency.max():.9g} Hz leave its '
+                f'data range {low:.9g} .. {high:.9g} Hz (no extrapolation)',
+                'outside the range the component keeps the S parameters of the nearest end of its data, phase '
+                'included, so delays and resonances there are wrong')
         clipped = np.clip(frequency, low, high)
         if table_frequency.size == 1:
             values = np.broadcast_to(flat, (frequency.size, flat.shape[1]))
@@ -175,18 +184,20 @@ def _interpolate_columns(x, table_x, table_y) -> np.ndarray:
     return table_y[index] * (1.0 - weight) + table_y[index + 1] * weight
 
 
-def touchstone_component(path, normalization=None, interpolation='polar', label='') -> Component:
-    """tabulated(core.sparameters.read_sparameters(path, normalization)): a .sNp file as a component (port names from
-    an open_sol file's comments, else '1'.. 'n')."""
+def touchstone_component(path, normalization=None, interpolation='polar', label='',
+                         model_check=SCRIPT_STRICT) -> Component:
+    """tabulated(core.sparameters.read_sparameters(path, normalization), ..., model_check): a .sNp file as a component
+    (port names from an open_sol file's comments, else '1'.. 'n')."""
     from ..core.sparameters import read_sparameters
-    return tabulated(read_sparameters(path, normalization), interpolation, label or str(path))
+    return tabulated(read_sparameters(path, normalization), interpolation, label or str(path), model_check)
 
 
-def waveguide(length, n_eff, center_wavelength, n_g=None, loss_db_per_m=0.0, beta2=0.0, label='waveguide') \
-        -> Component:
+def waveguide(length, n_eff, center_wavelength, n_g=None, loss_db_per_m=0.0, beta2=0.0, label='waveguide',
+              model_check=SCRIPT_STRICT) -> Component:
     """Straight guide, ports ('in', 'out'): S21 = S12 = exp(-alpha L / 2) exp(-j beta L), no reflection; length [m],
-    n_eff and n_g (None = n_eff) at center_wavelength [m], loss_db_per_m [dB/m] (power), beta2 [s^2/m]."""
-    amplitude = loss_amplitude(loss_db_per_m, length)
+    n_eff and n_g (None = n_eff) at center_wavelength [m], loss_db_per_m [dB/m] (power; model_check: loss_amplitude),
+    beta2 [s^2/m]."""
+    amplitude = loss_amplitude(loss_db_per_m, length, model_check)
     if _finite('length', length) < 0.0:
         raise ValueError(f'length must be >= 0 m, got {length!r}')
 
@@ -199,11 +210,11 @@ def waveguide(length, n_eff, center_wavelength, n_g=None, loss_db_per_m=0.0, bet
     return Component(('in', 'out'), evaluate, label=label)
 
 
-def phase_shifter(phase, loss_db=0.0, label='phase_shifter') -> Component:
+def phase_shifter(phase, loss_db=0.0, label='phase_shifter', model_check=SCRIPT_STRICT) -> Component:
     """Two-port ('in', 'out') adding a frequency-independent phase [rad] (S21 = 10^(-loss_db / 20) exp(-j phase)),
-    e.g. a heater; loss_db >= 0 the insertion loss [dB]."""
+    e.g. a heater; loss_db >= 0 the insertion loss [dB] (a gain, < 0, goes to model_check.refuse)."""
     if _finite('loss_db', loss_db) < 0.0:
-        raise ValueError(f'loss_db must be >= 0, got {loss_db!r}')
+        model_check.refuse(f'loss_db must be >= 0, got {loss_db!r}', _GAIN_CONSEQUENCE)
     transfer = 10.0 ** (-loss_db / 20.0) * complex(math.cos(_finite('phase', phase)), -math.sin(phase))
     return _constant([[0.0, transfer], [transfer, 0.0]], ('in', 'out'), label)
 
@@ -248,14 +259,15 @@ def termination(reflection=0.0, label='termination') -> Component:
 
 
 def ring_all_pass(length, n_eff, center_wavelength, coupling, n_g=None, loss_db_per_m=0.0, beta2=0.0,
-                  label='ring') -> Component:
+                  label='ring', model_check=SCRIPT_STRICT) -> Component:
     """All-pass ring, ports ('in', 'out'): a directional_coupler(coupling) closing a waveguide of the round-trip
     length [m] (its parameters as waveguide). Built as a circuit, so S21 = (t - a e^{-j phi}) / (1 - t a e^{-j phi})
     (t = sqrt(1 - coupling), a = round-trip field factor, phi = beta L) follows from the solve, resonances at phi = 2 pi
     m."""
     circuit = Circuit(label)
     circuit.add('coupler', directional_coupler(coupling))
-    circuit.add('loop', waveguide(length, n_eff, center_wavelength, n_g, loss_db_per_m, beta2))
+    circuit.add('loop', waveguide(length, n_eff, center_wavelength, n_g, loss_db_per_m, beta2,
+                                  model_check=model_check))
     circuit.connect('coupler.out2', 'loop.in')
     circuit.connect('loop.out', 'coupler.in2')
     circuit.expose('coupler.in1', 'in')
@@ -264,7 +276,7 @@ def ring_all_pass(length, n_eff, center_wavelength, coupling, n_g=None, loss_db_
 
 
 def ring_add_drop(length, n_eff, center_wavelength, coupling_in, coupling_drop, n_g=None, loss_db_per_m=0.0,
-                  beta2=0.0, label='ring') -> Component:
+                  beta2=0.0, label='ring', model_check=SCRIPT_STRICT) -> Component:
     """Add-drop ring, ports ('in', 'through', 'add', 'drop'): two couplers (power couplings coupling_in at the input
     bus, coupling_drop at the drop bus) on a ring of round-trip length [m] split in two equal halves; drop = -kappa1
     kappa2 sqrt(a) e^{-j phi / 2} / (1 - t1 t2 a e^{-j phi}), through = (t1 - t2 a e^{-j phi}) / (1 - t1 t2 a e^{-j phi})."""
@@ -272,8 +284,10 @@ def ring_add_drop(length, n_eff, center_wavelength, coupling_in, coupling_drop, 
     circuit = Circuit(label)
     circuit.add('bus', directional_coupler(coupling_in))
     circuit.add('drop_bus', directional_coupler(coupling_drop))
-    circuit.add('upper', waveguide(half, n_eff, center_wavelength, n_g, loss_db_per_m, beta2))
-    circuit.add('lower', waveguide(half, n_eff, center_wavelength, n_g, loss_db_per_m, beta2))
+    circuit.add('upper', waveguide(half, n_eff, center_wavelength, n_g, loss_db_per_m, beta2,
+                                   model_check=model_check))
+    circuit.add('lower', waveguide(half, n_eff, center_wavelength, n_g, loss_db_per_m, beta2,
+                                   model_check=reported_elsewhere()))   # the upper half refused or reported it
     circuit.connect('bus.out2', 'upper.in')
     circuit.connect('upper.out', 'drop_bus.in2')
     circuit.connect('drop_bus.out2', 'lower.in')

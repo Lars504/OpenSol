@@ -5,6 +5,11 @@ import math
 from abc import ABC, abstractmethod
 
 
+# PhysicsSolver.long_step: what step(t, dt) does with dt > dt_limit()
+ONE_LONG_STEP = 'one_step'     # one implicit step over dt: stable, but its time error grows with dt (the runner warns)
+SUB_STEPS = 'sub_steps'        # sub-steps of at most dt_limit() inside: nothing lost
+
+
 class ResultNotSolved(RuntimeError):
     """A feature result the last solve does not define (support reactions while a vibration mode is shown): the result
     views show its text as a note, not as a failure."""
@@ -27,6 +32,9 @@ class PhysicsSolver(ABC):
     name: str = "unnamed"
     material_schema: dict = {}
     coordinate_grids: tuple = ('cartesian',)   # Domain.coordinates grids it solves on (Simulation.add_physics checks)
+    # ONE_LONG_STEP / SUB_STEPS of a solver whose step(t, dt) is valid above dt_limit(); None: it is not (an explicit
+    # scheme at its stability limit), so the runner refuses every * dt_sync > dt_limit
+    long_step: str | None = None
 
     @abstractmethod
     def prepare(self, domain) -> None:

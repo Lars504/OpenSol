@@ -52,7 +52,7 @@ class TetDriftDiffusionSystem(FEMDriftDiffusionSystem):
         determinant, adjugate = span_adjugate(np.einsum('mkc,mkd->mcd', tangents, tangents))
         self._tangent_solve = np.einsum('mcd,mkd->mck', adjugate / determinant[:, None, None], tangents)
         # anisotropic eps: eps_e = t . diag(eps) . t per edge, exact only when no weighted edge of an element with
-        # unequal components is off-axis (set_inputs refuses that)
+        # unequal components is off-axis (_poisson_weights refuses that: model_check)
         self._edge_axis_squares = tangents * tangents     # (m, 6, 3)
         magnitude = np.abs(self.unit_weights)
         weighted = magnitude > _WEIGHTED_EDGE_RTOL * magnitude.max(axis=1, keepdims=True)
@@ -61,15 +61,18 @@ class TetDriftDiffusionSystem(FEMDriftDiffusionSystem):
 
     def _poisson_weights(self, values):
         """(m, 6) Poisson coefficients [F]: eps0 t . diag(eps_xx, eps_yy, eps_zz) . t x the dual weight per edge;
-        ValueError when an element with unequal components has a weighted edge off the axes (the dual scheme carries
-        only the edge projection of eps)."""
+        refused (model_check) when an element with unequal components has a weighted edge off the axes (the dual scheme
+        carries only the edge projection of eps)."""
         components = np.stack([values['eps_dc_xx'], values['eps_dc_yy'], values['eps_dc_zz']], axis=1)
         anisotropic = (components != components[:, :1]).any(axis=1)
         refused = anisotropic & self._oblique_flux
         if refused.any():
-            raise ValueError(f'{self.label()}: {int(refused.sum()):,} tetrahedra with unequal eps_dc_xx / yy / zz have '
-                             'an oblique edge carrying flux; anisotropic permittivity on tetrahedra needs elements '
-                             'whose weighted edges lie along x, y or z (the builtin Kuhn mesher)')
+            self.model_check.refuse(
+                f'{self.label()}: {int(refused.sum()):,} tetrahedra with unequal eps_dc_xx / yy / zz have an oblique '
+                'edge carrying flux; anisotropic permittivity on tetrahedra needs elements whose weighted edges lie '
+                'along x, y or z (the builtin Kuhn mesher)',
+                'each edge takes the permittivity along its own direction, so the potential there is only roughly '
+                'right and does not converge with the mesh (the error grows with the ratio of the components)')
         return EPS0 * np.einsum('mec,mc->me', self._edge_axis_squares, components) * self.unit_weights
 
     def set_inputs(self, materials, generation, thermal_voltage):

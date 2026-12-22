@@ -31,6 +31,7 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, EPS0, FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.dielectric_dispersion import ElementDispersion, PoleTerms
 from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.model_check import ERROR, ModelCheck, model_check_of, reported_elsewhere
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.assembly import SplitCoefficient, assemble_stiffness, pattern_sum, stiffness_degree
@@ -57,8 +58,9 @@ from .contact_layers import (AC_FILM_SCALAR_KEYS, ContactLayerHost, contact_laye
 from .shells import ShellHost
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS,
-                        CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, EXTERIOR_CURRENT_KEYS, NODAL_FIELDS, PERMITTIVITY_ARRAYS,
-                        PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, element_field_names)
+                        CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, EXTERIOR_CURRENT_KEYS, NEGATIVE_EPS_INF_CONSEQUENCE,
+                        NODAL_FIELDS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES,
+                        TERMINAL_RESULT_KEYS, element_field_names)
 from .solver import ElementMirrorPlanes
 from .terminal_network import maxwell_from_hybrid, principal_pivot
 
@@ -225,6 +227,13 @@ def tie_constraints(solver) -> PeriodicConstraints:
 def host_material(domain, name) -> np.ndarray:
     """A material array as host float64 (n_elements,)."""
     return np.asarray(to_host(getattr(domain.materials, name)), dtype=np.float64).reshape(-1)
+
+
+def validated_check(domain) -> ModelCheck:
+    """The ModelCheck of values a model build has already judged (validation and the builder: soft ranges, waveforms):
+    the domain's own, silent when overridden on a model build (domain.mesh_name set), which reported them."""
+    check = model_check_of(domain)
+    return reported_elsewhere() if check.level != ERROR and getattr(domain, 'mesh_name', '') else check
 
 
 def window_materials(solver) -> tuple:
@@ -524,7 +533,8 @@ class OpenBoundaryHost:
         element_nodes = mesh.tets if self.dimensions == 3 else mesh.triangles
         mapping = infinite_element_map(mesh.points, element_nodes, self.window, layer & self.window, kind, center,
                                        axis=axis, pole_distance=float(pole_distance), axisymmetric=self.axisymmetric,
-                                       label=f'{self._label()} infinite elements')
+                                       label=f'{self._label()} infinite elements',
+                                       model_check=model_check_of(self.domain))
         faces = FACES_3D if self.dimensions == 3 else FACES
         outer = layer_outer_surface(mesh, mapping, [self._window_side(face) for face in faces
                                                     if face not in mapping.layer_faces])
@@ -594,10 +604,12 @@ class DispersionHost:
 
     def add_dispersion_poles(self, mask, debye_poles=(), lorentz_poles=(), name='') -> bool:
         """Debye poles [(delta_eps, tau [s]), ...] and Lorentz poles [(delta_eps, omega_0 [rad/s], gamma [rad/s]),
-        ...] (core.dielectric_dispersion.PoleTerms; ValueError on bad rows) added to eps_r(omega) of the masked window
-        elements ((n_elements,) bool, a material region): eps_inf = eps_dc - their delta_eps (and the relaxation's)
-        must stay > 0. False (nothing added) when the mask covers no window element or there are no poles."""
-        terms = PoleTerms(debye_poles, lorentz_poles, label=f"{self._label()} material '{name}' dispersion poles")
+        ...] (core.dielectric_dispersion.PoleTerms; ValueError on bad rows, negative values: _dispersion_check) added
+        to eps_r(omega) of the masked window elements ((n_elements,) bool, a material region): eps_inf = eps_dc - their
+        delta_eps (and the relaxation's) must stay > 0. False (nothing added) when the mask covers no window
+        element or there are no poles."""
+        terms = PoleTerms(debye_poles, lorentz_poles, label=f"{self._label()} material '{name}' dispersion poles",
+                          model_check=self._dispersion_check())
         elements = np.asarray(to_host(mask), dtype=bool).reshape(-1)
         if elements.size != self.window.size:
             raise ValueError(f'{self._label()}: dispersion pole mask has {elements.size} values, expected one per '
@@ -608,6 +620,10 @@ class DispersionHost:
         self._pole_regions.append((elements, terms))
         self._host_dirty = True
         return True
+
+    def _dispersion_check(self) -> ModelCheck:
+        """Judges an active medium (negative loss, strength or Lorentz damping) in the frequency domain."""
+        return validated_check(self.domain)
 
     def _dispersion(self):
         """ElementDispersion of the window (core.dielectric_dispersion) from the allocated dispersion arrays (host
@@ -623,7 +639,7 @@ class DispersionHost:
                                for name in RELAXATION_ARRAYS)
         dispersion = ElementDispersion(self.window, eps_loss=arrays.get('eps_dc_loss'), relaxation=relaxation,
                                        drude_tau=arrays.get('drude_tau'), poles=self._pole_regions,
-                                       label=self._label())
+                                       label=self._label(), model_check=self._dispersion_check())
         return None if dispersion.empty else dispersion
 
 
@@ -1132,10 +1148,11 @@ class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, Shel
             return np.where(window[:, None], sigma + 1j * self.omega * EPS0 * eps, 0.0)
         eps_inf = eps - dispersion.strength()[:, None]
         if not (eps_inf[window] > 0.0).all():
-            raise ValueError(f'{self._label()}: eps_dc is the static (low-frequency) permittivity eps_s = eps_inf + '
-                             'the relaxation / pole strengths delta_eps, but eps_inf = eps_dc - sum delta_eps is '
-                             f'{float(eps_inf[window].min()):g} <= 0 in some window element: set eps_dc to the static '
-                             'value (not eps_inf) or lower the strengths')
+            model_check_of(self.domain).refuse(
+                f'{self._label()}: eps_dc is the static (low-frequency) permittivity eps_s = eps_inf + the relaxation '
+                '/ pole strengths delta_eps, but eps_inf = eps_dc - sum delta_eps is '
+                f'{float(eps_inf[window].min()):g} <= 0 in some window element: set eps_dc to the static value (not '
+                'eps_inf) or lower the strengths', NEGATIVE_EPS_INF_CONSEQUENCE, key=(self.name, 'eps_inf'))
         permittivity = eps + dispersion.permittivity_shift(self.omega)[:, None]   # (n_elements, d) complex eps_r
         factor = dispersion.conductivity_factor(self.omega)   # Drude: sigma(omega) / sigma_dc
         if strained is not None:

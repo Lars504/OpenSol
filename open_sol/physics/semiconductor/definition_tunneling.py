@@ -123,7 +123,7 @@ def schottky_feature(contact_result, ac_voltage_param):
                 ac_voltage_param,
                 Param('barrier_height', 'float', 0.6, label='Barrier height', unit='eV', min=0.0, min_exclusive=True,
                       help='Phi_B = E_c - E_F at the metal (electron barrier; the hole barrier is E_g - Phi_B, must be '
-                           '> 0): e.g. Al on n-Si ~0.7, PtSi ~0.85, Ti ~0.5.',
+                           "> 0 unless model_check is 'warning'): e.g. Al on n-Si ~0.7, PtSi ~0.85, Ti ~0.5.",
                       tip='Energy step electrons must climb to leave the metal into the semiconductor.'),
                 Param('richardson_n', 'float', SILICON_RICHARDSON[0], label='Electron Richardson constant',
                       unit='A/(m^2 K^2)', min=0.0, min_exclusive=True,

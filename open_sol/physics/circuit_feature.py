@@ -20,7 +20,9 @@ from ..core.circuit import (ANALYSES, ELEMENT_KINDS, FLUX_ATOL, NONLINEAR_KINDS,
 from ..core.circuit_devices import MODEL_PARAMETERS, MODEL_TYPES
 from ..core.circuit_mna import ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL
 from ..core.circuit_netlist import SWITCH_ON_LEVEL
-from ..model.schema import FeatureType, Issue, Param, feature_path
+from ..core.model_check import ModelCheck, reported_elsewhere
+from ..core.sub_steps import MAX_TIME_TOLERANCE
+from ..model.schema import FeatureType, Issue, Param, feature_path, model_check_level
 
 EXTERNAL_CIRCUIT_FEATURE = 'external_circuit'
 CIRCUIT_PROBE_FEATURE = 'circuit_probe'
@@ -85,7 +87,8 @@ _NETLIST_HELP = (
 def _apply_circuit(ctx, solver, feature_spec, values, selection):
     if getattr(solver, 'circuit', None) is not None:
         raise ValueError(f"external_circuit '{feature_spec.name}': the physics already has an external circuit")
-    circuit = FieldCircuit(values['netlist'], f"external_circuit '{feature_spec.name}'")
+    circuit = FieldCircuit(values['netlist'], f"external_circuit '{feature_spec.name}'",
+                           reported_elsewhere())   # the build's validation refused or reported the netlist
     solver.circuit = circuit
     return circuit
 
@@ -124,7 +127,9 @@ def _make_validate(device_feature_types, analyses):
         if len(circuits) > 1 and circuits[0].name != feature_spec.name:
             issues.append(Issue('error', path, f'{len(circuits)} external_circuit features: one per physics'))
         try:
-            netlist = parse_netlist(values.get('netlist'), f"external_circuit '{feature_spec.name}'")
+            netlist = parse_netlist(values.get('netlist'), f"external_circuit '{feature_spec.name}'",
+                                    ModelCheck(model_check_level(vctx.spec),
+                                               lambda text: issues.append(Issue('warning', path, text))))
         except ValueError as exc:
             return issues + [Issue('error', path, str(exc))]
         features = {feature.name: feature for feature in physics_spec.features if feature.enabled}
@@ -173,7 +178,8 @@ def circuit_breakpoint_count(physics_spec, duration):
         return 0
     params = circuits[0].params if isinstance(circuits[0].params, dict) else {}
     try:
-        netlist = parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'")
+        netlist = parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'",
+                                reported_elsewhere())
         corners = [element.source.breakpoints(0.0, float(duration)) for element in netlist.elements
                    if element.source is not None]
     except ValueError:
@@ -242,7 +248,8 @@ def _validate_circuit_probe(vctx, physics_spec, feature_spec, values):
         return [Issue('error', path, 'a circuit_probe needs an enabled external_circuit feature in this physics')]
     params = circuits[0].params if isinstance(circuits[0].params, dict) else {}
     try:
-        netlist = parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'")
+        netlist = parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'",
+                                reported_elsewhere())
     except ValueError:
         return []
     try:
@@ -294,10 +301,11 @@ def circuit_step_params() -> tuple:
               tip='Let the solver choose shorter steps where the circuit or field changes fast (switching edges) '
                   'and longer ones elsewhere, up to the time step.'),
         Param(TIME_TOLERANCE_SETTING, 'float', DEFAULT_TIME_TOLERANCE, label='Time tolerance', unit='1', min=0.0,
-              min_exclusive=True, max=0.1, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
+              min_exclusive=True, max=MAX_TIME_TOLERANCE, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
               help=f'Relative local-error tolerance of an adaptive step (absolute floors {ERROR_VOLTAGE_ATOL:g} V, '
                    f'{ERROR_CURRENT_ATOL:g} A and {FLUX_ATOL:g} Wb per coil): a step whose error norm exceeds 1 is '
-                   'retaken shorter. Unused with a fixed step.',
+                   'retaken shorter. Above 0.1 the run warns: the steps are hardly controlled then. Unused with a '
+                   'fixed step.',
               tip='Accuracy of each adaptive time step; smaller means more, shorter steps.'),
     )
 
