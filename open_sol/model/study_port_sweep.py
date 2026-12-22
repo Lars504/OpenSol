@@ -1,6 +1,7 @@
 """The 'port_sweep' StudyType: background physics to a stationary fixed point, then one pulse per port and mode of the
-swept physics (em_fdtd_3d with an 'sparameters' feature) on one build, so that one study measures every column of the S
-matrix."""
+swept physics (em_fdtd_3d, em_fdtd_ez / _hz with an 'sparameters' feature) on one build, so that one study measures
+every column of the S matrix. The 2D FDFD types need no such study: their ports are right-hand sides of a
+frequency_domain one."""
 import math
 import time
 from typing import Protocol, runtime_checkable
@@ -19,8 +20,8 @@ _SWEEP_STAGE = 'Port excitations'
 class PortSweepSolver(Protocol):
     """port_sweep: begin_port_sweep() -> (port names, source end [s]) on zero fields; per port
     start_port_excitation(index) (zero fields and records, that port's source alone), stepping, port_field_energy()
-    (device scalar [J]) as the stop measure, finish_port_excitation(index, record) (its column; record = the pulse's
-    statistics); end_port_sweep() -> warning texts on the matrix of the ports finished."""
+    (device scalar [J], 2D [J/m]) as the stop measure, finish_port_excitation(index, record) (its column; record = the
+    pulse's statistics); end_port_sweep() -> warning texts on the matrix of the ports finished."""
     def begin_port_sweep(self): ...
     def start_port_excitation(self, index): ...
     def port_field_energy(self): ...
@@ -32,7 +33,8 @@ def _run_port_sweep(session, values, emit, control, service):
     """Background fixed point, then the pulses port after port; the columns finished before a cancel stay."""
     runner = session.runner
     solved, background = _solver_roles(runner.physics, PortSweepSolver, 'port_sweep',
-                                       "add an em_fdtd_3d physics with an 'sparameters' feature",
+                                       "add an em_fdtd_3d, em_fdtd_ez or em_fdtd_hz physics with an 'sparameters' "
+                                       'feature (em_fdfd_ez / _hz give the matrix in a frequency_domain study)',
                                        selected=_selected_physics(session))
     if len(solved) != 1:
         raise ValueError(f"a port_sweep study excites the ports of one physics, but {', '.join(solved)} all have "
@@ -166,21 +168,23 @@ _PORT_SWEEP_PARAMS = (
     *_background_fixed_point_params('the ports are excited'),
 )
 _DESCRIPTION = (
-    "Complete S matrix in one study: every port of the physics' one 'sparameters' feature (em_fdtd_3d) is excited in "
-    'turn by its own mode pulse on one build (materials and port modes are set up once; only the fields and records '
-    'start over), each until the field energy has decayed (auto_shutoff, max_duration as in the harmonic FDTD pulse of '
+    "Complete S matrix in one study: every port of the physics' one 'sparameters' feature (em_fdtd_3d; em_fdtd_ez / "
+    '_hz with no source_port) is excited in turn by its own mode pulse on one build (materials and port modes are set '
+    'up once; only the fields and records start over), each until the field energy has decayed (auto_shutoff, '
+    'max_duration as in the harmonic FDTD pulse of '
     'frequency_domain), so the run time grows with the number of ports and modes. Background physics (heat, potential, '
     'mechanics) iterate to a stationary fixed point first and set the materials once; couplings or material properties '
     'reading the swept physics: error. Result: the sparameters feature (matrix, checks, Touchstone .s<n>p file). Other '
     'monitors and the one final snapshot hold the LAST excitation. A cancelled run keeps the finished columns. ticks = '
-    'time steps over all pulses.')
+    'time steps over all pulses. em_fdfd_ez / _hz: use frequency_domain, which solves every port on one factorisation '
+    'per wavelength.')
 
 
 def register(registry):
     """Register the 'port_sweep' StudyType (background study 'stationary')."""
     registry.register_study(StudyType(
         STUDY_NAME, 'Port sweep',
-        summary='Excites every port and mode of a 3D light simulation one after the other and gives the complete '
+        summary='Excites every port and mode of a light simulation in time one after the other and gives the complete '
                 'S-parameter matrix. Heat or current physics are first solved to a steady state.',
         description=_DESCRIPTION,
         params=_PORT_SWEEP_PARAMS, background_study=STATIONARY_STUDY, run=_run_port_sweep,

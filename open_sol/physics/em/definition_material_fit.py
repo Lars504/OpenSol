@@ -5,6 +5,7 @@ import math
 from ...model.schema import PERMITTIVITY_PROPERTY_NAMES, Issue, known_physics
 from .definition_common import EM_FAMILY, FREQUENCY_DOMAIN_STUDY, _enabled_features, _study_wavelengths, raw_settings
 from .material_fit import ERROR_WARNING_LEVEL, LOSS_WARNING_LEVEL, NK_FIT_MODEL, nk_fit_settings
+from .port_sweep import drives_pulse
 
 _RICKER_SIGNIFICANT = (0.40, 1.77)   # f / f_peak where the Ricker amplitude spectrum falls to 1/e of its peak
 # band params of spectral monitors (dft / flux / mode / far-field) and of resonance_monitor
@@ -74,7 +75,8 @@ def model_band(vctx):
                 continue   # e.g. a gain line, phase-change reference or effective_index wavelength: no band
             values = vctx.values(feature_type.params, feature.params)
             if values:
-                wavelengths += _feature_wavelengths(feature_type.category, values)
+                wavelengths += _feature_wavelengths('source' if drives_pulse(feature, feature_type)
+                                                    else feature_type.category, values)
     wavelengths = [wavelength for wavelength in wavelengths if _positive(wavelength)]
     return (min(wavelengths), max(wavelengths)) if wavelengths else None
 

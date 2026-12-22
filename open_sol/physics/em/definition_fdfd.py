@@ -50,7 +50,7 @@ from .definition_conducting_sheet import conducting_sheet_feature
 from .definition_bloch import (bloch_active_axes, fdfd_bloch_issues, fdfd_bloch_params, fdfd_domain_requirements,
                                is_fdfd_port_feature)
 from .definition_design import design_region_feature, shape_region_feature
-from .definition_sparameters import sparameters_feature
+from .definition_sparameters import HARMONIC_SWEEP, n_swept_ports, sparameters_feature
 from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, resonance_filter_time_item,
                              resonance_table_result)
 from .fdfd_line_block import BOTH_PERIODIC_TEXT, fdfd_block_axis
@@ -942,7 +942,7 @@ def _fdfd_physics_type(polarization):
                     description=descriptions['mode_monitor'], summary=summaries['mode_monitor'],
                     apply=apply_mode_monitor, result=object_result(harmonic_mode_monitor_result, with_solver=True),
                     validate=make_validate_mode_monitor(polarization, time_domain=False)),
-        sparameters_feature(),
+        sparameters_feature(sweep=HARMONIC_SWEEP),
         FeatureType('far_field', 'Far-field pattern', 'monitor', 'domain', params=_FAR_FIELD_PARAMS,
                     object_kinds=('rectangle',), max_entities=1, result_kind='far_field',
                     description=descriptions['far_field'], summary=summaries['far_field'], apply=apply_far_field,
@@ -1020,7 +1020,11 @@ ASSEMBLY_BYTES_PER_ENTRY = 800
 
 
 def _source_count(context) -> int:
-    """Enabled source features of the estimated physics (one solve each per factorisation)."""
+    """Right-hand sides per factorisation of the estimated physics: its enabled source features, or the ports of a port
+    sweep (sources then are an error)."""
+    ports = n_swept_ports(context)
+    if ports:
+        return ports
     physics_type = context.registry.physics_type(context.physics_spec.type)
     return sum(1 for feature in context.physics_spec.features
                if feature.enabled and physics_type.feature_type(feature.type).category == 'source')

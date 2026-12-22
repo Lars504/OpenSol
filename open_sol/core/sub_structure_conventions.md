@@ -811,14 +811,15 @@ A new accepted sync joins this list.
 - 'power' data are written to Touchstone at the nominal 50 ohm with a comment saying so (`touchstone_comments`, read
   back by `from_touchstone`): never renormalise them (`touchstone.renormalize` is for 'power_wave' only). Port names,
   modes and planes survive a file round trip only through those comment lines (a foreign file reads as ports '1'..'n').
-- Single-column solvers (one mode_source per run) leave the other columns NaN with `measured` False; Touchstone needs a
-  complete matrix (`touchstone_of` raises, `sparameter_result` gives export_note instead of a file). A port sweep is
-  one run per excited port joined by `merge_columns` (same frequencies to 1e-12, same ports / modes / planes; a column
-  measured twice raises rather than averaging). For these types the study machinery does not sweep the excited port
-  (the source's direction and the feature's source_port are no expressions): scripts run the N specs.
-- A solver that reads the incoming and outgoing waves at every port in every run (em_fdtd_3d port_sweep study) hands
-  them to `sparameters_from_waves`: S = B A^-1 per frequency, a frequency kept only when valid in every run, checks as
-  numbers beside the matrix (never a correction such as symmetrising). Its phases are at the port planes; the
-  single-column types' are referred to the source line: `phase_reference` says which, never merge the two kinds.
+- Single-column runs (one mode_source, a named source_port) leave the other columns NaN with `measured` False;
+  Touchstone needs a complete matrix (`touchstone_of` raises, `sparameter_result` gives export_note instead of a file).
+  Only the body-of-revolution mode ports know no other way: scripts run one spec per excited port and join the columns
+  by `merge_columns` (same frequencies to 1e-12, same ports / modes / planes; a column measured twice raises rather than
+  averaging).
+- A solver that reads the incoming and outgoing waves at every port in every excitation (the port sweeps of
+  em_fdtd_3d, em_fdtd_ez / _hz, em_fdfd_ez / _hz: em sub file "Port sweeps") hands them to
+  `sparameters_from_waves`: S = B A^-1 per frequency, a frequency kept only when valid in every run, checks as numbers
+  beside the matrix (never a correction such as symmetrising). Its phases are at the port planes; the single-column
+  runs' are referred to the source line: `phase_reference` says which, never merge the two kinds.
 - Frequencies outside an FDTD source spectrum (NaN fractions) are dropped by `mode_monitor_column`, counted in the
   source text; a NaN in a measured column of an SParameters raises.

@@ -249,12 +249,24 @@ type's vocabulary and refusals are in its help texts and validation.
   `runtime_warnings`). ModeMonitor fraction_* / phase_* need exactly one ModeSource (its sampled S(omega) on the
   monitor's grid).
 - S-parameters of mode ports (`definition_sparameters`, feature 'sparameters' of em_fdfd_ez / _hz, em_fdtd_ez / _hz,
-  em_fdfd_bor, em_fdtd_bor): built only from the mode monitors' own results (fraction_* / phase_*, through
-  `session.feature_result`), so it follows whatever normalisation those use; a new mode-port type with those series
-  only appends `sparameters_feature()`. One run = the column of the one mode_source; validation twins the result's
-  refusals (ports text, monitors, source launching inward, same mode number). em_fdtd_3d has its own feature of the
-  same name (all columns in one port_sweep study, phases at the monitor planes: em3d sub file "Port sweep"). It and EME
-  import parse_ports / EXPORT_PARAMS / SPARAMETERS from here.
+  em_fdfd_bor, em_fdtd_bor): two ways. With a `source_port` (the only one of the BOR types) one run = the column of the
+  one mode_source, built only from the mode monitors' own results (fraction_* / phase_*, through
+  `session.feature_result`), phases against the source; validation twins the result's refusals. Without one
+  (`sparameters_feature(sweep=)`) every port is excited in turn. em_fdtd_3d's own feature, EME and the 2D sweeps share
+  the helpers of this module (parse_ports, port issues, result, pulse estimate): a rule for every sweep goes there.
+- Port sweeps (`port_sweep`: ports, waves, S = B A^-1, checks, the pulse per port, shared with em3d.port_sweep3d;
+  `port_sweep2d`: slab lines): the feature makes the sources from its monitors, `finalize` binds them. FDTD
+  (PulsedPortSweep2D): the port_sweep study, one pulse per port. FDFD (HarmonicPortSweep): no study of its own, `_solve`
+  hands every factorised omega to `solve_ports`, one right-hand side per port through `_solve_excitation`, so anything
+  added to a driven solve belongs in `_solve` when it is per system and in `_solve_excitation` when it is per source.
+  The solution, `sources`, state arrays and other monitors hold the last port; what feeds the solution back into the
+  model is refused (`_solution_readers`).
+  - `reset_state` of the 2D engines (`_pole_state_arrays`) and `port_sweep2d.reset_monitor` zero in place every array
+    that carries state from step to step (the step graphs hold them): new engine state or a new monitor kind joins them,
+    else the second column holds a rest of the first (S12 != S21 in `em_port_sweep_slab` is the symptom).
+  - S refers to the transverse E of each mode (header of port_sweep2d): the hz modes are phased by H_z, so the negative
+    wave and the axis sign enter there and nowhere else (`em_port_sweep_fresnel` checks the reflection signs).
+  - `category == 'source'` misses the pulse of a sweep: rules about launched light ask `port_sweep.drives_pulse`.
 
 ## em_fdtd_ez / _hz on triangles / cuDSS: decision (nothing implemented)
 - Decision: tensor Yee only, as em_fdtd_3d (em3d sub file "em_fdtd_3d on tetrahedra / cuDSS"); `grids =

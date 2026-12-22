@@ -91,15 +91,19 @@ class ModeSourcePhasor:
         self._table = None
 
     def solve(self, physics, omega):
-        """Solve the modes at omega [rad/s] on the current materials (dt None, normal spacing D_f), select mode_number
-        and store the incident line phasors on the device."""
+        """Solve the modes at omega [rad/s] on the current materials (dt None, normal spacing D_f), select one
+        (_select_mode) and store the incident line phasors on the device."""
         port = self.port
         omega = float(omega)
         line, modes = port.solve_modes(physics, omega, self.mode_number, None, self._normal_spacing)
-        mode, self.warnings = port.select(line, modes, self.mode_number, self.interface_face, 'source')
+        mode, self.warnings = self._select_mode(line, modes, omega)
         self.modes, self.mode, self.solved_omega = modes, mode, omega
         self._store_incident()
         self._table = None
+
+    def _select_mode(self, line, modes, omega):
+        """(launched mode, its warnings): mode_number of this solve (a port sweep's source follows its monitor)."""
+        return self.port.select(line, modes, self.mode_number, self.interface_face, 'source')
 
     def set_amplitude(self, power, phase):
         """New power [W/m] (finite, > 0: ValueError otherwise, also for a swept value) and phase [deg] in place (a

@@ -850,6 +850,29 @@ class _YeeEngine2DBase(PhysicsSolver):
         for target, values in zip(media, state['media']):
             write_host_into(target, values)
 
+    def reset_state(self) -> None:
+        """The state of a just built engine, zeroed in place (the step graphs hold the arrays): both field sets, CPML
+        psi, pole currents, absorption windows, clock; materials, coefficients and step graphs stay. ValueError with a
+        nonlinear or gain medium (their carriers and populations are no zero state)."""
+        if self.nonlinear is not None or self.gain_media:
+            raise ValueError(f'em_fdtd_{self.polarization}: the state of a nonlinear or gain medium cannot be reset '
+                             'in place')
+        self.fields.reset()
+        cpml = self.boundary_mgr.cpml
+        arrays = [] if cpml is None else [rows.psi for rows in cpml._rows.values() if rows is not None]
+        for array in (*arrays, *self._pole_state_arrays()):
+            array.fill(0)
+        self.host_last_q_accum()   # nothing in flight into the window dropped next
+        self.last_q_accum, self.last_q_accum_time = None, 0.0
+        if self.q_accum is not None:
+            self.q_accum.fill(0)
+        self.q_accum_time = 0.0
+        self.time, self.n_step = 0.0, 0
+
+    def _pole_state_arrays(self) -> list:
+        """Every array the pole updates step or total into (reset_state)."""
+        raise NotImplementedError
+
     def _rendered_media_arrays(self) -> list:
         """Run-backend box arrays the renderer reads from the C5 media: carrier densities (float64) of the nonlinear
         components, then N1 and N2 (float64) of every gain component."""

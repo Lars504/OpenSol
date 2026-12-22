@@ -22,6 +22,7 @@ from .focused_beam import (FOCUS_TOLERANCE, GRADED_LINE_CONSEQUENCE, GRADED_ROWS
                            MIN_SPAN_CELLS, NORMAL_RANGE, SHORT_LINE_CONSEQUENCE, continuum_end_levels)
 from .memory_estimates import _DFT_SPECTRA
 from .placement import TFSF_POLARIZATION_AXES
+from .port_sweep import sweeps_all_ports
 
 _VACUUM_PROPERTIES = {**dict.fromkeys(PERMITTIVITY_PROPERTY_NAMES, 1.0), 'mu_r': 1.0, 'sigma_e': 0.0, 'sigma_m': 0.0}
 
@@ -832,7 +833,7 @@ def make_validate_mode_source(polarization):
 def make_validate_mode_monitor(polarization, time_domain=True):
     """validate callback of a mode_monitor in `polarization`: mode_line_issues (measuring face = hi face of the line
     cell), TFSF / mode-source interface warnings, the wavelength range (time_domain: FDTD params), and an info unless
-    exactly one mode_source is enabled."""
+    exactly one mode_source is enabled or a port sweep feeds the monitors."""
     def validate_mode_monitor(vctx, physics_spec, feature_spec, values):
         path = feature_path(physics_spec, feature_spec)
         issues = mode_line_issues(vctx, physics_spec, feature_spec, polarization, 'monitor', 'hi')
@@ -840,7 +841,7 @@ def make_validate_mode_monitor(polarization, time_domain=True):
         if time_domain:
             issues += wavelength_range_issues(values, path)
         n_sources = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'mode_source')
-        if n_sources != 1:
+        if n_sources != 1 and not any(map(sweeps_all_ports, physics_spec.features)):
             issues.append(Issue('info', path, f"the physics has {n_sources or 'no'} enabled mode_source features, so "
                                               'this monitor reports power_positive / power_negative only '
                                               '(fraction_* and phase_* need exactly one mode source)'))

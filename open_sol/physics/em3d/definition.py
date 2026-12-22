@@ -27,6 +27,7 @@ from ..em.definition_common import (EM_FAMILY, FLUX_PARAMS, POINT_SOURCE_SIGN, _
                                     spectral_params, steps_in_time, waveform_params)
 from ..em.definition_harmonic_fdtd import HARMONIC_FDTD_TEXT, make_validate_harmonic_fdtd
 from ..em.definition_resonance import RESONANCE_SUMMARY, em_resonance_probe
+from ..em.definition_sparameters import port_sweep_study_issues, pulse_totals_estimate
 from ..em.fdtd_solve_methods import YEE_3D_RECIPE, YEE_3D_STEP_ITEM, fdtd_solve_method
 from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items, _study_values
 from ..em.monitors import box_dft_batch_bytes
@@ -37,7 +38,7 @@ from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_cor
                                    box_face_spectra_memory, domain_sizes, face_types, flux_box_sharers,
                                    nearest_window_edge, plane_cells, plane_edge_message, resolved_spectrum_precision,
                                    spectra_memory, window_axes)
-from .definition_sparameters3d import SPARAMETER_FEATURE, n_swept_ports
+from .definition_sparameters3d import SPARAMETER_FEATURE
 from .engine3d import _INDEX_CHUNK_CELLS, COMPONENT_AXES, STEP_GRAPHS   # the chunk the estimate books
 from .harmonic3d import ENERGY_CHUNK_CELLS
 from .monitors3d import DFT_PLANE_QUANTITY, SPECTRUM_BLOCK_SAMPLES, dft_plane_result, flux_result
@@ -603,19 +604,10 @@ def _half_storage_issues(vctx, physics_spec, settings_values, path):
     return issues
 
 
-def _port_sweep_issues(vctx, physics_spec, path):
-    """A port_sweep study solving this physics without an enabled sparameters feature (nothing to excite)."""
-    if vctx.study_type != PORT_SWEEP_STUDY or not vctx.spec.study.solves(physics_spec.name) or any(
-            feature.enabled and feature.type == SPARAMETER_FEATURE.name for feature in physics_spec.features):
-        return []
-    return [Issue('error', path, f"the {PORT_SWEEP_STUDY} study excites the ports of an 'sparameters' feature: add one "
-                                 'to this physics, with a mode_monitor per port')]
-
-
 def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     return (_validate_z_faces(settings_values, path)
-            + _port_sweep_issues(vctx, physics_spec, path)
+            + port_sweep_study_issues(vctx, physics_spec, path)
             + optimization_issues(vctx, physics_spec, settings_values, path)
             + list(_VALIDATE_EM(vctx, physics_spec, settings_values))
             + _half_storage_issues(vctx, physics_spec, settings_values, path)
@@ -737,17 +729,13 @@ def _time_estimate(settings_values, mesh, context):
     of model.time_estimate)."""
     estimate = _step_estimate(settings_values, mesh, context)
     max_duration = context.count('max_duration')
-    if (context.study.type not in (PORT_SWEEP_STUDY, OPTIMIZATION_STUDY) or not max_duration
-            or not math.isfinite(estimate.dt_limit)):
-        return estimate
+    if context.study.type != OPTIMIZATION_STUDY or not max_duration or not math.isfinite(estimate.dt_limit):
+        return pulse_totals_estimate(estimate, context)
     from ...model.time_estimate import HARMONIC_PULSE_FRACTION_GUESS
-    if context.study.type == OPTIMIZATION_STUDY:
-        pulses, most = design_pulse_counts(context)
-        steps = max_duration / estimate.dt_limit
-        return estimate.with_steps(HARMONIC_PULSE_FRACTION_GUESS * pulses * steps, 'guess', steps_limit=most * steps,
-                                   measured_by_ticks=False)
-    limit = max(n_swept_ports(context), 1) * max_duration / estimate.dt_limit
-    return estimate.with_steps(HARMONIC_PULSE_FRACTION_GUESS * limit, 'guess', steps_limit=limit)
+    pulses, most = design_pulse_counts(context)
+    steps = max_duration / estimate.dt_limit
+    return estimate.with_steps(HARMONIC_PULSE_FRACTION_GUESS * pulses * steps, 'guess', steps_limit=most * steps,
+                               measured_by_ticks=False)
 
 
 def _step_estimate(settings_values, mesh, context):

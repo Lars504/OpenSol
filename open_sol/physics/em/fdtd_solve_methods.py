@@ -7,7 +7,8 @@ from ...core.constants import C0, FACE_LABELS, FACE_LABELS_3D
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...core.time_estimate import explicit_step_label
 from ...model.definition_resonance import FEATURE_NAME as RESONANCE_FEATURE
-from ...model.schema import FREQUENCY_DOMAIN_STUDY
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, PORT_SWEEP_STUDY
+from .port_sweep import drives_pulse
 
 # recipe labels of the explicit Yee engines (core.time_estimate.explicit_step_estimate) and the run-time items it
 # names by them, which a method step prices its work by
@@ -286,8 +287,9 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
     pulsed = context.spec.study.type == FREQUENCY_DOMAIN_STUDY
     wavelengths = _study_wavelengths(context) if pulsed else ()
     features = _enabled_features(context)
-    sources = _labels(features, lambda feature_type: feature_type.category == 'source')
-    recorders = _labels(features, lambda feature_type: feature_type.category in ('probe', 'monitor'))
+    sources = _labels([pair for pair in features if drives_pulse(*pair)], lambda feature_type: True)
+    recorders = _labels([pair for pair in features if not drives_pulse(*pair)],
+                        lambda feature_type: feature_type.category in ('probe', 'monitor'))
     # the spectrum monitors (a resonance finder keeps a time trace instead: the resonances step)
     monitors = _labels(features, lambda feature_type: feature_type.category == 'monitor'
                        and feature_type.name != RESONANCE_FEATURE)
@@ -305,7 +307,9 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
             f'Every step each source adds a value to the field it drives, right after that field is updated, taken '
             f'at the middle time of that update: {sources}. The field there stays free (a soft source), so waves '
             'pass through the source. The build sets the value from the current asked for.'
-            + (' They all send the same short pulse.' if pulsed else ''),
+            + (' They all send the same short pulse.' if pulsed else '')
+            + (' Here the ports take turns: one pulse per port, each from fields set back to zero, until it has died '
+               'out.' if context.spec.study.type == PORT_SWEEP_STUDY else ''),
             equation=_SOURCE_EQUATION, symbols=_SOURCE_SYMBOLS))
     if poles or media:
         corrected = ' and '.join(media + ['dispersive'] * bool(poles))

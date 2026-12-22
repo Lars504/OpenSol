@@ -220,8 +220,9 @@ class Results(ResultsPages):
     def sparameters(self, physics, feature=None):
         """core.sparameters.SParameters of an S-parameter result (live or saved): an 'sparameters' feature (mode-port
         EM types, em_eme / em_eme_3d) or an em_fdfd_3d 'touchstone' feature; ValueError for any other result. The
-        port_sweep study of em_fdtd_3d gives the complete matrix; the other mode-port types measure one column per run
-        (join them with core.sparameters.merge_columns)."""
+        complete matrix comes from the port_sweep study (em_fdtd_3d, em_fdtd_ez / _hz) or a frequency_domain study of
+        em_fdfd_ez / _hz whose feature names no source_port; other mode-port runs measure one column (join them with
+        core.sparameters.merge_columns)."""
         from ..core.sparameters import has_sparameters, sparameters_from_result
         result = self.result(physics, feature)
         if not has_sparameters(result):

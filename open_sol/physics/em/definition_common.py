@@ -34,6 +34,7 @@ from .eigenfrequency import ResonanceTable, resonance_filter_time_item
 from .material_fit import MAX_LORENTZ_POLES, NK_FIT_DEFAULTS, NK_FIT_MODEL
 from .materials import DrudePole, LorentzPole
 from .placement import PERMITTIVITY_ARRAYS
+from .port_sweep import drives_pulse
 from .results import (dft_result, far_field_result, flux_result, mode_monitor_result, mode_source_result,
                       probe_result)
 
@@ -1333,8 +1334,10 @@ def apply_mode_source(ctx, solver, feature_spec, values, selection):
 
 def apply_mode_monitor(ctx, solver, feature_spec, values, selection):
     axis, position, span = mode_line(ctx, selection, feature_spec)
-    return solver.add_mode_monitor(axis, position, span, mode_number=values['mode_number'],
-                                   **_monitor_wavelength_kwargs(values))
+    monitor = solver.add_mode_monitor(axis, position, span, mode_number=values['mode_number'],
+                                      **_monitor_wavelength_kwargs(values))
+    monitor.feature_name = feature_spec.name   # the port a port_sweep looks up
+    return monitor
 
 
 def apply_dft_monitor(ctx, solver, feature_spec, values, selection):
@@ -1589,12 +1592,13 @@ def _upper_frequency_ratio(values):
 
 def make_source_shortest_wavelength(feature_types):
     """PhysicsType.shortest_wavelength of an FDTD type: shortest significant vacuum wavelength [m] over the enabled
-    source features, or None; features whose params do not resolve are skipped (reported at their own nodes)."""
+    features that launch light (port_sweep.drives_pulse), or None; features whose params do not resolve are skipped
+    (reported at their own nodes)."""
     def shortest_wavelength(spec, physics_spec, settings_values, parameters, registry):
         shortest = None
         for feature in physics_spec.features:
             if (not feature.enabled or feature.type not in feature_types
-                    or feature_types[feature.type].category != 'source'):
+                    or not drives_pulse(feature, feature_types[feature.type])):
                 continue
             try:
                 values = resolve_values(feature_types[feature.type].params, feature.params, parameters)
@@ -1685,10 +1689,11 @@ def _enabled_features(physics_spec, physics_type):
 
 
 def _source_values(vctx, physics_spec, physics_type):
-    """[(feature spec, resolved params)] of the enabled source features with a resolving 'wavelength' param."""
+    """[(feature spec, resolved params)] of the enabled features that launch light (port_sweep.drives_pulse) with a
+    resolving 'wavelength' param."""
     sources = []
     for feature, feature_type in _enabled_features(physics_spec, physics_type):
-        if feature_type.category != 'source':
+        if not drives_pulse(feature, feature_type):
             continue
         values = vctx.values(feature_type.params, feature.params)
         if values is not None and isinstance(values.get('wavelength'), (int, float)) and values['wavelength'] > 0:

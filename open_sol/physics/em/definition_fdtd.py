@@ -7,7 +7,7 @@ from ...core.constants import FACES
 from ...core.renderer import FieldInfo
 from ...core.time_estimate import explicit_step_estimate
 from ...model.definition_helpers import STEPPER_ROLE, validate_points_inside
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Param, PhysicsType
+from ...model.schema import PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Param, PhysicsType
 from .definition_common import (BOX_CELLS, CPML_BC_HELP, EM_FAMILY, EZ_CURRENT_TIP, EZ_PROBE_COMPONENT_TIP, FACE_MEAN,
                                 EZ_GAUSSIAN_BEAM_DESCRIPTION, EZ_LINE_SOURCE_DESCRIPTION, PLANE_WAVE_SPAN,
                                 FLUX_PARAMS, FREQUENCY_DOMAIN_STUDY, HZ_PROBE_COMPONENT_TIP, MIRROR_BC_HELP,
@@ -32,7 +32,8 @@ from .definition_harmonic_fdtd import HARMONIC_FDTD_TEXT, make_validate_harmonic
 from .definition_resonance import resonance_monitor_feature
 from .definition_bloch import bloch_active_axes, bloch_params, fdtd_domain_requirements, with_bloch_validation
 from .definition_effective_index import effective_index_feature
-from .definition_sparameters import sparameters_feature
+from .definition_sparameters import (PULSE_SWEEP, port_sweep_study_issues, pulse_totals_estimate,
+                                     sparameters_feature)
 from .definition_nonlinear import gain_medium_feature, nonlinear_medium_feature
 from .fdtd_solve_methods import YEE_2D_RECIPE
 from .definition_phase_change import phase_change_medium_feature
@@ -40,6 +41,7 @@ from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import (FDTD_NUMBA_STREAMED_ITEMS, dft_monitor_memory_estimate, far_field_memory_estimate,
                                fdtd_memory_estimate, line_spectra_memory_estimate, pec_memory_estimate)
 from .placement import PERMITTIVITY_SLOTS
+from .port_sweep import sweeps_all_ports
 from .renderer import EMRenderer, EMRendererHz
 
 _Q_ACCUM_INFO = FieldInfo('q_accum', 'Absorbed energy density', unit='J/m^3', cmap='magma')
@@ -352,11 +354,21 @@ _PHYSICS_DESCRIPTIONS = {
 }
 
 
+_PORT_SWEEP_TEXT = ("A port_sweep study measures the complete S matrix of the mode_monitor ports an 'sparameters' "
+                    'feature names, one pulse per port on one build.')
 _STEPPER_TEXT = ('Stepper (role stepper, explicit_kernels): precision single (float32, default) or double (float64 '
                  'fields, coefficients, CPML and pole arrays: ~2x field memory and time, for long or high-Q ring-downs '
                  'where float32 coefficient rounding, ~1e-7 of a mode frequency, accumulates into phase drift); '
                  'materials, absorbed power, probe traces and field-map spectra stay float32; nonlinear_medium / '
                  'gain_medium need single.')
+
+
+def _with_port_sweep_validation(validate_physics):
+    """validate_physics plus port_sweep_study_issues."""
+    def validate(vctx, physics_spec, settings_values):
+        return (list(validate_physics(vctx, physics_spec, settings_values))
+                + port_sweep_study_issues(vctx, physics_spec, ('physics', physics_spec.name)))
+    return validate
 
 
 # ---- type factory ----
@@ -429,7 +441,7 @@ def _fdtd_physics_type(polarization):
                     description=_mode_monitor_description(polarization), summary=summaries['mode_monitor'],
                     apply=apply_mode_monitor, result=mode_monitor_result_callback,
                     validate=make_validate_mode_monitor(polarization), memory_estimate=line_spectra_memory_estimate),
-        sparameters_feature(),
+        sparameters_feature(sweep=PULSE_SWEEP),
         FeatureType('dft_monitor', 'Field map monitor', 'monitor', 'domain', params=_DFT_PARAMS[polarization],
                     object_kinds=('rectangle',), max_entities=1, result_kind='dft_fields',
                     description=descriptions['dft_monitor'], summary=summaries['dft_monitor'],
@@ -448,7 +460,8 @@ def _fdtd_physics_type(polarization):
         family=EM_FAMILY,
         group='em',
         default_instance_name='em',
-        description=f'{_PHYSICS_DESCRIPTIONS[polarization]} {HARMONIC_FDTD_TEXT} {_STEPPER_TEXT}',
+        description=f'{_PHYSICS_DESCRIPTIONS[polarization]} {HARMONIC_FDTD_TEXT} {_PORT_SWEEP_TEXT} '
+                    f'{_STEPPER_TEXT}',
         summary=_PHYSICS_SUMMARIES[polarization],
         settings=_settings(polarization),
         features=features,
@@ -457,7 +470,7 @@ def _fdtd_physics_type(polarization):
         state_fields=tuple(renderer_class.field_infos[name] for name in state_field_names) + extra_state_fields,
         output_fields=tuple(renderer_class.field_infos.values()),
         source_slots=source_slot_docs(slot_arrays, f'{polarization}_source'),
-        supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY),
+        supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY, PORT_SWEEP_STUDY),
         default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 200e-15}},
         uses_dispersion=True,
         # EMPhysics with dispersive poles (background permittivity written into the slot arrays), absorption tracking
@@ -465,7 +478,8 @@ def _fdtd_physics_type(polarization):
         domain_requirements=fdtd_domain_requirements,
         steps_in_time=steps_in_time,
         shortest_wavelength=make_source_shortest_wavelength({feature.name: feature for feature in features}),
-        validate=with_bloch_validation(make_validate_harmonic_fdtd(make_validate_physics(slot_arrays))),
+        validate=_with_port_sweep_validation(with_bloch_validation(
+            make_validate_harmonic_fdtd(make_validate_physics(slot_arrays)))),
         memory_estimate=fdtd_memory_estimate(polarization),
         parked_material_arrays=partial(fdtd_parked_material_arrays, polarization),
         time_estimate=partial(fdtd_time_step_estimate, polarization),
@@ -533,14 +547,16 @@ def fdtd_time_step_estimate(polarization, settings_values, mesh, context):
     step graphs, with the runner hand-off one graph per block of quiet steps), per set the outer-face rows, the PEC
     keep, conformal faces, pole and media kernels; the per-feature launches of _SOURCE_LAUNCHES / the monitor and media
     tables (gpu without a gain medium: a quiet step, sources, re-pins, PEC keep, poles, nonlinear media, line monitors
-    and probes inside the step graphs); the step's Python plumbing; cpu: numba Yee twins, numpy for the rest."""
+    and probes inside the step graphs); the step's Python plumbing; cpu: numba Yee twins, numpy for the rest. A
+    port_sweep study: totals over the pulses, one per port."""
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     faces = [settings_values.get(f'bc_{face}') for face in FACES]
     n_sets = 2 if bloch_active_axes(settings_values) else 1
     from .solvers.fdtd_2d_base import STEP_BLOCK_STEPS, STEP_GRAPHS
     h_rows, e_rows = _WALL_ROW_FACES[polarization]
     wall_kinds = int(any(face in h_rows for face in faces)) + int(any(face in e_rows for face in faces))
-    types = [feature.type for feature in features]
+    # an sparameters feature driving its own port sources launches one mode source at a time
+    types = ['mode_source' if sweeps_all_ports(feature) else feature.type for feature in features]
     pec = 'pec_domain' in types
     conformal = pec and context.spec.solver_defaults.conformal_boundaries is True
     memory_items = context.memory.items if context.memory is not None else ()
@@ -609,18 +625,20 @@ def fdtd_time_step_estimate(polarization, settings_values, mesh, context):
     launches = field_launches + n_sets * per_set + loss_launches + feature_launches
     # cpu: only the H / E Yee kernels (CPML fused in) have numba twins (fdtd_*_2d_kernels); poles, gain, loss and
     # monitors run numpy twins
-    return explicit_step_estimate(context, YEE_2D_RECIPE, mesh.dt, launches=launches, numba_items=_numba_stepped,
-                                  numba_launches=numba_launches, python_calls=python_calls)
+    return pulse_totals_estimate(
+        explicit_step_estimate(context, YEE_2D_RECIPE, mesh.dt, launches=launches, numba_items=_numba_stepped,
+                               numba_launches=numba_launches, python_calls=python_calls), context)
 
 
 def _steps_handed_off(context) -> bool:
     """Whether the study hands whole chunks to EMPhysics.advance_ticks: every physics at every = 1 and, in a
-    time_dependent study, no enabled coupling (coupling/runner.py prepare; a frequency_domain pulse steps only the pulsed
-    physics: model/study.py _run_harmonic_pulse)."""
+    time_dependent study, no enabled coupling (coupling/runner.py prepare; a frequency_domain or port_sweep pulse steps
+    only the pulsed physics: model/study.py _run_harmonic_pulse, study_port_sweep._run_pulse)."""
     spec = context.spec
     if any(physics.every != 1 for physics in spec.physics):
         return False
-    return context.study.type == FREQUENCY_DOMAIN_STUDY or not any(coupling.enabled for coupling in spec.couplings)
+    return (context.study.type in (FREQUENCY_DOMAIN_STUDY, PORT_SWEEP_STUDY)
+            or not any(coupling.enabled for coupling in spec.couplings))
 
 
 def _numba_stepped(item_label):

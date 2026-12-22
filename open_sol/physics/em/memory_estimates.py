@@ -43,6 +43,7 @@ from .mode_methods import (CONICAL_ASSEMBLY_ITEM, FEM_CONICAL_ASSEMBLY_ITEM, FEM
                            cross_section_mode_method, resonance_search_sizes, study_wavelengths)
 from .monitors import box_dft_batch_bytes
 from .placement import PERMITTIVITY_ARRAYS
+from .port_sweep import sweeps_all_ports
 from .solve_methods_fdfd import (FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, BOR_ASSEMBLY_ITEM,
                                  BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM, NO_FORMULATION, curl_curl_formulation,
                                  driven_direct_method, factorised_when, helmholtz_formulation, resonance_teaching,
@@ -1111,7 +1112,10 @@ def _fdfd_method(settings_values, context, polarization, n_cells, row_entries, b
         # fdfd_2d._transposed_solve: a general cuDSS LU without a second (eps_xy) LU is refactorised for A^T in place
         adjoint_refactored=back_end in CUDSS_BACK_ENDS and general and not labels['adjoint'],
         scan=labels['scan'], formulation=helmholtz_formulation(polarization), symmetrizer=CELL_AREAS,
-        recycled=occasion if recycled else '')
+        recycled=occasion if recycled else '',
+        solve_text=(f'Each port of the S matrix in turn gives one right-hand side: one solve per port on the same '
+                    f'factor gives the {field} in every cell.'
+                    if any(map(sweeps_all_ports, context.physics_spec.features)) else ''))
 
 
 def _reduced_sweep_bytes(context, n_cells):

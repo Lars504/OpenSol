@@ -208,6 +208,11 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
             'p': self._set_buffers(weight.shape), 'dp': self._set_buffers(weight.shape),
         })
 
+    def _pole_state_arrays(self) -> list:
+        arrays = [array for drude in self.drude_poles for array in drude['j']]
+        arrays += [array for lorentz in self.lorentz_poles for key in ('p', 'dp') for array in lorentz[key]]
+        return arrays + [total for total in self._jz_totals if total is not None]
+
     def _grow_drude_box(self, box) -> None:
         """_drude_box grown by a new Drude pole's box: the jz totals reallocated on the union (previous totals copied
         in; a new key of the pole step graph: the pole count changed with it) and every pole's 'total' slices (its box

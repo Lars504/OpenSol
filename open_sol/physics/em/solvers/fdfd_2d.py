@@ -196,6 +196,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
 
         self.sources = []
         self.monitors = []
+        self.port_sweep = None        # port_sweep2d.HarmonicPortSweep (sparameters feature): every solve runs its ports
         # (pole, bounding-box slices, xp bool mask cropped to the box; box and mask None = everywhere) per dispersive
         # region, and the union PEC cell mask (xp bool, None until a PEC region): read by the assembly and the ports.
         self.dispersive_regions = []
@@ -265,6 +266,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         its size limit) and solve the port modes at omega; finalize_warnings = the ports' warnings plus non-uniform TFSF
         box edges and (hz) port / sheet-source lines on eps_xy cells."""
         self.finalize_warnings = []
+        if self.port_sweep is not None:
+            self.port_sweep.bind()
         self._conformal_arrays()    # built with the model (steady memory), not at the first solve
         self._check_solver_size()   # resolves the back end first
         self._solve_port_modes()
@@ -770,8 +773,13 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         return grid.nx, grid.ny, bool(bc.periodic_x), bool(bc.periodic_y)
 
     def _mode_ports(self):
-        """Sources and monitors following the port protocol (solve(physics, omega), warnings)."""
-        return [port for port in (*self.sources, *self.monitors) if hasattr(port, 'solve')]
+        """Sources and monitors following the port protocol (solve(physics, omega), warnings); a port sweep's monitors
+        come first (its sources launch the modes they follow)."""
+        ports = [port for port in (*self.sources, *self.monitors) if hasattr(port, 'solve')]
+        if self.port_sweep is None:
+            return ports
+        swept = self.port_sweep.port_sources   # all of them: `sources` holds the one last solved
+        return [port for port in ports if port not in swept] + swept
 
     def _solve_port_modes(self):
         """Re-solve the port modes at omega unless they are current (finalize already solved them)."""
@@ -803,9 +811,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         """Solve at self.omega: reassemble and refactorise only when the system changed, sum the source currents,
         refresh the solution, q_abs and the state arrays, then record every monitor (unless record_monitors is False:
         an iterate of the nonlinear physics; n_solves counts it anyway, q_abs / state arrays wait for their first read:
-        _refresh_pending_state)."""
+        _refresh_pending_state). With a port_sweep: one such solve per port on the one factor."""
         solve_start = time.perf_counter()
-        xp = self.xp
         # the last gradient belongs to the previous solve (its key holds n_solves): freed before the factorisation
         self._sensitivity = None
         system = self._refresh_system(check_driven_size=True)
@@ -816,7 +823,17 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         # the wavelengths it solves skip the factorisation (memory_estimates books that rhs with the refactorisation)
         if self._reduced_sweep is None:
             self._prepare_driven_factor()
+        if self.port_sweep is None:
+            self._solve_excitation(system, record_monitors)
+        elif record_monitors:
+            self.port_sweep.solve_ports(system)
+        else:
+            raise ValueError('FDFDPhysics: a port sweep needs recorded solves (a nonlinear iterate drives no ports)')
+        self.last_solve_seconds = time.perf_counter() - solve_start
 
+    def _solve_excitation(self, system, record_monitors):
+        """The part of _solve after the factor: right-hand side of the current sources, solution, state, records."""
+        xp = self.xp
         rhs = xp.zeros(self._field_re.shape, dtype=xp.complex128)
         for source in self.sources:
             source.add_to_rhs(rhs, self, system)
@@ -841,7 +858,6 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         if record_monitors:
             self.record_monitors()
             self._note_power_balance(system, balance_skip, source_power)
-        self.last_solve_seconds = time.perf_counter() - solve_start
 
     def _note_power_balance(self, system, skip_reason, source_power):
         """Keep the worst em_power_balance record of the driven solves (conservation_records), or the first skip."""

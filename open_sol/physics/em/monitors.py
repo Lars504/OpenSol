@@ -391,6 +391,10 @@ class _LineSpectra:
             kernel(grid, block, arguments)
         return launch
 
+    def reset(self) -> None:
+        """Zero the spectra in place (the launches hold the buffer)."""
+        self._buffer.fill(0)
+
     def _line_dft_launch(self, fields):
         """(grid, block, leading arguments up to omega) of line_dft over the real set and fields.imag (if any), built
         once per fields object (the field arrays live in place: their pointers stay valid)."""
@@ -796,6 +800,12 @@ class DFTMonitor:
     def flush(self) -> None:
         """Add the batched samples into the spectra (every spectrum read does it first)."""
         self._batch.flush()
+
+    def reset(self) -> None:
+        """Zero the spectra in place and drop the batched samples (the launches hold the arrays)."""
+        self._batch.pending = 0
+        for spectrum in self._spectra.values():
+            spectrum.fill(0)
 
     def _spectrum(self, component):
         spectra = self.__dict__.get('_spectra', {})

@@ -130,6 +130,7 @@ class EMPhysics(PhysicsSolver):
 
         self.sources = []
         self.monitors = []
+        self.port_sweep = None   # port_sweep2d.PulsedPortSweep2D of an sparameters feature (its sources join `sources`)
         # Calibrated sources store their injection from cb / db / eps / mu_r (sheets: the complex eps(omega0) and mu
         # of their line cells, dispersive_regions included); the Python-bool dirty flag defers the recalibration to
         # the next step (or finalize) without device syncs. Mode ports join through ModePortSetup (modes solved by the
@@ -170,6 +171,29 @@ class EMPhysics(PhysicsSolver):
     def select_harmonic_frequency(self, index):
         """Renderer harmonic fields show study frequency `index` (after the pulse is normalised)."""
         self.harmonic.select(index)
+
+    # --- port_sweep study (model.study_port_sweep.PortSweepSolver): one pulse per port of port_sweep2d ---
+
+    def _swept_ports(self):
+        if self.port_sweep is None:
+            raise ValueError(f"em_fdtd_{self.polarization}: a port_sweep study needs an enabled 'sparameters' feature "
+                             'naming the ports')
+        return self.port_sweep
+
+    def begin_port_sweep(self):
+        return self._swept_ports().begin()
+
+    def start_port_excitation(self, index):
+        self._swept_ports().start(index)
+
+    def port_field_energy(self):
+        return self._swept_ports().field_energy()
+
+    def finish_port_excitation(self, index, record):
+        self._swept_ports().finish(index, record)
+
+    def end_port_sweep(self):
+        return self._swept_ports().end()
 
     @property
     def permittivity_arrays(self) -> tuple:
@@ -230,8 +254,11 @@ class EMPhysics(PhysicsSolver):
     def finalize(self) -> None:
         """Rebuild E/H coefficients from the final materials, check Courant stability, calibrate the sources now (mode
         ports solve their modes once), set the DFT sample interval before the first step; finalize_warnings = the mode
-        ports' solve and placement warnings plus non-vacuum TFSF box edges."""
+        ports' solve and placement warnings plus non-vacuum TFSF box edges. A port sweep's sources join `sources`
+        first."""
         self.finalize_warnings = []
+        if self.port_sweep is not None:
+            self.port_sweep.bind()
         if self._conformal_tests and self.conformal_pec is None:
             self._apply_conformal_pec()
         self.engine.finalize()

@@ -607,7 +607,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   protocol, not a coupling: study-time drives, extension modules), registered coupling types, couplings across meshes,
   additive source slots (`slot_sum`).
 - `open_sol/physics/em/`: type catalogue, imports, FDTD and shared EM (engines, sources, boundaries, Bloch, TFSF,
-  monitors, slab modes, mode ports), nonlinear / gain and phase-change media, harmonic FDTD, FDFD (ports,
+  monitors, slab modes, mode ports, port sweeps), nonlinear / gain and phase-change media, harmonic FDTD, FDFD (ports,
   eigenfrequency, adjoint, design regions, conducting sheets, focused beams), cross-section modes, em_modes waveguide
   outputs (dispersion, roughness loss, fibre coupling), conical k_z, em_modes, body of revolution (FDFD, FDTD, focused beams), spherical multipoles, the triangle paths and decisions,
   subpixel smoothing, definitions and self-tests, effective index, quantum features (loss budget and stored photons,

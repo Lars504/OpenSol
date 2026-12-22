@@ -533,6 +533,12 @@ class FDTDEngine2D_Hz(_YeeEngine2DBase):
                                    'faces': faces})
         self._add_pole_cells(cell_mask)
 
+    def _pole_state_arrays(self) -> list:
+        arrays = [array for drude in self.drude_poles for face in drude['faces'] for array in face['j']]
+        arrays += [array for lorentz in self.lorentz_poles for face in lorentz['faces'] for key in ('p', 'dp')
+                   for array in face[key]]
+        return arrays + [total for total in (self._pole_power_x, self._pole_power_y) if total is not None]
+
     def add_pec_mask(self, mask, keep=None):
         """Perfect electric conductor on the run-backend bool (nx, ny) cell `mask`: every E face touching it is pinned to 0;
         keep = (keep_x, keep_y) (nx, ny) face keep masks instead, 0 = PEC face (conformal PEC: only the faces wholly
