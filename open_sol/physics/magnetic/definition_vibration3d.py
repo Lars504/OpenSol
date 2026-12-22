@@ -10,12 +10,14 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.harmonic_probe import harmonic_probe_result
-from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
+from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, DISCRETIZATION_SETTING, element_order,
-                                         enabled_feature_entities, face_conflicts, linear_solver_cudss,
-                                         mirror_feature_issues, validate_points_inside)
+                                         enabled_feature_entities, evaluates_to, face_conflicts, linear_solver_cudss,
+                                         merged_materials, mirror_feature_issues, validate_points_inside)
+from ...model.definition_infinite import infinite_elements_feature_type
+from ...model.geometry import material_paint_order, material_selections
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue,
                              Param, PhysicsType, feature_path)
 from ...solvers.arpack_shift_invert import LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size
@@ -32,6 +34,8 @@ from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_vibration import (_MATERIAL_PROPERTIES as _MATERIAL_PROPERTIES_2D, _PHASE_PARAM,
                                    _SETTINGS as _SETTINGS_2D, COIL_DRIVE_PARAMS, _coil_result, _small_signal_params,
                                    ignored_curve_issues, open_coil_issues)
+from .infinite_elements import (_CENTRE_NOTE, _MIRROR_REASON, _NEDELEC_DOFS_PER_ELEMENT, _entities, _external_field,
+                                _nedelec_issues, has_infinite_elements)
 from .materials import SATURATION_ARRAY
 from .vibration_common import MAGNETOSTRICTION_ARRAYS
 from .vibration_fields3d import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_UNITS, TYPE_NAME
@@ -118,6 +122,95 @@ def _validate_external_field(vctx, physics_spec, feature_spec, values):
         issues += [issue for issue in validate_external_field_3d(vctx, physics_spec, feature_spec, field)
                    if issue not in issues]
     return issues
+
+
+# ---- infinite elements ----
+_INFINITE_DESCRIPTION = (
+    'Infinite-element domain (3D edge elements): the selected domain objects form a layer around the modelled '
+    "region (a frame of boxes for 'cartesian', a spherical or cylindrical shell for the others, e.g. a difference "
+    'of two spheres) whose coordinates are stretched onto the unbounded exterior, so the magnetic field around the '
+    'solid and its coils is that of open space without a large air box. Map: depth s into the layer from its inner '
+    'surface -> s P / (P - s), P = pole_distance (0 = the layer thickness: the outer surface at infinity, the '
+    "default; a larger P puts it at the finite distance w P / (P - w)). 'cartesian' stretches each axis beyond the "
+    "inner box (faces without a layer, e.g. mirror planes, are not stretched); 'cylindrical' radially about the "
+    "line through the centre along `axis` plus the end caps; 'spherical' radially about the centre. The inner "
+    'surface of a radial layer must be a sphere / cylinder about the centre (else refused at build, overridable by '
+    "model_check); three elements across the layer or more. In the layer A is the covariant pullback F^T A' (F = "
+    "dx'/dx), B' = F curl A / det F, dV' = det F dV, at a rule 2 degrees higher; the tangential A of the outer "
+    'surface is held at 0 and the elements beyond it leave the solve. The layer joins the coupled system, so the '
+    'bias, the small-signal response at every frequency (no displacement current: the exterior is static), the '
+    'impedances and the eigenfrequencies all see the open space. It is source-free, non-conducting linear air '
+    'without a solid: mu_dc = 1 (up to 1e-3 off it a warning; further off refused, overridable by model_check '
+    'without an applied field), no youngs_modulus, no sigma_dc, no coil (winding or its opening), no '
+    'magnetic_field face; window faces on its outer surface stay magnetic insulation. With external_field the '
+    'field is applied at infinity, bias and small signal: the unknown is the total A in the modelled region and '
+    'the reduced one (total minus A0 = B x (r - c) / 2, c = the layer centre) in the layer; insulation faces the '
+    'layer does not reach hold A0, a natural face of the layer must be crossed normally by the field (build error) '
+    'and the centre lies on every mirror plane. bias_energy includes the exterior (with external_field the energy '
+    'of the reduced field there). B in the layer reads curl A of the drawn coordinates (equal to the field at the '
+    'inner surface, not the physical field deeper in; with external_field the reduced one), H reads 0; a B probe '
+    'there warns. One per physics.')
+_LAYER_FORBIDDEN = ('youngs_modulus', *(param.name for param in MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES))
+
+
+def _infinite_issues(vctx, physics_spec, feature_spec, values, path) -> list:
+    """The edge-element rules (coils sharing objects with the layer) and a solid or conducting material painting a layer
+    object (errors: the build refuses them); warnings: a magnetic_field face, and beside an external field a perfect
+    magnetic conductor face it runs along, which the build refuses where the layer reaches them."""
+    issues = _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=('vibration_coil',))
+    layer = _entities(vctx.spec, feature_spec.selection) - {'all'}
+    selections = material_selections(vctx.spec)
+    painted = {}   # layer object -> index of the material selected last for it
+    for index in material_paint_order(selections):
+        for name in layer if 'all' in selections[index] else layer & set(selections[index]):
+            painted[name] = index
+    materials = merged_materials(vctx)
+    for index in sorted(set(painted.values())):
+        material, properties, _ = materials[index]
+        found = [name for name in _LAYER_FORBIDDEN if evaluates_to((properties or {}).get(name), vctx.parameters,
+                                                                   lambda value: value != 0.0)]
+        if found:
+            names = ', '.join(sorted(name for name, winner in painted.items() if winner == index))
+            issues.append(Issue('error', path, f"material '{material.name}' ({', '.join(found)}) fills {names} of the "
+                                               'infinite-element layer, which must be air (no solid, no conductor): '
+                                               'give those objects an air material and keep the solid inside'))
+    external = vctx.registry.physics_type(physics_spec.type).feature_type('external_field').params
+    applied = [vctx.values(external, feature.params) or {}   # None: reported by the parameter checks
+               for feature in physics_spec.features if feature.enabled and feature.type == 'external_field']
+    for feature, faces in enabled_feature_entities(vctx, physics_spec, {'magnetic_field',
+                                                                        'perfect_magnetic_conductor'}):
+        if feature.type == 'magnetic_field':
+            text = 'its load is not built on the stretched layer'
+        else:
+            along = {face for face in FACES_3D if face in faces for field in applied for axis in _AXES
+                     if axis != face[0] and (field.get(f'B_{axis}') or field.get(f'B_{axis}_bias'))}
+            if not along:
+                continue
+            text = f"the external field runs along {', '.join(sorted(along))}"
+        issues.append(Issue('warning', path, f"{feature.type} '{feature.name}': {text}, so the build refuses the model "
+                                             'if the infinite-element layer reaches that face (the drawn shell ends '
+                                             'on it); keep the face clear of the layer or make it magnetic '
+                                             'insulation'))
+    return issues
+
+
+def _infinite_memory(values, n_selected_cells, mesh):
+    """Host bool masks of the layer, its inner region and outside (per element) and, an upper figure, the vectors of an
+    external field applied at infinity: bias lift and layer force (float64), small-signal lift (complex128) per Nedelec
+    dof. The layer's blocks are chunks of the assembly (24 rule points x 20 dofs: below a solid chunk)."""
+    elements = int(getattr(mesh, 'n_elements', 0))
+    return MemoryEstimate.from_items(host_items=(
+        ('infinite-element masks (host bool)', 3 * BOOL_BYTES * elements),
+        ('infinite-element applied-field lifts and layer force (host)',
+         (2 * FLOAT64_BYTES + COMPLEX128_BYTES) * _NEDELEC_DOFS_PER_ELEMENT * elements)))
+
+
+_INFINITE_ELEMENTS = infinite_elements_feature_type(
+    three_d=True,
+    summary='Turns the selected outer layer of the model into open space reaching to infinity, so the magnetic field '
+            'around the vibrating part and its coils spreads out freely and little air has to be drawn.',
+    description=_INFINITE_DESCRIPTION, centre_note=_CENTRE_NOTE, mirror_reason=_MIRROR_REASON,
+    centred_on_mirrors=_external_field, validate=_infinite_issues, memory_estimate=_infinite_memory)
 
 
 def _apply_fixed(ctx, solver, feature_spec, values, selection):
@@ -221,8 +314,10 @@ _FEATURES = (
                 description="Uniform applied flux density, bias and small signal, selection 'all' only, one per "
                             'physics: every insulation face holds n x A0, A0 = B x (r - c) / 2, c the window centre. '
                             'Beside mirror planes both parts must fit each plane: normal to a symmetry plane, along an '
-                            'antisymmetry plane.',
+                            'antisymmetry plane. Beside infinite_elements the field is applied at infinity instead (c '
+                            'the layer centre), so the solid distorts it as in open space.',
                 apply=_apply_external_field, validate=_validate_external_field, grids=_GRIDS),
+    _INFINITE_ELEMENTS,
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary',
                 summary='Holds the solid in place (u = 0).',
                 description='u = 0 on the selected outer or object faces, bias and small signal.',
@@ -408,10 +503,13 @@ def _time_estimate(settings_values, mesh, context):
     points = 14 if order == 2 else 4
     # K = S^T (C S) over 9 strain / flux rows per rule point: about local x 9 x points x local reads per element
     stream = local * local * 9 * points * FLOAT64_BYTES * int(mesh.n_elements)
+    # (an infinite-element layer's elements, 20 x 20 x 3 x 24, stay below that figure)
     assembly = te.TimeEstimate((te.TimeItem(
         'magnetostrictive_vibration_3d: element assembly of the bias iterations', 'solve', _NEWTON_GUESS + 1.0,
         'guess', (te.HostStream(stream), te.PythonCalls(100 * np.ceil(int(mesh.n_elements) / _CHUNK_ELEMENTS)))),),
-        not_estimated=('element fields and law means of the shown state',))
+        not_estimated=('element fields and law means of the shown state',) + (
+            ('coordinate map of the infinite-element layer at its rule points (every assembly pass)',)
+            if has_infinite_elements(context.physics_spec) else ()))
     on_host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
     linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns,
                                  value_bytes=FLOAT64_BYTES if eigen else COMPLEX128_BYTES, dimensions=3,
@@ -444,9 +542,10 @@ MAGNETOSTRICTIVE_VIBRATION_3D = PhysicsType(
                 'and every coil open, also a voltage-driven one (run a frequency_response for damped or closed-coil '
                 'resonances). With mirror planes only the modes that mirror there (u_n = 0) are found; every axis '
                 'needs a hold. Shown modes have peak |u| = 1 m. Outer faces are magnetic insulation unless a feature '
-                f'sets them. Only in the 2D type ({_TYPE_2D}): two-tone mixing. Not here either: infinite elements, a '
-                'boundary element exterior, periodic or sector conditions, solid conductors, geometric nonlinearity, '
-                'Maxwell stress in air, magnetic hysteresis.',
+                'sets them; an infinite_elements layer makes them open space (bias, response and modes). Only in the '
+                f'2D type ({_TYPE_2D}): two-tone mixing. Not here either: a boundary element exterior, periodic or '
+                'sector conditions, solid conductors, geometric nonlinearity, Maxwell stress in air, magnetic '
+                'hysteresis.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

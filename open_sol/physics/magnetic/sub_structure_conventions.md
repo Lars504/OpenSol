@@ -1499,10 +1499,20 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the gauge term alone) at infinity; any mass term on A would turn them into spurious modes near 0. Mirror planes give
   the modes with u_n = 0 there only. Every connected solid part must be held against all six rigid motions
   (`_check_eigen_model`).
-- Not built: two_tone_mixing (2D type), infinite elements, bem_exterior, periodic conditions, solid conductors
+- Infinite elements (`set_infinite_elements`, FeatureType in `definition_vibration3d.py`): `VibrationSystem3D` builds
+  the layer's blocks in the mapped exterior itself (curl, vectors and weights: `_layer_block`), so the law, gauge,
+  residual, tangent, harmonic parts and energy take them unchanged; `NedelecMagnetics3D._mapped` / `_layer_matrices` are
+  not used, and a new pass over `system.elements` goes through `_blocks`, never `element_chunks_3d` alone (only
+  `flux_norm`, a Newton step size, does). External field: the AC 3D reduction with a bias lift (`_lift_bias`) and a
+  small-signal one (`_lift_ac`); modes and the static shown state have no lift, so a new reader of B in the layer picks
+  the lift of its state (`_flux_at`, `element_means(x, lift)`). `bias_energy` counts the reduced field in the layer
+  (`_layer_force`). A solid in or beyond the layer always raises.
+- Not built: two_tone_mixing (2D type), bem_exterior, periodic conditions, solid conductors
   (validation: unknown feature type or study); curved elements (refused at build).
 - Self-tests: the 2D rod turned along z, driven and its modes (`selftests_vibration` theory), 48 quadratic tetrahedra;
   the constant-H run has no insulation face, so the gauge term alone fixes A there.
+  `magnetic_vibration_3d_infinite_elements`: the layer against magnetic_fields_ac_3d on one mesh (the same discrete
+  magnetic system, so 1e-6; it needs both types to keep one rule, map and gauge).
 
 ## Infinite elements (`infinite_elements.py` feature, `fem/infinite_elements.py` map)
 - `infinite_elements.py` holds the magnetic texts, the external-field centring rule (every layer kind centred on the

@@ -13,6 +13,10 @@ FixedPatternCsr, restricted to the free unknowns. Host numpy / scipy."""
 # A. The energy leaves it out.
 # Elements without stiffness (E = 0) carry A only: their local blocks have no u rows (6 / 20 wide against 18 / 50).
 # Element data are computed per chunk and not kept: strain operator and tangents of a P2 element take ~50 KB.
+# Infinite-element layer (set_layer; map and pullback: fem.infinite_elements): its blocks hold the operators of the
+# mapped exterior itself, B' = F curl A / det F, A' = F^-T A, dV' = det F dV at a rule 2 degrees higher, so the law, the
+# residual, the tangents, the gauge and the energy need no special case. Only the displayed element means are those of
+# the drawn coordinates (curl A, H 0), as in the other edge-element types. The layer is linear air without a solid.
 from dataclasses import dataclass
 
 import numpy as np
@@ -23,6 +27,8 @@ from ...fem.elasticity3d import strain_operator_3d, vector_dofs_3d
 from ...fem.elements3d import lagrange_basis_3d, nedelec_basis_3d, piola_curls_3d, piola_vectors_3d
 from ...fem.fixed_pattern import FixedPatternCsr, scatter_add
 from ...fem.quadrature3d import tetrahedron_rule
+from ...fem.sampling3d import nedelec_at_reference
+from .lorentz3d import rule_positions
 from .vibration_system import VOIGT, MagnetoelasticFields, PointStates, tangent_blocks
 
 
@@ -30,7 +36,8 @@ from .vibration_system import VOIGT, MagnetoelasticFields, PointStates, tangent_
 class VibrationBlock3D:
     """One element chunk at the rule: mesh elements (m,), system indices local (m, n) (u of a solid chunk interleaved,
     then A), n_vector its u columns (0: no solid), weights w |det J| (m, q), |det J| (m,), strain operator (m, q, 6,
-    n_vector) or None, curl operator (m, q, 3, b) and vector basis (m, q, b, 3) of A."""
+    n_vector) or None, curl operator (m, q, 3, b) and vector basis (m, q, b, 3) of A (infinite-element layer: weights,
+    curls and vectors of the mapped exterior)."""
     elements: np.ndarray
     local: np.ndarray
     n_vector: int
@@ -61,19 +68,33 @@ class VibrationSystem3D(MagnetoelasticFields):
         self.law_index = None
         self.gauge = 0.0
         self.pattern = None
-        self._groups_of_elements = ()     # ((solid, elements), ...)
+        self._groups_of_elements = ()     # ((solid, layer, elements), ...)
+        self.layer = None                 # fem.infinite_elements.InfiniteElementMap of set_layer
+
+    def set_layer(self, mapping, elements) -> None:
+        """Take an infinite-element layer (InfiniteElementMap) and the window `elements` left in the solve (those beyond
+        the layer drop out); set_layout must follow."""
+        self.layer = mapping
+        self.elements = np.asarray(elements, dtype=np.int64)
+        self._layer_rule = tetrahedron_rule(mapping.quadrature_degree(2 * self.order))
+        self._layer_vectors, self._layer_curls = nedelec_basis_3d(self.order, self._layer_rule.points)
+        self.pattern = None
 
     def set_layout(self, solid, free, gauge) -> None:
         """Fix the solid elements (bool per mesh element: those with u), the free unknowns (bool (n_unknowns,)) and the
         gauge coefficient [1 / (H/m m^2)]; builds the CSR pattern of both element kinds and its free restriction."""
         solid = np.asarray(solid, dtype=bool)
         inside = solid[self.elements]
-        self._groups_of_elements = tuple((kind, elements) for kind, elements in (
-            (True, self.elements[inside]), (False, self.elements[~inside])) if elements.size)
+        mapped = np.zeros_like(inside) if self.layer is None else self.layer.layer[self.elements]
+        if (inside & mapped).any():
+            raise ValueError(f'{self.label}: solid elements in the infinite-element layer')
+        self._groups_of_elements = tuple((kind, layer, elements) for kind, layer, elements in (
+            (True, False, self.elements[inside]), (False, False, self.elements[~inside & ~mapped]),
+            (False, True, self.elements[mapped])) if elements.size)
         self.gauge = float(gauge)
         self.pattern = None   # the old one goes before the new one is built
         self.pattern = FixedPatternCsr(self.n_unknowns, [self._local(kind, elements)
-                                                         for kind, elements in self._groups_of_elements],
+                                                         for kind, _, elements in self._groups_of_elements],
                                        free=free, slots=False)
 
     def _local(self, solid, elements) -> np.ndarray:
@@ -85,8 +106,11 @@ class VibrationSystem3D(MagnetoelasticFields):
 
     # ---- point states ----
     def _blocks(self):
-        for solid, elements in self._groups_of_elements:
+        for solid, layer, elements in self._groups_of_elements:
             for chunk, geometry in element_chunks_3d(self.mesh, elements):
+                if layer:
+                    yield self._layer_block(chunk, geometry)
+                    continue
                 determinant = np.abs(geometry.determinant)
                 local = self._local(solid, chunk)
                 strain = strain_operator_3d(piola_vectors_3d(self._gradients, geometry)) if solid else None
@@ -96,22 +120,71 @@ class VibrationSystem3D(MagnetoelasticFields):
                     np.ascontiguousarray(piola_curls_3d(self._curls, geometry).swapaxes(2, 3)),
                     piola_vectors_3d(self._vectors, geometry))
 
+    def _layer_block(self, chunk, geometry) -> VibrationBlock3D:
+        """Block of infinite-element layer elements in the mapped exterior (module notes)."""
+        rule = self._layer_rule
+        determinant = np.abs(geometry.determinant)
+        _, forward, inverse, stretch = self.layer.jacobian(rule_positions(self.mesh, chunk, rule.points))
+        curls = np.einsum('mqcd,mqbd->mqcb', forward, piola_curls_3d(self._layer_curls, geometry))
+        curls /= stretch[:, :, None, None]
+        return VibrationBlock3D(chunk, self._local(False, chunk), 0, determinant[:, None] * rule.weights * stretch,
+                                determinant, None, curls,
+                                np.einsum('mqdc,mqbd->mqbc', inverse, piola_vectors_3d(self._layer_vectors, geometry)))
+
+    def _state(self, block, x) -> PointStates:
+        m, q = block.weights.shape
+        values = x[block.local]
+        u, a = values[:, :block.n_vector], values[:, block.n_vector:]
+        if block.strain is None:
+            eps = np.zeros((m, q, VOIGT), dtype=x.dtype)
+        else:
+            eps = np.einsum('mqki,mi->mqk', block.strain, u)
+        return PointStates(eps, np.einsum('mqci,mi->mqc', block.curl, a), np.einsum('mqic,mi->mqc', block.vectors, a))
+
     def block_states(self, x):
         """Iterable of (VibrationBlock3D, PointStates) of a system vector x (real or complex), one chunk at a time."""
         x = np.asarray(x)
         for block in self._blocks():
-            m, q = block.weights.shape
-            values = x[block.local]
-            u, a = values[:, :block.n_vector], values[:, block.n_vector:]
-            if block.strain is None:
-                eps = np.zeros((m, q, VOIGT), dtype=x.dtype)
-            else:
-                eps = np.einsum('mqki,mi->mqk', block.strain, u)
-            yield block, PointStates(eps, np.einsum('mqci,mi->mqc', block.curl, a),
-                                     np.einsum('mqic,mi->mqc', block.vectors, a))
+            yield block, self._state(block, x)
+
+    def layer_force(self, potential) -> tuple:
+        """(int curl'W . H', gauge int W . A') (n_potential,) each over the infinite-element layer alone, of real
+        Nedelec coefficients `potential` (n_potential,): its linear curl and gauge operators times `potential`."""
+        x = np.concatenate([np.zeros(self.n_vector), potential])
+        curl_part, gauge_part = np.zeros(self.n_potential), np.zeros(self.n_potential)
+        for chunk, geometry in element_chunks_3d(self.mesh, np.flatnonzero(self.layer.layer)):
+            block = self._layer_block(chunk, geometry)
+            state = self._state(block, x)
+            _, field = self._law_values(block, state, False)
+            local = self.nedelec.element_dofs[chunk]
+            scatter_add(curl_part, local, np.einsum('mq,mqci,mqc->mi', block.weights, block.curl, field))
+            scatter_add(gauge_part, local,
+                        self.gauge * np.einsum('mq,mqic,mqc->mi', block.weights, block.vectors, state.A))
+        return curl_part, gauge_part
+
+    # ---- element means (displays): the layer in the drawn coordinates ----
+    def element_means(self, x, lift=None) -> tuple:
+        """MagnetoelasticFields.element_means; in the infinite-element layer B is curl A of the drawn coordinates at the
+        centroid, of A - lift beside an external field (lift: (n_potential,) or None)."""
+        eps, flux = super().element_means(x)
+        if self.layer is not None:
+            elements = np.flatnonzero(self.layer.layer)
+            potential = np.asarray(x)[self.n_vector:]
+            _, flux[elements] = nedelec_at_reference(
+                self.nedelec, potential if lift is None else potential - lift, elements,
+                np.full((elements.size, 3), 0.25))
+        return eps, flux
+
+    def element_law_means(self, x) -> tuple:
+        """MagnetoelasticFields.element_law_means; H reads 0 in the infinite-element layer."""
+        sigma, field = super().element_law_means(x)
+        if self.layer is not None:
+            field[self.layer.layer] = 0.0
+        return sigma, field
 
     def flux_norm(self, potential) -> float:
-        """sqrt(int |curl A|^2 dV) of Nedelec coefficients (n_potential,): the size of A free of its gauge part."""
+        """sqrt(int |curl A|^2 dV) of Nedelec coefficients (n_potential,) in the drawn coordinates: the size of A free
+        of its gauge part."""
         total = 0.0
         for chunk, geometry in element_chunks_3d(self.mesh, self.elements):
             curls = piola_curls_3d(self._curls, geometry)
