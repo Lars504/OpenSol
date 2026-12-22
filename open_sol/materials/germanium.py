@@ -21,7 +21,10 @@ GERMANIUM_4UM = Material(
     mechanical=dict(youngs_modulus=1.32e11, poisson_ratio=0.21),
     # drift_diffusion: n_i at 300 K, low-doping mobilities, radiative B (Ioffe; lifetimes are device-specific: unset)
     electrical=dict(eps_dc=16.2, n_intrinsic=2.0e19, mobility_n=0.39, mobility_p=0.19,
-                    radiative_recombination=6.4e-20),
+                    radiative_recombination=6.4e-20, band_gap=0.661, dos_conduction=1.0e25, dos_valence=5.0e24,
+                    # temperature_laws: Varshni gap (Thurmond, J. Electrochem. Soc. 122, 1133 (1975)), lattice-mobility
+                    # exponents at low doping (Morin, Phys. Rev. 93, 62 (1954))
+                    varshni_a=4.774e-4, varshni_b=235.0, mobility_n_exponent=1.66, mobility_p_exponent=2.33),
     description='Undoped crystalline germanium for mid-infrared optics, optical data at 4 um (n = 4.025), NOT at '
                 '1.55 um: germanium absorbs strongly at 1.55 um (direct gap about 0.8 eV); library germanium holds '
                 'the absorbing near-IR data (0.81-2.48 um) and the band data of heterojunctions. eps_r from the '
@@ -52,8 +55,8 @@ GERMANIUM = Material(
     mechanical=dict(GERMANIUM_4UM.mechanical),
     # drift_diffusion: Ioffe semiconductor database, 300 K (sqrt(N_c N_v) exp(-E_g / 2 kT) = 1.98e19, consistent with
     # n_i), P donors, B acceptors; lifetimes are device-specific: unset
-    electrical=dict(GERMANIUM_4UM.electrical, dos_conduction=1.0e25, dos_valence=5.0e24, electron_affinity=4.0,
-                    band_gap=0.661, donor_ionization_energy=0.013, acceptor_ionization_energy=0.011),
+    electrical=dict(GERMANIUM_4UM.electrical, electron_affinity=4.0, donor_ionization_energy=0.013,
+                    acceptor_ionization_energy=0.011),
     description='Undoped bulk crystalline germanium in the near infrared, the absorber of 1.3-1.55 um photodiodes: '
                 'eps_r and sigma_e at 1.55 um from its n, k table (Nunley et al. 2016, ellipsometry, 300 K, 0.81-2.48 '
                 'um; alpha = 2042 1/cm at 1.55 um, about 8300 1/cm at 1.31 um). UNSTRAINED: the direct edge (0.80 eV) '

@@ -37,6 +37,9 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   vacuum-level values: a junction across families has Anderson-rule offsets, a rough estimate only.
 - drift_diffusion reads Auger coefficients, saturation velocities and doping-mobility parameters from features, not
   from materials: an entry states them in its description. Lifetimes stay unset (device-specific).
+- Temperature-law coefficients (`varshni_a` / `_b`, `mobility_n_exponent` / `_p_exponent`; drift_diffusion
+  temperature_laws) sit in the electrical dict of Si, Ge, GaAs and InP. The InGaAs(P) entries have none (no source
+  found): the run refuses them until the user sets all four; never fill them with another alloy's.
 - Uniaxial entries (optic axis along z: `*_z_cut`, eps_r = n_o^2, eps_zz = n_e^2) carry no nk_table: nk_fit drops the
   whole library optical dict, eps_zz included, so a table would silently make them isotropic.
 - A thermal dict always holds k, rho and cp_ together (or there is none): a material without k does not conduct in

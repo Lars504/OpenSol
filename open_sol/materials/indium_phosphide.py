@@ -26,7 +26,10 @@ INDIUM_PHOSPHIDE = Material(
     electrical=dict(eps_dc=12.5, n_intrinsic=1.3e13, mobility_n=0.54, mobility_p=0.02,
                     radiative_recombination=1.2e-16, dos_conduction=5.7e23, dos_valence=1.1e25,
                     electron_affinity=INDIUM_PHOSPHIDE_AFFINITY, band_gap=INDIUM_PHOSPHIDE_GAP,
-                    donor_ionization_energy=0.0057, acceptor_ionization_energy=0.035),
+                    donor_ionization_energy=0.0057, acceptor_ionization_energy=0.035,
+                    # temperature_laws: Varshni gap (Vurgaftman et al., J. Appl. Phys. 89, 5815 (2001)); lattice-
+                    # mobility exponents as tabulated in V. Palankovski, thesis, TU Wien (2000), not checked further
+                    varshni_a=3.63e-4, varshni_b=162.0, mobility_n_exponent=1.9, mobility_p_exponent=1.2),
     description='Undoped indium phosphide at 1.55 um, lossless (transparent below the 1.34 eV gap, i.e. above about '
                 '0.92 um). eps_r from the Pettit and Turner 1965 Sellmeier formula (room temperature, 0.95-10 um); '
                 'its table (formula values, k = 0) serves an nk_fit entry and refuses fit ranges below 0.95 um, where '

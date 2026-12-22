@@ -22,7 +22,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINE
                                          static_permittivity_param)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
-                              Param, PhysicsType, resolve_values, solver_backend)
+                              Param, PhysicsType, coupling_writes, resolve_values, solver_backend)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
                                          index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
                                          solve_peak_bytes, time_item_labels)
@@ -46,11 +46,14 @@ from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEAT
                                    transient_method_step, validate_waveform, waveform_params)
 from .drift_diffusion import COMPONENTS
 from .renderer import SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS
-from .selftests import PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, silicon_pn_photodiode_spec
-from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, OPTIONAL_SEMICONDUCTOR_SCHEMA,
-                     SEMICONDUCTOR_PROPERTY_ARRAYS, SEMICONDUCTOR_SCHEMA, DriftDiffusionPhysics, linear_size_issue)
+from .selftests import (PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, SELF_HEATING_DESCRIPTION,
+                        SELF_HEATING_LABEL, SELF_HEATING_SUMMARY, self_heating_diode_spec, silicon_pn_photodiode_spec)
+from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, LATTICE_TEMPERATURE_SLOT,
+                     OPTIONAL_SEMICONDUCTOR_SCHEMA, SEMICONDUCTOR_PROPERTY_ARRAYS, SEMICONDUCTOR_SCHEMA,
+                     THERMAL_SCALARS, DriftDiffusionPhysics, linear_size_issue)
 from .solver_fem import FEMDriftDiffusionPhysics, fem_linear_size_issue
 from .solver_tet import TetDriftDiffusionPhysics, tet_linear_size_issue
+from .thermal_models import MOBILITY_EXPONENT_ARRAYS, TEMPERATURE_LAW_REQUIRED
 
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'
 _HELD_FEATURES = frozenset({'ohmic_contact', 'gate', SCHOTTKY_FEATURE_TYPE})
@@ -70,14 +73,28 @@ _SETTINGS = (
         'Contact currents and gate charges are those of the whole ring, in amperes and coulombs.',
         axis_text='no radial current or D flux'),
     Param('temperature', 'float', 300.0, label='Temperature', unit='K', min=0.0, min_exclusive=True,
-          help='Lattice temperature: thermal voltage V_T = k_B T / q (25.85 mV at 300 K) of D = mu V_T and the '
-               'Boltzmann statistics. n_intrinsic is NOT rescaled (make it depend on heat_T yourself). 300 K is the '
-               'temperature of the library semiconductor data, not heat T0 (293.15 K): with a heat physics use one '
-               'parameter for both if they should agree.',
+          help='Uniform lattice temperature: thermal voltage V_T = k_B T / q (25.85 mV at 300 K) of D = mu V_T and the '
+               'Boltzmann statistics. The material values (n_intrinsic, mobilities, densities of states, band gap) are '
+               'rescaled from 300 K only with temperature_laws. A heat_semiconductor_temperature coupling replaces it '
+               'by the local heat T (absolute kelvin); it then only sets the scaling and the first solve. Without the '
+               'coupling: heat T0 is 293.15 K by default, use one parameter for both if they should agree.',
           tip='Temperature of the semiconductor; 300 K is room temperature and the temperature of the library '
               'semiconductor data.\n\n'
-              'The intrinsic carrier density of the material does not follow it automatically. The heat physics '
-              'starts from 293.15 K by default: use one parameter for both when they should agree.'),
+              "The material properties follow it only with 'Temperature laws' on. A temperature coupling from a heat "
+              'physics replaces it by the computed temperature.'),
+    Param('temperature_laws', 'bool', False, label='Temperature laws',
+          help='Scale the material values, given at 300 K, to the lattice temperature T (setting temperature, or the '
+               'local coupled one): Varshni gap E_g(T) = band_gap - a T^2 / (T + b) + a 300^2 / (300 + b) (varshni_a, '
+               'varshni_b), N_c, N_v x (T / 300)^1.5, n_i(T) = n_intrinsic (T / 300)^1.5 exp(E_g(300) / 2 k 300 - '
+               'E_g(T) / 2 k T), mobility_n / _p x (T / 300)^-alpha (mobility_n_exponent, mobility_p_exponent; also '
+               'the 300 K caughey_thomas doping mobility; arora and masetti have their own). band_edges: half of the '
+               'gap shift to each band edge, chi(T) = chi + (E_g(300) - E_g(T)) / 2; intrinsic_density: about the '
+               'intrinsic level. Every semiconductor material must set band_gap and the four coefficients (error, no '
+               'silicon default). NOT scaled: lifetimes, radiative and Auger coefficients, saturation velocities, '
+               'tunnelling parameters, eps_dc. False: every value is used as given at any temperature.',
+          tip='Lets the band gap, the intrinsic carrier density and the mobilities of the materials change with the '
+              'temperature; needed for self-heating. Each semiconductor material then needs its band gap, the two '
+              'Varshni coefficients and the two mobility exponents.'),
     Param('tolerance', 'float', 1e-8, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
           help='Newton stops when the largest potential update <= tolerance * V_T and the largest carrier update '
                '|dn| / (n + min(n_i, n0)) (holes alike; n0 the charge-neutral density, so a minority carrier far '
@@ -204,8 +221,9 @@ _MATERIAL_PROPERTIES = (
     # incomplete_ionization and band_model say which ones every semiconductor material needs)
     _material_property('dos_conduction', 'Conduction band effective density of states', '1/m^3', 0.0,
                        'N_c: read by Fermi-Dirac statistics, incomplete ionisation and the band_edges model. Silicon '
-                       '2.86e25 at 300 K (2.86e19 cm^-3), GaAs 4.7e23, germanium 1.04e25. Not rescaled with '
-                       'temperature (make it depend on heat_T yourself: ~T^1.5).',
+                       '2.86e25 at 300 K (2.86e19 cm^-3), GaAs 4.7e23, germanium 1.04e25. The 300 K value: scaled '
+                       'by (T / 300)^1.5 with the setting temperature_laws, else used as given; a coupled lattice '
+                       'temperature needs it in every model (thermopower).',
                        tip='Effective number of conduction-band states per cubic metre; silicon about 2.9e25.',
                        min_exclusive=True),
     _material_property('dos_valence', 'Valence band effective density of states', '1/m^3', 0.0,
@@ -218,8 +236,9 @@ _MATERIAL_PROPERTIES = (
                        'Al0.3Ga0.7As ~3.74, germanium 4.0.',
                        tip='Energy from the conduction band edge up to the vacuum level; silicon 4.05 eV.'),
     _material_property('band_gap', 'Band gap', 'eV', 0.0,
-                       'E_g = E_c - E_v (band_model band_edges). Silicon 1.124 at 300 K, GaAs 1.424, Al0.3Ga0.7As '
-                       '~1.80, germanium 0.66. Not rescaled with temperature.',
+                       'E_g = E_c - E_v (band_model band_edges, temperature_laws). Silicon 1.124 at 300 K, GaAs 1.424, '
+                       'Al0.3Ga0.7As ~1.80, germanium 0.66. The 300 K value: follows the Varshni law with the setting '
+                       'temperature_laws, else used as given.',
                        tip='Energy gap between the valence and the conduction band; silicon 1.12 eV.',
                        min_exclusive=True),
     _material_property('donor_ionization_energy', 'Donor ionisation energy', 'eV', 0.0,
@@ -236,6 +255,22 @@ _MATERIAL_PROPERTIES = (
     _material_property('acceptor_degeneracy', 'Acceptor degeneracy factor', '1', 0.0,
                        'g_A of incomplete_ionization; unset = 4 (spin and the two degenerate valence bands).',
                        tip='Ground-state degeneracy of an acceptor; 4 when empty.', min_exclusive=True),
+    # temperature_laws coefficients (thermal_models)
+    _material_property('varshni_a', 'Varshni coefficient a', 'eV/K', 0.0,
+                       'a of E_g(T) = E_g(0) - a T^2 / (T + b), read by temperature_laws as a shift from the 300 K '
+                       'band_gap. Silicon 4.73e-4, GaAs 5.405e-4, germanium 4.77e-4.',
+                       tip='How strongly the band gap shrinks when the material warms up; silicon 4.73e-4 eV/K.'),
+    _material_property('varshni_b', 'Varshni coefficient b', 'K', 0.0,
+                       'b of the Varshni band gap (varshni_a). Silicon 636, GaAs 204, germanium 235.',
+                       tip='Temperature scale of the band-gap shrinkage; silicon 636 K.', min_exclusive=True),
+    _material_property('mobility_n_exponent', 'Electron mobility temperature exponent', '1', 0.0,
+                       'alpha of mobility_n (T / 300 K)^-alpha (temperature_laws; lattice scattering). Lightly doped '
+                       'silicon ~2.4; doping lowers it (doping_dependent_mobility arora has its own dependence).',
+                       tip='How fast the electron mobility falls when the material warms up; 2.4 for pure silicon, 0 '
+                           'keeps it constant.'),
+    _material_property('mobility_p_exponent', 'Hole mobility temperature exponent', '1', 0.0,
+                       'As mobility_n_exponent for mobility_p. Lightly doped silicon ~2.2.',
+                       tip='How fast the hole mobility falls when the material warms up; 2.2 for pure silicon.'),
 )
 
 
@@ -337,6 +372,8 @@ def _scalar_outputs(settings_values, physics_spec):
             continue
         seen.add(feature.name)
         names.append(f'{prefix}{feature.name}')
+    if settings_values.get('temperature_laws') and not steps_in_time(settings_values):
+        names.extend(THERMAL_SCALARS)
     return tuple(names)
 
 
@@ -344,7 +381,11 @@ _SCALAR_OUTPUTS_HELP = (
     'current_<contact> (A/m) per enabled ohmic_contact: its total current of the last solve, as its table result; '
     "charge_<gate> (C/m) per enabled gate: its free charge, as its table result; geometry 'axisymmetric': whole-ring "
     'A and C. Under a mirror plane of the model (a symmetry feature of any physics, an EM bc_<face> symmetric / '
-    "antisymmetric) the unfolded structure's: x 2 per mirror plane the contact's or gate's held cells reach. Example "
+    "antisymmetric) the unfolded structure's: x 2 per mirror plane the contact's or gate's held cells reach. With "
+    'temperature_laws (time_stepping quasi_static) also lattice_temperature_max (K, hottest semiconductor cell of the '
+    'last solve), dissipated_power (W/m; W when axisymmetric or 3D: Joule + recombination heat, radiative included, '
+    'integrated over the semiconductor) and terminal_power (the sum of I V over the contacts): equal in steady state '
+    '(energy balance), x 2 per mirror plane. Example '
     'derived value {"name": "I_anode", "expression": "semiconductor_current_anode"}; a sweep of a contact voltage '
     'gives the I-V curve (with reuse_build each point continues from the previous state).')
 
@@ -411,6 +452,75 @@ def _carrier_model_issues(vctx, settings_values, path):
     return issues
 
 
+def lattice_temperature_couplings(vctx, physics_name) -> list:
+    """The enabled couplings that write the lattice_temperature slot of a drift_diffusion physics."""
+    return [coupling for coupling in vctx.spec.couplings if coupling.enabled and coupling.target == physics_name
+            and LATTICE_TEMPERATURE_SLOT in coupling_writes(vctx, coupling)]
+
+
+# material properties temperature_laws scales (an expression of the temperature would apply the law twice)
+_SCALED_PROPERTIES = ('n_intrinsic', 'mobility_n', 'mobility_p', 'dos_conduction', 'dos_valence', 'band_gap',
+                      'electron_affinity')
+_UNIFORM_TEMPERATURE_FEATURES = (THERMIONIC_FEATURE_TYPE, SCHOTTKY_FEATURE_TYPE, NONLOCAL_TUNNELING_FEATURE.name)
+
+
+def _temperature_issues(vctx, physics_spec, settings_values, path):
+    """temperature_laws and the coupled lattice temperature: errors for a semiconductor material without the law
+    coefficients (with the coupling also N_c, N_v), for a scaled property that is itself an expression of a temperature,
+    and for a coupled temperature without the laws, in a transient or beside a feature of one uniform temperature
+    (_checked_lattice_temperature / _inject_lattice_temperature raise the same)."""
+    laws = bool(settings_values['temperature_laws'])
+    couplings = lattice_temperature_couplings(vctx, physics_spec.name)
+    issues = []
+    if couplings:
+        coupling_path = ('coupling', couplings[0].name)
+        if not laws:
+            issues.append(Issue('error', coupling_path,
+                                f"'{physics_spec.name}' gets a local lattice temperature but its setting "
+                                'temperature_laws is off: the intrinsic density, band gap and mobilities would keep '
+                                'their 300 K values; turn temperature_laws on'))
+        if steps_in_time(settings_values):
+            issues.append(Issue('error', coupling_path,
+                                "a coupled lattice temperature needs time_stepping 'quasi_static': carriers settle in "
+                                'ps to us, the lattice in us to s, and every new temperature would restart the carrier '
+                                "time integration; 'quasi_static' re-solves the steady carriers at each heat step"))
+        uniform = sorted({feature.type for feature in physics_spec.features
+                          if feature.enabled and feature.type in _UNIFORM_TEMPERATURE_FEATURES})
+        if uniform:
+            issues.append(Issue('error', coupling_path,
+                                f"{', '.join(uniform)} of '{physics_spec.name}' take one uniform temperature and "
+                                'cannot follow a coupled lattice temperature; disable them or the coupling'))
+    if not laws:
+        return issues
+    required = TEMPERATURE_LAW_REQUIRED + (('dos_conduction', 'dos_valence') if couplings else ())
+    temperatures = {f'{physics.name}_T' for physics in vctx.spec.physics}
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None or not evaluates_to(properties.get('n_intrinsic'), vctx.parameters,
+                                                  lambda value: value > 0.0):
+            continue
+        material_path = ('material', material.name)
+        missing = [name for name in required if properties.get(name) is None]
+        if missing:
+            issues.append(Issue('error', material_path,
+                                f"material '{material.name}' is a semiconductor but sets no {', '.join(missing)}: "
+                                f"temperature_laws of '{physics_spec.name}' reads them (no default is assumed; a "
+                                'mobility exponent of 0 keeps the mobility constant)'))
+        twice = []
+        for name in _SCALED_PROPERTIES + MOBILITY_EXPONENT_ARRAYS:
+            try:
+                if (isinstance(properties.get(name), str)
+                        and not referenced_names(properties[name]).isdisjoint(temperatures)):
+                    twice.append(name)
+            except ExpressionError:   # reported at the material
+                continue
+        if twice:
+            issues.append(Issue('error', material_path,
+                                f"material '{material.name}' sets {', '.join(twice)} as an expression of a temperature "
+                                'and temperature_laws scales it again: give the 300 K value as a number, or turn '
+                                'temperature_laws off'))
+    return issues
+
+
 def _linear_solver_issues(vctx, physics_spec, settings_values, path):
     """The back end's size limit on the 3-unknown window system (scipy availability: the sparse_direct node, or
     Automatic falling back to cusolver_qr)."""
@@ -430,7 +540,8 @@ def _linear_solver_issues(vctx, physics_spec, settings_values, path):
 
 def _three_d_issues(vctx, physics_spec, settings_values, path):
     """Rules of a 3D model (DriftDiffusionSystem3D on a tensor mesh, TetDriftDiffusionSystem on tetrahedra): geometry
-    planar; on tetrahedra no EM coupling (its transforms take tensor grids and triangles only)."""
+    planar; on tetrahedra no coupling (the EM transforms take tensor grids and triangles only; self-heating is untested
+    there)."""
     issues = []
     if is_axisymmetric(settings_values):
         issues.append(Issue('error', path, "drift_diffusion in a 3D model is Cartesian: use geometry 'planar' (an "
@@ -441,7 +552,7 @@ def _three_d_issues(vctx, physics_spec, settings_values, path):
             if coupling.enabled and physics_spec.name in (coupling.source, coupling.target):
                 issues.append(Issue('error', ('coupling', coupling.name),
                                     f"coupling '{coupling.name}' ({coupling.type}): drift_diffusion on tetrahedra has "
-                                    'no EM couplings yet; use a tensor mesh'))
+                                    'no couplings yet; use a tensor mesh'))
     return issues
 
 
@@ -483,6 +594,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_carrier_model_issues(vctx, settings_values, path))
     issues.extend(_interface_issues(physics_spec, settings_values, path))
+    issues.extend(_temperature_issues(vctx, physics_spec, settings_values, path))
     issues.extend(tunneling_issues(vctx, physics_spec, settings_values, path, BAND_EDGES))
     issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
     issues.extend(transient_issues(vctx, physics_spec, settings_values, path))
@@ -511,7 +623,8 @@ def _create(ctx, physics_spec, values):
                             carrier_models=_carrier_models(values), time_stepping=values['time_stepping'],
                             time_scheme=values['time_scheme'], time_step=values['time_step'],
                             time_tolerance=values['time_tolerance'], absolute_density=values['absolute_density'],
-                            initial_time_step=values['initial_time_step'])
+                            initial_time_step=values['initial_time_step'],
+                            temperature_laws=bool(values['temperature_laws']))
     physics.set_mirror_faces(mirror_faces(ctx.spec))   # contact currents / gate charges of the unfolded structure
     return physics
 
@@ -935,7 +1048,8 @@ def _memory_estimate(settings_values, mesh, context):
     items = [(f'fields ({field_count} x float32)', field_count * FLOAT32_BYTES * int(mesh.n_cells))]
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
     inputs_item = ('state, inputs and face arrays (float64)',
-                   (_SOLVE_HOST_ARRAYS + 8 * (dimensions - 2)) * FLOAT64_BYTES * window_cells)
+                   (_SOLVE_HOST_ARRAYS + 8 * (dimensions - 2)
+                    + _THERMAL_HOST_ARRAYS * bool(settings_values['temperature_laws'])) * FLOAT64_BYTES * window_cells)
     # cuDSS Poisson: the 5-point (3D: 7-point) window system; host LU: dense 3 x 3 cell blocks, ~9 entries per scalar
     # fill entry of the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell (3D: the n^(4/3) curve)
     label = ('SuperLU L + U factors (heuristic)' if dimensions == 2 else
@@ -975,9 +1089,11 @@ _COUPLED_NEWTON_NUMPY_CALLS = 285
 # ~4 inverse-F_1/2 Newton steps of ~30 calls + the degeneracy terms ~40; incomplete ionisation ~30 (guesses)
 _FERMI_DIRAC_NUMPY_CALLS = 160
 _IONIZATION_NUMPY_CALLS = 30
+_LOCAL_TEMPERATURE_NUMPY_CALLS = 16   # with a coupled lattice temperature (tau factors, 1 / tau_f; a uniform one: 0)
 _FLOAT32_SMALLEST = 1.1754944e-38   # smallest normal float32: a smaller n_intrinsic underflows the MaterialGrid
 _POISSON_NEWTON_NUMPY_CALLS = 75
 _SOLVE_HOST_ARRAYS = 44             # float64 window arrays of set_inputs / outputs per solve (the memory estimate's)
+_THERMAL_HOST_ARRAYS = 16           # more with temperature_laws: coefficients, scaled values, tau and its face means
 # run-time item labels (_time_estimate's Newton parts prefix theirs '<part>: '; the solve method names them)
 _EQUILIBRIUM_NEWTON, _NEWTON, _NEWTON_RAMP, _NEWTON_RE_SOLVE = ('equilibrium Newton', 'Newton', 'Newton ramp',
                                                                 'Newton re-solve')
@@ -1027,6 +1143,7 @@ def _counted(estimate, counter, plan_share, factorized_share=1.0):
 def _model_numpy_calls(settings_values) -> int:
     """Extra numpy calls per coupled Newton iteration of the carrier-model settings."""
     calls = _FERMI_DIRAC_NUMPY_CALLS if settings_values['statistics'] == FERMI_DIRAC else 0
+    calls += _LOCAL_TEMPERATURE_NUMPY_CALLS if settings_values['temperature_laws'] else 0
     return calls + (_IONIZATION_NUMPY_CALLS if settings_values['incomplete_ionization'] else 0)
 
 
@@ -1214,7 +1331,13 @@ _DESCRIPTION = (
     'trap-assisted tunnelling (Hurkx field-enhanced SRH) on tensor meshes only, non-local band-to-band '
     'tunnelling (WKB two-band paths along one grid axis, tensor meshes; lagged like the Schottky image force and '
     'thermionic-field factors and the surface_mobility normal field: no frequency_response and no transient time '
-    'stepping with them), no impurity-band transition, no thermal (energy-balance) transient. '
+    'stepping with them), no impurity-band transition, no hot carriers (carriers at the lattice temperature). '
+    'Temperature: one uniform temperature (setting temperature); temperature_laws scales the 300 K material values to '
+    'it. Self-heating: the couplings semiconductor_heat_dissipation (heat source) and heat_semiconductor_temperature '
+    '(local lattice temperature: V_T, n_i, gap and mobilities per cell, thermal diffusion J_n = mu_n (n grad E_c + '
+    'grad(n k T) - n k T grad ln N_c300), i.e. thermopowers -+(k / q)(5/2 - eta), exact Scharfetter-Gummel form), '
+    'iterated by a stationary study. frequency_response: the isothermal small signal at the temperature heat computes '
+    'as the background; it refuses the dissipation coupling (it feeds nothing back into the background). '
     "Time: time_stepping 'quasi_static' (default) re-solves the steady state in a time_dependent study when an input "
     "changed; 'transient' integrates carrier continuity d(n - N_D+)/dt, d(p - N_A-)/dt (Poisson quasi-static, "
     'ionisation instantaneous) by BDF2 / BDF1 / TR-BDF2 with adaptive steps of at most time_step from the steady '
@@ -1239,7 +1362,10 @@ _DESCRIPTION = (
     'misses 1e-12; MUMPS / PARDISO (opt-in) keep the host SuperLU size limits and raise on a refusal.')
 _SLOT_DOCS = {GENERATION_SLOT: ('1/(m^3 s)', 'Pair generation G (field generation) written by '
                                              'em_semiconductor_generation (absorbed power / photon energy), added to '
-                                             'generation_ext; free semiconductor cells only.')}
+                                             'generation_ext; free semiconductor cells only.'),
+              LATTICE_TEMPERATURE_SLOT: ('K', 'Absolute local lattice temperature written by '
+                                              'heat_semiconductor_temperature (heat T); needs temperature_laws, '
+                                              'replaces the setting temperature (no output field: see heat T).')}
 _CONTACT_RESULT = (
     "Result 'table', one row [feature, voltage, current, electron_current, hole_current] (units '', V, A/m x 3; A "
     'when axisymmetric) and the same extras: the current out of the contact into the device (positive = '
@@ -1265,7 +1391,7 @@ def _caughey_thomas_params():
                                 visible_if=(('model', (CAUGHEY_THOMAS,)),),
                                 help=f'{_CAUGHEY_THOMAS_LABELS[name].capitalize()} of mu = mu_min + (mu_max - mu_min) / '
                                      f'(1 + (N / N_ref)^alpha), {carrier}s; default silicon (Caughey and Thomas '
-                                     '1967, 300 K, no temperature scaling).',
+                                     '1967, 300 K; scaled by (T / 300 K)^-exponent with temperature_laws).',
                                 tip=f'{word} {_CAUGHEY_THOMAS_LABELS[name]} of the Caughey-Thomas doping model.'))
     return tuple(params)
 
@@ -1292,7 +1418,7 @@ def _features():
                                        "2.35e17). 'masetti': Masetti, Severi and Solmi 1983 silicon (As electrons, B "
                                        "holes; lattice term (T / 300 K)^-2.5 / -2.2). 'caughey_thomas': mu_min + "
                                        '(mu_max - mu_min) / (1 + (N / N_ref)^alpha) with the parameters below (silicon '
-                                       'defaults, no temperature scaling).',
+                                       'defaults at 300 K; temperature_laws applies the material mobility exponents).',
                                   tip='Formula for how the mobility falls with the doping density; Arora and Masetti '
                                       'are silicon fits, Caughey-Thomas takes your own parameters.'),
                             *_caughey_thomas_params()),
@@ -1300,7 +1426,7 @@ def _features():
                             'the local doping (Arora, Masetti or Caughey-Thomas).',
                     description='Sets mobility_n and mobility_p of the selected semiconductor cells (triangles: '
                                 'elements) from the total doping N_D + N_A of the doping features there, at the '
-                                'temperature setting, replacing the material values (a later feature takes shared '
+                                'lattice temperature, replacing the material values (a later feature takes shared '
                                 'cells). The doping, not the carriers, is read: no Newton coupling. Combines with '
                                 'field_dependent_mobility (the low-field mu0 of the face).',
                     apply=_apply_doping_mobility, grids=_ALL_GRIDS),
@@ -1514,6 +1640,7 @@ def _selftest_cases():
     from .selftests_generation import GENERATION_SELFTEST_CASES
     from .selftests_interfaces import INTERFACE_SELFTEST_CASES
     from .selftests_library_materials import LIBRARY_MATERIAL_SELFTEST_CASES
+    from .selftests_self_heating import SELF_HEATING_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     from .selftests_surface_mobility import SURFACE_MOBILITY_SELFTEST_CASES
@@ -1523,12 +1650,15 @@ def _selftest_cases():
     return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
             + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
             + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES
-            + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES)
+            + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
+            + SELF_HEATING_SELFTEST_CASES)
 
 
 def register(registry):
-    """The drift_diffusion type, then its template and the selftest loader."""
+    """The drift_diffusion type, then its templates and the selftest loader."""
     registry.register_physics(DRIFT_DIFFUSION)
     registry.register_template('silicon_pn_photodiode', PN_DIODE_LABEL, PN_DIODE_DESCRIPTION,
                                silicon_pn_photodiode_spec, summary=PN_DIODE_SUMMARY)
+    registry.register_template('self_heating_diode', SELF_HEATING_LABEL, SELF_HEATING_DESCRIPTION,
+                               self_heating_diode_spec, summary=SELF_HEATING_SUMMARY)   # needs the heat type
     registry.register_selftests(_selftest_cases)

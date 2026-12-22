@@ -19,7 +19,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .drift_diffusion import COMPONENTS
 from .drift_diffusion_fem import NODAL_OUTPUTS, FEMDriftDiffusionSystem
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
-from .solver import DriftDiffusionPhysics
+from .solver import LATTICE_TEMPERATURE_SLOT, DriftDiffusionPhysics
 
 NODAL_FIELDS = NODAL_OUTPUTS   # P1 nodal in fem_field; their state arrays = centroid means
 _CARRIER_FIELDS = ('N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')   # 0 in insulator elements
@@ -118,7 +118,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
 
     def field_dofs(self, name):
         """fem DofMap of state field or source slot `name`: every one is per element (P0)."""
-        if name not in self.fields:
+        if name not in self.fields and name != LATTICE_TEMPERATURE_SLOT:
             raise ValueError(f"drift_diffusion '{self.name}' has no state field or source slot '{name}'")
         return self.element_map
 
@@ -179,7 +179,12 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         generation = (np.asarray(to_host(self.fields['generation']), dtype=np.float64)
                       + np.asarray(to_host(self.fields['generation_ext']), dtype=np.float64))
         self._semiconductor_elements = host_materials['n_intrinsic'] > 0.0
+        self.system.lattice_temperature = self._lattice_window(host_materials['n_intrinsic'])
         self.system.set_inputs(host_materials, generation, self.thermal_voltage)
+
+    def _heat_field(self, site_heat):
+        """Site heat [W/m; W] -> W/m^3 per element (system.element_heat)."""
+        return self.xp.asarray(self.system.element_heat(site_heat), dtype=DTYPE)
 
     def _write_outputs(self) -> None:
         """Nodal display fields and per-element state fields of the system's last state (+ the negative-edge

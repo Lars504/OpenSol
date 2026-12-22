@@ -1,6 +1,7 @@
 """Self-tests of the library semiconductors of active photonic chips (germanium, in53_ga47_as, ingaasp_*,
-indium_phosphide): no run for the data (absorption, index formula, intrinsic densities, band offsets), one host 1D p-i-n
-bar per absorber for the photocurrent from library data alone. Registered by definition._selftest_cases."""
+indium_phosphide) and gallium_arsenide: no run for the data (absorption, index formula, intrinsic densities, band
+offsets), one host 1D p-i-n bar per absorber for the photocurrent from library data alone. Registered by
+definition._selftest_cases."""
 import math
 
 import numpy as np
@@ -21,8 +22,9 @@ _ABSORPTION_RANGE = {'germanium': (4.6e4, 5.0e5), 'in53_ga47_as': (5.7e5, 8.0e5)
 _MEASURED_INDEX = {0.55: 3.391, 0.70: 3.4445}
 _INDEX_TOLERANCE = 0.035        # absolute: the scatter of measured indices about the formula
 _INP_INDEX_TOLERANCE = 0.01     # absolute: the formula at y = 0 against the entry's Pettit-Turner formula
-# n_i stored against sqrt(N_c N_v) exp(-E_g / 2 kT); in53_ga47_as: 10 meV of gap spread between sources is 21 % of n_i
-_INTRINSIC_TOLERANCE = {'in53_ga47_as': 0.3}
+# n_i stored against sqrt(N_c N_v) exp(-E_g / 2 kT); in53_ga47_as: 10 meV of gap spread between sources is 21 % of n_i;
+# gallium_arsenide: the database's rounded n_i lies 7 % (2 meV of gap) below its own band data
+_INTRINSIC_TOLERANCE = {'in53_ga47_as': 0.3, 'gallium_arsenide': 0.1}
 _INTRINSIC_DEFAULT_TOLERANCE = 0.05
 _CONDUCTION_SHARE, _SHARE_TOLERANCE = 0.39, 1e-3   # Forrest 1984; the entries round to 1e-4 eV
 
@@ -82,7 +84,7 @@ def _check_data(results_by_name):
     needed = (('eps_dc', 'n_intrinsic', 'mobility_n', 'mobility_p', 'radiative_recombination')
               + DENSITY_OF_STATES_ARRAYS + BAND_EDGE_ARRAYS + IONIZATION_ENERGY_ARRAYS)
     substrate = _electrical('indium_phosphide')
-    for name in ('germanium', 'indium_phosphide') + _ALLOYS:
+    for name in ('germanium', 'indium_phosphide', 'gallium_arsenide') + _ALLOYS:
         data = _electrical(name)
         missing = [item for item in needed if not data.get(item, 0.0) > 0.0]
         checks.add(f'{name}_complete', not missing, missing=missing)

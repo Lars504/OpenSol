@@ -5,11 +5,12 @@ the Newton core is DriftDiffusionCore. Host numpy float64. Dimension-generic thr
 _window_corners / _build_geometry / _poisson_weights hooks (drift_diffusion_tet: tetrahedra)."""
 import numpy as np
 
-from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
+from ...core.constants import ELEMENTARY_CHARGE, EPS0
 from ...fem.assembly import p1_edge_weights, p1_gradients, p1_lumped_weights
 from ...fem.diffusion import RING_ANGLE
-from .carrier_models import OPTIONAL_ARRAYS, impact_coefficients, ionization_rate, tunneling_field_factor
+from .carrier_models import OPTIONAL_ARRAYS, ionization_rate, tunneling_field_factor
 from .drift_diffusion import DriftDiffusionCore, sg_bernoulli
+from .thermal_models import check_law_values
 
 _NEGATIVE_WEIGHT_RTOL = 1e-9   # face coefficient below -this x the largest one counts as negative (non-Delaunay)
 NODAL_OUTPUTS = ('V', 'N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')   # per site (P1 nodal), the rest per element
@@ -154,9 +155,17 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
 
         self.semiconductor = semiconductor
         self.charge_fraction = semiconductor_volume / self.cell_area
-        # band parameters of the node means (a heterojunction node takes the mean of both materials' chi, E_g, N_c, N_v)
+        # band parameters of the node means (a heterojunction node takes the mean of both materials' chi, E_g, N_c, N_v;
+        # a coupled lattice temperature: the node mean of the elements' T, the laws applied at the node)
+        if self.temperature_laws:   # per element: a mean would hide a material without the coefficients
+            check_law_values(values, semiconductor_elements, self.label)
+        lattice = self.lattice_temperature
+        self.element_temperature = self._checked_lattice_temperature(
+            None if lattice is None else np.asarray(lattice)[elements], semiconductor_elements)
         self._set_bands({name: node_mean(values[name]) for name in ('n_intrinsic', *OPTIONAL_ARRAYS) if name in values},
-                        semiconductor)
+                        semiconductor,
+                        None if self.element_temperature is None else np.where(
+                            semiconductor, node_mean(self.element_temperature), self.reference_temperature))
         self.donors, self.acceptors = (node_mean(part[elements]) for part in self.element_doping)
         self.lifetime_n = np.where(semiconductor, node_mean(values['lifetime_n']), 1.0)
         self.lifetime_p = np.where(semiconductor, node_mean(values['lifetime_p']), 1.0)
@@ -168,9 +177,8 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         # SG face coefficients d = V_T sum over the edge's elements of mu_K w_K [m^2/s] (edge-averaged FE)
         element_doping = self.element_doping[:, elements].sum(axis=0)   # N_D + N_A of doping_dependent_mobility
         self.mobility_n, self.mobility_p = self._mobility_overrides(
-            np.where(semiconductor_elements, values['mobility_n'], 0.0),
-            np.where(semiconductor_elements, values['mobility_p'], 0.0), element_doping, semiconductor_elements,
-            index=elements)
+            *self._law_mobilities(values, semiconductor_elements, self.element_temperature), element_doping,
+            semiconductor_elements, index=elements, temperature=self.element_temperature)
         self.carrier_n = self.vt * self._face_sum_of(self.mobility_n[:, None] * self.unit_weights)
         self.carrier_p = self.vt * self._face_sum_of(self.mobility_p[:, None] * self.unit_weights)
         # field_dependent_mobility: a node saturates when every semiconductor element at it has the feature (values:
@@ -187,6 +195,16 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         element_generation = np.asarray(generation, dtype=np.float64)[elements]
         self.generation = self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
         self._finish_inputs()
+
+    def element_heat(self, site_heat):
+        """Heat density [W/m^3] per mesh element of heat_power's site values [W/m; W]: each site's heat spread over the
+        semiconductor elements around it by their lumped control-volume shares (the integral is kept)."""
+        weight = np.where(self.semiconductor_elements[:, None], self.lumped, 0.0)
+        volume = self.cell_area * self.charge_fraction
+        density = np.where(volume > 0.0, site_heat, 0.0) / np.where(volume > 0.0, volume, 1.0)
+        heat = np.zeros(self.mesh.n_elements)
+        heat[self.elements] = (weight * density[self.element_sites]).sum(axis=1) / self.lumped.sum(axis=1)
+        return heat
 
     def site_generation(self, generation):
         """Per-site generation [1/(m^3 s)] of a per-element array as set_inputs takes it (the free semiconductor
@@ -229,17 +247,13 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         if not (self.impact_features or self.tunneling_features):
             return
         elements = self.elements
-        temperature = self.vt * ELEMENTARY_CHARGE / K_B
         selected = np.zeros(elements.size, dtype=bool)
         impact = tunneling = None
         if self.impact_features:
             impact = np.zeros((6, elements.size))   # a_n, b_n, a_p, b_p, field exponent k, exponent m
             for mask, model, coefficients in self.impact_features:
                 where = np.asarray(mask, dtype=bool)[elements]
-                given = (None,) * 4 if coefficients is None else coefficients
-                a_n, b_n, k, m = impact_coefficients(model, temperature, 'electron', given[0], given[1])
-                a_p, b_p, _, _ = impact_coefficients(model, temperature, 'hole', given[2], given[3])
-                impact[:, where] = np.array([a_n, b_n, a_p, b_p, k, m])[:, None]
+                self._write_impact_coefficients(impact, where, model, coefficients, self.element_temperature)
                 selected |= where
         if self.tunneling_features:
             tunneling = np.zeros((3, elements.size))   # A, B, P
@@ -409,6 +423,8 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         # particle flux densities along t (lo -> hi) of the element's own SG currents (x the edge's field_dependent_mobility
         # factor); J_n = -q F_n, J_p = q F_p
         factor_n, factor_p = (factor[self.element_faces] for factor in self.face_mobility_factors())
+        if self.statistics.tau is not None:   # local temperature: the terms take n tau (_face_carriers)
+            electrons, holes = electrons * self.statistics.tau, holes * self.statistics.tau
         flux_n = (self.vt * self.mobility_n[:, None] * factor_n * (electrons[lo] * bn_minus - electrons[hi] * bn_plus)
                   / length)
         flux_p = self.vt * self.mobility_p[:, None] * factor_p * (holes[lo] * bp_plus - holes[hi] * bp_minus) / length

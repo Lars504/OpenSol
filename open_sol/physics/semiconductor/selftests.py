@@ -1,14 +1,15 @@
 """Shared drift_diffusion self-test fixtures (silicon-like material, n-type bar doping, the abrupt pn junction and its
-exact Poisson-Boltzmann check, ring-resistor settings) and the 'silicon_pn_photodiode' template; specs built fresh."""
+exact Poisson-Boltzmann check, ring-resistor settings) and the 'silicon_pn_photodiode' and 'self_heating_diode'
+templates; specs built fresh."""
 import math
 
 import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
-from ...model.schema import STATIONARY_STUDY
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY
 from ...model.selftest_helpers import worst_error
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, StudySpec)
+from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
+                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec)
 
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'   # = definition.DRIFT_DIFFUSION_TYPE_NAME (definition imports this module)
 _PHYSICS = 'semiconductor'                      # the type's default instance
@@ -191,3 +192,48 @@ def silicon_pn_photodiode_spec():
         study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('R_total', 'recombination', [], 'integral'),
                         DerivedValueSpec('N_absorber', 'N', ['absorber'], 'mean')])
+
+
+SELF_HEATING_LABEL = 'Self-heating silicon diode on oxide'
+SELF_HEATING_DESCRIPTION = (
+    'heat + drift_diffusion, stationary: a forward-biased lateral p+ / n / n+ silicon diode (4 x 0.2 um, V_forward = 1 '
+    'V) on 0.5 um of oxide over a 300 K substrate. semiconductor_heat_dissipation sends Joule, recombination and '
+    'Peltier heat to heat, heat_semiconductor_temperature returns T (temperature_laws: Varshni gap, n_i(T), mobility ~ '
+    'T^-alpha; coefficients of library silicon). Derived: current, highest temperature, heat = terminal power. Disable '
+    'both couplings for the isothermal current.')
+SELF_HEATING_SUMMARY = ('A silicon diode on an insulating oxide layer warms up by its own forward current, and the '
+                        'temperature changes the current in turn.')
+
+
+def self_heating_diode_spec():
+    """Template 'self_heating_diode' (heat + drift_diffusion with the self-heating coupling pair, stationary)."""
+    oxide, top = 0.5e-6, 0.7e-6
+
+    def layer(name, x0, x1, y0=oxide, y1=top):
+        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
+    return ModelSpec(
+        title=SELF_HEATING_LABEL,
+        parameters=[ParameterSpec('V_forward', 1.0, 'forward bias of the anode [V]')],
+        domain=DomainSpec(size_x=4e-6, size_y=top),
+        geometry=[layer('oxide', 0.0, 4e-6, 0.0, oxide), layer('silicon_film', 0.0, 4e-6),
+                  layer('p_region', 0.0, 1.5e-6), layer('n_region', 2.5e-6, 4e-6),
+                  layer('anode', 0.0, 0.1e-6), layer('cathode', 3.9e-6, 4e-6)],
+        materials=[MaterialSpec('silicon', library='silicon', properties={'lifetime': 1e-7},
+                                selection=['silicon_film']),
+                   MaterialSpec('silica', library='silica', selection=['oxide'])],
+        physics=[PhysicsSpec(_PHYSICS, DRIFT_DIFFUSION_TYPE_NAME,
+                             settings={'temperature': _TEMPERATURE, 'temperature_laws': True}, features=[
+                                 FeatureSpec('background', 'doping', ['silicon_film'], {'donors': 1e22}),
+                                 FeatureSpec('p_plus', 'doping', ['p_region'], {'acceptors': 1e24}),
+                                 FeatureSpec('n_plus', 'doping', ['n_region'], {'donors': 1e24}),
+                                 FeatureSpec('anode', 'ohmic_contact', ['anode'], {'voltage': 'V_forward'}),
+                                 FeatureSpec('cathode', 'ohmic_contact', ['cathode'], {'voltage': 0.0})]),
+                 PhysicsSpec('heat', 'heat', settings={'T0': _TEMPERATURE}, features=[
+                     FeatureSpec('substrate', 'temperature', ['y_lo'], {'temperature': _TEMPERATURE})])],
+        couplings=[CouplingSpec('dissipation', 'semiconductor_heat_dissipation', _PHYSICS, 'heat'),
+                   CouplingSpec('temperature', 'heat_semiconductor_temperature', 'heat', _PHYSICS)],
+        mesh=MeshSpec(mode='uniform', dx=2.5e-8),
+        study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[DerivedValueSpec(name, f'{_PHYSICS}_{scalar}', [], GLOBAL_DERIVED_OPERATION)
+                        for name, scalar in (('I_anode', 'current_anode'), ('T_max', 'lattice_temperature_max'),
+                                             ('P_heat', 'dissipated_power'), ('P_electric', 'terminal_power'))])

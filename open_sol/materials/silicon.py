@@ -17,12 +17,16 @@ SILICON = Material(
     electrical=dict(eps_dc=11.7, n_intrinsic=1.0e16, mobility_n=0.135, mobility_p=0.048,
                     radiative_recombination=1.1e-20, dos_conduction=2.86e25, dos_valence=3.10e25,
                     electron_affinity=4.05, band_gap=1.124, donor_ionization_energy=0.045,
-                    acceptor_ionization_energy=0.045),
+                    acceptor_ionization_energy=0.045,
+                    # temperature_laws: Varshni gap (Thurmond, J. Electrochem. Soc. 122, 1133 (1975)), lattice-mobility
+                    # exponents at low doping (Jacoboni et al., Solid-State Electron. 20, 77 (1977))
+                    varshni_a=4.73e-4, varshni_b=636.0, mobility_n_exponent=2.4, mobility_p_exponent=2.2),
     description='Crystalline silicon, n = 3.476 lossless (real silicon absorbs below ~1.1 um: an nk_fit entry on its '
                 'table gives dispersive, absorbing silicon; Green 2008, intrinsic, 300 K, 250-1450 nm, band-to-band '
                 'only). Intrinsic: no sigma_dc (set it for doped silicon, e.g. 1e4 S/m). k: the common engineering '
                 'value, below the ~148 W/(m K) of pure bulk silicon. Elastic data: an isotropic average (E 130 GPa '
-                'along <100>, 169 GPa along <110>). Drift-diffusion data: 300 K, lightly doped mobilities.',
+                'along <100>, 169 GPa along <110>). Drift-diffusion data: 300 K, lightly doped mobilities; the '
+                'temperature_laws exponents are those of light doping too (weaker above about 1e23 1/m^3).',
     summary='Crystalline silicon at 1550 nm: refractive index 3.476 at every wavelength and no loss; real silicon '
             'absorbs below about 1100 nm.\n\n'
             'For absorbing, dispersive silicon (250 to 1450 nm) add a tabulated-data fit pole. Undoped: set an '

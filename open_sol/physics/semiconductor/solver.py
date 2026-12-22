@@ -17,7 +17,7 @@ from ...core.model_check import model_check_of
 from ...core.solver_base import SUB_STEPS, PhysicsSolver, quasi_static_step
 from ...solvers.direct_estimates import diffusion_size_issue, size_issue
 from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver
-from .carrier_models import DEFAULT_DEGENERACY, OPTIONAL_ARRAYS, CarrierModels
+from .carrier_models import OPTIONAL_ARRAY_DEFAULTS, OPTIONAL_ARRAYS, CarrierModels
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .drift_diffusion_3d import DriftDiffusionSystem3D
 from .renderer import (SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer,
@@ -43,9 +43,16 @@ SEMICONDUCTOR_PROPERTY_ARRAYS = {
 }
 # optional_material_schema of drift_diffusion: array -> (default, trigger properties); allocated only when a material sets
 # it. Densities of states default 0 and band gaps 0 (rejected where the models read them: carrier_models.band_parameters);
-# energies and affinities 0 (validation requires every semiconductor material to set what the models read).
-OPTIONAL_SEMICONDUCTOR_SCHEMA = {name: (DEFAULT_DEGENERACY.get(name, 0.0), (name,)) for name in OPTIONAL_ARRAYS}
+# energies and affinities 0 (validation requires every semiconductor material to set what the models read); temperature
+# law coefficients the 'unset' values thermal_models.check_law_values rejects.
+OPTIONAL_SEMICONDUCTOR_SCHEMA = {name: (OPTIONAL_ARRAY_DEFAULTS.get(name, 0.0), (name,)) for name in OPTIONAL_ARRAYS}
 GENERATION_SLOT = 'generation'
+LATTICE_TEMPERATURE_SLOT = 'lattice_temperature'   # [K], absolute (heat T); no state field, None until written
+DEFAULT_MAXIMUM_TEMPERATURE = 1000.0   # K: a coupled lattice temperature above it raises (thermal runaway)
+# scalars of temperature_laws (quasi_static): the hottest semiconductor cell, the heat of the last solve, sum(I V)
+THERMAL_SCALARS = ('lattice_temperature_max', 'dissipated_power', 'terminal_power')
+_BALANCE_TOLERANCE = 1e-2        # heat + light against sum(I V): relative, plus
+_BALANCE_ROUND_OFF = 1e-7        # this x the gross contact currents x the voltage span (near-equilibrium cancellation)
 CONTACT_CURRENT_PREFIX = 'current_'   # scalar current_<contact> [A/m; A when axisymmetric] (E5)
 GATE_CHARGE_PREFIX = 'charge_'        # scalar charge_<gate> [C/m; C when axisymmetric] (E5)
 SOLVED_FIELDS = tuple(name for name in SEMICONDUCTOR_FIELD_INFOS if not name.startswith('generation'))
@@ -132,7 +139,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     def __init__(self, domain, temperature=300.0, linear_solver='auto', tolerance=1e-8, max_newton_iterations=50,
                  max_bias_step=0.1, axisymmetric=False, carrier_models=None, time_stepping='quasi_static',
-                 time_scheme='bdf2', time_step=0.0, time_tolerance=1e-3, absolute_density=0.0, initial_time_step=0.0):
+                 time_scheme='bdf2', time_step=0.0, time_tolerance=1e-3, absolute_density=0.0, initial_time_step=0.0,
+                 temperature_laws=False):
         if not (tolerance > 0.0 and int(max_newton_iterations) >= 1 and max_bias_step > 0.0):
             raise ValueError(f'need tolerance > 0, max_newton_iterations >= 1 and max_bias_step > 0, got {tolerance}, '
                              f'{max_newton_iterations}, {max_bias_step}')
@@ -165,6 +173,11 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.thermal_voltage = thermal_voltage(self.temperature)
         # statistics / ionisation / band model (carrier_models.CarrierModels; None: Boltzmann, full ionisation, n_i)
         self.carrier_models = CarrierModels() if carrier_models is None else carrier_models
+        # thermal_models laws at the lattice temperature: `temperature`, or the coupled lattice_temperature slot (host
+        # float32 K on the full grid / per element, None before the first transfer)
+        self.temperature_laws = bool(temperature_laws)
+        self.lattice_temperature = None
+        self.maximum_temperature = DEFAULT_MAXIMUM_TEMPERATURE   # K (the coupling's parameter)
         # the build's 'linear' sparse_direct solver (ctx.solvers); a back_end choice (scripts) makes a private one,
         # whose counters work_counters then reports
         self._owns_linear_solver = not isinstance(linear_solver, SparseDirectSolver)
@@ -189,6 +202,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._solve_seconds = 0.0
         self.prepare(domain)
         self.system.set_carrier_models(self.carrier_models)
+        self.system.temperature_laws = self.temperature_laws
 
     # --- PhysicsSolver contract ---------------------------------------------
 
@@ -270,10 +284,45 @@ class DriftDiffusionPhysics(PhysicsSolver):
         return dict(self.fields)
 
     def inject_source(self, name: str, array) -> None:
+        if name == LATTICE_TEMPERATURE_SLOT:
+            self._inject_lattice_temperature(array)
+            return
         if name != GENERATION_SLOT:
-            raise ValueError(f"drift_diffusion '{self.name}' accepts source '{GENERATION_SLOT}'; got '{name}'")
+            raise ValueError(f"drift_diffusion '{self.name}' accepts sources '{GENERATION_SLOT}' and "
+                             f"'{LATTICE_TEMPERATURE_SLOT}'; got '{name}'")
         self.xp.copyto(self.fields[GENERATION_SLOT], self.xp.asarray(array, dtype=DTYPE))
         self._dirty = True
+
+    def _inject_lattice_temperature(self, array) -> None:
+        """Lattice temperature [K] of the next solves (full grid / per element); an unchanged one keeps the solution.
+        RuntimeError with time_stepping 'transient' or without temperature_laws (validation refuses both)."""
+        if self.transient or not self.temperature_laws:
+            raise RuntimeError(f"drift_diffusion '{self.name}': a coupled lattice temperature needs temperature_laws "
+                               "and time_stepping 'quasi_static'")
+        values = np.array(to_host(array), dtype=np.float32)
+        if values.shape != tuple(self.grid_shape):
+            raise ValueError(f"drift_diffusion '{self.name}': lattice_temperature must have the shape "
+                             f'{tuple(self.grid_shape)}, got {values.shape}')
+        if self.lattice_temperature is None or not np.array_equal(values, self.lattice_temperature):
+            self.lattice_temperature = values
+            self._dirty = True
+
+    def _lattice_window(self, n_intrinsic):
+        """The coupled lattice temperature as system.set_inputs takes it (flat window float64), None without one;
+        RuntimeError above maximum_temperature in a semiconductor cell (n_intrinsic > 0, flat window)."""
+        if self.lattice_temperature is None:
+            return None
+        values = self.lattice_temperature[self.window].ravel().astype(np.float64)
+        semiconductor = n_intrinsic > 0.0
+        hottest = float(np.max(values[semiconductor])) if np.any(semiconductor) else 0.0
+        if hottest > self.maximum_temperature:
+            raise RuntimeError(
+                f"drift_diffusion '{self.name}': the lattice temperature reached {hottest:.5g} K, above the "
+                f'maximum_temperature {self.maximum_temperature:.5g} K: thermal runaway (the heat grows faster with '
+                'temperature than the cooling removes it, so no steady state exists at this bias) or a missing heat '
+                'sink. Lower the voltage, cool the device better, or raise maximum_temperature if such a temperature '
+                'is meant')
+        return values
 
     def renderer(self):
         return SemiconductorRenderer3D(self) if self.dimensions == 3 else SemiconductorRenderer(self)
@@ -807,7 +856,44 @@ class DriftDiffusionPhysics(PhysicsSolver):
             values = {f'{CONTACT_CURRENT_PREFIX}{region.name}': float(sum(self.contact_currents(region)))
                       for region in self.contacts}
         values.update({f'{GATE_CHARGE_PREFIX}{region.name}': float(self.gate_charge(region)) for region in self.gates})
+        if self.temperature_laws and not self.transient:
+            local = self.system.site_temperature
+            hottest = (self.temperature if local is None else float(np.max(local[self.system.semiconductor])))
+            heat, _ = self.system.heat_power()
+            factor = touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces else 1.0
+            values.update(zip(THERMAL_SCALARS, (hottest, factor * float(np.sum(heat)),
+                                                factor * self.system.terminal_power()[0])))
         return values
+
+    # --- self-heating ---------------------------------------------------------------------------------------------
+
+    def enable_heat_source(self, peltier) -> None:
+        """heat_density will be read (the self-heating coupling); peltier: with the Peltier part, which needs N_c, N_v
+        in every semiconductor cell (carrier_models: thermopower)."""
+        self.system.absolute_bands = self.system.absolute_bands or bool(peltier)
+        self._dirty = True
+
+    def heat_density(self, radiative_escape=0.0, peltier=True):
+        """Heat [W/m^3] of the last solve (system.heat_power) as a full-grid / per-element float32 array of xp (0 in the
+        PML ring). Its integral + the escaping light against sum(I V): a runtime warning when they differ (a solve that
+        is not converged, or terms outside the balance)."""
+        self._require_solve('heat source')
+        heat, light = self.system.heat_power(radiative_escape, peltier)
+        delivered, scale = self.system.terminal_power()
+        total = float(np.sum(heat)) + light
+        if not abs(total - delivered) <= _BALANCE_TOLERANCE * abs(delivered) + _BALANCE_ROUND_OFF * scale:
+            text = ('the heat of the semiconductor does not match the electrical power of its contacts (sum of '
+                    'current x voltage); tighten the drift_diffusion tolerance')
+            if text not in self.runtime_warnings:
+                self.runtime_warnings.append(text)
+        return self._heat_field(heat)
+
+    def _heat_field(self, site_heat):
+        """Site heat [W/m; W] -> W/m^3 on the full grid."""
+        density = self.xp.zeros(self.grid_shape, dtype=DTYPE)
+        density[self.window] = self.xp.asarray((site_heat / self.system.cell_area).reshape(self.window_shape),
+                                               dtype=DTYPE)
+        return density
 
     def warm_start_fields(self) -> dict:
         """Host copy of the last converged state (study warm_start: the next sweep value continues from it); {} before
@@ -888,6 +974,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         # float32 window copies to the host, summed there in float64 (no device float64 temporaries beside a kept factor)
         generation = (to_host(self.fields['generation'][window]).astype(np.float64)
                       + to_host(self.fields['generation_ext'][window]).astype(np.float64))
+        self.system.lattice_temperature = self._lattice_window(host_materials['n_intrinsic'])
         self.system.set_inputs(host_materials, generation.ravel(), self.thermal_voltage)
 
     def _write_outputs(self) -> None:

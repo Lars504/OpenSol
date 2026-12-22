@@ -36,6 +36,10 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   when every transient source type holds its initial condition in `state()` before its first step (heat does; a
   transient potential solver starts lazily in its first step) and the target takes a slot before it starts; a
   contributor term refuses the flag (raise).
+- Semiconductor self-heating is a pair of couplings (`definitions_semiconductor.py`): semiconductor_heat_dissipation (a
+  'sum' heat contributor read from `DriftDiffusionPhysics.heat_density`, not from a state field) and
+  heat_semiconductor_temperature (heat T -> slot lattice_temperature). Runaway raises in drift_diffusion above
+  `maximum_temperature`. frequency_response refuses the dissipation one (it reads the solved physics).
 - `prepare`'s stride-cost `prepare_warnings` are warned only by `Simulation.run` (the model path validates strides).
   every * dt_sync above a solver's `dt_limit` follows its `long_step` (root "Solver contract"): the warnings of the
   implicit ones (`long_step_warnings`) reach the build log and summary, except where validation gave them (heat).

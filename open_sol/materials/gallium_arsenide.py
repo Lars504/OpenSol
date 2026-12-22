@@ -28,16 +28,21 @@ GALLIUM_ARSENIDE = Material(
     mechanical=dict(youngs_modulus=1.16e11, poisson_ratio=0.244),
     # drift_diffusion: n_i at 300 K, low-doping mobilities, radiative B (Ioffe; lifetimes are device-specific: unset)
     electrical=dict(eps_dc=12.9, n_intrinsic=2.1e12, mobility_n=0.85, mobility_p=0.04,
-                    radiative_recombination=7.2e-16),
+                    radiative_recombination=7.2e-16, dos_conduction=4.7e23, dos_valence=9.0e24, band_gap=1.424,
+                    electron_affinity=4.07, donor_ionization_energy=0.0058,   # Si
+                    acceptor_ionization_energy=0.028,   # Be
+                    # temperature_laws: Varshni gap (Vurgaftman et al., J. Appl. Phys. 89, 5815 (2001)); lattice-
+                    # mobility exponents as tabulated in V. Palankovski, thesis, TU Wien (2000), not checked further
+                    varshni_a=5.405e-4, varshni_b=204.0, mobility_n_exponent=2.2, mobility_p_exponent=0.9),
     description='Undoped gallium arsenide at 1.55 um, lossless (transparent below the 1.42 eV gap, i.e. above about '
                 '0.87 um). eps_r from the Skauli et al. 2003 formula (22 C, 0.97-17 um, including the far-IR '
                 'lattice term); its table (formula values, k = 0) serves an nk_fit entry and refuses fit ranges '
                 'below 0.97 um, where the band edge makes GaAs absorbing (no absorbing data here). No dndT (about '
                 '2e-4 1/K near 1.55 um: set it from a measurement for thermo-optic models). Thermal, DC and '
-                'drift-diffusion data (300 K, lightly doped mobilities, radiative recombination) from the Ioffe '
-                'semiconductor database; no sigma_dc (set it for doped GaAs). Elastic data: an isotropic average of '
-                'the cubic crystal; the full elastic, piezoelectric, photoelastic and Pockels tensors come from a '
-                "crystal entry {'model': 'crystal', 'crystal': 'gallium_arsenide', ...}.",
+                'drift-diffusion data (300 K, lightly doped mobilities, radiative recombination, band edges) from '
+                'the Ioffe semiconductor database; no sigma_dc (set it for doped GaAs). Elastic data: an isotropic '
+                'average of the cubic crystal; the full elastic, piezoelectric, photoelastic and Pockels tensors come '
+                "from a crystal entry {'model': 'crystal', 'crystal': 'gallium_arsenide', ...}.",
     summary='Gallium arsenide at 1550 nm: refractive index 3.370 at every wavelength and no loss; it absorbs below '
             'about 870 nm.\n\n'
             'For other wavelengths (970 nm to 17 micrometres) add a tabulated-data fit pole. Undoped: set an '

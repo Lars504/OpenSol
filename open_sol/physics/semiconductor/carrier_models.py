@@ -23,6 +23,16 @@ Arora, Masetti) and field-dependent (Caughey-Thomas high-field) mobilities, the 
 # relation D / mu = V_T n / (N_c F_-1/2) is implied).
 # Ionised donors N_D+ = N_D / (1 + g_D exp(dE_D / kT + eta_n)), acceptors N_A- = N_A / (1 + g_A exp(dE_A / kT + eta_p)):
 # donor_log = ln g_D + dE_D / V_T, acceptor_log = ln g_A + dE_A / V_T per site.
+# Local lattice temperature (bands['tau'] = T / T_ref per site, T_ref the temperature of the one scaling voltage V_T;
+# None: uniform): kT is local in every line above, u and the quasi-Fermi potentials still scaled by the uniform V_T:
+#   eta_n = (u - phi_n / V_T) / tau + theta_n,   eta_p = (phi_p / V_T - u) / tau + theta_p,   E_c = -q psi - kT theta_n.
+# Currents: J_n = mu_n (n grad E_c + grad(n k T) - n k T grad ln N_c300) (N_c300: the 300 K density of states, i.e.
+# material steps only) = mu_n n (grad E_Fn + k (5/2 - eta_n) grad T), the energy-independent mobility: thermopowers
+# S_n = -(k / q) (5/2 - eta_n), S_p = +(k / q) (5/2 - eta_p) (with Fermi-Dirac statistics the 5/2 lacks its F_3/2 /
+# F_1/2 factor). Scharfetter-Gummel form, exact for constant current and linear T along the face (tau_f: log mean):
+#   S = c (n_lo tau_lo B(-d_n) - n_hi tau_hi B(d_n)),   d_n = D(u + tau theta_n) / tau_f + D ln N_c300 + D g_n,
+#   S = c (p_lo tau_lo B(d_p) - p_hi tau_hi B(-d_p)),   d_p = D(u - tau theta_p) / tau_f - D ln N_v300 - D g_p
+# (D: hi - lo), so offset_n / _p hold ln N_c300 / ln N_v300 and shift_n / _p = tau theta.
 import math
 from dataclasses import dataclass
 
@@ -30,6 +40,7 @@ import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, HBAR, K_B
 from .fermi_dirac import degeneracy_log, inverse_fermi_half
+from .thermal_models import TEMPERATURE_LAW_ARRAYS, TEMPERATURE_LAW_UNSET
 
 BOLTZMANN, FERMI_DIRAC = 'boltzmann', 'fermi_dirac'
 STATISTICS_CHOICES = (BOLTZMANN, FERMI_DIRAC)
@@ -41,7 +52,9 @@ BAND_EDGE_ARRAYS = ('electron_affinity', 'band_gap')
 IONIZATION_ENERGY_ARRAYS = ('donor_ionization_energy', 'acceptor_ionization_energy')
 DEGENERACY_ARRAYS = ('donor_degeneracy', 'acceptor_degeneracy')
 DEFAULT_DEGENERACY = {'donor_degeneracy': 2.0, 'acceptor_degeneracy': 4.0}
-OPTIONAL_ARRAYS = DENSITY_OF_STATES_ARRAYS + BAND_EDGE_ARRAYS + IONIZATION_ENERGY_ARRAYS + DEGENERACY_ARRAYS
+OPTIONAL_ARRAYS = (DENSITY_OF_STATES_ARRAYS + BAND_EDGE_ARRAYS + IONIZATION_ENERGY_ARRAYS + DEGENERACY_ARRAYS
+                   + TEMPERATURE_LAW_ARRAYS)
+OPTIONAL_ARRAY_DEFAULTS = {**DEFAULT_DEGENERACY, **TEMPERATURE_LAW_UNSET}   # the others 0
 DEFAULT_REFERENCE_WORK_FUNCTION = 4.61   # eV: silicon's intrinsic work function chi + E_g / 2 + (V_T / 2) ln(N_c / N_v)
 _EXP_LIMIT = 700.0   # exp argument clip (float64 overflow at 709.8)
 
@@ -78,18 +91,21 @@ class CarrierModels:
         return names
 
 
-def band_parameters(values, semiconductor, models, vt, label):
+def band_parameters(values, semiconductor, models, vt, label, absolute=False):
     """{'n_intrinsic', 'dos_n', 'dos_p', 'band_n', 'band_p', 'donor_log', 'acceptor_log'} per site (float64; the logs
     None without incomplete ionisation; off the semiconductor n_i 0, densities 1, bands 0) from the site values {material
-    array: float64 per site, an unallocated optional array absent or None}; ValueError (label() prefix) for a required
-    array that is missing or not > 0 (energies: finite; band gaps > 0) on a semiconductor site."""
+    array: float64 per site, an unallocated optional array absent or None} at the thermal voltage vt [V] (scalar or per
+    site); absolute: N_c, N_v also where the models do not need them (eta relative to the true band edges: thermopower,
+    Peltier heat). ValueError (label() prefix) for a required array that is missing or not > 0 (energies: finite; band
+    gaps > 0) on a semiconductor site."""
     semiconductor = np.asarray(semiconductor, dtype=bool)
 
     def required(name, positive=True):
         array = values.get(name)
         if array is None:
             raise ValueError(f'{label()}: the carrier models (statistics {models.statistics}, incomplete_ionization '
-                             f'{models.incomplete_ionization}, band_model {models.band_model}) need the material property '
+                             f'{models.incomplete_ionization}, band_model {models.band_model}'
+                             f"{', thermoelectric terms' if absolute else ''}) need the material property "
                              f"'{name}' in every semiconductor cell; no material sets it")
         array = np.asarray(array, dtype=np.float64)
         selected = array[semiconductor]
@@ -108,7 +124,7 @@ def band_parameters(values, semiconductor, models, vt, label):
         band_n = np.where(semiconductor, (affinity - reference) / vt, 0.0)
         band_p = np.where(semiconductor, (reference - affinity - gap) / vt, 0.0)
         n_intrinsic = np.where(semiconductor, np.sqrt(dos_n * dos_p) * np.exp(0.5 * (band_n + band_p)), 0.0)
-    elif models.needs_densities_of_states:
+    elif models.needs_densities_of_states or absolute:
         dos_n, dos_p = required('dos_conduction'), required('dos_valence')
         safe = np.where(semiconductor, n_intrinsic, 1.0)
         band_n = np.where(semiconductor, np.log(safe / dos_n), 0.0)
@@ -179,8 +195,16 @@ class CarrierStatistics:
         self.donors = np.where(self.semiconductor, donors, 0.0) / self.scale
         self.acceptors = np.where(self.semiconductor, acceptors, 0.0) / self.scale
         # electron / hole effective potential offsets per site (the face offsets are their differences)
-        self.offset_n = np.where(self.semiconductor, self.band_n + self.log_dos_n, 0.0)
-        self.offset_p = np.where(self.semiconductor, self.band_p + self.log_dos_p, 0.0)
+        self.tau = bands.get('tau')   # T / T_ref per site (1 off the semiconductor), None: uniform temperature
+        if self.tau is None:
+            self.offset_n = np.where(self.semiconductor, self.band_n + self.log_dos_n, 0.0)
+            self.offset_p = np.where(self.semiconductor, self.band_p + self.log_dos_p, 0.0)
+            self.shift_n = self.shift_p = None
+        else:   # the T^1.5 of N_c, N_v is no material step (header: the thermopower)
+            growth = bands['dos_growth_log']
+            self.offset_n = np.where(self.semiconductor, self.log_dos_n - growth, 0.0)
+            self.offset_p = np.where(self.semiconductor, self.log_dos_p - growth, 0.0)
+            self.shift_n, self.shift_p = self.tau * self.band_n, self.tau * self.band_p
 
     @property
     def trivial(self) -> bool:
@@ -235,6 +259,13 @@ class CarrierStatistics:
     def equilibrium(self, u):
         """At Fermi level 0 and potential u (scaled, per site): (n, p, charge = p - n + N_D+ - N_A-, d charge / du),
         0 off the semiconductor."""
+        if self.tau is None:
+            return self._equilibrium(u)
+        n, p, charge, slope = self._equilibrium(u / self.tau)
+        return n, p, charge, slope / self.tau
+
+    def _equilibrium(self, u):
+        """equilibrium of the potential in units of the local thermal voltage, u = psi / (k T / q)."""
         semiconductor = self.semiconductor
         eta_n = np.where(semiconductor, u + self.band_n, 0.0)
         eta_p = np.where(semiconductor, -u + self.band_p, 0.0)
@@ -257,6 +288,10 @@ class CarrierStatistics:
         """(u, n, p) of local charge neutrality at Fermi level 0 per site (scaled; 0 off the semiconductor): closed form
         for Boltzmann with full ionisation, else a bracketed Newton on the monotone charge(u) from that guess;
         RuntimeError when it does not converge."""
+        u, n, p = self._neutral(max_iterations)   # u in units of the local thermal voltage
+        return (u if self.tau is None else u * self.tau), n, p
+
+    def _neutral(self, max_iterations):
         semiconductor = self.semiconductor
         a = np.exp(self.band_n) * self.dos_n   # n = a e^u (Boltzmann)
         b = np.exp(self.band_p) * self.dos_p   # p = b e^-u
@@ -272,7 +307,7 @@ class CarrierStatistics:
             return (np.where(semiconductor, u, 0.0), np.where(semiconductor, n, 0.0), np.where(semiconductor, p, 0.0))
         low, high = u - 100.0, u + 100.0   # charge(low) > 0 > charge(high): holes / electrons dominate
         for _ in range(max_iterations):
-            _, _, charge, slope = self.equilibrium(u)
+            _, _, charge, slope = self._equilibrium(u)
             high = np.where(charge < 0.0, u, high)
             low = np.where(charge > 0.0, u, low)
             step = np.where(slope < 0.0, -charge / np.where(slope < 0.0, slope, -1.0), 0.0)
@@ -282,17 +317,20 @@ class CarrierStatistics:
             change = np.abs(new - u)
             u = np.where(semiconductor, new, 0.0)
             if float(np.max(np.where(semiconductor, change / np.maximum(1.0, np.abs(u)), 0.0), initial=0.0)) <= 1e-14:
-                n, p, _, _ = self.equilibrium(u)
+                n, p, _, _ = self._equilibrium(u)
                 return u, n, p
         raise RuntimeError(f'{self.label()}: the charge-neutral equilibrium (incomplete ionisation / Fermi-Dirac '
                            f'statistics) did not converge in {max_iterations} iterations')
 
     def quasi_fermi(self, u, terms):
         """(phi_n, phi_p) / V_T per site of a state's potential and carrier terms: u - eta_n + theta_n, eta_p + u -
-        theta_p (0 off the semiconductor)."""
+        theta_p (0 off the semiconductor; the eta and theta parts times tau with a local temperature)."""
         semiconductor = self.semiconductor
-        return (np.where(semiconductor, u - terms.eta_n + self.band_n, 0.0),
-                np.where(semiconductor, terms.eta_p + u - self.band_p, 0.0))
+        if self.tau is None:
+            return (np.where(semiconductor, u - terms.eta_n + self.band_n, 0.0),
+                    np.where(semiconductor, terms.eta_p + u - self.band_p, 0.0))
+        return (np.where(semiconductor, u - self.tau * (terms.eta_n - self.band_n), 0.0),
+                np.where(semiconductor, u + self.tau * (terms.eta_p - self.band_p), 0.0))
 
 
 # ---- mobility models ----
@@ -319,14 +357,14 @@ def caughey_thomas_mobility(total_doping, mu_min, mu_max, n_ref, alpha):
 
 def doping_mobility(model, total_doping, temperature, carrier, coefficients=None):
     """Low-field mobility [m^2/(V s)] of one carrier ('electron' / 'hole') per site of the total doping N_D + N_A
-    [1/m^3] at the lattice temperature [K]: caughey_thomas (coefficients = (mu_min, mu_max, N_ref, alpha), 300 K
-    values, no temperature scaling), arora (silicon, temperature-scaled) or masetti (silicon; lattice term
-    (T / 300 K)^-zeta)."""
+    [1/m^3] at the lattice temperature [K] (scalar or per site): caughey_thomas (coefficients = (mu_min, mu_max, N_ref,
+    alpha), 300 K values, no temperature scaling here: temperature_laws applies the material's power law to it), arora
+    (silicon, temperature-scaled) or masetti (silicon; lattice term (T / 300 K)^-zeta)."""
     total = np.maximum(np.asarray(total_doping, dtype=np.float64), 0.0)
     if model == CAUGHEY_THOMAS:
         mu_min, mu_max, n_ref, alpha = coefficients or CAUGHEY_THOMAS_SILICON[carrier]
         return caughey_thomas_mobility(total, mu_min, mu_max, n_ref, alpha)
-    reduced = float(temperature) / 300.0
+    reduced = (temperature if isinstance(temperature, np.ndarray) else float(temperature)) / 300.0
     if model == ARORA:
         mu_min, mu_d, n_ref, alpha = ARORA_SILICON[carrier]
         b1, b2, b3, b4 = ARORA_EXPONENTS
@@ -368,8 +406,9 @@ def impact_coefficients(model, temperature, carrier, a=None, b=None):
     """(a, b, field exponent k, exponent m) of alpha(E) = a E^k exp(-(b / E)^m) for one carrier at the lattice
     temperature [K]: van_overstraeten_de_man (Chynoweth with gamma(T) = tanh(E_op / 2 k 300 K) / tanh(E_op / 2 k T):
     a gamma, b gamma), chynoweth (a, b as given) or okuto_crowell (silicon, temperature-scaled); a, b None: the silicon
-    values of the model (van Overstraeten-de Man for chynoweth)."""
-    temperature = float(temperature)
+    values of the model (van Overstraeten-de Man for chynoweth). An array of temperatures gives arrays a, b."""
+    local = isinstance(temperature, np.ndarray)
+    temperature = temperature if local else float(temperature)
     if model in (VAN_OVERSTRAETEN, CHYNOWETH):
         default_a, default_b = VAN_OVERSTRAETEN_SILICON[carrier]
         a = default_a if a is None else float(a)
@@ -377,7 +416,7 @@ def impact_coefficients(model, temperature, carrier, a=None, b=None):
         if model == VAN_OVERSTRAETEN:
             thermal = 8.617333262e-5   # k_B [eV/K]
             gamma = (math.tanh(OPTICAL_PHONON_ENERGY / (2.0 * thermal * 300.0))
-                     / math.tanh(OPTICAL_PHONON_ENERGY / (2.0 * thermal * temperature)))
+                     / (np if local else math).tanh(OPTICAL_PHONON_ENERGY / (2.0 * thermal * temperature)))
             a, b = a * gamma, b * gamma
         return a, b, 0.0, 1.0
     if model == OKUTO_CROWELL:
@@ -448,7 +487,7 @@ _TRAP_EXP_LIMIT = 200.0            # (E / F)^2 clip: Gamma ~1e88, tau / (1 + Gam
 
 def trap_tunneling_field(temperature, mass_ratio):
     """F_Gamma = sqrt(24 m* (kT)^3) / (q hbar) [V/m] at `temperature` [K] for m* = mass_ratio m_0 (arrays broadcast)."""
-    thermal = K_B * float(temperature)
+    thermal = K_B * (temperature if isinstance(temperature, np.ndarray) else float(temperature))
     return np.sqrt(24.0 * np.asarray(mass_ratio, dtype=np.float64) * ELECTRON_MASS * thermal ** 3) / (
         ELEMENTARY_CHARGE * HBAR)
 

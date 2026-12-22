@@ -16,11 +16,13 @@ from ...core.model_check import STRICT
 from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, HostDirectAccuracyError
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
-from .carrier_models import (BAND_EDGES, CHYNOWETH, DOPING_MOBILITY_MODELS, IMPACT_MODELS, VAN_OVERSTRAETEN,
-                             CarrierModels, CarrierStatistics, band_parameters, doping_mobility, impact_coefficients,
-                             ionization_rate, saturation_factor, trap_tunneling_factor, trap_tunneling_field,
-                             tunneling_field_factor)
+from .carrier_models import (BAND_EDGES, CAUGHEY_THOMAS, CHYNOWETH, DOPING_MOBILITY_MODELS, IMPACT_MODELS,
+                             VAN_OVERSTRAETEN, CarrierModels, CarrierStatistics, band_parameters, doping_mobility,
+                             impact_coefficients, ionization_rate, saturation_factor, trap_tunneling_factor,
+                             trap_tunneling_field, tunneling_field_factor)
 from .nonlocal_tunneling import NonlocalBandToBand, SchottkyBarriers
+from .thermal_models import (REFERENCE_TEMPERATURE, check_law_values, mobility_ratio, reciprocal_log_mean,
+                             scaled_band_values)
 
 # back ends whose factor is kept per unknown count and refactorised through previous= (cuDSS plan / MUMPS / PARDISO
 # analysis reuse); the others (scipy_splu, cusolver_qr) factorise afresh per Newton step
@@ -224,6 +226,15 @@ class DriftDiffusionCore:
         self._mixing = {}                # lagged term name -> AndersonHistory of the current solve
         self.runtime_warnings = []       # append-only run warnings (DriftDiffusionPhysics.runtime_warnings)
         self.model_check = STRICT        # core.model_check.ModelCheck (the physics hands over its domain's)
+        # temperature laws and local lattice temperature (thermal_models; carrier_models header): temperature_laws
+        # scales the 300 K material values; lattice_temperature = K per cell / mesh element (None: uniform, vt q / k_B),
+        # read by set_inputs, which sets site_temperature (per site, None: uniform); absolute_bands: N_c, N_v also where
+        # the carrier models do without (Peltier heat). vt stays the one scaling voltage of u
+        self.temperature_laws = False
+        self.lattice_temperature = None
+        self.site_temperature = None
+        self.absolute_bands = False
+        self.face_slope = None   # 1 / tau_f per face (None: uniform temperature)
 
     def set_carrier_models(self, models) -> None:
         """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
@@ -234,11 +245,66 @@ class DriftDiffusionCore:
 
     # --- inputs -------------------------------------------------------------------
 
-    def _set_bands(self, site_values, semiconductor):
+    @property
+    def reference_temperature(self) -> float:
+        """Temperature [K] of the scaling voltage vt: the lattice temperature unless site_temperature is set."""
+        return self.vt * ELEMENTARY_CHARGE / K_B
+
+    def _set_bands(self, site_values, semiconductor, temperature=None):
         """n_intrinsic and the band parameters per site (carrier_models.band_parameters of the site values {material
-        array: float64 per site} under self.models; ValueError for a missing / invalid required array)."""
-        self.bands = band_parameters(site_values, semiconductor, self.models, self.vt, self.label)
+        array: float64 per site} under self.models; ValueError for a missing / invalid required array), after the
+        temperature laws (thermal_models) at `temperature`, the local lattice temperature per site [K] (None: the
+        uniform reference_temperature)."""
+        self.site_temperature = temperature
+        if self.temperature_laws:
+            check_law_values(site_values, semiconductor, self.label)
+            site_values = scaled_band_values(site_values, semiconductor,
+                                             self.reference_temperature if temperature is None else temperature)
+        elif temperature is not None:
+            raise ValueError(f'{self.label()}: a local lattice temperature needs temperature_laws (n_i, the band gap '
+                             'and the mobilities would keep their 300 K values)')
+        if temperature is None:
+            self.bands = band_parameters(site_values, semiconductor, self.models, self.vt, self.label,
+                                         absolute=self.absolute_bands)
+        else:
+            tau = np.where(semiconductor, temperature / self.reference_temperature, 1.0)
+            self.bands = band_parameters(site_values, semiconductor, self.models, self.vt * tau, self.label,
+                                         absolute=True)
+            growth = 1.5 * np.log(np.where(semiconductor, temperature, REFERENCE_TEMPERATURE) / REFERENCE_TEMPERATURE)
+            self.bands.update({'tau': tau, 'dos_growth_log': growth})
         self.n_intrinsic = self.bands['n_intrinsic']
+
+    def _checked_lattice_temperature(self, values, semiconductor):
+        """The lattice temperature [K] of the cells / elements (float64), or None; ValueError unless finite and > 0 on
+        the semiconductor, and with a feature that takes one uniform temperature."""
+        if values is None:
+            return None
+        temperature = np.asarray(values, dtype=np.float64)
+        selected = temperature[semiconductor]
+        if not np.all(np.isfinite(selected) & (selected > 0.0)):
+            raise ValueError(f'{self.label()}: the lattice temperature must be finite and > 0 K in every semiconductor '
+                             'cell')
+        for name, active in (('thermionic_emission', self.thermionic_features),
+                             ('schottky_contact', self.schottky_contacts),
+                             ('nonlocal_band_to_band_tunneling', self.nonlocal_tunneling_features)):
+            if active:
+                raise ValueError(f'{self.label()}: {name} takes one uniform temperature, no coupled lattice '
+                                 'temperature')
+        return np.where(semiconductor, temperature, self.reference_temperature)
+
+    def _law_mobilities(self, values, semiconductor, temperature):
+        """(mobility_n, mobility_p) [m^2/(V s)] of the cell / element material values (0 off the semiconductor), scaled
+        by the power laws of temperature_laws at `temperature` (None: reference_temperature); keeps the two ratios for
+        the 300 K Caughey-Thomas doping mobility (_mobility_overrides)."""
+        mobilities = [np.where(semiconductor, values[name], 0.0) for name in ('mobility_n', 'mobility_p')]
+        self._mobility_ratios = (None, None)
+        if self.temperature_laws:
+            check_law_values(values, semiconductor, self.label)
+            lattice = self.reference_temperature if temperature is None else temperature
+            self._mobility_ratios = tuple(mobility_ratio(lattice, values[name], semiconductor)
+                                          for name in ('mobility_n_exponent', 'mobility_p_exponent'))
+            mobilities = [mobility * ratio for mobility, ratio in zip(mobilities, self._mobility_ratios)]
+        return mobilities
 
     def _finish_inputs(self):
         """Scale, carrier statistics, equilibrium and pinned unknowns, once set_inputs has written the per-site arrays
@@ -267,6 +333,14 @@ class DriftDiffusionCore:
         lo, hi = self.face_lo, self.face_hi
         self.face_offset_n = _face_offset(self.statistics.offset_n, semiconductor, lo, hi)
         self.face_offset_p = _face_offset(self.statistics.offset_p, semiconductor, lo, hi)
+        self.face_slope = None
+        if self.site_temperature is not None:   # local temperature: d_n, d_p of the carrier_models header
+            tau, both = self.statistics.tau, semiconductor[lo] & semiconductor[hi]
+            self.face_slope = reciprocal_log_mean(tau[lo], tau[hi])
+            shifts = [np.where(both, (shift[hi] - shift[lo]) * self.face_slope, 0.0)
+                      for shift in (self.statistics.shift_n, self.statistics.shift_p)]
+            self.face_offset_n = shifts[0] + (0.0 if self.face_offset_n is None else self.face_offset_n)
+            self.face_offset_p = shifts[1] + (0.0 if self.face_offset_p is None else self.face_offset_p)
         # the doping / material SG coefficients before the surface mobility factor (outputs and per-unit fluxes)
         self.bulk_carrier_n, self.bulk_carrier_p = self.carrier_n, self.carrier_p
         self._prepare_surface_mobility()
@@ -651,7 +725,7 @@ class DriftDiffusionCore:
         flux_u = g * (u[lo] - u[hi])
         d_n, d_p = self._sg_arguments(u, terms)
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
-        n_lo, n_hi, p_lo, p_hi = n[lo], n[hi], p[lo], p[hi]
+        n_lo, n_hi, p_lo, p_hi = self._face_carriers(n, p)
         c_n, c_p, dc_n, dc_p = self._face_coefficients(u)
         shape_n = n_lo * bn_minus - n_hi * bn_plus   # flux / c
         shape_p = p_lo * bp_plus - p_hi * bp_minus
@@ -695,6 +769,10 @@ class DriftDiffusionCore:
         k_p = c_p * (p_lo * bernoulli_derivative(d_p, bp_plus) + p_hi * bernoulli_derivative(-d_p, bp_minus))
         dn_dnlo, dn_dnhi, dn_duhi = c_n * bn_minus, -c_n * bn_plus, -k_n
         dp_dplo, dp_dphi, dp_duhi = c_p * bp_plus, -c_p * bp_minus, k_p
+        if self.face_slope is not None:   # local temperature: d (n tau) / dn = tau, dd / du_hi = 1 / tau_f
+            tau_lo, tau_hi = self.statistics.tau[lo], self.statistics.tau[hi]
+            dn_dnlo, dn_dnhi, dn_duhi = dn_dnlo * tau_lo, dn_dnhi * tau_hi, dn_duhi * self.face_slope
+            dp_dplo, dp_dphi, dp_duhi = dp_dplo * tau_lo, dp_dphi * tau_hi, dp_duhi * self.face_slope
         if dc_n is not None:
             dn_duhi = dn_duhi + shape_n * dc_n
             dp_duhi = dp_duhi + shape_p * dc_p
@@ -888,7 +966,8 @@ class DriftDiffusionCore:
             raise ValueError(f'{self.label()}: surface_mobility selects no face between two semiconductor cells')
         lo, hi = self.face_lo[faces], self.face_hi[faces]
         doping = 0.5 * (self.donors[lo] + self.acceptors[lo] + self.donors[hi] + self.acceptors[hi])
-        temperature = self.vt * ELEMENTARY_CHARGE / K_B
+        local = self.site_temperature
+        temperature = self.reference_temperature if local is None else 0.5 * (local[lo] + local[hi])
         weight = self.face_mobility_weight[faces]
         parts = []
         for offset, bulk in ((0, self.bulk_carrier_n), (4, self.bulk_carrier_p)):
@@ -947,18 +1026,23 @@ class DriftDiffusionCore:
         mean[axis, np.arange(lo.size)] = 0.0
         return np.sqrt(np.sum(mean * mean, axis=0))
 
-    def _mobility_overrides(self, mobility_n, mobility_p, total_doping, selected, index=None):
+    def _mobility_overrides(self, mobility_n, mobility_p, total_doping, selected, index=None, temperature=None):
         """Mobilities [m^2/(V s)] with the doping_dependent_mobility features applied in order (a later one wins) on
         their masks (taken at `index`: window elements of a mesh mask) & selected (the semiconductor cells / elements), of
-        the total doping N_D + N_A there."""
-        temperature = self.vt * ELEMENTARY_CHARGE / K_B
+        the total doping N_D + N_A there at `temperature` [K] per cell / element (None: reference_temperature). arora
+        and masetti hold their own temperature dependence; caughey_thomas is a 300 K fit and takes the material's power
+        law of temperature_laws (_law_mobilities)."""
+        temperature = self.reference_temperature if temperature is None else temperature
         for mask, model, electron, hole in self.doping_mobility:
             where = (mask if index is None else mask[index]) & selected
             if not np.any(where):
                 continue
-            mobility_n = np.where(where, doping_mobility(model, total_doping, temperature, 'electron', electron),
-                                  mobility_n)
-            mobility_p = np.where(where, doping_mobility(model, total_doping, temperature, 'hole', hole), mobility_p)
+            fitted = [doping_mobility(model, total_doping, temperature, carrier, coefficients)
+                      for carrier, coefficients in (('electron', electron), ('hole', hole))]
+            if model == CAUGHEY_THOMAS and self.temperature_laws:
+                fitted = [mobility * ratio for mobility, ratio in zip(fitted, self._mobility_ratios)]
+            mobility_n = np.where(where, fitted[0], mobility_n)
+            mobility_p = np.where(where, fitted[1], mobility_p)
         return mobility_n, mobility_p
 
     def set_doping_mobility(self, mask, model, electron_coefficients=None, hole_coefficients=None):
@@ -1277,7 +1361,7 @@ class DriftDiffusionCore:
         touched[sites] = True
         faces = np.flatnonzero(touched[lo] | touched[hi])
         face_axis = axis[faces]
-        temperature = self.vt * ELEMENTARY_CHARGE / K_B
+        temperature = self.reference_temperature if self.site_temperature is None else self.site_temperature[sites]
         reference = trap_tunneling_field(temperature, masses[:, sites])   # (2, sites): F_Gamma of electrons, holes
         self._trap_tunneling = (sites, faces, face_axis, inverse[face_axis, lo[faces]], inverse[face_axis, hi[faces]],
                                 reference)
@@ -1344,14 +1428,10 @@ class DriftDiffusionCore:
         lo, hi = self.face_lo, self.face_hi
         length = self.face_field_length
         if self.impact_features:
-            temperature = self.vt * ELEMENTARY_CHARGE / K_B
             site = np.zeros((6, self.n_cells))   # a_n, b_n, a_p, b_p, field exponent k, exponent m
             selected = np.zeros(self.n_cells, dtype=bool)
             for mask, model, coefficients in self.impact_features:
-                given = (None,) * 4 if coefficients is None else coefficients
-                a_n, b_n, k, m = impact_coefficients(model, temperature, 'electron', given[0], given[1])
-                a_p, b_p, _, _ = impact_coefficients(model, temperature, 'hole', given[2], given[3])
-                site[:, mask] = np.array([a_n, b_n, a_p, b_p, k, m])[:, None]
+                self._write_impact_coefficients(site, mask, model, coefficients, self.site_temperature)
                 selected |= mask
             faces = np.flatnonzero(free[lo] & free[hi] & selected[lo] & selected[hi] & (length > 0.0))
             if faces.size:
@@ -1372,6 +1452,16 @@ class DriftDiffusionCore:
                 face_lo, face_hi = lo[faces], hi[faces]
                 mean = 0.5 * (site[:, face_lo] + site[:, face_hi])
                 self._tunneling = (faces, length[faces], length[faces] * self.face_length[faces], *mean)
+
+    def _write_impact_coefficients(self, table, mask, model, coefficients, temperature):
+        """Rows (a_n, b_n, a_p, b_p, field exponent k, exponent m) of an impact_ionization feature written into the
+        masked columns of `table` (6, cells / elements) at the local `temperature` [K] (None: reference_temperature)."""
+        lattice = self.reference_temperature if temperature is None else temperature[mask]
+        given = (None,) * 4 if coefficients is None else coefficients
+        a_n, b_n, k, m = impact_coefficients(model, lattice, 'electron', given[0], given[1])
+        a_p, b_p, _, _ = impact_coefficients(model, lattice, 'hole', given[2], given[3])
+        for row, values in enumerate((a_n, b_n, a_p, b_p, k, m)):
+            table[row, mask] = values
 
     def _impact_terms(self, u, flux_n, flux_p):
         """(faces, P, field factor) of impact ionisation: P = length (alpha_n(E) |S_n| + alpha_p(E) |S_p|) scaled pairs
@@ -1434,7 +1524,7 @@ class DriftDiffusionCore:
         lo, hi = self.face_lo, self.face_hi
         d_n, d_p = self._sg_arguments(u, terms)
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
-        n_lo, n_hi, p_lo, p_hi = n[lo], n[hi], p[lo], p[hi]
+        n_lo, n_hi, p_lo, p_hi = self._face_carriers(n, p)
         shape_n = n_lo * bn_minus - n_hi * bn_plus
         shape_p = p_lo * bp_plus - p_hi * bp_minus
         # d shape_n / d d_n = -k_n, d shape_p / d d_p = k_p (the K / c of _coupled_system)
@@ -1442,6 +1532,10 @@ class DriftDiffusionCore:
         k_p = p_lo * bernoulli_derivative(d_p, bp_plus) + p_hi * bernoulli_derivative(-d_p, bp_minus)
         dn_lo, dn_hi, dn_du = bn_minus, -bn_plus, -k_n
         dp_lo, dp_hi, dp_du = bp_plus, -bp_minus, k_p
+        if self.face_slope is not None:   # local temperature, as _coupled_system
+            tau_lo, tau_hi = self.statistics.tau[lo], self.statistics.tau[hi]
+            dn_lo, dn_hi, dn_du = dn_lo * tau_lo, dn_hi * tau_hi, dn_du * self.face_slope
+            dp_lo, dp_hi, dp_du = dp_lo * tau_lo, dp_hi * tau_hi, dp_du * self.face_slope
         if terms is not None and terms.lam_n is not None:
             dn_lo = dn_lo + k_n * terms.lam_n[lo]
             dn_hi = dn_hi - k_n * terms.lam_n[hi]
@@ -1530,9 +1624,9 @@ class DriftDiffusionCore:
         """Face terms (S_n, S_p) of scaled u and carriers n, p (scaled or physical: the terms are linear in them)."""
         d_n, d_p = self._sg_arguments(u, terms)
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
-        lo, hi = self.face_lo, self.face_hi
+        n_lo, n_hi, p_lo, p_hi = self._face_carriers(n, p)
         c_n, c_p, _, _ = self._face_coefficients(u)
-        flux_n, flux_p = c_n * (n[lo] * bn_minus - n[hi] * bn_plus), c_p * (p[lo] * bp_plus - p[hi] * bp_minus)
+        flux_n, flux_p = c_n * (n_lo * bn_minus - n_hi * bn_plus), c_p * (p_lo * bp_plus - p_hi * bp_minus)
         if self._thermionic is not None:
             self._thermionic_override(n, p, d_n, d_p, flux_n, flux_p)
         return flux_n, flux_p
@@ -1542,10 +1636,21 @@ class DriftDiffusionCore:
         classic terms: no per-iteration work)."""
         return None if self.statistics.trivial else self.statistics.terms(n, p)
 
+    def _face_carriers(self, n, p):
+        """(n_lo, n_hi, p_lo, p_hi) per face as the Scharfetter-Gummel terms take them: the densities, x tau with a
+        local temperature (the carrier pressure n k T)."""
+        lo, hi, tau = self.face_lo, self.face_hi, self.statistics.tau
+        if tau is not None:
+            n, p = n * tau, p * tau
+        return n[lo], n[hi], p[lo], p[hi]
+
     def _sg_arguments(self, u, terms):
-        """(d_n, d_p) per face: du + offset_n + dg_n and du - offset_p - dg_p (the same array when both are du)."""
+        """(d_n, d_p) per face: du + offset_n + dg_n and du - offset_p - dg_p (the same array when both are du); du over
+        tau_f with a local temperature."""
         lo, hi = self.face_lo, self.face_hi
         delta = u[hi] - u[lo]
+        if self.face_slope is not None:
+            delta = delta * self.face_slope
         d_n = delta if self.face_offset_n is None else delta + self.face_offset_n
         d_p = delta if self.face_offset_p is None else delta - self.face_offset_p
         if terms is not None and terms.g_n is not None:
@@ -1725,7 +1830,10 @@ class DriftDiffusionCore:
         semiconductor = self.semiconductor
         phi_n, phi_p = self.statistics.quasi_fermi(u, terms)
         psi = u * self.vt
-        if self.models.needs_densities_of_states:
+        if self.site_temperature is not None:
+            band_c = np.where(semiconductor, -psi - self.vt * self.statistics.shift_n, 0.0)
+            band_v = np.where(semiconductor, -psi + self.vt * self.statistics.shift_p, 0.0)
+        elif self.models.needs_densities_of_states or self.absolute_bands:
             band_c = np.where(semiconductor, -psi - self.vt * self.statistics.band_n, 0.0)
             band_v = np.where(semiconductor, -psi + self.vt * self.statistics.band_p, 0.0)
         else:
@@ -1757,6 +1865,63 @@ class DriftDiffusionCore:
                                     + volume_source - lagged_p)
         return electron, hole
 
+    def heat_power(self, radiative_escape=0.0, peltier=False):
+        """(heat [W/m per unit z length; W of the ring / in 3D] per site, escaping light [W/m; W]) of the last state:
+        the steady energy balance of each control volume,
+            H = J_n . grad E_Fn / q + J_p . grad E_Fp / q + (R - G)(E_Fn - E_Fp),   E_F = -q phi,
+        per face q (T_n (phi_n,hi - phi_n,lo) + T_p (phi_p,lo - phi_p,hi)) (T: the particle face terms lo -> hi, the
+        currents of the continuity rows), half to each site, plus each row's volume term. The sum over the sites is the
+        terminal power sum(I V) exactly (summation by parts with the continuity rows). radiative_escape: fraction of
+        the net radiative recombination that leaves as light, q (phi_p - phi_n) per pair. peltier: minus the divergence
+        of Pi_n J_n + Pi_p J_p, Pi_n,p = -+(k T / q)(5/2 - eta) (carrier_models header; face means): it moves heat
+        between the sites, its sum is 0; needs absolute_bands or a local temperature."""
+        state = self._require_state()
+        u, scale = state[:, 0], self.scale
+        terms = self.statistics.terms(state[:, 1], state[:, 2])
+        phi_n, phi_p = (phi * self.vt for phi in self.statistics.quasi_fermi(u, terms))
+        flux_n, flux_p = self._face_fluxes()
+        lo, hi, cells = self.face_lo, self.face_hi, self.n_cells
+        faces = 0.5 * (flux_n * (phi_n[hi] - phi_n[lo]) + flux_p * (phi_p[lo] - phi_p[hi]))
+        heat = np.bincount(lo, faces, cells) + np.bincount(hi, faces, cells)
+        carrier_terms = self._carrier_terms(state[:, 1], state[:, 2])
+        recombination, _, _ = self._recombination(state[:, 1], state[:, 2], terms=carrier_terms)
+        source = self.cell_area * (recombination * scale - self.generation)   # net pairs lost per s
+        field = self._field_source(u, state[:, 1], state[:, 2], carrier_terms)
+        if field is not None:
+            source = source + field * scale
+        split = phi_p - phi_n
+        heat += source * split
+        if self._lagged_sources is not None:   # non-local tunnelling: electrons and holes appear at different sites
+            heat += scale * (phi_n * self._lagged_sources[:, 0] - phi_p * self._lagged_sources[:, 1])
+        light = 0.0
+        if radiative_escape > 0.0:
+            degeneracy = terms.degeneracy_product()
+            equilibrium = self.n_intrinsic ** 2 * (1.0 if degeneracy is None else degeneracy)
+            pairs = self.cell_area * self.charge_fraction * self.radiative * (
+                state[:, 1] * state[:, 2] * scale * scale - equilibrium)
+            escaping = radiative_escape * pairs * split
+            heat -= escaping
+            light = ELEMENTARY_CHARGE * float(np.sum(escaping))
+        if peltier:
+            if not (self.site_temperature is not None or self.absolute_bands or self.models.needs_densities_of_states):
+                raise ValueError(f'{self.label()}: the Peltier heat needs the densities of states (absolute_bands)')
+            tau = 1.0 if self.statistics.tau is None else self.statistics.tau
+            carried_n = self.vt * tau * (2.5 - terms.eta_n)   # |Pi_n|, Pi_p [V]
+            carried_p = self.vt * tau * (2.5 - terms.eta_p)
+            heat -= _face_sum(lo, hi, 0.5 * (flux_n * (carried_n[lo] + carried_n[hi])
+                                             + flux_p * (carried_p[lo] + carried_p[hi])), cells)
+        return ELEMENTARY_CHARGE * heat, light
+
+    def terminal_power(self):
+        """(sum(I V) over the ohmic contacts, its round-off scale) [W/m per unit z length; W of the ring / in 3D] of the
+        last state: the power the contacts deliver, and the gross contact currents x the largest voltage difference."""
+        voltages = self._converged['voltages'][:len(self.contact_names)]
+        if not voltages.size:
+            return 0.0, 0.0
+        currents = [sum(self.contact_currents(index)) for index in range(voltages.size)]
+        gross = [self.contact_current_gross(index) for index in range(voltages.size)]
+        return float(np.dot(currents, voltages)), float(np.sum(gross) * (np.max(voltages) - np.min(voltages)))
+
     def contact_current_gross(self, index):
         """Gross [A/m; A in (r, z)] of contact `index`'s currents: q x the summed magnitudes of the SG drift and
         diffusion parts of its boundary faces + its volume terms (>= |electron| + |hole|); near equilibrium the net
@@ -1766,12 +1931,12 @@ class DriftDiffusionCore:
         terms = self._carrier_terms(state[:, 1], state[:, 2])
         member = self.contact_cells & (self.contact_index == index)
         boundary = member[self.face_lo] != member[self.face_hi]
-        lo, hi = self.face_lo[boundary], self.face_hi[boundary]
         d_n, d_p = self._sg_arguments(state[:, 0], terms)
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n[boundary], d_p[boundary])
         c_n, c_p, _, _ = self._face_coefficients(state[:, 0])
-        gross_n = np.abs(c_n[boundary]) * (n[lo] * bn_minus + n[hi] * bn_plus)
-        gross_p = np.abs(c_p[boundary]) * (p[lo] * bp_plus + p[hi] * bp_minus)
+        n_lo, n_hi, p_lo, p_hi = (values[boundary] for values in self._face_carriers(n, p))
+        gross_n = np.abs(c_n[boundary]) * (n_lo * bn_minus + n_hi * bn_plus)
+        gross_p = np.abs(c_p[boundary]) * (p_lo * bp_plus + p_hi * bp_minus)
         if self._thermionic is not None:   # Schottky faces: the two thermionic flux directions
             selected = np.flatnonzero(boundary)
             for (faces, coefficient), gross, carriers, argument, sign in (
@@ -1915,7 +2080,8 @@ class DriftDiffusionSystem(DriftDiffusionCore):
                 raise ValueError(f'{self.label()}: {name} must be > 0 in every semiconductor cell')
         self.semiconductor = semiconductor
         self.charge_fraction = semiconductor.astype(np.float64)   # a cell is wholly semiconductor or insulator
-        self._set_bands(materials, semiconductor)
+        temperature = self._checked_lattice_temperature(self.lattice_temperature, semiconductor)
+        self._set_bands(materials, semiconductor, temperature)
         self.donors, self.acceptors = self.doping_parts.copy()
         self.contact_cells = (self.contact_index >= 0) & semiconductor
         self.gate_cells = self.gate_index >= 0
@@ -1940,10 +2106,9 @@ class DriftDiffusionSystem(DriftDiffusionCore):
             gate_lo & ~gate_hi, 2.0 * eps_hi * length / width_hi,
             np.where(gate_hi & ~gate_lo, 2.0 * eps_lo * length / width_lo,
                      _series_conductance(eps_lo, eps_hi, width_lo, width_hi, length)))   # F/m (F per ring in (r, z))
-        mobility_n = np.where(semiconductor, materials['mobility_n'], 0.0)
-        mobility_p = np.where(semiconductor, materials['mobility_p'], 0.0)
+        mobility_n, mobility_p = self._law_mobilities(materials, semiconductor, temperature)
         mobility_n, mobility_p = self._mobility_overrides(mobility_n, mobility_p, self.donors + self.acceptors,
-                                                          semiconductor)
+                                                          semiconductor, temperature=temperature)
         # SG face coefficients d = D_face L / h [m^2/s] (D = mu V_T, half-cell harmonic mean of the two mobilities)
         self.carrier_n = self.vt * _series_conductance(mobility_n[lo], mobility_n[hi], width_lo, width_hi, length)
         self.carrier_p = self.vt * _series_conductance(mobility_p[lo], mobility_p[hi], width_lo, width_hi, length)

@@ -39,7 +39,7 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   off-axis edge (overridable: `system.model_check`, handed over by the physics' prepare). Not on
   tetrahedra: trap-assisted tunnelling, thermionic emission, schottky_contact and nonlocal_band_to_band_tunneling
   (tensor face / grid-line geometry; feature grids), transient_probe (no point node on tetrahedra:
-  `definition_transient._PROBE_GRIDS`), EM couplings (`_three_d_issues`); no GPU twin, host float64 only. The transient
+  `definition_transient._PROBE_GRIDS`), couplings (`_three_d_issues`); no GPU twin, host float64 only. The transient
   (time_term, carrier_storage, `site_generation`,
   `_set_system_inputs` / `_write_outputs` of FEMDriftDiffusionPhysics) is mesh-generic and runs there, with
   transient_current; only its Jacobian term is self-tested on tetrahedra (no model transient run).
@@ -96,6 +96,19 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks. Its error is on
   the column-scaled Jacobian (carrier columns times the carrier value): unscaled, round-off of the O(1) Poisson /
   majority terms resolves a minority-carrier column (scaled p ~1e-7) only to ~1e-3, which reads as a Jacobian bug.
+- Temperature: V_T (`core.vt`) is one uniform scaling voltage; a coupled lattice temperature (slot
+  `lattice_temperature`, no state field, None until written) gives `statistics.tau` = T / T_ref per site, None = uniform,
+  where every term must reduce to the classic one at no cost. A new term takes kT as vt x tau, the SG densities from
+  `_face_carriers` (n tau) and the arguments from `_sg_arguments` (`face_slope` = 1 / log-mean tau); a feature that only
+  knows one temperature is refused in `_checked_lattice_temperature` and `definition._UNIFORM_TEMPERATURE_FEATURES`.
+  Equal quasi-Fermi levels no longer mean zero current: a temperature difference drives one (Seebeck, S_n,p =
+  -+(k / q)(5/2 - eta)).
+- temperature_laws (`thermal_models.py`) scale the 300 K material values in `_set_bands` / `_law_mobilities`, once: a model
+  with its own temperature dependence (arora, masetti) never takes the power law too. Coefficients have 'unset' defaults
+  that raise; no silicon fallback. The coupled temperature requires the laws. The library semiconductors do not hold the
+  coefficients: a model sets them in `properties`.
+- Heat (`heat_power`): formed from the same face fluxes and site sources as the continuity rows, so its sum is sum(I V)
+  exactly. Any new flux or carrier source must join it, or `heat_density`'s balance warning fires.
 - Small-signal AC (`small_signal.py`, frequency_response study): J is `_coupled_system` of the converged state in
   `newton_layout` (a new Newton term reaches AC for free; extend `_check_jacobian`, the AC is only as right as J), M is
   the carrier storage area * charge_fraction * (1 - dN_D+ / dn) on free carrier rows (Poisson quasi-static). Terminal

@@ -1,16 +1,24 @@
-"""Coupling types between drift_diffusion and the EM types: em_semiconductor_generation (absorbed optical power ->
-photogeneration) and semiconductor_em_plasma_dispersion (free carriers -> EM index, an E13 'index' contributor);
-discovered and registered by definitions.register."""
+"""Coupling types of drift_diffusion: with the EM types em_semiconductor_generation (absorbed optical power ->
+photogeneration) and semiconductor_em_plasma_dispersion (free carriers -> EM index, an E13 'index' contributor); with
+heat the self-heating pair semiconductor_heat_dissipation (Joule + recombination heat, a 'sum' contributor) and
+heat_semiconductor_temperature (local lattice temperature); discovered and registered by definitions.register."""
+from ..model.definition_helpers import evaluates_to, merged_materials
 from ..model.schema import CouplingType, Issue, Param
 from ..physics.semiconductor.couplings import (PLASMA_ELECTRON_COEFFICIENT, PLASMA_HOLE_COEFFICIENT,
                                                PLASMA_HOLE_EXPONENT, make_generation_transform, make_plasma_transform)
+from ..physics.semiconductor.solver import DEFAULT_MAXIMUM_TEMPERATURE, LATTICE_TEMPERATURE_SLOT
 from .coupling_term import CouplingTerm
-from .definitions import INDEX_SUM_TEXT, absorbed_power_reader_issues, source_steps_in_time
-from .index_terms import index_contributor, index_slots, target_type, writes_index_slots
+from .definitions import (HEAT_SOURCE_SUM_TEXT, HEAT_TYPE_NAME, INDEX_SUM_TEXT, absorbed_power_reader_issues,
+                          source_steps_in_time, writes_heat_source)
+from .index_terms import (after_source_step, index_contributor, index_slots, physics_and_type, target_type,
+                          writes_index_slots)
 
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'   # = physics.semiconductor.definition.DRIFT_DIFFUSION_TYPE_NAME
 GENERATION_TYPE_NAME = 'em_semiconductor_generation'
 PLASMA_TYPE_NAME = 'semiconductor_em_plasma_dispersion'
+DISSIPATION_TYPE_NAME = 'semiconductor_heat_dissipation'
+TEMPERATURE_TYPE_NAME = 'heat_semiconductor_temperature'
+_EM_HEAT_TYPE_NAME = 'em_heat_joule'          # = definitions' coupling type name
 _GENERATION_SLOT = 'generation'
 
 
@@ -30,7 +38,78 @@ def _create_plasma(ctx, coupling_spec, values, every):
     return index_contributor(ctx, coupling_spec, every, 'N', lambda slot: transform)
 
 
+def _create_dissipation(ctx, coupling_spec, values, every):
+    """'sum' contributor into volumetric_power: DriftDiffusionPhysics.heat_density of the last solve ('V' is any field
+    of it: the term transfers after each solve)."""
+    escape, peltier = float(values['radiative_escape']), bool(values['peltier_heat'])
+    ctx.sim.physics[coupling_spec.source].enable_heat_source(peltier)
+    return CouplingTerm(coupling_spec.source, 'V', coupling_spec.target, 'volumetric_power',
+                        lambda potential, source, target: source.heat_density(escape, peltier), every=every,
+                        name=coupling_spec.name, contribution='sum')
+
+
+def _create_temperature(ctx, coupling_spec, values, every):
+    """Overwriting CouplingTerm heat T -> lattice_temperature, also before the first step of a time-dependent run."""
+    ctx.sim.physics[coupling_spec.target].maximum_temperature = float(values['maximum_temperature'])
+    return CouplingTerm(coupling_spec.source, 'T', coupling_spec.target, LATTICE_TEMPERATURE_SLOT, every=every,
+                        name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every),
+                        initial_transfer=True)
+
+
 # ---- validation (CPU only) ----
+def _partner_missing(vctx, coupling_spec, partner_type) -> bool:
+    """True without an enabled partner_type coupling the other way between the two physics."""
+    return not any(other.enabled and other.type == partner_type and other.source == coupling_spec.target
+                   and other.target == coupling_spec.source for other in vctx.spec.couplings)
+
+
+def _validate_dissipation(vctx, coupling_spec, values):
+    """Errors: carriers integrated in time (their stored energy is not in the heat), Peltier heat without N_c, N_v;
+    warning: light turned into carriers whose absorbed power no em_heat_joule brings into the same heat physics; info:
+    the way back (heat_semiconductor_temperature) is missing."""
+    path = ('coupling', coupling_spec.name)
+    source_spec, _ = physics_and_type(vctx, coupling_spec.source)
+    if source_spec is None:
+        return []
+    issues = []
+    if source_steps_in_time(vctx, source_spec):
+        issues.append(Issue('error', path, f"'{source_spec.name}' has time_stepping 'transient': the heat is the "
+                                           "steady energy balance of the carriers; use 'quasi_static'"))
+    if values['peltier_heat']:
+        for material, properties, _ in merged_materials(vctx):
+            if properties is None or not evaluates_to(properties.get('n_intrinsic'), vctx.parameters,
+                                                      lambda value: value > 0.0):
+                continue
+            missing = [name for name in ('dos_conduction', 'dos_valence') if properties.get(name) is None]
+            if missing:
+                issues.append(Issue('error', ('material', material.name),
+                                    f"material '{material.name}' is a semiconductor but sets no {', '.join(missing)}: "
+                                    f"the Peltier heat of '{coupling_spec.name}' reads them; set them or turn "
+                                    'peltier_heat off'))
+    for other in vctx.spec.couplings:
+        if (other.enabled and other.type == GENERATION_TYPE_NAME and other.target == coupling_spec.source
+                and not any(joule.enabled and joule.type == _EM_HEAT_TYPE_NAME and joule.source == other.source
+                            and joule.target == coupling_spec.target for joule in vctx.spec.couplings)):
+            issues.append(Issue('warning', path,
+                                f"'{other.name}' turns light into carriers, but its absorbed power does not reach "
+                                f"'{coupling_spec.target}': this coupling holds the electrical power only; add an "
+                                f"{_EM_HEAT_TYPE_NAME} coupling from '{other.source}'"))
+    if _partner_missing(vctx, coupling_spec, TEMPERATURE_TYPE_NAME):
+        issues.append(Issue('info', path, f"one way: '{coupling_spec.source}' does not see the temperature of "
+                                          f"'{coupling_spec.target}'; add a {TEMPERATURE_TYPE_NAME} coupling back for "
+                                          'self-heating'))
+    return issues
+
+
+def _validate_temperature(vctx, coupling_spec, values):
+    """Info when no dissipation coupling returns the heat; the rules of the slot are drift_diffusion's validation."""
+    if not _partner_missing(vctx, coupling_spec, DISSIPATION_TYPE_NAME):
+        return []
+    return [Issue('info', ('coupling', coupling_spec.name),
+                  f"one way: the heat of '{coupling_spec.target}' does not reach '{coupling_spec.source}'; add a "
+                  f'{DISSIPATION_TYPE_NAME} coupling back for self-heating')]
+
+
 def _validate_generation(vctx, coupling_spec, values):
     """Errors: a time-stepped (FDTD) source without photon_wavelength, or whose absorbed power another coupling also
     takes (definitions.absorbed_power_reader_issues). The writer rule is model.validate's (`writes`)."""
@@ -58,6 +137,10 @@ def _validate_plasma(vctx, coupling_spec, values):
 
 def _writes_generation(vctx, coupling_spec):
     return {_GENERATION_SLOT: ''}
+
+
+def _writes_temperature(vctx, coupling_spec):
+    return {LATTICE_TEMPERATURE_SLOT: ''}
 
 
 # ---- types ----
@@ -127,11 +210,63 @@ def _plasma_type(em_types):
         mesh_transfer='field')   # N and the P it reads interpolated onto the EM mesh
 
 
+SEMICONDUCTOR_HEAT_DISSIPATION = CouplingType(
+    DISSIPATION_TYPE_NAME, 'Self-heating (semiconductor -> heat)', DRIFT_DIFFUSION_TYPE_NAME, HEAT_TYPE_NAME,
+    params=(
+        Param('peltier_heat', 'bool', True, label='Peltier heat',
+              help='Add -div(Pi_n J_n + Pi_p J_p), Pi_n,p = -+(k T / q)(5/2 - eta_n,p) with eta = (E_F - E_c) / kT and '
+                   '(E_v - E_F) / kT: it only moves heat (integral 0; cools a pn junction where carriers climb the '
+                   'barrier, heats where they recombine). Needs dos_conduction and dos_valence.',
+              tip='Include the heat that carriers take up and release where the bands bend, e.g. at a junction. It '
+                  'moves heat inside the device; the total stays the same.'),
+        Param('radiative_escape', 'float', 0.0, label='Escaping light fraction', unit='1', min=0.0, max=1.0,
+              help='Fraction of the net radiative recombination (setting radiative_coefficient) that leaves as light: '
+                   'its free energy q (phi_p - phi_n) per pair is not heated (the photon energy may be slightly '
+                   'larger). 0: every pair ends as heat (reabsorption).',
+              tip='Share of the light made by recombining carriers that leaves the device instead of heating it; 0 '
+                  'turns all of it into heat.')),
+    summary='Sends the heat of a semiconductor (current flow and recombination) to the heat physics. Together with '
+            "'Lattice temperature (heat -> semiconductor)' it gives self-heating.",
+    description='H = J_n . grad E_Fn / q + J_p . grad E_Fp / q + (R - G)(E_Fn - E_Fp) [W/m^3] of the last solve, E_F = '
+                '-q phi, formed from the discrete fluxes: its integral is sum(I V) of the contacts exactly (scalars '
+                'dissipated_power, terminal_power; a run warning when they differ). Light absorbed as generation: '
+                'this holds the electrical part only, em_heat_joule adds the absorbed optical power. Gate and '
+                'displacement currents carry none (time_stepping quasi_static only). ' + HEAT_SOURCE_SUM_TEXT
+                + ' Self-heating = this + heat_semiconductor_temperature in a stationary study (lower relaxation when '
+                'the loop oscillates); drift_diffusion needs temperature_laws and every semiconductor material '
+                'band_gap, varshni_a, varshni_b, mobility_n_exponent, mobility_p_exponent, dos_conduction, '
+                'dos_valence. Every material in the heat domain needs k.',
+    create=_create_dissipation, validate=_validate_dissipation, writes=writes_heat_source, mesh_transfer='value')
+
+HEAT_SEMICONDUCTOR_TEMPERATURE = CouplingType(
+    TEMPERATURE_TYPE_NAME, 'Lattice temperature (heat -> semiconductor)', HEAT_TYPE_NAME, DRIFT_DIFFUSION_TYPE_NAME,
+    params=(
+        Param('maximum_temperature', 'float', DEFAULT_MAXIMUM_TEMPERATURE, label='Maximum temperature', unit='K',
+              min=300.0,
+              help='A semiconductor cell above it stops the run with an error: thermal runaway (the heat grows faster '
+                   'with T than the cooling), where no steady state exists. Silicon melts at 1687 K.',
+              tip='The run stops with an error when the semiconductor gets hotter than this. It catches a device that '
+                  'heats itself up without limit.'),),
+    summary='Lets a semiconductor follow the computed temperature: band gap, carrier densities, mobilities and the '
+            'currents driven by temperature differences.',
+    description="heat T [absolute K] overwrites the slot 'lattice_temperature' of drift_diffusion (the setting "
+                'temperature then only sets the scaling and the start). Needs temperature_laws (validation error). '
+                'Local V_T, n_i, gap, N_c, N_v and mobilities, and the thermal-diffusion currents (Seebeck effect): '
+                'J_n = mu_n n (grad E_Fn + k (5/2 - eta_n) grad T), J_p = mu_p p (grad E_Fp - k (5/2 - eta_p) grad T). '
+                'Not with thermionic_emission, schottky_contact, nonlocal_band_to_band_tunneling or time_stepping '
+                'transient. Time-dependent heat: the carriers are re-solved steady at each step '
+                '(quasi_static). frequency_response: isothermal small signal at the background temperature.',
+    create=_create_temperature, validate=_validate_temperature, writes=_writes_temperature, mesh_transfer='field')
+
+
 def register(registry, physics):
-    """When drift_diffusion is registered: the plasma-dispersion type (needs an EM type) and the generation type
-    (needs an absorbing EM type); physics: definitions.RegisteredPhysics."""
+    """When drift_diffusion is registered: the self-heating pair (needs heat), the plasma-dispersion type (needs an EM
+    type) and the generation type (needs an absorbing EM type); physics: definitions.RegisteredPhysics."""
     if DRIFT_DIFFUSION_TYPE_NAME not in physics.names:
         return
+    if HEAT_TYPE_NAME in physics.names:
+        registry.register_coupling(SEMICONDUCTOR_HEAT_DISSIPATION)
+        registry.register_coupling(HEAT_SEMICONDUCTOR_TEMPERATURE)
     if physics.em_types:
         registry.register_coupling(_plasma_type(physics.em_types))
     if physics.absorbing_em_types:
