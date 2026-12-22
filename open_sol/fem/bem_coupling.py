@@ -3,7 +3,8 @@ or tetrahedron (3D) FEM model: the symmetric (Costabel) Steklov block on the tra
 exterior's Dirichlet-to-Neumann map, dense), the window faces it does not cover taken as infinite planes by images,
 the plane check of an incident (applied uniform field) potential, its size guards and estimates; host numpy / scipy
 (fem.bem_laplace kernels). The potential FEM types and magnetostatics_3d add it to their operator
-(FEMDiffusionSystemCommon.set_exterior_block; the bem_exterior features)."""
+(FEMDiffusionSystemCommon.set_exterior_block; the bem_exterior features), magnetostatics on triangles to its Newton
+system (MagneticFEMSystem.set_bem_exterior)."""
 # Formulation (n the unit normal out of the FEM domain Omega on Gamma, t = du/dn the exterior normal derivative, G the
 # Laplace kernel 1 / (4 pi r) in 3D, -ln r / (2 pi) in 2D, V / K / K' / W the single, double, adjoint double layer and
 # hypersingular operators): the exterior Calderon identities V t = (K - 1/2) u (+ u_inf in 2D) and
@@ -22,6 +23,13 @@ the plane check of an incident (applied uniform field) potential, its size guard
 # unchanged by V + c a a^T, so the PD kernel ln(R0 / r) (R0 = bem_laplace.log_capacity_radius of every panel set) is
 # factored; D 1 = 0 is then exact up to rounding and D is projected onto it (constants in its kernel: the block anchors
 # nothing, the FEM needs its own voltage reference). 3D: u -> 0 at infinity (ground there: the block anchors).
+# Planar 2D with a net flux Q = int t (out of the FEM domain through the own panels; magnetostatics A_z: Q = -mu0 I of
+# the window's net current): the same two Calderon equations with a^T t = Q give -t = D u - Q e, e = B^T V~^-1 a /
+# (a^T V~^-1 a) (ExteriorBlock.equilibrium: the charge distribution of the conductor Gamma tested with the trace,
+# 1^T e = 1), so D stays and the weak form gains the load c_e Q e: exact in the Galerkin sense, no line source to place.
+# The far potential is u_inf + n_sets Q ln(r) / (2 pi) (r in m; n_sets panel sets carry Q each) with u_inf = e . u +
+# Q rho, rho = 1 / (a^T V~^-1 a) - n_sets ln(R0) / (2 pi) (ExteriorBlock.robin [1]: Robin's constant of Gamma for r in
+# metres). Exterior energy: (c_e / 2) (u^T D u + Q^2 rho), out to r = 1 m when Q != 0 (it grows with ln r beyond).
 # Planes: a window face outside Gamma is an infinite plane (one per axis at most: two opposite planes would need
 # infinite images): insulating / mirror (Neumann 0: image sign +1) or grounded (Dirichlet 0: sign -1). Every product of
 # their reflections adds an image panel set (corners reflected, the corner order reversed for an odd count so its
@@ -106,7 +114,8 @@ class ExteriorBlock:
     unit. row_sums = unit 1: the flux leaving the FEM domain into the exterior is coefficient x row_sums . u_Gamma
     (outward_flux). anchors: the block fixes the potential level; neutral: the planar 2D zero net flux gauge. faces /
     planes as ExteriorSurface; panels, counts (listed pairs per tier) and seconds of the build; axisymmetric: ring
-    panels (the block per radian)."""
+    panels (the block per radian). neutral blocks only (else None / nan): equilibrium (n_dofs,) e with 1^T e = 1 and
+    robin rho, the load coefficient x Q e of a net flux Q and the far level u_inf = e . u + Q rho (module header)."""
     full_ids: np.ndarray
     unit: np.ndarray
     coefficient: float
@@ -119,6 +128,8 @@ class ExteriorBlock:
     counts: dict = field(default_factory=dict)
     seconds: float = 0.0
     axisymmetric: bool = False
+    equilibrium: np.ndarray = field(repr=False, default=None)
+    robin: float = math.nan
 
     def __post_init__(self):
         if self.row_sums is None:
@@ -132,7 +143,7 @@ class ExteriorBlock:
         """The same unit block at another exterior coefficient (> 0, finite)."""
         return ExteriorBlock(self.full_ids, self.unit, checked_coefficient(coefficient), self.anchors, self.neutral,
                              self.faces, self.planes, self.panels, self.row_sums, self.counts, self.seconds,
-                             self.axisymmetric)
+                             self.axisymmetric, self.equilibrium, self.robin)
 
     def outward_flux(self, values) -> float:
         """Flux leaving the FEM domain through Gamma into the exterior [c u; per m in planar 2D, per radian
@@ -291,6 +302,11 @@ def steklov_unit(surface, counts=None) -> np.ndarray:
     (module header; ring panels per radian), D 1 = 0 projected for the planar 2D gauge. counts (dict, updated): listed
     pairs per tier (ring panels: Maue's cosine pairs as 'w_<tier>'). Peak host memory ~ 8 (n_p^2 + n_p n_d +
     2 n_d^2) bytes (exterior_bytes); ValueError when V is not positive definite."""
+    return _steklov(surface, counts)[0]
+
+
+def _steklov(surface, counts=None) -> tuple:
+    """(D of steklov_unit, equilibrium e, robin rho) of an ExteriorSurface; (D, None, nan) when it is not neutral."""
     from scipy.linalg import LinAlgError, cho_factor, solve_triangular
     counts = {} if counts is None else counts
     own = surface.panels
@@ -326,7 +342,7 @@ def steklov_unit(surface, counts=None) -> np.ndarray:
                                                                       counts=counts)
     mass = trace_mass(own, surface.corner_dofs, n_d).tocoo()
     operator[mass.row, mass.col] += 0.5 * mass.data   # a panel's corners are distinct dofs: unique entries
-    neutral = surface.neutral
+    neutral, equilibrium, robin = surface.neutral, None, math.nan
     if neutral:   # the 2D gauge: the PD kernel ln(R0 / r) of every set (module header)
         corners = np.concatenate([own.corners] + [panels.corners for panels, _, _ in surface.images])
         corners = corners.reshape(-1, dimensions)
@@ -344,7 +360,10 @@ def steklov_unit(surface, counts=None) -> np.ndarray:
     if neutral:
         weights = solve_triangular(factor, own.measure, trans='T', lower=False, check_finite=False)
         projected = reduced.T @ weights
-        hypersingular -= np.outer(projected, projected) / float(weights @ weights)
+        capacity = float(weights @ weights)   # a^T V~^-1 a
+        hypersingular -= np.outer(projected, projected) / capacity
+        equilibrium = projected / projected.sum()   # sum = capacity up to rounding (B 1 = a): 1^T e = 1 exactly
+        robin = 1.0 / capacity - shift
     del factor, reduced, operator
     hypersingular += hypersingular.T.copy()
     hypersingular *= 0.5 / RING_ANGLE if ring else 0.5   # rings: per radian (the FEM's x r integrals)
@@ -354,7 +373,7 @@ def steklov_unit(surface, counts=None) -> np.ndarray:
         hypersingular -= hypersingular.mean(axis=1)[:, None]
     if not np.all(np.isfinite(hypersingular)):
         raise ValueError('the exterior Steklov block has non-finite entries')
-    return hypersingular
+    return hypersingular, equilibrium, robin
 
 
 def exterior_block(surface, coefficient, *, max_boundary_dofs=MAX_BOUNDARY_DOFS, label='exterior') -> ExteriorBlock:
@@ -375,10 +394,10 @@ def exterior_block(surface, coefficient, *, max_boundary_dofs=MAX_BOUNDARY_DOFS,
                          f'{room / 1e9:.3g} GB are available: coarsen the mesh on the exterior faces')
     counts = {}
     start = time.perf_counter()
-    unit = steklov_unit(surface, counts)
+    unit, equilibrium, robin = _steklov(surface, counts)
     return ExteriorBlock(surface.full_ids, unit, coefficient, surface.anchors, surface.neutral, surface.faces,
                          surface.planes, n_p, counts=counts, seconds=time.perf_counter() - start,
-                         axisymmetric=surface.axisymmetric)
+                         axisymmetric=surface.axisymmetric, equilibrium=equilibrium, robin=robin)
 
 
 # ---- an incident (applied) potential ----

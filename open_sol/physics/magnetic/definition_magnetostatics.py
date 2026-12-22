@@ -34,6 +34,7 @@ from .definition_magnets import MAGNET_PARAMS, library_curve_note, magnet_materi
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
 from .body_force import MAGNETOSTATICS_FORCE_FEATURE
+from .bem_exterior import BEM_EXTERIOR_2D, exterior_build_time, exterior_solve_text
 from .infinite_elements import INFINITE_ELEMENTS_2D
 from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_faces, periodic_feature_type,
                        periodic_mesh_axes)
@@ -202,7 +203,8 @@ _INSULATION_DESCRIPTION = (
     'a conductor and its return) or a distant boundary, but never a model mirror plane itself (double totals by hand '
     'for the odd half model; on another physics\' mirror plane the magnetic fields unfold odd). Axisymmetric: psi = '
     '0, so no net flux crosses an x_hi face (the return flux lies inside it); x_lo (the axis) is a validation error. '
-    'Anchors the solve.')
+    'Anchors the solve. Beside a bem_exterior (magnetostatics) the face is an infinite plane, beyond which the odd '
+    'image of the drawing lies.')
 _SYMMETRY_DESCRIPTION = (
     'dA/dn = 0 (Neumann) on the selected outer faces, which become model mirror planes: no tangential flux, field '
     'lines cross at right angles; the mirror of an EVEN current distribution (J_z equal on both sides, e.g. the '
@@ -214,7 +216,8 @@ _SYMMETRY_DESCRIPTION = (
     'magnetic face feature on the face, another physics with mirror bc settings not mirroring the face, non-Cartesian '
     'domains, parity sectors. Does not anchor: with '
     'symmetry on all four faces add an external_field or fixed_potential. Axisymmetric: refused on x_lo (the axis) '
-    'and x_hi (the cylinder r = r_max has no mirror image).')
+    'and x_hi (the cylinder r = r_max has no mirror image). Beside a bem_exterior '
+    '(magnetostatics) the outside is imaged too, and A counts from infinity without another anchor.')
 _EXTERNAL_FIELD_DESCRIPTION = (
     "Uniform applied flux density (B_x, B_y), selection 'all' only, one per physics: the outermost window cells are "
     'held at the external potential (planar A = B_x y - B_y x; axisymmetric psi = B_y r^2 / 2; both exact for a '
@@ -228,12 +231,12 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'every odd plane (else the window corner), so a half or quarter model in a uniform field is the full model cut; '
     'two odd planes on one axis with a field along them are an error (a uniform field cannot vanish on both). A 1D '
     'slice (symmetry on both y faces) takes B_y only. With an infinite_elements layer (triangles) the field is '
-    'applied at infinity instead (no held edge; see that feature).')
+    'applied at infinity instead (no held edge; see that feature), as with a bem_exterior.')
 _FIXED_POTENTIAL_DESCRIPTION = (
     'Holds the vector potential on the selected cells for the whole run (they leave the solve; B and H read 0 there). '
     'One held value excludes all flux (a perfect diamagnet or superconductor); regions held at A_1 and A_2 carry the '
     'flux (A_1 - A_2) per m of depth between them (planar). Triangle mesh: held on the element nodes (axisymmetric as '
-    'psi / r). Anchors the solve.')
+    'psi / r). Anchors the solve. With a bem_exterior the held value sets the level of A (else counted from infinity).')
 _CURRENT_SOURCE_DESCRIPTION = (
     'Applied current density on the selected cells, added to field J_applied (sources and coils add; the coupled slot '
     'current_density, field J_coupled, is separate): planar J_z (> 0 along +z: B circles counter-clockwise), '
@@ -241,7 +244,8 @@ _CURRENT_SOURCE_DESCRIPTION = (
 _COIL_DESCRIPTION = (
     'Stranded coil: J = turns current / area uniform over the selected cells (area = their cross-section; no skin or '
     'proximity effects: use the solid conductors of magnetic_fields_ac). A planar coil without a return is a net '
-    'current per m of depth returning through the insulation faces: model a go / return pair as two coils with '
+    'current per m of depth returning through the insulation faces (with a bem_exterior at infinity: flux linkage and '
+    'inductance then count the flux out to 1 m distance): model a go / return pair as two coils with '
     "opposite currents. Result 'table': one row [feature, current, turns, flux_linkage, inductance] of the latest "
     'solve (plus mirror_factor; also scalars <feature>_flux_linkage / _inductance): flux_linkage = mirror_factor * '
     'turns / area * integral of A over the coil (axisymmetric 2 pi psi: the flux through each turn), Wb/m planar or '
@@ -271,7 +275,8 @@ _SCALARS_HELP = (
     'planar, J axisymmetric; with remanence the energy of B alone, not the co-energy; held cells and the '
     'external-field ring excluded, held-free faces count their free half cell; saturating: the secant value at the '
     'converged nu, W = I Lambda / 2, not the integral of w_mag, which is int H dB there; triangle mesh: the integral '
-    'of H dB over the elements outside fixed_potential regions); '
+    'of H dB over the elements outside fixed_potential regions; with a bem_exterior plus the energy outside the '
+    'window: of the scattered field with an external_field, out to 1 m distance with a net current); '
     '<coil>_flux_linkage (Wb/m, Wb) and <coil>_inductance (H/m, H) of every enabled coil, as its table result.')
 _PHYSICS_DESCRIPTION = (
     '2D magnetostatics, finite volumes (Jacobi-PCG): -div(nu grad A) = J, nu = 1 / (mu0 mu_dc); planar A_z of '
@@ -280,7 +285,8 @@ _PHYSICS_DESCRIPTION = (
     'and H = nu (B - B_r) from the face fluxes averaged to the cell centres; w_mag = (nu_xx B_x^2 + nu_yy B_y^2) / 2, '
     'in saturating cells / elements (every mesh kind) the curve energy int_0^B H dB (per-axis J_s curves weighted by '
     'B_x^2, B_y^2 / |B|^2). '
-    'Outer faces default to magnetic insulation. mu_dc may depend on x, y and state fields (a stationary study '
+    'Outer faces default to magnetic insulation; open space beyond them: bem_exterior (planar triangle meshes, no air '
+    'mesh) or infinite_elements. mu_dc may depend on x, y and state fields (a stationary study '
     'iterates); saturation_polarization or bh_curve materials follow an anhysteretic B-H curve (settings nonlinear_*; '
     'study summary nonlinear_iterations; an unconverged loop warns). A time-dependent study re-solves only when mu_dc, '
     'remanence, a source or a held value changed. Fields are edge-extended into an EM PML ring. Triangle mesh: '
@@ -1139,9 +1145,11 @@ def _triangle_memory_estimate(settings_values, mesh, context):
         ('curl quadrature cache (float64)', (2 * local + 3) * points * FLOAT64_BYTES * elements), point_state))
     estimate = combine((own, system))
     dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    words = _words_2d(is_axisymmetric(settings_values), triangles=True)
+    words = replace(words, solution=words.solution + exterior_solve_text(context.physics_spec))
     return with_solve_method(estimate, magnetostatics_solve_method(
-        estimate, settings_values, context, words=_words_2d(is_axisymmetric(settings_values), triangles=True),
-        unknowns=dofs, unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
+        estimate, settings_values, context, words=words, unknowns=dofs,
+        unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
         row_entries=lagrange_entries_per_dof(mesh, order), newton=True,
         loop=(point_state[0],) if saturation else (), fields=() if saturation else (point_state[0],),
         fem_order=order))
@@ -1227,6 +1235,7 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
     INFINITE_ELEMENTS_2D,
+    BEM_EXTERIOR_2D,
     periodic_feature_type(three_d=False),
     MAGNETOSTATICS_FORCE_FEATURE,
     inductance_matrix_feature((TRIANGLE_MESH,), planar=True,
@@ -1261,6 +1270,7 @@ MAGNETOSTATICS = PhysicsType(
     validate=_validate_magnetostatics,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=exterior_build_time,
     scalar_outputs=with_force_scalars(_scalar_outputs, 2),
     scalar_outputs_help=_SCALARS_HELP + force_scalars_help(2),
     dimensions=(2,),

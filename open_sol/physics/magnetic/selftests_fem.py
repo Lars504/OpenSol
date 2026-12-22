@@ -1,9 +1,9 @@
 """Self-tests of magnetostatics on triangle meshes (MagneticFEMPhysics): the finite-difference
 check of residual and tangent with a scripted Newton run, the planar current sheet, the axisymmetric uniform field,
 the coil pair, the remanent slab, the flux-driven saturating slab, the current-driven saturating sheets (J_s curve deep
-in saturation, tabulated curve), triangles vs the tensor grid on the iron C-core, and the 'iron_c_core_saturation' template. Every
-polynomial case is exact for P2 (the solution lies in the space); expectations are the continuous closed forms.
-Registered by definition_magnetostatics."""
+in saturation, tabulated curve), the BEM exterior (net-current wire, magnet, applied field), triangles vs the tensor
+grid on the iron C-core, and the 'iron_c_core_saturation' template. Every polynomial case is exact for P2 (the solution
+lies in the space); expectations are the continuous closed forms. Registered by definition_magnetostatics."""
 import math
 
 import numpy as np
@@ -20,7 +20,7 @@ from .selftests import (_APPLIED_FIELD, _BAND, _COIL_CURRENT, _COIL_RANGES, _COI
                         _SATURATING_FIELD, _UNIFORM_DOMAIN, _WIDTH, _Y_MIRROR_FACTOR, MAGNETOSTATICS_TYPE_NAME,
                         _band_rectangle, _coil_pair_specs as _tensor_coil_pair_specs, _curve_field,
                         _curve_flux_density, _derived_value, _energy_value, _iron, _mirror_y, _nonlinear_iterations,
-                        _table_flux_density, _table_rows)
+                        _scalar_value, _table_flux_density, _table_rows)
 
 _ELEMENT = 1e-5                    # m, uniform triangle size of the 1 x 0.1 mm layout (as the tensor cells)
 _EXACT = 1e-9                      # relative, float64 results of the polynomial cases (energy, scalars)
@@ -45,6 +45,17 @@ _OUTER_REMANENCE = (0.2, -0.1)     # T, remanence outside the disc (a load: chec
 _NEWTON_CURRENT_DENSITY = 1e10     # A/m^2 in the disc: H ~ J r / 2 ~ 3000 A/m at its edge
 _NEWTON_MAX_STEPS = 10
 _QUADRATIC_ORDER = 1.5             # log r_(k+1) / log r_k of the last steps between 1e-2 and 1e-12
+
+# ---- BEM exterior (P2, ~100 - 250 triangles; tolerances uncalibrated) ----
+_OPEN_WINDOW = (0.4e-3, 1.0e-3)    # m, the wire's window (x_lo a symmetry plane) and the applied-field box
+_OPEN_ELEMENT = 1e-4               # m
+_WIRE_SIDE = 0.4e-3                # m, square conductor centred on x_lo, off the window's mid height
+_WIRE_Y = (0.2e-3, 0.6e-3)         # m
+_WIRE_CURRENT = 2.0                # A in the drawn half
+_SQUARE_GMD = 0.447049             # self geometric mean distance / side of a uniform square
+_OPEN_MAGNET_SIDE = 0.5e-3         # m, the drawn quarter of a square bar magnet = the whole window
+_OPEN_APPLIED = (3e-4, -2e-4)      # T
+_OPEN_TOLERANCES = {'wire': 1e-3, 'magnet': 2e-2}   # relative
 
 # ---- iron C-core (template, triangles vs tensor) ----
 IRON_C_CORE_LABEL = 'Iron C-core saturation'
@@ -210,6 +221,37 @@ def _sheet_specs(density, material):
          FeatureSpec('mirror', 'symmetry', ['x_hi', 'y_lo', 'y_hi']),
          FeatureSpec('sheet', 'current_source', ['band'], {'density': density}), *probes],
         materials=[material], geometry=[_band_rectangle('band', *_BAND), *points], settings=_FEM_NONLINEAR)}
+
+
+def _bem_exterior_specs():
+    """'wire': the right half of a square conductor with a net current on a symmetry plane; 'magnet': a quarter square
+    bar magnet (mu 1, B_r along y) filling the window (x_lo odd, y_lo even plane); 'applied': an empty P1 box in an
+    oblique applied field; open exterior on the other faces."""
+    opened = FeatureSpec('open', 'bem_exterior', [])
+    title = 'Self-test: BEM exterior on triangles (magnetostatics)'
+    extremes = [DerivedValueSpec(f'{name}_{operation}', name, ['all'], operation)
+                for name in ('B_x', 'B_y') for operation in ('max', 'min')]
+    side = _OPEN_MAGNET_SIDE
+    return {
+        'wire': _fem_model(
+            title, [FeatureSpec('mirror', 'symmetry', ['x_lo']), opened,
+                    FeatureSpec('wire', 'coil', ['wire'], {'current': _WIRE_CURRENT, 'turns': 1}),
+                    FeatureSpec('matrix', 'inductance_matrix', [])],
+            geometry=[GeometrySpec('wire', 'rectangle', {'x0': 0.0, 'y0': _WIRE_Y[0], 'x1': 0.5 * _WIRE_SIDE,
+                                                         'y1': _WIRE_Y[1]})],
+            derived_values=[_energy_value(), _scalar_value('L_wire', f'{_MAGNETIC}_wire_inductance')],
+            size=_OPEN_WINDOW, element=_OPEN_ELEMENT),
+        'magnet': _fem_model(
+            title, [FeatureSpec('odd', 'magnetic_insulation', ['x_lo']), FeatureSpec('even', 'symmetry', ['y_lo']),
+                    opened],
+            materials=[MaterialSpec('magnet', properties={'remanence_y': _REMANENCE}, selection=['all'])],
+            derived_values=[_energy_value(), DerivedValueSpec('B_mean', 'B_y', ['all'], 'mean')],
+            size=(side, side), element=0.1 * side),
+        'applied': _fem_model(
+            title, [opened, FeatureSpec('applied', 'external_field', ['all'],
+                                        {'B_x': _OPEN_APPLIED[0], 'B_y': _OPEN_APPLIED[1]})],
+            derived_values=[_energy_value(), *extremes], size=_OPEN_WINDOW, element=_OPEN_ELEMENT,
+            discretization='linear')}
 
 
 def _table_iron():
@@ -384,6 +426,35 @@ def _make_sheet_check(density, flux_of_field, tolerance, step_limit):
     return check
 
 
+def _check_bem_exterior(results_by_name):
+    """wire: L = 4 L_w, L_w = mu0 / (2 pi) ln(1 m / GMD) of the whole square (2 I flows in it; the coil joins its image
+    in series), its coil matrix and W = L I^2 / 2; magnet: the four-fold square has the demagnetising factor 1 / 2 on
+    average, so mean B = B_r / 2 and (int B . H = 0 over all space) W = B_r^2 a^2 / (2 mu0) of the half the scalar
+    counts (a = the drawn side); applied: B uniform, W = B^2 / (2 mu0) x area."""
+    wire = results_by_name['wire']
+    inductance = 2.0 * MU0 / math.pi * math.log(1.0 / (_SQUARE_GMD * _WIRE_SIDE))
+    measured = {'L': _derived_value(wire, 'L_wire'), 'W': _derived_value(wire, 'W'),
+                'L_matrix': float(np.asarray(wire.result(_MAGNETIC, 'matrix')['matrix'])[0, 0])}
+    errors = {'wire_inductance': abs(measured['L'] / inductance - 1.0),
+              'wire_matrix': abs(measured['L_matrix'] / measured['L'] - 1.0),
+              'wire_energy': abs(2.0 * measured['W'] / (measured['L'] * _WIRE_CURRENT ** 2) - 1.0)}
+    magnet = {name: _derived_value(results_by_name['magnet'], name) for name in ('B_mean', 'W')}
+    errors['magnet_flux'] = abs(2.0 * magnet['B_mean'] / _REMANENCE - 1.0)
+    errors['magnet_energy'] = abs(2.0 * MU0 * magnet['W'] / (_REMANENCE * _OPEN_MAGNET_SIDE) ** 2 - 1.0)
+    scale = math.hypot(*_OPEN_APPLIED)
+    applied = {f'{name}_{operation}': _derived_value(results_by_name['applied'], f'{name}_{operation}')
+               for name in ('B_x', 'B_y') for operation in ('max', 'min')}
+    errors['applied_flux'] = max(abs(value - _OPEN_APPLIED[0 if name.startswith('B_x') else 1]) / scale
+                                 for name, value in applied.items())
+    box_energy = scale ** 2 / (2.0 * MU0) * _OPEN_WINDOW[0] * _OPEN_WINDOW[1]
+    errors['applied_energy'] = abs(_derived_value(results_by_name['applied'], 'W') / box_energy - 1.0)
+    tolerances = {'wire_inductance': _OPEN_TOLERANCES['wire'], 'wire_matrix': _FLOAT32, 'wire_energy': _FLOAT32,
+                  'magnet_flux': _OPEN_TOLERANCES['magnet'], 'magnet_energy': _OPEN_TOLERANCES['magnet'],
+                  'applied_flux': _FLOAT32, 'applied_energy': _FLOAT32}
+    return scaled_worst_result(errors, tolerances, wire=measured, wire_inductance_expected=inductance, magnet=magnet,
+                               applied=applied)
+
+
 def _check_vs_tensor(results_by_name):
     """B_gap of the linear C-core: triangles vs the graded tensor grid (relative)."""
     values = {name: _derived_value(results, 'B_gap') for name, results in results_by_name.items()}
@@ -437,20 +508,23 @@ def _derivative_errors(system, rng):
             float(np.linalg.norm(product_difference - product) / np.linalg.norm(product)))
 
 
-def _newton_run(mesh):
-    """Scripted P2 planar Newton on the disc (J_s iron, J inside, A = 0 faces): (converged, steps, relative residuals,
-    energies)."""
+def _newton_run(mesh, exterior=False):
+    """Scripted P2 planar Newton on the disc (J_s iron, J inside, A = 0 faces; exterior: open space beyond them, the
+    disc's net current): (converged, steps, relative residuals, energies)."""
     from .system_fem import MagneticFEMSystem
     reluctivity, _, curves, curve_index, disc = _tangent_materials(mesh, 'curve')
     system = MagneticFEMSystem(mesh, 2, False, lambda: 'magnet_fem_tangent_check newton')
     system.set_materials(reluctivity, None, curves, curve_index)
+    if exterior:
+        system.set_bem_exterior(system.face_kinds)
     converged = system.solve(np.where(disc, _NEWTON_CURRENT_DENSITY, 0.0), 1e-10, 50)
     return converged, system.last_iterations, list(system.last_residuals), list(system.last_energies)
 
 
 def _check_tangent(_results_by_name):
-    """Finite differences of W and R against R . d and K_t d for P1 / P2, planar / axisymmetric, J_s curve / table;
-    the scripted Newton run converges in <= _NEWTON_MAX_STEPS with decreasing W and a quadratic tail. error = the
+    """Finite differences of W and R against R . d and K_t d for P1 / P2, planar / axisymmetric, J_s curve / table, and
+    P2 planar with a BEM exterior in an applied field; the scripted Newton runs (A = 0 faces, BEM exterior) converge in
+    <= _NEWTON_MAX_STEPS with decreasing W and a quadratic tail. error = the
     largest derivative error over its tolerance + 1 per failed Newton sub-check; tolerance 1."""
     from ...fem.selftests_mesher import disc_mesh
     from .system_fem import MagneticFEMSystem
@@ -465,15 +539,23 @@ def _check_tangent(_results_by_name):
                 system.set_materials(reluctivity, remanence, curves, curve_index)
                 key = f"P{order}_{'axisymmetric' if axisymmetric else 'planar'}_{curve_kind}"
                 errors[f'{key}_residual'], errors[f'{key}_tangent'] = _derivative_errors(system, rng)
-    converged, steps, residuals, energies = _newton_run(mesh)
-    rises = [later - earlier for earlier, later in zip(energies[:-1], energies[1:])
-             if later > earlier + 1e-12 * abs(earlier)]
-    orders = [math.log(later) / math.log(earlier) for earlier, later in zip(residuals[:-1], residuals[1:])
-              if earlier < 1e-2 and 1e-12 < later < 1.0]
-    newton = {'converged': converged, 'steps': steps, 'residuals': residuals, 'energy_rises': rises,
-              'observed_orders': orders}
-    failures = (int(not converged) + int(steps > _NEWTON_MAX_STEPS) + int(bool(rises))
-                + int(bool(orders) and orders[-1] < _QUADRATIC_ORDER))
+    reluctivity, remanence, curves, curve_index, _ = _tangent_materials(mesh, 'curve')
+    system = MagneticFEMSystem(mesh, 2, False, lambda: 'magnet_fem_tangent_check exterior')
+    system.set_materials(reluctivity, remanence, curves, curve_index)
+    system.set_bem_exterior(system.face_kinds)
+    system.set_external_field(0.5 * _TANGENT_FIELD, _TANGENT_FIELD)
+    errors['P2_planar_exterior_residual'], errors['P2_planar_exterior_tangent'] = _derivative_errors(system, rng)
+    failures, newton = 0, {}
+    for name, exterior in (('faces', False), ('exterior', True)):
+        converged, steps, residuals, energies = _newton_run(mesh, exterior)
+        rises = [later - earlier for earlier, later in zip(energies[:-1], energies[1:])
+                 if later > earlier + 1e-12 * abs(earlier)]
+        orders = [math.log(later) / math.log(earlier) for earlier, later in zip(residuals[:-1], residuals[1:])
+                  if earlier < 1e-2 and 1e-12 < later < 1.0]
+        newton[name] = {'converged': converged, 'steps': steps, 'residuals': residuals, 'energy_rises': rises,
+                        'observed_orders': orders}
+        failures += (int(not converged) + int(steps > _NEWTON_MAX_STEPS) + int(bool(rises))
+                     + int(bool(orders) and orders[-1] < _QUADRATIC_ORDER))
     worst = max(errors.values()) / _TANGENT_TOLERANCE
     error = worst + failures
     return {'measured': error, 'expected': 0.0, 'error': error, 'tolerance': 1.0,
@@ -488,8 +570,9 @@ FEM_SELFTEST_CASES = (
                      f'{_OUTER_PERMEABILITY} with remanence {_OUTER_REMANENCE} T outside; at a smooth test potential '
                      f'(|B| up to ~{_TANGENT_FIELD:g} T) and a random direction d, central differences of W (step '
                      f'{_TANGENT_STEP:g} max |a|) against R . d and of R against K_t d, for P1 / P2, planar / '
-                     'axisymmetric, curve / table (relative, tolerance 1e-6 each). Plus a scripted P2 planar Newton '
-                     f'solve (J = {_NEWTON_CURRENT_DENSITY:g} A/m^2 in the disc, A = 0 faces): converged in <= '
+                     'axisymmetric, curve / table, and P2 planar with a BEM exterior on all faces in an applied field '
+                     '(relative, tolerance 1e-6 each). Plus two scripted P2 planar Newton solves '
+                     f'(J = {_NEWTON_CURRENT_DENSITY:g} A/m^2 in the disc; A = 0 faces, BEM exterior): converged in <= '
                      f'{_NEWTON_MAX_STEPS} steps, W never rising, the last residual ratio log r_(k+1) / log r_k >= '
                      f'{_QUADRATIC_ORDER:g}. error = the largest derivative error / 1e-6 + 1 per failed Newton check; '
                      'tolerance 1.'),
@@ -564,6 +647,18 @@ FEM_SELFTEST_CASES = (
         specs=lambda: _sheet_specs(_SATURATING_CURRENT_DENSITY, _table_iron()),
         check=_make_sheet_check(_SATURATING_CURRENT_DENSITY, _table_flux_density, _SHEET_TOLERANCES['table'],
                                 _NEWTON_LIMITS['sheet'])),
+    SelfTestCase(
+        name='magnet_fem_bem_exterior', label='Magnetostatics on triangles: open space by boundary elements',
+        description=('bem_exterior on ~100 - 250 triangles per run. Wire (P2): the right half of a 0.4 mm square '
+                     f'conductor on a symmetry plane, {_WIRE_CURRENT:g} A in it, open faces 0.2 - 0.4 mm away: a net '
+                     'current, so the inductance counts the flux to 1 m: L = 4 mu0 / (2 pi) ln(1 m / (0.447049 s)) '
+                     f"({_OPEN_TOLERANCES['wire']:g}); the inductance_matrix entry equals it and W = L I^2 / 2 with "
+                     'the outside energy (1e-6). Magnet (P2): a quarter of a square bar magnet (mu 1) filling the '
+                     'window, x_lo insulation (odd image), y_lo symmetry: mean B = B_r / 2 and the energy of all space '
+                     f"({_OPEN_TOLERANCES['magnet']:g}: the field is singular at its corners). Applied (P1): an empty "
+                     'box in an oblique field at infinity stays uniform and the outside adds no energy (1e-6). error = '
+                     'the largest error over its tolerance; tolerance 1.'),
+        specs=_bem_exterior_specs, check=_check_bem_exterior),
     SelfTestCase(
         name='magnet_fem_vs_tensor', label='Magnetostatics: iron C-core on triangles vs rectangular cells',
         description=('The iron_c_core_saturation geometry with linear iron (mu_dc 4000) at I_coil = 1 A: B_gap (mean '

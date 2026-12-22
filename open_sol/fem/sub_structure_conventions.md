@@ -714,7 +714,7 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - `surface_triangles.py` (moved from acoustics/surface3d, which re-exports it): flat sub-triangles of curved faces for
   every BEM; `surface_mesh.py` is unrelated.
 
-## FEM-BEM exterior (`bem_coupling.py`; runtime: physics/potential and magnetostatics_3d bem_exterior)
+## FEM-BEM exterior (`bem_coupling.py`; runtime: physics/potential, magnetostatics and magnetostatics_3d bem_exterior)
 - Axisymmetric (r, z) (`exterior_surface(axisymmetric=True)`, ring panels): the 3D formulation on rings, W by Maue
   with the cosine kernel (a second Galerkin pass per set), the block divided by RING_ANGLE (per radian like the FEM's
   x r integrals; `ExteriorBlock.axisymmetric`, set_exterior_block refuses a mismatch). x_lo on the axis (`on_axis`)
@@ -724,6 +724,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   crime). The block is SPD (3D) / PSD with D 1 = 0 projected (planar 2D zero net flux gauge, V shifted by ln R0 of
   every image set: the gauge's V~^-1 is shift invariant). Keep any change symmetric: the direct and PCG solvers
   assume it (DiffusionDirectSolver symmetric_known).
+- A net flux Q through a neutral (planar 2D) block needs no line source: load c Q e with `ExteriorBlock.equilibrium`
+  e (1^T e = 1), far level u_inf = e . u + Q rho with `robin` rho (r counted in metres), outside energy c (u . D u +
+  Q^2 rho) / 2 out to 1 m; exact in the Galerkin sense, so energy = load . u / 2 holds to round-off. Read by
+  MagneticFEMSystem (net current); the potential types hold Q at 0.
 - Window faces outside Gamma are image planes; an image set reverses its corner order for an odd count of
   reflections so its computed normal stays outward (curls, double layer); signs multiply. Two planes on one axis
   are refused (infinite images).

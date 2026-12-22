@@ -1,6 +1,7 @@
 """2D magnetostatics on a triangle mesh: MagneticFEMPhysics, Lagrange P1 / P2 A
 (planar A_z, axisymmetric A_phi) on the window elements over system_fem.MagneticFEMSystem; the MagneticPhysics feature
-API (faces, held regions, external field, sources, stranded coils, B-H tables, probes), scalars and the field names.
+API (faces, held regions, external field, BEM exterior, sources, stranded coils, B-H tables, probes), scalars and the
+field names.
 State arrays are per element (D12: A at the centroid, B / H / w_mag element means); display fields by fem_field (A
 nodal, B / H averaged to the nodes). Saturation by exact-tangent Newton (nonlinear_method 'newton')."""
 import math
@@ -35,6 +36,7 @@ NODAL_FIELDS = ('B_x', 'B_y', 'H_x', 'H_y')
 # single precision solve (backward-stable factor: ~eps x cond(K) in the worst case, cond ~ mu contrast / h^2)
 RECIPROCITY_ROUNDOFF = 1e-6
 RECIPROCITY_SINGLE = 1e-3
+NET_CURRENT_TOLERANCE = 1e-6   # BEM exterior: |net current| / int |J| dA above the float32 densities' round-off
 
 
 @dataclass(eq=False)
@@ -290,6 +292,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self._bh_curves = []         # (host bool element mask, saturation.BHCurve), later wins
         self._gaps = []              # thin_layers.ThinGap (their summed matrix is the system's surface matrix)
         self._nodal = {}             # nodal display values of the last solve
+        self.bem_faces = frozenset()      # window faces of the BEM exterior (set_bem_exterior)
+        self._net_current_warned = False
         self._materials_dirty = True
         self._source_dirty = True
         self._magnet = None          # magnet_law.MagnetLaw: its caps persist across re-solves of this build
@@ -322,6 +326,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         density = _host(self.fields.J_coupled) + _host(self.fields.J_applied)
         if not self.system.solve(density, self.nonlinear_tolerance, self.nonlinear_max_iterations):
             self.runtime_warnings.append(self.system.last_warning)
+        if self.bem_faces:
+            self._warn_net_current(density)
         self.system.commit_magnets()   # irreversible demagnetisation of the accepted solve
         self._publish()
         self._source_dirty = False
@@ -395,8 +401,75 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         """Uniform applied flux density [T]: the window-edge dofs of the faces that are no model mirror plane hold A =
         B_x (y - c_y) - B_y (x - c_x) (axisymmetric A_phi = B_y r / 2, B_x must be 0; c on every odd mirror plane:
         mirror_fields); wins over the face conditions there. After set_mirror_faces; ValueError when the field does not
-        fit a mirror plane."""
+        fit a mirror plane. With a BEM exterior it applies at infinity and no face is held."""
         self.system.set_external_field(B_x, B_y, self.mirror_faces)
+
+    def set_bem_exterior(self, faces, max_boundary_dofs=None) -> None:
+        """Unbounded air beyond the window faces `faces` (planar): MagneticFEMSystem.set_bem_exterior. After
+        set_mirror_faces; ValueError for a mirror plane among them."""
+        mirrors = sorted(set(faces) & set(self.mirror_faces))
+        if mirrors:
+            raise ValueError(f"{self._label()}: the BEM exterior faces {', '.join(mirrors)} are model mirror planes "
+                             '(open space must lie beyond them)')
+        self.system.set_bem_exterior(faces, max_boundary_dofs)
+        self.bem_faces = frozenset(faces)
+        self._source_dirty = True
+
+    def _warn_net_current(self, density) -> None:
+        """One warning when the window carries a net current into a neutral BEM exterior: its field energy grows without
+        bound with the distance, so energy and inductances count to 1 m (system_fem header)."""
+        system = self.system
+        if self._net_current_warned or not system.exterior.neutral:
+            return
+        net = system.net_current
+        if abs(net) <= NET_CURRENT_TOLERANCE * float(np.abs(density) @ system.element_measure):
+            return
+        self._net_current_warned = True
+        self.runtime_warnings.append(
+            f'{self._label()}: the drawn currents add up to {net:.4g} A and the model is open to infinity. The fields '
+            'are right, but the field energy per metre of such a line has no finite value (it grows with the logarithm '
+            'of the distance): the energy, flux linkages and inductances count the field out to 1 m distance. Draw the '
+            'return conductor for absolute values')
+
+    def _exterior_edges(self) -> np.ndarray:
+        """Int64 mesh edges of the window on the BEM exterior faces."""
+        return np.concatenate([self.system.face_edges(face) for face in FACES if face in self.bem_faces])
+
+    def _edge_owners(self, edges) -> np.ndarray:
+        """Int64 window element of each window-edge mesh edge."""
+        pairs = self.domain.mesh.edge_elements[edges].astype(np.int64)
+        first = (pairs[:, 0] >= 0) & self.system.window_elements[np.maximum(pairs[:, 0], 0)]
+        return np.where(first, pairs[:, 0], pairs[:, 1])
+
+    def exterior_stress_faces(self) -> tuple | None:
+        """(mesh edges, mu0) of the BEM exterior for the Maxwell-stress totals (SurfaceFaces.set_gaps): a body on an
+        exterior face takes the stress of the air outside, B_n and H_t continuous; None without an exterior. ValueError
+        with a held region on one (its elements read B = 0, the field outside is not stored)."""
+        if not self.bem_faces:
+            return None
+        edges = self._exterior_edges()
+        if self.system.held_elements()[self._edge_owners(edges)].any():
+            raise ValueError(f'{self._label()}: a fixed potential region lies on a BEM exterior face, where the field '
+                             'just outside it is not known: keep one element layer of air there')
+        return edges, np.full(edges.size, MU0)
+
+    def refuse_exterior_bodies(self) -> None:
+        """ValueError when anything but air lies on a BEM exterior face: the force DENSITY of the Maxwell force
+        couplings takes an element's own stress there, not the outside one."""
+        if not self.bem_faces:
+            return
+        if self._materials_dirty:
+            self._set_materials()
+        system = self.system
+        owners = np.unique(self._edge_owners(self._exterior_edges()))
+        matter = system.held_elements()[owners] | (system.curve_index[owners] >= 0) | (system.magnet_row[owners] >= 0)
+        matter |= (np.abs(MU0 * system.reluctivity[owners] - 1.0) > 1e-12).any(axis=1)
+        if system.remanence is not None:
+            matter |= (system.remanence[owners] != 0.0).any(axis=1)
+        if matter.any():
+            raise ValueError(f'{self._label()}: a magnetic body or fixed potential region lies on a BEM exterior face, '
+                             'where the Maxwell force coupling cannot read the stress outside it: keep one element '
+                             'layer of air there')
 
     def add_fixed_potential(self, mask, value) -> None:
         """Hold planar A_z [T m] / axisymmetric psi = r A_phi [T m^2] (a number) on every dof of the masked elements."""
@@ -481,7 +554,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     def coil_results(self, coil: FEMCoilRegion) -> dict:
         """current, turns (the drawn cross-section's), flux_linkage [Wb/m planar, Wb axisymmetric] = mirror_factor x
         turns / area * int A dA (x 2 pi r; its images on the mirror planes it reaches join it in series), inductance =
-        flux_linkage / current [H/m, H] (nan at zero current), mirror_factor."""
+        flux_linkage / current [H/m, H] (nan at zero current), mirror_factor. BEM exterior: A counts from 0 at 1 m
+        distance (system_fem header) unless a held region or an odd plane sets its level."""
         if self.system.n_solves == 0:
             raise RuntimeError(f"{self._label()}: coil '{coil.name}' needs a solve first")
         integral, _ = self.system.region_integrals(coil.elements)
@@ -496,9 +570,10 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         alone (system.compliance_matrix: every fixed dof at 0, no remanence / external field / other source; linear:
         the kept factor, saturating: the frozen secant operator at the last solve's B, nonlinear magnets their
         tangent), L_ij = mirror_factor_i (x 2 pi axisymmetric) x b_i . a_j, b_i the load of coil i at 1 A (coil_results'
-        turns / area x int A dA). The unscaled G = b_i . a_j is symmetric (reciprocity): its max |G - G^T| / max |G| is
-        kept in inductance_asymmetry; above the linear solver's round-off / tolerance (_reciprocity_limit) a warning.
-        The solution, fields and n_solves stay."""
+        turns / area x int A dA). A BEM exterior without an odd plane counts A from 0 at 1 m distance (it cancels for
+        coil pairs of opposite currents). The unscaled G = b_i . a_j is symmetric (reciprocity): its max |G - G^T| / max
+        |G| is kept in inductance_asymmetry; above the linear solver's round-off / tolerance (_reciprocity_limit) a
+        warning. The solution, fields and n_solves stay."""
         if self.system.n_solves == 0 or self.system.operator_dirty or self._materials_dirty or self._source_dirty:
             raise RuntimeError(f'{self._label()}: the inductance matrix needs a solve of the current model first')
         if not self.coils:
@@ -531,7 +606,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     def field_energy(self) -> float:
         """Stored energy int w(B) dV of the window [J/m planar, J axisymmetric] times window_mirror_factor (its images
         on the model mirror planes): the integral of H dB (secant and true energy agree for linear materials); with
-        remanence the energy of B alone."""
+        remanence the energy of B alone. With a BEM exterior the energy outside is included (system_fem header: of the
+        scattered field beside an external field, out to 1 m distance with a net current)."""
         return (self.system.stored_energy() * (self.ring_angle if self._axisymmetric else 1.0)
                 * self.window_mirror_factor)
 

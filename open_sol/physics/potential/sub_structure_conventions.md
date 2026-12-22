@@ -611,7 +611,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   sigma_s) are copied to the solver's xp arrays for rendering. sigma_s lives on the conductor elements next to their panels (area mean), V / E on dielectric elements.
 
 ## BEM exterior (`definition_bem_exterior.py` feature, FEMPotentialMixin.set_bem_exterior; kernels `fem/bem_coupling.py`)
-- Parts shared with magnetostatics_3d (limit Param, common rules, estimates, solve sentence) live in
+- Parts shared with magnetostatics and magnetostatics_3d (limit Param, common rules, estimates, solve sentence) live in
   `model/definition_bem_exterior.py`; this folder's module adds the medium, the applied field and the plane rules.
 - electrostatics / electric_currents on triangles (planar or axisymmetric (r, z): ring panels) and tetrahedra: the
   selected window faces (none: all) open onto a homogeneous unbounded medium; the dense Steklov block is built in

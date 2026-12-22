@@ -268,11 +268,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the stress in the gap at each part's own side (B_n of both elements, H_n = B_n / (mu0 mu_gap), the part's own H_t)
   through `thin_layers.gap_stress_faces(solver)`, which reads the solver's gap list (`_GAP_LISTS`; a solver with
   add_thin_gap keeping it elsewhere raises; two gaps of different mu_r on one face are refused, overridden by
-  model_check: their series mu_r). A body on a BEM exterior face (magnetostatics_3d) takes the air's stress the same
-  way (`exterior_stress_faces`, constant mu0; any ideal iron on such a face refuses the feature); the force DENSITY of
-  the couplings has no such path (`refuse_exterior_bodies`). Self-tests: `magnet_thin_gap_force` (all five types with
-  the feature), `magnetoelastic_thin_gap_pull` (registered by coupling/definitions_magnetoelastic). A body directly on other iron
-  without a gap reads that iron's stress: no pull, stated in the feature description.
+  model_check: their series mu_r). A body on a BEM exterior face (magnetostatics, magnetostatics_3d) takes the air's
+  stress the same way (`exterior_stress_faces`, constant mu0; any held region / ideal iron on such a face refuses the
+  feature); the force DENSITY of the couplings has no such path (`refuse_exterior_bodies`). Self-tests:
+  `magnet_thin_gap_force` (all five types with the feature), `magnetoelastic_thin_gap_pull` (registered by
+  coupling/definitions_magnetoelastic). A body directly on other iron without a gap reads that iron's stress: no pull,
+  stated in the feature description.
 - H types (`magnetic_force_feature(..., h_formulation=True)`: own description): the element means of the Whitney H and
   B = mu H (saturating elements the point mean of B(H)) of the accepted step, recorded in `_accept` after
   `_set_fields`; they are no MagneticStressSolver (no magneto-elastic coupling reads them). Their element fields read
@@ -332,6 +333,20 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   boundary elements (a mean H over an iron slab read ~2x): self-tests read such fields at interior points ('at'),
   never region means. Held elements carry B / H / w_mag 0 (`active_elements`: an axisymmetric held psi / r
   interpolates to a spurious B), but the nodal display averages include them.
+- BEM exterior (magnetostatics only, planar: `bem_exterior.BEM_EXTERIOR_2D`, `MagneticFEMSystem.set_bem_exterior`;
+  derivation in the header comment of `system_fem.py`): fem.bem_coupling's block at coefficient 1 / mu0, built in
+  `_constrain` and kept while the plane kinds repeat (A = 0 face -1, symmetry +1). Face kind 'exterior' = natural in
+  the FEM, no other condition, no Kelly term. Only the total H_t meets Gamma, so any material or remanence may lie on
+  it. Every place that sums energy, force or stiffness must include the block (W, R, `_with_constant_terms`, the Newton
+  tangent's constant data, `stored_energy`): the tangent check runs once with it.
+- Its net current I (the sum of the assembled J load, so every source counts) loads -I e on the trace; the coil matrix
+  does the same per column. Level: without an odd plane A counts from 0 at 1 m distance (one trace dof is pinned
+  during the solve, `_pin`, and the constant subtracted after it); a fixed_potential region keeps its value instead,
+  while the coil matrix still counts from 1 m, so `inductance_matrix` and <coil>_inductance differ there with a net
+  current. The energy counts the outside to 1 m (W = Lambda I / 2 to round-off), one runtime warning names it
+  (NET_CURRENT_TOLERANCE). An applied field is a load (`_exterior_incident`), no face is held.
+- Axisymmetric A_phi is refused beside a BEM exterior: it is the azimuthal mode 1, the ring kernels hold mode 0. The AC
+  and transient types on triangles have no exterior (a net alternating current has no finite outside impedance).
 - cuDSS: Newton = one factor + ONE solve per step on a fixed pattern per constraint set (`_to_csr` and
   `tangent[free][:, free]` keep explicit zeros); plan reuse (`previous=`, keyed on the constraint revision) pays above
   ~2e5 dofs and in sweeps (Amdahl: host law / assembly / line search cap the gain at ~2x). Double only: cond ~ mu_r
@@ -2016,6 +2031,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetic_ac_3d_displacement_slab layout stepped (BDF2, 100 steps per period, 5 periods: the ferrite's free modes ring
   down as exp(-sigma t / 2 eps)), its order-1 amplitude against that AC 3D run on the same mesh, the phase against the
   1D phasor.
+- `magnet_fem_bem_exterior` (`selftests_fem.py`): half a square wire with a net current on a symmetry plane (L from
+  the square's self GMD to 1 m: checks the net-current load, rho and the outside energy; coil matrix and W = L I^2 / 2
+  to round-off), a quarter bar magnet filling its window (both plane signs: mean B = B_r / 2, energy of all space) and
+  the applied-field patch test on P1. `magnet_fem_tangent_check` covers the block in W / R / K_t and a Newton run with
+  a net current. Tolerances uncalibrated.
 - `magnet3d_fem_bem_exterior` (`selftests_fem3d.py`): an eighth of a mu_dc 1 cube magnet with the BEM exterior on its
   own faces (all three image planes, both signs): centre field 2/3 B_r and energy B_r^2 V / (3 mu0) by the cubic
   symmetry (2e-2, uncalibrated); the applied field at infinity over an empty P1 box (patch test, 1e-6). A coil's
