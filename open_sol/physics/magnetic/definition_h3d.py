@@ -645,7 +645,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'half turn, else 0); the cut faces are not held: a component whose every face along it is a cut (B_z with x and y '
     'periodic) enters by the jump of E across a translation pair (its mean over the cell is B0 f), refused at the '
     'build when conducting regions cross every such pair or more than one body (plate) runs through the cell. A '
-    'component that no face carries because all faces along it have a feature is refused. Beside '
+    'component that no face carries because all faces along it have a feature is refused. solver_defaults.model_check '
+    "'warning' runs these models with a warning that says what is unreliable. Beside "
     'infinite_elements the field is applied at infinity: the layer carries the reduced field (total '
     'minus B0 f / mu0, lifted onto its interface edges) and the Faraday '
     'field of the applied field on the interface faces keeps B . n and E_t continuous; a magnetic_insulation / odd '

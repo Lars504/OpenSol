@@ -17,6 +17,7 @@ from ..core.constants import (FREE_MESH_KINDS,   # element mesh kinds (sized by 
                               TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH)
 from ..core.mesh import has_uniform_spacing
 from ..core.metric import GRIDS
+from ..core.model_check import ERROR as MODEL_CHECK_ERROR, MODEL_CHECKS, refusal_text
 from ..core.renderer import FieldInfo
 from ..core.backend import cupy_installed, gpu_available
 from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,   # pure (no model imports):
@@ -615,8 +616,12 @@ class CouplingType:
     rewrites_materials: bool = False
     # MaterialGrid arrays a material writer reads once and keeps (reference values, a stiffness, a check): a reused
     # sweep build cannot repaint them (the next transfer would use the first value), so
-    # sweep_reuse._material_follows refuses a swept property that sets one while the coupling is enabled
+    # sweep_reuse._kept_by_coupling refuses a swept property that sets one while the coupling is enabled (overridden
+    # by model_check 'warning': one build per value)
     kept_material_arrays: tuple = ()
+    # material property without which (unset or 0) the coupling leaves a material alone, so its kept arrays do not
+    # matter there (the Curie law: curie_temperature); '' = it may act on every material
+    kept_arrays_property: str = ''
     # scalars the TARGET solver's scalars() reports while an enabled coupling of this type targets it (derived values:
     # <target>_<name>, scalar_output_names; the MHD numbers of flow_currents_motional_emf); units and meaning in the
     # description
@@ -1264,6 +1269,20 @@ def memory_check_level(spec) -> str:
     which validate reports)."""
     level = spec.solver_defaults.memory_check
     return level if level in MEMORY_CHECKS else 'error'
+
+
+def model_check_level(spec) -> str:
+    """solver_defaults.model_check (core.model_check.MODEL_CHECKS): the level of a refusal of a model that could still
+    be computed ('error' for an unknown value, which validate reports)."""
+    level = spec.solver_defaults.model_check
+    return level if level in MODEL_CHECKS else MODEL_CHECK_ERROR
+
+
+def refusal_issue(spec, path, message, consequence) -> Issue:
+    """Issue of a validation refusal of a model that could still be computed (core.model_check): an error naming the
+    override, or with model_check 'warning' a warning with the consequence (what the run computes instead)."""
+    level = model_check_level(spec)
+    return Issue(level, path, refusal_text(level, message, consequence))
 
 
 def solver_backend(spec) -> str:

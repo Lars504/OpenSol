@@ -796,7 +796,27 @@ def _check_thin_gap(results_by_name):
             else:
                 scale = expected * (width if suffix.startswith('torque') else 1.0)
                 checks.add_error(f'{run}_{suffix}', abs(value / scale), _TOLERANCE, value=value)
+    _stacked_gaps(checks)
     return checks.result(pull_Pa=_THIN_GAP_PULL)
+
+
+def _stacked_gaps(checks):
+    """gap_stress_faces of two gaps sharing face 5 (d, mu_r 1 and 3 d, mu_r 3; no run): refused, or with model_check
+    overridden one report and the series mu_r = 4 d / (d + 3 d / 3) = 2 there."""
+    from types import SimpleNamespace
+    import numpy as np
+    from ...core.model_check import ModelCheck
+    from .thin_layers import ThinGap, gap_stress_faces
+    reports = []
+
+    def faces(check):
+        return gap_stress_faces(SimpleNamespace(
+            add_thin_gap=None, domain=SimpleNamespace(model_check=check),
+            gaps=[ThinGap('one', np.array([5, 4]), 1e-4, 1.0), ThinGap('three', np.array([5, 7]), 3e-4, 3.0)]))
+    checks.add_raises('stacked_gaps_refused', lambda: faces(ModelCheck()))
+    rows, constants = faces(ModelCheck('warning', reports.append))
+    checks.add('stacked_gaps_overridden', rows.tolist() == [4, 5, 7] and len(reports) == 1, reports)
+    checks.add_error('stacked_gaps_series_mu_r', abs(constants / (MU0 * np.array([1.0, 2.0, 3.0])) - 1.0).max(), 1e-12)
 
 
 def _thin_gap_coupling_spec():
@@ -922,7 +942,8 @@ BODY_FORCE_THIN_GAP_SELFTEST_CASES = (
                      'at the peak), every other force and torque 0: the shear H_t B of the gap face cancels the '
                      "block's far face only with the block's own tangential H in the gap (2 / mu_r of the pull "
                      'otherwise). The iron stress across the gap would give no force at all. Relative tolerance '
-                     f'{_TOLERANCE:g} (float32 stress fields).'),
+                     f'{_TOLERANCE:g} (float32 stress fields). No run: two gaps of different relative_permeability on '
+                     "one face are refused, and with model_check 'warning' take their series value with one warning."),
         specs=lambda: {run: _thin_gap_spec(type_name) for run, type_name in _THIN_GAP_RUNS.items()},
         check=_check_thin_gap),
 )

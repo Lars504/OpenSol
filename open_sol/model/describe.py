@@ -128,6 +128,14 @@ _SPEC_FIELD_HELP = {
         'own estimate against the free device memory before factorising (Automatic sparse_direct then falls back to '
         'SuperLU, an explicit cudss node raises); MUMPS / PARDISO check theirs against 80 % of the available RAM '
         '(an explicit node raises).'),
+    'SolverDefaultsSpec.model_check': (
+        'error (default) | warning: what a refusal of a model that could still be computed does (its message ends with '
+        'this override): the coupled inductors of a netlist that store negative energy, an applied field of the H '
+        'formulation that no face or periodic cut can carry as drawn, a thin gap beside an excluded conductor or two '
+        'gaps on one face, reuse_build over a material value a coupling keeps, a breakdown estimate at a zero crossing '
+        "of the voltage. error stops at the check, the build or the read; warning runs the model and reports, once per "
+        "build in the log and summary()['warnings'], what is computed instead and what may be wrong with the result. "
+        'Everything else validation refuses, such as a missing reference or a value out of range, stays an error.'),
     'SolverDefaultsSpec.subpixel_smoothing': (
         'false (default) | true: anisotropic permittivity averaging at material interfaces (Kottke / Farjadpour): in '
         'cells two materials share, E_z and the component along the interface see the mean eps, the component '
@@ -472,7 +480,9 @@ _SPEC_FIELD_HELP = {
                              'em_eme wavelength, ...), material values read by no EM type (repainted; not on 3D tensor '
                              'meshes), derived values, curves and study settings; any other use (geometry, mesh, other '
                              'materials, dispersion, physics / solver / coupling settings, stored cuts), '
-                             'time_dependent, optimization and parity_sectors are validation errors. Each value reruns '
+                             'time_dependent, optimization and parity_sectors are validation errors, as is a material '
+                             'value an enabled coupling reads once and keeps (Curie law, Villari, magneto-elastic '
+                             "law; with solver_defaults.model_check 'warning' every value is built). Each value reruns "
                              'from the previous state (nonlinear solids start Newton from it; summary sweep builds = '
                              '1); followed material values are range-checked per value, followed feature values and '
                              'settings only where their setter checks them. A physics that cannot rerun rebuilds per '

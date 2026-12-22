@@ -93,7 +93,7 @@ _H_DESCRIPTION = (
     'conductor feature of its own with current 0 (at infinity they are joined to each other but not to their copies, '
     'so the losses would depend on where the cell is cut), or when magnetic_insulation closes the faces the field '
     'crosses. A perfect_magnetic_conductor face along a component is refused too (beside a face that holds it: a net '
-    'current through the cell). Refused: '
+    "current through the cell). solver_defaults.model_check 'warning' runs these with a warning. Always refused: "
     'a conductor carrying a transport current (current not 0, or drive circuit: the held line-current '
     'field of the window edge would need the infinite row or ring of its copies; isolated conductors, current 0, are '
     'allowed), a face condition or mirror plane on the faces, a rotation together with a mirror plane or another '
@@ -119,7 +119,8 @@ _H3_DESCRIPTION = (
     'body runs through the cell across the other pair (plates: draw one per cell, else the losses would depend on '
     'where the cell is cut), or when magnetic_insulation closes the faces the field crosses. A '
     'perfect_magnetic_conductor face along a component is refused too (beside a face that holds it: a net current '
-    'through the cell). Refused: a conductor carrying a transport current (current not 0, or drive '
+    "through the cell). solver_defaults.model_check 'warning' runs these with a warning. Always refused: a conductor "
+    'carrying a transport current (current not 0, or drive '
     'circuit: the held line field of its current would need the infinite row or ring of its copies), a conductor '
     'reaching a cut, a face condition or mirror plane on the faces, a rotation together with a mirror plane or another '
     'periodic condition.')

@@ -538,15 +538,17 @@ _HISTORY_TOLERANCE = 5e-4                          # relative: the eddy field's 
 
 
 def _scripted_run(mesh, properties, condition, flux, waveform, step, steps, changes=None, conductors=(), pmc=(),
-                  insulated=(), air_resistivity=_DRIVE_AIR_RESISTIVITY, **settings):
+                  insulated=(), air_resistivity=_DRIVE_AIR_RESISTIVITY, model_check=None, **settings):
     """MagneticHTransientFEMPhysics on a TriangleMesh after `steps` steps: element arrays `properties`, a
     PeriodicCondition or None, an external field; changes(index): material arrays written before step `index`;
-    conductors: element masks of conductor features with current 0; pmc, insulated: outer faces."""
+    conductors: element masks of conductor features with current 0; pmc, insulated: outer faces; model_check: the
+    domain's core.model_check.ModelCheck."""
     from ...fem.diffusion import window_face_edges
     from ...fem.domain import TriangleDomain
     from .h_formulation import MagneticHTransientFEMPhysics
     from .selftests_periodic_symmetry import _assign
     domain = TriangleDomain(mesh, backend='cpu')
+    domain.model_check = model_check
     physics = MagneticHTransientFEMPhysics(domain, step, air_resistivity=air_resistivity, **settings)
     _assign(domain, properties)
     if condition is not None:
@@ -628,10 +630,11 @@ def _half_turn_pair():
 
 def _check_periodic_drive(_):
     """A row of conducting plates in a field B_y rising by _DRIVE_FLUX per step, x periodic: loss, magnetic energy (B_y
-    everywhere the applied value) and energy balance per scheme; the refusals; the loss of two isolated bodies per cell
-    for two cuts of the array; the half-turn sector vs its full model."""
+    everywhere the applied value) and energy balance per scheme; the refusals and their overridden runs (the mean B_y
+    of a cell driven across the cut is the applied one however the conductors lie); the loss of two isolated bodies
+    per cell for two cuts of the array; the half-turn sector vs its full model."""
     import numpy as np
-    from .selftests_periodic_symmetry import _error, _flux_error, _grid, _raises, _triangle_mesh
+    from .selftests_periodic_symmetry import _error, _flux_error, _grid, _overridable, _triangle_mesh
     from .waveforms import Waveform
     nx, ny = _DRIVE_ROW
     width, height = nx * _DRIVE_CELL, ny * _DRIVE_CELL
@@ -650,19 +653,23 @@ def _check_periodic_drive(_):
     def run(conducting, axis='x', **faces):
         properties = _uniform_properties(np.ones(mesh.n_elements, dtype=np.float32),
                                          np.where(conducting, _DRIVE_SIGMA, 0.0).astype(np.float32))
-        return lambda scheme='backward_euler': _scripted_run(
+        return lambda check=None, scheme='backward_euler': _scripted_run(
             mesh, properties, _cell(mesh, _DRIVE_COPIES, axis) if axis else None, (0.0, _DRIVE_FLUX), ramp, step,
-            _DRIVE_STEPS, time_scheme=scheme, **faces)
+            _DRIVE_STEPS, model_check=check, time_scheme=scheme, **faces)
 
     for scheme in ('backward_euler', 'bdf2'):
-        scalars = run(plate)(scheme).scalars()
+        scalars = run(plate)(scheme=scheme).scalars()
         checks.add_relative(f'{scheme}_loss_power', scalars['loss_power'], loss, _DRIVE_TOLERANCE)
         checks.add_relative(f'{scheme}_magnetic_energy', scalars['magnetic_energy'], energy, _DRIVE_TOLERANCE)
         checks.add_error(f'{scheme}_energy_balance', abs(scalars['energy_balance_error']) / energy, _DRIVE_BALANCE)
-    _raises(checks, 'conductor_across_the_cut_refused', run(np.ones_like(plate)), 'crosses the cut')
-    _raises(checks, 'two_bodies_refused', run(plate & (distance > 0.25 * thickness)), 'separate conducting bodies')
-    _raises(checks, 'one_sided_pmc_refused', run(plate, 'y', pmc=['x_lo']), 'net current through the cell')
-    _raises(checks, 'field_without_effect_refused', run(plate, None, insulated=['x_lo', 'x_hi']), 'no effect')
+    driven = {name: _overridable(checks, name, run(conducting), fragment) for name, conducting, fragment in (
+        ('conductor_across_the_cut', np.ones_like(plate), 'crosses the cut'),
+        ('two_bodies', plate & (distance > 0.25 * thickness), 'separate conducting bodies'))}
+    for name, physics in driven.items():
+        mean = float(np.average(np.asarray(physics._element_values['B_y'], dtype=np.float64), weights=mesh.areas()))
+        checks.add_relative(f'{name}_mean_B_y', mean, _DRIVE_STEPS * _DRIVE_FLUX, _DRIVE_TOLERANCE)
+    _overridable(checks, 'one_sided_pmc', run(plate, 'y', pmc=['x_lo']), 'net current through the cell')
+    _overridable(checks, 'field_without_effect', run(plate, None, insulated=['x_lo', 'x_hi']), 'no effect')
     checks.add_relative('loss_independent_of_the_seam', *_seam_losses(), _SEAM_TOLERANCE)
     sector, full, maps, signs = _half_turn_pair()
     flux = [np.stack([physics._element_values['B_x'], physics._element_values['B_y']], axis=1)
@@ -835,7 +842,9 @@ H_FORMULATION_SELFTEST_CASES = (
                      f'{_DRIVE_TOLERANCE:g} (the remaining eddy field); |energy_balance_error| / magnetic energy <= '
                      f'{_DRIVE_BALANCE:g} (the input through the cut). A conductor across the cut, two plates in one '
                      'cell, a one-sided perfect magnetic conductor along B_y and a B_y with every face along it '
-                     'insulated (no periodic condition) must be refused. Two isolated bodies per cell (conductor '
+                     'insulated (no periodic condition) must be refused, and run with one warning with model_check '
+                     "'warning' (the first two: the mean B_y of the cell the applied one). Two isolated bodies per "
+                     'cell (conductor '
                      'features, current 0): the same loss_energy whichever gap of the array the cell is cut in '
                      f'(relative {_SEAM_TOLERANCE:g}). A 180 deg antiperiodic sector (a conducting block of mu '
                      f'{_TURN_MU:g} at the cut, a stepped oblique field, {_TURN_STEPS} steps) against its full model: '

@@ -39,7 +39,7 @@ from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT
 from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS,
                      GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
                      SOURCE_FREE_DERIVED_OPERATIONS, INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES,
-                     FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS,
+                     FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS, MODEL_CHECKS,
                      GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
                      SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES,
                      THERMAL_NOISE_STUDY, Issue, ValidationContext, check_value, conformal_boundaries_physics,
@@ -1763,6 +1763,9 @@ class _Validator:
         if spec.solver_defaults.memory_check not in MEMORY_CHECKS:
             self.error(('solvers',), f'memory_check {short_repr(spec.solver_defaults.memory_check)} is not one of '
                                      f"{', '.join(MEMORY_CHECKS)}")
+        if spec.solver_defaults.model_check not in MODEL_CHECKS:
+            self.error(('solvers',), f'model_check {short_repr(spec.solver_defaults.model_check)} is not one of '
+                                     f"{', '.join(MODEL_CHECKS)}")
         self._check_default_precision()
         self._check_subpixel_smoothing()
         self._check_conformal_boundaries()
@@ -2249,8 +2252,8 @@ class _Validator:
         elif sweep.reuse_build:
             from .sweep_reuse import reuse_issues   # only reused sweeps load it
             issues, ok = self._call(path, 'the reuse_build check', reuse_issues, self.spec, self.registry)
-            for issue_path, message in (issues if ok else ()):
-                self.error(issue_path, message)
+            for issue in (issues if ok else ()):
+                self.append(issue)
         if not isinstance(sweep.values, list):
             self.error(path, f'the sweep values must be a list of numbers, got {short_repr(sweep.values)}')
             return

@@ -631,8 +631,8 @@ def _check_periodic_step(results_by_name):
     cells x width^2 x the series loss per unit area (selftests_transient3d's loss over its x y section / that area), the
     energy balance; the half-turn sector against its full model (element B and J, energies; window_mirror_factor 2); the
     eddy losses of an applied field along both cuts and of a changing permeability (_cell_ratios); the refusals of two
-    plates per cell and of a one-sided perfect magnetic conductor along the field."""
-    from .selftests_periodic_symmetry import _flux_error, _raises
+    plates per cell and of a one-sided perfect magnetic conductor along the field, and their overridden builds."""
+    from .selftests_periodic_symmetry import _flux_error, _overridable
     results = results_by_name['run']
     derived = results.summary()['derived']
     probe = results.result(_PHYSICS, 'centre_B')
@@ -661,11 +661,16 @@ def _check_periodic_step(results_by_name):
         checks.add_relative(f'turn_{name}', sector_scalars[name], full_scalars[name], _TURN_TOLERANCE)
     for name, ratio in _cell_ratios().items():
         checks.add_relative(f'{name}_loss_power', ratio, 1.0, _CELL_TOLERANCE)
-    field = (0.0, 0.0, _CELL_FLUX)
-    _raises(checks, 'two_plates_refused', _cell_model((5, 1, 1), (1, 3), 'yx', field, 1.0).finalize,
-            'separate conducting bodies')
-    _raises(checks, 'one_sided_pmc_refused', _cell_model((1, 2, 1), (), 'x', field, 1.0, pmc=['y_lo']).finalize,
-            'net current through the cell')
+
+    def build(cubes, layers, axes, pmc=()):
+        def build_checked(check):
+            physics = _cell_model(cubes, layers, axes, (0.0, 0.0, _CELL_FLUX), 1.0, pmc=pmc)
+            physics.domain.model_check = check
+            physics.finalize()
+        return build_checked
+
+    _overridable(checks, 'two_plates', build((5, 1, 1), (1, 3), 'yx'), 'separate conducting bodies')
+    _overridable(checks, 'one_sided_pmc', build((1, 2, 1), (), 'x', ['y_lo']), 'net current through the cell')
     return checks.result(loss_power_expected_W=expected, turn_loss_energy_J=full_scalars['loss_energy'],
                          turn_elements=[sector.domain.mesh.n_elements, full.domain.mesh.n_elements])
 
@@ -871,7 +876,8 @@ H3D_SELFTEST_CASES = (
             "the x cut, in the air), and a slab between z faces holding H_x whose mu_dc changes before each step (B' "
             "the scheme's difference of mu H0): loss_power against sigma B'^2 d^3 / 12 per face area (relative "
             f'{_CELL_TOLERANCE:g}: the Kuhn cubes). Two such plates in one cell and a B_z along a one-sided perfect '
-            'magnetic conductor beside a periodic condition must be refused.'),
+            'magnetic conductor beside a periodic condition must be refused, and build with one warning with '
+            "model_check 'warning'."),
         specs=lambda: {'run': _periodic_step_spec()}, check=_check_periodic_step),
     SelfTestCase(
         name='magnetic_h3d_infinite_elements',

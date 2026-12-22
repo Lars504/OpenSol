@@ -71,7 +71,8 @@ across a translation cut, p f' a x B0, as a load on the cut edges (h_common._bin
 f); its work is part of the input. Refused there: a conducting region across that cut (it would join every copy: no
 periodic solution), more than one conducting body without a conductor feature (current 0) in the cell (they are joined
 at z = +- infinity, their copies are not: the currents would depend on where the cell is cut), insulation on the faces
-the field crosses, perfect magnetic conductors along it (also beside a face that holds it: a net current).
+the field crosses, perfect magnetic conductors along it (also beside a face that holds it: a net current); each runs
+with a warning when core.model_check is overridden.
 
 Infinite elements (set_infinite_elements, fem.infinite_elements): in the layer H is the covariant pullback F^T H' of the
 physical field at the mapped point (H . dx = H' . dx': the edge circulations are unchanged), so its Whitney mass takes

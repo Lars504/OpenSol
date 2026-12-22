@@ -32,6 +32,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...core.constants import MU0
+from ...core.model_check import model_check_of
 from ...fem.assembly import append_blocks
 from ...fem.interface_layers import (edge_local_dofs, edge_positions, edge_trace_mass, edge_trace_rule, split_dof_map,
                                      split_interface)
@@ -175,7 +176,8 @@ def gap_stress_faces(solver) -> tuple | None:
     """(mesh edges / faces (k,) int64, mu0 mu_r (k,)) of a solver's thin gaps for the Maxwell-stress forces
     (core.maxwell_stress set_gaps: the drawn parts touch, the gap between them carries the stress); None without any
     (or on a type without thin gaps). TypeError when a solver with add_thin_gap keeps its gaps elsewhere (never a
-    silent None), ValueError for two gaps of different mu_r on one face."""
+    silent None). Two gaps of different mu_r on one face are refused (model_check; overridden: one gap of the
+    thickness-weighted series mu_r, as the two add up in the solve)."""
     if not hasattr(solver, 'add_thin_gap'):
         return None
     items = next((getattr(solver, name) for name in _GAP_LISTS if hasattr(solver, name)), None)
@@ -189,9 +191,13 @@ def gap_stress_faces(solver) -> tuple | None:
     constants = np.concatenate([np.full(row.size, MU0 * gap.mu_r) for row, gap in zip(rows, gaps)])
     faces, first, inverse = np.unique(np.concatenate(rows), return_index=True, return_inverse=True)
     if not np.array_equal(constants[first][inverse], constants):
-        raise ValueError(f"thin gaps {', '.join(repr(gap.name) for gap in gaps)}: two of different "
-                         'relative_permeability share a face, so the stress on the parts beside it is not defined; '
-                         'use one gap there')
+        model_check_of(solver.domain).refuse(
+            f"thin gaps {', '.join(repr(gap.name) for gap in gaps)}: two of different relative_permeability share a "
+            'face, so the stress on the parts beside it is not defined; use one gap there',
+            'the force there is that of one gap with the relative permeability of the two layers in series, although '
+            'the pull on a part follows the layer that touches it')
+        thickness = np.concatenate([np.full(row.size, gap.thickness) for row, gap in zip(rows, gaps)])
+        return faces, np.bincount(inverse, thickness) / np.bincount(inverse, thickness / constants)
     return faces, constants[first]
 
 

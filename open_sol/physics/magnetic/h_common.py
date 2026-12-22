@@ -12,6 +12,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.iteration_log import IterationStream, active_log
 from ...core.mirror import touch_factor
+from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from ...core.sub_steps import SubStepLoop, controller_at, start_controller
 from ...core.time_stepping import bdf_local_error, error_norm
@@ -34,6 +35,11 @@ def row_labels(keys) -> tuple:
     incidence = csr_matrix((np.ones(keys.size), keys.ravel(), np.arange(0, keys.size + 1, width)))
     count, labels = connected_components(incidence @ incidence.T, directed=False)
     return labels, count
+
+
+def cut_faces(entry) -> str:
+    """'x_hi/x_lo' of a (condition, destination, source) entry of _translations."""
+    return '/'.join(sorted(entry[0].faces))
 
 
 class NewtonExits:
@@ -277,13 +283,17 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
 
         Bodies that run on without end along a x B_k (every body in 2D) are joined at infinity inside the cell, but not
         with their images across the jump: with several of them the loop currents would depend on where the cell is cut,
-        so all but one need a zero net current of their own (_through_bodies). ValueError otherwise, and for a component
+        so all but one need a zero net current of their own (_through_bodies). Refused otherwise, and for a component
         with no such cut, one along a face held at 0 (beside a face that holds B_k a net current through the cell) and
         one across a natural face (E_t = 0 there lets no flux through). Without periodic conditions a component that no
-        face carries raises too. Beside infinite elements the field is applied at infinity (_bind_infinite_external)."""
+        face carries is refused too. The refusals go through core.model_check: overridden, a component without a usable
+        cut is left out of the model, one held at 0 on another face acts through the held faces alone, and one whose
+        cut a conductor crosses or whose cell holds several bodies is driven across the cut as drawn. Beside infinite
+        elements the field is applied at infinity (_bind_infinite_external)."""
         self._cut_load = None
         if self.external is None or self._infinite is not None:
             return
+        refuse = model_check_of(self.domain).refuse
         periodic = bool(self._periodic_conditions)
         spans = np.abs(self._held_high - self._held_low)
         limit = SPAN_TOLERANCE * float(spans.max(initial=0.0))
@@ -296,38 +306,50 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
                 continue
             name = 'xyz'[axis]
             text = f"{self._label()}: external_field '{self.external.name}' component B_{name} = {strength:g} T "
+            left_out = f'B_{name} is left out: the model runs as if the component were 0'
             if carried[axis]:
-                raise ValueError(f'{text}lies along a perfect magnetic conductor / symmetry face (H_t = 0) and along a '
-                                 'face that holds the applied field: beside the periodic condition their difference is '
-                                 'a net current through the cell. Remove that face condition, or set the component '
-                                 'to 0')
+                refuse(f'{text}lies along a perfect magnetic conductor / symmetry face (H_t = 0) and along a face that '
+                       'holds the applied field: beside the periodic condition their difference is a net current '
+                       'through the cell. Remove that face condition, or set the component to 0',
+                       f'B_{name} is held on its own faces and 0 on the other, so the conductors carry the net current '
+                       'of that difference, with its losses')
+                continue
             text += 'lies along no outer face that holds the applied field: '
             if not periodic or zeroed[axis]:
-                raise ValueError(f'{text}every face along {name} is a perfect magnetic conductor / symmetry face (H_t '
-                                 '= 0), magnetic insulation or a periodic cut, so it would have no effect. Leave the '
-                                 f'faces along {name} without a feature, or set the component to 0')
+                refuse(f'{text}every face along {name} is a perfect magnetic conductor / symmetry face (H_t = 0), '
+                       'magnetic insulation or a periodic cut, so it would have no effect. Leave the faces along '
+                       f'{name} without a feature, or set the component to 0', left_out)
+                continue
             if any(self._natural_on(f'{name}_{end}') for end in ('lo', 'hi')):
-                raise ValueError(f'{text}it would enter by the jump of E across a periodic cut, but magnetic '
-                                 f'insulation on a face normal to {name} lets no flux through. Remove that insulation, '
-                                 'or set the component to 0')
+                refuse(f'{text}it would enter by the jump of E across a periodic cut, but magnetic insulation on a '
+                       f'face normal to {name} lets no flux through. Remove that insulation, or set the component to 0',
+                       left_out)
+                continue
             cuts = [entry for entry in self._translations() if entry[0].symmetry.shift[axis] == 0.0]
             if not cuts:
-                raise ValueError(f'{text}every face along {name} is magnetic insulation or a rotational cut, '
-                                 'and no periodic translation cut runs along it to carry the field. Leave one face '
-                                 'without a feature, or set the component to 0')
+                refuse(f'{text}every face along {name} is magnetic insulation or a rotational cut, and no periodic '
+                       'translation cut runs along it to carry the field. Leave one face without a feature, or set the '
+                       'component to 0', left_out)
+                continue
             clear = [entry for entry in cuts if not (conductive[entry[1]] & conductive[entry[2]]).any()]
             if not clear:
-                faces = '; '.join('/'.join(sorted(entry[0].faces)) for entry in cuts)
-                raise ValueError(f'{text}it enters by the jump of E across a periodic cut along {name} ({faces}), but '
-                                 'a conducting region crosses the cut and would join all copies: no periodic solution. '
-                                 'Move the window so that the cut lies in air between the copies, or set the component '
-                                 'to 0')
+                faces = '; '.join(cut_faces(entry) for entry in cuts)
+                refuse(f'{text}it enters by the jump of E across a periodic cut along {name} ({faces}), but a '
+                       'conducting region crosses the cut and would join all copies: no periodic solution. Move the '
+                       'window so that the cut lies in air between the copies, or set the component to 0',
+                       f'the jump of E is applied at the cut {cut_faces(cuts[0])}, inside that region: the mean '
+                       f'B_{name} over the cell is right, the current and losses in the region depend on where the '
+                       'cell is cut')
+                clear = cuts
             bodies = self._through_bodies(conducting, axis, int(np.argmax(np.abs(clear[0][0].symmetry.shift))))
             if bodies > 1:
-                raise ValueError(f'{text}it enters by the jump of E across the periodic cut '
-                                 f"{'/'.join(sorted(clear[0][0].faces))}, and {bodies} separate conducting bodies run "
-                                 'through the cell: joined at infinity inside the cell but not with their copies, '
-                                 f'their currents would depend on where the cell is cut. {self.THROUGH_BODIES_REMEDY}')
+                refuse(f'{text}it enters by the jump of E across the periodic cut {cut_faces(clear[0])}, and {bodies} '
+                       'separate conducting bodies run through the cell: joined at infinity inside the cell but not '
+                       f'with their copies, their currents would depend on where the cell is cut. '
+                       f'{self.THROUGH_BODIES_REMEDY}',
+                       f'the bodies stay joined at infinity and the field enters at the cut {cut_faces(clear[0])}: the '
+                       f'mean B_{name} over the cell is right, the currents and losses hold only for this placement of '
+                       'the cut')
             condition = clear[0][0]
             face = next(face for face in condition.faces if face.endswith('_hi'))
             length = float(np.abs(condition.symmetry.shift).max())

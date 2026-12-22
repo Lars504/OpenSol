@@ -116,6 +116,7 @@ HEAT_MAGNETIC_CURIE = CouplingType(
     validate=_validate_curie,
     target_material_arrays=CURIE_WRITTEN_ARRAYS,
     kept_material_arrays=(*SCALED_ARRAYS, *CURIE_ARRAYS, 'ja_ms'),   # CurieTemperatureWriter._reference
+    kept_arrays_property=CURIE_TEMPERATURE,
     rewrites_materials=True)
 
 

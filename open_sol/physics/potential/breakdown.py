@@ -23,6 +23,7 @@ from ...core.field_lines import (AIR_TOWNSEND_A, AIR_TOWNSEND_B, MEEK_CRITICAL_K
                                  IonizationPaths, TownsendIonization, trace_bytes, trace_field_lines)
 from ...core.maxwell_stress import grid_surface
 from ...core.memory_estimate import BOOL_BYTES, FLOAT64_BYTES, MemoryEstimate, window_cell_count
+from ...core.model_check import model_check_of
 from ...fem.field_samplers import LagrangeGradientSampler
 from ...model.definition_helpers import azimuthal_order_of
 from ...model.definition_infinite import INFINITE_ELEMENTS_FEATURE
@@ -166,8 +167,9 @@ class BreakdownIntegral:
 
     def _reference_voltage(self, solver) -> float:
         """reference_voltage, or (0) the spread of the set voltages at the time of the traced field (solver.voltage:
-        x the waveform of a driven region). ValueError without a spread, also where driven voltages pass through 0:
-        the inception scale of a vanished field has no voltage to multiply."""
+        x the waveform of a driven region). ValueError without a spread; refused where driven voltages pass through 0
+        (the inception scale of a vanished field has no voltage to multiply; model_check overridden: the spread of the
+        declared amplitudes)."""
         given = float(self.values['reference_voltage'])
         if given > 0.0:
             return given
@@ -179,10 +181,15 @@ class BreakdownIntegral:
         if any(getattr(region, 'waveform', None) is not None for region in regions):
             amplitude = max(abs(float(region.voltage)) for region in regions)
             if not spread > _ZERO_CROSSING * amplitude:
-                raise ValueError(f'{self.label}: the driven electrode voltages differ by {spread:.3g} V at the time of '
-                                 f'this field (amplitudes up to {amplitude:.3g} V): a waveform at a zero crossing has '
-                                 'no inception voltage; read the feature at a time when the voltage is applied (e.g. '
-                                 'another duration)')
+                model_check_of(self.domain).refuse(
+                    f'{self.label}: the driven electrode voltages differ by {spread:.3g} V at the time of this field '
+                    f'(amplitudes up to {amplitude:.3g} V): a waveform at a zero crossing has no inception voltage; '
+                    'read the feature at a time when the voltage is applied (e.g. another duration)',
+                    'the reference voltage is the spread of the declared amplitudes, but K and the margin are those '
+                    'of the nearly vanished field, so the inception voltage (margin x reference) is not the physical '
+                    'one', key=(self.label, 'zero crossing'))
+                amplitudes = [float(region.voltage) for region in regions]
+                spread = max(amplitudes) - min(amplitudes) if len(amplitudes) > 1 else amplitude
         if not spread > 0.0:
             raise ValueError(f'{self.label}: no voltage difference between the held electrodes ({voltages or "none"}); '
                              'set reference_voltage to the voltage the inception scale multiplies')
@@ -465,7 +472,8 @@ BREAKDOWN_SCALARS_HELP = (
     '<feature>_margin [1] (the factor on every applied voltage and charge at which the first line reaches '
     'k_critical: < 1 means streamer inception at the present voltages; inf when not within 1e6 x) and '
     '<feature>_inception_voltage [V] (margin x reference_voltage; driven voltages at the time of the field; no value '
-    'at their zero crossing). Example {"name": "V_inception", "expression": '
+    "at their zero crossing: an error, or with solver_defaults.model_check 'warning' the declared amplitudes with a "
+    'warning). Example {"name": "V_inception", "expression": '
     '"electrostatics_gap_inception_voltage"}.')
 
 

@@ -32,7 +32,7 @@ from .meshing import element_meshes_kept
 from .definition_helpers import wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                     Issue, Param, StudyType, get_registry, known_physics, resolve_values)
+                     Issue, Param, StudyType, get_registry, known_physics, node_label, resolve_values)
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, blank_field, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
@@ -500,11 +500,16 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
         if reuse_build:
             from .sweep_reuse import (live_parameter_names, non_rerun_physics, reuse_issues,   # reused sweeps only
                                       unfollowed_values)
-            refusals = reuse_issues(spec, registry)
+            issues = reuse_issues(spec, registry)
+            refusals = [issue.message for issue in issues if issue.level == 'error']
             if refusals:   # validation of the full spec names every one at its node (_fail_sweep_setup)
-                raise ValueError(f'reuse_build is refused: {refusals[0][1]}'
+                raise ValueError(f'reuse_build is refused: {refusals[0]}'
                                  + (f' (and {len(refusals) - 1} more)' if len(refusals) > 1 else ''))
-            live_parameters = live_parameter_names(spec, parameter)
+            for issue in issues:   # overridden refusals (model_check 'warning'): one build per value
+                emit(LogEvent(issue.level, f'{node_label(issue.path)}: {issue.message}'))
+                reuse_build = False
+            if reuse_build:
+                live_parameters = live_parameter_names(spec, parameter)
     except Exception as exc:   # text only; reported below through the build path
         setup_failure = _record_failure(exc)
     if setup_failure is not None:

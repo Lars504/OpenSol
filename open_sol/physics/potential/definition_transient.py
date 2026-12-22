@@ -353,10 +353,11 @@ def _circuit_ic_issues(physics_spec) -> list:
     (which it would ignore) are errors (core.circuit_transient's rule for 'operating_point'); a netlist that does not
     parse is the feature's own issue."""
     from ...core.circuit import ic_elements, parse_netlist
+    from ...core.model_check import reported_elsewhere
     issues = []
     for feature in _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
         try:
-            ic = ic_elements(parse_netlist(_params(feature).get('netlist'), feature.name))
+            ic = ic_elements(parse_netlist(_params(feature).get('netlist'), feature.name, reported_elsewhere()))
         except (ValueError, TypeError):
             continue
         if ic:
@@ -488,6 +489,7 @@ def _sources(physics_spec) -> list:
     """SourceSpecs of the enabled features' waveforms and of the external circuit's sources and time-controlled
     switches (raw params; text that does not parse is left out: validation reports it)."""
     from ...core.circuit_netlist import parse_netlist
+    from ...core.model_check import reported_elsewhere
     sources = []
     for feature in physics_spec.features:
         if not feature.enabled:
@@ -500,7 +502,7 @@ def _sources(physics_spec) -> list:
                 if text is not None:
                     sources.append(parse_source(text.split(), feature.name))
             elif feature.type == EXTERNAL_CIRCUIT_FEATURE:
-                netlist = parse_netlist(params.get('netlist'), feature.name)
+                netlist = parse_netlist(params.get('netlist'), feature.name, reported_elsewhere())
                 sources.extend(element.source for element in netlist.elements
                                if element.kind in 'VIS' and element.source is not None)
         except (ValueError, TypeError):

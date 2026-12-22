@@ -9,7 +9,7 @@ import math
 
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import scaled_worst_result, with_exact_cg
+from ...model.selftest_helpers import raises, scaled_worst_result, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
 
@@ -210,6 +210,30 @@ def _check(results_by_name):
     return scaled_worst_result(errors, tolerances, values=details)
 
 
+def _check_waveform(results_by_name):
+    """_check, and the reference voltage at a zero crossing of the drive (no run): refused, or with model_check
+    'warning' one report over two readings and the spread of the declared amplitudes."""
+    from types import SimpleNamespace
+    from ...core.model_check import ModelCheck
+    from .breakdown import BreakdownIntegral
+    regions = [SimpleNamespace(voltage=_PLATE_VOLTAGE, waveform=object()), SimpleNamespace(voltage=0.0)]
+    solver = SimpleNamespace(held_regions=regions, voltage=lambda region: 0.0)
+    reports = []
+
+    def reference(check):
+        feature = SimpleNamespace(label='gap', values={'reference_voltage': 0.0},
+                                  domain=SimpleNamespace(model_check=check))
+        return BreakdownIntegral._reference_voltage(feature, solver)
+    overridden = ModelCheck('warning', reports.append)
+    passed = (raises(lambda: reference(ModelCheck())) and reference(overridden) == reference(overridden)
+              == _PLATE_VOLTAGE and len(reports) == 1)
+    record = _check(results_by_name)
+    record['details'] = {**record['details'], 'zero_crossing': {'passed': passed, 'reports': reports}}
+    if not passed:
+        record['error'] = math.inf
+    return record
+
+
 BREAKDOWN_SELFTEST_CASES = (
     SelfTestCase(
         name='electrostatics_breakdown_integral', label='Electrostatics: breakdown (ionisation) integral',
@@ -243,9 +267,11 @@ BREAKDOWN_SELFTEST_CASES = (
                      f'{_DRIVE_FACTOR:.4f} (a crest inside its ramp; a quiet transient heat physics gives the time '
                      'step). reference_voltage 0 is the voltage of that instant, so the inception voltage is the '
                      'static B p d / ln(A p d / K_crit) (1740 V), the margin that over the instantaneous voltage and '
-                     f'K = A p d exp(-B p d / V(t)); tolerance {_PLATE_TOLERANCE:g} relative. error = the worst '
-                     'relative deviation over its tolerance.'),
-        specs=lambda: {'plates_driven': _plates_spec(driven=True)}, check=_check),
+                     f'K = A p d exp(-B p d / V(t)); tolerance {_PLATE_TOLERANCE:g} relative. At a zero crossing (no '
+                     "run) the reference voltage is refused; with model_check 'warning' it is the declared amplitude, "
+                     'with one warning over two readings. error = the worst relative deviation over its tolerance (inf '
+                     'when the zero-crossing check fails).'),
+        specs=lambda: {'plates_driven': _plates_spec(driven=True)}, check=_check_waveform),
     SelfTestCase(
         name='electrostatics_breakdown_barrier', label='Electrostatics: ionisation in the gas beside a barrier',
         description=('breakdown_integral of the parallel-plate gap (10 mm, air at 10 Torr, '

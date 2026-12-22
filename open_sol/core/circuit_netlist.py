@@ -11,7 +11,8 @@ meg g t, trailing unit letters ignored) or parameter references (below).
     L<name> n+ n- value [IC=i0]   initial current (from n+ through L to n-) of a transient run; default 0
     C<name> n+ n- value [IC=v0]   initial voltage v(n+) - v(n-) of a transient run; default 0
     K<name> L<a> L<b> k           mutual inductance M = k sqrt(La Lb), 0 < |k| <= 1 (dots at each inductor's n+); the
-                                  K of three or more coupled inductors must form a passive set (_check_passive)
+                                  K of three or more coupled inductors must form a passive set (_check_passive:
+                                  else refused, or a warning with model_check 'warning')
     V<name> n+ n- [DC v] [AC mag [phase_deg]] [SIN(...) | PWL(...) | PULSE(...) | PWM(...)]   (core.circuit_sources)
     I<name> n+ n- (as V; the current flows from n+ through the source to n-)
     E<name> n+ n- nc+ nc- gain    v(n+) - v(n-) = gain (v(nc+) - v(nc-))
@@ -63,6 +64,7 @@ import numpy as np
 
 from .circuit_devices import DEVICE_TERMINALS, MODEL_TYPES, make_model
 from .circuit_sources import SourceSpec, parse_source, parse_value
+from .model_check import STRICT
 
 GROUND_NAMES = ('0', 'gnd')
 ELEMENT_KINDS = {'R': 'resistor', 'L': 'inductor', 'C': 'capacitor', 'V': 'voltage_source', 'I': 'current_source',
@@ -331,8 +333,9 @@ def _split_cards(lines, label):
 class _Flattener:
     """Builds the flat element list: expands instances recursively, prefixes names and internal nodes."""
 
-    def __init__(self, label, params, models, subckts):
+    def __init__(self, label, params, models, subckts, model_check):
         self.label = label
+        self.model_check = model_check
         self.params = params
         self.models = models
         self.subckts = subckts
@@ -514,9 +517,9 @@ class _Flattener:
         return Element(full, kind, nodes, model=model, model_name=name)
 
     def _check_passive(self) -> None:
-        """ValueError unless the coupled inductors store energy >= 0 for every set of currents: the matrix of their
-        coupling factors (1 on the diagonal, k_ij of the K lines, 0 for a pair without one) is positive semidefinite.
-        |k| <= 1 per pair is enough for two inductors only."""
+        """Refusal (model_check) unless the coupled inductors store energy >= 0 for every set of currents: the matrix
+        of their coupling factors (1 on the diagonal, k_ij of the K lines, 0 for a pair without one) is positive
+        semidefinite. |k| <= 1 per pair is enough for two inductors only."""
         rows = {}
         for coupling in self.couplings:
             for inductor in coupling.controller:
@@ -534,11 +537,14 @@ class _Flattener:
             return
         involved = np.abs(vectors[:, 0]) > 1e-6   # the currents of the negative energy
         lines = [coupling for coupling, (a, b) in zip(self.couplings, pairs) if involved[a] and involved[b]]
-        raise ValueError(f'{self.lines[lines[0].name.upper()]}: {", ".join(line.name for line in lines)} couple the '
-                         f'inductors {", ".join(name for row, name in rows.values() if involved[row])} into a set '
-                         f'that is not passive (smallest eigenvalue {eigenvalues[0]:.4g} of the matrix of coupling '
-                         'factors, < 0): it would release energy and its currents would grow without limit; check the '
-                         'signs (dots) and sizes of k, and give a K line to every pair of a tightly coupled set')
+        self.model_check.refuse(
+            f'{self.lines[lines[0].name.upper()]}: {", ".join(line.name for line in lines)} couple the '
+            f'inductors {", ".join(name for row, name in rows.values() if involved[row])} into a set that is not '
+            f'passive (smallest eigenvalue {eigenvalues[0]:.4g} of the matrix of coupling factors, < 0): it would '
+            'release energy and its currents would grow without limit; check the signs (dots) and sizes of k, and '
+            'give a K line to every pair of a tightly coupled set',
+            'the circuit is solved with these K lines as written; its magnetic energy can be negative, so currents of '
+            'a transient run may grow without limit and powers and losses are unreliable')
 
     def netlist(self) -> Netlist:
         """The flat Netlist after the cross-reference checks (F / H controllers, K inductors, devices)."""
@@ -572,23 +578,24 @@ class _Flattener:
                        {key: record for key, (_, record) in self.models.items()})
 
 
-def parse_netlist(text, label='netlist') -> Netlist:
+def parse_netlist(text, label='netlist', model_check=STRICT) -> Netlist:
     """Flat Netlist of the text (module header grammar); ValueError naming the line on any error (also a K naming no
-    inductor, an F / H naming no branch element, a pair coupled twice, a non-passive set of couplings, an unknown
-    model or one of another device, a pin-count mismatch, a recursive subcircuit, an unknown card). Every .subckt is
-    checked, instantiated or not."""
+    inductor, an F / H naming no branch element, a pair coupled twice, an unknown model or one of another device, a
+    pin-count mismatch, a recursive subcircuit, an unknown card). A non-passive set of couplings goes to
+    model_check.refuse (core.model_check: an error unless overridden). Every .subckt is checked, instantiated or
+    not."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f'{label}: the netlist is empty')
     lines = _logical_lines(text, label)
     if not lines:
         raise ValueError(f'{label}: the netlist has no element')
     params, models, subckts, body = _split_cards(lines, label)
-    flattener = _Flattener(label, params, models, subckts)
+    flattener = _Flattener(label, params, models, subckts, model_check)
     flattener.expand(body, '', {}, params, ())
     netlist = flattener.netlist()
     for subckt in subckts.values():   # check the bodies of the subcircuits no instance reached
         if not subckt.used:
-            check = _Flattener(f'{label} .subckt {subckt.name}', params, models, subckts)
+            check = _Flattener(f'{label} .subckt {subckt.name}', params, models, subckts, model_check)
             check.expand([(subckt.where, (f'X({subckt.name})', *subckt.pins, subckt.name))], '', {}, params, ())
             check.netlist()
     return netlist

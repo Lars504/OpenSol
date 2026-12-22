@@ -239,7 +239,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Thin gaps: the parts beside a thin_gap are drawn touching, so force_calculation and the Maxwell force coupling take
   the stress in the gap at each part's own side (B_n of both elements, H_n = B_n / (mu0 mu_gap), the part's own H_t)
   through `thin_layers.gap_stress_faces(solver)`, which reads the solver's gap list (`_GAP_LISTS`; a solver with
-  add_thin_gap keeping it elsewhere raises). Self-tests: `magnet_thin_gap_force` (all five types with the feature),
+  add_thin_gap keeping it elsewhere raises; two gaps of different mu_r on one face are refused, overridden by
+  model_check: their series mu_r). Self-tests: `magnet_thin_gap_force` (all five types with the feature),
   `magnetoelastic_thin_gap_pull` (registered by coupling/definitions_magnetoelastic). A body directly on other iron
   without a gap reads that iron's stress: no pull, stated in the feature description.
 - H types (`magnetic_force_feature(..., h_formulation=True)`: own description): the element means of the Whitney H and
@@ -364,9 +365,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   when sign R B0 = B0 (`fem.periodic_constraints.uniform_image_misfit`: any field across a periodic translation, a
   half-turn antiperiodic sector, else 0; not refused outright as in the A types, whose A holds the cut; a component
   that no held edge carries, every face along it being a cut, enters both H types as the load of the E jump on a
-  translation cut, `h_common._bind_cut_drive` / `_cut_load`, on a cut no conducting region crosses, else ValueError:
-  the ties alone force E periodic and would drop it silently. Several bodies that run through the cell along the jump
-  of E, all of them in 2D, need their own zero net current, `_through_bodies`: joined at infinity inside the cell but
+  translation cut, `h_common._bind_cut_drive` / `_cut_load`, on a cut no conducting region crosses, else a
+  `core.model_check` refusal: the ties alone force E periodic and would drop it silently. Several bodies that run
+  through the cell along the jump of E, all of them in 2D, need their own zero net current, `_through_bodies`: joined
+  at infinity inside the cell but
   not across the seam they would make the loss depend on the seam); no transport
   current (current not 0 or drive circuit: the held line-current profile would need the infinite row / ring of
   copies; isolated conductors stay); an edge tied to minus itself raises (no zero classes: mesh a node at a half

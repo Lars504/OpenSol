@@ -618,6 +618,9 @@ A new accepted sync joins this list.
   (written locally), at the top level they may name flattened elements ('X1.L1'). An X line is a subckt instance when
   its last plain token names a .subckt (so a subckt shadows a field feature of the same name), else a field device.
   Every .subckt is flattened once even when unused (errors in a dead subckt still raise).
+- `parse_netlist(model_check=)`: the policy of the non-passive K refusal (`model_check`). Only the feature's validation
+  passes the model's; every other parse of a model's netlist passes `reported_elsewhere()`. Scripts: a
+  `ModelCheck('warning')`.
 - S has two forms on one Element: voltage-controlled (`control` = node pair, `source` None) or time-controlled
   (`source` = PULSE / PWM SourceSpec, on while value > SWITCH_ON_LEVEL, `control` ()); an engine branches on
   `source is None`. A switch waveform that never crosses the level raises at parse.

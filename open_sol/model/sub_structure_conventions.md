@@ -303,6 +303,11 @@ templates, describe. Current state, no changelog.
   Budgets: builder = `gpu_memory.budget_bytes()` minus the pool bytes of other live sessions and
   `host_memory.available_bytes()`; GUI = the worker's last MemoryStatus; CLI check / show = host RAM; api.check only
   its arguments.
+- Overridable refusals (`core.model_check`, root rule): `solver_defaults.model_check`, read by
+  `schema.model_check_level`; validation reports one with `schema.refusal_issue`, the builder hangs one `ModelCheck` per
+  build on every mesh's domain (solvers and features: `model_check_of(domain).refuse`). A second evaluation of a model
+  already judged (estimates, the build after its validation) passes `reported_elsewhere()`, never STRICT: it would undo
+  the override.
 - No refusal on estimated element counts: a memory or solver-size refusal is an error only on built element meshes
   (`meshing.awaits_built_mesh`); before, validate reports it as a warning with `Issue.awaits_mesh`, so the GUIs let
   Compute through. A type's validate callback just returns its size error: `_Validator._awaiting_mesh` asks it again on
@@ -501,7 +506,8 @@ templates, describe. Current state, no changelog.
   `_check_sweep` reports them at their node paths, `_run_sweep` fails a refused spec through `_fail_sweep_setup`);
   what follows the sweep is a `Param.follows_parameters` feature value / physics setting of parameters only, or a
   material value `_material_follows` accepts (every type reading it non-EM and the property `state_dependent`, none of
-  its arrays in the `CouplingType.kept_material_arrays` of an enabled coupling: the
+  its arrays in the `CouplingType.kept_material_arrays` of an enabled coupling acting on the material, else a
+  `refusal_issue`, which `_run_sweep` answers with one build per value when overridden: the
   "materials_changed of an array it reads re-solves" contract, coupling sub file). The first build gets
   `live_parameters` (builder.build keyword: a custom build callback must accept and pass `**options`, as api's
   `_BuildRecorder`); a flagged value's apply (a setting's: the create) sets its build value, then calls

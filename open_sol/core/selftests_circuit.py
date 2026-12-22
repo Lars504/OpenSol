@@ -251,6 +251,7 @@ def check_circuit_netlist(add):
     """Fill the sub-checks through add(name, passed, value=None, **details) (model's SubChecks.add)."""
     from .circuit_netlist import parse_netlist
     from .circuit_transient import operating_point
+    from .model_check import ModelCheck
 
     netlist = parse_netlist(_SUBCKT_NETLIST, 'subckt')
     names = [element.name for element in netlist.elements]
@@ -298,6 +299,9 @@ def check_circuit_netlist(add):
             ('unknown_card', body + '.tran 1u 1m\n'),
             ('couplings_not_passive', _COUPLED_NETLIST.format(-0.9, 0.9))):   # smallest eigenvalue 1 - 2 x 0.9 = -0.8
         _raises(add, f'refuses_{label}', lambda text=text, label=label: parse_netlist(text, label))
+    reports = []
+    netlist = parse_netlist(_COUPLED_NETLIST.format(-0.9, 0.9), 'k', ModelCheck('warning', reports.append))
+    add('couplings_not_passive_overridden', len(netlist.couplings) == 3 and len(reports) == 1, reports)
     for label, factors in (('same_sign', (0.9, 0.9)), ('perfect', (1.0, 1.0))):   # eigenvalues >= 0.1 and >= 0
         couplings = parse_netlist(_COUPLED_NETLIST.format(*factors), label).couplings
         add(f'accepts_couplings_{label}', len(couplings) == 3, len(couplings))

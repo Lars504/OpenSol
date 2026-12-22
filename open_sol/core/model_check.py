@@ -1,0 +1,68 @@
+"""Refusals of models that could still be computed, and their override. solver_defaults.model_check (a level of
+MODEL_CHECKS) decides: 'error' raises, 'warning' runs the model and reports what may be wrong with its result.
+
+Rules:
+- Every such refusal goes through ModelCheck.refuse (numerics, builds) or model.schema.refusal_issue (validation), so
+  its text names the override and an overridden one is never silent. Nothing to continue with (arrays of the wrong
+  shape, no solve yet, non-finite constants) stays a plain exception.
+- The consequence says what the overridden run computes instead and what is unreliable in it.
+- The builder hangs one ModelCheck per build on every mesh's domain (domain.model_check): each text once per build, in
+  the build / run log and summary()['warnings']. model_check_of(domain) is STRICT without a build; a script sets
+  domain.model_check = ModelCheck('warning') (reported as RuntimeWarning)."""
+import warnings
+
+ERROR, WARNING = 'error', 'warning'
+MODEL_CHECKS = (ERROR, WARNING)
+OVERRIDE_TEXT = ("To run it anyway with a warning set solver_defaults.model_check to 'warning' (GUI: Solvers, "
+                 "'Override model checks')")
+
+
+def refusal_text(level, message, consequence) -> str:
+    """Text of a refusal at a level: the message and how to override it, or the message and the consequence of having
+    overridden it."""
+    message = message.rstrip('. ')
+    return (f'{message}. {OVERRIDE_TEXT}' if level == ERROR
+            else f"{message}. Running anyway (model_check 'warning'): {consequence}")
+
+
+def _warn(text) -> None:
+    warnings.warn(text, RuntimeWarning, stacklevel=4)
+
+
+class ModelCheck:
+    """The override policy of one build: level of MODEL_CHECKS and where overridden refusals are reported (report(text);
+    default a RuntimeWarning)."""
+
+    def __init__(self, level=ERROR, report=_warn):
+        if level not in MODEL_CHECKS:
+            raise ValueError(f"model_check must be one of {', '.join(MODEL_CHECKS)}, got {level!r}")
+        self.level = level
+        self._report = report
+        self._reported = set()
+
+    def refuse(self, message, consequence, key=None) -> None:
+        """Raise ValueError (level 'error'), or report message and consequence once per key (default: the text; give
+        one when the text holds values that change during a run) and return, so the caller computes what consequence
+        says."""
+        text = refusal_text(self.level, message, consequence)
+        if self.level == ERROR:
+            raise ValueError(text)
+        key = text if key is None else key
+        if key not in self._reported:
+            self._reported.add(key)
+            self._report(text)
+
+
+STRICT = ModelCheck()
+
+
+def reported_elsewhere() -> ModelCheck:
+    """An overriding ModelCheck without a report, for a second evaluation of a model whose refusal another check raises
+    or reports (estimates, the build after its validation)."""
+    return ModelCheck(WARNING, report=lambda text: None)
+
+
+def model_check_of(domain) -> ModelCheck:
+    """The ModelCheck the builder (or a script) hung on a domain, STRICT without one."""
+    check = getattr(domain, 'model_check', None)
+    return STRICT if check is None else check

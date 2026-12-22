@@ -872,8 +872,9 @@ ANALYTIC_SELFTEST_CASES = (
                     'and {name} / bare names inside PULSE / PWM; refusals of unknown / out-of-bounds model '
                     'parameters, an unknown model type, a missing / wrong-device / duplicate model, .model inside a '
                     '.subckt, an unknown parameter, an undeclared override, a pin-count mismatch, an unknown card and '
-                    'three coupled inductors with K = 0.9, 0.9, -0.9 (eigenvalue -0.8: not passive; three times 0.9 '
-                    'or 1 is accepted). error = number of failed sub-checks, tolerance 0.',
+                    'three coupled inductors with K = 0.9, 0.9, -0.9 (eigenvalue -0.8: not passive; with model_check '
+                    "'warning' the netlist and one report; three times 0.9 or 1 is accepted)."
+                    ' error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_netlist'),
         max_wall_time=10.0),

@@ -10,8 +10,8 @@ from ..model.expressions import CONSTANT_DESCRIPTIONS, FUNCTION_DESCRIPTIONS
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, plane_axes
 from ..model.schema import (FREE_MESH_KINDS, INTERFACE_SIDES, MESH_PARAMS, PRECISIONS, SOLVER_BACKENDS,
                             SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES, Param, expected_auto_choice, fill_defaults,
-                            known_physics, param_in_space, solver_backend, solver_grid, solver_misfit,
-                            unavailable_reason, with_node_precision)
+                            known_physics, model_check_level, param_in_space, solver_backend, solver_grid,
+                            solver_misfit, unavailable_reason, with_node_precision)
 from ..model.spec import RefinementSpec
 from .canvas_edit import DRAGGABLE_KINDS
 from .document import harmonic_channel_names, solver_users
@@ -365,6 +365,14 @@ CONFORMAL_BOUNDARIES = Param(
         'cross-section modes, the solid walls of laminar flow, and in heat and the electric physics by held '
         'temperatures and voltages, insulating walls and the heat flux, cooling, current and charge on object '
         'boundaries; the other physics ignore it, and the check lists them.')
+# the tick box of solver_defaults.model_check: ticked = 'warning', clear = 'error' (solver_default_values / _edit)
+MODEL_OVERRIDE = Param(
+    'model_check', 'bool', False, label='Override model checks',
+    help="Ticked: solver_defaults.model_check 'warning' (describe SolverDefaultsSpec.model_check), else 'error'",
+    tip='Some models are refused although they could be computed, because their result would be wrong or depend on how '
+        'the model is drawn. The message says so and names this box.\n\n'
+        'Ticked, such a model runs anyway and the refusal becomes a warning that says what is computed instead and '
+        'what may be wrong with the result.')
 SOLVERS_INTRO = ('Each physics hands its equations to a solver. Without solver nodes every physics uses its automatic '
                   'choice, shown in the Solver group of its settings. Add a solver to change the method or its '
                   'precision: it is assigned at once to every physics that can use it, and each physics can pick '
@@ -480,7 +488,7 @@ def solver_role_label(role):
     return SOLVER_ROLES[role]
 
 
-SOLVER_DEFAULT_PARAMS = (SOLVER_BACKEND, SOLVER_PRECISION, SUBPIXEL_SMOOTHING, CONFORMAL_BOUNDARIES)
+SOLVER_DEFAULT_PARAMS = (SOLVER_BACKEND, SOLVER_PRECISION, SUBPIXEL_SMOOTHING, CONFORMAL_BOUNDARIES, MODEL_OVERRIDE)
 SOLVER_ROLE_TIP = 'How this physics solves its {role}.'
 SOLVER_COMBO_TIP = 'Solver for the {role} of this physics.'
 NO_SOLVER_TO_CHOOSE = 'This physics has no solver to choose in the current study.'
@@ -493,7 +501,8 @@ SOLVER_USED_BY_TIP = "Physics roles this solver fills. Assign it in the Solver g
 
 def solver_default_values(spec) -> dict:
     defaults = spec.solver_defaults
-    return {param.name: getattr(defaults, param.name) for param in SOLVER_DEFAULT_PARAMS}
+    return {**{param.name: getattr(defaults, param.name) for param in SOLVER_DEFAULT_PARAMS},
+            MODEL_OVERRIDE.name: model_check_level(spec) != 'error'}
 
 
 def solver_in_use_text(registry, spec) -> str:
@@ -518,7 +527,9 @@ def solver_used_by_text(spec, name) -> str:
 
 def solver_default_edit(attribute, value):
     """(section, apply, label) of a solver_defaults field ('all': the tree label and the physics' solver fits follow
-    the backend)."""
+    the backend); the MODEL_OVERRIDE tick box as its level."""
+    if attribute == MODEL_OVERRIDE.name:
+        value = 'warning' if value else 'error'
     return 'all', lambda spec: setattr(spec.solver_defaults, attribute, value), f'Set solver default {attribute}'
 
 

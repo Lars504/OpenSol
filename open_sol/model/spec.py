@@ -280,6 +280,8 @@ class SolverDefaultsSpec:
     conformal_boundaries: bool = False   # exact curved walls, honoured per PhysicsType flag
     # 'error' | 'warning': a memory estimate over the GPU / host budget refuses the model or only warns (schema.MEMORY_CHECKS)
     memory_check: str = 'error'
+    # 'error' | 'warning': a model refused although it could be computed (core.model_check) fails or runs with a warning
+    model_check: str = 'error'
 
 
 SWEEP_SPACINGS = ('list', 'linear', 'log')   # SweepSpec.spacing: the values as listed, or count points lower..upper

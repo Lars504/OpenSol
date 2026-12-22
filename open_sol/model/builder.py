@@ -13,6 +13,7 @@ from ..core.backend import array_module_of, cp, to_host
 from ..core.box_values import BoxValues
 from ..core.constants import DTYPE
 from ..core.kernels import axis_first_reduce
+from ..core.model_check import ModelCheck
 from ..coupling.coupling_term import TransferredPhysics, state_revisions
 from ..coupling.material_update import DynamicMaterialUpdate, TimeDependentUpdate
 from ..materials import effective_material_data
@@ -29,7 +30,7 @@ from .meshing import make_domain, mesh_material_types, optional_material_arrays,
 from .mesh_transfer import make_transfer, transfer_kind, transform_side
 from .boundary_locator import geometry_locator
 from .schema import (Issue, ResolvedSolver, conformal_boundaries_physics, effective_coupling_every, get_registry,
-                     node_label, resolve_values, resolved_solvers, solver_backend, state_field_names,
+                     model_check_level, node_label, resolve_values, resolved_solvers, solver_backend, state_field_names,
                      subpixel_smoothing_physics)
 from .session import Session
 from .solver_hooks import RerunSolver, check_study_hooks
@@ -700,12 +701,14 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
     backend = solver_backend(spec)
     shared = _SharedBuild(log)
     shared.live_parameters = frozenset(live_parameters)
+    model_check = _build_model_check(spec, log, shared.warnings)
     contexts = {}   # mesh name -> BuildContext (spec order of the used meshes)
     for mesh_name in mesh_names:
         with ledger.track(_mesh_owner('domain', mesh_name, several)), _issue_at(('mesh', mesh_name)):
             domain = make_domain(spec, parameters, registry, resolved_geometry=shapes, mesh=mesh_name, log=log)
             domain.use_backend(backend)   # still array-free: every later array lands on that backend
         domain.mesh_name = mesh_name
+        domain.model_check = model_check   # core.model_check: one per build, reached by its solvers and features
         contexts[mesh_name] = BuildContext(spec, registry, parameters, shapes, domain, log, shared=shared)
     ctx = contexts[mesh_names[0]]   # the Session's context: it holds the others
     ctx.other_meshes = {name: context for name, context in contexts.items() if context is not ctx}
@@ -803,6 +806,16 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
             context.release_caches()
     return Session(spec, registry, parameters, ctx.domain, sim, ctx, features,
                    time.perf_counter() - start, warnings=ctx.warnings)
+
+
+def _build_model_check(spec, log, warnings) -> ModelCheck:
+    """The build's ModelCheck at solver_defaults.model_check: an overridden refusal is a warning of the build log
+    (BuildSummary.warnings) or, raised while the study runs or a result is read, of the run log. It holds the log and
+    the warnings list only (a reference to the build context would keep a closed Session alive)."""
+    def report(text):
+        warnings.append(text)
+        log('warning', text)
+    return ModelCheck(model_check_level(spec), report)
 
 
 def _mesh_owner(owner, mesh_name, several):

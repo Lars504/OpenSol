@@ -91,7 +91,8 @@ enters by the jump of E across a translation cut, p f' a x B0, as a load on the 
 mean B over the cell = B0 f) on a pair that no conducting region crosses; its work is part of the input. Refused there:
 no such pair, more than one conducting body that runs on through the third axis (its periodic cut or natural faces:
 their currents would depend on where the cell is cut), insulation on the faces the field crosses, perfect magnetic
-conductor / symmetry faces along it (also beside a face that holds it: a net current).
+conductor / symmetry faces along it (also beside a face that holds it: a net current); each runs with a warning when
+core.model_check is overridden.
 
 Infinite elements (set_infinite_elements, fem.infinite_elements: the shared map of the 3D A types): in the layer H is
 the covariant pullback F^T H' of the physical field at the mapped point (H . dx = H' . dx': the edge circulations are

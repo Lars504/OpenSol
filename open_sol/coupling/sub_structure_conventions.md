@@ -156,7 +156,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   so its estimators count the rebuilds / refactorisations a writer causes; a new material writer should set it.
   A writer that reads arrays once (reference values, a law's stiffness) lists them in
   `CouplingType.kept_material_arrays` (Curie, magnetostriction, Villari, magneto-elastic law): a swept property setting
-  one refuses `reuse_build`, since a repaint reaches the solvers, not the writer's kept values.
+  one refuses `reuse_build` (`model_check` 'warning': one build per value), since a repaint reaches the solvers, not the
+  writer's kept values. A writer that leaves materials without some property alone names it in
+  `CouplingType.kept_arrays_property` (Curie: curie_temperature), so those are not refused.
   Self-tests: `physics/magnetic/selftests_curie.py` (registered here; cases in the magnetic sub file "Curie law").
 - Thermoelectric (`definitions_thermoelectric.py`, weak forms in its header): heat_currents_seebeck (heat ->
   electric_currents 'temperature_gradient', allocates the `seebeck` array through `target_material_arrays`: no

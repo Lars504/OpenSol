@@ -6,9 +6,11 @@ import dataclasses
 from ..core.constants import TETRAHEDRON_MESH
 from .expressions import COORDINATE_NAMES, ExpressionError, evaluate_scalar, referenced_names
 from .geometry import GEOMETRY_KINDS
-from .schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, known_physics, state_field_names
+from .schema import (OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, Issue, known_physics, refusal_issue,
+                     state_field_names)
 from .solver_hooks import RerunSolver
 
+_KEPT = 'kept'   # _value_uses: a value that would follow, but a coupling keeps the first one
 REUSE_REFUSED_STUDIES = (TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY)   # their run state is no rerun of a kept build
 # Param kinds whose values are numbers / expressions (the others hold names or choices)
 _EXPRESSION_KINDS = frozenset({'float', 'int', 'float_list', 'points', 'table', 'expression'})
@@ -55,22 +57,23 @@ def reaches_build(spec, registry, parameter) -> bool:
 
 
 def reuse_issues(spec, registry) -> list:
-    """[(node path, message)] that refuse SweepSpec.reuse_build: a refused study, parity sectors, mesh refinement levels
-    and every spec value the swept parameter reaches besides following values of parameters only (feature values and
-    physics settings flagged Param.follows_parameters, repaintable material values: _material_follows), derived
-    values, curves, references and study settings."""
+    """Error Issues that refuse SweepSpec.reuse_build: a refused study, parity sectors, mesh refinement levels and every
+    spec value the swept parameter reaches besides following values of parameters only (feature values and physics
+    settings flagged Param.follows_parameters, repaintable material values: _material_follows), derived values,
+    curves, references and study settings; a material value a coupling keeps (_kept_by_coupling) through
+    refusal_issue (model_check 'warning': a warning, and the sweep builds every value)."""
     sweep = spec.study.sweep
     issues = []
     if spec.study.type in REUSE_REFUSED_STUDIES:
-        issues.append((('study',), f'sweep reuse_build: the {spec.study.type} study cannot rerun a kept build (its '
-                                   'state is the run itself); switch reuse_build off'))
+        issues.append(Issue('error', ('study',), f'sweep reuse_build: the {spec.study.type} study cannot rerun '
+                            'a kept build (its state is the run itself); switch reuse_build off'))
     settings = spec.study.settings
     if isinstance(settings, dict) and settings.get('parity_sectors') is True:
-        issues.append((('study',), 'sweep reuse_build: parity sectors build one model per sector; switch reuse_build '
-                                   'or parity_sectors off'))
+        issues.append(Issue('error', ('study',), 'sweep reuse_build: parity sectors build one model per sector; '
+                            'switch reuse_build or parity_sectors off'))
     if spec.study.adaptation is not None:
-        issues.append((('study',), 'sweep reuse_build: mesh refinement levels rebuild the model; switch reuse_build '
-                                   'off or clear adaptation'))
+        issues.append(Issue('error', ('study',), 'sweep reuse_build: mesh refinement levels rebuild the model; '
+                            'switch reuse_build off or clear adaptation'))
     parameter = sweep.parameter
     if not any(item.name == parameter for item in spec.parameters):
         return issues   # validation names the unknown parameter
@@ -80,24 +83,32 @@ def reuse_issues(spec, registry) -> list:
         if not reached:
             continue
         uses = ', '.join(repr(name) for name in reached)
+        if following == _KEPT:
+            issues.append(refusal_issue(
+                spec, path, f'{what} uses {uses}, which the sweep over {parameter!r} changes, but an enabled coupling '
+                            'reads the material once and would keep the first value '
+                            '(CouplingType.kept_material_arrays): a reused build (reuse_build) cannot follow it; '
+                            'switch reuse_build off',
+                'every sweep value is built, as without reuse_build: the results are right, only the reuse is lost'))
+            continue
         if following and names.isdisjoint(COORDINATE_NAMES):
             continue
         if following:
-            issues.append((path, f'{what} uses {uses} (changed by the sweep over {parameter!r}) together with x / y '
-                                 '/ z / t: only values of parameters follow a reused build; switch reuse_build off or '
-                                 'make the value uniform'))
+            issues.append(Issue('error', path, f'{what} uses {uses} (changed by the sweep over {parameter!r}) together '
+                                'with x / y / z / t: only values of parameters follow a reused build; switch '
+                                'reuse_build off or make the value uniform'))
         else:
-            issues.append((path, f'{what} uses {uses}, which the sweep over {parameter!r} changes: a reused build '
-                                 '(reuse_build) keeps it at the first value; switch reuse_build off'))
+            issues.append(Issue('error', path, f'{what} uses {uses}, which the sweep over {parameter!r} changes: a '
+                                'reused build (reuse_build) keeps it at the first value; switch reuse_build off'))
     return issues
 
 
 def _value_uses(spec, registry):
     """Yield (node path, text, names, following, key) of every spec value the build reads (derived values, curves and
     the study settings excluded, except the study settings with an auto mesh sized by solved wavelengths): following =
-    a feature value or physics setting flagged Param.follows_parameters (a
-    setting the auto mesh sizes by excluded: _auto_wavelength_mesh), or a material value _material_follows; key =
-    (id of its raw dict, name) for a physics setting or feature value (ParameterFollower.keys), else None."""
+    a feature value or physics setting flagged Param.follows_parameters (a setting the auto mesh sizes by excluded:
+    _auto_wavelength_mesh), or a material value _material_follows (_KEPT: but a coupling keeps it, _kept_by_coupling);
+    key = (id of its raw dict, name) for a physics setting or feature value (ParameterFollower.keys), else None."""
     domain = spec.domain
     for item in dataclasses.fields(domain):
         if item.name not in _TEXT_KEYS:
@@ -107,13 +118,15 @@ def _value_uses(spec, registry):
         for name, names in _param_uses(None if kind is None else kind.params, obj.params):
             yield ('geometry', obj.name), f'geometry object {obj.name!r} {name}', names, False, None
     state_names = state_field_names(spec, registry)
-    kept_arrays = _kept_material_arrays(spec, registry)
     for material in spec.materials:
         properties = material.properties if isinstance(material.properties, dict) else {}
         for name, raw in properties.items():
             names = value_names(raw)
-            yield (('material', material.name), f'material {material.name!r} {name}', names,
-                   _material_follows(spec, registry, name, names, state_names, kept_arrays), None)
+            following = _material_follows(spec, registry, name, names, state_names)
+            if following and names and names.isdisjoint(COORDINATE_NAMES) and _kept_by_coupling(
+                    spec, registry, material, name):
+                following = _KEPT
+            yield ('material', material.name), f'material {material.name!r} {name}', names, following, None
         yield ('material', material.name), f'material {material.name!r} dispersion', value_names(
             material.dispersion), False, None
     for mesh_spec in spec.meshes:
@@ -165,22 +178,37 @@ def _value_uses(spec, registry):
     yield ('study',), 'stored cut', value_names(spec.study.stored_cuts), False, None
 
 
-def _kept_material_arrays(spec, registry) -> frozenset:
-    """MaterialGrid arrays the enabled couplings read once and keep (CouplingType.kept_material_arrays)."""
-    arrays = set()
+def _kept_by_coupling(spec, registry, material, name) -> bool:
+    """True when an enabled coupling that acts on the material reads an array of its property `name` once and keeps it
+    (CouplingType.kept_material_arrays; kept_arrays_property unset or 0 in the material: it is left alone): a repaint
+    reaches the solvers, not the kept values (the Curie law would scale the first value's reference)."""
+    kept, properties = set(), None
     for coupling_spec in spec.couplings:
-        if coupling_spec.enabled:
-            try:
-                arrays.update(registry.coupling_type(coupling_spec.type).kept_material_arrays)
-            except KeyError:   # an unknown coupling type: reported by validate
+        if not coupling_spec.enabled:
+            continue
+        try:
+            coupling_type = registry.coupling_type(coupling_spec.type)
+        except KeyError:   # reported by validate
+            continue
+        if coupling_type.kept_arrays_property:
+            if properties is None:
+                from ..materials import effective_material_data   # lazy: materials imports physics.em
+                try:
+                    properties, _ = effective_material_data(material.library, material.properties,
+                                                            material.dispersion)
+                except (TypeError, ValueError):   # reported by validate at the material
+                    return False
+            if properties.get(coupling_type.kept_arrays_property) in (None, 0):
                 continue
-    return frozenset(arrays)
+        kept.update(coupling_type.kept_material_arrays)
+    return bool(kept) and any(param.name == name and not kept.isdisjoint(param.expands_to)
+                              for _, physics_type in known_physics(spec, registry)
+                              for param in physics_type.material_properties)
 
 
-def _material_follows(spec, registry, name, names, state_names, kept_arrays) -> bool:
+def _material_follows(spec, registry, name, names, state_names) -> bool:
     """True when a reused build repaints material property `name` (builder._follow_material; x / y / z / t in it are
-    reported by reuse_issues): no state field in it, no 3D tensor mesh, none of its arrays kept by a coupling
-    (kept_arrays: the Curie law would scale the first value's reference), and every type reading it declares it
+    reported by reuse_issues): no state field in it, no 3D tensor mesh, and every type reading it declares it
     state_dependent (materials_changed re-reads the array) and is no EM type (index references, dispersive
     backgrounds and subpixel averages are taken from the build's permittivity)."""
     if not names.isdisjoint(state_names):
@@ -189,8 +217,7 @@ def _material_follows(spec, registry, name, names, state_names, kept_arrays) -> 
         return False   # 3D tensor materials are painted per z-slab run: no region mask is kept
     for _, physics_type in known_physics(spec, registry):
         for param in physics_type.material_properties:
-            if param.name == name and (physics_type.family == 'em' or not param.state_dependent
-                                       or not kept_arrays.isdisjoint(param.expands_to)):
+            if param.name == name and (physics_type.family == 'em' or not param.state_dependent):
                 return False
     return True
 

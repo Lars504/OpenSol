@@ -314,6 +314,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (particles sub file "Sources"), never in its apply either.
 - A type solving on several mesh kinds (one solver class per kind) keeps the rules every kind follows as module
   functions of its tensor `solver.py` that the element solvers call, never a copy (potential / heat sub files).
+- A refusal of a model that could still be computed goes through `core.model_check` (`ModelCheck.refuse`, in
+  validation `schema.refusal_issue`) and so has an override: its message says what the overridden run computes and what
+  is unreliable in it. A plain exception only where nothing can be computed (model sub file "Overridable refusals").
 - Source slot writers: every CouplingType declares `writes(vctx, spec)` (schema comment); validate allows one
   overwriting writer per (target, slot) or several contributors of one kind and one every, summed by one SlotSum per
   slot. A new coupling into an existing slot is a contributor (API: coupling sub file "Additive source slots"). A

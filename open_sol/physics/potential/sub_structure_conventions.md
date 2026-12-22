@@ -214,8 +214,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   gap behind a barrier needs start points of its own.
 - The inception scale multiplies every source of the linear problem (held voltages, surface / space charges);
   reference_voltage 0 = the spread of the held voltages at the time of the field (`solver.voltage`, never
-  `region.voltage`, the amplitude of a waveform; an error at a zero crossing). Electrolytes are not refused (E is E)
-  but make the problem nonlinear in the nonlinear model, where the scale is no longer exact.
+  `region.voltage`, the amplitude of a waveform; refused at a zero crossing, model_check overridden: the amplitudes).
+  Electrolytes are not refused (E is E) but make the problem nonlinear in the nonlinear model, where the scale is no
+  longer exact.
 
 ## Element meshes
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view

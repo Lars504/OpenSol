@@ -13,6 +13,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import DTYPE, MU0, TRIANGLE_MESH
+from ...core.model_check import model_check_of
 from ...core.solver_base import quasi_static_step
 from ...fem.assembly import CsrAccumulator, pattern_sum
 from ...fem.elements import lagrange_basis
@@ -705,8 +706,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
     def _surface_layout(self):
         """_SurfaceLayout of the layers (None without any), built once after the features: the sheet split, its
         blocks, the excluded conductor elements and the dofs they alone touch; refuses sheets touching held or
-        excluded elements, gaps on sheet edges or beside excluded elements and one-sided terms on faces another
-        condition holds."""
+        excluded elements, gaps on sheet edges and one-sided terms on faces another condition holds; gaps beside
+        excluded elements unless model_check is overridden."""
         if not self._layers:
             return None
         if self._surface is not None:
@@ -743,8 +744,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             if isinstance(item, ThinGap) and np.intersect1d(item.edges, sheet_edges).size:
                 raise ValueError(f"{self._label()}: thin gap '{item.name}' lies on a thin layer")
             if isinstance(item, ThinGap) and excluded[mesh.edge_elements[item.edges]].any():
-                raise ValueError(f"{self._label()}: thin gap '{item.name}' lies beside elements left out of the solve "
-                                 '(an impedance-boundary conductor): a gap needs solved elements on both sides')
+                model_check_of(self.domain).refuse(
+                    f"{self._label()}: thin gap '{item.name}' lies beside elements left out of the solve (an "
+                    'impedance-boundary conductor): a gap needs solved elements on both sides',
+                    'the gap acts on the solved side only, in series with the conductor surface; magnetic forces on '
+                    'its faces average B with the 0 of the elements left out and are wrong')
         split = split_sheet_dofs(dofs, sheet_edges, f"{self._label()} thin layer")
         n_dofs = dofs.n_dofs if split is None else split.n_dofs
         inactive = None
