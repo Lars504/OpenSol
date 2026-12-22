@@ -17,8 +17,8 @@ from ...model.definition_resonance import resonance_monitor_feature
 from ...model.expressions import ExpressionError, referenced_names
 from ...model.geometry import expand_entities
 from ...core.renderer import FieldInfo
-from ...model.schema import (FREQUENCY_DOMAIN_STUDY, PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements,
-                             FeatureType, Issue, Param, PhysicsType, array_owner, feature_path)
+from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY,
+                             DomainRequirements, FeatureType, Issue, Param, PhysicsType, array_owner, feature_path)
 from ..em.definition_common import (EM_FAMILY, FLUX_PARAMS, POINT_SOURCE_SIGN, _monitor_wavelengths,
                                     _q_accum_referenced, background_permittivity, boundary_settings_params,
                                     em_material_params, make_pole,
@@ -32,6 +32,7 @@ from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items
 from ..em.monitors import box_dft_batch_bytes
 from .boundaries3d import AXES, FACE_TYPES_3D, BoundaryConfig3D, cpml_psi_bytes
 from .definition_beam3d import BEAM_FEATURES
+from .definition_design3d import FDTD_DESIGN_FEATURES, design_pulse_counts, has_design, optimization_issues
 from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_corners, box_edge_issues,
                                    box_face_spectra_memory, domain_sizes, face_types, flux_box_sharers,
                                    nearest_window_edge, plane_cells, plane_edge_message, resolved_spectrum_precision,
@@ -55,7 +56,8 @@ _FIELD_LAUNCH_WEIGHT = 3
 # one E pair launch of ~15 arguments; pec_domain none)
 _FEATURE_LAUNCHES = {'flux_plane': 5, 'flux_box': 30, 'far_field': 30, 'mode_monitor': 5, 'mode_source': 3,
                      'plane_wave_source': 10, 'dft_plane': 4, 'pec_domain': 0, 'gaussian_beam_source': 3,
-                     'focused_beam_source': 3, 'sparameters': 3}   # sparameters: one port source at a time
+                     'focused_beam_source': 3, 'sparameters': 3,   # sparameters: one port source at a time
+                     'design_region': 3, 'adjoint_objective': 3}   # design spectra, adjoint port source
 _DEFAULT_FEATURE_LAUNCHES = 2
 _POLE_LAUNCHES = 2                     # per field set with poles: one drive + one correction kernel per pole (three
                                        # components each, kernels3d pole section; one pole assumed)
@@ -261,7 +263,10 @@ _TRACK_ABSORPTION = next(param for param in settings_params(_BC_HELP, 'unused', 
 def _parked_material_arrays(spec, registry, physics_spec, parameters) -> tuple:
     """MaterialGrid arrays em_fdtd_3d moves to the host after its finalize (FDTDEngine3D.park_arrays: the uint16 index
     and tables hold them; its field arrays are allocated only after): MATERIAL_ARRAYS under the shared rule
-    (definition_helpers.parkable_material_arrays over the em material properties)."""
+    (definition_helpers.parkable_material_arrays over the em material properties); none with a design_region, which
+    rewrites them."""
+    if has_design(physics_spec):
+        return ()
     return parkable_material_arrays(spec, registry, physics_spec, parameters,
                                     {param.name for param in _MATERIAL_PROPERTIES}, MATERIAL_ARRAYS)
 
@@ -566,8 +571,9 @@ _FEATURES = (
                             'staircased; sources, ports, poles and the stability check keep the cell mask.',
                 summary='Makes the selected objects perfect metal.',
                 apply=_apply_pec, validate=_validate_pec, memory_estimate=_pec_memory),
-# plane wave, mode ports, far field (definition_sources3d); beams (_beam3d); the ports of a port_sweep study
-) + SOURCE_FEATURES + BEAM_FEATURES + (SPARAMETER_FEATURE,)
+# plane wave, mode ports, far field (definition_sources3d); beams (_beam3d); the ports of a port_sweep study; inverse
+# design (_design3d)
+) + SOURCE_FEATURES + BEAM_FEATURES + (SPARAMETER_FEATURE,) + FDTD_DESIGN_FEATURES
 
 
 # ---- physics validation and memory ----
@@ -610,6 +616,7 @@ def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     return (_validate_z_faces(settings_values, path)
             + _port_sweep_issues(vctx, physics_spec, path)
+            + optimization_issues(vctx, physics_spec, settings_values, path)
             + list(_VALIDATE_EM(vctx, physics_spec, settings_values))
             + _half_storage_issues(vctx, physics_spec, settings_values, path)
             + _bloch_issues(vctx, physics_spec, settings_values, path))
@@ -725,13 +732,20 @@ def _numpy_twin_ops(settings_values, mesh, n_sets):
 
 
 def _time_estimate(settings_values, mesh, context):
-    """_step_estimate; in a port_sweep study its steps as totals over the pulses, one per port (each a guess below
-    max_duration, as the harmonic FDTD pulse of model.time_estimate)."""
+    """_step_estimate; in a port_sweep study its steps as totals over the pulses, one per port, in an optimization over
+    the forward and adjoint pulses of every solved design (each a guess below max_duration, as the harmonic FDTD pulse
+    of model.time_estimate)."""
     estimate = _step_estimate(settings_values, mesh, context)
     max_duration = context.count('max_duration')
-    if context.study.type != PORT_SWEEP_STUDY or not max_duration or not math.isfinite(estimate.dt_limit):
+    if (context.study.type not in (PORT_SWEEP_STUDY, OPTIMIZATION_STUDY) or not max_duration
+            or not math.isfinite(estimate.dt_limit)):
         return estimate
     from ...model.time_estimate import HARMONIC_PULSE_FRACTION_GUESS
+    if context.study.type == OPTIMIZATION_STUDY:
+        pulses, most = design_pulse_counts(context)
+        steps = max_duration / estimate.dt_limit
+        return estimate.with_steps(HARMONIC_PULSE_FRACTION_GUESS * pulses * steps, 'guess', steps_limit=most * steps,
+                                   measured_by_ticks=False)
     limit = max(n_swept_ports(context), 1) * max_duration / estimate.dt_limit
     return estimate.with_steps(HARMONIC_PULSE_FRACTION_GUESS * limit, 'guess', steps_limit=limit)
 
@@ -893,7 +907,9 @@ EM_FDTD_3D = PhysicsType(
                  'time_dependent only; no poles, plane wave, mode ports or resonance finder; ~1e-3 relative noise '
                  'floor). One 3D Courant step per runner tick (every must be 1). cpu backend: numpy twins of every '
                  'kernel (numba for the Yee updates, CPML and ohmic loss when installed), far slower: small models and '
-                 f'tests. {HARMONIC_FDTD_TEXT}'),
+                 f'tests. {HARMONIC_FDTD_TEXT} An optimization study varies the densities of design_region features to '
+                 'maximise adjoint_objective terms (mode power through ports at a list of wavelengths) by the adjoint '
+                 'gradient: one forward and one adjoint pulse per output port and evaluation.'),
     summary=('Light in 3D, simulated step by step in time, so one short pulse gives a whole spectrum. Use it for '
              'structures that are not uniform along any axis, for example antennas, particles and waveguide ends.'),
     settings=_settings(),
@@ -905,7 +921,7 @@ EM_FDTD_3D = PhysicsType(
                   _Q_ACCUM_INFO),
     output_fields=tuple(EMRenderer3D.field_infos.values()),
     source_slots=source_slot_docs(_SLOT_ARRAYS),
-    supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY, PORT_SWEEP_STUDY),
+    supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY, PORT_SWEEP_STUDY, OPTIMIZATION_STUDY),
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 50e-15}},
     uses_dispersion=True,
     create=_create,
@@ -935,6 +951,7 @@ def _selftest_cases():
     from .selftests_conformal3d import CONFORMAL_3D_CASES
     from .selftests_cylindrical3d import CYLINDRICAL_3D_CASES
     from .selftests_fdfd3d import FDFD_3D_CASES
+    from .selftests_fdtd_design3d import FDTD_DESIGN_3D_CASES
     from .selftests_fem3d import FEM_3D_CASES
     from .selftests_fem_absorption3d import FEM_ABSORPTION_3D_CASES
     from .selftests_fem_design3d import FEM_DESIGN_3D_CASES
@@ -961,7 +978,7 @@ def _selftest_cases():
             *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_SURFACE_3D_CASES, *FEM_FAR_FIELD_3D_CASES,
             *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *FEM_ENVELOPE_3D_CASES, *FEM_NONLINEAR_3D_CASES,
             *FEM_MIXING_3D_CASES, *FEM_ABSORPTION_3D_CASES, *FEM_FLOQUET_3D_CASES,
-            *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES)
+            *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES)
 
 
 def register(registry):

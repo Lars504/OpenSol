@@ -629,6 +629,10 @@ templates, describe. Current state, no changelog.
   nominal one last; time_counts 'scenarios' multiplies `definition_helpers.optimization_evaluations`, so recipes never
   multiply it themselves. `material_cost` (DesignRegion.cost_terms) enters J and its gradient in the study, never in a
   physics' eps_sensitivity. Density vectors are split by `region_slices()` (n_variables per region).
+- `PulsedDesignSolver` (em_fdtd_3d): the study's auto_shutoff / max_duration and a checkpoint go to
+  `configure_design_pulses` for the run (checkpoint removed at its end). A cancel can then come inside an evaluation:
+  `_DesignProblem.restore_last` puts the last solved densities back. Such a solver follows its own regions only;
+  another physics' design region on its mesh is refused.
 - Minimum width / gap (`_LengthScalePhase`; settings on the study, for every design region alike): a separate MMA phase
   after the last L-BFGS-B stage, then check, clean-up only if the check fails, and one more solve
   (`evaluate_finished`: nominal design, also in a robust run, so its J is not the robust J). With both lengths 0 the

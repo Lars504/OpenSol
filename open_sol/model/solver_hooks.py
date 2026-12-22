@@ -167,8 +167,16 @@ class HarmonicAdjointSolver(HarmonicSolver, AdjointSolver, Protocol):
 
 @runtime_checkable
 class DesignAdjointSolver(AdjointSolver, Protocol):
-    """optimization on a solver solving its own frequencies (em_fdfd_nonlinear)."""
+    """optimization on a solver solving its own frequencies (em_fdfd_nonlinear, em_fdfd_3d, em_fdtd_3d)."""
     def solve_design(self): ...
+
+
+@runtime_checkable
+class PulsedDesignSolver(DesignAdjointSolver, Protocol):
+    """optimization on a solver whose solve_design time-steps pulses (em_fdtd_3d): the study hands over its pulse
+    settings and checkpoint(text), called between chunks of steps (raises to cancel inside a solve; None: none). It
+    follows its own design regions only: no other physics may write its material arrays."""
+    def configure_design_pulses(self, auto_shutoff, max_duration, checkpoint=None): ...
 
 
 @runtime_checkable

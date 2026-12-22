@@ -576,10 +576,13 @@ A new accepted sync joins this list.
 - `ElementDesignRegion` / `DesignMap.from_points` are the unstructured twins (per-element MaterialGrid, em_fdfd_3d on
   tetrahedra): the filter pairs come from `point_filter_entries` (scipy cKDTree, ~24 B per pair), the box is one
   element index range and `overlaps` only compares element regions (TypeError against a grid region).
+- `TensorDesignRegion3D` is the Domain3D twin (em_fdtd_3d): parts = the model's cropped 3D object masks, union, window
+  cells only. Its `gather` takes anything whose `[region.box]` gives the box values, so a 3D gradient never needs a
+  full-grid array. `DesignMap.value_codes` numbers the distinct values of a map (cells of one code are always equal).
 - Densities versus cells: a region has `n_variables` densities (what an optimizer changes) and `n_cells` material
   values; they differ for `DesignMap.extruded` (one density per column along z on any 3D mesh: a tensor grid passes its
   own edges, an unstructured one `column_edges`). Size density vectors by n_variables, dJ/d value arrays by n_cells;
-  the map's chain rule sums over the columns, so a new 3D adjoint (e.g. FDTD) only delivers dJ/d value per cell.
+  the map's chain rule sums over the columns, so a 3D adjoint only delivers dJ/d value per cell.
 - A planar map (2D, extruded) carries `map.layout` (`design_layout.DesignLayout`: plane cells, filter, images); None =
   free 3D densities, which have no lengths, outline or export. `map.layout_density(density)` = (values, threshold) is
   the only definition of the drawn shape: check, clean-up, result entry `layout` and fab export all read it.

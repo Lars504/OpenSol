@@ -5,7 +5,7 @@ import numpy as np
 
 from ...core.constants import DTYPE
 from ...core.renderer import FieldInfo, PhysicsRenderer
-from ...model.schema import FREQUENCY_DOMAIN_STUDY
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY
 from ..em.renderer import _MODULUS_FIELD_INFOS
 from .harmonic3d import COMPONENTS
 
@@ -75,6 +75,15 @@ class YeeRenderer3D(PhysicsRenderer):
         return tuple(window)
 
 
+# inverse design (fdtd_adjoint3d): rho_bar of the design cells (0 outside) and dJ/d eps per cell volume
+_DESIGN_FIELD_INFOS = {
+    'design_density': FieldInfo('design_density', 'Design density', unit='1', cmap='YlOrBr',
+                                requires_study=OPTIMIZATION_STUDY),
+    'eps_sensitivity': FieldInfo('eps_sensitivity', 'Objective sensitivity dJ/d eps_r', unit='1/m^3', signed=True,
+                                 cmap='RdBu_r', parity='even', requires_study=OPTIMIZATION_STUDY),
+}
+
+
 class EMRenderer3D(YeeRenderer3D):
     """Window-shaped (wx, wy, wz) float32 fields of an EMPhysics3D; device_plane(component, axis, k) = one window
     plane ('z' -> (wx, wy), 'y' -> (wx, wz), 'x' -> (wy, wz))."""
@@ -87,6 +96,7 @@ class EMRenderer3D(YeeRenderer3D):
         'eps_r': FieldInfo('eps_r', 'Relative permittivity (eps_zz)', unit='1', cmap='YlOrBr'),   # the E_z array
         'absorbed_power': FieldInfo('absorbed_power', 'Absorbed power density', unit='W/m^3', cmap='magma'),
         **_harmonic_infos(),
+        **_DESIGN_FIELD_INFOS,
     }
     harmonic_primary = 'e_abs_harmonic'
 
@@ -96,6 +106,8 @@ class EMRenderer3D(YeeRenderer3D):
     def _field(self, component, cut):
         """Window field, or the window plane cut = (axis 0 | 1 | 2, window index) when given."""
         info = self.field_info(component)
+        if component in _DESIGN_FIELD_INFOS:
+            return self._design_field(component, cut)
         if info.requires_study:
             return self._harmonic_field(component, cut)
         window = self._window(cut)
@@ -115,6 +127,18 @@ class EMRenderer3D(YeeRenderer3D):
             if component == 'e_abs':
                 values = self.xp.sqrt(values)
         return values.astype(DTYPE, copy=False)
+
+    def _design_field(self, component, cut):
+        window = self._window(cut)
+        if component == 'eps_sensitivity':
+            return self.em.eps_sensitivity().density.painted(window, self.xp)
+        from .fdtd_adjoint3d import BoxValues
+        items = []
+        for region in self.em.design_regions:
+            values = np.zeros(region.host_mask.shape, dtype=DTYPE)
+            values[region.host_mask] = region.physical_density()
+            items.append((region, values))
+        return BoxValues(items).painted(window, self.xp)
 
     def _absorbed_power(self, window):
         """Mean absorbed power density [W/m^3] of the current window, else the last completed one, else zeros."""

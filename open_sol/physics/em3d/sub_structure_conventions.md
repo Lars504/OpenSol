@@ -483,6 +483,29 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   intensity, filter chain rule, ascent, two kept wavelengths, refusals). Not built: em_eme_3d design regions, a Bloch-
   phase design (needs the transposed solve), the beam-envelope adjoint, design of sigma_e / poles / mu.
 
+## Inverse design in the time domain (fdtd_adjoint3d, design_index3d, definition_design3d)
+- Equations, signs, volumes and what the gradient leaves out: `fdtd_adjoint3d` header. One evaluation = one forward
+  pulse + one adjoint pulse per (port plane, mode, direction), for every wavelength together. `EMPhysics3D.design`
+  (DesignAdjoint3D) exists only with a design region or an objective; `solve_design` is its entry.
+- The gradient is that of the update equations: a change of the leap-frog coefficients, the face means (`shares`), the
+  mirror rows or `ModeMonitor3D.amplitudes` needs its transpose there (`cell_permittivity_gradient`, `monitor_weights`,
+  `dual_lengths`); `em3d_fdtd_design_gradient` shows a mismatch. A term that breaks the symmetry of the operator (Bloch
+  phase, a non-reciprocal medium) must be refused in `_check_model` and in `definition_design3d.optimization_issues`.
+- `cell_permittivity_gradient` takes any grid box and gives dJ/d eps per component and cell: other parametrisations
+  (moving boundaries) chain onto it.
+- Design cells have their own ids after the other materials (`design_index3d`; one per distinct value, a fixed ladder
+  when there are too many). `engine.refresh_design` rewrites only those table entries, so sources, port modes and the
+  CPML are set up once; design cells therefore keep off port and source layers and may not be lossy, magnetic or
+  dispersive. Non-design materials must not change during an optimization (`_prepare` raises). Tables: new arrays on
+  the cpu (`_HOST_CACHE` keys), in place on the gpu (step graphs).
+- After an evaluation the Yee fields are 0 (an adjoint field would mislead) while the monitors keep the forward spectra
+  and `engine.n_step` the forward step count, which their normalisation reads. A stop inside a pulse leaves unfinished
+  spectra and says so.
+- The adjoint pulse carries envelope derivatives, one order per wavelength up to MAX_ORDERS, to give each wavelength its
+  own port profile; its bandwidth is limited because a wide pulse charges the port statically and never decays.
+- Not built: flux and field objectives, worst case over wavelengths, shape parameters, Bloch phase, sectors, designs
+  beside perfect conductors, several em_fdtd_3d physics sharing one design.
+
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.
 - DGTD would be a second solver (not a mesh-kind branch), L-XL (~6-10 kLOC; ~1 KB per tet at p = 3 vs Yee 26 B per

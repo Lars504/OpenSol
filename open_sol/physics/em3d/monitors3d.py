@@ -242,6 +242,12 @@ class PlaneFlux3D:
     def spectrum_stores(self) -> tuple:
         return (self.store,)
 
+    @property
+    def pairs(self) -> tuple:
+        """The two (E, H) sample pairs of the plane (component names, axes, grid slices, sign, area weights), in
+        host_pairs order (fdtd_adjoint3d reads the linear form of the overlaps from them)."""
+        return tuple(self._pairs)
+
     def _views(self, field_set):
         """[(E lower, E upper, H) plane views with a leading frequency axis, pair)] of a field set, cached by identity."""
         cached = self._view_cache.get(id(field_set))

@@ -3,8 +3,9 @@ tanh projection -> value = v_min + rho_bar^p (v_max - v_min) (a permittivity for
 for the diffusion physics, SIMP p >= 1), and the transposed chain rule of a dJ/d value per cell. DesignMap is host numpy
 only; DesignRegion keeps the cropped run-backend mask and writes the material arrays; ElementDesignRegion is its twin on
 a per-element MaterialGrid (tetrahedra: the filter over element centroids, DesignMap.from_points, or one density per
-column of a z-extruded design, DesignMap.extruded). A planar region also carries its core.design_layout.DesignLayout,
-which the length-scale constraint / check / clean-up (core.length_scale) and the fab export read."""
+column of a z-extruded design, DesignMap.extruded); TensorDesignRegion3D the one on the cells of a Domain3D. A planar
+region also carries its core.design_layout.DesignLayout, which the length-scale constraint / check / clean-up
+(core.length_scale) and the fab export read."""
 import math
 
 import numpy as np
@@ -258,6 +259,11 @@ class DesignMap:
         """Filtered density rho_tilde = W rho per cell."""
         filtered = np.bincount(self._rows, self._weights * density[self._cols], minlength=self._n_rows)
         return filtered if self._expand is None else filtered[self._expand]
+
+    def value_codes(self) -> tuple:
+        """((n_cells,) int64 code per cell, number of codes): cells of one code always hold the same value (an extruded
+        design: the cells over one another), so that many values describe the material."""
+        return (np.arange(self.n_cells) if self._expand is None else self._expand), self._n_rows
 
     def _filter_transposed(self, cell_gradient):
         """W^T g: dF/d rho of a dF/d rho_tilde per cell."""
@@ -609,6 +615,90 @@ class ElementDesignRegion(DesignRegion):
         nearest = level[cKDTree(self._centres[level, :2]).query(np.column_stack([x_grid.ravel(), y_grid.ravel()]))[1]]
         values = to_host(self._materials.device_array(self.array_names[0]))[nearest]
         return (*edges, self._is_solid(values).reshape(x_grid.shape))
+
+    def layout_result(self) -> dict:
+        return self.map.layout.result(*self.map.layout_density(self.density), extruded=True)
+
+
+class TensorDesignRegion3D(DesignRegion):
+    """DesignRegion on the cells of a Domain3D (em_fdtd_3d): the design cells are the window cells of the union of parts
+    [(window slices, bool mask cropped to them)] (the model's 3D object masks). Free densities take the conic filter
+    over the cell centres (DesignMap.from_points), extruded ones one density per grid column along z
+    (DesignMap.extruded on the grid's own edges). Everything else (write, chain rule, history) as DesignRegion; gather
+    also takes an object whose [box] gives the values of the region's box alone."""
+
+    def __init__(self, domain, parts, array_names, eps_min, eps_max, initial_density=0.5, filter_radius=0.0,
+                 projection_beta=0.0, projection_eta=0.5, objective_unit='1', extruded=False):
+        initial_density = float(initial_density)
+        if not 0.0 <= initial_density <= 1.0:
+            raise ValueError(f'design region initial_density must be in [0, 1], got {initial_density!r}')
+        self._xp = domain.xp
+        cells = self._window_cells(domain, parts)
+        self.box = tuple(slice(int(index.min()), int(index.max()) + 1) for index in cells)
+        self.host_mask = np.zeros(tuple(part.stop - part.start for part in self.box), dtype=bool)
+        self.host_mask[tuple(index - part.start for index, part in zip(cells, self.box))] = True
+        cells = [index + part.start for index, part in zip(np.nonzero(self.host_mask), self.box)]   # density order
+        self.box_mask = self._xp.asarray(self.host_mask)
+        self.objective_unit = str(objective_unit)
+        self.bound_names = ('eps_min', 'eps_max')
+        self.material_cost = 0.0
+        self.array_names = tuple(array_names)
+        self.n_cells = int(cells[0].size)
+        centres = [np.asarray(values)[index] for values, index in zip(domain.cell_centers(), cells)]
+        volumes = math.prod(np.asarray(values)[index] for values, index in zip(domain.cell_widths(), cells))
+        settings = (eps_min, eps_max, filter_radius, projection_beta, projection_eta)
+        self._cell_edges = domain.cell_edges()
+        if extruded:
+            self.map = DesignMap.extruded(np.column_stack(centres[:2]), volumes, *self._cell_edges[:2], *settings)
+        else:
+            self.map = DesignMap.from_points(np.column_stack(centres), volumes, *settings)
+        self.length_check = self.mirrors = None
+        self.density = np.full(self.n_variables, initial_density)
+        self.history = []
+        self.eta_sensitivity = float('nan')
+        self._materials = domain.materials
+
+    @staticmethod
+    def _window_cells(domain, parts) -> list:
+        """Per axis the grid indices of the parts' cells inside the physical window (one transfer per part)."""
+        found = [[], [], []]
+        for window, mask in parts:
+            overlap = [slice(max(part.start, inner.start), min(part.stop, inner.stop))
+                       for part, inner in zip(window, domain.physical_window())]
+            if any(part.stop <= part.start for part in overlap):
+                continue
+            local = tuple(slice(part.start - outer.start, part.stop - outer.start)
+                          for part, outer in zip(overlap, window))
+            for rows, index, part in zip(found, np.nonzero(np.asarray(to_host(mask[local]), dtype=bool)), overlap):
+                rows.append(index + part.start)
+        cells = [np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64) for rows in found]
+        if cells[0].size == 0:
+            raise ValueError('design region selects no cell of the physical window')
+        return cells
+
+    def overlaps(self, other) -> bool:
+        if self._materials is not other._materials or not set(self.array_names).intersection(other.array_names):
+            return False
+        start = [max(mine.start, theirs.start) for mine, theirs in zip(self.box, other.box)]
+        stop = [min(mine.stop, theirs.stop) for mine, theirs in zip(self.box, other.box)]
+        if any(lo >= hi for lo, hi in zip(start, stop)):
+            return False
+        mine, theirs = (region.host_mask[tuple(slice(lo - part.start, hi - part.start)
+                                               for lo, hi, part in zip(start, stop, region.box))]
+                        for region in (self, other))
+        return bool((mine & theirs).any())
+
+    def _surroundings(self, margin):
+        """As DesignRegion._surroundings, on the grid layer at mid height of the design."""
+        spans = []
+        for edges, part in zip(self._cell_edges[:2], self.box):
+            start = int(np.searchsorted(edges, edges[part.start] - margin, side='right')) - 1
+            stop = int(np.searchsorted(edges, edges[part.stop] + margin, side='left'))
+            spans.append(slice(max(start, 0), min(stop, edges.size - 1)))
+        layer = (self.box[2].start + self.box[2].stop - 1) // 2
+        values = to_host(self._materials.device_array(self.array_names[0], (*spans, layer)))
+        return (*(edges[span.start:span.stop + 1] for edges, span in zip(self._cell_edges, spans)),
+                self._is_solid(values))
 
     def layout_result(self) -> dict:
         return self.map.layout.result(*self.map.layout_density(self.density), extruded=True)

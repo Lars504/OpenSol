@@ -176,6 +176,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         self.fields = self.engine.fields
         self.sources = []
         self.monitors = []
+        self.design = None             # fdtd_adjoint3d.DesignAdjoint3D once a design region or an objective is added
         self.port_sweep = None         # port_sweep3d.PortSweep3D of an sparameters feature (its sources join `sources`)
         self._flux_boxes = {}          # (edge bounds, frequencies) -> FluxBox3D shared by flux boxes and far fields
         self.dispersive_regions = []   # [(pole, window slices, cropped bool mask)]
@@ -199,6 +200,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
     def step(self, t=None, dt=None):
         if self._materials_dirty:   # a recalibration's new source / monitor notes too (e.g. a lossy TFSF background)
             self.runtime_warnings.extend(self._refresh_materials() + self._item_warnings(only_new=True))
+        if self.design is not None:
+            self.design.fields_empty = False
         self.engine.advance(self.sources, self.monitors)
 
     def dt_limit(self) -> float:
@@ -230,6 +233,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         `sources` first."""
         if self.port_sweep is not None:
             self.port_sweep.bind()
+        if self.design is not None:   # the objectives' mode monitors, before the port modes are solved
+            self.design.bind()
         if self.engine.n_step == 0:
             self._set_field_scale()
         # plus the plane-wave outline / port mode notes of this calibration
@@ -287,6 +292,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
     def materials_changed(self, names):
         if not set(MATERIAL_ARRAYS).isdisjoint(names):
             self._materials_dirty = True
+            if self.design is not None:
+                self.design.changed_arrays.update(name for name in names if name in MATERIAL_ARRAYS)
 
     def renderer(self):
         return EMRenderer3D(self)
@@ -314,6 +321,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         finally:
             self.port_mode_solves = None
         self._materials_dirty = False
+        if self.design is not None:
+            self.design.changed_arrays.clear()
         notes = []
         for name, error in engine.quantisation_errors.items():
             if name not in self._quantised_arrays:
@@ -340,7 +349,12 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         loss box (pole work deposited first) and the engine time; materials: eps_r too."""
         engine = self.engine
         engine.deposit_pole_work()
-        state = {name: host_copy(getattr(self.fields, name)) for name in _YEE_COMPONENTS}
+        # after an optimization evaluation the fields are 0: None instead of six zero grids per snapshot
+        empty = self.design is not None and self.design.fields_empty
+        state = {name: None if empty else host_copy(getattr(self.fields, name)) for name in _YEE_COMPONENTS}
+        if self.design is not None:
+            state['design'] = [(region.density.copy(), region.map.projection_beta) for region in self.design.regions]
+            state['sensitivity'] = self.design.sensitivity
         state['time'] = float(engine.time)
         state['q_box'] = engine.q_box
         state['q_accum'] = None if engine.q_accum is None else host_copy(engine.q_accum)
@@ -350,6 +364,9 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         state['last_q_accum_time'] = float(engine.last_q_accum_time)
         if materials:
             state['eps_r'] = host_copy(self.domain.materials.eps_r)
+            if self.design is not None:   # a design writes every permittivity array
+                state['design_eps'] = {name: host_copy(getattr(self.domain.materials, name))
+                                       for name in self.permittivity_arrays if name != 'eps_r'}
         return state
 
     def restore_solution(self, state):
@@ -357,7 +374,16 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         for the engine's life, so stored units need no conversion."""
         engine = self.engine
         for name in _YEE_COMPONENTS:
-            write_host_into(getattr(self.fields, name), state[name])
+            if state[name] is None:
+                getattr(self.fields, name).fill(0)
+            else:
+                write_host_into(getattr(self.fields, name), state[name])
+        if self.design is not None:
+            self.design.fields_empty = state['ex'] is None
+            self.design.sensitivity = state['sensitivity']
+            for region, (density, beta) in zip(self.design.regions, state['design']):
+                region.density = density.copy()
+                region.map.projection_beta = beta
         engine.time = state['time']
         if (state['q_accum'] is None) != (engine.q_accum is None):
             raise RuntimeError('em_fdtd_3d restore_solution: absorbed-power accumulation was switched on or off '
@@ -379,6 +405,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         engine.last_q_accum_time = state['last_q_accum_time']
         if 'eps_r' in state:
             write_host_into(self.domain.materials.eps_r, state['eps_r'])
+            for name, values in state.get('design_eps', {}).items():
+                write_host_into(getattr(self.domain.materials, name), values)
 
     # ---- frequency_domain study (harmonic FDTD) ----
     def attach_harmonic(self, frequencies):
@@ -410,6 +438,84 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
 
     def end_port_sweep(self):
         return self._swept_ports().end()
+
+    # ---- optimization study (solver_hooks.PulsedDesignSolver): density design regions, fdtd_adjoint3d ----
+    objective_unit = '1'
+
+    @property
+    def design_regions(self) -> list:
+        return [] if self.design is None else self.design.regions
+
+    def _design_adjoint(self):
+        if self.design is None:
+            from .fdtd_adjoint3d import DesignAdjoint3D
+            self.design = DesignAdjoint3D(self)
+        return self.design
+
+    def add_design_region(self, parts, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
+                          projection_eta=0.5, extruded=False):
+        """Density design region on the window cells of parts [(window slices, bool mask cropped to them)]: eps =
+        eps_min + rho_bar (eps_max - eps_min) in every allocated permittivity array (isotropic); extruded: one density
+        per column along z. ValueError for lossy, magnetic or dispersive design cells, cells of another region and with
+        subpixel smoothing (its face values would hide the design)."""
+        from ...core.design_density import TensorDesignRegion3D
+        from .design_index3d import check_design_cells
+        self._require_single('a design region')
+        self._require_cartesian('a design region')
+        if self.engine.park_arrays:
+            raise ValueError('a design region needs its material arrays on the device (park_arrays: none)')
+        if self.engine.subpixel_smoothing is not None:
+            raise ValueError('a design region of em_fdtd_3d needs subpixel_smoothing off: the averaged face values '
+                             'would not follow the design')
+        region = TensorDesignRegion3D(self.domain, parts, self.permittivity_arrays, eps_min, eps_max, initial_density,
+                                      filter_radius, projection_beta, projection_eta,
+                                      objective_unit=self.objective_unit, extruded=extruded)
+        check_design_cells(self.domain.materials, region)
+        for _, window, mask in self.dispersive_regions:
+            overlap = [slice(max(mine.start, cells.indices(count)[0]), min(mine.stop, cells.indices(count)[1]))
+                       for mine, cells, count in zip(region.box, window, self.engine.shape)]
+            if any(part.stop <= part.start for part in overlap):
+                continue
+            own = region.box_mask[tuple(slice(part.start - mine.start, part.stop - mine.start)
+                                        for part, mine in zip(overlap, region.box))]
+            if bool((own & mask[tuple(slice(part.start - (cells.start or 0), part.stop - (cells.start or 0))
+                                      for part, cells in zip(overlap, window))]).any()):
+                raise ValueError('a design region covers a dispersive material: its poles would stay in the design '
+                                 'cells; draw it on a material without dispersion')
+        design = self._design_adjoint()
+        design.add_region(region)
+        region.write()
+        self.engine.set_design_regions(design.regions)
+        self.materials_changed(self.permittivity_arrays)
+        return region
+
+    def add_objective(self, objective):
+        """Attach a fdtd_adjoint3d.ModePowerObjective3D (its mode monitor is found at finalize) -> the objective."""
+        self._design_adjoint().add_objective(objective)
+        return objective
+
+    def configure_design_pulses(self, auto_shutoff, max_duration, checkpoint=None):
+        """End of each pulse of solve_design (field energy / its peak; the longest simulated time [s] or None) and
+        checkpoint(text), called between chunks of steps (it may raise to stop)."""
+        design = self._design_adjoint()
+        design.auto_shutoff, design.max_duration = float(auto_shutoff), max_duration
+        design.checkpoint = checkpoint
+
+    def solve_design(self):
+        """solver_hooks.DesignAdjointSolver: a forward pulse and an adjoint pulse per objective port at the regions'
+        densities (fdtd_adjoint3d.DesignAdjoint3D.solve) -> EpsSensitivity (also eps_sensitivity())."""
+        if self.design is None:
+            raise ValueError('solve_design: no design region on this physics')
+        return self.design.solve()
+
+    def eps_sensitivity(self):
+        if self.design is None or self.design.sensitivity is None:
+            raise ValueError('eps_sensitivity: no design solve yet (only the optimization study computes the adjoint '
+                             'gradient of em_fdtd_3d)')
+        return self.design.sensitivity
+
+    def solve_summary(self):
+        return None if self.design is None else self.design.summary() or None
 
     # ---- materials ----
     def add_dispersive(self, pole, window, mask):

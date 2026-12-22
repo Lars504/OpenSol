@@ -51,6 +51,7 @@ from ..em.solvers.fdtd_conformal_kernels import sparse_launch
 from ..em.materials import DrudePole, LorentzPole
 from ..em.yee_grid import face_shares
 from .boundaries3d import AXES, MIRROR_TYPES_3D, along, cpml_slabs, mirror_planes, pec_wall_layers
+from .design_index3d import DesignIndex3D
 from .kernels3d import (box_face_cb_3d, field_kernels, launch, pole_correct_3d, pole_drive_3d, pole_face_weights,
                         pole_work_half)
 from .material_index3d import build_material_index
@@ -317,6 +318,9 @@ class FDTDEngine3D:
         # rebuild_materials; the kernels read its face index through _face_args (1-element placeholders when off; the
         # face id one is 3D like the real index, else the numba twins indexing fid[i, j, k] fail to type)
         self.subpixel_smoothing = None
+        # design_index3d.DesignIndex3D of the design regions (set_design_regions): own ids, refreshed by refresh_design
+        self.design_index = None
+        self._first_design_id = 0
         self._no_face_id = xp.zeros((1, 1, 1), dtype=np.uint16)
         self._no_face_table = xp.zeros(3, dtype=DTYPE)
         # (face cells int64, H components int32, (n, 4) weight - 1 float32, grid, block, int32 count)
@@ -399,14 +403,21 @@ class FDTDEngine3D:
         """Material index + tables (material_index3d: continuous values re-quantised to fit the uint16 index, errors
         in quantisation_errors), PEC regions and pec walls, the subpixel face overrides, then the ohmic loss box (the
         pole corrections read the new index and tables directly). Parked arrays are read chunk by chunk from the
-        host; after the first build the park_arrays go to the host and the field arrays are allocated."""
+        host; after the first build the park_arrays go to the host and the field arrays are allocated. The cells of
+        set_design_regions take their own ids after the others (design_index3d)."""
         materials = self.domain.materials
         parked = materials.parked
         arrays = {name: _UploadedChunks(getattr(materials, name), self.xp) if name in parked
                   else getattr(materials, name) for name in self.material_arrays}
+        design = self.design_index
+        n_design = 0 if design is None else design.n_ids   # the design cells get their own ids after the others
+        if design is not None:
+            arrays = {name: design.without_design(name, array) for name, array in arrays.items()}
         tables, self.quantisation_errors, deltas = build_material_index(
-            arrays, self._x_chunks(), self.material_id, MAX_MATERIAL_IDS - 1, self._quantisation_deltas)
+            arrays, self._x_chunks(), self.material_id, MAX_MATERIAL_IDS - 1 - n_design, self._quantisation_deltas)
         self._quantisation_deltas.update(deltas)
+        if design is not None:
+            tables = self._with_design_entries(tables)
         n_ids = int(tables['eps_r'].size)
         xp = self.xp
         # eps < 0 is the kernels' PEC marker: a material eps <= 0 (also one written at run time, after the finalize
@@ -441,6 +452,44 @@ class FDTDEngine3D:
         if not self.fields.allocated:
             materials.park([name for name in self.park_arrays if name in materials.property_names()])
             self.fields.allocate()
+
+    def set_design_regions(self, regions):
+        """Design regions (core.design_density.TensorDesignRegion3D; none: off) whose cells take their own ids
+        (design_index3d) from the next rebuild_materials on."""
+        self.design_index = DesignIndex3D(regions, MAX_MATERIAL_IDS - 1) if regions else None
+
+    def _with_design_entries(self, tables):
+        """tables with the design ids appended (their eps in every permittivity table, else lossless and non-magnetic),
+        the ids written into material_id."""
+        xp, design = self.xp, self.design_index
+        self._first_design_id = int(tables['eps_r'].size)
+        design.write_ids(self.material_id, self._first_design_id, self.config, self.domain.physical_window())
+        if design.ladder:
+            self.quantisation_errors['design permittivity'] = design.quantisation_error
+        eps = xp.asarray(design.table_values())
+        neutral = {'sigma_e': 0.0, 'mu_r': 1.0, 'sigma_m': 0.0}
+        return {name: xp.concatenate((values, xp.full(design.n_ids, neutral[name], dtype=DTYPE) if name in neutral
+                                      else eps)) for name, values in tables.items()}
+
+    def refresh_design(self):
+        """The current densities of the design regions in the permittivity tables (a ladder: in the ids) after a
+        rebuild_materials; nothing else is touched, so sources and port modes away from the design stay valid. On the
+        cpu the tables are new arrays (the numpy twins cache coefficients per table object, kernels3d _HOST_CACHE), on
+        the gpu they are written in place (the step graphs hold them)."""
+        design = self.design_index
+        if design is None or self.table_eps_z is None:
+            raise RuntimeError('em_fdtd_3d refresh_design: no design region, or no material index built yet')
+        if design.ladder:
+            design.write_ids(self.material_id, self._first_design_id, self.config, self.domain.physical_window())
+        part = slice(self._first_design_id, self._first_design_id + design.n_ids)
+        values = None if design.ladder else self.xp.asarray(design.table_values())
+        for name in ('table_eps_x', 'table_eps_y', 'table_eps_z'):
+            table = getattr(self, name)
+            if self.xp is np:
+                table = table.copy()
+                setattr(self, name, table)
+            if values is not None:
+                table[part] = values
 
     def _x_chunks(self):
         per_chunk = max(1, _INDEX_CHUNK_CELLS // (self.ny * self.nz))

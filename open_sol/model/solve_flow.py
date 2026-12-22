@@ -1964,7 +1964,8 @@ def _study_steps(spec, study_type, counts, run_time, registry):
                  'A gradient-based optimiser (L-BFGS-B, restarted per continuation stage) changes the material '
                  'densities of the design region: each evaluation writes them into the material values, solves every '
                  'physics the objective reads (each robust scenario when chosen) and gets the gradient from one extra '
-                 '(adjoint) solve per solve; one snapshot per accepted iteration.', [], _ALL_JOBS)]
+                 '(adjoint) solve per solve (in the 3D time domain: one forward pulse and one adjoint pulse per '
+                 'objective port); one snapshot per accepted iteration.', [], _ALL_JOBS)]
     if name == OPTOMECHANICS_STUDY:
         return background + [('Optical and mechanical solves', '',
                               'The static state of the solids, the optical modes or resonances of the physics the '

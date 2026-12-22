@@ -1,9 +1,10 @@
 """The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* /
-em_eme / em_fdfd_nonlinear / em_fdfd_3d (tetrahedra) physics and the steady diffusion physics (heat, electric_currents,
-electrostatics: core.fv_adjoint), maximising J = the sum of their adjoint_objective terms by scipy L-BFGS-B on the
-adjoint gradient; with a minimum width / gap a constrained phase (core.mma, core.length_scale) follows, then the check
-and clean-up of the finished design."""
+em_eme / em_fdfd_nonlinear / em_fdfd_3d (tetrahedra) / em_fdtd_3d (pulses) physics and the steady diffusion physics
+(heat, electric_currents, electrostatics: core.fv_adjoint), maximising J = the sum of their adjoint_objective terms by
+scipy L-BFGS-B on the adjoint gradient; with a minimum width / gap a constrained phase (core.mma,
+core.length_scale) follows, then the check and clean-up of the finished design."""
 import math
+import time
 
 import numpy as np
 
@@ -12,14 +13,14 @@ from ..core.length_scale import LengthScaleConstraint
 from ..core.mirror import unfold_faces
 from ..core.mma import MovingAsymptotes
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType, feature_path
-from .solver_hooks import AdjointSolver, DesignAdjointSolver, HarmonicAdjointSolver
+from .solver_hooks import AdjointSolver, DesignAdjointSolver, HarmonicAdjointSolver, PulsedDesignSolver
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
                     _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress, run_clock)
 
 STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
 _OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / eme / model.definition_diffusion_design
-_PHYSICS_TEXT = ('em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / em_fdfd_3d (tetrahedra) / heat / '
+_PHYSICS_TEXT = ('em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / em_fdfd_3d (tetrahedra) / em_fdtd_3d / heat / '
                  'electric_currents / electrostatics')
 
 _EVALUATIONS_PER_ITERATION = 5             # L-BFGS-B maxfun = this x max_iterations (line-search trials included)
@@ -89,6 +90,12 @@ class _DesignProblem:
                 if region.overlaps(other):
                     raise ValueError('two design regions of different physics write the same permittivity array on a '
                                      'common cell; give them disjoint domains')
+        for name, solver in solvers.items():
+            if isinstance(solver, PulsedDesignSolver) and any(
+                    materials is self.mesh_materials[name] and region not in solver.design_regions
+                    for region, materials in zip(self.regions, self.region_materials)):
+                raise ValueError(f"physics '{name}' steps pulses and follows the design cells of its own regions only: "
+                                 'another physics with a design_region on its mesh cannot be optimised with it')
         self.offsets = np.concatenate(([0], np.cumsum([region.n_variables for region in self.regions]))).astype(int)
         self.written_arrays = tuple(sorted({name for region in self.regions for name in region.array_names}))
         self.max_iterations = max_iterations
@@ -179,6 +186,28 @@ class _DesignProblem:
                        f'{objective:.6g}{self.unit_text}{self.scenario_text()}')
         self.live.update()
         return objective, gradient
+
+    def pulse_checkpoint(self, text):
+        """Between chunks of a PulsedDesignSolver's steps: cancel / pause, progress and its warnings."""
+        self.control.checkpoint(self.service)
+        self.solver_warnings.check()
+        self._progress(f'Iteration {self.iteration + 1}, evaluation {self.n_evaluations + 1}: {text}')
+        time.sleep(0)   # hand the GIL to the GUI thread
+
+    def restore_last(self):
+        """After a cancel inside an evaluation: the design of the last finished evaluation back into the materials
+        (nothing is solved again)."""
+        self.solver_warnings.check()
+        if self.last is None:
+            self.emit(LogEvent('warning', 'cancelled before the present design was solved: no solve belongs to it'))
+            return
+        parts = [self.last[0][part] for _, part in self.region_slices()]
+        if all(np.array_equal(region.density, part) for region, part in zip(self.regions, parts)):
+            return
+        for region, part in zip(self.regions, parts):
+            region.set_density(part)
+        for solver in self.solvers.values():
+            solver.materials_changed(self.written_arrays)
 
     def evaluate_finished(self, densities):
         """J of finished 0 / 1 designs (DesignMap.set_binary): one solve of the nominal design whatever robust says (its
@@ -446,6 +475,9 @@ def _run_optimization(session, values, emit, control, service):
                              robust=values['robust'], eta_shift=values['robust_eta_shift'],
                              robust_sharpness=values['robust_sharpness'])
     lengths = _LengthScalePhase(session, problem, values, emit) if limits_length else None
+    pulsed = [solver for solver in solvers.values() if isinstance(solver, PulsedDesignSolver)]
+    for solver in pulsed:
+        solver.configure_design_pulses(values['auto_shutoff'], values['max_duration'], problem.pulse_checkpoint)
     final_betas = [region.map.projection_beta for region in problem.regions]
     stage_text = f' in each of {stages} beta-continuation stages' if stages > 1 else ''
     robust_text = (f"; robust '{problem.robust}' over projection_eta -/+ {problem.eta_shift:g} (3 solves per "
@@ -496,8 +528,12 @@ def _run_optimization(session, values, emit, control, service):
             densities, final_objective = lengths.finish(lengths.optimise(densities))
     except Cancelled:
         status = 'cancelled'
+        problem.restore_last()
         if problem.last is not None:
             final_objective = problem.last[1]
+    finally:
+        for solver in pulsed:   # the solvers outlive this run's control
+            solver.configure_design_pulses(values['auto_shutoff'], values['max_duration'])
     message = '; '.join(stage_messages)
     if not problem.snapshot_current and problem.last is not None:   # the state differs from the last snapshot
         recorder.record(final=True, label=f'final: J = {problem.last[1]:.6g}{problem.unit_text}')
@@ -679,6 +715,18 @@ _OPTIMIZATION_PARAMS = (
                'the summary. False keeps the design and only reports the violations.',
           tip='Removes or widens whatever is still too thin or too narrow at the end, then solves the corrected design '
               'again. Off: such places are only reported.'),
+    Param('auto_shutoff', 'float', 1e-5, label='Pulse shutoff level', unit='1', min=0.0, min_exclusive=True, max=1.0,
+          help='em_fdtd_3d only (ignored by the other physics): each forward and adjoint pulse ends once its source '
+               'has ended and the field energy in the window is <= auto_shutoff times its peak, or at max_duration. J '
+               'and its gradient miss the rest of the ring-down, an error of roughly sqrt(auto_shutoff) times its '
+               'share. Typical 1e-4 to 1e-6.',
+          tip='Only for the 3D time-domain model: each pulse stops once the field energy has fallen to this fraction '
+              'of its peak. Smaller is more accurate and takes longer.'),
+    Param('max_duration', 'float', 2e-12, label='Maximum pulse duration', unit='s', min=0.0, min_exclusive=True,
+          help='em_fdtd_3d only (ignored by the other physics): upper bound of the simulated time of EACH forward or '
+               'adjoint pulse; ending before auto_shutoff logs a warning once (resonant designs: raise it). Typical '
+               '1e-12 to 1e-11 s.',
+          tip='Only for the 3D time-domain model: the longest simulated time of one pulse.'),
     LIVE_UPDATE_PARAM,
 )
 _DESCRIPTION = (
@@ -722,20 +770,25 @@ _DESCRIPTION = (
     'Nedelec FEM): design_region per element (eps_r, eps_xx, eps_yy), port_power (W) and field_intensity objectives '
     'at their design wavelengths; each evaluation refreshes the design elements\' mass blocks of the kept assembly, '
     'refactorises and takes dJ/d eps from one adjoint solve on that factor per design wavelength (sparse_direct, no '
-    'Bloch phase or beam_envelope).')
+    'Bloch phase or beam_envelope). em_fdtd_3d: design_region per cell (or per column, extrude_axis z), objectives = '
+    "the launched mode's power fraction in the mode of a mode_monitor (unit 1) at a list of wavelengths; one "
+    'evaluation is one forward pulse and one adjoint pulse per output port and direction, for every wavelength '
+    'together, each from zero fields until auto_shutoff or max_duration; the gradient is that of the discrete '
+    'model up to the cut-off ring-down and single precision. A cancel inside a pulse returns to the last solved '
+    'design.')
 
 
 def _time_counts(values):
     """Run-time estimate counts (StudyType.time_counts): the iteration limit over every stage and the evaluation limit
     (the initial design + maxfun per stage; each a forward and an adjoint solve, line-search trials included) and the
     scenarios (designs solved) per evaluation: 3 in a robust run. A minimum width / gap adds its iterations and the
-    solves of the best and the cleaned design."""
+    solves of the best and the cleaned design. max_duration: the longest simulated time of a pulse (em_fdtd_3d)."""
     iterations, stages = int(values['max_iterations']), int(values['continuation_stages'])
     limited = values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0
     extra = int(values['length_scale_iterations']) + 2 if limited else 0
     return {'iterations': iterations * stages + extra,
             'evaluations': 1 + stages * _EVALUATIONS_PER_ITERATION * iterations + extra,
-            'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']])}
+            'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']]), 'max_duration': float(values['max_duration'])}
 
 
 def _length_scale_selftests():
@@ -749,8 +802,8 @@ def register(registry):
     registry.register_study(StudyType(
         STUDY_NAME, 'Optimization',
         summary='Changes the material of the design regions cell by cell to maximise the optimisation objectives of a '
-                'frequency-domain wave model, for example the power reaching an output waveguide, or of a steady heat '
-                'or electrical model, for example the temperature of a hot spot.',
+                'wave model (frequency domain, or 3D time domain), for example the power reaching an output '
+                'waveguide, or of a steady heat or electrical model, for example the temperature of a hot spot.',
         description=_DESCRIPTION, params=_OPTIMIZATION_PARAMS, run=_run_optimization,
         validate=_validate_optimization, default_stored_fields=_default_stored_fields, time_counts=_time_counts,
         solver_protocols=(HarmonicAdjointSolver, DesignAdjointSolver)))
