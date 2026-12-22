@@ -7,6 +7,7 @@ from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES
 from ...core.solve_method import MethodStep, SolveMethod
 from ...model.definition_helpers import linear_solver_cudss, numpy_calls, plain_number, selected_material_data
 from ...model.schema import Issue, feature_path
+from .definition_ac3d import conductor_potential_step
 from .definition_periodic import periodic_orders, periodic_time_points
 from .harmonic_balance import base_frequency, kept_orders, spectrum_orders, waveform_spectrum
 from .materials import REMANENCE_3D_ARRAYS
@@ -16,7 +17,9 @@ _GMRES_VECTORS = 32       # harmonic_balance.GMRES_RESTART + 2 real vectors of t
 _SAMPLE_COPIES = 4        # float64 (time samples, curve dofs) arrays alive: A and forces, of a residual or a product
 _HARMONIC_VECTORS = 12    # complex (orders, dofs) arrays: state, trial, residuals, F, rates, loads, held, product terms
 _TANGENT_STATES = 2       # the accepted Newton state's tangents and the line-search trial's
-_OPERATOR_COPIES = 3      # complex per stored entry while an order is factorised: its data, the free block, a copy
+_OPERATOR_COPIES = 3      # complex per stored entry while an order is factorised: its data, the free block, a copy, ...
+_BORDERED_COPIES = 2      # ... beside current-driven solid conductors the bordered matrix and its coordinate form, ...
+_TIED_COPIES = 1          # ... beside a periodic condition P^T K P
 # guesses (uncalibrated) of a saturating run; a linear one takes 1 Newton step, 1 set-up and 1 GMRES iteration exactly
 NEWTON_GUESS = 7
 SETUP_GUESS = 3
@@ -90,17 +93,19 @@ def kept_order_count(context, waveforms) -> tuple:
 
 
 def periodic_memory_items_3d(counts, dofs, entries, elements, nonlinear_elements, tangent_points, local, voltage_coils,
-                             analysis) -> tuple:
+                             analysis, bordered=0, tied=False) -> tuple:
     """(working items, saturating items) of the harmonic balance on the host, beside its factors: counts
     kept_order_count, tangent_points the stored points per saturating element (1 at degree 1), analysis: whether a
-    harmonic_analysis follows an element field (uncalibrated)."""
+    harmonic_analysis follows an element field, bordered: the solid conductors with a current drive, tied: periodic
+    ties (their map is an item of the build) (uncalibrated)."""
     orders, samples = counts
+    copies = _OPERATOR_COPIES + (_BORDERED_COPIES if bordered else 0) + (_TIED_COPIES if tied else 0)
     items = (('harmonic-balance GMRES basis (host float64)',
               int(_GMRES_VECTORS * FLOAT64_BYTES * 2 * orders * (dofs + voltage_coils))),
              ('harmonic-balance harmonic vectors (host complex128)',
               int(_HARMONIC_VECTORS * COMPLEX128_BYTES * orders * dofs)),
              ('harmonic-balance operator of one order while it is factorised (host complex128)',
-              int(_OPERATOR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries)))
+              int(copies * COMPLEX128_CSR_ENTRY_BYTES * entries)))
     if voltage_coils:
         items += (('harmonic-balance voltage-coil responses per order (host complex128)',
                    int(COMPLEX128_BYTES * orders * voltage_coils * dofs)),)
@@ -120,12 +125,14 @@ def periodic_memory_items_3d(counts, dofs, entries, elements, nonlinear_elements
 
 
 def periodic_time_estimate_3d(context, counts, unknowns, entries, nonlinear_elements, tangent_points, local,
-                              law_bytes, voltage_coils, item_bytes) -> te.TimeEstimate:
+                              law_bytes, voltage_coils, item_bytes, conductors=0, tied=False) -> te.TimeEstimate:
     """Run time of the harmonic balance: per set-up one complex factorisation per kept order (plus one solve per
     voltage-driven coil), per GMRES iteration one solve per order and one Jacobian product (the constant matrices on
     every order, the saturating tangents at every time sample), per residual the B-H laws at every sample. law_bytes:
     the solver's bytes per element of one law pass; item_bytes: of the post-processing of one stored sample. A linear
-    model: one step, one set-up. Counts of a saturating run are guesses."""
+    model: one step, one set-up. Counts of a saturating run are guesses. The solid conductors' potentials and the
+    reduction by periodic ties (tied; the unknowns and factors counted without it: an upper figure) are named, not
+    priced."""
     orders, samples = counts
     saturating = nonlinear_elements > 0
     newton, setups, krylov = (NEWTON_GUESS, SETUP_GUESS, GMRES_GUESS) if saturating else (1, 1, 1)
@@ -151,20 +158,29 @@ def periodic_time_estimate_3d(context, counts, unknowns, entries, nonlinear_elem
                                  (te.HostStream((law_bytes + 700.0 * tangent_points) * nonlinear_elements),
                                   numpy_calls(_SAMPLE_NUMPY_CALLS)),
                                  counter=(*counters, 'periodic_aft_evaluations')))
-    return te.combine((te.TimeEstimate(tuple(items), not_estimated=(
-        ('harmonic tables of probes, coils and the analysed element field',)
-        if any(feature.enabled and feature.type == 'harmonic_analysis' for feature in context.physics_spec.features)
-        else ())), linear))
+    not_estimated = ()
+    if any(feature.enabled and feature.type == 'harmonic_analysis' for feature in context.physics_spec.features):
+        not_estimated += ('harmonic tables of probes, coils, conductors and the analysed element field',)
+    if conductors:
+        not_estimated += ('solid-conductor terminal potentials (one more factorisation each, in the build)',)
+    if tied:
+        not_estimated += ('periodic / sector reduction P^T K P per factorisation and the P^T / P maps per product',)
+    return te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated), linear))
 
 
 # ---- solve method ----
-def periodic_method_3d(context, back_end, counts, dofs, voltage_coils, saturating, labels) -> SolveMethod:
-    """SolveMethod of the harmonic balance: the constant matrices, the per-order factors (which dominate memory and
-    time), the Newton-Krylov loop, the fields of the stored samples. labels: the memory labels per step ('assembled',
-    'factor', 'solve', 'working', 'nonlinear', 'fields')."""
+def periodic_method_3d(context, back_end, counts, dofs, voltage_coils, saturating, labels, conductors=0, bordered=0,
+                       tied=False) -> SolveMethod:
+    """SolveMethod of the harmonic balance: the constant matrices, the solid conductors' potentials, the per-order
+    factors (which dominate memory and time), the Newton-Krylov loop, the fields of the stored samples. labels: the
+    memory labels per step ('assembled', 'conductors', 'factor', 'solve', 'working', 'nonlinear', 'fields');
+    conductors: the solid conductors, bordered, tied: as periodic_memory_items_3d."""
     from ...solvers.solve_steps import direct_solve_steps
     orders, samples = counts
-    coils = (f' plus {voltage_coils} coil current(s)' if voltage_coils else '')
+    coils = ((f' plus {voltage_coils} coil current(s)' if voltage_coils else '')
+             + (f' plus {bordered} voltage(s) of the solid conductors with a set current' if bordered else '')
+             + (' (values on tied periodic faces are solved once)' if tied else ''))
+    applied = r' - \sigma \sum_{c} V_{c} \nabla \phi_{0, c}' if conductors else ''
     assemble = MethodStep(
         'assemble', 'Build the edge-element matrices (finite elements)',
         f'The unknowns are {orders} harmonics of the vector potential, each on the {int(dofs):,} mesh edges'
@@ -189,23 +205,35 @@ def periodic_method_3d(context, back_end, counts, dofs, voltage_coils, saturatin
         terms=('newton_krylov', 'gmres'), creates=tuple(labels['working']) + tuple(labels['nonlinear']),
         work=(_PRODUCT_ITEM,) + ((_SAMPLE_ITEM,) if saturating else ()),
         equation=(r'\mathbf{F}_{k}\left( \mathbf{a} \right) + \left( \mathbf{K} + j k \omega_{0} \mathbf{M} \right) '
-                  r'\mathbf{a}_{k} = \mathbf{f}_{k}'),
+                  r'\mathbf{a}_{k}' + (r' + \sum_{c} V_{c, k} \mathbf{c}_{c}' if conductors else '')
+                  + r' = \mathbf{f}_{k}'
+                  + (r' \\ I_{c, k} = G_{c} V_{c, k} + j k \omega_{0} \mathbf{c}_{c} \cdot \mathbf{a}_{k}'
+                     if conductors else '')),
         symbols=((r'\mathbf{a}_{k}', 'harmonic k of the edge values of A (complex; k = 0: the mean)'),
                  (r'\mathbf{F}_{k}', 'harmonic k of the magnetic force of the saturating elements'),
                  (r'\mathbf{K}', 'curl matrix of the linear elements with the small gauge mass'),
                  (r'\mathbf{M}', 'conductivity mass (eddy currents)'),
                  (r'\omega_{0}', '2 pi / period'),
-                 (r'\mathbf{f}_{k}', 'harmonic k of the coil, applied-field and magnet sources')))
+                 (r'\mathbf{f}_{k}', 'harmonic k of the coil, applied-field and magnet sources'))
+        + ((('V_{c, k}', 'harmonic k of the terminal voltage of solid conductor c (an unknown when its current is '
+                         'set)'),
+            (r'\mathbf{c}_{c}', "coupling of that voltage to the edges: the conductor's current per volt"),
+            ('I_{c, k}', 'harmonic k of its net current'),
+            ('G_{c}', 'its DC conductance')) if conductors else ()))
     fields = MethodStep(
         'fields', 'Write the fields of the stored samples',
         'The harmonics are summed at each stored time of the period; losses and energies are averaged over the period '
         'from the harmonics.', creates=tuple(labels['fields']), work=('element fields of the stored samples',))
+    potentials = (conductor_potential_step(conductors, back_end, labels['conductors']),) if conductors else ()
     return SolveMethod(
-        (assemble, factorise, solved, newton, fields),
+        (assemble, *potentials, factorise, solved, newton, fields),
         set_up='The build assembles the edge-element matrices once; the factorisations follow at the solve.',
         equation=(r'\mathbf{A}\left( t \right) &= \mathbf{A}_{0} + \mathrm{Re} \sum_{k > 0} \mathbf{A}_{k} e^{j k '
                   r'\omega_{0} t} \\ \nabla \times \mathbf{H}\left( \nabla \times \mathbf{A} \right) + \sigma '
-                  r'\frac{\partial \mathbf{A}}{\partial t} &= \mathbf{J}_{c}'),
+                  r'\frac{\partial \mathbf{A}}{\partial t} &= \mathbf{J}_{c}' + applied),
         symbols=((r'\mathbf{A}_{k}', 'harmonic k of the magnetic vector potential'),
                  (r'\sigma', 'electrical conductivity'),
-                 (r'\mathbf{J}_{c}', 'current density of the stranded coils')))
+                 (r'\mathbf{J}_{c}', 'current density of the stranded coils'))
+        + ((('V_{c}', 'terminal voltage of solid conductor c'),
+            (r'\phi_{0, c}', 'its terminal potential (1 on its plus face, 0 on its minus face)'))
+           if conductors else ()))

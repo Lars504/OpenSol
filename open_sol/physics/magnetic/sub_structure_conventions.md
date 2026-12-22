@@ -1106,10 +1106,21 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - The solver attribute is `_steady_state` (`_periodic` is the periodic-tie data of `NedelecMagnetics3D`).
 - Refusals: the one table `periodic_scope3d.PERIODIC_3D_REFUSALS`, read by validation (`definition_periodic3d`) and by
   the backstop (`_refuse`). An extension drops its entry there and in the study's description.
-- Unknowns per order: free edge dofs, then the voltage-driven coils' currents of the DRAWN winding as the driver's
-  circuit rows [V]. A winding without resistance has no dc current: refused when order 0 is kept.
+- Unknowns per order: free edge dofs (class roots beside periodic ties), the drive w of every current-driven solid
+  conductor (the driver's border, V_0 = w_0, V_k = j k omega0 w_k), then the voltage-driven coils' currents of the
+  DRAWN winding as the driver's circuit rows [V]. A winding without resistance has no dc current: refused when order 0
+  is kept.
+- Solid conductors keep the 3D sign, field rows + V c and I = G_c V + c . dA/dt (2D: rows - v coupling, border G v -
+  rates . coupling - I): never copy a border line between the two classes. Everything is the DRAWN part's; only drives,
+  `_signal_harmonics` and `scalars` see current_factor / voltage_factor. The dc border row holds no A (I_0 = G_c V_0),
+  so it is solved before the field and the dc factor stays real and unbordered.
+- Periodic ties: residual and Jacobian on all dofs, `_restrict` / `_prolong` once. The 3D `_prolong` multiplies by P (at
+  degree 2 a row of P may hold two entries); the 2D column / sign form is wrong there.
 - The dc order needs no anchor (unlike 2D `_check_dc`): the time steps' own gauge mass is in every order, K + M_alpha is
-  positive definite and all loads are orthogonal to gradients. The gauge energy is in neither `energy` nor the loss.
+  positive definite and all loads are orthogonal to gradients. The one exception is a solid conductor's net current
+  when no insulation face joins its terminals (no return path): `_check_return_path` refuses it after the solve by the
+  gauge term's share of the work (~1 there, ~gauge_regularization otherwise). The gauge energy is in neither `energy`
+  nor the loss.
 - Stored tangents are pulled back to the reference tetrahedron and weighted (`_pulled_tangent`; degree 1 one point per
   element); the preconditioner takes the physical period mean. Only the saturating elements' dofs pass the AFT.
 - `select_sample` shows a sample through the time steps' `_publish(0.0)`: per-step accumulators there must stay

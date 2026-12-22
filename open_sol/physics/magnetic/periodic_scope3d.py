@@ -32,19 +32,13 @@ PERIODIC_3D_REFUSALS = (
             material='magnet_coercivity',
             instead='use a linear remanence (remanence_x / _y / _z), or run the time-dependent study'),
     Refusal('an external circuit',
-            lambda solver: solver.circuit is not None or any(coil.drive == 'circuit' for coil in solver.coils),
+            lambda solver: solver.circuit is not None or any(item.drive == 'circuit'
+                                                             for item in (*solver.coils, *solver.conductors)),
             features=('external_circuit', 'circuit_probe'),
-            instead="drive the coils by a current or voltage waveform ('sum_of_sines' with the harmonics of a PWM "
-                    'voltage), or run the time-dependent study'),
-    Refusal('a solid conductor with terminals', lambda solver: solver.conductors, features=('solid_conductor',),
-            instead='use magnetic_fields_ac_3d for a linear one, or run the time-dependent study (a conducting object '
-                    'without this feature carries eddy currents and is solved)'),
+            instead="drive the coils and solid conductors by a current or voltage waveform ('sum_of_sines' with the "
+                    'harmonics of a PWM voltage), or run the time-dependent study'),
     Refusal('a moving conductor', lambda solver: solver.moving, features=('moving_conductor',)),
     Refusal('a sliding interface', lambda solver: solver._sliding is not None, features=('sliding_interface',)),
-    Refusal('a periodic or sector condition',
-            lambda solver: solver._periodic is not None or solver._reduction is not None,
-            features=('periodic_condition',),
-            instead='use symmetry / antisymmetry planes or the whole model, or run the time-dependent study'),
     Refusal('an infinite-element layer', lambda solver: solver._infinite is not None, features=('infinite_elements',),
             instead='draw the air around the model, or run the time-dependent study'),
     Refusal('a BEM exterior', lambda solver: solver._exterior is not None, features=('bem_exterior',),
@@ -65,7 +59,8 @@ PERIODIC_3D_REFUSALS = (
             features=('machine_outputs', 'machine_series')),   # force_calculation: body_force refuses the study itself
     Refusal("an 'expression' waveform",
             lambda solver: any(item.waveform.kind == 'expression'
-                               for item in (*solver.coils, *solver.boundaries, *solver.external_fields)),
-            features=('coil', 'magnetic_field', 'external_field'), param=('waveform', 'expression'),
+                               for item in (*solver.coils, *solver.conductors, *solver.boundaries,
+                                            *solver.external_fields)),
+            features=('coil', 'solid_conductor', 'magnetic_field', 'external_field'), param=('waveform', 'expression'),
             instead="it has no harmonic spectrum; use 'sine', 'sum_of_sines' or 'constant'"),
 )

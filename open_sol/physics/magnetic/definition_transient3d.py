@@ -1275,7 +1275,8 @@ def _memory_estimate(settings_values, mesh, context):
 def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, built_items, voltage_coils):
     """_memory_estimate of a periodic_steady_state study (harmonic balance, periodic_fem3d): the build's items, one
     complex factor per kept order (they dominate; on cuDSS each on the device with its index maps) and the harmonic
-    balance's working arrays (definition_periodic3d)."""
+    balance's working arrays (definition_periodic3d), the solid conductors' vectors. The dofs are counted without the
+    reduction by periodic ties (an upper figure)."""
     from ...model.schema import solver_backend
     from ...solvers.sparse_direct import expected_back_end
     order = element_order(settings_values)
@@ -1289,9 +1290,16 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
     saturating = _saturates(context)
     nonlinear = (elements * painted_fraction(mesh, possible_material_names(context.spec, _nonlinear_material))
                  if saturating else 0.0)
+    conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
+    bordered = bordered_conductor_rows(context.physics_spec)
+    tied = bool(_enabled(context.physics_spec, PERIODIC_FEATURE))
     working, nonlinear_items = periodic_memory_items_3d(
         counts, dofs, entries, elements, nonlinear, _periodic_tangent_points(order), _LOCAL_DOFS[order], voltage_coils,
-        bool(_enabled(context.physics_spec, 'harmonic_analysis')))
+        bool(_enabled(context.physics_spec, 'harmonic_analysis')), bordered, tied)
+    conductor_items = ()
+    if conductors:   # phi0, g, c per conductor, the couplings once more as a block and restricted, the gradient matrix
+        conductor_items = (('solid-conductor potentials and couplings (host)',
+                            5 * conductors * FLOAT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * entries),)
     cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=COMPLEX128_BYTES,
                              dimensions=3, symmetric=True)
     for group in ('run_items', 'external_items'):   # every order keeps its own factor, operator copy and buffers
@@ -1303,12 +1311,13 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
                                   n_unknowns=int(dofs)))
     method = periodic_method_3d(
         context, back_end, counts, dofs, voltage_coils, saturating,
-        {'assembled': [label for label, _ in built_items],
+        {'assembled': [label for label, _ in built_items], 'conductors': [label for label, _ in conductor_items],
          'factor': [label for label, _ in factor_items] + cudss.pop('factor'), 'solve': cudss.pop('solve'),
          'working': [label for label, _ in working], 'nonlinear': [label for label, _ in nonlinear_items],
-         'fields': [label for label, _ in fields]})
-    return MemoryEstimate.from_items(fields, host_items=factor_items + built_items + working + nonlinear_items,
-                                     methods=(method,), **cudss)
+         'fields': [label for label, _ in fields]}, conductors, bordered, tied)
+    return MemoryEstimate.from_items(fields, methods=(method,), **cudss,
+                                     host_items=factor_items + built_items + conductor_items + working
+                                     + nonlinear_items)
 
 
 def _periodic_tangent_points(order) -> int:
@@ -1331,7 +1340,9 @@ def _periodic_time_estimate(settings_values, mesh, context):
                                                                                          context.physics_spec)),
                                      unknowns, _ROW_ENTRIES[order] * unknowns, nonlinear,
                                      _periodic_tangent_points(order), local, law_bytes,
-                                     _port_counts(context.physics_spec)[1], step_bytes)
+                                     _port_counts(context.physics_spec)[1], step_bytes,
+                                     len(_enabled(context.physics_spec, 'solid_conductor')),
+                                     bool(_enabled(context.physics_spec, PERIODIC_FEATURE)))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -1597,7 +1608,9 @@ _CONDUCTOR_DESCRIPTION = (
     'Its ohmic loss is part of q_eddy, eddy_loss and eddy_energy. Mirror planes: drives and results belong to the '
     'unfolded conductor; reaching a symmetry plane joins its image in parallel (current_factor 2), a terminal on an '
     'antisymmetry plane joins its image in series (voltage_factor 2); reaching an antisymmetry plane elsewhere, a '
-    'terminal on a symmetry plane or both terminals on mirror planes are errors.')
+    'terminal on a symmetry plane or both terminals on mirror planes are errors. In a periodic_steady_state study: '
+    'drives voltage and current per harmonic (I_0 = V_0 / R at dc), circuit refused; a net current needs a return path '
+    '(magnetic_insulation on a window side that joins the two terminals), checked after the solve.')
 _MOVING_DESCRIPTION = (
     MOTION_DESCRIPTION_3D + 'dynamics '
     "'dynamic', rotation: the speed from J d omega/dt = T_em - T_load(t, omega, theta) - b omega (moving_band "
@@ -1708,8 +1721,8 @@ _SCALARS_HELP = (
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window (unfolded; 0 before the first); '
     + MACHINE_SCALARS_HELP + '. In a periodic_steady_state study: eddy_loss the period-mean loss [W], energy the '
     'period-mean stored energy, eddy_energy and input_energy per period [J], energy_balance_error = input_energy - '
-    'eddy_energy (harmonic truncation and aliasing), numerical_dissipation and hysteresis_energy 0; coil values and '
-    'Lorentz totals those of the shown sample.')
+    'eddy_energy (harmonic truncation and aliasing), numerical_dissipation and hysteresis_energy 0; coil and '
+    'conductor values and Lorentz totals those of the shown sample.')
 _PHYSICS_DESCRIPTION = (
     '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
     'J_coil, E = -dA/dt (no electric scalar potential: conductors are joined at infinity; a conductor cut by the window '
@@ -1731,8 +1744,8 @@ _PHYSICS_DESCRIPTION = (
     'tangential H(t) on outer faces; uniform external fields B(t) held on the insulation faces. B-H loops at points; '
     'a harmonic analysis over whole periods with a periodic steady-state stop. The periodic_steady_state study finds '
     'the periodic state directly by harmonic balance: linear and saturating materials, eddy currents, linear '
-    'remanence, current- and voltage-driven coils, applied and external fields, symmetry planes (the study text lists '
-    'what it refuses). Setting displacement_current: eps0 '
+    'remanence, current- and voltage-driven coils and solid conductors, applied and external fields, symmetry planes, '
+    'periodic / antiperiodic conditions (the study text lists what it refuses). Setting displacement_current: eps0 '
     'eps_dc d2A/dt2 joins the eddy term where sigma_dc > 0 (lossy dielectric conductors; the rate dA/dt a state of '
     'the scheme). Outer faces default to magnetic insulation; open space beyond them: bem_exterior (no air mesh) or '
     'infinite_elements; symmetry (n x H = 0) '
