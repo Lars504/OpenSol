@@ -82,7 +82,7 @@ from .definition_motion3d import (INVARIANCE_PARAM_3D, MOTION_DESCRIPTION_3D, ap
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
 from .definition_periodic import is_periodic_study
-from .definition_periodic3d import (kept_order_count, periodic_circuit_counts, periodic_issues_3d,
+from .definition_periodic3d import (PeriodicLawCounts, kept_order_count, periodic_circuit_counts, periodic_issues_3d,
                                     periodic_memory_items_3d, periodic_method_3d, periodic_time_estimate_3d)
 from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, cut_contact, domain_objects, periodic_feature_type,
                        periodic_mesh_axes, spec_window, validation_conditions)
@@ -156,7 +156,7 @@ _SETTINGS = (
                '(Leite et al. 2004: anhysteretic and irreversible magnetisation as vectors, a full symmetric 3 x 3 '
                'tangent from 5 path integrations, about 3 times the work per point and path, so ~15 times on a '
                'Newton pass): the rotational hysteresis loss of rotating fields. Both '
-               'agree for fields along one axis.',
+               "agree for fields along one axis. The periodic_steady_state study needs 'component'.",
           tip='How the hysteresis model treats fields that change direction; vector for rotating fields.'),
     TRANSIENT_DISPLACEMENT_PARAM,   # (definition_transient: its help states both types' rules)
 )
@@ -1301,15 +1301,14 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
             context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, uncalibrated)',
             host_lu_bytes(dofs, dimensions=3), dofs, entries, value_bytes=COMPLEX128_BYTES, symmetric=True))
     saturating = _saturates(context)
-    nonlinear = (elements * painted_fraction(mesh, possible_material_names(context.spec, _nonlinear_material))
-                 if saturating else 0.0)
+    nonlinear, laws = _periodic_law_counts(mesh, context, order)
     conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
     bordered = bordered_conductor_rows(context.physics_spec)
     tied = bool(_enabled(context.physics_spec, PERIODIC_FEATURE))
     circuit = periodic_circuit_counts(context, _port_counts(context.physics_spec)[0])
     working, nonlinear_items = periodic_memory_items_3d(
         counts, dofs, entries, elements, nonlinear, _periodic_tangent_points(order), _LOCAL_DOFS[order], voltage_coils,
-        bool(_enabled(context.physics_spec, 'harmonic_analysis')), bordered, tied, circuit)
+        bool(_enabled(context.physics_spec, 'harmonic_analysis')), bordered, tied, circuit, laws)
     conductor_items = ()
     if conductors:   # phi0, g, c per conductor, the couplings once more as a block and restricted, the gradient matrix
         conductor_items = (('solid-conductor potentials and couplings (host)',
@@ -1328,7 +1327,7 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
         {'assembled': [label for label, _ in built_items], 'conductors': [label for label, _ in conductor_items],
          'factor': [label for label, _ in factor_items] + cudss.pop('factor'), 'solve': cudss.pop('solve'),
          'working': [label for label, _ in working], 'nonlinear': [label for label, _ in nonlinear_items],
-         'fields': [label for label, _ in fields]}, conductors, bordered, tied, circuit)
+         'fields': [label for label, _ in fields]}, conductors, bordered, tied, circuit, laws)
     return MemoryEstimate.from_items(fields, methods=(method,), **cudss,
                                      host_items=factor_items + built_items + conductor_items + working
                                      + nonlinear_items)
@@ -1339,13 +1338,29 @@ def _periodic_tangent_points(order) -> int:
     return 1 if order == 1 else _RULE_POINTS[order]
 
 
+def _periodic_law_counts(mesh, context, order) -> tuple:
+    """(nonlinear elements, PeriodicLawCounts of the hysteretic ones and the nonlinear magnets) of a
+    periodic_steady_state study."""
+    def count(chosen) -> float:
+        return float(mesh.n_elements) * painted_fraction(mesh, possible_material_names(context.spec, chosen))
+
+    def magnet(properties) -> bool:
+        return properties.get(MAGNET_PARAMS[0].name) not in (None, 0, 0.0)
+
+    if not _saturates(context):
+        return 0.0, PeriodicLawCounts()
+    hysteretic = count(_sets_ja) if _hysteretic(context) else 0.0
+    magnets = count(magnet) if _magnets(context) else 0.0
+    return (count(lambda properties: _nonlinear_material(properties) or magnet(properties)),
+            PeriodicLawCounts(hysteretic, _JA_ROWS[order] * hysteretic, _RULE_POINTS[order] * magnets))
+
+
 def _periodic_time_estimate(settings_values, mesh, context):
     """_time_estimate of a periodic_steady_state study: definition_periodic3d.periodic_time_estimate_3d."""
     order = element_order(settings_values)
     elements, points, local = float(mesh.n_elements), _RULE_POINTS[order], _LOCAL_DOFS[order]
     unknowns = float(free_unknowns(mesh, settings_values, context))
-    nonlinear = (elements * painted_fraction(mesh, possible_material_names(context.spec, _nonlinear_material))
-                 if _saturates(context) else 0.0)
+    nonlinear, laws = _periodic_law_counts(mesh, context, order)
     law_bytes = ((_PRODUCT_BYTES * (9 * local + 9) + _FIELD_BYTES_PER_POINT + _LAW_BYTES_PER_POINT) * points
                  + _FIELD_BYTES_PER_ELEMENT)
     step_bytes = ((_STEP_BYTES_PER_POINT + 18.0 * local * FLOAT64_BYTES) * elements * points
@@ -1358,7 +1373,7 @@ def _periodic_time_estimate(settings_values, mesh, context):
                                      voltage_coils, step_bytes,
                                      len(_enabled(context.physics_spec, 'solid_conductor')),
                                      bool(_enabled(context.physics_spec, PERIODIC_FEATURE)),
-                                     periodic_circuit_counts(context, circuit_ports))
+                                     periodic_circuit_counts(context, circuit_ports), laws)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -1737,8 +1752,9 @@ _SCALARS_HELP = (
     'displacement term is in numerical_dissipation, the Lorentz totals stay on the conduction current); '
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window (unfolded; 0 before the first); '
     + MACHINE_SCALARS_HELP + '. In a periodic_steady_state study: eddy_loss the period-mean loss [W], energy the '
-    'period-mean stored energy, eddy_energy and input_energy per period [J], energy_balance_error = input_energy - '
-    'eddy_energy (harmonic truncation and aliasing), numerical_dissipation and hysteresis_energy 0; coil and '
+    'period-mean stored energy, eddy_energy, hysteresis_energy (the closed loops\' loss) and input_energy per period '
+    '[J], energy_balance_error = input_energy - eddy_energy - hysteresis_energy (the Newton residual, harmonic '
+    'truncation and aliasing), numerical_dissipation 0; coil and '
     'conductor values and Lorentz totals those of the shown sample.')
 _PHYSICS_DESCRIPTION = (
     '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
@@ -1760,8 +1776,9 @@ _PHYSICS_DESCRIPTION = (
     'time_step); applied '
     'tangential H(t) on outer faces; uniform external fields B(t) held on the insulation faces. B-H loops at points; '
     'a harmonic analysis over whole periods with a periodic steady-state stop. The periodic_steady_state study finds '
-    'the periodic state directly by harmonic balance: linear and saturating materials, eddy currents, linear '
-    'remanence, coils and solid conductors of every drive (current, voltage, external circuit with or without diodes, '
+    'the periodic state directly by harmonic balance: linear and saturating materials, closed Jiles-Atherton loops '
+    '(hysteresis_model component), eddy currents, linear and nonlinear magnets, coils and '
+    'solid conductors of every drive (current, voltage, external circuit with or without diodes, '
     'switches and transistors), applied and external fields, symmetry planes, '
     'periodic / antiperiodic conditions (the study text lists what it refuses). Setting displacement_current: eps0 '
     'eps_dc d2A/dt2 joins the eddy term where sigma_dc > 0 (lossy dielectric conductors; the rate dA/dt a state of '

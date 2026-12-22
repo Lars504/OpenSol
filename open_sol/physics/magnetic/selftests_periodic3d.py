@@ -1,7 +1,8 @@
 """Self-tests of the periodic_steady_state study of magnetic_fields_transient_3d (harmonic balance, periodic_fem3d.py):
 a linear conducting core in a resistive coil, driven by a current and by a voltage, against the impedance and the loss
 of magnetic_fields_ac_3d on the same mesh; a saturating layer in a uniform sine field, whose H and B(H) are known at
-every time, and the same layer conducting (energy balance); a solid conductor with terminals on mirror planes, both
+every time, and the same layer conducting (energy balance); Jiles-Atherton layers and a nonlinear magnet in a uniform
+field against their scalar laws; a solid conductor with terminals on mirror planes, both
 drives with a dc part, against magnetic_fields_ac_3d and its dc resistance; that conductor and a half coil in external
 circuits, linear and switched, against the conductor's own impedances and the loop voltages; a scripted antiperiodic
 sector (saturating, quadratic elements, a current-driven bar) against its full box. Specs built fresh; registered by
@@ -11,15 +12,19 @@ import math
 
 import numpy as np
 
+from ...core.constants import MU0
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, last_value
 from ...model.spec import DerivedValueSpec, FeatureSpec, GeometrySpec, MaterialSpec, StudySpec
 from .selftests_ac_fem3d import (_POWER_VALUE, BUS_CURRENT, BUS_FREQUENCY, BUS_SIGMA, BUS_SIZE, BUS_VOLTAGE,
                                  COARSE_COIL_CELL, MAGNETIC_AC_3D_TYPE_NAME, _coil_spec, bus_spec, complex_result,
                                  result_impedance)
+from .selftests_3d import _box
 from .selftests_periodic import _phasors
 from .selftests_transient3d import (_QUIET_GAUGE, _SAT_FIELD, _SAT_FREQUENCY, _SAT_PERMEABILITY, _SAT_POLARIZATION,
-                                    TRANSIENT_3D_TYPE_NAME, _derived, _saturation_flux, _saturation_spec, _scalar_value)
+                                    _SLAB_RANGE, TRANSIENT_3D_TYPE_NAME, _derived, _saturation_flux, _saturation_spec,
+                                    _scalar_value, _slab_features, _spec)
+from .selftests_transient3d_hysteresis import _JA, _JA_CELL, _JA_FREQUENCY, _JA_GAUGE, _JA_SIZE
 
 _MAGNETIC = 'magnetic'
 _NEWTON = 1e-10
@@ -136,6 +141,156 @@ def _check_saturating(results_by_name):
     eddy = _derived(conducting, _EDDY_VALUE)
     checks.add_error('conducting_balance', abs(_derived(conducting, _INPUT_VALUE) - eddy) / eddy, _BALANCE_TOLERANCE)
     return checks.result(peak=peak)
+
+
+# ---- magnetic_periodic_3d_hysteresis ----
+# Non-conducting layers in H_x = offset + amplitude sin(2 pi f t): H_x is the applied field in every layer (tangential
+# continuity), so each layer's B follows from its scalar law driven by H. 'symmetric': a Jiles-Atherton layer alone
+# (rule points, odd orders only); 'biased': its accommodated minor loop (one law point per element) beside a nonlinear
+# magnet against the field, driven past its knee
+_LOOP_CASES = {'symmetric': ('quadratic', 0.0, 1000.0), 'biased': ('linear', 500.0, 400.0)}   # order, offset, A/m
+_LOOP_ORDERS = 5               # orders of B compared
+_LOOP_SPLIT = 4e-3             # m: the magnet above this height of the biased case's slab
+_LOOP_MAGNET = {'remanence': 0.5, 'mu_dc': 1.05, 'coercivity': 1200.0, 'width': 500.0}   # T, 1, A/m, A/m
+_REFERENCE_STEPS, _REFERENCE_CYCLES = 2000, 12   # midpoint increments of H per period, periods from the virgin state
+_REFERENCE_CLOSURE = 1e-4      # the last cycle's change of B / amplitude of B
+_LOOP_TOLERANCE = 5e-3         # truncation of B at _HIGHEST (kinks at the turning points), polygon area (0.2 %)
+# H against the drive and the magnet's B: the gauge currents beside a layer (~4e-3 A/m per tesla in the time steps'
+# case at the same _JA_GAUGE, 4e-6 of H here) with a margin of 10; float32 tables
+_DRIVE_TOLERANCE = 5e-5
+_LOOP_BALANCE = 1e-6           # |energy_balance_error| / hysteresis_energy: the Newton residual
+_DENSITY_TOLERANCE = 1e-5      # the w_hyst field's integral against hysteresis_energy (float32 field)
+_HYSTERESIS_VALUE, _BALANCE_VALUE, _DENSITY_VALUE = 'W_hysteresis', 'balance_error', 'W_density'
+
+
+def _loop_spec(case, initial=0.0, **settings):
+    order, offset, amplitude = _LOOP_CASES[case]
+    magnet = case == 'biased'
+    features = _slab_features('sine', _JA_FREQUENCY, 'B_x')
+    features[2].params.update({'H_x': amplitude, 'offset': offset / amplitude})
+    features += [FeatureSpec('loop', 'bh_loop', ['centre_point'], {'axis': 'x'}),
+                 FeatureSpec('harmonics', 'harmonic_analysis', [],
+                             {'period': 0.0, 'n_harmonics': _LOOP_ORDERS, 'field': 'B_x'})]
+    top = _LOOP_SPLIT if magnet else _SLAB_RANGE[1]
+    geometry = [_box('slab', (0.0, 0.0, _SLAB_RANGE[0]), (_JA_SIZE[0], _JA_SIZE[1], top)),
+                GeometrySpec('centre_point', 'point', {'x': 0.93e-3, 'y': 1.1e-3, 'z': 3.3e-3})]
+    properties = dict(_JA)
+    if initial:
+        properties['ja_initial_m_x'] = initial
+    materials = [MaterialSpec('steel', properties=properties, selection=['slab'])]
+    if magnet:
+        features.append(FeatureSpec('magnet_B', 'probe', ['magnet_point'], {'component': 'B_x'}))
+        geometry += [_box('magnet', (0.0, 0.0, top), (_JA_SIZE[0], _JA_SIZE[1], _SLAB_RANGE[1])),
+                     GeometrySpec('magnet_point', 'point', {'x': 0.93e-3, 'y': 1.1e-3, 'z': 5.3e-3})]
+        materials.append(MaterialSpec('ferrite', selection=['magnet'], properties={
+            'mu_dc': _LOOP_MAGNET['mu_dc'], 'remanence_x': -_LOOP_MAGNET['remanence'],
+            'magnet_coercivity': _LOOP_MAGNET['coercivity'], 'magnet_knee_width': _LOOP_MAGNET['width']}))
+    spec = _spec(f'3D periodic steady state: Jiles-Atherton layer in a uniform field ({case} loop)', _JA_SIZE, features,
+                 _JA_CELL, materials, geometry,
+                 {'discretization': order, 'gauge_regularization': _JA_GAUGE, **settings}, 1.0 / _JA_FREQUENCY,
+                 derived_values=[_scalar_value(_HYSTERESIS_VALUE, 'hysteresis_energy'),
+                                 _scalar_value(_BALANCE_VALUE, 'energy_balance_error'),
+                                 DerivedValueSpec(_DENSITY_VALUE, f'{_MAGNETIC}_w_hyst', ['slab'], 'integral')])
+    spec.study = _study(_HIGHEST)
+    return spec
+
+
+def _loop_reference(offset, amplitude) -> tuple:
+    """(B [T] at the _REFERENCE_STEPS instants of the last period, its loop area [J/m^3], the change of B over that
+    period): the scalar law dMirr / dHe = max(+-(Man - Mirr), 0) / k, M = (1 - c) Mirr + c Man, He = H + alpha M, by
+    explicit midpoint increments of H from the virgin state (no code of the solver)."""
+    ms, a, k, c, alpha = _JA.values()
+
+    def slopes(effective, irreversible, sign):
+        """d(He, Mirr) / dH and Man."""
+        x = effective / a
+        if abs(x) < 1e-3:
+            value, slope = x / 3.0, 1.0 / 3.0
+        else:
+            value, slope = 1.0 / math.tanh(x) - 1.0 / x, 1.0 / x ** 2 - 1.0 / math.sinh(x) ** 2
+        pinned = max((ms * value - irreversible) * sign, 0.0) / k
+        gain = 1.0 / (1.0 - alpha * ((1.0 - c) * pinned + c * ms * slope / a))
+        return gain, pinned * gain, ms * value
+
+    def flux(field, effective):   # He = H + alpha M
+        return MU0 * (field + (effective - field) / alpha)
+
+    steps = range(_REFERENCE_STEPS + 1)
+    period = [offset + amplitude * math.sin(2.0 * math.pi * n / _REFERENCE_STEPS) for n in steps]
+    effective = irreversible = 0.0
+    for cycle in range(-1, _REFERENCE_CYCLES):
+        drive = [offset * n / _REFERENCE_STEPS for n in steps] if cycle < 0 else period   # to the mean, the periods
+        fluxes, area = [flux(drive[0], effective)], 0.0
+        for low, high in zip(drive, drive[1:]):
+            step, sign = high - low, 1.0 if high >= low else -1.0
+            rates = slopes(effective, irreversible, sign)
+            rates = slopes(effective + 0.5 * step * rates[0], irreversible + 0.5 * step * rates[1], sign)
+            effective, irreversible = effective + step * rates[0], irreversible + step * rates[1]
+            fluxes.append(flux(high, effective))
+            area += 0.5 * (low + high) * (fluxes[-1] - fluxes[-2])
+    return np.asarray(fluxes[:-1]), area, abs(fluxes[-1] - fluxes[0])
+
+
+def _series_phasors(values, highest) -> np.ndarray:
+    """Cosine-convention phasors of orders 0..highest of one period's equidistant samples."""
+    out = 2.0 * np.fft.rfft(values)[:highest + 1] / values.size
+    out[0] *= 0.5
+    return out
+
+
+def _magnet_flux(offset, amplitude) -> tuple:
+    """(B_0, B_1) of the magnet (easy axis -x): the recoil line through its lowest field -(offset + amplitude). J_a and
+    H_k in closed form of J_a tanh(H_k / H_w) = B_r, J_a tanh((H_k - H_ci) / H_w) = mu0 (mu_dc - 1) H_ci."""
+    remanence, permeability, coercivity, width = _LOOP_MAGNET.values()
+    ratio = MU0 * (permeability - 1.0) * coercivity / remanence
+    span = math.tanh(coercivity / width)   # t = tanh((H_k - H_ci) / H_w): span t^2 + (1 - ratio) t - ratio span = 0
+    root = 2.0 * ratio * span / (1.0 - ratio + math.sqrt((1.0 - ratio) ** 2 + 4.0 * ratio * span ** 2))
+    knee = coercivity + width * math.atanh(root)
+    kept = remanence / math.tanh(knee / width) * math.tanh((knee - offset - amplitude) / width)
+    return MU0 * permeability * offset - kept, -1j * MU0 * permeability * amplitude
+
+
+def _check_loops(results_by_name):
+    """Per case: the harmonics of H in the layer those of the drive, those of B and the loop area against the scalar
+    law, hysteresis_energy = area x volume = the integral of w_hyst, the energy balance; biased: the magnet's B on its
+    recoil line. What validation refuses."""
+    from ...model.schema import get_registry
+    from ...model.validate import validate
+    checks = SubChecks()
+    for case, (_, offset, amplitude) in _LOOP_CASES.items():
+        results = results_by_name[case]
+        reference, area, change = _loop_reference(offset, amplitude)
+        checks.add_error(f'{case}_reference_closes', change / (0.5 * float(np.ptp(reference))), _REFERENCE_CLOSURE)
+        loop = results.result(_MAGNETIC, 'loop')
+        drive = np.zeros(_HIGHEST + 1, dtype=np.complex128)
+        drive[:2] = offset, -1j * amplitude
+        applied = _series_phasors(np.asarray(loop['x'], dtype=np.float64)[:-1], _HIGHEST)
+        checks.add_error(f'{case}_uniform_field', float(np.abs(applied - drive).max()) / amplitude, _DRIVE_TOLERANCE)
+        measured, expected = _phasors(results, 'centre_B'), _series_phasors(reference, _LOOP_ORDERS)
+        for order in range(_LOOP_ORDERS + 1):
+            error = (abs(measured[order] - expected[order]) if order
+                     else abs(abs(measured[0]) - abs(expected[0])))   # the table's order 0 is |mean|
+            checks.add_error(f'{case}_B_order_{order}', error / abs(expected[1]), _LOOP_TOLERANCE,
+                             measured=abs(measured[order]), expected=abs(expected[order]))
+        checks.add_relative(f'{case}_loop_area', float(loop['loop_energy_density']), area, _LOOP_TOLERANCE)
+        height = (_LOOP_SPLIT if case == 'biased' else _SLAB_RANGE[1]) - _SLAB_RANGE[0]
+        energy = _derived(results, _HYSTERESIS_VALUE)
+        checks.add_relative(f'{case}_hysteresis_energy', energy, area * _JA_SIZE[0] * _JA_SIZE[1] * height,
+                            _LOOP_TOLERANCE)
+        checks.add_relative(f'{case}_loss_density', _derived(results, _DENSITY_VALUE), energy, _DENSITY_TOLERANCE)
+        checks.add_error(f'{case}_energy_balance', abs(_derived(results, _BALANCE_VALUE)) / abs(energy), _LOOP_BALANCE)
+    measured = _phasors(results_by_name['biased'], 'magnet_B')
+    mean, fundamental = _magnet_flux(*_LOOP_CASES['biased'][1:])
+    for name, error in (('mean', abs(measured[0]) - abs(mean)), ('fundamental', measured[1] - fundamental),
+                        ('order_2', measured[2])):
+        checks.add_error(f'magnet_{name}', abs(error) / _LOOP_MAGNET['remanence'], _DRIVE_TOLERANCE)
+    registry = get_registry()
+    for name, spec, text in (
+            ('vector_model', _loop_spec('biased', hysteresis_model='vector'), "hysteresis_model 'vector'"),
+            ('initial_magnetisation', _loop_spec('biased', initial=1e5), 'forgotten its start state')):
+        errors = [issue.message for issue in validate(spec, registry) if issue.level == 'error']
+        checks.add(f'{name}_refused', any(text in message for message in errors), errors=errors)
+    return checks.result(magnet_mean=mean)
 
 
 # ---- magnetic_periodic_3d_solid_conductor ----
@@ -460,6 +615,20 @@ PERIODIC_3D_CASES = (
                      f'({_BALANCE_TOLERANCE:g}: aliasing). Tolerances uncalibrated.'),
         specs=lambda: {'insulating': _saturating_spec(False), 'conducting': _saturating_spec(True)},
         check=_check_saturating),
+    SelfTestCase(
+        name='magnetic_periodic_3d_hysteresis',
+        label='Periodic steady state 3D: Jiles-Atherton loops and a nonlinear magnet in a uniform field',
+        description=('periodic_steady_state (orders to '
+                     f'{_HIGHEST}) of non-conducting layers in a uniform H_x of {_JA_FREQUENCY:g} Hz on Kuhn cubes of '
+                     f'{_JA_CELL * 1e3:g} mm: a Jiles-Atherton layer ({_JA}) at 1000 sin A/m (quadratic elements, odd '
+                     'orders) and at 500 + 400 sin A/m (linear elements) beside a magnet against the field, driven '
+                     'past its knee. H_x is the applied field in every layer '
+                     f'({_DRIVE_TOLERANCE:g}: gauge), so B, the loop area and hysteresis_energy are those of the '
+                     f'scalar law, integrated here on its own ({_LOOP_TOLERANCE:g}: truncation), and the magnet lies '
+                     f'on the recoil line through its lowest field ({_DRIVE_TOLERANCE:g}); the energy balance '
+                     f'({_LOOP_BALANCE:g}); the vector model and an initial magnetisation are refused. Tolerances '
+                     'uncalibrated.'),
+        specs=lambda: {case: _loop_spec(case) for case in _LOOP_CASES}, check=_check_loops),
     SelfTestCase(
         name='magnetic_periodic_3d_solid_conductor',
         label='Periodic steady state 3D: solid conductor with terminals against magnetic_fields_ac_3d',

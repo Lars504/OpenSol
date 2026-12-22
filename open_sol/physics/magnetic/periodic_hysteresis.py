@@ -1,5 +1,6 @@
-"""Closed Jiles-Atherton loops of periodic flux-density waveforms for the harmonic balance (periodic_fem): H(t) of the
-steady cycle at the time samples of one period, its derivative with respect to the whole waveform and its loss.
+"""Closed Jiles-Atherton loops of periodic flux-density waveforms for the harmonic balance (periodic_fem, two
+components; periodic_fem3d, three): H(t) of the steady cycle at the time samples of one period, its derivative with
+respect to the whole waveform and its loss.
 
 Law: hysteresis.JilesAtherton (component-wise: every element and component is one row, a scalar law), written in the
 effective field x = He = H + alpha M with s = Mirr, beta = 1 - alpha and Man(x) = Ms L(x / a):
@@ -156,7 +157,7 @@ def _root(residual, low, high, guess, tolerance, label) -> np.ndarray:
 @dataclass(frozen=True)
 class LoopSample:
     """Stands for the hysteresis model in solver_transient_fem._constitutive at one time sample: the closed loop's H
-    (h, 2) and slopes (h, 2) there, whatever B the caller evaluates (it is the sample's own)."""
+    (h, components) and slopes (h, components) there, whatever B the caller evaluates (it is the sample's own)."""
     field: np.ndarray
     slopes: np.ndarray
 
@@ -168,7 +169,8 @@ class LoopSample:
 class LoopCycle:
     """The closed loops of one waveform: per time sample n and row (n_time, rows) B / mu0 [A/m], x, s = Mirr, H and the
     derivative's coefficients (module header; before / after / keep: of the interval n -> n + 1, product: of keep over
-    0..n - 1), 1 - P per row and the rows that do not move."""
+    0..n - 1), 1 - P per row and the rows that do not move; components: field components per point (rows components x
+    point + component)."""
     induction: np.ndarray
     x: np.ndarray
     irreversible: np.ndarray
@@ -181,6 +183,7 @@ class LoopCycle:
     product: np.ndarray
     closure: np.ndarray
     still: np.ndarray
+    components: int = 2
 
     def memory_change(self, change) -> np.ndarray:
         """ds (n_time, rows) of a waveform change dB (n_time, rows) [T]."""
@@ -206,7 +209,8 @@ class LoopCycle:
         return sum(self.slope(n) for n in range(self.field.shape[0])) / self.field.shape[0]
 
     def sample(self, n) -> LoopSample:
-        return LoopSample(self.field[n].reshape(-1, 2), self.slope(n).reshape(-1, 2))
+        shape = (-1, self.components)
+        return LoopSample(self.field[n].reshape(shape), self.slope(n).reshape(shape))
 
     def areas(self) -> np.ndarray:
         """Loop areas (rows,) [J/m^3] of the polygons through the samples (trapezoid int H dB)."""
@@ -215,11 +219,12 @@ class LoopCycle:
 
 
 class PeriodicLoops:
-    """The closed loops of the elements of a hysteresis.JilesAtherton model (2 components: rows 2 e and 2 e + 1 of
-    element e); keeps the last solved cycle as the next start."""
+    """The closed loops of the elements (3D degree 2: rule points) of a hysteresis.JilesAtherton model of c components
+    (rows c e .. c e + c - 1 of element e); keeps the last solved cycle as the next start."""
 
     def __init__(self, model, label):
-        self.law = _Law(*(np.repeat(np.asarray(value)[:, 0], 2)
+        self.components = int(model.components)
+        self.law = _Law(*(np.repeat(np.asarray(value)[:, 0], self.components)
                           for value in (model.ms, model.a, model.k, model.c, model.alpha)))
         self.label = label
         self.marches = 0     # periods marched (each over the rows still open)
@@ -235,7 +240,8 @@ class PeriodicLoops:
         x, begin = self._predicted(induction)
         still = np.ptp(induction, axis=0) <= STILL_SWING * law.ms
         shape = induction.shape
-        cycle = LoopCycle(induction, x, *(np.empty(shape) for _ in range(8)), np.ones(shape[1]), still)
+        cycle = LoopCycle(induction, x, *(np.empty(shape) for _ in range(8)), np.ones(shape[1]), still,
+                          self.components)
         self._fill_still(cycle)
         rows = np.flatnonzero(~still)
         low, high = -law.ms, law.ms.copy()
@@ -393,4 +399,5 @@ class PeriodicLoops:
                 x[rows] = self._end_field(part, guess, cycle.irreversible[n, rows], induction[rows], guess)
                 memory[rows] = _advance(part, guess, x[rows], cycle.irreversible[n, rows])[0]
         magnetisation = (1.0 - law.c) * memory + law.c * law.anhysteretic(x)[0]
-        return LoopSample((x - law.alpha * magnetisation).reshape(-1, 2), cycle.slope(n).reshape(-1, 2))
+        shape = (-1, self.components)
+        return LoopSample((x - law.alpha * magnetisation).reshape(shape), cycle.slope(n).reshape(shape))

@@ -1101,10 +1101,17 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     def solve_periodic_steady_state(self, options):
         """PeriodicSteadyStateSolver (the periodic_steady_state study): the periodic steady state of the drives by
         harmonic balance (periodic_fem3d.PeriodicSteadyState3D; options: its keyword arguments,
-        periodic_fem.PERIODIC_OPTIONS) from rest; -> its PeriodicOutcome (one label per stored sample of the period).
-        ValueError for what it does not solve (periodic_scope3d)."""
+        periodic_fem.PERIODIC_OPTIONS) from rest, but nonlinear magnets keep the demagnetisation of earlier solves and
+        steps (reset_records makes them virgin) and leave with that of the solved cycle; -> its PeriodicOutcome (one
+        label per stored sample of the period). ValueError for what it does not solve (periodic_scope3d)."""
         from .periodic_fem3d import PeriodicSteadyState3D   # lazy: only the periodic study needs it
+        magnet = self._magnet
+        caps = None if magnet is None else magnet.cap
         self.reset_records()
+        if self._host_dirty:
+            self._build()
+        if magnet is not None and self._magnet is magnet:   # (a changed magnet element set starts virgin)
+            magnet.cap = caps
         self._steady_state = PeriodicSteadyState3D(self, **options)
         try:
             return self._steady_state.solve()

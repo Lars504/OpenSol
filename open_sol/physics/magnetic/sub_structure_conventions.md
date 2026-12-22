@@ -1116,7 +1116,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   driver attribute (`band`, `magnets`, ...) needs its off value in `PeriodicSteadyState3D._bind_drives`.
 - The solver attribute is `_steady_state` (`_periodic` is the periodic-tie data of `NedelecMagnetics3D`).
 - Refusals: the one table `periodic_scope3d.PERIODIC_3D_REFUSALS`, read by validation (`definition_periodic3d`) and by
-  the backstop (`_refuse`). An extension drops its entry there and in the study's description.
+  the backstop (`_refuse`). An extension drops its entry there and in the study's description. An entry on a material
+  property or setting that matters only beside another property names it in `beside` (the vector model and
+  ja_initial_m_* beside ja_ms).
 - Unknowns per order: free edge dofs (class roots beside periodic ties), the drive w of every current- or circuit-driven
   solid conductor (the driver's border, V_0 = w_0, V_k = j k omega0 w_k), then the driver's circuit rows: the
   voltage-driven coils' currents of the DRAWN winding (rows in V), then the external circuit's MNA unknowns or, with
@@ -1144,6 +1146,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   nor the loss.
 - Stored tangents are pulled back to the reference tetrahedron and weighted (`_pulled_tangent`; degree 1 one point per
   element); the preconditioner takes the physical period mean. Only the saturating elements' dofs pass the AFT.
+- Hysteresis and nonlinear magnets reach the time steps' own passes (`_nonlinear_terms`, `_points`, `_publish`) through
+  stand-ins for `solver._hysteresis` / `solver._magnet` that `_laws` puts in for one instant: `_LoopPoints` must keep
+  the interface of `HysteresisPoints3D` (begin, evaluate, accepted) and `_RecoilLaw` that of `MagnetLaw.evaluate`. Any
+  constitutive call beside ja_ms belongs inside `_laws(loop)`: the solver's own Jiles-Atherton state is at rest, never
+  the periodic one. Magnets need `_laws` only before their caps are committed; the results read the committed law.
+- Hysteretic elements keep no stored tangent: their Jacobian is `LoopCycle.field_change` on the law rows' sparse flux
+  map (`loop_flux`, on `curve_dofs`; rows law point x component), so `curve_index` / `curve_maps` / the pulled tangents
+  skip them (`point_rows`) while the preconditioner's means keep every element of a group. The magnets' map
+  `magnet_flux` has one row per rule point at either degree (the loops: per element at degree 1).
+- `solve_periodic_steady_state` keeps the magnet caps over its `reset_records`; the dc order is always kept beside
+  magnets (`_factorize` puts their caps' share in the dc matrix alone).
 - `select_sample` shows a sample through the time steps' `_publish(0.0)`: per-step accumulators there must stay
   proportional to dt.
 

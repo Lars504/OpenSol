@@ -10,16 +10,19 @@ from typing import Callable
 class Refusal:
     """One refused modelling choice. subject / instead: what it is and what to do instead (error text); built(solver) ->
     truthy when the built MagneticTransientFEMPhysics3D has it. On the spec it is any of the feature types `features`
-    (with `param` = (name, value) only features with that raw value), the material property `material` set to anything
-    but 0 / None, or the physics setting `setting` switched on. A device driven by an external circuit does not read its
-    waveform (definition_periodic3d skips it there)."""
+    (with `param` = (name, value) only features with that raw value), one of the material properties `materials` set to
+    anything but 0 / None, or the physics setting `setting` switched on (with `value` only at that value). `beside`: the
+    material property without which it has no effect (materials: of the same material; setting: of any). A device driven
+    by an external circuit does not read its waveform (definition_periodic3d skips it there)."""
     subject: str
     built: Callable
     instead: str = 'run the time-dependent study (a harmonic_analysis can stop it at the steady state)'
     features: tuple = ()
     param: tuple = ()
-    material: str = ''
+    materials: tuple = ()
     setting: str = ''
+    value: object = None
+    beside: str = ''
 
     def message(self, where='') -> str:
         return (f'{self.subject}{where} in a periodic steady-state study of the 3D transient magnetics is not '
@@ -27,11 +30,16 @@ class Refusal:
 
 
 PERIODIC_3D_REFUSALS = (
-    Refusal('Jiles-Atherton hysteresis (ja_ms)', lambda solver: solver._hysteresis is not None, material='ja_ms',
-            instead='use a saturating curve (saturation_polarization or bh_curve), or run the time-dependent study'),
-    Refusal('a nonlinear magnet (magnet_coercivity)', lambda solver: solver._magnet is not None,
-            material='magnet_coercivity',
-            instead='use a linear remanence (remanence_x / _y / _z), or run the time-dependent study'),
+    Refusal("hysteresis_model 'vector'",
+            lambda solver: solver._hysteresis is not None and solver._hysteresis.kind != 'component',
+            setting='hysteresis_model', value='vector', beside='ja_ms',
+            instead="the closed loops are those of the 'component' model (x, y and z separately): choose it, or run "
+                    'the time-dependent study with a harmonic_analysis (stop_at_steady_state)'),
+    Refusal('an initial Jiles-Atherton magnetisation (ja_initial_m_*)',
+            lambda solver: solver._hysteresis is not None and solver._ja_initial is not None,
+            materials=('ja_initial_m_x', 'ja_initial_m_y', 'ja_initial_m_z'), beside='ja_ms',
+            instead='the steady cycle has forgotten its start state: remove it (a magnet: a remanence, with '
+                    'magnet_coercivity where it demagnetises), or run the time-dependent study'),
     Refusal('a moving conductor', lambda solver: solver.moving, features=('moving_conductor',)),
     Refusal('a sliding interface', lambda solver: solver._sliding is not None, features=('sliding_interface',)),
     Refusal('an infinite-element layer', lambda solver: solver._infinite is not None, features=('infinite_elements',),
