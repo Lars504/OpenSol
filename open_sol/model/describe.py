@@ -889,8 +889,10 @@ _MATERIAL_NOTES = (
     '(em_fdtd_ez, em_fdfd_ez) see eps_zz (their eps_r array), the H_z types (em_fdtd_hz, em_fdfd_hz) eps_xx and '
     'eps_yy, em_modes all three.',
     'Library optical values (eps_r, sigma_e) are for 1.55 um; without dispersion poles the index is the same at '
-    'every wavelength. Thermal data use the model property names (cp = specific heat). sigma_dc / eps_dc are static '
-    'values for electric_currents / electrostatics, distinct from the optical sigma_e / eps_r.',
+    'every wavelength, so group index, ring free spectral range and broadband spectra miss the material dispersion: '
+    'use the library entries silicon_dispersive, silica_dispersive and silicon_nitride_dispersive (lossless poles) '
+    'or an nk_fit entry for them. Thermal data use the model property names (cp = specific heat). sigma_dc / eps_dc '
+    'are static values for electric_currents / electrostatics, distinct from the optical sigma_e / eps_r.',
     'Dispersion poles are dicts {"model": "drude" | "lorentz", ...} with the params below (EM only); for a Drude '
     'material that sets no permittivity property for an array (eps_r or that component) the first Drude eps_inf is '
     'the background permittivity of that array.',

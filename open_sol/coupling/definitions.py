@@ -292,6 +292,27 @@ def _validate_field_transfer(vctx, coupling_spec, values):
     return issues
 
 
+def dispersive_background_issues(vctx, path, transfer, remedy, names, lorentz_names=()):
+    """Warning per selected dispersive material with a non-zero value of `names` (with a Lorentz pole also of
+    `lorentz_names`): `transfer` (text) sees only its background permittivity, never the pole susceptibility; `remedy`
+    (text) says how far off that is and what to do."""
+    issues = []
+    for material, properties, poles in selected_material_data(vctx.spec):
+        if not poles:
+            continue
+        read = tuple(names)
+        if any(isinstance(pole, dict) and pole.get('model') == 'lorentz' for pole in poles):
+            read += tuple(lorentz_names)
+        found = [name for name in read
+                 if evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0)]
+        if found:
+            issues.append(Issue('warning', path,
+                                f"material '{material.name}' is dispersive and sets {', '.join(found)}: {transfer} "
+                                'only its background permittivity (n0 = sqrt of eps_r / eps_inf), never the pole '
+                                f'susceptibility, so its result is wrong there ({remedy})'))
+    return issues
+
+
 def _dispersive_thermo_optic_issues(vctx, slots, path):
     """Warning per selected dispersive material with a non-zero dndT of a written slot (or alpha, with a Lorentz
     pole): the transforms shift only the background permittivity, never the pole susceptibility."""

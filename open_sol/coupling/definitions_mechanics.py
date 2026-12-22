@@ -12,10 +12,11 @@ from ..physics.mechanics.optical_force import make_optical_force_transforms
 from ..physics.mechanics.solver import PLANE_STRESS
 from ..physics.mechanics.strain_optic import make_strain_optic_transform
 from .coupling_term import CouplingGroup, CouplingTerm
-from .definitions import tensor_mesh_issues
+from .definitions import dispersive_background_issues, tensor_mesh_issues
 from .index_terms import after_source_step, index_contributor, index_slots, target_type, writes_index_slots
 
 _FDFD_EZ_TYPE_NAME = 'em_fdfd_ez'        # source of the optical force (E_z phasor)
+_PHOTOELASTIC_NAMES = ('photoelastic_p11', 'photoelastic_p12')
 _CROSS_SECTION_EM_TYPE = 'em_modes'      # the EM type whose xy plane is a cross-section like the solid's
 
 
@@ -27,7 +28,8 @@ def _create_strain_optic(ctx, coupling_spec, values, every):
 
 
 def _validate_strain_optic(vctx, coupling_spec, values):
-    """Error without an index slot on the target; info for an in-plane (top-view) EM target and when nothing changes."""
+    """Error without an index slot on the target; info for an in-plane (top-view) EM target; warnings for dispersive
+    materials and when nothing changes."""
     path = ('coupling', coupling_spec.name)
     physics_type = target_type(vctx, coupling_spec)
     if physics_type is None:
@@ -55,8 +57,13 @@ def _validate_strain_optic(vctx, coupling_spec, values):
             photoelastic = True
             continue
         if material.selection and any(evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0)
-                                      for name in ('photoelastic_p11', 'photoelastic_p12')):
+                                      for name in _PHOTOELASTIC_NAMES):
             photoelastic = True
+    issues += dispersive_background_issues(
+        vctx, path, 'the strain-optic transfer changes',
+        'a photoelastic change too small by about (n(omega) / n0)^4, a deformation term by its square root: scale '
+        'photoelastic_p11 / _p12 by that ratio at the wavelength of interest',
+        _PHOTOELASTIC_NAMES, ('youngs_modulus',) if values['deformation'] else ())
     if values['deformation']:
         issues.append(Issue('info', path, 'deformation on: the stretch image n sqrt(1 + strain_xx + strain_yy) is exact '
                                           'for isotropic in-plane strain only; under uniaxial strain (e_xx != e_yy) '
@@ -117,9 +124,13 @@ def _create_optical_force(ctx, coupling_spec, values, every):
 
 
 def _validate_optical_force(vctx, coupling_spec, values):
-    """Error when the EM source runs on an element mesh (the force is computed on its tensor cell faces)."""
-    return tensor_mesh_issues(vctx, coupling_spec, 'source', 'the optical force is built from the eps_r jumps across '
-                                                            'tensor cell faces')
+    """Error when the EM source runs on an element mesh (the force is computed on its tensor cell faces); warning for
+    dispersive solids."""
+    issues = tensor_mesh_issues(vctx, coupling_spec, 'source', 'the optical force is built from the eps_r jumps across '
+                                                              'tensor cell faces')
+    return [*(issues or []), *dispersive_background_issues(
+        vctx, ('coupling', coupling_spec.name), 'the optical force counts', 'use a material without poles, with the '
+        'eps_r of the wavelength', ('youngs_modulus', 'c11'))]
 
 
 OPTICAL_FORCE_TYPE = CouplingType(

@@ -28,6 +28,18 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   independent reference index in `_INDEX_REFERENCES` there (catches transcription typos). Its `nk_table()` spans
   exactly the validity range, so nk_fit refuses a fit range outside it. Coefficients not checked against the primary
   source say so in the description (AlN, PMMA).
+- Dispersive entries (`dispersive.py`: `silicon_dispersive`, `silica_dispersive`, `silicon_nitride_dispersive`) stand
+  beside the plain ones, which keep their single 1.55 um index (existing models read it). Their poles are undamped
+  (Im eps exactly 0) and follow from the formula coefficients in closed form at import, never from a fit or typed
+  copies; the formula joins `DISPERSIVE_FORMULAS` (not `INDEX_FORMULAS`: eps_r is only the part under the poles) and
+  its `nk_table()` is the entry's table. `materials.selftests.check_dispersive_materials` (case
+  library_dispersive_materials) needs bounds and independent reference numbers for a new entry; its keys are the names
+  in `DISPERSIVE_FORMULAS`. Rules for the poles: eps_inf >= 1, every strength >= 0, no resonance in or next to the
+  transparent range (an undamped one rings in a broadband FDTD pulse), as few and as slow ultraviolet resonances as the
+  accuracy allows (they set the FDTD step limit), a term resonant far above the wavelengths as a Drude pole (as a
+  Lorentz pole its delta_eps enters the static index of the mesh checks).
+- Poles are isotropic, so a uniaxial material (lithium niobate, AlN, sapphire, ...) cannot get a dispersive entry:
+  n_o and n_e disperse differently. Its models set the index of their wavelength.
 - Absorbing table entries (`germanium`, `in53_ga47_as`): the optical dict is `NkTable.optical(REFERENCE_WAVELENGTH)`
   evaluated at import (eps_r = n^2 - k^2, sigma_e = 2 n k omega eps0, linear between rows), never a typed copy; a table
   holds the source's rows unchanged (rows known to be unphysical are left out, with the reason at the table).

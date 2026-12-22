@@ -9,7 +9,7 @@ from ..physics.semiconductor.couplings import (PLASMA_ELECTRON_COEFFICIENT, PLAS
 from ..physics.semiconductor.solver import DEFAULT_MAXIMUM_TEMPERATURE, LATTICE_TEMPERATURE_SLOT
 from .coupling_term import CouplingTerm
 from .definitions import (HEAT_SOURCE_SUM_TEXT, HEAT_TYPE_NAME, INDEX_SUM_TEXT, absorbed_power_reader_issues,
-                          source_steps_in_time, writes_heat_source)
+                          dispersive_background_issues, source_steps_in_time, writes_heat_source)
 from .index_terms import (after_source_step, index_contributor, index_slots, physics_and_type, target_type,
                           writes_index_slots)
 
@@ -126,11 +126,18 @@ def _validate_generation(vctx, coupling_spec, values):
 
 
 def _validate_plasma(vctx, coupling_spec, values):
-    """Error when the target type has no index slot (the writer rule is model.validate's, through `writes`)."""
+    """Error when the target type has no index slot (the writer rule is model.validate's, through `writes`); warnings
+    for dispersive semiconductors."""
+    path = ('coupling', coupling_spec.name)
     physics_type = target_type(vctx, coupling_spec)
-    if physics_type is None or index_slots(physics_type):
+    if physics_type is None:
         return []
-    return [Issue('error', ('coupling', coupling_spec.name),
+    if index_slots(physics_type):
+        return dispersive_background_issues(
+            vctx, path, 'the plasma-dispersion transfer shifts',
+            'an index change too small by about n(omega) / n0: scale electron_coefficient and hole_coefficient by '
+            'that ratio at the wavelength of interest', ('n_intrinsic',))
+    return [Issue('error', path,
                   f"target physics '{coupling_spec.target}' ({physics_type.name}) has no permittivity slot; its source "
                   f"slots: {', '.join(physics_type.source_slots) or 'none'}")]
 

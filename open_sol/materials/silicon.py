@@ -21,15 +21,18 @@ SILICON = Material(
                     # temperature_laws: Varshni gap (Thurmond, J. Electrochem. Soc. 122, 1133 (1975)), lattice-mobility
                     # exponents at low doping (Jacoboni et al., Solid-State Electron. 20, 77 (1977))
                     varshni_a=4.73e-4, varshni_b=636.0, mobility_n_exponent=2.4, mobility_p_exponent=2.2),
-    description='Crystalline silicon, n = 3.476 lossless (real silicon absorbs below ~1.1 um: an nk_fit entry on its '
-                'table gives dispersive, absorbing silicon; Green 2008, intrinsic, 300 K, 250-1450 nm, band-to-band '
-                'only). Intrinsic: no sigma_dc (set it for doped silicon, e.g. 1e4 S/m). k: the common engineering '
-                'value, below the ~148 W/(m K) of pure bulk silicon. Elastic data: an isotropic average (E 130 GPa '
-                'along <100>, 169 GPa along <110>). Drift-diffusion data: 300 K, lightly doped mobilities; the '
-                'temperature_laws exponents are those of light doping too (weaker above about 1e23 1/m^3).',
+    description='Crystalline silicon, n = 3.476 lossless, the same at every wavelength: silicon_dispersive holds the '
+                'dispersion of the transparent range (from 1.2 um: group index, spectra). Real silicon absorbs below '
+                '~1.1 um: an nk_fit entry on its table gives dispersive, absorbing silicon (Green 2008, intrinsic, '
+                '300 K, 250-1450 nm, band-to-band only). Intrinsic: no sigma_dc (set it for doped silicon, e.g. 1e4 '
+                'S/m). k: the common engineering value, below the ~148 W/(m K) of pure bulk silicon. Elastic data: an '
+                'isotropic average (E 130 GPa along <100>, 169 GPa along <110>). Drift-diffusion data: 300 K, lightly '
+                'doped mobilities; the temperature_laws exponents are those of light doping too (weaker above about '
+                '1e23 1/m^3).',
     summary='Crystalline silicon at 1550 nm: refractive index 3.476 at every wavelength and no loss; real silicon '
             'absorbs below about 1100 nm.\n\n'
-            'For absorbing, dispersive silicon (250 to 1450 nm) add a tabulated-data fit pole. Undoped: set an '
-            'electrical conductivity for doped silicon.',
+            "For group index, ring resonances and spectra above 1200 nm use 'silicon_dispersive'; for absorbing "
+            'silicon (250 to 1450 nm) add a tabulated-data fit pole. Undoped: set an electrical conductivity for '
+            'doped silicon.',
     nk_table=SILICON_GREEN_2008,
 )

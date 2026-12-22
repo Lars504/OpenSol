@@ -5,7 +5,8 @@ intermediates and complex Bessel functions of model.expressions (expressions_com
 the quantum package (quantum_*, run from quantum.selftests), of the circuit package (circuit_*, run from
 circuit.selftests and circuit.selftests_lle; sparameter_format and circuit_sparameter_network from
 circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run from thin_film.selftests), of
-the quantum wells (quantum_well_*, run from quantum_well.selftests), of the laser package (laser_*, run from
+the quantum wells (quantum_well_*, run from quantum_well.selftests), of the dispersive library materials
+(library_dispersive_materials, run from materials.selftests), of the laser package (laser_*, run from
 laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests and
 selftests_verilog_a) and of the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
 import copy
@@ -348,6 +349,17 @@ def _thin_film_check(name):
     """Case check running thin_film.selftests.<name> (the checks live in thin_film, which imports no model)."""
     def check(results_by_name):
         from ..thin_film import selftests
+        checks = SubChecks()
+        getattr(selftests, name)(checks.add)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _materials_check(name):
+    """Case check running materials.selftests.<name> (the checks live in materials, which imports no model)."""
+    def check(results_by_name):
+        from ..materials import selftests
         checks = SubChecks()
         getattr(selftests, name)(checks.add)
         return checks.result()
@@ -869,6 +881,22 @@ ANALYTIC_SELFTEST_CASES = (
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_thin_film_check('check_thin_film_incoherent'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='library_dispersive_materials',
+        label='Library materials: dispersion of silicon, silica and silicon nitride',
+        description='CPU checks of the entries silicon_dispersive, silica_dispersive and silicon_nitride_dispersive '
+                    '(no model run): the permittivity of the merged library data and its poles (complex_permittivity, '
+                    'as the frequency-domain solvers read it) against the published formula over 1.2-1.7 um (index to '
+                    '1e-6 for silica and nitride; silicon, one oscillator matched at 1.55 um, to 1.2e-3, to 1e-4 over '
+                    '1.45-1.7 um and to 1e-6 at 1.55 um) and at the ends of the '
+                    'range each description states; imaginary part exactly 0; background permittivity >= 1 and every '
+                    'pole value >= 0; index and group index against independent numbers: silicon 3.5167 / 3.4757 / '
+                    "3.4653 at 1.2 / 1.55 / 1.7 um (tabulated values of Li's formula at 293 K) and n_g 3.599, silica "
+                    'n_d 1.4585 (glass catalogues), n 1.4440 and n_g 1.4626 at 1.55 um, nitride 1.9963 and 2.0396 '
+                    '(formula evaluated by hand). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_materials_check('check_dispersive_materials'),
         max_wall_time=10.0),
     SelfTestCase(
         name='quantum_well_bands',

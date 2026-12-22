@@ -280,6 +280,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (`SlotSum.add` raises after).
 - Index slots = `index_reference.INDEX_SLOTS` (`<array>_update` of eps_r / eps_xx / eps_yy): a family-'em' type takes
   every index coupling (thermo-optic, Pockels, plasma dispersion, strain-optic, acousto-optic) through them.
+- They change the background permittivity only, never a pole: on a dispersive material whose background is small (the
+  `*_dispersive` library entries) the shift is several times too small, so every index coupling, and any coupling that
+  reads eps_r as the permittivity, warns in its validate callback (`definitions.dispersive_background_issues`).
 - Reference index n0 (`physics/em/index_reference.py`): transforms read it through `reference_index` /
   `in_plane_reference_indices` (raise when unrecorded), never compute their own: an 'index' SlotSum records it right
   before its first transfer (the array's only writer, so still unperturbed), heat records every component at prepare /

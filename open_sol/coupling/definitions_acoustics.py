@@ -5,7 +5,7 @@ from ..model.definition_helpers import selected_material_sets
 from ..model.schema import CouplingType, Issue
 from ..physics.acoustics.couplings import acousto_optic_shear_shift, make_acousto_optic_transform
 from .coupling_term import CouplingTerm
-from .definitions import INDEX_SUM_TEXT
+from .definitions import INDEX_SUM_TEXT, dispersive_background_issues
 from .index_terms import (after_source_step, has_off_diagonal_slot, index_contributor, index_slots, physics_and_type,
                           target_type, writes_index_and_off_diagonal_slots)
 
@@ -70,8 +70,8 @@ def crystal_off_diagonal_issues(vctx, path, kind, what, physics_type):
 
 
 def _validate_acousto_optic(vctx, coupling_spec, values):
-    """Error without an index slot on the target; warnings when no material is photoelastic or a crystal's dropped
-    off-diagonal part is not negligible; info on the model."""
+    """Error without an index slot on the target; warnings when no material is photoelastic, a photoelastic one is
+    dispersive or a crystal's dropped off-diagonal part is not negligible; info on the model."""
     path = ('coupling', coupling_spec.name)
     physics_type = target_type(vctx, coupling_spec)
     if physics_type is None:
@@ -84,6 +84,11 @@ def _validate_acousto_optic(vctx, coupling_spec, values):
         issues.append(Issue('warning', path, 'no selected material sets photoelastic_p11 / photoelastic_p12 (or the '
                                              'tensor entries): the coupling changes no index (library silica and '
                                              'silicon carry them, crystal entries set them)'))
+    issues += dispersive_background_issues(
+        vctx, path, 'the acousto-optic transfer shifts',
+        'a permittivity change too small by about (n(omega) / n0)^4: scale the photoelastic entries by that ratio at '
+        'the wavelength of interest',
+        _PHOTOELASTIC_NAMES)
     issues += crystal_off_diagonal_issues(vctx, path, 'photoelastic', 'photoelastic response', physics_type)
     shear_text = ('the shear strain also through the xy row into eps_xy (isotropic p66 = (p11 - p12) / 2 or the tensor '
                   'entries photoelastic_p61 / _p62 / _p66)' if has_off_diagonal_slot(physics_type) else

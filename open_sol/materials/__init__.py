@@ -1,6 +1,6 @@
 """Material library: REGISTRY of the library Materials, get, effective_material_data (library merge incl. tables and
-their opt-outs, 'crystal' entry, 'nk_fit' pole expansion), library_properties, fitted_library_poles and
-INDEX_FORMULAS (the formulas behind library optical values)."""
+their opt-outs, 'crystal' entry, 'nk_fit' pole expansion), library_properties, fitted_library_poles,
+INDEX_FORMULAS (the formulas behind library optical values) and DISPERSIVE_FORMULAS (behind the dispersive entries)."""
 import functools
 
 import numpy as np
@@ -12,6 +12,7 @@ from .aluminum import ALUMINUM
 from .silicon import SILICON
 from .silica import SILICA
 from .silicon_nitride import SILICON_NITRIDE
+from .dispersive import DISPERSIVE_FORMULAS, SILICA_DISPERSIVE, SILICON_DISPERSIVE, SILICON_NITRIDE_DISPERSIVE
 from .lithium_niobate import LITHIUM_NIOBATE_X_CUT, LITHIUM_NIOBATE_Z_CUT
 from .air import AIR
 from .water import WATER
@@ -62,7 +63,8 @@ from .index_formulas import REFERENCE_WAVELENGTH, IndexFormula
 
 
 REGISTRY = {
-    m.name: m for m in (GOLD, SILVER, ALUMINUM, SILICON, SILICA, SILICON_NITRIDE, LITHIUM_NIOBATE_Z_CUT,
+    m.name: m for m in (GOLD, SILVER, ALUMINUM, SILICON, SILICA, SILICON_NITRIDE, SILICON_DISPERSIVE,
+                        SILICA_DISPERSIVE, SILICON_NITRIDE_DISPERSIVE, LITHIUM_NIOBATE_Z_CUT,
                         LITHIUM_NIOBATE_X_CUT, AIR, WATER, HEAVY_WATER, WATER_532NM, WATER_MICROWAVE,
                         GST_225_AMORPHOUS, GST_225_CRYSTALLINE, CE_YIG, N_BK7, CALCIUM_FLUORIDE, BARIUM_FLUORIDE,
                         MAGNESIUM_FLUORIDE_Z_CUT, SAPPHIRE_Z_CUT, RUTILE_Z_CUT, ALUMINUM_NITRIDE_Z_CUT,
@@ -239,7 +241,8 @@ __all__ = [
     'CE_YIG', 'N_BK7', 'CALCIUM_FLUORIDE', 'BARIUM_FLUORIDE', 'MAGNESIUM_FLUORIDE_Z_CUT', 'SAPPHIRE_Z_CUT',
     'RUTILE_Z_CUT', 'ALUMINUM_NITRIDE_Z_CUT', 'GALLIUM_NITRIDE', 'GALLIUM_ARSENIDE', 'AL30_GA70_AS',
     'INDIUM_PHOSPHIDE', 'IN53_GA47_AS', 'INGAASP_GAP_1100NM', 'INGAASP_GAP_1300NM', 'GERMANIUM', 'GERMANIUM_4UM',
-    'PMMA', 'INDIUM_TIN_OXIDE', 'IndexFormula', 'INDEX_FORMULAS',
+    'PMMA', 'INDIUM_TIN_OXIDE', 'IndexFormula', 'INDEX_FORMULAS', 'DISPERSIVE_FORMULAS',
+    'SILICON_DISPERSIVE', 'SILICA_DISPERSIVE', 'SILICON_NITRIDE_DISPERSIVE',
     'ELECTRICAL_STEEL_M270_35A', 'ELECTRICAL_STEEL_M400_50A', 'ELECTRICAL_STEEL_M111_30P_RD', 'PURE_IRON',
     'STEEL_1010', 'MNZN_FERRITE', 'NIZN_FERRITE', 'COBALT_IRON_49', 'SOFT_MAGNETIC_COMPOSITE', 'COPPER',
     'ALUMINUM_1350', 'BRASS', 'STAINLESS_STEEL_304', 'SILICON_P_DOPED', 'SILICON_N_DOPED', 'NDFEB_N42', 'SMCO_2_17',
