@@ -17,8 +17,8 @@ _FREQUENCY = 1e3                       # Hz
 _DELTA = 2e-3                          # m: skin depth at _FREQUENCY
 _BALANCE = 1e-6                        # power_balance_error: direct solves
 # slab: Kuhn cells of a box, the applied field along x held on its z faces (normal to x: perfect magnetic conductor, the
-# current along y: insulation); its loss on this mesh: 1 - (h / delta)^2 / 9 of the interpolated current, ~0.4 %
-_SLAB_MU, _SLAB_THICKNESS, _SLAB_CELLS = 3.0, 6e-3, (2, 2, 16)
+# current along y: insulation); its field error: the cells through the slab and across it alike (2 across: 1.2 %)
+_SLAB_MU, _SLAB_THICKNESS, _SLAB_CELLS = 3.0, 6e-3, (6, 6, 16)
 _SLAB_WIDTH = 2e-3                     # m, x and y
 _SLAB_FLUX, _SLAB_PHASE = 0.01, 30.0   # T (B = mu0 H of the held field), deg
 _SLAB_FREQUENCIES = (1.0, 1.5)         # x _FREQUENCY: the second after set_frequency (a reused sweep)
@@ -44,13 +44,14 @@ _SAME_MESH = 1e-6                      # direct solves; the voltage: round-off x
 # a quarter turn about z (the ring above off the cuts, driven) and its full model
 _SECTORS = 4
 _CELL_COPIES = 3                       # y cells the totals of the row of plates count (x: selftests_h_ac)
-# the half ring and an air box inside one row of infinite elements, or inside a box of graded cells
+# the half ring and an air box inside two rows of infinite elements, or inside a box of graded cells
 _LAYER_WIDTH = 2.0                     # cubes
+_LAYER_LINES = (1.0, _LAYER_WIDTH)     # cubes beyond the ring's window: one row alone is 7 % off in L
 _BOX_LINES = (2.0, 5.0, 12.0)          # cubes beyond the modelled region: H_t = 0 there changes L by (1.5 / 13.5)^3
 _BOX_AIR = 1e3                         # Ohm m: the applied field drives eddy currents ~ size^5 / rho in the box's air
 _LAYER_FREQUENCY = 1e3                 # Hz
 _LAYER_AIR_TOLERANCE = 1e-4            # omega mu0 L^2 / rho_air = 3e-6 inside, the stretched outer cells more
-_LAYER_TOLERANCE = 5e-2                # one row of coarse elements for the whole exterior
+_LAYER_TOLERANCE = 5e-2                # two rows of coarse elements for the whole exterior
 _LAYER_IMPROVEMENT = 0.4               # its error of L / that of the box cut one cube from the ring (~20 %)
 
 
@@ -399,7 +400,7 @@ def _check_layer(_):
     checks.add('layer_reads_0', not flux[layer].any(), float(np.abs(flux[layer]).max()))
     checks.add_error('air_power_balance', air.scalars()['power_balance_error'], _BALANCE)
 
-    models = {'layer': {'outside': (_LAYER_WIDTH,), 'layer': True},
+    models = {'layer': {'outside': _LAYER_LINES, 'layer': True},
               'box': {'outside': _BOX_LINES, 'options': {'air_resistivity': _BOX_AIR}}, 'truncated': {}}
     drives = {'driven': {'current': _CURRENT, 'phase': _PHASE}, 'induced': {'flux': _RING_FLUX, 'drive': 'voltage'}}
     scalars = {(model, drive): _driven('ring', 'x_hi', _CIRCUIT_FREQUENCIES[0], **models[model],
@@ -470,9 +471,10 @@ H_AC_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_ac_3d_infinite_elements',
         label='Magnetic fields, H formulation (AC, 3D): infinite-element layer',
-        description=('CPU, scripted, one row of cartesian infinite elements. An air box in an applied field of three '
-                     f'phases holds that field inside the layer ({_LAYER_AIR_TOLERANCE:g}), 0 is reported in it. Half '
-                     'a ring of cubes at an odd plane inside the layer, driven by a current, and short-circuited in '
+        description=('CPU, scripted, cartesian infinite elements (air box one row, ring two). An air box in an '
+                     f'applied field of three phases holds that field inside the layer '
+                     f'({_LAYER_AIR_TOLERANCE:g}), 0 is reported in it. Half a ring of cubes at an odd plane inside '
+                     'the layer, driven by a current, and short-circuited in '
                      f'an applied field: power balance {_BALANCE:g}; inductance and induced current against the ring '
                      f'in an air box of graded cells {_BOX_LINES[-1]:g} cubes away ({_LAYER_TOLERANCE:g}), its '
                      f'inductance error at most {_LAYER_IMPROVEMENT:g} of that of the box without the layer. '

@@ -81,6 +81,7 @@ _ROUND_OFF = 1e-8                       # invariance / half vs full: one discret
 _FIELD_AMPLITUDE = 0.05                 # projection of the stator B on the closed form (linear elements, 32 cells)
 _FIELD_RESIDUAL = 0.25                  # relative L2 misfit of the stator B (B constant per element)
 _TORQUE_TOLERANCE = 0.1                 # x the torque amplitude: the face stress of constant-B elements
+_QUADRATIC_TORQUE_TOLERANCE = 0.15      # _QUADRATIC_RADII: 0.115; twice the radii 0.047, segments too 0.025
 _WORK_TOLERANCE = 0.1                   # tie work against the closed-form integral of the torque
 _BALANCE_TOLERANCE = 1e-7               # |energy_balance_error| / energy
 _STATIC_WORK = 1e-6                     # |mechanical_energy| / energy of the lone rotor (gauge energy share)
@@ -328,7 +329,7 @@ def _check_quadratic(_):
     amplitude = area * _HEIGHT * _REMANENCE / MU0 * bore   # T = -amplitude sin theta
     worst = max(abs(values['rotor_torque'] + amplitude * math.sin(theta)) / amplitude
                 for (_, values), theta in zip(records, angles))
-    checks.add_error('maxwell_torque', worst, _TORQUE_TOLERANCE)
+    checks.add_error('maxwell_torque', worst, _QUADRATIC_TORQUE_TOLERANCE)
     work = scalars['mechanical_energy'] - records[0][1]['mechanical_energy']
     expected = amplitude * (math.cos(angles[1]) - math.cos(angles[0]))   # int T dtheta
     checks.add_error('tie_work', abs(work - expected) / abs(expected), _WORK_TOLERANCE, work=work, expected=expected)
@@ -781,9 +782,9 @@ def _check_travel(_):
     params = {'motion': 'dynamic', 'initial_angle': _TR_START, **travel}
     feature = FeatureSpec('rotor', 'sliding_interface', [], params)
     checks.add('scalar_names', all(f'rotor_{name}' in scalars for name in sliding_scalar_suffixes(feature)))
-    checks.add('validation_sound', not travel_issues('', feature, params, False))
+    checks.add('validation_sound', not travel_issues((), feature, params, False))
     checks.add('validation_start_outside', [issue.level for issue in travel_issues(
-        '', feature, {**params, 'initial_angle': 67.5}, False)] == ['error'])
+        (), feature, {**params, 'initial_angle': 67.5}, False)] == ['error'])
 
     physics = _physics(mesh, _properties(mesh, ring=True), motion='dynamic', inertia=_TR_LIGHT,
                        travel={'lower_stop': _TR_HOLD, 'spring_preload': _TR_BIAS}, **setup)
@@ -1034,7 +1035,7 @@ TRANSIENT_3D_SLIDING_CASES = (
             f'turned to the lab equal one solve without a sliding interface, its magnet magnetised at the rotor angle '
             f'({_UNSPLIT_TOLERANCE:g} of max |B|: every edge and face dof tie, also where the turn permutes the '
             f'nodes); the Maxwell-stress torque per step and the tie work of step 2 against the closed form with the '
-            f'magnet\'s polygon area ({_TORQUE_TOLERANCE:g}, {_WORK_TOLERANCE:g}), the balance '
+            f'magnet\'s polygon area ({_QUADRATIC_TORQUE_TOLERANCE:g}, {_WORK_TOLERANCE:g}), the balance '
             f'({_BALANCE_TOLERANCE:g}); a 180 deg antiperiodic half model with randomly numbered nodes gives the same '
             f'B, energy, torque and tie work ({_UNSPLIT_TOLERANCE:g}; its gauge mass scaled to the full window\'s). '
             'Backward Euler, insulation on z, the outer cylinder an ideal iron boundary.'),

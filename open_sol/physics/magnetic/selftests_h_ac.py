@@ -23,11 +23,11 @@ _SLAB_TOLERANCE = 1e-2
 # wire of radius 2 skin depths: the square grid lines (x the radius), rings of them mapped to circles up to the wire and
 # back to squares at _WIRE_SQUARE; the last cell row is the infinite-element layer
 _WIRE_RADIUS, _WIRE_CELLS = 4e-3, 8
-_WIRE_OUTSIDE, _WIRE_SQUARE = (1.15, 1.35, 1.6, 1.95, 2.4, 3.0, 3.6), 3.0
+_WIRE_OUTSIDE, _WIRE_SQUARE = (1.15, 1.35, 1.6, 1.95, 2.4, 3.0, 3.8, 4.8, 6.0, 7.2), 3.0
 _WIRE_CURRENT, _WIRE_PHASE = 10.0, -40.0   # A, deg
 _WIRE_TOLERANCE = 2e-2                 # R: elements of 0.25 skin depths, an inscribed polygon
 _WIRE_FLUX = 0.01                      # T per component, the y component 90 deg behind: a rotating field
-_MOMENT_TOLERANCE = 4e-2               # the dipole field outside: elements of 0.15 to 0.6 radii, one layer row
+_MOMENT_TOLERANCE = 4e-2               # the dipole field outside: elements of 0.15 to 1.2 radii, one layer row
 # conductors in an external circuit: a square window of square cells (coarse: every reference is on the same mesh)
 _CIRCUIT_WINDOW, _CIRCUIT_CELLS = 10e-3, 10
 _CIRCUIT_SOURCE, _CIRCUIT_PHASE = 1e-2, 30.0   # V (peak), deg

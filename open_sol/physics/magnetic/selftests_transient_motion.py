@@ -1050,9 +1050,9 @@ def _check_band_travel(_):
     params = {'motion': 'dynamic', 'initial_position': 0.0, 'lower_stop': 1e-3, 'upper_stop': 2e-3, 'restitution': 0.0,
               'spring_stiffness': 0.0, 'spring_preload': 0.0}
     feature = FeatureSpec('band', 'linear_moving_band', [], params)
-    checks.add('validation_start_outside', [issue.level for issue in travel_issues('', feature, params, True)]
+    checks.add('validation_start_outside', [issue.level for issue in travel_issues((), feature, params, True)]
                == ['error'])
-    checks.add('validation_sound', not travel_issues('', feature, {**params, 'initial_position': 1e-3}, True))
+    checks.add('validation_sound', not travel_issues((), feature, {**params, 'initial_position': 1e-3}, True))
 
     stop = _LB_START + 0.4e-3
     physics = _linear_band_physics(

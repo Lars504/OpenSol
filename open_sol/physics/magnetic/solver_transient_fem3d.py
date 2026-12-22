@@ -2061,6 +2061,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         if (self._hysteresis is not None and np.array_equal(self._hysteresis.elements, elements)
                 and self._hysteresis.kind == self.hysteresis_model):
             return
+        if self._hysteresis is None and elements.size == 0:
+            return
         if self.n_steps:
             raise ValueError(f'{self._label()}: the set of Jiles-Atherton elements changed during a run')
         if elements.size == 0:

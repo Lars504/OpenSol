@@ -24,6 +24,7 @@ from ...solvers.arpack_shift_invert import LANCZOS_APPLICATIONS_PER_BASIS, arnol
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from ..mechanics.definition_beam import resonance_table_feature
+from ..mechanics.definition_common import modal_resonance_count
 from .coils_general3d import coil_path, coil_path_params
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, MAGNETIC_AC_3D_LINEAR_ROLE, NEDELEC_FACE_FEATURES,
@@ -473,14 +474,14 @@ def _voltage_driven_coils(context) -> int:
 
 def _mixings(context) -> int:
     """two_tone_mixing features this study solves (stationary only)."""
-    if context.study.type != STATIONARY_STUDY:
+    if context.spec.study.type != STATIONARY_STUDY:
         return 0
     return sum(feature.enabled and feature.type == 'two_tone_mixing' for feature in context.physics_spec.features)
 
 
 def _eigen_basis(unknowns, context) -> tuple:
-    """(modes, Lanczos vectors) of an eigenfrequency study."""
-    modes = int(context.count('eigenpairs', 1) or 1)
+    """(modes, Lanczos vectors) of an eigenfrequency study (from its settings: the memory estimate has no counts)."""
+    modes = modal_resonance_count(context)
     return modes, arnoldi_basis_size(modes, unknowns)
 
 
@@ -491,7 +492,7 @@ def _memory_estimate(settings_values, mesh, context):
     order = element_order(settings_values)
     unknowns = _unknowns(settings_values, mesh)
     entries = int(_ROW_ENTRIES[order] * unknowns)
-    eigen = context.study.type == EIGENFREQUENCY_STUDY
+    eigen = context.spec.study.type == EIGENFREQUENCY_STUDY
     factors = 2 if settings_values.get('blocked_impedance', True) and not eigen else 1
     columns = 0 if eigen else _voltage_driven_coils(context)   # every coil is open in the modes
     local = _LOCAL_DOFS[order]
@@ -529,8 +530,8 @@ def _time_estimate(settings_values, mesh, context):
     or of the eigen solve (one real factor); post-processing is not estimated."""
     order = element_order(settings_values)
     unknowns = float(_unknowns(settings_values, mesh))
-    eigen = context.study.type == EIGENFREQUENCY_STUDY
-    if context.study.type == FREQUENCY_RESPONSE_STUDY:
+    eigen = context.spec.study.type == EIGENFREQUENCY_STUDY
+    if context.spec.study.type == FREQUENCY_RESPONSE_STUDY:
         frequencies = float(context.count('harmonic_points', 1) or 1)
     else:
         frequencies = 1.0 if settings_values.get('frequency', 0.0) else 0.0

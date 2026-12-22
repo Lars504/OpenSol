@@ -617,6 +617,7 @@ class PeriodicSteadyState:
         self.magnet_force = self.magnet_flux.T.tocsr()
         self.magnet_axes = np.stack([axis[..., 0] ** 2, axis[..., 0] * axis[..., 1], axis[..., 1] ** 2], axis=-1)
         self.magnet_weights = solver._weights[positions].ravel()
+        self.magnet_curl_norm = solver._curl_mass_norm(positions)   # (x B / mu0: the round-off of their force)
 
     def _bind_hysteresis(self) -> None:
         """The Jiles-Atherton elements (solver._hysteretic: H constant per element, a function of the mean B): their
@@ -803,11 +804,12 @@ class PeriodicSteadyState:
         if self.curve:
             count, points = self.curve_weights.shape
             tangents = np.empty((n_time, count, points, 3))
-        magnet = caps = None
+        magnet, caps, magnet_scale = None, None, 0.0
         if self.magnets:
             law, rows = solver._magnet, self.magnet_rows
             flux = (self.magnet_flux @ A.T).T
             flux_samples = self.aft.samples(flux)
+            magnet_scale = float(np.abs(flux_samples).max()) / MU0 * self.magnet_curl_norm
             lowest, phasors = period_minimum(flux, self.orders, flux_samples)
             caps, share = law.cycle_caps(rows, lowest)
             reluctivity = np.empty((n_time, lowest.size))
@@ -886,7 +888,7 @@ class PeriodicSteadyState:
                                                               unknowns[:, self.n_fb:]))))
         return _State(unknowns, A, F, residual, self._norm(residual[:, :self.n_fb]), scale,
                       self._norm(residual[:, self.n_fb:]), circuit_scale, tangents, energies, magnet, period, linkage,
-                      loops, loop_scale)
+                      loops, loop_scale + magnet_scale)
 
     def _close_ports(self, state) -> _State:
         """The state with the circuit's ports closed on the present factors' impedance at the highest order: Z_inf set

@@ -873,6 +873,7 @@ _MAGNET_SLOW = 100.0                                  # step / (mu0 sigma width^
 _MAGNET_STEPS, _MAGNET_RAMP_STEPS, _MAGNET_RAMP_RUN = 2, 4, 8   # steps of the rest runs; of the ramp, of its run
 _MAGNET_TOLERANCE = 1e-7                              # relative B: two direct solves of one discrete field
 _MAGNET_RAMP_TOLERANCE = 1e-5                         # relative B: what 4 steps leave of the eddy field
+_MAGNET_RAMP_LOSS = 1e-7                              # x the energy at least (7.5e-7, as 1 / ramp time; balance ~2e-9)
 
 
 def _magnet_box(quarter):
@@ -947,7 +948,8 @@ def _check_magnets(_):
         energy = scalars['magnetic_energy']
         checks.add_error(f'{name}_energy_balance', abs(scalars['energy_balance_error']) / energy, _BALANCE_TOLERANCE)
         if name == 'ramped':
-            checks.add('ramped_loss', scalars['loss_energy'] > 1e-5 * energy, scalars['loss_energy'] / energy)
+            checks.add('ramped_loss', scalars['loss_energy'] > _MAGNET_RAMP_LOSS * energy,
+                       scalars['loss_energy'] / energy)
         else:   # the stored energy of the start is the only input
             checks.add_relative(f'{name}_input_energy', scalars['input_energy'], energy, _BALANCE_TOLERANCE)
             checks.add_error(f'{name}_loss', abs(scalars['loss_energy']) / energy, _BALANCE_TOLERANCE)
