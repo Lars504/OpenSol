@@ -1,6 +1,6 @@
 """Iron (core) loss post-processing of the magnetic types: Steinmetz, iGSE and Bertotti loss densities from the local
-flux density, for the time-harmonic types (magnetic_fields_ac, magnetic_fields_ac_3d: the peak of the polarisation
-ellipse of the B phasor at the frequency) and the transient types (magnetic_fields_transient: the in-plane B(t)
+flux density, for the time-harmonic types (magnetic_fields_ac, magnetic_fields_ac_3d: the polarisation ellipse of the
+B phasor at the frequency) and the transient types (magnetic_fields_transient: the in-plane B(t)
 waveform per element, magnetic_fields_transient_3d: the 3D one, over consecutive windows of a given period). Numpy
 only (no cupy, no scipy); the feature vocabulary is in definition_core_loss.py.
 
@@ -9,10 +9,20 @@ Loss models (f [Hz], B_peak [T], k_h / k_c / k_e [W/m^3] the densities at 1 Hz a
     igse        p = k_i |dB/dt|^alpha dB_pp^(beta - alpha) averaged over the period, k_i = k_h / ((2 pi)^alpha
                 m(alpha) 2^(beta - alpha)), m(p) = <|cos|^p> = Gamma((p + 1) / 2) / (sqrt(pi) Gamma(p / 2 + 1))
                 (Venkatachalam et al., IEEE COMPEL 2002): equals steinmetz on a sine
-    bertotti    hysteresis (igse; steinmetz on a phasor) + classical k_c <(dB/dt)^2> / (2 pi^2) + excess
+    bertotti    hysteresis (igse) + classical k_c <(dB/dt)^2> / (2 pi^2) + excess
                 k_e <|dB/dt|^1.5> / ((2 pi)^1.5 m(1.5)): on a sine k_h f^alpha B^beta + k_c f^2 B^2 + k_e f^1.5 B^1.5
-On a phasor (sinusoidal B) igse is steinmetz; in the time domain steinmetz takes f = 1 / (window length, the period)
-and B_peak = dB_pp / 2 (the waveform shape ignored) while igse and bertotti integrate the waveform."""
+In the time domain steinmetz takes f = 1 / (window length, the period) and B_peak = dB_pp / 2 (the waveform shape
+ignored) while igse and bertotti integrate the waveform, |dB/dt| the length of the vector rate.
+
+A phasor vector traces a planar ellipse, semi-axes a >= b (2 or 3 components), B(t) = a u cos wt + b v sin wt with u, v
+orthonormal: dB_pp = 2 a, and <|dB/dt|^p> = w^p <(a^2 sin^2 wt + b^2 cos^2 wt)^(p/2)>, so the same formulas give
+    steinmetz   k_h f^alpha a^beta (the major axis only)
+    igse        k_h f^alpha a^beta g(b / a, alpha), also the bertotti hysteresis
+    classical   k_c f^2 (a^2 + b^2) = k_c f^2 sum |B_i|^2
+    excess      k_e f^1.5 a^1.5 g(b / a, 1.5)
+g(r, p) = 2F1(-p/2, 1/2; 1; 1 - r^2) / m(p) (`ellipse_factor`): 1 for an alternating field, 1 / m(p) for a circular one.
+Not modelled in either domain: the drop of the rotational hysteresis loss near saturation (the hysteresis term keeps
+growing as B^beta); the vector Jiles-Atherton model of the transient types has it."""
 import math
 from dataclasses import dataclass, field
 
@@ -21,6 +31,7 @@ import numpy as np
 CORE_LOSS_MODELS = ('steinmetz', 'igse', 'bertotti')
 CORE_LOSS_COMPONENTS = ('hysteresis', 'classical', 'excess')
 EXCESS_POWER = 1.5
+_ELLIPSE_TERMS = 16   # series terms of ellipse_factor
 # directions of the projections whose peak-to-peak spans w(d) give the trajectory diameter dB_pp = max_d w(d) of an
 # in-plane B(t), refined by a parabola through the largest span and its two neighbours (w has period 180 deg): exact
 # for B along a multiple of 180 / _DIRECTIONS deg, ~3e-5 relative otherwise for a straight trajectory (w = L |cos|)
@@ -30,7 +41,8 @@ _DIRECTIONS = 16
 # _AZIMUTH_DIRECTIONS (even: the pole's two perpendicular meridians); row j = 0 is +z for every k, stored once. The
 # diameter adds the parabolic vertex corrections along the peak's meridian and its latitude (at the pole along the
 # meridians phi_k and phi_k + 90 deg): exact for B along a grid direction (the axes, multiples of 22.5 deg in the
-# coordinate planes), ~1e-4 .. 1e-3 relative otherwise for a straight trajectory (w = L |cos|)
+# coordinate planes), ~1e-4 .. 1e-3 relative otherwise for a straight trajectory (w = L |cos|); larger for an elliptic
+# one between the grid directions (the mixed meridian-latitude curvature of w is left out)
 _POLAR_DIRECTIONS = 8
 _AZIMUTH_DIRECTIONS = 8
 _WINDOW_SLACK = 1e-9    # relative: a window closes at the first step whose accumulated time reaches (1 - slack) period
@@ -47,9 +59,49 @@ def mean_abs_cos_power(power) -> float:
 def peak_flux_density(components) -> np.ndarray:
     """Major semi-axis of the polarisation ellipse of a phasor vector (complex component arrays, exp(+j omega t) peak
     amplitudes): max_t |Re(B exp(j omega t))| = sqrt((sum |B_i|^2 + |sum B_i^2|) / 2)."""
-    squares = sum(np.abs(component) ** 2 for component in components)
-    products = np.abs(sum(component * component for component in components))
+    squares, products = _ellipse_sums(components)
     return np.sqrt(np.maximum(0.5 * (squares + products), 0.0))
+
+
+def _ellipse_sums(components) -> tuple:
+    """(sum |B_i|^2, |sum B_i^2|) = (a^2 + b^2, a^2 - b^2) of a phasor vector, a >= b its ellipse's semi-axes."""
+    return (sum(np.abs(component) ** 2 for component in components),
+            np.abs(sum(component * component for component in components)))
+
+
+def _ellipse_series(power) -> list:
+    """The _ELLIPSE_TERMS + 1 coefficients of h^n in ellipse_factor for one power: binom(p/2, n)^2 / m(p), the last one
+    the whole remaining tail (their sum is 2^p, Gauss' value at h = 1)."""
+    mean = mean_abs_cos_power(power)
+    coefficients, binomial = [], 1.0
+    for n in range(_ELLIPSE_TERMS):
+        coefficients.append(binomial * binomial / mean)
+        binomial *= (0.5 * power - n) / (n + 1.0)
+    return [*coefficients, 2.0 ** power - sum(coefficients)]
+
+
+def ellipse_factor(ratio, power) -> np.ndarray:
+    """g = <|dB/dt|^p> of an elliptic B(t) over that of the alternating field of the same major axis, ratio = b / a in
+    [0, 1] of shape (n,) or (n, points), power p > 0 a scalar or per item (n,).
+
+    With a^2 cos^2 + b^2 sin^2 = |(a + b) / 2 + (a - b) / 2 exp(2 j wt)|^2 the mean is ((a + b) / 2)^p sum_n
+    binom(p/2, n)^2 h^n, h = ((a - b) / (a + b))^2: a power series with fast falling coefficients (~n^-(p + 2)), so one
+    Horner pass serves every point and any alpha, where hyp2f1 per point costs far more and a phase average converges
+    slowly for b << a. The tail is lumped into the last term: exact at b = 0 and b = a, for every b when p is an even
+    integer up to 2 _ELLIPSE_TERMS, else at most ~1e-4 high (p < 1), 2e-5 (p = 1), 3e-6 (p = 1.5), far below the
+    spread of loss data."""
+    ratio = np.asarray(ratio, dtype=np.float64)
+    power = np.atleast_1d(np.asarray(power, dtype=np.float64))
+    expand = (slice(None),) + (None,) * (ratio.ndim - 1)
+    distinct, index = np.unique(power, return_inverse=True)   # few: one alpha per region
+    table = np.array([_ellipse_series(float(p)) for p in distinct])
+    h = ((1.0 - ratio) / (1.0 + ratio)) ** 2
+    total = table[index, _ELLIPSE_TERMS][expand] * h
+    for n in range(_ELLIPSE_TERMS - 1, 0, -1):
+        total += table[index, n][expand]
+        total *= h
+    total += table[index, 0][expand]
+    return (0.5 * (1.0 + ratio)) ** power[expand] * total
 
 
 @dataclass(frozen=True)
@@ -153,17 +205,27 @@ class CoreLossSet:
                 'bertotti': table(lambda p: float(p.model == 'bertotti'), 0.0),
                 'steinmetz': table(lambda p: float(p.model == 'steinmetz'), 0.0)}
 
-    def harmonic_densities(self, parameters, peak, frequency) -> tuple:
-        """(hysteresis, classical, excess) [W/m^3] of sinusoidal B of amplitude peak [T] (shape (n,) or (n, points),
-        parameters of parameter_arrays for the n items) at frequency [Hz]: steinmetz and igse agree on a sine."""
-        peak = np.asarray(peak, dtype=np.float64)
+    def harmonic_densities(self, parameters, components, frequency) -> tuple:
+        """(hysteresis, classical, excess) [W/m^3] of the B phasor components (2 or 3 complex arrays of shape (n,) or
+        (n, points), peak amplitudes [T]; parameters of parameter_arrays for the n items) at frequency [Hz]: the
+        time-domain formulas on the polarisation ellipse (module docstring)."""
+        squares, products = _ellipse_sums(components)
+        peak = np.sqrt(np.maximum(0.5 * (squares + products), 0.0))
+        # b / a, 0 without a field; round-off leaves up to ~1e-8 on an alternating field, harmless: ellipse_factor is
+        # flat at 0, and the classical term reads a^2 + b^2 itself
+        ratio = np.sqrt(np.maximum(0.5 * (squares - products), 0.0)) / np.where(peak > 0.0, peak, 1.0)
         expand = (slice(None),) + (None,) * (peak.ndim - 1)
-        alpha, beta = parameters['alpha'][expand], parameters['beta'][expand]
+        alpha, beta = parameters['alpha'], parameters['beta'][expand]
         f = float(frequency)
-        hysteresis = parameters['k_h'][expand] * f ** alpha * peak ** beta
-        bertotti = parameters['bertotti'][expand]
-        classical = bertotti * parameters['k_c'][expand] * f ** 2 * peak ** 2
-        excess = bertotti * parameters['k_e'][expand] * f ** EXCESS_POWER * peak ** EXCESS_POWER
+        hysteresis = parameters['k_h'][expand] * f ** alpha[expand] * peak ** beta
+        waveform = (parameters['steinmetz'] == 0.0) & (parameters['k_h'] > 0.0)
+        if waveform.any():
+            hysteresis *= np.where(waveform[expand], ellipse_factor(ratio, alpha), 1.0)
+        classical = (parameters['bertotti'] * parameters['k_c'])[expand] * f ** 2 * squares
+        k_e = parameters['bertotti'] * parameters['k_e']
+        excess = np.zeros(peak.shape)
+        if (k_e > 0.0).any():
+            excess = k_e[expand] * (f * peak) ** EXCESS_POWER * ellipse_factor(ratio, EXCESS_POWER)
         return hysteresis, classical, excess
 
     def set_totals(self, items, component_integrals, factor=1.0) -> None:

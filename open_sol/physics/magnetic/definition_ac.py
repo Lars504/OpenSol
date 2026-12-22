@@ -277,7 +277,7 @@ _PHYSICS_DESCRIPTION = (
     'complex host SuperLU factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries '
     'GMRES preconditioned with the old factor. A time-dependent study re-solves only when a material, a source or a '
     'held value changed. '
-    'Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local peak B, '
+    'Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local B ellipse, '
     'field q_core). Saturating materials (setting ac_nonlinearity): linear at mu_dc by default; effective_curve gives '
     'each one the effective permeability of its curve at the local peak |B| (fixed point; no harmonics); small_signal '
     '(triangles) linearises about the static field of a magnetostatics physics solved first in the same stationary '

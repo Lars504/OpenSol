@@ -1507,9 +1507,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             values['w_mag'][chunk] = energy_density / volume
             values['q_magnetic'][chunk] = magnetic_density / volume
             values['q_eddy'][chunk] = eddy_loss / volume
-            if core:   # densities nonlinear in |B|: per rule point, never from the element mean
-                peak = peak_flux_density((flux[..., 0], flux[..., 1], flux[..., 2]))
-                densities = core.harmonic_densities(core.parameter_arrays(chunk, padded=True), peak, self.frequency)
+            if core:   # densities nonlinear in B: per rule point, never from the element mean
+                densities = core.harmonic_densities(core.parameter_arrays(chunk, padded=True),
+                                                    (flux[..., 0], flux[..., 1], flux[..., 2]), self.frequency)
                 for row, density in enumerate(densities):
                     core_integrals[row, chunk] = np.einsum('mq,mq->m', density, weights)
                 values['q_core'][chunk] = core_integrals[:, chunk].sum(axis=0) / volume

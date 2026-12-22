@@ -1,7 +1,7 @@
-"""Self-tests of the core_loss feature: the loss formulas on their own (phasor peak of a rotating field, the time-domain
-window of a sampled sine in 2D and 3D directions against Steinmetz / iGSE / Bertotti), and uniform-B samples of
-magnetic_fields_ac (tensor and triangles), magnetic_fields_ac_3d and magnetic_fields_transient_3d (tetrahedra) whose
-<feature>_loss scalars must equal density x volume. Specs built fresh; registered by definition_ac
+"""Self-tests of the core_loss feature: the loss formulas on their own (the time-domain window of a sampled sine in 2D
+and 3D directions against Steinmetz / iGSE / Bertotti, circular and elliptic fields against the phasor formulas), and
+uniform-B samples of magnetic_fields_ac (tensor and triangles), magnetic_fields_ac_3d and magnetic_fields_transient_3d
+(tetrahedra) whose <feature>_loss scalars must equal density x volume. Specs built fresh; registered by definition_ac
 (CORE_LOSS_AC_CASES), definition_ac3d (CORE_LOSS_AC_3D_CASES) and definition_transient3d
 (CORE_LOSS_TRANSIENT_3D_CASES)."""
 import math
@@ -60,46 +60,102 @@ _FORMULA_ANGLE = 30.0         # deg, direction of the oblique linear sample (bet
 _FORMULA_DIRECTIONS_3D = {'oblique_3d': (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0),
                           'near_z': (0.1, 0.05, math.sqrt(1.0 - 0.1 ** 2 - 0.05 ** 2))}
 _FORMULA_TOLERANCE = 1e-3     # midpoint sampling of |cos|^p (~(pi / N)^2) and the refined diameter (~1e-4)
+# rotating fields: b / a and the orthonormal directions of the major and minor axis; the 3D major axis is a direction of
+# the half-sphere grid. Sampling them: the chords shorten |dB/dt|^p by p (pi / N)^2 / 6 ~ 2e-5, the mean over the smooth
+# |dB/dt|^p is exact to round-off, the refined diameter ~1e-4: _FORMULA_TOLERANCE holds
+_COS, _SIN, _DIAGONAL = math.cos(math.radians(_FORMULA_ANGLE)), math.sin(math.radians(_FORMULA_ANGLE)), math.sqrt(0.5)
+_FORMULA_ELLIPSES = {'circular': (1.0, (1.0, 0.0), (0.0, 1.0)), 'elliptic': (0.5, (_COS, _SIN), (-_SIN, _COS)),
+                     'elliptic_3d': (0.5, (0.5, 0.5, _DIAGONAL), (-_DIAGONAL, _DIAGONAL, 0.0))}
+_FACTOR_RATIOS = (0.0, 0.01, 0.1, 0.5, 1.0)   # b / a
+_FACTOR_POWERS = (1.0, 1.5, 2.5)
+_FACTOR_TOLERANCE = 1e-4      # the lumped series tail of core_loss.ellipse_factor (~2e-5 at power 1, b / a ~ 0.01)
+
+
+def _formula_window(samples):
+    """(closed, TimeDomainCoreLoss, its CoreLossSet) of one window of one period of B = samples (steps + 1, components),
+    the first the start: one item per loss model, unit weights."""
+    import numpy as np
+
+    from .core_loss import CoreLossParameters, CoreLossSet, TimeDomainCoreLoss
+    count, steps = len(_MODELS), len(samples) - 1
+    period = 1.0 / _FORMULA_FREQUENCY
+    core = CoreLossSet(count, 'core_loss_formulas')
+    for index, model in enumerate(_MODELS):
+        core.add(model, np.arange(count) == index, CoreLossParameters(model, period=period, **_COEFFICIENTS))
+    windows = TimeDomainCoreLoss(core, np.arange(count), components=samples.shape[1])
+    previous = np.tile(samples[0], (count, 1))
+    windows.reset(previous)
+    closed = False
+    for sample in samples[1:]:
+        flux = np.tile(sample, (count, 1))
+        closed = windows.accept(flux, previous, period / steps, np.ones(count))
+        previous = flux
+    return closed, windows, core
+
+
+def _check_rotating_formulas(checks):
+    """ellipse_factor against 2F1; each _FORMULA_ELLIPSES field of major axis _FORMULA_PEAK through harmonic_densities
+    (1e-12: classical k_c f^2 (a^2 + b^2), steinmetz on the major axis, for the circular one also the igse and excess
+    terms 1 / <|cos|^p> times the alternating ones) and its time samples through TimeDomainCoreLoss against it."""
+    import numpy as np
+    from scipy.special import hyp2f1
+
+    from .core_loss import ellipse_factor, mean_abs_cos_power
+    ratios = np.array(_FACTOR_RATIOS)
+    factors = ellipse_factor(np.tile(ratios, (len(_FACTOR_POWERS), 1)), np.array(_FACTOR_POWERS))
+    for power, row in zip(_FACTOR_POWERS, factors):
+        for ratio, value in zip(ratios, row):
+            expected = hyp2f1(-0.5 * power, 0.5, 1.0, 1.0 - ratio ** 2) / mean_abs_cos_power(power)
+            checks.add_relative(f'factor_{power:g}_{ratio:g}', value, expected, _FACTOR_TOLERANCE)
+    c, f, a = _COEFFICIENTS, _FORMULA_FREQUENCY, _FORMULA_PEAK
+    alternating = _density('steinmetz', f, a)
+    phase = 2.0 * math.pi * np.arange(_FORMULA_STEPS + 1) / _FORMULA_STEPS
+    for label, (ratio, major, minor) in _FORMULA_ELLIPSES.items():
+        major, minor = a * np.array(major), a * ratio * np.array(minor)
+        closed, windows, core = _formula_window(np.outer(np.cos(phase), major) + np.outer(np.sin(phase), minor))
+        checks.add(f'{label}_window_closed', closed)
+        phasor = np.tile(major - 1j * minor, (len(_MODELS), 1))   # Re(B exp(j wt)) = major cos wt + minor sin wt
+        hysteresis, classical, excess = core.harmonic_densities(windows.parameters, tuple(phasor.T), f)
+        steinmetz, igse, bertotti = range(len(_MODELS))
+        checks.add_relative(f'{label}_phasor_steinmetz', hysteresis[steinmetz], alternating, 1e-12)
+        checks.add_relative(f'{label}_phasor_classical', classical[bertotti],
+                            c['k_c'] * f ** 2 * a ** 2 * (1.0 + ratio ** 2), 1e-12)
+        if ratio == 1.0:
+            checks.add_relative(f'{label}_phasor_igse', hysteresis[igse],
+                                alternating / mean_abs_cos_power(c['alpha']), 1e-12)
+            checks.add_relative(f'{label}_phasor_excess', excess[bertotti],
+                                c['k_e'] * (f * a) ** _EXCESS / mean_abs_cos_power(_EXCESS), 1e-12)
+        for index, model in enumerate(_MODELS):
+            for key, row, values in zip(('hysteresis', 'classical', 'excess'), windows.densities,
+                                        (hysteresis, classical, excess)):
+                if model == 'bertotti' or key == 'hysteresis':
+                    checks.add_relative(f'{label}_{model}_{key}', row[index], values[index], _FORMULA_TOLERANCE)
 
 
 def _check_formulas(results_by_name):
     """Phasor peak of a circular and an oblique linear phasor; a sampled sine along x and along _FORMULA_ANGLE (2
     components) and along _FORMULA_DIRECTIONS_3D (3 components) through TimeDomainCoreLoss (one window of one period,
-    three regions steinmetz / igse / bertotti) against the closed form."""
+    three regions steinmetz / igse / bertotti) against the closed form; rotating fields (_check_rotating_formulas)."""
     import numpy as np
 
-    from .core_loss import CoreLossParameters, CoreLossSet, TimeDomainCoreLoss, peak_flux_density
+    from .core_loss import peak_flux_density
     checks = SubChecks()
     circular = peak_flux_density((np.array([0.5 + 0.0j]), np.array([-0.5j])))
     checks.add_relative('peak_circular', float(circular[0]), 0.5, 1e-12)
     oblique = peak_flux_density((np.array([0.3 + 0.3j]), np.array([0.4 + 0.4j])))
     checks.add_relative('peak_linear', float(oblique[0]), 0.5 * math.sqrt(2.0), 1e-12)
-    period = 1.0 / _FORMULA_FREQUENCY
-    dt = period / _FORMULA_STEPS
     expected = {model: _density(model, _FORMULA_FREQUENCY, _FORMULA_PEAK) for model in _MODELS}
-    angle = math.radians(_FORMULA_ANGLE)
-    directions = {'x': (1.0, 0.0), 'oblique': (math.cos(angle), math.sin(angle)), **_FORMULA_DIRECTIONS_3D}
+    directions = {'x': (1.0, 0.0), 'oblique': (_COS, _SIN), **_FORMULA_DIRECTIONS_3D}
+    sine = _FORMULA_PEAK * np.sin(2.0 * math.pi * np.arange(_FORMULA_STEPS + 1) / _FORMULA_STEPS)
     for label, unit in directions.items():
-        core = CoreLossSet(len(_MODELS), 'core_loss_formulas')
-        for index, model in enumerate(_MODELS):
-            mask = np.zeros(len(_MODELS), dtype=bool)
-            mask[index] = True
-            core.add(model, mask, CoreLossParameters(model, period=period, **_COEFFICIENTS))
-        direction = np.array(unit)
-        windows = TimeDomainCoreLoss(core, np.arange(len(_MODELS)), components=direction.size)
-        previous = np.zeros((len(_MODELS), direction.size))
-        closed = False
-        for step in range(1, _FORMULA_STEPS + 1):
-            value = _FORMULA_PEAK * math.sin(2.0 * math.pi * step / _FORMULA_STEPS)
-            flux = np.tile(value * direction, (len(_MODELS), 1))
-            closed = windows.accept(flux, previous, dt, np.ones(len(_MODELS)))
-            previous = flux
+        closed, windows, core = _formula_window(np.outer(sine, unit))
         checks.add(f'{label}_window_closed', closed)
         for index, model in enumerate(_MODELS):
             checks.add_relative(f'{label}_{model}', float(windows.total_density[index]), expected[model],
                                 _FORMULA_TOLERANCE)
             checks.add_relative(f'{label}_{model}_total', core.regions[index].loss, expected[model],
                                 _FORMULA_TOLERANCE)
+    _check_rotating_formulas(checks)
     return checks.result(expected=expected)
 
 
@@ -238,7 +294,12 @@ CORE_LOSS_AC_CASES = (
                      'corrections along a meridian and a latitude, and at the pole along two meridians), through the '
                      'time-domain window: steinmetz, iGSE and Bertotti densities and region '
                      'totals against k_h f^alpha B^beta (+ k_c f^2 B^2 + k_e f^1.5 B^1.5), tolerance '
-                     f'{_FORMULA_TOLERANCE:g} (the time-domain iGSE on a sine equals Steinmetz).'),
+                     f'{_FORMULA_TOLERANCE:g} (the time-domain iGSE on a sine equals Steinmetz). Rotating fields: the '
+                     'factor of an elliptic field against the hypergeometric function '
+                     f'({_FACTOR_TOLERANCE:g}); a circular field and ellipses of axis ratio 0.5 in 2D and 3D, the '
+                     'phasor densities against the closed forms (1e-12; circular: classical loss 2 times, excess loss '
+                     '1.80 times the alternating one) and the sampled window against the phasor densities, tolerance '
+                     f'{_FORMULA_TOLERANCE:g}.'),
         specs=no_runs, check=_check_formulas),
     SelfTestCase(
         name='magnetic_ac_core_loss',

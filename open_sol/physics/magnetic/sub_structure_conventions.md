@@ -765,9 +765,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   uncalibrated guesses; switching events / retakes stay not-estimated. Keep the item last (it reads the combined
   per-step ops).
 - Core loss (`core_loss.py` numpy model, `definition_core_loss.py` feature for all four types, field q_core, scalar
-  <feature>_loss, coupling magnetic_heat_core_loss): a post-process, no feedback on the field. Phasor types use the
-  ellipse major semi-axis of the B phasor (rotational loss not modelled) at quadrature points (triangles, tetrahedra)
-  or cell centres (tensor), totals x window_mirror_factor and rings; both transient types keep windows per element
+  <feature>_loss, coupling magnetic_heat_core_loss): a post-process, no feedback on the field. Phasor types put
+  the time-domain formulas on the polarisation ellipse of the B phasor (`harmonic_densities` takes the components, never
+  a peak: `ellipse_factor` for the <|dB/dt|^p> terms, sum |B_i|^2 for the classical one, the major axis only for
+  steinmetz) at quadrature points (triangles, tetrahedra) or cell centres (tensor), totals x window_mirror_factor and
+  rings; a change of a formula goes into both paths (`harmonic_densities`, `_close`), core_loss_formulas compares them
+  on elliptic fields. The drop of the rotational hysteresis loss near
+  saturation is in neither (vector Jiles-Atherton has it). `peak_flux_density` (major axis) is the effective curve's.
+  Both transient types keep windows per element
   (`TimeDomainCoreLoss(components=2 / 3)`, on the element-mean B; first windows start from B at rest): sums of
   |dB/dt|^p dt per step and projection extremes for dB_pp (2D: 16 in-plane directions, one parabola; 3D: the 57
   directions of a (theta, phi) half-sphere grid, parabolas along the peak's meridian and latitude, at the pole along
@@ -1883,8 +1888,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `selftests_core_loss.py` (registered by definition_ac, definition_ac3d and definition_transient3d) and
   `selftests_transient_motion.py` (definition_transient): air in a held external field gives an exactly uniform B, so
   the AC core-loss totals are checked against density x volume at round-off; the 3D transient twin holds B along a
-  grid direction of the 3D projections (its diameter exact; off-grid directions are checked in core_loss_formulas); the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in
-  0.25 T) so the magnet's image torque stays ~1e-3 of the field torque, and compare against the measured stiffness
+  grid direction of the 3D projections (its diameter exact; off-grid directions and rotating fields are checked in
+  core_loss_formulas); the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in 0.25 T) so the
+  magnet's image torque stays ~1e-3 of the field torque, and compare against the measured stiffness
   where the P1 band traces (~1e-2) would dominate. `magnetic_transient_condensed_band` steps one physics on a
   hand-built polar mesh twice (`_condense_bands` True / False). `magnetic_transient_sector_band` (hand-built quarter
   disc, cut nodes snapped onto x = 0 / y = 0) uses an ideal Halbach ring: free of field inside, so the closed gap form

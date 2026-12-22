@@ -999,7 +999,7 @@ _PHYSICS_DESCRIPTION = (
     'regularisation (setting gauge_regularization). Setting displacement_current: sigma_dc + j omega eps0 eps_dc where '
     'sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused). B, J '
     '(conduction plus displacement current), q_eddy, q_magnetic and w_mag are element means. Iron loss of '
-    'laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local peak B per rule point, '
+    'laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the B ellipse per rule point, '
     'field q_core). Outer faces default to magnetic insulation; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
     'faces are model mirror planes (totals, coils and conductors unfolded; parity sectors are refused), and so are '
     "other physics' mirror planes, with the parity of this physics' face kind there. One complex symmetric LDL^T per "

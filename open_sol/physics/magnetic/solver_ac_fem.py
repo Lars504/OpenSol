@@ -1005,15 +1005,15 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def _core_density(self, blocks, flux, active, count) -> np.ndarray:
         """Per element int q_core dV (per radian axisymmetric) of the core_loss regions from the quadrature-point B
-        phasors (densities nonlinear in |B|: integrated per point, never from the element mean), and their totals."""
+        phasors (densities nonlinear in B: integrated per point, never from the element mean), and their totals."""
         core = self._core_losses
         if not core:
             return np.zeros(count)
         parts = ([], [], [])
         for block, block_flux in zip(blocks, flux):
             elements = block.elements
-            peak = peak_flux_density((block_flux[..., 0], block_flux[..., 1]))
-            densities = core.harmonic_densities(core.parameter_arrays(elements, padded=True), peak, self.frequency)
+            densities = core.harmonic_densities(core.parameter_arrays(elements, padded=True),
+                                                (block_flux[..., 0], block_flux[..., 1]), self.frequency)
             for target, density in zip(parts, densities):
                 target.append(active[elements][:, None] * density)
         integrals = [element_integrals(blocks, part, count) for part in parts]

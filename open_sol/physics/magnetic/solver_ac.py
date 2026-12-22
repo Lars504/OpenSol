@@ -761,8 +761,8 @@ class MagneticACPhysics(MagneticPhysics):
         if not core:
             return q_core
         items = core.items
-        peak = peak_flux_density((B_x.reshape(-1)[items], B_y.reshape(-1)[items]))
-        parts = core.harmonic_densities(core.parameter_arrays(items), peak, self.frequency)
+        flux = (B_x.reshape(-1)[items], B_y.reshape(-1)[items])
+        parts = core.harmonic_densities(core.parameter_arrays(items), flux, self.frequency)
         volume = self._cell_volume().reshape(-1)[items]
         core.set_totals(items, [part * volume for part in parts], self.window_mirror_factor)
         q_core.reshape(-1)[items] = sum(parts)

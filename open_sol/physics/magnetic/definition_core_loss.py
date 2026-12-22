@@ -17,12 +17,15 @@ def _params(time_domain):
     params = [
         Param('model', 'choice', 'bertotti', label='Loss model', choices=CORE_LOSS_MODELS, choice_labels=_MODEL_LABELS,
               help="'steinmetz': p = k_h f^alpha B^beta; 'igse': the improved generalised Steinmetz equation k_i "
-                   '|dB/dt|^alpha dB_pp^(beta - alpha) averaged over the period (equal to steinmetz on a sine, so on a '
-                   "phasor the two agree); 'bertotti': the hysteresis term plus classical k_c f^2 B^2 and excess k_e "
-                   'f^1.5 B^1.5 (time domain: k_c <(dB/dt)^2> / (2 pi^2) and k_e <|dB/dt|^1.5> / 8.763, equal on a '
-                   'sine). B is the peak flux density (phasor: the major semi-axis of the rotating-field ellipse).',
+                   '|dB/dt|^alpha dB_pp^(beta - alpha) averaged over the period (equal to steinmetz on a sine along a '
+                   "fixed direction, larger where B rotates); 'bertotti': the igse hysteresis term plus classical "
+                   'k_c <|dB/dt|^2> / (2 pi^2) and excess k_e <|dB/dt|^1.5> / 8.763, on such a sine k_c f^2 B^2 and '
+                   'k_e f^1.5 B^1.5. B is the peak flux density, |dB/dt| the length of the vector rate, so igse and '
+                   'bertotti include rotating fields; steinmetz takes the peak only. The rotational hysteresis loss '
+                   'near saturation, which falls again in real iron, is overestimated.',
               tip='Which iron-loss formula to use. Bertotti splits the loss into hysteresis, classical eddy-current '
-                  'and excess parts; Steinmetz has the hysteresis-like term only.'),
+                  'and excess parts. Steinmetz has the hysteresis-like term only and ignores the extra loss of a '
+                  'rotating field.'),
         Param('k_h', 'float', 100.0, label='Hysteresis coefficient', unit='W/m^3', min=0.0,
               help='Loss density of the hysteresis (Steinmetz) term at 1 Hz and 1 T peak; electrical steel ~50-200 '
                    '(with alpha ~1, beta ~2), ferrites much lower at alpha ~1.3-1.6, beta ~2.5.',
@@ -110,9 +113,13 @@ def core_loss_feature(grids, time_domain, loss_unit, totals_text, three_d=False)
                'by a parabola: ~1e-4 relative), |dB/dt| per step. q_core holds the mean density of the latest closed '
                'window per element (0 before the first). Rotor elements of a moving band see B in the rotor frame.')
     else:
-        how = ('From the B phasor at each quadrature point (tensor cells: the cell B): B_peak the major semi-axis of '
-               'its polarisation ellipse (|B| for an alternating field, the rotating amplitude for a rotating one), f '
-               'the frequency. Recomputed after every solve.')
+        how = ('From the B phasor at each quadrature point (tensor cells: the cell B), f the frequency: the '
+               'time-domain formulas on its polarisation ellipse, semi-axes a >= b (b = 0: an alternating field, '
+               'b = a: a rotating one). steinmetz: B_peak = a only; igse and the bertotti hysteresis: that times '
+               'g(alpha); classical k_c f^2 (a^2 + b^2); excess k_e f^1.5 a^1.5 g(1.5), g(p) the mean of |dB/dt|^p '
+               'over that of the alternating field of amplitude a (1 at b = 0; at b = a: pi / 2 for p = 1, 1.80 for '
+               'p = 1.5, 2 for p = 2). Not modelled: the drop of the rotational hysteresis loss near saturation (the '
+               'vector Jiles-Atherton model of the transient types has it). Recomputed after every solve.')
     description = (
         'Iron (core) loss of the selected domains as a post-process (it does not change the field: no loss enters '
         "mu or sigma): Steinmetz, iGSE or Bertotti densities with the feature's coefficients (W/m^3 at 1 Hz and 1 T "
