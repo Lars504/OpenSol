@@ -1,10 +1,11 @@
-"""Electrostatic breakdown estimate ('breakdown_integral' feature of electrostatics): field lines of E traced from
-start points (core.field_lines; tensor windows, triangles, tetrahedra) and the Townsend ionisation integral
-K = int (alpha - eta)^+ ds along each (built-in air, a custom Townsend gas, or alpha / eta expressions of E and p),
-the streamer criterion K >= k_critical and, the field being linear in the applied voltages, the scale of those
-voltages at inception (K of the scaled field, root per line, no re-solve). Scalars <feature>_k_max /
-_inception_voltage / _margin (solver_hooks.ScalarFeature, merged by the Session), a table result per line with the
-traced polylines; evaluated on read from the latest solution, kept while the field is unchanged."""
+"""Breakdown estimate ('breakdown_integral' feature): the criterion on one field, shared with the AC and transient
+currents of breakdown_time.py (LineCriterion, line_start_args, the Params, validation, estimates), and the
+electrostatics feature: field lines of E traced from start points (core.field_lines; tensor windows, triangles,
+tetrahedra) and the Townsend ionisation integral K = int (alpha - eta)^+ ds along each (built-in air, a custom Townsend
+gas, or alpha / eta expressions of E and p), the streamer criterion K >= k_critical and, the field being linear in the
+applied voltages, the scale of those voltages at inception (K of the scaled field, root per line, no re-solve). Scalars
+<feature>_k_max / _inception_voltage / _margin (solver_hooks.ScalarFeature, merged by the Session), a table result per
+line with the traced polylines; evaluated on read from the latest solution, kept while the field is unchanged."""
 # Rules: Cartesian 2D (planar or axisymmetric (r, z): lines in the drawn plane) and 3D tetrahedra; refused on 1D models,
 # polar / spherical grids, azimuthal orders m != 0 and a moving mesh. The field is copied to the host once per
 # evaluation (gpu backend too); tensor lines stop in held cells (E = 0 there, left out of the interpolation),
@@ -114,10 +115,12 @@ class BreakdownReport:
         return [' / '.join(entry) for entry in names]
 
 
-class BreakdownIntegral:
-    """Runtime object of a breakdown_integral feature (solver_hooks.ScalarFeature): the start points (surface
-    candidates with their outward normals, or the segment points), the gas model and the trace settings; the report
-    of the latest field is kept by a digest of the host field."""
+class LineCriterion:
+    """The criterion on one field, whatever solver it comes from: the start points (surface candidates with their
+    outward normals, or the segment points), the gas model and the trace settings (arguments: line_start_args).
+    start_points picks where the lines start, traced_report follows them through a FieldSampler. K depends on |E|
+    along the lines only, and a surface start point is followed away from the body whatever the sign of E there: a
+    field and its negative give the same report."""
 
     def __init__(self, name, grid_kind, domain, candidates, normals, values, model, length_scale, stop):
         self.name = name
@@ -129,12 +132,66 @@ class BreakdownIntegral:
         self.model = model
         self.length_scale = float(length_scale)
         self.stop = stop               # element meshes: host bool per element where lines end (beside solids), or None
-        self._digest = None
-        self._report = None
 
     @property
     def label(self) -> str:
         return f"{BREAKDOWN_FEATURE} '{self.name}'"
+
+    def _solids_text(self) -> str:
+        """The materials without start points, for the error message."""
+        return f"with eps_dc > gas_permittivity_max = {float(self.values['gas_permittivity_max']):g}"
+
+    def start_points(self, magnitude, valid) -> tuple:
+        """(indices of the candidates the lines start at, the weakest field followed [V/m]) from |E| (m,) and the
+        validity (m,) at the candidates; ValueError when none lies in the gas in a nonzero field."""
+        values = self.values
+        usable = np.flatnonzero(valid & np.isfinite(magnitude) & (magnitude > 0.0))
+        if not usable.size:
+            where = 'on the surface of the selection' if self.normals is not None else 'on the start segment'
+            raise ValueError(f'{self.label}: no start point {where} lies in the gas in a nonzero field (inside the '
+                             f'window, outside held electrodes and outside materials {self._solids_text()}; on a '
+                             'coated electrode select the coating)')
+        floor = float(values['field_floor']) * float(magnitude[usable].max())
+        if self.normals is None:
+            return usable, floor
+        return usable[_choose(self.candidates[usable], magnitude[usable], int(values['n_lines']),
+                              values['seed_choice'])], floor
+
+    def traced_report(self, sampler, chosen, field, floor, reference_voltage):
+        """BreakdownReport of the lines from the candidates `chosen` through sampler; field (len(chosen), d): E there
+        (its sign against the outward normal: a surface line leaves the body)."""
+        values = self.values
+        seeds = self.candidates[chosen]
+        if self.normals is not None:
+            outward = np.einsum('nd,nd->n', field, self.normals[chosen])
+            directions = np.where(outward < 0.0, -1.0, 1.0)
+            path_of_line = np.arange(len(seeds))
+            traced = seeds
+        else:
+            traced = np.repeat(seeds, 2, axis=0)
+            directions = np.tile([1.0, -1.0], len(seeds))
+            path_of_line = np.repeat(np.arange(len(seeds)), 2)
+        lines = trace_field_lines(sampler, traced, directions, length_scale=self.length_scale,
+                                  max_steps=int(values['max_steps']), tolerance=float(values['tolerance']),
+                                  max_field_change=float(values['max_field_change']), field_floor=floor)
+        return self.line_report(lines, path_of_line, seeds, reference_voltage)
+
+    def line_report(self, lines, path_of_line, seeds, reference_voltage):
+        """BreakdownReport of traced FieldLines: K and the inception scale of every path."""
+        paths = IonizationPaths(lines, path_of_line, len(seeds))
+        k = paths.integrals(self.model)
+        scales = paths.inception_scales(self.model, float(self.values['k_critical']))
+        return BreakdownReport(lines, path_of_line, seeds, k, scales, reference_voltage)
+
+
+class BreakdownIntegral(LineCriterion):
+    """Runtime object of the electrostatics feature (solver_hooks.ScalarFeature): the report of the latest field is
+    kept by a digest of the host field."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._digest = None
+        self._report = None
 
     def _sampler(self, solver) -> tuple:
         """(FieldSampler of E on the host, stopped outside the gas; digest of the host field and that stop mask)."""
@@ -204,37 +261,10 @@ class BreakdownIntegral:
         return self._report
 
     def _evaluate(self, sampler, solver) -> BreakdownReport:
-        values = self.values
         reference_voltage = self._reference_voltage(solver)   # first: a zero crossing of the waveforms names itself
         field, valid = sampler(self.candidates)
-        magnitude = np.sqrt(np.einsum('nd,nd->n', field, field))
-        usable = np.flatnonzero(valid & np.isfinite(magnitude) & (magnitude > 0.0))
-        if not usable.size:
-            where = 'on the surface of the selection' if self.normals is not None else 'on the start segment'
-            raise ValueError(f'{self.label}: no start point {where} lies in the gas in a nonzero field (inside the '
-                             'window, outside held electrodes and outside materials with eps_dc > gas_permittivity_max '
-                             f"= {float(values['gas_permittivity_max']):g}; on a coated electrode select the coating)")
-        floor = float(values['field_floor']) * float(magnitude[usable].max())
-        count = int(values['n_lines'])
-        if self.normals is not None:
-            chosen = usable[_choose(self.candidates[usable], magnitude[usable], count, values['seed_choice'])]
-            seeds = self.candidates[chosen]
-            outward = np.einsum('nd,nd->n', field[chosen], self.normals[chosen])
-            directions = np.where(outward < 0.0, -1.0, 1.0)
-            path_of_line = np.arange(len(seeds))
-            traced = seeds
-        else:
-            seeds = self.candidates[usable]
-            traced = np.repeat(seeds, 2, axis=0)
-            directions = np.tile([1.0, -1.0], len(seeds))
-            path_of_line = np.repeat(np.arange(len(seeds)), 2)
-        lines = trace_field_lines(sampler, traced, directions, length_scale=self.length_scale,
-                                  max_steps=int(values['max_steps']), tolerance=float(values['tolerance']),
-                                  max_field_change=float(values['max_field_change']), field_floor=floor)
-        paths = IonizationPaths(lines, path_of_line, len(seeds))
-        k = paths.integrals(self.model)
-        scales = paths.inception_scales(self.model, float(values['k_critical']))
-        return BreakdownReport(lines, path_of_line, seeds, k, scales, reference_voltage)
+        chosen, floor = self.start_points(np.sqrt(np.einsum('nd,nd->n', field, field)), valid)
+        return self.traced_report(sampler, chosen, field[chosen], floor, reference_voltage)
 
     def feature_scalars(self, solver) -> dict:
         """{<feature>_k_max, _inception_voltage, _margin}; {} before the first solve."""
@@ -261,12 +291,11 @@ def _choose(points, magnitude, count, choice) -> np.ndarray:
     return np.array(chosen, dtype=np.int64)
 
 
-def _breakdown_result(session, solver, runtime, feature_spec, options):
-    """Table: one row per path (start point, K, inception scale and voltage, length, how its lines ended), plus k_max,
-    margin, inception_voltage, the paths where K is largest / inception comes first (k_max_line, inception_line,
-    0-based rows) and the traced lines: points (m, d) [m], field_abs (m,) [V/m], line_start (n + 1,) node offsets,
-    line_path (n,) row of each line."""
-    report = runtime.report(solver)
+def report_table(report, k_critical) -> dict:
+    """Table of a BreakdownReport: one row per path (start point, K, inception scale and voltage, length, how its
+    lines ended), plus k_max, margin, inception_voltage, the paths where K is largest / inception comes first
+    (k_max_line, inception_line, 0-based rows) and the traced lines: points (m, d) [m], field_abs (m,) [V/m],
+    line_start (n + 1,) node offsets, line_path (n,) row of each line."""
     dims = report.seeds.shape[1]
     axes = 'xyz'[:dims]
     lengths = report.path_lengths()
@@ -274,16 +303,25 @@ def _breakdown_result(session, solver, runtime, feature_spec, options):
     rows = [[index, *(float(value) for value in report.seeds[index]), float(report.k[index]),
              float(report.scales[index]), float(report.scales[index] * report.reference_voltage),
              float(lengths[index]), status[index]] for index in range(len(report.k))]
-    lines = report.lines
     return {'kind': 'table',
             'columns': ['line', *(f'start_{axis}' for axis in axes), 'k', 'inception_scale', 'inception_voltage',
                         'length', 'end'],
             'units': ['', *('m' for _ in axes), '1', '1', 'V', 'm', ''],
             'rows': rows, 'k_max': report.k_max, 'k_max_line': report.k_max_path, 'margin': report.margin,
             'inception_voltage': report.inception_voltage, 'inception_line': report.inception_path,
-            'k_critical': float(runtime.values['k_critical']), 'reference_voltage': report.reference_voltage,
-            'points': lines.points, 'field_abs': lines.field, 'line_start': lines.start,
+            'k_critical': float(k_critical), 'reference_voltage': report.reference_voltage, **line_arrays(report)}
+
+
+def line_arrays(report) -> dict:
+    """The traced lines of a report as result arrays (report_table)."""
+    lines = report.lines
+    return {'points': lines.points, 'field_abs': lines.field, 'line_start': lines.start,
             'line_path': np.asarray(report.path_of_line, dtype=np.int64)}
+
+
+def _breakdown_result(session, solver, runtime, feature_spec, options):
+    """report_table of the latest field."""
+    return report_table(runtime.report(solver), runtime.values['k_critical'])
 
 
 # ---- apply ----
@@ -344,12 +382,11 @@ def _window_diagonal(domain) -> float:
     return float(math.sqrt(sum((extent[2 * axis + 1] - extent[2 * axis]) ** 2 for axis in range(len(extent) // 2))))
 
 
-def _apply(ctx, solver, feature_spec, values, selection):
-    """BreakdownIntegral: start point candidates (surface faces of the selected body, moved SEED_OFFSET x the window
-    diagonal outward, or the segment points), the gas model and, on element meshes, the stop mask."""
+def line_start_args(ctx, solver, feature_spec, values, selection) -> tuple:
+    """LineCriterion arguments: start point candidates (surface faces of the selected body, moved SEED_OFFSET x the
+    window diagonal outward, or the segment points), the gas model and, on element meshes, the stop mask of the window
+    edge and the infinite-element layers (the materials are added per evaluation)."""
     label = f"{BREAKDOWN_FEATURE} '{feature_spec.name}'"
-    if getattr(solver, 'kind', None) != 'electrostatics':
-        raise ValueError(f'{label}: needs electrostatics, got {type(solver).__name__}')
     if int(getattr(solver, 'azimuthal_order', 0) or 0) != 0:
         raise ValueError(f'{label}: azimuthal_order != 0 (a cos(m phi) field has 3D field lines)')
     domain = ctx.domain
@@ -389,12 +426,20 @@ def _apply(ctx, solver, feature_spec, values, selection):
         fractions = (np.arange(int(values['n_lines'])) + 0.5) / int(values['n_lines'])
         candidates = start + fractions[:, None] * (end - start)
         normals = None
-    return BreakdownIntegral(feature_spec.name, grid_kind, domain, np.ascontiguousarray(candidates, dtype=np.float64),
-                             normals, values, gas_model(values, ctx.parameters), length_scale, stop)
+    return (feature_spec.name, grid_kind, domain, np.ascontiguousarray(candidates, dtype=np.float64), normals, values,
+            gas_model(values, ctx.parameters), length_scale, stop)
+
+
+def _apply(ctx, solver, feature_spec, values, selection):
+    """BreakdownIntegral of an electrostatics solver."""
+    if getattr(solver, 'kind', None) != 'electrostatics':
+        raise ValueError(f"{BREAKDOWN_FEATURE} '{feature_spec.name}': needs electrostatics, got "
+                         f'{type(solver).__name__}')
+    return BreakdownIntegral(*line_start_args(ctx, solver, feature_spec, values, selection))
 
 
 # ---- validation (CPU) ----
-def _validate(vctx, physics_spec, feature_spec, values):
+def validate_breakdown(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     spec = vctx.spec
     if spec.dimensions == 1:
@@ -452,18 +497,18 @@ def _segment_issues(vctx, values, path) -> list:
 
 
 # ---- scalars, memory and time (CPU) ----
-def breakdown_scalar_names(physics_spec) -> tuple:
-    """<feature>_<suffix> per enabled breakdown_integral with an identifier name (BREAKDOWN_SUFFIXES)."""
+def breakdown_scalar_names(physics_spec, suffixes=BREAKDOWN_SUFFIXES) -> tuple:
+    """<feature>_<suffix> per enabled breakdown_integral with an identifier name."""
     return tuple(f'{feature.name}_{suffix}' for feature in physics_spec.features
                  if feature.enabled and feature.type == BREAKDOWN_FEATURE and is_identifier(feature.name)
-                 for suffix in BREAKDOWN_SUFFIXES)
+                 for suffix in suffixes)
 
 
-def with_breakdown_scalars(scalar_outputs):
+def with_breakdown_scalars(scalar_outputs, suffixes=BREAKDOWN_SUFFIXES):
     """PhysicsType.scalar_outputs of scalar_outputs plus breakdown_scalar_names (a clash is listed twice: validation
     reports it)."""
     def outputs(settings_values, physics_spec):
-        return tuple(scalar_outputs(settings_values, physics_spec)) + breakdown_scalar_names(physics_spec)
+        return tuple(scalar_outputs(settings_values, physics_spec)) + breakdown_scalar_names(physics_spec, suffixes)
     return outputs
 
 
@@ -477,18 +522,18 @@ BREAKDOWN_SCALARS_HELP = (
     '"electrostatics_gap_inception_voltage"}.')
 
 
-def _line_count(values) -> int:
+def line_count(values) -> int:
     return int(values['n_lines']) * (2 if values['seeds'] == 'segment' else 1)
 
 
-def _memory_estimate(values, n_selected_cells, mesh):
+def breakdown_memory_estimate(values, n_selected_cells, mesh):
     """Host arrays of one evaluation: the traced nodes at max_steps (core.field_lines.trace_bytes), the start point
     candidates and, on tensor meshes, the float64 host copy of the window field and its held mask."""
     kind = getattr(mesh, 'kind', TENSOR_MESH)
     dims = 3 if kind == TETRAHEDRON_MESH else 2
     cells = max(int(n_selected_cells), 1)
     faces = 2 * dims * int(np.ceil(cells ** ((dims - 1) / dims)))
-    items = [(f'{BREAKDOWN_FEATURE} field lines (host)', trace_bytes(_line_count(values), values['max_steps'], dims)),
+    items = [(f'{BREAKDOWN_FEATURE} field lines (host)', trace_bytes(line_count(values), values['max_steps'], dims)),
              (f'{BREAKDOWN_FEATURE} start points (host)', 4 * dims * FLOAT64_BYTES * faces)]
     if kind == TENSOR_MESH:
         items.append((f'{BREAKDOWN_FEATURE} host field copy', window_cell_count(mesh) * (dims * FLOAT64_BYTES
@@ -496,34 +541,40 @@ def _memory_estimate(values, n_selected_cells, mesh):
     return MemoryEstimate.from_items(host_items=tuple(items))
 
 
-def _time_item(name, values, mesh) -> te.TimeItem:
-    """One evaluation (a guess: _STEPS_GUESS iterations of six sampler calls over the running lines, the root find
+def evaluation_time_item(name, values, mesh, count=1.0, per_step=False) -> te.TimeItem:
+    """`count` evaluations (a guess: _STEPS_GUESS iterations of six sampler calls over the running lines, the root find
     over their segments)."""
     kind = getattr(mesh, 'kind', TENSOR_MESH)
-    lines = _line_count(values)
+    lines = line_count(values)
     iterations = min(_STEPS_GUESS, int(values['max_steps']))
     calls = 6 * iterations
     segments = lines * iterations
     ops = ((calls, te.PythonCalls(_SAMPLER_CALLS.get(kind, 150))),
            (calls, te.HostStream(lines * _POINT_BYTES.get(kind, 6000.0))),
            (_ROOT_ITERATIONS, te.HostStream(segments * _SEGMENT_BYTES)))
-    return te.TimeItem(f"{BREAKDOWN_FEATURE} '{name}': field lines and ionisation integrals", 'evaluation', 1,
-                       count_kind='guess', ops=ops)
+    return te.TimeItem(f"{BREAKDOWN_FEATURE} '{name}': field lines and ionisation integrals", 'evaluation', count,
+                       count_kind='guess', ops=ops, per_step=per_step)
 
 
-def with_breakdown_time(time_estimate):
-    """PhysicsType.time_estimate of time_estimate plus one evaluation per enabled breakdown_integral (on read, once
-    per changed field: priced as one)."""
+def _one_evaluation(name, values, mesh, context):
+    return evaluation_time_item(name, values, mesh)
+
+
+def with_breakdown_time(time_estimate, params=None, item=_one_evaluation):
+    """PhysicsType.time_estimate of time_estimate plus item(name, values, mesh, context) per enabled
+    breakdown_integral (default: one evaluation, on read, once per changed field); params: the feature's Params
+    (default BREAKDOWN_PARAMS)."""
     def estimate(settings_values, mesh, context):
         base = time_estimate(settings_values, mesh, context)
         items = []
         for feature in context.physics_spec.features:
             if feature.enabled and feature.type == BREAKDOWN_FEATURE:
                 try:
-                    values = resolve_values(BREAKDOWN_PARAMS, feature.params, context.parameters)
+                    values = resolve_values(BREAKDOWN_PARAMS if params is None else params, feature.params,
+                                            context.parameters)
                 except ValueError:   # reported by validation
                     continue
-                items.append(_time_item(feature.name, values, mesh))
+                items.append(item(feature.name, values, mesh, context))
         return te.combine((base, te.TimeEstimate(items=tuple(items)))) if items else base
     return estimate
 
@@ -660,5 +711,5 @@ BREAKDOWN_FEATURE_TYPE = FeatureType(
     min_entities=0, result_kind='table',
     summary='Estimates where and at which voltage the gas around an electrode starts to discharge, by following '
             'electric field lines and adding up the gas ionisation along them.',
-    description=_DESCRIPTION, apply=_apply, result=_breakdown_result, validate=_validate,
-    memory_estimate=_memory_estimate, grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))
+    description=_DESCRIPTION, apply=_apply, result=_breakdown_result, validate=validate_breakdown,
+    memory_estimate=breakdown_memory_estimate, grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))

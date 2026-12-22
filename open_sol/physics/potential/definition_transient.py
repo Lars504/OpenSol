@@ -66,6 +66,8 @@ from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shel
                                 enabled_current_shells, with_shell_build_time)
 from .shells import SHELL_SCALAR_KEYS, SHELL_SCALAR_UNITS
 from .fields_ac import DISPERSION_ARRAYS, OPTIONAL_DISPERSION_SCHEMA
+from .breakdown_time import (TRANSIENT_BREAKDOWN_FEATURE, TRANSIENT_BREAKDOWN_SCALARS_HELP,
+                             with_transient_breakdown_scalars, with_transient_breakdown_time)
 from .forces import TRANSIENT_FORCE_FEATURE
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS,
                                EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, OPTIONAL_FERRO_SCHEMA,
@@ -1147,6 +1149,7 @@ _FEATURES = (
     infinite_elements_feature('transient'),   # open space, ground at infinity (open_boundaries.py)
     periodic_feature('transient'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
     TRANSIENT_FORCE_FEATURE,   # force_calculation per step (forces.py)
+    TRANSIENT_BREAKDOWN_FEATURE,   # breakdown_integral per step, the worst kept (breakdown_time.py)
     symmetry_feature(_SETTINGS, MIRRORED_SOURCES),   # mirror planes (MirrorHost)
 )
 
@@ -1182,15 +1185,16 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     steps_in_time=_steps_in_time,
     validate=_validate_transient,
     memory_estimate=_memory_estimate,
-    time_estimate=_time_estimate,
+    time_estimate=with_transient_breakdown_time(_time_estimate),
     # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells)
     build_time_estimate=with_shell_build_time(contact_layer_build_time),
-    scalar_outputs=with_force_scalars(_scalar_outputs),
+    scalar_outputs=with_force_scalars(with_transient_breakdown_scalars(_scalar_outputs)),
     scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
     scalar_outputs_help=_SCALARS_HELP + CURRENT_SCALARS_HELP['transient'] + FILM_SCALARS_HELP['transient']
     + SHELL_SCALARS_HELP['transient']
     + force_scalars_help(None, ' At the latest step (instantaneous); 2D planar here the whole device (x thickness: N, '
-                               'N m), not per unit depth.'),
+                               'N m), not per unit depth.')
+    + TRANSIENT_BREAKDOWN_SCALARS_HELP,
     solver_roles={'linear': CURRENTS_TRANSIENT_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled real system; the float32 element state on the Domain's xp
     grids=_GRIDS,
@@ -1202,6 +1206,7 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
 def _selftest_cases():
     """The electric_currents_transient SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_boundary_currents import BOUNDARY_CURRENT_TRANSIENT_SELFTEST_CASES
+    from .selftests_breakdown_time import BREAKDOWN_TRANSIENT_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
     from .selftests_dispersion_fit import DISPERSION_FIT_SELFTEST_CASES
     from .selftests_ferroelectric import FERROELECTRIC_MODEL_SELFTEST_CASES
@@ -1212,7 +1217,8 @@ def _selftest_cases():
     return (CURRENTS_TRANSIENT_SELFTEST_CASES + FERROELECTRIC_MODEL_SELFTEST_CASES
             + OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES + CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
             + CURRENT_SHELL_TRANSIENT_SELFTEST_CASES + BOUNDARY_CURRENT_TRANSIENT_SELFTEST_CASES
-            + DISPERSION_FIT_SELFTEST_CASES + FIELD_LAW_TRANSIENT_SELFTEST_CASES)
+            + DISPERSION_FIT_SELFTEST_CASES + FIELD_LAW_TRANSIENT_SELFTEST_CASES
+            + BREAKDOWN_TRANSIENT_SELFTEST_CASES)
 
 
 def register(registry):

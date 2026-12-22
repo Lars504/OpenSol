@@ -37,6 +37,8 @@ from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, external_circuit_featur
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition import (MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, field_law_memory_item,
                          piezoresistive_memory)
+from .breakdown_time import (AC_BREAKDOWN_FEATURE, AC_BREAKDOWN_SCALARS_HELP, with_ac_breakdown_scalars,
+                             with_ac_breakdown_time)
 from .forces import AC_FORCE_FEATURE
 from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, MIRROR_SOURCE_CONSEQUENCE,
                                            SCALARS_HELP as CURRENT_SCALARS_HELP, ac_current_source_feature,
@@ -859,6 +861,7 @@ _FEATURES = (
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(('terminal',), _GRIDS, analyses=frequency_analyses),
     AC_FORCE_FEATURE,
+    AC_BREAKDOWN_FEATURE,   # breakdown_integral at the worst phase (breakdown_time.py)
     admittance_matrix_feature(_GRIDS),
     infinite_elements_feature('ac'),   # open space, ground at infinity (open_boundaries.py)
     periodic_feature('ac'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
@@ -895,14 +898,15 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     create=_create,
     validate=_validate_ac,
     memory_estimate=_memory_estimate,
-    time_estimate=_time_estimate,
+    time_estimate=with_ac_breakdown_time(_time_estimate),
     # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells)
     build_time_estimate=with_shell_build_time(contact_layer_build_time),
-    scalar_outputs=with_force_scalars(_scalar_outputs),
+    scalar_outputs=with_force_scalars(with_ac_breakdown_scalars(_scalar_outputs)),
     scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
     scalar_outputs_help=(_SCALARS_HELP + CURRENT_SCALARS_HELP['ac'] + FILM_SCALARS_HELP['ac'] + SHELL_SCALARS_HELP['ac']
                          + force_scalars_help(None, ' Time averages; 2D planar here the whole device (x thickness: N, '
-                                                    'N m), not per unit depth.')),
+                                                    'N m), not per unit depth.')
+                         + AC_BREAKDOWN_SCALARS_HELP),
     solver_roles={'linear': CURRENTS_AC_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled complex system; the float32 element state on the Domain's xp
     grids=_GRIDS,
@@ -915,13 +919,14 @@ def _selftest_cases():
     """The electric_currents_ac SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_ac import CURRENTS_AC_SELFTEST_CASES
     from .selftests_boundary_currents import BOUNDARY_CURRENT_AC_SELFTEST_CASES
+    from .selftests_breakdown_time import BREAKDOWN_AC_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_AC_SELFTEST_CASES
     from .selftests_field_law_ac import FIELD_LAW_AC_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_AC_SELFTEST_CASES
     from .selftests_shells import CURRENT_SHELL_AC_SELFTEST_CASES
     return (CURRENTS_AC_SELFTEST_CASES + OPEN_BOUNDARY_AC_SELFTEST_CASES + CONTACT_LAYER_AC_SELFTEST_CASES
             + CURRENT_SHELL_AC_SELFTEST_CASES + BOUNDARY_CURRENT_AC_SELFTEST_CASES
-            + FIELD_LAW_AC_SELFTEST_CASES)
+            + FIELD_LAW_AC_SELFTEST_CASES + BREAKDOWN_AC_SELFTEST_CASES)
 
 
 def register(registry):

@@ -249,8 +249,12 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   is not None, never only with an in-plane flux. 'open' weights sigma_zz x element area over the window elements
   outside an infinite layer (areas taken at the first load after allocate). The dropped f_z check is the tensor one.
 
-## Breakdown integral (`breakdown.py`, over core.field_lines)
-- electrostatics only (every mesh kind, Cartesian 2D / tetrahedra); a ScalarFeature evaluated on read, kept per digest
+## Breakdown integral (`breakdown.py`, `breakdown_time.py`, over core.field_lines)
+- One criterion for three types: `breakdown.LineCriterion` (start points, tracing, K, inception scale on one
+  FieldSampler) knows no solver; `line_start_args`, the Params, `validate_breakdown`, `report_table` and the estimates
+  are shared. electrostatics reads its field in `breakdown.py`, electric_currents_ac / _transient in `breakdown_time.py`
+  (AC_PARAMS / TRANSIENT_PARAMS derive from BREAKDOWN_PARAMS: a new shared Param goes there).
+- electrostatics (every mesh kind, Cartesian 2D / tetrahedra): a ScalarFeature evaluated on read, kept per digest
   of the host field and stop mask (tensor: E window; element meshes: the nodal V), so repeated scalar reads and the
   table result trace once per changed field. definition.py only wires it (feature tuple, `with_breakdown_scalars`,
   `with_breakdown_time`): rules and texts stay in breakdown.py.
@@ -268,6 +272,17 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   `region.voltage`, the amplitude of a waveform; refused at a zero crossing, model_check overridden: the amplitudes).
   Electrolytes are not refused (E is E) but make the problem nonlinear in the nonlinear model, where the scale is no
   longer exact.
+- AC and transient lines also end where sigma_dc > gas_conductivity_max (drawn conductors carry their conductivity,
+  eps_dc 1); outer-face electrodes have no body: seeds 'segment'. K(E) = K(-E) (it depends on |E|, surface lines
+  always leave the body), so half a period / one sign is enough.
+- AC (`ACBreakdown`): a field at phase p is the real nodal vector Re(V e^{jp}); start points and field floor are fixed
+  over the phases by the largest |E(p)|. One evaluation where `standing_phase` finds the gas swinging in phase, else
+  scan and parabolas on log(margin). inception_voltage is a peak value, NaN (warned) with field laws or nonlinear
+  circuits: the field is then not proportional to the sources.
+- Transient (`TransientBreakdown`): a step recorder, so it sees the end of each step(), not the sub-steps nor the
+  initial state. Its records are in solution_state ('recorders': recorder_state / restore_recorder, optional
+  for recorders); a nodal vector that is a multiple of the last traced one reuses its lines. No inception voltage by
+  design (the field also depends on the charge history).
 
 ## Element meshes
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
@@ -814,6 +829,8 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated).
   Breakdown (`selftests_breakdown.py`): plates (tensor; also under a cw voltage, and with a dielectric barrier on
   tensor and P2), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
+  `selftests_breakdown_time.py`: AC plate gap, the phase search on a formula field, transient plate gap (PWL, records
+  restored). Not covered: a turning field from a solved model, non-uniform gaps, tetrahedra, field laws, the warnings.
 - Electrode reactions (`selftests_electrode_reactions.py`): a straight cell against its scalar equation (every kinetics,
   limit, film, given current under a mirror plane), a rod in an annulus, a plate edge (balance and power identities).
   Not covered: the refusals, sweeps that reuse the build, a moving mesh, sigma_dc(T), a reaction beside a voltage face,

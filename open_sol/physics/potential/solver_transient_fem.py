@@ -615,7 +615,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
 
     def add_step_recorder(self, recorder):
         """Call recorder.record(self) at the end of every step() that stepped (one call per step, not per sub-step;
-        its field reads publish) and recorder.clear() on reset_records (model.definition_force.ForceSeries)."""
+        its field reads publish) and recorder.clear() on reset_records (model.definition_force.ForceSeries). A recorder
+        whose records belong to the solution state adds recorder_state() and restore_recorder(state or None)
+        (breakdown_time.TransientBreakdown)."""
         self.step_recorders.append(recorder)
         return recorder
 
@@ -1122,8 +1124,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
     def solution_state(self, materials=False) -> dict:
         """Host copies of the committed state: phi, its rate, the poles' state, the ferroelectric state, its rate and
         model kind, the field laws' solved values and charge, time, steps, element fields, totals,
-        terminal / ground / source / infinity currents, the loss and Peltier windows, the series length and the circuit
-        snapshot;
+        terminal / ground / source / infinity currents, the loss and Peltier windows, the series length, the circuit
+        snapshot and the records of the step recorders that keep one (recorder_state / restore_recorder);
         materials: the conductivity / permittivity (and allocated dispersion) arrays and the committed charge
         (_charge_state: they may change during the run). A restore restarts the steps (backward Euler from the restored
         phi, pole state and charge)."""
@@ -1155,7 +1157,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                  'grounds': [(ground.current, ground.conduction_current, ground.displacement_current)
                              for ground in self.grounds],
                  'series_length': len(self._series.get('times', ())),
-                 'circuit': None if self.circuit is None else self.circuit.snapshot()}
+                 'circuit': None if self.circuit is None else self.circuit.snapshot(),
+                 'recorders': {recorder.name: recorder.recorder_state() for recorder in self.step_recorders
+                               if hasattr(recorder, 'recorder_state')}}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
             if self._started:
@@ -1243,6 +1247,10 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
         if circuit is not None:   # its committed state at this time (FieldCircuit enforces time continuity)
             self.circuit.restore(circuit)
+        records = state.get('recorders', {})
+        for recorder in self.step_recorders:
+            if hasattr(recorder, 'restore_recorder'):
+                recorder.restore_recorder(records.get(recorder.name))
         self._controller = None   # the sub-steps restart (backward Euler) from the restored state
         xp = self.xp
         for name in self._field_names:
