@@ -1,7 +1,8 @@
 """Implicit linear structural dynamics of the host-assembled plate and shell types: generalised-alpha (Newmark average
 acceleration: alpha_m = alpha_f = 0) steps of M a + C v + K u = f(t) on the free dofs with Rayleigh damping C = alpha
 M + beta K, one host SuperLU factor of the effective matrix kept per step size, the rest-start acceleration, energies
-and end-of-step reactions. Also the equilibrated host SuperLU of the plate, shell and frame types (plate / shell factors
+and end-of-step reactions. Also the coupled force-per-area source slots of the plate and shell types (CoupledLoads),
+the equilibrated host SuperLU of the plate, shell and frame types (plate / shell factors
 refused below PIVOT_FLOOR), the plate / shell rigid-motion check and the checks of values with a soft range (negative
 Rayleigh coefficients, poisson_ratio >= 0.5) shared by the mechanics solvers."""
 # The scheme is the beam's (beam.BeamPhysics._dynamic_step) with nonlinear_solid.time_parameters: unknown u1, a1 =
@@ -13,7 +14,9 @@ Rayleigh coefficients, poisson_ratio >= 0.5) shared by the mechanics solvers."""
 # alpha damps the modes near the Nyquist step by rho_infinity. Reactions: M a1 + C v1 + K u1 - f1 at the held dofs.
 import numpy as np
 
+from ...core.backend import to_host
 from ...core.model_check import ERROR, STRICT, model_check_of, reported_elsewhere
+from ...fem.assembly import scatter_local
 
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
 DYNAMIC_INTEGRATIONS = ('newmark', 'generalized_alpha')
@@ -214,6 +217,74 @@ def record_energy_monitors(monitors, values, t, replace_same_time) -> None:
     """One sample per monitor of `values` (energies()) at t."""
     for monitor in monitors:
         monitor.record_value(np.float32(values[monitor.field_component]), t, replace_same_time)
+
+
+class CoupledLoads:
+    """Force-per-area source slots of a plate / shell solver, written by couplings: slots {slot: (node dof, global
+    axis)}, each one host float64 value [Pa] per mesh element (per area of the drawn mesh), allocated by its first
+    injection: without a coupling there is no array, no load and no scalar. The load vector (consistent P1, a third of
+    each element's force per corner) is rebuilt lazily after an injection or an assembly (bind); matrices and factors
+    stay.
+    changed: values injected since the last vector(), so a quasi-static solver must solve again."""
+
+    def __init__(self, slots, components, n_elements):
+        self.slots = dict(slots)
+        self.components = int(components)
+        self.n_elements = int(n_elements)
+        self.values = {}
+        self.force = {}            # {'coupled_force_<axis>': total [N]} of the vector the last solve took
+        self.changed = False
+        self._geometry = None
+        self._vector = None
+
+    def bind(self, elements, nodes, area, n_dofs) -> None:
+        """The assembled structure: its element ids (m,), dof-owning corner nodes (m, 3) and drawn areas (m,)."""
+        self._geometry = (elements, nodes, area, int(n_dofs))
+        self._vector = None
+
+    def inject(self, label, name, array) -> None:
+        if name not in self.slots:
+            raise ValueError(f"{label} accepts sources {', '.join(self.slots)}; got '{name}'")
+        values = np.array(to_host(array), dtype=np.float64).reshape(-1)
+        if values.size != self.n_elements:
+            raise ValueError(f"{label}: source '{name}' needs one value per mesh element ({self.n_elements}), got "
+                             f'{values.size}')
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"{label}: source '{name}' is not finite in every element")
+        known = self.values.get(name)
+        if known is not None and np.array_equal(known, values):
+            return
+        self.values[name] = values
+        self._vector = None
+        self.changed = True
+
+    def vector(self):
+        """Load vector (n_dofs,) of the injected slots on the bound structure (elements off it drop theirs); None
+        before any injection. Called by a solve: clears `changed`."""
+        self.changed = False
+        if not self.values:
+            return None
+        if self._vector is None:
+            elements, nodes, area, n_dofs = self._geometry
+            loads, force = np.zeros(n_dofs), {}
+            for name, (component, axis) in self.slots.items():
+                if name in self.values:
+                    share = self.values[name][elements] * area / 3.0
+                    loads += scatter_local(n_dofs, self.components * nodes + component,
+                                           np.repeat(share[:, None], 3, axis=1))
+                    force[f'coupled_force_{axis}'] = 3.0 * float(share.sum())
+            self._vector, self.force = loads, force
+        return self._vector
+
+    def state(self) -> dict:
+        """Host copies for a solution_state."""
+        return {'values': {name: values.copy() for name, values in self.values.items()}, 'force': dict(self.force)}
+
+    def restore(self, state) -> None:
+        self.values = {name: values.copy() for name, values in state['values'].items()}
+        self.force = dict(state['force'])
+        self._vector = None
+        self.changed = False
 
 
 class LinearDynamics:

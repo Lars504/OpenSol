@@ -307,6 +307,10 @@ _SLOT_DOCS = {
                                   'sigma_xx of a solid; added to tension_xx, replaced by each transfer.'),
     'coupled_tension_yy': ('N/m', 'Coupled tension N_yy, as coupled_tension_xx.'),
     'coupled_tension_xy': ('N/m', 'Coupled shear tension N_xy, as coupled_tension_xx (ignored in 1D models).'),
+    'coupled_pressure': ('Pa', 'Force per area along +z per element from couplings (currents_sheet_lorentz_force), '
+                               'added to the pressure features (0 in a PML ring), replaced by each transfer. '
+                               'frequency_response: the real amplitude at phase 0 of every frequency; time_dependent: '
+                               'the value until the next transfer; no part of the eigenfrequency study.'),
 }
 
 

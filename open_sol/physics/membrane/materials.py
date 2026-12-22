@@ -1,7 +1,7 @@
 """Material vocabulary of the membrane physics (no cupy: the definition imports it): the tension tensor [N/m], the
 areal density [kg/m^2], the optional in-plane shear tension, loss factor, plate bending stiffness and plate Poisson
 ratio, the viscous (Rayleigh) damping coefficients, the stretching stiffness of the geometric nonlinearity, and the
-coupled tension source slots."""
+coupled tension and pressure source slots."""
 
 # Every element takes part unless it is a hole: areal_density <= 0 and every tension component 0 (material + coupled)
 # and no bending stiffness.
@@ -39,3 +39,6 @@ COEFFICIENT_ARRAYS = frozenset((*TENSION_ARRAYS, DENSITY_ARRAY, LOSS_ARRAY, BEND
 
 # Source slots (solid -> membrane tension), added to the material tension per element / cell.
 COUPLED_TENSION_SLOTS = ('coupled_tension_xx', 'coupled_tension_yy', 'coupled_tension_xy')
+# Source slot [Pa] along +z per element / cell: a load added to the pressure features (frequency_response: the real
+# amplitude at phase 0; time_dependent: the value until the next injection), no coefficient of the operators.
+COUPLED_PRESSURE_SLOT = 'coupled_pressure'

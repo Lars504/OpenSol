@@ -5,7 +5,8 @@ grids, studies, feature behaviour: the type's description and help texts in `def
 headers of solver_common / solver_fem / solver_line / bending_fem / ports / guide_modes / plate_ports /
 port_resonances / squeeze_film / transient). Model layer of the time domain: `definition_transient.py` (settings,
 time_function, initial_values / energy_monitor / time_domain_port, validation, estimates); definition.py wires it in.
-Coupling: coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_* slots).
+Coupling: coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_* slots),
+coupling/definitions_magnetic_structures.py (currents_sheet_lorentz_force -> coupled_pressure).
 
 ## Layout
 - Solvers are host numpy (scipy in fem), the state arrays on the Domain's xp. The package imports no other physics
@@ -31,6 +32,9 @@ Coupling: coupling/definitions_membrane.py (solid_membrane_tension -> the couple
   `_discard_system` (the next solve rebuilds through `_ready_system`); a coefficient change (materials_changed,
   inject_source, restore_solution) only sets `_coefficients_dirty`, so the next solve re-applies the coefficients on
   the kept system.
+- coupled_pressure is a load, not a coefficient: it adds to the pressure features at the system build
+  (`_total_pressure`; a change calls `_discard_system` in the harmonic solves) and is its own term of the time stepper
+  (`MembraneStepper.set_coupled_load`), outside the features' time functions.
 - Ports (`ports.py`, `plate_ports.py`, shared numerics `guide_modes.py`): a port object lives as long as its system;
   its strip is built at the first assembly (the edges are fixed), positions / trace map / guide at every assembly from
   the per-edge medium `_apply_coefficients` set before it (`set_coefficients` always dirties the operator, so a

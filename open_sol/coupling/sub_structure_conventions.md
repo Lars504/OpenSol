@@ -141,6 +141,15 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   `physics/magnetic/selftests_magnetoelastic.py` (every source type and mesh kind; a new magnetic source type needs
   its runs there). Transients: the writers follow `state_revisions` (n_steps), the Maxwell density the source's
   n_solves / (n_steps, time); a quasi-static solid re-solves at its next step and in the final flush.
+- Magnetic forces on thin structures (`definitions_magnetic_structures.py`, equations and neglects in its header):
+  plate, shell and membrane are 2D types whose mesh is the plan of the sheet, so only the 2D fields can feed them:
+  currents_sheet_lorentz_force (K x B of the in-plane film current) and magnetic_shell_maxwell_force (the in-plane
+  force of a z-invariant field x thickness). They act on different current components (J_xy, J_z), so both may sum into
+  one shell; a further source of the normal force must exclude J_xy x B. The values are per area of the drawn mesh in
+  global axes (the slot rule of `plate_shell_dynamics.CoupledLoads`), computed on the source mesh and moved by
+  mesh_transfer 'value'. A mirror plane of the structure is only valid when J x B is mirrored there (`_mirror_issues`:
+  voltage-held or insulated face against the direction of B): a new source field needs its own rule. Self-test:
+  `selftests_magnetic_structures.py`.
 - Magneto-elastic law (`definitions_magnetoelastic_law.py`; law `physics/magnetic/magnetoelastic_law.py`, writers
   `physics/magnetic/magnetoelastic_writers.py`, rules in their headers): magnetic_solid_magnetoelastic and
   solid_magnetic_magnetoelastic are the two directions of ONE energy (same law values on a pair, else a

@@ -281,8 +281,9 @@ class MembraneLinePhysics(MembraneBase):
                 system.add_boundary_condition(end_dofs(system.dofs, face, value=False, slope=True), _CLAMPED)
         for x, force in self._point_forces:
             system.add_point_load((x,), force)
-        if np.any(self._pressure != 0.0):
-            system.set_source(self._pressure.copy())
+        pressure = self._total_pressure()
+        if np.any(pressure != 0.0):
+            system.set_source(pressure)
         return system
 
     def _apply_coefficients(self, system, coefficients) -> None:

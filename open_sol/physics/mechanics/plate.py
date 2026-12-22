@@ -17,7 +17,8 @@ generalised-alpha with Rayleigh damping: plate_shell_dynamics) studies. Host num
 # force N = [[N_xx, N_xy], [N_xy, N_yy]] (physics settings, tension > 0) adds K_sigma = int grad(w)^T N grad(w) dA (P1
 # w, constant gradients; the thin-plate form, no rotation terms) to the stiffness of every study; linear_buckling
 # solves (K + lambda K_sigma) phi = 0 with K the elastic stiffness (shell.py's ARPACK regular mode). Loads are
-# callables of t evaluated at the end of each step (as the beam); dynamics: plate_shell_dynamics.LinearDynamics on K
+# callables of t evaluated at the end of each step (as the beam); a coupling adds the source slot coupled_pressure (Pa
+# along +z per element, kept until the next injection); dynamics: plate_shell_dynamics.LinearDynamics on K
 # (prestress included) and the consistent mass, initial values at the nodes (held dofs start at 0), rest-start
 # acceleration. Not here: membrane action (no in-plane dofs; the prestress is given, not solved), plate on elastic
 # foundation, P2 / MITC6 elements.
@@ -36,13 +37,14 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
-from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, check_rigid_motions, check_structure_poisson,
-                                   energy_monitor, host_solve, host_superlu, record_energy_monitors, restrict,
-                                   time_callable)
+from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
+                                   check_structure_poisson, energy_monitor, host_solve, host_superlu,
+                                   record_energy_monitors, restrict, time_callable)
 from .plate_shell_dynamics import energies as state_energies
 
 COMPONENTS = 3            # w, beta_x, beta_y per node
 SUPPORT_KINDS = ('clamped', 'simply_supported', 'symmetry')
+COUPLED_LOAD_SLOTS = {'coupled_pressure': (0, 'z')}   # source slot -> (node dof, global axis): CoupledLoads
 _EDGES = ((0, 1), (1, 2), (2, 0))
 FIELD_INFOS = {info.name: info for info in (
     FieldInfo('w', 'Deflection w', unit='m', signed=True, cmap='RdBu_r', primary=True),
@@ -200,6 +202,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._pressures = []      # (per-element array [Pa], factor(t))
         self._point_forces = []   # (node, force(t) [N])
         self._load_terms = []     # (load vector (n_dofs,), factor(t)), built by _assemble
+        self._coupled = CoupledLoads(COUPLED_LOAD_SLOTS, COMPONENTS, domain.n_elements)
         self.probes = []          # (FieldProbe, node)
         self.energy_monitors = []
         self.eigen_solve = self.buckling_solve = None
@@ -234,13 +237,18 @@ class MindlinPlatePhysics(PhysicsSolver):
     def state(self) -> dict:
         return {}
 
+    def inject_source(self, name, array) -> None:
+        """coupled_pressure [Pa] along +z, one value per mesh element: added to the pressure features from the next
+        solve or time step on (the stiffness and its factor stay)."""
+        self._coupled.inject(self._label(), name, array)
+
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Stationary (dt None / inf or not stepping): the static solve of the loads at t; time_dependent: one step to
         t + dt (quasi_static: the static solve at t + dt), probes and energy monitors sampled at the end."""
         t = 0.0 if t is None else float(t)
         if dt is None or not math.isfinite(dt) or not self.stepping:
-            quasi_static_step(t, dt, self._dirty or not self._solved, lambda: self._static_solve(t),
-                              self._record_probes)
+            quasi_static_step(t, dt, self._dirty or self._coupled.changed or not self._solved,
+                              lambda: self._static_solve(t), self._record_probes)
             return
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a time step needs dt > 0, got {dt}')
@@ -276,8 +284,9 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """kinetic_energy, strain_energy, total_energy [J] of the time state (the last stationary solve or time step;
-        1/2 u.K u with the prestress); {} before a solve."""
-        return self.energies() if self._solved else {}
+        1/2 u.K u with the prestress), with an injected coupled_pressure also its total coupled_force_z [N]; {} before a
+        solve."""
+        return {**self.energies(), **self._coupled.force} if self._solved else {}
 
     def energies(self) -> dict:
         if self.elements is None:
@@ -290,7 +299,8 @@ class MindlinPlatePhysics(PhysicsSolver):
             return {}
         return {'u': self._u.copy(), 'v': self._v.copy(), 'a': None if self._a is None else self._a.copy(),
                 'loads0': None if self._loads0 is None else self._loads0.copy(), 'reaction': self._reaction.copy(),
-                'time': self.time, 'shown': self._shown.copy(), 'shown_v': self._shown_v.copy()}
+                'time': self.time, 'shown': self._shown.copy(), 'shown_v': self._shown_v.copy(),
+                'coupled': self._coupled.state()}
 
     def restore_solution(self, state) -> None:
         if not state:
@@ -299,6 +309,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._a = None if state['a'] is None else state['a'].copy()
         self._loads0 = None if state['loads0'] is None else state['loads0'].copy()
         self.time = state['time']
+        self._coupled.restore(state['coupled'])
         self.selected_resonance = self.selected_buckling_mode = None
         self._show(state['shown'], state['shown_v'])
 
@@ -443,6 +454,7 @@ class MindlinPlatePhysics(PhysicsSolver):
             unit[COMPONENTS * node] = 1.0
             terms.append((unit, factor))
         self._load_terms = terms
+        self._coupled.bind(self.elements, corners, area, self.n_dofs)
         used = np.zeros(self.n_points, dtype=bool)
         used[corners.ravel()] = True
         self._unused = np.repeat(~used, COMPONENTS)   # off-plate nodes: held at 0 (no element touches them)
@@ -481,10 +493,13 @@ class MindlinPlatePhysics(PhysicsSolver):
                             'three points not in a line')
 
     def _external(self, t) -> np.ndarray:
-        """Load vector (n_dofs,) at time t."""
+        """Load vector (n_dofs,) at time t, the coupled loads as last injected."""
         loads = np.zeros(self.n_dofs)
         for vector, factor in self._load_terms:
             loads += float(factor(t)) * vector
+        coupled = self._coupled.vector()
+        if coupled is not None:
+            loads += coupled
         return loads
 
     # --- solves -------------------------------------------------------------------

@@ -37,6 +37,13 @@ _DOF_LABELS = ('u_X', 'u_Y', 'u_Z', 'theta_X', 'theta_Y', 'theta_Z')
 _RATE_NAMES = ('v_x', 'v_y', 'v_z', 'omega_x', 'omega_y', 'omega_z')
 _RATE_LABELS = ('v_X', 'v_Y', 'v_Z', 'omega_X', 'omega_Y', 'omega_Z')
 _SEAM_TOLERANCE = 1e-6
+_SLOT_DOCS = {f'coupled_load_{axis}': (
+    'Pa', f'Global {axis.upper()} force per area from couplings (currents_sheet_lorentz_force'
+          + (', magnetic_shell_maxwell_force' if axis != 'z' else '')
+          + '), one value per mesh element and per area of the drawn mesh (= the mid-surface area on a flat sheet or a '
+            'cylinder), added to the load features; each transfer replaces it, elements off the shell drop it. Enters '
+            'the stationary, linear_buckling (its static state) and time_dependent solves, not the eigenfrequency '
+            'one.') for axis in 'xyz'}
 
 _SETTINGS = (
     Param('surface', 'choice', 'flat', label='Surface', choices=SURFACES,
@@ -422,6 +429,7 @@ SHELL = PhysicsType(
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
     output_fields=tuple(FIELD_INFOS.values()),
+    source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both

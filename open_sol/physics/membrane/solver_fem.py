@@ -271,8 +271,9 @@ class MembraneFEMPhysics(MembraneBase):
             system.add_boundary_condition(edges, condition)
         for point, force in self._point_forces:
             system.add_point_load(point, force)
-        if np.any(self._pressure != 0.0):
-            system.set_source(self._pressure.copy())
+        pressure = self._total_pressure()
+        if np.any(pressure != 0.0):
+            system.set_source(pressure)
         if self.bending:   # a PML face's outer side is clamped: w by the system (pml_outer), the slope here
             ringed = set(pml.faces) if pml is not None else set(absorbing)
             held = ([system.face_entities(face) for face in sorted(self._face_clamps | self._face_symmetries | ringed)]

@@ -28,8 +28,9 @@ from ...fem.harmonic_resonances import solve_damped_resonances, solve_harmonic_r
 from ...fem.resonance_search import solve_resonances_at_targets, solve_resonances_in_band
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
-from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, COEFFICIENT_ARRAYS, COUPLED_TENSION_SLOTS,
-                        DENSITY_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, STRETCH_ARRAY, TENSION_ARRAYS)
+from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, COEFFICIENT_ARRAYS, COUPLED_PRESSURE_SLOT,
+                        COUPLED_TENSION_SLOTS, DENSITY_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, STRETCH_ARRAY,
+                        TENSION_ARRAYS)
 from .renderer import STATE_FIELD_NAMES
 
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
@@ -116,7 +117,7 @@ class MembraneBase(PhysicsSolver):
     material_schema = dict(MEMBRANE_SCHEMA)
     coordinate_grids = ('cartesian',)
     conformal_locator = None     # moot: no tensor walls
-    source_slots = COUPLED_TENSION_SLOTS
+    source_slots = (*COUPLED_TENSION_SLOTS, COUPLED_PRESSURE_SLOT)
 
     def __init__(self, domain, *, linear_solver=None, eigen_solver=None, target_frequency=0.0,
                  discretization='quadratic', pml_frequency=None, dynamics=None):
@@ -172,6 +173,7 @@ class MembraneBase(PhysicsSolver):
         # time domain: loads by time function {key: (function or None = 1, [(kind, payload)])}, initial values
         # [(element mask, displacement, velocity)], energy monitors, time-domain ports, the stepper and what is shown
         self._load_groups = {}
+        self._coupled_pressure = None    # coupled_pressure slot: host float64 [Pa] per element (None: no coupling)
         self._initial_values = []
         self.energy_monitors = []
         self.time_ports = []
@@ -236,9 +238,13 @@ class MembraneBase(PhysicsSolver):
         return state
 
     def inject_source(self, name: str, array) -> None:
-        """Write a coupled tension slot [N/m]: one value per element (1D: per cell), added to the material tension."""
+        """Write a source slot, one value per element (1D: per cell): a coupled tension [N/m], added to the material
+        tension, or coupled_pressure [Pa] along +z, added to the pressure loads (_set_coupled_pressure)."""
         if name not in self.source_slots:
             raise ValueError(f"{self._label()} accepts sources {', '.join(self.source_slots)}; got '{name}'")
+        if name == COUPLED_PRESSURE_SLOT:
+            self._set_coupled_pressure(self._host_array(array))
+            return
         target = self.fields[name]
         values = self.xp.asarray(array, dtype=DTYPE)
         if values.size != target.size:
@@ -246,6 +252,36 @@ class MembraneBase(PhysicsSolver):
                              f'got {values.size}')
         self.xp.copyto(target, values.reshape(target.shape))
         self._coefficients_dirty = True
+
+    def _set_coupled_pressure(self, values) -> None:
+        """Keep the coupled pressure [Pa] (host, one value per element; 0 in a PML ring). Time domain: the running
+        stepper takes it from its next step on (load vector only, the factors stay); else the system is rebuilt with
+        it at the next solve. Unchanged values change nothing."""
+        values = np.array(values, dtype=np.float64).reshape(-1)
+        if values.size != self._n_elements():
+            raise ValueError(f"{self._label()}: source '{COUPLED_PRESSURE_SLOT}' needs {self._n_elements()} values "
+                             f'(one per element / cell), got {values.size}')
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"{self._label()}: source '{COUPLED_PRESSURE_SLOT}' is not finite in every element")
+        values[~self._stretch_window()] = 0.0
+        if self._coupled_pressure is not None and np.array_equal(values, self._coupled_pressure):
+            return
+        self._coupled_pressure = values
+        if self.stepper is not None:
+            self.stepper.set_coupled_load(self._coupled_load(self.system))
+        elif self.dynamics is None:   # time domain: read when the stepper is built (_ensure_stepper)
+            self._discard_system()
+
+    def _coupled_load(self, system) -> np.ndarray:
+        """Host free-dof load of the coupled pressure (the time domain's extra load column)."""
+        load = np.asarray(self._group_load(system, [('pressure', (self._coupled_pressure,))]))
+        return load.real[system.pencil.free]
+
+    def _total_pressure(self) -> np.ndarray:
+        """Complex pressure amplitude [Pa] per element of the driven solve: the features plus the coupled one."""
+        if self._coupled_pressure is None:
+            return self._pressure.copy()
+        return self._pressure + self._coupled_pressure
 
     def set_conformal_boundaries(self, locator) -> None:
         """solver_defaults.conformal_boundaries: nothing to do."""
@@ -573,7 +609,7 @@ class MembraneBase(PhysicsSolver):
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) -----------------
     def solution_state(self, materials=False) -> dict:
         """Host copies of the shown solution: full-numbering w, the per-element phasor fields and what the label
-        names; materials: the coupled tension slots and the coefficient materials (tension / density displays).
+        names; materials: the coupled slots and the coefficient materials (tension / density displays).
         RuntimeError while the last solved frequency is unpublished."""
         if self._unpublished_frequency is not None:
             raise RuntimeError(f'{self._label()}: the shown fields are not those of the last solved frequency '
@@ -586,6 +622,7 @@ class MembraneBase(PhysicsSolver):
             grid = self.domain.materials
             present = set(grid.property_names())
             state['slots'] = {name: host_copy(self.fields[name]) for name in COUPLED_TENSION_SLOTS}
+            state['coupled_pressure'] = None if self._coupled_pressure is None else self._coupled_pressure.copy()
             state['materials'] = {name: host_copy(getattr(grid, name)) for name in COEFFICIENT_ARRAYS
                                   if name in present}
         return state
@@ -604,6 +641,8 @@ class MembraneBase(PhysicsSolver):
             if not np.array_equal(to_host(target), values):
                 write_host_into(target, values)
                 self._coefficients_dirty = True
+        if state.get('coupled_pressure') is not None:
+            self._set_coupled_pressure(state['coupled_pressure'])
 
     # --- probes and state ---------------------------------------------------------
     def _show_values(self, values, device_values=None) -> None:
@@ -707,6 +746,8 @@ class MembraneBase(PhysicsSolver):
                                   pencil.part('damping') if pencil.has_damping else None, pencil.part('mass'),
                                   load_columns, functions, outputs, system.linear_solver, self.xp, energy_every=every,
                                   stretching=self.stretching(system), model_check=model_check_of(self.domain))
+        if self._coupled_pressure is not None:
+            stepper.set_coupled_load(self._coupled_load(system))
         stepper.start(t, displacement, velocity, self.dynamics.initial_state)
         self.stepper = stepper
         self._sync_shown()
@@ -787,9 +828,13 @@ class MembraneBase(PhysicsSolver):
         """transient.MEMBRANE_SCALARS, NaN where undefined. Time domain: ENERGY_QUANTITIES of the current state [J].
         Otherwise of the shown solution (a selected resonance scaled to 1 m peak, or a driven response, cycle
         averages): kinetic_energy 1/4 omega^2 w^H M w, strain_energy 1/4 Re w^H K w, total_energy their sum,
-        effective_mass w^H M w / max |w|^2 [kg] (the mass a point oscillator at the peak would need)."""
+        effective_mass w^H M w / max |w|^2 [kg] (the mass a point oscillator at the peak would need). With an injected
+        coupled_pressure also its total coupled_force_z [N] over the elements that are no hole."""
         from .transient import MEMBRANE_SCALARS
         result = dict.fromkeys(MEMBRANE_SCALARS, math.nan)
+        if self._coupled_pressure is not None:
+            force = self._coupled_pressure * self._element_measures(self.system)
+            result['coupled_force_z'] = float(np.sum(force[~self._read_coefficients().hole]))
         if self.stepper is not None:
             return {**result, **self.stepper.energy_values()}
         shown = self._shown_vector()

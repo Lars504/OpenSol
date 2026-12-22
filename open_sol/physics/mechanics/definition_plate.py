@@ -28,6 +28,11 @@ PLATE_TYPE_NAME = 'plate'
 _ENTRIES_PER_NODE = 63          # 3 dofs x 3 dofs x ~7 neighbouring nodes
 _PYTHON_CALLS = 120             # assembly and outputs (guess)
 _PRESTRESS = ('prestress_n_xx', 'prestress_n_yy', 'prestress_n_xy')
+_SLOT_DOCS = {
+    'coupled_pressure': ('Pa', 'Force per area along +z from couplings (currents_sheet_lorentz_force), one value per '
+                               'mesh element, added to the pressure features; each transfer replaces it, elements '
+                               'off the plate drop it. Enters the stationary and time_dependent solves, not the '
+                               'eigenfrequency and buckling ones.')}
 _INITIAL_DOFS = (('w', 'Deflection w', 'm'), ('rotation_x', 'Rotation beta_x', 'rad'),
                  ('rotation_y', 'Rotation beta_y', 'rad'))
 
@@ -270,6 +275,7 @@ PLATE = PhysicsType(
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
     output_fields=tuple(FIELD_INFOS.values()),
+    source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both

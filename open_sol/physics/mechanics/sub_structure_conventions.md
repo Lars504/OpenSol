@@ -795,6 +795,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   vector; a re-assembly restarts the acceleration from M a = f - K u - C v; held dofs start at 0 whatever the
   initial values say; reactions include inertia and damping. Not `structural_dynamics.py` (the FEM solids' dynamics,
   its own `LinearDynamics` on the 'linear' solver role): the two schemes share only `nonlinear_solid.time_parameters`.
+- Coupled loads (plate slot coupled_pressure, shell coupled_load_x / _y / _z): `plate_shell_dynamics.CoupledLoads`,
+  force per area of the drawn mesh in global axes. They join `_external` (statics, dynamics, reactions, the shell's
+  buckling pre-state) without touching a kept factor; no array exists before a first injection, and only then do the
+  coupled_force_* scalars. A new slot goes into the solver's COUPLED_LOAD_SLOTS and the definition's _SLOT_DOCS.
 - Its eigen solve shares the beam's resonance_table feature (`definition_beam.resonance_table_feature`): a change of
   either eigen-solve record (frequency, omega, info target_frequency) changes both.
 

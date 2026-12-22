@@ -387,6 +387,7 @@ class MembraneStepper:
         self.n_steps = 0
         self.load_functions = list(load_functions)
         self._load_columns_host = np.asarray(load_columns, dtype=np.float64).reshape(self.n, -1)
+        self._coupled = None           # load of a coupling (self.xp, n_free; None: no coupling)
         self._outputs_host = outputs
         self.xp = np
         self.device = False
@@ -476,6 +477,7 @@ class MembraneStepper:
                          else self._outputs_host.tocsr())
         xp = self.xp
         self._columns = xp.asarray(self._load_columns_host)
+        self._coupled = None if self._coupled is None else xp.asarray(self._coupled)
         self.u, self.v, self.a = (xp.asarray(values) for values in (u0, v0, a0))
         self._f_time, self._f = self.t, xp.asarray(loads0)
         width = 0 if self._out is None else int(self._out.shape[0])
@@ -492,17 +494,26 @@ class MembraneStepper:
         self._factors = {}
 
     # ---- loads ----
+    def set_coupled_load(self, values) -> None:
+        """Host free-dof load of a coupling, held until the next call. f of the current state stays the one it was
+        stepped with: the new load enters at the end of the next step."""
+        values = np.asarray(values, dtype=np.float64)
+        if values.shape != (self.n,):
+            raise ValueError(f'{self.label}: the coupled load has shape {values.shape}, expected ({self.n},)')
+        self._coupled = self.xp.asarray(values)
+
     def _load_values_host(self, t) -> np.ndarray:
         weights = np.array([time_function_value(function, t) for function in self.load_functions])
-        if not weights.size:
-            return np.zeros(self.n)
-        return self._load_columns_host @ weights
+        loads = self._load_columns_host @ weights if weights.size else np.zeros(self.n)
+        return loads if self._coupled is None else loads + self._coupled
 
     def _loads(self, t):
         if self._f_time == t:
             return self._f
         weights = np.array([time_function_value(function, t) for function in self.load_functions])
         loads = self._columns @ self.xp.asarray(weights) if weights.size else self.xp.zeros(self.n)
+        if self._coupled is not None:
+            loads = loads + self._coupled
         self._f_time, self._f = t, loads
         return loads
 

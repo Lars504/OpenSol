@@ -30,7 +30,8 @@ scipy sparse solves."""
 # as an explicit surface). Closed seam (cylinder, sphere, mesh x span 2 pi R, matching x_lo / x_hi nodes from the
 # periodic mesher): each x_hi node is tied to its x_lo partner (_node_map): element dofs, loads, supports and initial
 # values use the x_lo node, the x_hi node is held and its shown values copied (the geometry keeps the x_hi
-# positions, which coincide). Loads are callables of t evaluated at the end of each step (as the beam); dynamics:
+# positions, which coincide). Loads are callables of t evaluated at the end of each step (as the beam); couplings add
+# the source slots coupled_load_x / _y / _z (kept until the next injection); dynamics:
 # plate_shell_dynamics.LinearDynamics on K and the consistent mass (initial values at the nodes, held dofs start at 0,
 # rest-start acceleration). Not here: shells meshed in 3D (tetrahedral models' sheets are planar zero-thickness EM
 # conditions), curved / higher-order (MITC6) elements, Allman membrane (the CST membrane locks in bending-dominated
@@ -51,15 +52,17 @@ from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .plate import mitc3_blocks
-from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, check_rigid_motions, check_structure_poisson,
-                                   energy_monitor, host_solve, host_superlu, record_energy_monitors, restrict,
-                                   time_callable)
+from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
+                                   check_structure_poisson, energy_monitor, host_solve, host_superlu,
+                                   record_energy_monitors, restrict, time_callable)
 from .plate_shell_dynamics import energies as state_energies
 
 COMPONENTS = 6            # u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z per node
 SURFACES = ('flat', 'cylinder', 'sphere', 'explicit')
 CLOSABLE_SURFACES = ('cylinder', 'sphere')   # closed_seam: x spans one turn 2 pi R
 SUPPORT_KINDS = ('fixed', 'pinned', 'symmetry', 'constraint')
+# source slot (global force per area of the drawn parameter mesh [Pa]) -> (node dof, global axis): CoupledLoads
+COUPLED_LOAD_SLOTS = {'coupled_load_x': (0, 'x'), 'coupled_load_y': (1, 'y'), 'coupled_load_z': (2, 'z')}
 _SEAM_TOLERANCE = 1e-6    # closed seam: |x span / (2 pi R) - 1|
 _SLOPE_STEP = 1e-5        # explicit surface: central-difference step / the mesh's coordinate scale
 DOF_NAMES = ('u_x', 'u_y', 'u_z', 'theta_x', 'theta_y', 'theta_z')
@@ -268,6 +271,7 @@ class ShellPhysics(PhysicsSolver):
         self._edge_loads = []     # (node pairs (k, 2), three force-per-length callables of t [N/m])
         self._point_forces = []   # (node, three force callables of t [N])
         self._load_terms = []     # (load vector (n_dofs,), factor(t)), built by _assemble
+        self._coupled = CoupledLoads(COUPLED_LOAD_SLOTS, COMPONENTS, domain.n_elements)
         self.probes = []          # (FieldProbe, node)
         self.energy_monitors = []
         self.eigen_solve = self.buckling_solve = None
@@ -336,13 +340,19 @@ class ShellPhysics(PhysicsSolver):
     def state(self) -> dict:
         return {}
 
+    def inject_source(self, name, array) -> None:
+        """coupled_load_x / _y / _z: global force per area of the parameter mesh [Pa] (the mid-surface area on a flat
+        sheet and on a cylinder), one value per mesh element, on the translations: added to the load features from the
+        next solve or time step on (the stiffness and its factor stay)."""
+        self._coupled.inject(self._label(), name, array)
+
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Stationary (dt None / inf or not stepping): the static solve of the loads at t; time_dependent: one step to
         t + dt (quasi_static: the static solve at t + dt), probes and energy monitors sampled at the end."""
         t = 0.0 if t is None else float(t)
         if dt is None or not math.isfinite(dt) or not self.stepping:
-            quasi_static_step(t, dt, self._dirty or not self._solved, lambda: self._static_solve(t),
-                              self._record_probes)
+            quasi_static_step(t, dt, self._dirty or self._coupled.changed or not self._solved,
+                              lambda: self._static_solve(t), self._record_probes)
             return
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a time step needs dt > 0, got {dt}')
@@ -378,8 +388,8 @@ class ShellPhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """kinetic_energy, strain_energy, total_energy [J] of the time state (the last stationary solve or time step);
-        {} before a solve."""
-        return self.energies() if self._solved else {}
+        with injected coupled_load_* slots also their totals coupled_force_x / _y / _z [N]; {} before a solve."""
+        return {**self.energies(), **self._coupled.force} if self._solved else {}
 
     def energies(self) -> dict:
         if self.elements is None:
@@ -392,7 +402,8 @@ class ShellPhysics(PhysicsSolver):
             return {}
         return {'u': self._u.copy(), 'v': self._v.copy(), 'a': None if self._a is None else self._a.copy(),
                 'loads0': None if self._loads0 is None else self._loads0.copy(), 'reaction': self._reaction.copy(),
-                'time': self.time, 'shown': self._shown.copy(), 'shown_v': self._shown_v.copy()}
+                'time': self.time, 'shown': self._shown.copy(), 'shown_v': self._shown_v.copy(),
+                'coupled': self._coupled.state()}
 
     def restore_solution(self, state) -> None:
         if not state:
@@ -401,6 +412,7 @@ class ShellPhysics(PhysicsSolver):
         self._a = None if state['a'] is None else state['a'].copy()
         self._loads0 = None if state['loads0'] is None else state['loads0'].copy()
         self.time = state['time']
+        self._coupled.restore(state['coupled'])
         self.selected_resonance = self.selected_buckling_mode = None
         self._shown, self._shown_v = state['shown'].copy(), state['shown_v'].copy()
         self._outputs = None
@@ -627,6 +639,7 @@ class ShellPhysics(PhysicsSolver):
         self.stiffness = scipy.sparse.csr_matrix((stiffness.ravel(), (self._rows, self._columns)), shape=shape)
         self.mass = scipy.sparse.csr_matrix((mass.ravel(), (self._rows, self._columns)), shape=shape)
         self._load_terms = self._build_load_terms(owners, area, e3)
+        self._coupled.bind(self.elements, owners, 0.5 * np.linalg.det(parameter_edges), self.n_dofs)
         used = np.zeros(self.n_points, dtype=bool)
         used[owners.ravel()] = True
         self._unused = np.repeat(~used, COMPONENTS)   # off-shell and x_hi seam nodes: held at 0 (no element dofs)
@@ -668,10 +681,13 @@ class ShellPhysics(PhysicsSolver):
         return terms
 
     def _external(self, t) -> np.ndarray:
-        """Load vector (n_dofs,) at time t."""
+        """Load vector (n_dofs,) at time t, the coupled loads as last injected."""
         loads = np.zeros(self.n_dofs)
         for vector, factor in self._load_terms:
             loads += float(factor(t)) * vector
+        coupled = self._coupled.vector()
+        if coupled is not None:
+            loads += coupled
         return loads
 
     def _free(self):
