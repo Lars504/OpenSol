@@ -201,7 +201,11 @@ _SIGMA_DC_HELP = (
     'sqrt(E_x**2 + E_y**2)), e.g. a varistor 1e-9 * (1 + (currents_E_abs / 1e5)**29), is solved inside this physics on '
     'triangle and tetrahedra meshes by a Newton iteration (default settings, no coupling loop; other fields in it stay '
     'coupled): sigma_dc x |E| must rise with |E|. electric_currents_transient solves it at the end of every time step; '
-    'electric_currents_ac does not solve it (a study loop with the |E| of the amplitude, for weak laws only). One '
+    'electric_currents_ac solves it for one sinusoid: sigma_dc is written with the instantaneous |E| as elsewhere, and '
+    'the value used (and shown) is the fundamental the current of a field of peak amplitude |E| has, (4 / pi) '
+    'int_0^(pi/2) sigma_dc(|E| sin t) sin^2 t dt (0.28 sigma_dc(|E|) for J ~ E^31); harmonics are neglected '
+    '(electric_currents_transient has them), and in a field that turns within the period (|E| = sqrt(sum |E_k|^2) of '
+    'the components) the field comes out too low, by 29 % at most. One '
     'value per element, at its root mean square |E|. Rectangular cells iterate it in the study loop, '
     'which converges for weak laws only.')
 _EPS_DC_HELP = (
@@ -210,7 +214,8 @@ _EPS_DC_HELP = (
     'eps_dc 43 (eps_a) / 28 (eps_c) vs eps_r 4.9 / 4.6; silicon 11.7 vs 12.08; silica 3.9 vs 2.085; water 80.1 vs '
     '1.73. May depend on the field strength like sigma_dc: an expression of <physics>_E_abs (|E| [V/m]), D = eps0 '
     'eps_dc E with eps_dc x |E| rising with |E|, is solved inside this physics on triangle and tetrahedra meshes; in '
-    'electric_currents_transient in every time step, with the displacement current d(eps0 eps_dc E)/dt of that D.')
+    'electric_currents_transient in every time step, with the displacement current d(eps0 eps_dc E)/dt of that D; '
+    'electric_currents_ac iterates it in the study loop (weak dependence only).')
 _XY_HELP = ('Off-diagonal {name} ({cross} of a rotated anisotropic material); keep {name}_xy^2 < {name}_xx {name}_yy '
             '(validation error for plain numbers; on strongly graded cells clearly below: the discrete operator is '
             'positive below it times 4 r / (1 + r)^2 per axis, r = neighbour width ratio). Cross flux flows only '

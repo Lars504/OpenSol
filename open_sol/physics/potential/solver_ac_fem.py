@@ -22,7 +22,9 @@ contact_layers.ContactLayerHost): thin films / contact resistances as a jump of 
 area, on dofs doubled along them at create. Current shells (add_current_shell, shells.ShellHost): thin conducting /
 dielectric shells as the tangential term (G_s + j omega C_s) grad_t V . grad_t v on facets. Dispersion inputs (pole
 tables, ElementDispersion of the arrays): DispersionHost, shared with the transient solver (which steps them as poles:
-dispersion_transient)."""
+dispersion_transient). A conductivity that depends on |E| (add_field_law: field_law_ac.ACFieldLaws): the host is built
+without it, its Newton iteration finds sigma_eff per element for the amplitude of the field, and the solve then runs on
+the operator with those values; without such a law nothing of it is touched."""
 import math
 from dataclasses import dataclass
 
@@ -55,6 +57,7 @@ from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNO
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
 from .boundary_currents import CurrentSourceHost, SourceRegion
+from .field_law_ac import ACFieldLaws
 from .contact_layers import (AC_FILM_SCALAR_KEYS, ContactLayerHost, contact_layer_notes, contact_layer_warnings,
                              film_flux, film_jump, film_quadratic)
 from .shells import ShellHost
@@ -759,6 +762,8 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         self._factor = RecycledFactor(self.host_solver)
         self.circuit = None          # external circuit coupling (core.circuit FieldCircuit), None without one
         self.finalize_warnings = []
+        self.runtime_warnings = []   # append-only (field laws); the studies log new ones
+        self._field_laws = None      # field_law_ac.ACFieldLaws of add_field_law, None without
         self.prepare(domain)
 
     # --- PhysicsSolver contract ---------------------------------------------
@@ -829,9 +834,47 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
     def _re_solve(self):
         if self._host_dirty:
             self._build_host()
+        if self._field_laws is not None:
+            self._host = self._field_laws.solve()
+            self._operator_changed()
         self._solve()
         self._publish()
         self._source_dirty = False
+
+    # --- field-dependent conductivity (field_law_ac.py) -----------------------------------
+    def add_field_law(self, law) -> None:
+        """Solve sigma_dc of law.elements from the law sigma(|E|) (field_law.FieldLaw) inside every solve; laws on
+        disjoint elements. What it does not go with raises at the host build (ACFieldLaws.linear_part, set_rest) or at
+        the solve (an external circuit at 0 Hz)."""
+        if self._field_laws is None:
+            self._field_laws = ACFieldLaws(self)
+        self._field_laws.add(law)
+        self._host_dirty = True
+
+    def field_law_arrays(self, property_name) -> tuple:
+        """The material arrays a field law of property_name must set (one per axis of the run)."""
+        return tuple(name for name in self._material_names if name.startswith(property_name))
+
+    @property
+    def field_law_window(self) -> np.ndarray:
+        """(n_elements,) bool host: where a field law may sit."""
+        return self.window
+
+    def field_law_inputs_changed(self) -> None:
+        """The other quantities a field law reads were re-set (FieldLaw.set_inputs): solve again at the next step."""
+        self._source_dirty = True
+
+    @property
+    def last_converged(self) -> bool:
+        return self._field_laws is None or self._field_laws.last_converged
+
+    @property
+    def last_warning(self):
+        return None if self._field_laws is None else self._field_laws.last_warning
+
+    @property
+    def n_unconverged(self) -> int:
+        return 0 if self._field_laws is None else self._field_laws.n_unconverged
 
     def dt_limit(self) -> float:
         return math.inf
@@ -927,6 +970,8 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         counters = {'solves': self._n_harmonic_solves}
         if self._owns_host_solver:
             counters.update(self.host_solver.work_counters())
+        if self._field_laws is not None:
+            counters.update(self._field_laws.work_counters())
         return counters
 
     def solve_summary(self):
@@ -936,10 +981,12 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         solver = self.host_solver
         rows = 0 if self.circuit is None else self.circuit.n_rows
         mesh = 'tetrahedra' if self.dimensions == 3 else 'triangles'
+        laws = ('' if self._field_laws is None else
+                f', {self._field_laws.n_iterations} field-dependent material Newton iterations')
         return (f'{solver.back_end} P{self.order} {mesh} at {self.frequency:.4g} Hz, {self._host.n_unknowns:,} '
                 f'unknowns + {rows} circuit rows, {self._n_harmonic_solves} solves, {solver.n_factorizations} '
                 f'factorisations, {solver.n_recycled_solves} recycled ({solver.total_recycled_iterations} GMRES '
-                'iterations)')
+                'iterations)' + laws)
 
     def conservation_records(self):
         """ConservationSolver: terminal_current_sum of the last solve, |sum of the terminal, ground and prescribed
@@ -1076,7 +1123,10 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         mirror factors. The columns are the operator's own unit responses (the prescribed currents never enter them), so
         the solved fields, terminal phasors and solve count stay as they are. Without a
         ground the rows sum to 0 (Y singular). RuntimeError before a solve or after an unsolved operator change;
-        ValueError without terminals or when a tied terminal couples to nothing."""
+        ValueError without terminals, when a tied terminal couples to nothing or with a field-dependent material."""
+        if self._field_laws is not None:
+            raise ValueError(f'{self._label()}: an admittance matrix needs materials that do not depend on the field '
+                             f'({self._field_laws.names} does): current and voltage are not proportional')
         host = self._solved_host('admittance_matrix')
         terminals = list(self.terminals)
         if not terminals:
@@ -1123,7 +1173,8 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
 
     def solution_state(self, materials=False) -> dict:
         """Host copies of what the display, scalars and results read: V, the element fields and totals, the terminal,
-        ground and source phasors, the circuit currents; materials: the conductivity / permittivity arrays."""
+        ground and source phasors, the circuit currents; materials: the conductivity / permittivity arrays (always
+        with a field law, whose solve rewrites them)."""
         state = {'values': self.values.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'totals': dict(self._totals),
@@ -1132,7 +1183,7 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
                  'grounds': [ground.current for ground in self.grounds],
                  'sources': [(source.voltage, source.current) for source in self.sources],
                  'infinity': self._infinity_current}
-        if materials:
+        if materials or self._field_laws is not None:
             state['materials'] = host_copies(self._material_arrays())
         return state
 
@@ -1202,18 +1253,20 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         """(n_elements, d) complex Y = sigma(omega) + j omega eps0 eps(omega) per axis, checked on the window (0 off
         it): sigma_dc / eps_dc static, the dispersion (_dispersion) evaluated at this frequency; (n_elements, d, d)
         when a piezoresistive change is set (sigma_dc (I + Delta)^-1 x the Drude factor, plus the diagonal j omega eps0
-        eps). Keeps eps0 Re eps (_permittivity: w_e, forces) and omega eps0 (-Im eps) (_dielectric_loss, None without
-        one)."""
+        eps); sigma_dc is 0 in the elements of a field law. Keeps eps0 Re eps (_permittivity: w_e, forces) and omega
+        eps0 (-Im eps) (_dielectric_loss, None without one)."""
         sigma, eps = window_materials(self)
         window = self.window
         if self.omega == 0.0 and not (sigma[window] > 0.0).all():
             raise ValueError(f'{self._label()}: at 0 Hz (DC conduction) every window element needs sigma_dc > 0 on '
                              'every axis: an insulator leaves its potential undetermined (mesh only the conductors, '
                              'or use a frequency > 0)')
+        dispersion = self._dispersion()
+        if self._field_laws is not None:
+            sigma = self._field_laws.linear_part(sigma, dispersion)
         strained = strained_conductivity(np.where(window[:, None], sigma, 0.0),
                                          None if self._resistivity_change is None
                                          else to_host(self._resistivity_change), self._label())
-        dispersion = self._dispersion()
         if dispersion is None:
             self._permittivity = np.where(window[:, None], EPS0 * eps, 0.0)   # w_e (the admittivity has none at 0 Hz)
             self._dielectric_loss = None
@@ -1285,9 +1338,15 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         matrix = reduction.reduce(reduced)
         self._host = _HostSystem(operator, coupling, constraints, reduction, matrix, free, fixed, held, seed, floating,
                                  reduction.column_of(roots), admittivity, layer_terms)
-        self._operator_revision += 1
+        if self._field_laws is not None:
+            self._field_laws.set_rest(self._host)
+        self._operator_changed()
         self._host_dirty = False
         self._source_dirty = True
+
+    def _operator_changed(self) -> None:
+        """self._host is a new operator: no factor and no port response of the last one serves it."""
+        self._operator_revision += 1
         if self.circuit is not None:
             self.circuit.operator_changed()
 
@@ -1310,11 +1369,9 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
             source.region.add_load(load, source.value)
         return load
 
-    def _solve(self):
-        """Solve the reduced system (through the external circuit when one drives terminals), then the terminal and
-        ground phasors from the reactions K V - the sources' load (x scale x mirror_factor: unfolded) and the sources'
-        mean potentials and currents."""
-        host = self._host
+    def _right_hand_side(self, host) -> tuple:
+        """(held values (n_dofs,), load of the prescribed currents or None, reduced right-hand side) of the present
+        drives, external circuits left out."""
         held_values = self._held_values(host)
         rhs = -host.reduction.restrict(host.coupling @ held_values[host.fixed])
         load = self._source_load()
@@ -1323,6 +1380,14 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         for terminal, column in zip(host.floating, host.columns.tolist()):
             if terminal.drive == 'current':   # the unfolded terminal's current: its drawn share
                 rhs[column] += terminal.value / self._unfolded_scale(terminal)
+        return held_values, load, rhs
+
+    def _solve(self):
+        """Solve the reduced system (through the external circuit when one drives terminals), then the terminal and
+        ground phasors from the reactions K V - the sources' load (x scale x mirror_factor: unfolded) and the sources'
+        mean potentials and currents."""
+        host = self._host
+        held_values, load, rhs = self._right_hand_side(host)
         if self.circuit is None:
             solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
         else:

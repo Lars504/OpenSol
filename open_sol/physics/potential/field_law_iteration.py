@@ -1,7 +1,8 @@
 """The iteration that solves field laws J = c(|E|) E (field_law.FieldLaws) inside a Lagrange potential solver:
 FieldLawIteration, a base class over one linear solve per iteration (`_solve_linear`). Subclasses: field_law_newton.
-FieldLawNewton (static solvers), field_law_transient (one implicit time step). Also what they share: the dofs of the law
-elements (LawDofs), the unit element stiffness (unit_blocks) and the constants.
+FieldLawNewton (static solvers), field_law_transient (one implicit time step), field_law_ac.ACFieldLaws (phasors: the
+real and imaginary part as one real unknown: 2 n local dofs, K standing for diag(K, K)). Also what they share: the dofs
+of the law elements (LawDofs), the unit element stiffness (unit_blocks) and the constants.
 
 Discretisation. One c per element, at the element's root mean square field e = |E|_rms, e^2 = u^T K u / |K| (u the local
 V dofs, K the unit stiffness int grad phi_i . grad phi_j, |K| the element measure, x r axisymmetric): the exact |E| on

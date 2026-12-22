@@ -114,9 +114,7 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   piezoresistive couplings: those stay in the outer loop, with a validation warning). `field_law.FieldLaw` /
   `FieldLaws` know no mesh or solver and serve any solver with one |E| per element. The iteration is the base class
   `field_law_iteration.FieldLawIteration` (its hooks: one linear solve, what the state is, when it stops); a change of
-  it acts on the static solvers and the transient one (own section below) alike. electric_currents_ac solves no laws
-  (`_loop_reason` always gives one): |E| of a complex phasor has no complex-linear tangent, and its Newton step would
-  need a real system of twice the size.
+  it acts on the static, the transient and the AC solver (own sections below) alike.
   - One c per element at its rms |E|: operator, J, q_joule and the material arrays use that c (`solver._tensor`, host
     float64), so a new per-element quantity reads `operator_tensor()`, not the float32 arrays. Until the first solve
     the arrays hold the placeholder 1.
@@ -450,6 +448,18 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
 - External circuits use the port protocol `circuit_ports(host)` / `circuit_solve(rhs)` and the solver attribute
   `circuit` (n_rows, drives, operator_changed, solve_harmonic / solve_stationary); circuit-driven terminals need an
   external_circuit feature (validation and finalize refuse them otherwise).
+- Field laws (sigma_dc of the own |E|, `field_law_ac.ACFieldLaws`; model, equations and guarantees in its header). The
+  law is written with the instantaneous |E|, `E_abs` is the peak amplitude, and the coefficient solved, stored in the
+  sigma_dc arrays and used for the losses is the describing function sigma_eff (`DescribingLaw`; 0 Hz: sigma itself).
+  - |E| of a phasor has no complex-linear tangent: the iteration solves for (Re V, Im V) as one real vector of twice
+    the size, with a real nonsymmetric LU of its own per iteration beside the complex factor.
+  - `_build_host` builds the system without the laws (`_admittivity` holds sigma 0 there: `linear_part`), kept by the
+    laws as the linear rest; `_re_solve` then swaps `_host` for the one with the solved sigma, and `_solve` runs on it
+    as for any linear material. So currents, losses, circuits and films need nothing of their own, and a new drive term
+    belongs in `_right_hand_side`, which both solves use.
+  - A new factor or tensor on sigma is refused in `linear_part` and needs its reason in `field_laws._loop_reason`.
+    Refused: `admittance_matrix`, an external circuit at 0 Hz, nonlinear netlists. eps_dc(|E|) stays in the study loop.
+  - The base class's energy line search needs a symmetric operator; the override works on the residual norm.
 - frequency 0 is stationary DC conduction (`stationary`): sigma_dc > 0 is required in every window element (an
   insulator would leave its potential undetermined: `_admittivity` raises), the values are DC values, so the squared
   magnitudes are not halved (`_mean_square`: q_joule = sigma E^2, power = V I, w_e from the kept `_permittivity`), and
@@ -504,7 +514,7 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   - Attempts store nothing; failures raise FieldNotConverged (shorter sub-step, then the run stops). The material
     arrays follow in `_publish`: read them through `state` / `fem_field`, or publish first.
   - What laws do not go with is refused in `TransientFieldLaws.split` / `_seebeck_drive` and needs its reason in
-    `model.field_laws._loop_reason` / `_transient_reason`, else validation passes what the build refuses.
+    `model.field_laws._loop_reason` / `_relaxation_reason`, else validation passes what the build refuses.
 - Any other state-dependent sigma or eps is the value of the previous study step. `DynamicMaterialUpdate.write` tells
   the solver (`note_state_material`), the next `_build_host` (the end of the run: `judge_final_material`) compares old
   and new host values and warns above LAG_LIMIT, once per run; counters `material_lag_steps`, `material_largest_lag`.
@@ -797,6 +807,10 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   (BE, BDF2, a circuit, the stationary start), single steps with sigma(E) and eps(E) against the bisected two-layer
   network, charging by a current, the reported lag. Not covered: adaptive steps, restarts and snapshots, fields in two
   dimensions, axisymmetric or tetrahedral meshes, films, shells and Debye poles beside a law, nonlinear circuits.
+  As phasors (`selftests_field_law_ac.py`): the stack against its scalar complex equation (conducting, mixed, through a
+  resistor, 0 Hz), a layer under an electrode edge (convergence and balances only), the describing function. Not
+  covered: the size of the error by harmonics or elliptical fields, current drives, tetrahedral and axisymmetric
+  meshes, films, shells, dispersion and symmetry planes beside a law, warm starts over a sweep, cuDSS.
 - Reciprocity (`potential_matrix_reciprocity`): the matrix features build every column by their own solve and never
   symmetrise, but the matrix's own symmetry cannot catch a transposed or relabelled matrix, so the reference is
   runs driving one conductor at a time through plain voltage features (another code path: the ordinary solve and its

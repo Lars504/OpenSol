@@ -11,29 +11,32 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.dielectric_dispersion import (ACTIVE_MEDIUM_CONSEQUENCE, DEBYE_POLE_COLUMNS,
                                            LORENTZ_POLE_COLUMNS)
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, combine, host_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, combine, host_lu_bytes,
+                                     host_real_lu_bytes)
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.model_check import ERROR
-from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, coupling_target, element_order, face_conflicts,
-                                         geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
+                                         geometry_param, is_axisymmetric, linear_solver_cudss,
                                          merged_materials, mirror_face_issues, mirror_feature_issues,
-                                         own_mirror_face_conflicts, plain_number, spec_merged_materials,
+                                         numpy_calls, own_mirror_face_conflicts, plain_number, spec_merged_materials,
                                          validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
-from ...model.field_laws import field_laws
-from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, model_check_level, refusal_issue,
-                             resolve_values)
+from ...model.field_laws import field_laws, rebuilt_by_state
+from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, model_check_level,
+                             refusal_issue, resolve_values)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
-from ..circuit_feature import external_circuit_feature, frequency_analyses, validate_circuit_drive
+from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, frequency_analyses,
+                               validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
-from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, piezoresistive_memory
+from .definition import (MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, field_law_memory_item,
+                         piezoresistive_memory)
 from .forces import AC_FORCE_FEATURE
 from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, MIRROR_SOURCE_CONSEQUENCE,
                                            SCALARS_HELP as CURRENT_SCALARS_HELP, ac_current_source_feature,
@@ -43,7 +46,8 @@ from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 with_shell_build_time)
-from .definition_matrices import admittance_matrix_feature, admittance_memory_items, matrix_column_count
+from .definition_matrices import (ADMITTANCE_MATRIX_FEATURE, admittance_matrix_feature, admittance_memory_items,
+                                  matrix_column_count)
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .piezoresistive import (OPTIONAL_PIEZORESISTIVE_SCHEMA, PIEZORESISTIVE_ARRAYS, RESISTIVITY_CHANGE_SLOT,
                              piezoresistive_coupled)
@@ -322,7 +326,7 @@ def _validate_ac(vctx, physics_spec, settings_values):
     """Axisymmetric on tetrahedra (error), a reference (ground, voltage terminal, infinite elements or an antiperiodic
     cut; error without), boundary conflicts and mirror faces (mirror_issues), scipy, a cusolver_qr node (error), the
     host direct size limits, the materials' dispersion values (dispersion_issues), a sigma_dc / eps_dc of
-    |E| (warning: no solve of its own here), ferroelectric materials (error:
+    |E| (_field_law_issues), ferroelectric materials (error:
     electric_currents_transient only)."""
     path = ('physics', physics_spec.name)
     issues = []
@@ -355,12 +359,53 @@ def _validate_ac(vctx, physics_spec, settings_values):
             issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs many '
                                                  'GB; consider cuDSS on the gpu backend'))
     issues.extend(dispersion_issues(vctx))
-    issues.extend(Issue('warning', ('material', material.name),
-                        f"{law.property_name} depends on |E| of '{physics_spec.name}' and is iterated by the study "
-                        f'loop from the peak field strength, because {law.reason}. That loop converges for a weak '
-                        'dependence only, and harmonics are neglected')
-                  for material, law in field_laws(vctx.spec, vctx.registry, physics_spec.name))
+    issues.extend(_field_law_issues(vctx, physics_spec, settings_values))
     issues.extend(ferroelectric_refusal(vctx, physics_spec, CURRENTS_AC_TYPE_NAME))   # electric_currents_transient only
+    return issues
+
+
+def _field_law_issues(vctx, physics_spec, settings_values) -> list:
+    """sigma_dc / eps_dc of the physics' own |E| (model.field_laws): a warning where the study loop has to iterate one;
+    where the physics solves it: a note on the neglected harmonics, errors for an admittance matrix, for an external
+    circuit at 0 Hz and over the host size limit of its real system (2 unknowns per potential)."""
+    path = ('physics', physics_spec.name)
+    issues, solved = [], []
+    for material, law in field_laws(vctx.spec, vctx.registry, physics_spec.name):
+        if law.solved:
+            solved.append(material.name)
+            continue
+        issues.append(Issue('warning', ('material', material.name),
+                            f"{law.property_name} depends on |E| of '{physics_spec.name}' and is iterated by the study "
+                            f'loop from the peak field strength, because {law.reason}. That loop converges for a weak '
+                            'dependence only, and harmonics are neglected'))
+    if not solved:
+        return issues
+    names = ', '.join(solved)
+    stationary = settings_values['frequency'] == 0.0
+    if not stationary:
+        issues.extend(Issue('info', ('material', name),
+                            f"sigma_dc depends on |E| of '{physics_spec.name}': it is solved for a sinusoidal field, "
+                            'with the fundamental of the current it carries (its loss per period is exact for that '
+                            'field). Harmonics of the current and of the field are neglected; '
+                            f'{_TRANSIENT_NAME} gives the waveforms') for name in solved)
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == ADMITTANCE_MATRIX_FEATURE:
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                f'an admittance matrix needs materials that do not depend on the field (sigma_dc of '
+                                f'{names} does): current and voltage are not proportional'))
+        if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE and stationary:
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                f'the field-dependent sigma_dc of {names} with an external circuit is not solved at 0 '
+                                'Hz here: use electric_currents for the DC operating point, or a frequency > 0'))
+    mesh = vctx.mesh
+    if mesh is not None and mesh.kind in _GRIDS and not linear_solver_cudss(vctx.solvers(physics_spec)):
+        unknowns = _unknowns(mesh, settings_values)
+        limit = SPLU_3D_LIMIT_UNKNOWNS if mesh.kind == TETRAHEDRON_MESH else SPLU_LIMIT_UNKNOWNS
+        if unknowns <= limit < 2 * unknowns:   # above: the complex system's own error
+            issues.append(Issue('error', path, f'the field-dependent sigma_dc of {names} needs {2 * unknowns:,} real '
+                                               f'unknowns (2 per potential), over the {limit:,} limit of the host '
+                                               'direct solver: coarsen the mesh, use linear elements or run on the '
+                                               'gpu with cuDSS'))
     return issues
 
 
@@ -529,6 +574,13 @@ def apply_pole_tables(ctx, solver) -> None:
 
 
 _CSR_COPIES = 6        # complex host CSR copies: operator, P, P^T, the product's intermediate, the solved matrix, slack
+# field laws solved here (field_law_ac): Newton iterations per solve (uncalibrated: a cold start; warm ones take fewer),
+# float64 passes per law element over its local x local blocks and over per-element values (the law at every point of
+# the quarter period, some 15 times per iteration), numpy calls
+_LAW_ITERATIONS_GUESS = 12.0
+_LAW_BLOCK_PASSES = 24
+_LAW_EVALUATION_PASSES = 2000
+_LAW_NUMPY_CALLS = 4000
 _POINT_VALUES = 8      # complex128 rule-point values per element of one post-processing chunk (V, grad V, weights)
 
 
@@ -577,7 +629,27 @@ def _memory_estimate(settings_values, mesh, context):
         ((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * elements),),
         host_items=(factor_items + built_items + (shown_item,) + tie_items + matrix_host + dispersion + tensor_items),
         **cudss)
-    return combine((estimate, piezoresistive_memory(mesh))) if strained else estimate
+    parts = [estimate]
+    if strained:
+        parts.append(piezoresistive_memory(mesh))
+    law_item = field_law_memory_item(context, mesh, order)
+    if law_item is not None:
+        parts.extend((law_item, _field_law_memory(context, dofs, entries, dimensions)))
+    return combine(parts) if len(parts) > 1 else estimate
+
+
+def _field_law_memory(context, dofs, entries, dimensions) -> MemoryEstimate:
+    """The real system of a solved field law (2 unknowns per potential, 4 entries per complex one) and its LU, alive
+    beside the complex factor."""
+    size, stored = 2 * dofs, 4 * entries
+    superlu = host_real_lu_bytes(size, dimensions=dimensions) * (1.0 if dimensions == 3 else FEM_FILL_FACTOR)
+    label = 'field-dependent material: SuperLU L + U of its real system (float64, uncalibrated)'
+    factor = host_ldlt_factor_items(context, label, superlu, size, stored, value_bytes=FLOAT64_BYTES, symmetric=False)
+    matrices = ('field-dependent material: its real operator (float64 blocks and CSR) and law matrices',
+                (2 * FLOAT64_CSR_ENTRY_BYTES + FLOAT64_BYTES) * stored + 6 * COMPLEX128_CSR_ENTRY_BYTES * entries)
+    return MemoryEstimate.from_items((), host_items=(*factor, matrices), **cudss_ldlt_estimate_items(
+        context, size, stored, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES, dimensions=dimensions,
+        symmetric=False))
 
 
 def dispersion_items(spec, elements, d) -> tuple:
@@ -600,13 +672,14 @@ def dispersion_items(spec, elements, d) -> tuple:
 def _time_estimate(settings_values, mesh, context):
     """The 'linear' factor and solves of the complex Lagrange system (one factorisation; an operator following a state
     refactorises on cuDSS, else recycles by GMRES: counted as a factorisation here), plus one solve per terminal of an
-    admittance_matrix result (one block solve on the kept factor, counted as separate solves); assembly (once per
+    admittance_matrix result (one block solve on the kept factor, counted as separate solves); a solved field law adds
+    a guessed _LAW_ITERATIONS_GUESS real LU factorisations of twice the size per solve; assembly (once per
     frequency: the dielectric dispersion makes the operator frequency dependent per element, O(elements x terms)),
     post-processing and the matrix's reaction products are not estimated."""
     order = element_order(settings_values)
     unknowns = float(_unknowns(mesh, settings_values))
     # a piezoresistive target re-assembles and refactorises per transfer, like an operator following a state
-    rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES) or piezoresistive_coupled(context)
+    rebuilds = rebuilt_by_state(context, _OPERATOR_PROPERTY_NAMES) or piezoresistive_coupled(context)
     driven = coupling_target(context) or rebuilds
     solves, kind, _ = context.static_solves() if driven else (1.0, 'exact', None)
     columns = matrix_column_count(context.physics_spec)   # admittance_matrix: on the kept factor, no refactor
@@ -618,9 +691,27 @@ def _time_estimate(settings_values, mesh, context):
                                  factorizations=solves if rebuilds else 1.0,
                                  factorizations_kind=kind if rebuilds else 'exact', factorizations_per_step=False,
                                  **host)
+    parts = [linear]
+    law_names = list(dict.fromkeys(material.name for material, law in field_laws(
+        context.spec, context.registry, context.physics_spec.name) if law.solved))
+    if law_names:
+        three_d = mesh.kind == TETRAHEDRON_MESH
+        local = (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6)
+        entries = lagrange_entries_per_dof(mesh, order) * unknowns
+        newton = _LAW_ITERATIONS_GUESS * solves
+        parts.append(te.TimeEstimate((te.TimeItem(
+            'field-dependent material: Newton assembly and law evaluations', 'iteration', newton, 'guess',
+            (te.HostStream(FLOAT64_BYTES * painted_fraction(mesh, law_names) * float(mesh.n_elements)
+                           * (_LAW_BLOCK_PASSES * local * local + _LAW_EVALUATION_PASSES)
+                           + 12 * COMPLEX128_CSR_ENTRY_BYTES * entries),
+             numpy_calls(_LAW_NUMPY_CALLS))),)))
+        parts.append(context.solver_work('linear', unknowns=2.0 * unknowns, nnz=4.0 * entries,
+                                         value_bytes=FLOAT64_BYTES, dimensions=3 if three_d else 2, solves=newton,
+                                         solves_kind='guess', per_step=False, factorizations=newton,
+                                         factorizations_kind='guess', factorizations_per_step=False, **host))
     return te.combine((te.TimeEstimate(not_estimated=('Lagrange assembly (with the dielectric dispersion, per '
                                                       'frequency), reduction and post-processing (and the '
-                                                      'admittance-matrix reactions)',)), linear))
+                                                      'admittance-matrix reactions)',)), *parts))
 
 
 def _scalar_outputs(settings_values, physics_spec):
@@ -645,7 +736,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     cells = 'tetrahedra' if mesh_kind == TETRAHEDRON_MESH else 'triangles'
     return (f'Finite elements on {cells} ({order}) for the complex electric potential, solved directly once per '
-            'frequency.' + open_boundary_solve_text(physics_spec), [])
+            'frequency (several times where the conductivity depends on the field strength).'
+            + open_boundary_solve_text(physics_spec), [])
 
 
 # ---- texts ----
@@ -711,7 +803,11 @@ _PHYSICS_DESCRIPTION = (
     'voltage terminal (or infinite_elements: open space grounded at infinity; or an antiperiodic periodic_condition); '
     'periodic_condition ties periodic / antiperiodic / sector cuts. Fields are element means; V is nodal in the '
     'display. One complex symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); '
-    'a material change recycles the old factor by GMRES. Symmetry faces (and mirror planes of other physics) unfold '
+    'a material change recycles the old factor by GMRES. A sigma_dc of the own |E| (<physics>_E_abs, the peak '
+    'amplitude) is solved here for a sinusoidal field: sigma(omega) becomes the describing function (4 / pi) '
+    'int_0^(pi/2) sigma_dc(|E| sin t) sin^2 t dt per element (exact loss per period of that field, harmonics '
+    'neglected; also what the sigma_dc fields then show; 0 Hz: sigma_dc(|E|)), by a Newton iteration with one real LU '
+    'of twice the size each. Symmetry faces (and mirror planes of other physics) unfold '
     'the results to the whole device.')
 _PHYSICS_SUMMARY = ('Alternating currents in conductors and lossy dielectrics: impedances, admittances, Joule and '
                     'dielectric losses and displacement currents in 2D and 3D, with frequency-dependent materials.')
@@ -820,10 +916,12 @@ def _selftest_cases():
     from .selftests_ac import CURRENTS_AC_SELFTEST_CASES
     from .selftests_boundary_currents import BOUNDARY_CURRENT_AC_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_AC_SELFTEST_CASES
+    from .selftests_field_law_ac import FIELD_LAW_AC_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_AC_SELFTEST_CASES
     from .selftests_shells import CURRENT_SHELL_AC_SELFTEST_CASES
     return (CURRENTS_AC_SELFTEST_CASES + OPEN_BOUNDARY_AC_SELFTEST_CASES + CONTACT_LAYER_AC_SELFTEST_CASES
-            + CURRENT_SHELL_AC_SELFTEST_CASES + BOUNDARY_CURRENT_AC_SELFTEST_CASES)
+            + CURRENT_SHELL_AC_SELFTEST_CASES + BOUNDARY_CURRENT_AC_SELFTEST_CASES
+            + FIELD_LAW_AC_SELFTEST_CASES)
 
 
 def register(registry):

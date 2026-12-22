@@ -26,7 +26,7 @@ from ...fem.diffusion import FEM_FILL_FACTOR, gradient_load_estimates, lagrange_
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues, element_order,
                                          dynamic_material_values, face_conflicts, geometry_param, is_axisymmetric,
-                                         linear_solver_cudss, material_follows_state, numpy_calls, plain_number,
+                                         linear_solver_cudss, numpy_calls, plain_number,
                                          pyroelectric_params,
                                          selected_material_sets, spec_merged_materials, validate_points_inside)
 from ...model.definition_force import (EVERY_PARAM, FORCE_FEATURE, force_scalars_help, force_time_items,
@@ -34,7 +34,7 @@ from ...model.definition_force import (EVERY_PARAM, FORCE_FEATURE, force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
 from ...model.expressions import ExpressionError, referenced_names
-from ...model.field_laws import field_laws
+from ...model.field_laws import field_laws, rebuilt_by_state
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
                              model_check_level, resolve_values, state_field_names)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
@@ -485,15 +485,6 @@ def _field_law_issues(vctx, physics_spec) -> list:
     return issues
 
 
-def _rebuilt_by_state(context, property_names) -> bool:
-    """material_follows_state without the field laws the physics solves itself (their values are no host rebuild)."""
-    solved = {(material.name, law.property_name) for material, law in field_laws(
-        context.spec, context.registry, context.physics_spec.name) if law.solved}
-    return (any((material.name, name) not in solved
-                for material, name in dynamic_material_values(context.spec, context.registry, property_names))
-            or material_follows_state(context, ()))   # couplings that rewrite the material arrays
-
-
 def _settings_of(vctx, physics_spec):
     """Resolved settings of the physics (None when they do not resolve: the settings checks report that)."""
     settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
@@ -729,7 +720,7 @@ def _memory_estimate(settings_values, mesh, context):
                                    ferro_vector=settings_values[FERRO_MODEL_SETTING] == 'vector', seebeck=seebeck,
                                    peltier_window=_peltier_coupled(context.spec, physics_spec), strained=strained,
                                    axisymmetric=is_axisymmetric(settings_values),
-                                   changing_permittivity=_rebuilt_by_state(context, _PERMITTIVITY_NAMES),
+                                   changing_permittivity=rebuilt_by_state(context, _PERMITTIVITY_NAMES),
                                    pyroelectric_points=pyroelectric_points)
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
@@ -820,7 +811,7 @@ def _time_estimate(settings_values, mesh, context):
     counts = transient_solve_counts(0, time_scheme=settings_values['time_scheme'], breakpoints=corners,
                                     initial=settings_values['initial'],
                                     circuit_ports=circuit_port_count(physics_spec, ('terminal',)))
-    rebuilds = _rebuilt_by_state(context, _OPERATOR_PROPERTY_NAMES)
+    rebuilds = rebuilt_by_state(context, _OPERATOR_PROPERTY_NAMES)
     csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
     points = _POST_POINTS[dimensions] * elements
     n_fields = len(transient_field_names(dimensions))
