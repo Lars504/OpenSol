@@ -1285,10 +1285,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     secant on g(omega) = speed_after(T_em(omega)) - omega, each trial rescales the unit-speed C (`_motion_parts`),
     recomputes the streamline term and refactorises. The committed speed is the field's last trial (its power is the
     booked work), within angle_tolerance / dt of the motion's. T_em = `lorentz_axis_torque` x 2 per reached mirror
-    plane. Refused: translation, a periodic condition, external fields, a second dynamic rotor (moving or sliding). A
+    plane. Refused: translation, a periodic condition, a second dynamic rotor (moving or sliding). A
     rebuild resets `region.speed` from the mechanics:
     `_attempt` builds before the first trial. The loop runs inside `_attempt` (spin None -> `_spin_step`, which returns
     the last trial's attempt, its speed in `_spin_pending`; `_accept` commits the motion, `_discard` drops it).
+  - External fields beside it: v x B0 needs no term of its own (A is the total potential in the region), but the held
+    faces' lift is multiplied with the operator outside the solve: `_set_spin` renews that product and the held rows
+    (`_bind_lift_stiffness`, only when the region has held dofs: `_lift_moves`). The inner lift, the layer's loads and
+    the BEM exterior's loads hold no speed. A new speed-dependent operator term must join `_bind_lift_stiffness` too.
+    Self-test `magnetic_transient_3d_spin_field`.
   - Circuit beside it: as beside the dynamic sliding rotor below, but the motion has no mesh positions, so the circuit
     sub-steps, lands, retakes and adapts freely (the step error does not see the speed; a speed loop without a root
     raises FieldNotConverged: retaken shorter). The trial speed is in the operator but not in the key (c0 / dt,

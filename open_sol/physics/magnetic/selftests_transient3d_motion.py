@@ -10,7 +10,9 @@ the field step has diffused in. Linear elements with backward Euler and quadrati
 level at Pe 2-5 (_check_streamline: no run), and so is the invariance refusal that the bar case switches off
 (_check_invariance: refuse_variant_region on a small Kuhn box mesh, no run). A bar braked by a coil, its speed from its
 equation of motion beside an external circuit (_check_spin_circuit, scripted): against the coil's own voltage drive, and
-by the identities of every accepted sub-step over a switching event. Registered by definition_transient3d."""
+by the identities of every accepted sub-step over a switching event. The same bar driven by external fields alone
+(_check_spin_field, scripted): braked by a static field against its closed form, spun up by a rotating one with the
+field held on the faces, beside infinite elements and a BEM exterior. Registered by definition_transient3d."""
 import math
 
 import numpy as np
@@ -285,11 +287,22 @@ class _MotionRecorder:
         self.rows.clear()
 
 
+def _conducting_domain(mesh, sigma):
+    """CPU domain of the mesh with sigma [S/m] (n_elements,) and mu_r 1."""
+    from ...fem.domain3d import TetrahedronDomain
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    properties = {f'sigma_dc_{axis}': sigma.astype(np.float32) for axis in ('xx', 'yy', 'zz')}
+    properties.update({f'mu_dc_{axis}': np.ones(mesh.n_elements, dtype=np.float32) for axis in ('xx', 'yy', 'zz')})
+    domain.materials.add_properties(dict.fromkeys(properties, 0.0))
+    for name, values in properties.items():
+        domain.materials.assign(name, None, values)
+    return domain
+
+
 def _brake_physics(drive, sigma_winding=_BRAKE_SIGMA, devices=''):
     """The bar and the coil on the sine voltage, its own ('voltage') or a netlist's source at node a ('circuit': devices
     = the netlist between a and the coil at node b), unfinalised, linear elements, backward Euler."""
     from ...core.circuit import FieldCircuit
-    from ...fem.domain3d import TetrahedronDomain
     from ...fem.mesh3d import structured_box_mesh
     from .solver_transient_fem3d import MagneticTransientFEMPhysics3D
     mesh = structured_box_mesh(*(np.arange(count + 1) * _BRAKE_CELL for count in _BRAKE_CELLS))
@@ -299,13 +312,7 @@ def _brake_physics(drive, sigma_winding=_BRAKE_SIGMA, devices=''):
     winding = (((plane >= _BRAKE_OUTER[0]) & (plane < _BRAKE_OUTER[1])).all(axis=1)
                & ~((plane >= _BRAKE_HOLE[0]) & (plane < _BRAKE_HOLE[1])).all(axis=1)
                & (height >= _BRAKE_HEIGHT[0]) & (height < _BRAKE_HEIGHT[1]))
-    domain = TetrahedronDomain(mesh, backend='cpu')
-    sigma = np.where(bar, _BRAKE_SIGMA, np.where(winding, sigma_winding, 0.0)).astype(np.float32)
-    properties = {f'sigma_dc_{axis}': sigma for axis in ('xx', 'yy', 'zz')}
-    properties.update({f'mu_dc_{axis}': np.ones(mesh.n_elements, dtype=np.float32) for axis in ('xx', 'yy', 'zz')})
-    domain.materials.add_properties(dict.fromkeys(properties, 0.0))
-    for name, values in properties.items():
-        domain.materials.assign(name, None, values)
+    domain = _conducting_domain(mesh, np.where(bar, _BRAKE_SIGMA, np.where(winding, sigma_winding, 0.0)))
     physics = MagneticTransientFEMPhysics3D(domain, _BRAKE_STEP, discretization='linear',
                                             time_scheme='backward_euler')
     physics.add_coil('coil', winding, 'z', _BRAKE_TURNS, _BRAKE_VOLTAGE, 'sine', _BRAKE_FREQUENCY, _BRAKE_PHASE,
@@ -391,6 +398,131 @@ def _check_spin_circuit(_results):
                          torques=torque.tolist(), trials=trials)
 
 
+# ---- magnetic_transient_3d_spin_field (scripted) ----
+# Kuhn cubes of 1 mm: a 2 x 2 mm bar along z in the middle of a 6 x 6 mm window, two cells high. 'held': through a
+# window two cells high, its ends on the insulation faces that hold the applied field (the lift enters its motion term);
+# 'infinite' / 'exterior': inside a window six cells high, whose outer cells are the infinite elements / its faces open
+_FIELD_CELL, _FIELD_WIDTH, _FIELD_HEIGHT = 1e-3, 6, {'held': 2, 'infinite': 6, 'exterior': 6}   # m, cells, cells
+_FIELD_B0 = 0.1                                       # T
+_FIELD_STATIC = dict(sigma=1e6, step=0.1, rpm=1000.0, share=0.25, angle_tolerance=1e-7)   # Rm 5e-4; diffusion << step
+_FIELD_ROTATING = dict(sigma=5.8e7, step=5e-5, rpm=0.0, share=0.3, angle_tolerance=1e-8, frequency=1e3)   # Rm ~ 2
+#                                                       share: step x (low-Rm drag / omega) / inertia
+_FIELD_STEPS = 4
+_FIELD_DECAY = 1e-3                                   # O(mu0 sigma w^2 (omega, 1 / step)) x the mesh's asymmetry
+_FIELD_SAME = 1e-6                                    # one linear system built twice; the speeds within 3e-8
+_FIELD_BALANCE = 1e-7                                 # |energy_balance_error| / (stored + eddy energy): solve rounding
+_FIELD_SPUN = 0.05                                    # share of the field's speed reached at least (~0.2 expected)
+
+
+def _field_physics(kind, sigma, step, rpm, share, angle_tolerance, frequency=None, dynamics='dynamic',
+                   time_scheme='backward_euler', stabilization='none'):
+    """The bar (linear elements) in B0 x (frequency None) or in B0 turning about +z from +x at `frequency`."""
+    from ...core.constants import FACES_3D
+    from ...fem.mesh3d import structured_box_mesh
+    from .solver_transient_fem3d import MagneticTransientFEMPhysics3D
+    counts = (_FIELD_WIDTH, _FIELD_WIDTH, _FIELD_HEIGHT[kind])
+    mesh = structured_box_mesh(*(np.arange(count + 1) * _FIELD_CELL for count in counts))
+    cells = np.floor(mesh.centroids() / _FIELD_CELL).astype(int)
+    low = np.array([(count - 2) // 2 for count in counts])
+    bar = ((cells >= low) & (cells < low + 2)).all(axis=1)
+    physics = MagneticTransientFEMPhysics3D(_conducting_domain(mesh, np.where(bar, sigma, 0.0)), step,
+                                            discretization='linear', time_scheme=time_scheme)
+    centre = [0.5 * count * _FIELD_CELL for count in counts]
+    if kind == 'infinite':
+        physics.set_infinite_elements(((cells == 0) | (cells == np.array(counts) - 1)).any(axis=1), 'cartesian',
+                                      centre)
+    elif kind == 'exterior':
+        physics.set_bem_exterior(FACES_3D)
+    if frequency is None:
+        physics.add_external_field('field', (_FIELD_B0, 0.0, 0.0))
+    else:
+        physics.add_external_field('field_x', (_FIELD_B0, 0.0, 0.0), 'sine', frequency, 90.0)
+        physics.add_external_field('field_y', (0.0, _FIELD_B0, 0.0), 'sine', frequency, 0.0)
+    motion = {}
+    if dynamics == 'dynamic':
+        motion = {'dynamics': dynamics, 'inertia': step * _field_drag(sigma) / share,
+                  'angle_tolerance': angle_tolerance}
+    physics.add_moving_conductor('bar', bar, 'rotation', axis=(0.0, 0.0, 1.0), centre=centre, speed=rpm,
+                                 check_invariance=False, stabilization=stabilization, **motion)
+    physics.finalize()
+    return physics
+
+
+def _field_drag(sigma):
+    """Low-Rm drag torque / omega [N m s] of the bar between the held faces: sigma B0^2 L w^4 / 12."""
+    width = length = 2.0 * _FIELD_CELL
+    return sigma * _FIELD_B0 ** 2 * length * width ** 4 / 12.0
+
+
+_FIELD_COLUMNS = ('bar_axis_torque', 'bar_power', 'eddy_loss', 'energy', 'input_energy', 'mechanical_energy')
+
+
+def _field_run(physics, start, stop, speeds=None):
+    """(speeds [rpm], _FIELD_COLUMNS) after each of the steps start .. stop - 1; speeds: prescribed ones per step (a
+    new build each)."""
+    rows, reached = [], []
+    region, step = physics.moving[0], physics.time_step
+    for index in range(start, stop):
+        if speeds is not None:
+            region.speed = speeds[index]
+            physics._host_dirty = True
+        physics.step(index * step, step)
+        scalars = physics.scalars()
+        rows.append([scalars[name] for name in _FIELD_COLUMNS])
+        reached.append(region.speed)
+    return np.array(reached), np.array(rows)
+
+
+def _check_spin_field(_results):
+    """Static field on the held faces: omega falls by 1 / (1 + share) per step (backward Euler on J d omega/dt = -k
+    omega, v x B0 alone: J_z = -sigma omega B0 x; from the second step on, the first carries the field's switch-on), so
+    does T = -k omega. Rotating field, per way of applying it: the bar is dragged along; every accepted step is the step
+    of a prescribed speed at the speed found (its operator, lift and loads built anew); J d omega/dt = T; the field
+    balance closes; held faces: a restored state runs on alike."""
+    checks = SubChecks()
+    rpm = 2.0 * math.pi / 60.0
+    physics = _field_physics('held', **_FIELD_STATIC)
+    checks.add('lift_in_the_motion_term', physics._lift_moves)   # (its ends hold lift rows: set at the build)
+    speeds, rows = _field_run(physics, 0, _FIELD_STEPS)
+    ratio = 1.0 / (1.0 + _FIELD_STATIC['share'])
+    checks.add_error('static_decay', float(np.abs(speeds[1:] / speeds[:-1] / ratio - 1.0).max()), _FIELD_DECAY,
+                     speeds=speeds.tolist())
+    torque = -_field_drag(_FIELD_STATIC['sigma']) * rpm * speeds
+    checks.add_error('static_torque', float(np.abs(rows[1:, 0] / torque[1:] - 1.0).max()), _FIELD_DECAY)
+
+    synchronous = 60.0 * _FIELD_ROTATING['frequency']
+    details = {}
+    for kind in _FIELD_HEIGHT:
+        settings = dict(_FIELD_ROTATING, time_scheme='bdf2', stabilization='streamline')
+        physics = _field_physics(kind, **settings)
+        speeds, rows = _field_run(physics, 0, 1)
+        saved = physics.solution_state()
+        later = _field_run(physics, 1, _FIELD_STEPS)
+        speeds, rows = np.concatenate((speeds, later[0])), np.concatenate((rows, later[1]))
+        scalars = physics.scalars()
+        checks.add(f'{kind}_spun_up', _FIELD_SPUN * synchronous < speeds[-1] < synchronous, float(speeds[-1]))
+        checks.add_error(f'{kind}_balance', abs(scalars['energy_balance_error'])
+                         / (abs(scalars['energy']) + abs(scalars['eddy_energy'])), _FIELD_BALANCE)
+        change = np.diff(np.concatenate(([0.0], speeds))) * rpm
+        motion = physics.moving[0].mechanics.inertia * change / physics.time_step - rows[:, 0]
+        scale = np.abs(rows).max(axis=0)
+        checks.add_error(f'{kind}_equation_of_motion', float(np.abs(motion).max() / scale[0]), _FIELD_SAME)
+        reference = _field_physics(kind, **settings, dynamics='prescribed')
+        _, expected = _field_run(reference, 0, _FIELD_STEPS, speeds)
+        errors = np.abs(rows - expected).max(axis=0) / np.abs(expected).max(axis=0)
+        checks.add_error(f'{kind}_prescribed', float(errors.max()), _FIELD_SAME,
+                         errors=dict(zip(_FIELD_COLUMNS, errors.tolist())))
+        details[kind] = {'speeds': speeds.tolist(), 'torques': rows[:, 0].tolist(),
+                         'trials': physics.work_counters().get('motion_iterations', 0)}
+        if kind == 'held':
+            physics.restore_solution(saved)
+            again, repeated = _field_run(physics, 1, _FIELD_STEPS)
+            checks.add_error('restored', max(float(np.abs(again - speeds[1:]).max() / np.abs(speeds).max()),
+                                             float((np.abs(repeated - rows[1:]).max(axis=0) / scale).max())),
+                             _FIELD_SAME)
+    return checks.result(**details)
+
+
 TRANSIENT_3D_MOTION_CASES = (
     SelfTestCase(
         name='magnetic_transient_3d_spinning_bar_drag',
@@ -444,4 +576,19 @@ TRANSIENT_3D_MOTION_CASES = (
                      '2, the circuit\'s work on the coil less R I^2 is the input energy, and a run after a restored '
                      'state ends the same.'),
         specs=lambda: {}, check=_check_spin_circuit, max_wall_time=120.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_spin_field',
+        label='Magnetic fields transient 3D: bar braked and spun up by applied fields, speed from its inertia',
+        description=(f'CPU, scripted: a 2 x 2 x 2 mm bar on Kuhn cubes of {_FIELD_CELL * 1e3:g} mm (linear elements, '
+                     'check_invariance off) spinning about its axis z by its equation of motion in external_field '
+                     f'features of {_FIELD_B0:g} T, {_FIELD_STEPS} steps each. A static transverse field held on the '
+                     'insulation faces, which the bar\'s ends touch: the speed falls by 1 / (1 + dt k / J) per step '
+                     'and T = -k omega with k = sigma B0^2 L w^4 / 12 (the sign and size of v x B0, '
+                     f'{_FIELD_DECAY:g}, uncalibrated). A field turning at {_FIELD_ROTATING["frequency"]:g} Hz (two in '
+                     'quadrature; BDF2, streamline stabilization, Rm ~ 2) from rest, held on those faces, beside '
+                     'infinite elements and beside a BEM exterior: the bar is dragged along, each step equals that of '
+                     f'a prescribed conductor at the speed found, built anew ({_FIELD_SAME:g}), fulfils J d omega/dt = '
+                     f'T, the field balance closes ({_FIELD_BALANCE:g}), and a run after a restored state ends the '
+                     'same.'),
+        specs=lambda: {}, check=_check_spin_field, max_wall_time=120.0),
 )

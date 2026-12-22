@@ -409,8 +409,7 @@ def _moving_result(session, solver, region, feature_spec, options):
 
 def _validate_moving(vctx, physics_spec, feature_spec, values):
     """motion_issues_3d (a zero rotation axis, a core_loss sharing an object with it); dynamics 'dynamic': a
-    translation, a load_torque expression error, a periodic condition, an external field or another dynamic rotor
-    beside it (errors)."""
+    translation, a load_torque expression error, a periodic condition or another dynamic rotor beside it (errors)."""
     path = feature_path(physics_spec, feature_spec)
     issues = motion_issues_3d(vctx, physics_spec, feature_spec, values, (CORE_LOSS_FEATURE,))
     if values.get('dynamics') == 'dynamic':
@@ -418,12 +417,10 @@ def _validate_moving(vctx, physics_spec, feature_spec, values):
             issues.append(Issue('error', path, "dynamics 'dynamic' needs motion 'rotation' (a translating conductor's "
                                                'equation of motion is not built)'))
         issues.extend(load_torque_issues(vctx, path, values))
-        refused = [feature.name for feature in physics_spec.features if feature.enabled and feature.type in (
-            PERIODIC_FEATURE, 'external_field')]
+        refused = [feature.name for feature in _enabled(physics_spec, PERIODIC_FEATURE)]
         if refused:
             issues.append(Issue('error', path, f"dynamics 'dynamic' beside {', '.join(refused)}: not built (a periodic "
-                                               'sector or external fields with a speed that changes the operator every '
-                                               'step)'))
+                                               'sector with a speed that changes the operator every step)'))
         rotors = [feature.name for feature in physics_spec.features if feature.enabled and feature is not feature_spec
                   and ((feature.type == SLIDING_FEATURE and _dynamic_sliding(feature))
                        or (feature.type == 'moving_conductor' and _dynamic_moving(feature)))]
@@ -1347,7 +1344,9 @@ def _time_estimate(settings_values, mesh, context):
                           + ('; the Maxwell torque per trial position of the dynamic rotor' if turning else ''),)
     if spinning:
         not_estimated += ('dynamic moving conductors: the motion term (and its streamline term) reassembled and its '
-                          'Lorentz torque per trial speed',)
+                          'Lorentz torque per trial speed'
+                          + ('; where it reaches insulation faces that hold an external field, one more full-matrix '
+                             'assembly per trial speed' if _enabled(context.physics_spec, 'external_field') else ''),)
     if _enabled(context.physics_spec, 'solid_conductor'):
         not_estimated += ('solid-conductor terminal potentials (one more factorisation each, at the first step)',)
     if has_infinite_elements(context.physics_spec):
@@ -1468,9 +1467,11 @@ _MOVING_DESCRIPTION = (
     'the conductor less kinetic change, friction and load work); beside an external_circuit every (sub-)step solves '
     'field, circuit and speed together, a retaken one (switching event, step error, failed Newton) from the state '
     'before it; adaptive_time_step judges the circuit and the coil flux linkages, not the speed: time_step, its '
-    'longest step, must resolve the motion; not beside a periodic condition or external fields. Not on a coil, solid '
-    'conductor, Jiles-Atherton material or another moving conductor; elements without sigma_dc stand still (a '
-    'warning, an error when none has it). The operator becomes nonsymmetric (an LU factor, a residual '
+    'longest step, must resolve the motion; external_field features drive it too (two in quadrature: a rotating '
+    'field that spins it up, a constant one brakes it), held on the insulation faces, beside infinite_elements or a '
+    'bem_exterior alike; not beside a periodic condition. Not on a coil, solid conductor, Jiles-Atherton material or '
+    'another moving conductor; elements without sigma_dc stand still (a warning, an error when none has it). The '
+    'operator becomes nonsymmetric (an LU factor, a residual '
     "line search in Newton). Result 'table': [feature, power, force_x .. torque_z, axis_torque, peclet] at the latest "
     'step; scalars <feature>_power [W] = int v . (J x B) dV (the field\'s work rate on the conductor: negative for a '
     'drag the drive overcomes; the mechanical power delivered by the drive is its negative), <feature>_axis_torque '
@@ -1683,8 +1684,8 @@ _FEATURES = (
                                    'the speed, each trial one factorisation and field solve (with an external_circuit '
                                    'closed around it, in each of its sub-steps).',
                               tip='Whether the conductor spins at a set speed or is driven by the magnetic torque '
-                                  'against its inertia and load. Coils fed by an external circuit may drive or brake '
-                                  'it.'),
+                                  'against its inertia and load. Coils, circuits and applied fields may drive or '
+                                  'brake it.'),
                         *rotor_motion_params((('dynamics', ('dynamic',)),),
                                              'Trial speeds per step (each one factorisation and field solve) before '
                                              'the run stops (error).'),
