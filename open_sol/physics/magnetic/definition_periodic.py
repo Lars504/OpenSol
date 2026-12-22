@@ -101,8 +101,8 @@ def circuit_issues(vctx, path, feature) -> list:
     """Errors of an external circuit in the periodic steady state (its parse errors are its own validate's): sources and
     the waveforms of time-controlled switches without a periodic steady state (PWL, damped SIN, PULSE with ncycles, PWM
     whose modulation never repeats: harmonic_balance.source_fundamental) or, with the study's period set, whose
-    frequency is no whole multiple of 1 / period; harmonics 'odd' beside D / S / M / Q / J elements. Tones of the other
-    drives are checked with them at the solve."""
+    frequency is no whole multiple of 1 / period; harmonics 'odd' or transmission lines beside D / S / M / Q / J
+    elements (periodic_circuit has no delay). Tones of the other drives are checked with them at the solve."""
     params = feature.params if isinstance(feature.params, dict) else {}
     try:
         netlist = parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'", reported_elsewhere())
@@ -115,6 +115,12 @@ def circuit_issues(vctx, path, feature) -> list:
         issues.append(Issue('error', path, f"{names}: harmonics 'odd' beside diodes, switches or transistors: they "
                                            'break the half-wave symmetry (dc and even orders of the current); set the '
                                            "study's harmonics 'auto' or 'all'"))
+    if netlist.nonlinear_elements and netlist.lines:
+        issues.append(Issue('error', path, f"{', '.join(line.name for line in netlist.lines)}: transmission lines "
+                                           'beside diodes, switches or transistors '
+                                           f"({', '.join(element.name for element in netlist.nonlinear_elements)}) are "
+                                           'not supported in a periodic steady-state study: run a time-dependent '
+                                           'study, or replace the line by its lumped L and C'))
     frequencies = []
     for element in netlist.elements:
         if element.kind not in 'VIS' or element.source is None:

@@ -4,9 +4,9 @@ netlist grammar lives in core.circuit_netlist (parse_netlist, Element, Netlist, 
 sources in core.circuit_sources.
 
 Analyses (ANALYSES): stationary = the DC operating point (sources' DC values, inductors shorted, capacitors open, K
-ignored; D / S / M / Q by Newton with gmin / source stepping, warm-started from the previous operating point);
+ignored; D / S / M / Q / J by Newton with gmin / source stepping, warm-started from the previous operating point);
 harmonic = the AC phasors at physics.omega (a source without AC is 0, as in a SPICE AC analysis) of a LINEAR netlist:
-D / S / M / Q raise there (a field-coupled harmonic solve has no operating point to linearise at); transient = one
+D / S / M / Q / J raise there (a field-coupled harmonic solve has no operating point to linearise at); transient = one
 implicit stage per solve_transient from the committed state, the sources' transient waveforms (DC without one). The
 transient starts from the IC= values of C / L (SPICE UIC: capacitor voltage / inductor current, 0 without one, node
 voltages 0; reset), or from the coupled operating point at the sources' transient values at the start time
@@ -108,8 +108,8 @@ def response_cache_bytes(unknowns, ports, value_bytes=16, entries=1) -> float:
 
 def circuit_quantity(netlist, text, label='circuit') -> CircuitQuantity:
     """CircuitQuantity of a series name of a flat Netlist: 'V(node)' (to ground), 'V(node1, node2)' (node1 - node2)
-    or 'I(element)' (from n+ through the element; any element but K); nodes case-sensitive ('0' / 'gnd' ground),
-    element names and the V / I case-insensitive. ValueError naming the nodes / elements otherwise."""
+    or 'I(element)' (from n+ through the element; any element but K; of a T its port a); nodes case-sensitive ('0' /
+    'gnd' ground), element names and the V / I case-insensitive. ValueError naming the nodes / elements otherwise."""
     match = _QUANTITY.match(str(text))
     if match is None:
         raise ValueError(f"{label}: {text!r} is no circuit quantity: write V(node), V(node1, node2) or I(element)")
@@ -172,7 +172,7 @@ class FieldCircuit:
 
     @property
     def n_rows(self) -> int:
-        """Circuit unknowns (non-ground nodes, diode RS internal nodes, V L X E H branch currents)."""
+        """Circuit unknowns (non-ground nodes, internal nodes of device RS / RD, branch currents)."""
         return self.system.size
 
     @property
@@ -228,14 +228,14 @@ class FieldCircuit:
     def start_operating_point(self, physics, host, rhs, time):
         """Field solution of a coupled DC start at `time` that becomes the committed transient state: reset(time),
         then the operating point of the circuit closed through the devices at the sources' TRANSIENT values at `time`
-        (CircuitSystem.start: inductors shorted, capacitors open, K ignored, D / S / M / Q by Newton with gmin / source
-        stepping, switches iterated to a consistent state; not solve_stationary's DC values). The committed point holds
-        its capacitor charges, inductor fluxes, device charges and switch states, no history (the first step is
-        backward Euler from it: a linear circuit at rest in that state stays there), and the port projections column
-        . x of the returned field solution start the port flux local error. The physics' circuit_solve must be its DC
-        operator (no capacitive term) and rhs its DC right-hand side at `time`. ValueError when C / L set IC= (the
-        operating point would ignore them: start from the IC= state instead); RuntimeError when no operating point
-        is found. No history row (the field records its own initial state)."""
+        (CircuitSystem.start: inductors shorted, capacitors open, K ignored, D / S / M / Q / J by Newton with gmin /
+        source stepping, switches iterated to a consistent state; not solve_stationary's DC values). The committed
+        point holds its capacitor charges, inductor fluxes, device charges and switch states, no history (the first
+        step is backward Euler from it: a linear circuit at rest in that state stays there), and the port projections
+        column . x of the returned field solution start the port flux local error. The physics' circuit_solve must be
+        its DC operator (no capacitive term) and rhs its DC right-hand side at `time`. ValueError when C / L set IC=
+        (the operating point would ignore them: start from the IC= state instead); RuntimeError when no operating
+        point is found. No history row (the field records its own initial state)."""
         ic = ic_elements(self.netlist)
         if ic:
             raise ValueError(f"{self.label}: {', '.join(ic)} set IC=, which a start from the coupled operating point "
@@ -252,9 +252,9 @@ class FieldCircuit:
         """Field solution of the harmonic solve at physics.omega with the circuit closed through the devices (linear
         netlists only)."""
         if self._nonlinear:
-            raise ValueError(f'{self.label}: {", ".join(self._nonlinear)}: nonlinear elements (D / S / M / Q) cannot '
-                             'enter a field-coupled harmonic solve (no operating point to linearise at); use R L C K V '
-                             'I E F G H X, or a transient study')
+            raise ValueError(f'{self.label}: {", ".join(self._nonlinear)}: nonlinear elements (D / S / M / Q / J) '
+                             'cannot enter a field-coupled harmonic solve (no operating point to linearise at); use '
+                             'R L C K V I E F G H T X, or a transient study')
         return self._coupled_solve(physics, host, rhs, 'harmonic', omega=float(physics.omega))
 
     def solve_transient(self, physics, host, rhs, time, dt, coefficients=None):
@@ -480,7 +480,8 @@ class FieldCircuit:
         return self.system.switch_event()
 
     def breakpoints(self, t0, t1) -> np.ndarray:
-        """Sorted times in (t0, t1] to land on: source waveform corners, time-controlled switch crossings."""
+        """Sorted times in (t0, t1] to land on: source waveform corners, time-controlled switch crossings and
+        jumps arriving through transmission lines (known from the committed steps: ask again after each)."""
         return self.system.breakpoints(t0, t1)
 
     def local_error(self) -> np.ndarray:

@@ -1,6 +1,7 @@
-"""Periodic steady state of an external circuit with diodes, switches or transistors (netlist kinds D, S, M, Q) between
-the harmonics of the field's coils (periodic_fem.PeriodicSteadyState): the field stays in harmonics, the circuit is
-solved in time over one period. A linear netlist never comes here (its rows close per harmonic order in periodic_fem).
+"""Periodic steady state of an external circuit with diodes, switches or transistors (netlist kinds D, S, M, Q, J)
+between the harmonics of the field's coils (periodic_fem.PeriodicSteadyState): the field stays in harmonics, the
+circuit is solved in time over one period. A linear netlist never comes here (its rows close per harmonic order
+in periodic_fem, a transmission line's exactly); lines beside devices are refused (the collocation has no delay).
 
 Why in time. A diode or switch makes the node voltages jump and, with inductive loads, the current leave zero at an
 instant the solution itself fixes. Node voltages as harmonics (the alternating frequency-time transform of the
@@ -48,6 +49,7 @@ import numpy as np
 from ...core import circuit_devices as devices
 from ...core.circuit_mna import (ABSTOL, CONTINUATION_SOLVES, EVENT_FRACTION, GMIN, GMIN_STEP_FACTOR, GMIN_STEP_START,
                                  RELTOL, STAGE_ITERATIONS, SWITCH_ROUNDS, VNTOL)
+from ...core.circuit_netlist import NONLINEAR_KINDS
 from .harmonic_balance import RealPacking
 
 INTERVALS_PER_SAMPLE = 4     # circuit intervals per time sample of the field's transform (>= 16 per period of order
@@ -63,7 +65,7 @@ DAMPING_GAP = 0.5            # a shooting step is repeated while it shrinks the 
 _INVERSE = np.array([[1.5, 0.5], [-4.5, 2.5]])     # A^-1 of Radau IIA, stage points 1/3 and 1
 _START = np.array([-2.0, 2.0])                     # -A^-1 1
 _WEIGHTS = np.array([0.75, 0.25])                  # its quadrature
-_SOURCES, _DEVICES = 'VIEFGH', 'DSMQ'              # element kinds of the power balance
+_SOURCES = 'VIEFGH'                                # element kinds of the power balance (beside NONLINEAR_KINDS)
 
 
 class PeriodicCircuitError(RuntimeError):
@@ -108,7 +110,7 @@ class _Linear:
 
 
 class PeriodicCircuit:
-    """The period of one FieldCircuit with D / S / M / Q elements on the kept orders 0..H of `base` [Hz] (module
+    """The period of one FieldCircuit with D / S / M / Q / J elements on the kept orders 0..H of `base` [Hz] (module
     header): close() with the field's port impedance at H, solve(emf harmonics) -> CircuitPeriod, tangent(),
     update_switches(), publish()."""
 
@@ -116,6 +118,10 @@ class PeriodicCircuit:
         system = circuit.system
         self.system = system
         self.label = f"{label}: external circuit '{circuit.label}'"
+        if system.netlist.lines:
+            raise ValueError(f'{self.label}: transmission lines ({", ".join(e.name for e in system.netlist.lines)}) '
+                             'beside diodes, switches or transistors have no periodic steady state here: run a '
+                             'time-dependent study')
         self.period = 1.0 / float(base)
         self.orders = np.asarray(orders, dtype=np.int64)
         if not np.array_equal(self.orders, np.arange(self.orders.size)) or self.orders.size < 2:
@@ -628,7 +634,7 @@ class PeriodicCircuit:
         means = {'average_power': average.tolist(),
                  'source_power': -float(average[np.isin(kinds, list(_SOURCES))].sum()),
                  'resistor_loss': float(average[kinds == 'R'].sum()),
-                 'device_loss': float(average[np.isin(kinds, list(_DEVICES))].sum()),
+                 'device_loss': float(average[np.isin(kinds, list(NONLINEAR_KINDS))].sum()),
                  'field_power': float(field_power)}
         means['power_balance_error'] = (means['source_power'] - means['resistor_loss'] - means['device_loss']
                                         - means['field_power'])

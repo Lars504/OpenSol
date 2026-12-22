@@ -25,6 +25,11 @@ meg g t, trailing unit letters ignored) or parameter references (below).
                                                           (SWITCH_ON_LEVEL; the model's RON / ROFF, VT / VH unused)
     M<name> drain gate source bulk model                  MOSFET (.model type NMOS / PMOS; W, L are model params)
     Q<name> collector base emitter model                  BJT (.model type NPN / PNP)
+    J<name> drain gate source model                       JFET (.model type NJF / PJF; VTO < 0 = depletion, both)
+    T<name> a+ a- b+ b- Z0=z TD=t | Z0=z F=f [NL=n]   an ideal lossless transmission line from port a to port b
+                                  (core.circuit_lines): impedance [ohm] and delay [s], or the length in wavelengths
+                                  at f [Hz] (TD = NL / F; NL default 0.25); no IC=, no F / H of its currents (put a
+                                  0 V source in series)
     X<name> n+ n- <feature>       a field device: a coil / terminal feature of the physics with drive 'circuit'
                                   (current from n+ into the device, out at n-; device voltage v(n+) - v(n-))
     X<name> n1 n2 ... <subckt> [NAME=value ...]   an instance of a .subckt (flattened, below)
@@ -35,8 +40,9 @@ Cards (any other '.' card raises naming it; CARDS):
     .param NAME=value [NAME=value ...]   global parameters, usable anywhere in the netlist (also before the card); a
                                          value is a number or an earlier parameter's name (no expressions)
     .model <name> <type>(NAME=value ...)  or  .model <name> <type> NAME=value ...   (commas optional) a device model
-                                         of core.circuit_devices.MODEL_TYPES (d sw nmos pmos npn pnp), parameters
-                                         MODEL_PARAMETERS; global; an element must name a model of its own device
+                                         of core.circuit_devices.MODEL_TYPES (d sw nmos pmos npn pnp njf pjf),
+                                         parameters MODEL_PARAMETERS; global; an element must name a model of its
+                                         own device
     .subckt <name> pin1 pin2 ... [PARAMS:] [NAME=default ...]   ...element lines...   .ends [<name>]
     .end                                 ends the netlist (only comments may follow)
 .param and .model belong to the top level (not inside a .subckt); .subckt definitions do not nest, but a subcircuit
@@ -62,21 +68,24 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .circuit_devices import DEVICE_TERMINALS, MODEL_TYPES, make_model
+from .circuit_devices import DEVICE_TERMINALS, MODEL_TYPES, make_model, series_resistances
 from .circuit_sources import SourceSpec, parse_source, parse_value
 from .model_check import STRICT
 
 GROUND_NAMES = ('0', 'gnd')
 ELEMENT_KINDS = {'R': 'resistor', 'L': 'inductor', 'C': 'capacitor', 'V': 'voltage_source', 'I': 'current_source',
                  'E': 'vcvs', 'F': 'cccs', 'G': 'vccs', 'H': 'ccvs', 'K': 'mutual_inductance', 'X': 'field_device',
-                 'D': 'diode', 'S': 'switch', 'M': 'mosfet', 'Q': 'bjt'}
+                 'D': 'diode', 'S': 'switch', 'M': 'mosfet', 'Q': 'bjt', 'J': 'jfet',
+                 'T': 'transmission_line'}
 BRANCH_KINDS = 'VLXEH'     # elements with a branch-current unknown (the controllers of F / H)
-NONLINEAR_KINDS = 'DSMQ'   # elements with a .model (core.circuit_devices); the linear MNA of core.circuit refuses them
-MODEL_DEVICES = {'D': 'diode', 'S': 'switch', 'M': 'mosfet', 'Q': 'bjt'}   # element letter -> circuit_devices device
+NONLINEAR_KINDS = 'DSMQJ'  # elements with a .model (core.circuit_devices); field-coupled harmonic solves refuse them
+TRANSISTOR_KINDS = 'MQJ'   # of those: a result row's voltage is from the first terminal to the third
+MODEL_DEVICES = {'D': 'diode', 'S': 'switch', 'M': 'mosfet', 'Q': 'bjt', 'J': 'jfet'}   # -> circuit_devices device
 CARDS = ('.param', '.model', '.subckt', '.ends', '.end')
 RESERVED_NAMES = frozenset(('DC', 'AC', 'SIN', 'PWL', 'PULSE', 'PWM', 'IC', 'PARAMS'))
 SWITCH_ON_LEVEL = 0.5      # a time-controlled switch is on while its waveform exceeds this
 MAX_SUBCKT_DEPTH = 32      # subcircuit instances nested deeper raise (a guard; recursion raises on its own)
+DEFAULT_WAVELENGTHS = 0.25   # NL of a T element given by F
 _PASSIVE_ROUNDING = 1e-12  # smallest eigenvalue of a coupling matrix taken as 0 (perfect coupling, |k| = 1), x its size
 
 _EQUALS = re.compile(r'\s*=\s*')
@@ -90,12 +99,14 @@ _SWITCH_WAVEFORM = re.compile(r'(PULSE|PWM)\s*\([^()]*\)', re.IGNORECASE)
 @dataclass(frozen=True)
 class Element:
     """One flat netlist element: name (as written; 'X1.R2' inside subcircuit instance X1), kind (ELEMENT_KINDS
-    letter), node indices (-1 = ground; D / M / Q: the terminals in core.circuit_devices.DEVICE_TERMINALS order), value
-    (R, L, C; the gain / transconductance / transresistance of E, G, H, F; k of K; NaN otherwise), source (V / I: the
-    source; time-controlled S: its control waveform, on while > SWITCH_ON_LEVEL), device (X: the feature name),
+    letter), node indices (-1 = ground; D / M / Q / J: the terminals in core.circuit_devices.DEVICE_TERMINALS order;
+    T: a+ a- b+ b-), value (R, L, C; the gain / transconductance / transresistance of E, G, H, F; k of K; Z0 of T; NaN
+    otherwise), source (V / I: the source; time-controlled S: its control waveform, on while > SWITCH_ON_LEVEL), device
+    (X: the feature name),
     control (E / G and voltage-controlled S: the controlling node pair), controller (F / H: the controlling branch
-    element's flattened name; K: the two inductor names), model (D / S / M / Q: the circuit_devices.make_model record),
-    model_name (as written on the .model card), ic (C: initial voltage, L: initial current; NaN = none)."""
+    element's flattened name; K: the two inductor names), model (D / S / M / Q / J: the circuit_devices.make_model
+    record), model_name (as written on the .model card), ic (C: initial voltage, L: initial current; NaN = none), delay
+    (T: TD [s]; NaN otherwise)."""
     name: str
     kind: str
     nodes: tuple
@@ -107,6 +118,7 @@ class Element:
     model: tuple | None = None
     model_name: str = ''
     ic: float = math.nan
+    delay: float = math.nan
 
 
 @dataclass(frozen=True)
@@ -131,13 +143,30 @@ class Netlist:
 
     @property
     def nonlinear_elements(self) -> tuple:
-        """D / S / M / Q elements (NONLINEAR_KINDS) in netlist order."""
+        """D / S / M / Q / J elements (NONLINEAR_KINDS) in netlist order."""
         return tuple(element for element in self.elements if element.kind in NONLINEAR_KINDS)
 
     @property
+    def lines(self) -> tuple:
+        """T transmission lines in netlist order."""
+        return tuple(element for element in self.elements if element.kind == 'T')
+
+    @property
     def n_unknowns(self) -> int:
-        """Nodes + branch currents of the linear MNA (nonlinear engines add their own internal unknowns)."""
-        return len(self.nodes) + len(self.branch_elements)
+        """Unknowns of the MNA (core.circuit_mna): nodes, one internal node per series resistance > 0 of a device
+        model, branch currents, two port currents per transmission line."""
+        return (len(self.nodes) + len(self.branch_elements) + 2 * len(self.lines)
+                + sum(len(series_resistances(element.model)) for element in self.elements))
+
+
+def line_step_text(netlist, time_step) -> str:
+    """What is wrong with a time_step far longer than the shortest line delay (messages)."""
+    line = min(netlist.lines, key=lambda element: element.delay)
+    inductance, capacitance = line.value * line.delay, line.delay / line.value
+    return (f'the time_step {time_step:.4g} s is far longer than the delay {line.delay:.4g} s of the transmission line '
+            f'{line.name}, whose waves every step has to resolve: take a shorter time_step, or replace the line by its '
+            f'lumped L = Z0 TD = {inductance:.4g} H in series and C = TD / Z0 = {capacitance:.4g} F across it, which '
+            'is what so slow a circuit sees of it')
 
 
 @dataclass
@@ -448,6 +477,9 @@ class _Flattener:
         if kind in MODEL_DEVICES:
             self.elements.append(self.device_element(where, tokens, full, kind, index, pair, scope))
             return
+        if kind == 'T':
+            self.elements.append(self.line_element(where, tokens, full, pair, number))
+            return
         if count < 4 and kind not in 'VI':
             raise ValueError(f'{where}: {full} needs two nodes and a value / feature')
         if count < 3:
@@ -487,6 +519,24 @@ class _Flattener:
                                  '.subckt last (an instance); no .subckt is named '
                                  f'{[t for t in tokens if "=" not in t][-1]!r}')
             self.elements.append(Element(full, kind, nodes, device=tokens[3]))
+
+    def line_element(self, where, tokens, full, pair, number) -> Element:
+        given = {token.partition('=')[0].upper() for token in tokens[5:]}
+        if 'IC' in given:
+            raise ValueError(f'{where}: {full}: a transmission line takes no IC= (a run starts with the line at rest '
+                             'or at the operating point)')
+        if len(tokens) < 7 or any('=' in token for token in tokens[1:5]):
+            raise ValueError(f'{where}: {full} takes a+ a- b+ b- Z0=value and TD=value, or F=value [NL=value]')
+        values = {key: number(value, f' {key}') for key, value in _assignments(tokens[5:], where, full)}
+        if not (values.keys() <= {'Z0', 'TD', 'F', 'NL'} and 'Z0' in values and ('TD' in values) != ('F' in values)
+                and ('NL' not in values or 'F' in values)):
+            raise ValueError(f'{where}: {full} takes Z0=value and either TD=value or F=value [NL=value], got '
+                             f'{" ".join(tokens[5:])}')
+        for key, value in values.items():
+            if not (math.isfinite(value) and value > 0.0):
+                raise ValueError(f'{where}: {full} {key} must be finite and > 0, got {value}')
+        delay = values['TD'] if 'TD' in values else values.get('NL', DEFAULT_WAVELENGTHS) / values['F']
+        return Element(full, 'T', pair(1, 'connects') + pair(3, 'connects'), value=values['Z0'], delay=delay)
 
     def device_element(self, where, tokens, full, kind, index, pair, scope) -> Element:
         count = len(tokens)
@@ -562,7 +612,7 @@ class _Flattener:
         for element in self.elements:
             if element.kind in 'FH':
                 controller = element.controller[0]
-                if kinds.get(controller.upper(), '') not in BRANCH_KINDS or controller.upper() == element.name.upper():
+                if kinds.get(controller.upper(), '?') not in BRANCH_KINDS or controller.upper() == element.name.upper():
                     raise ValueError(f'{self.lines[element.name.upper()]}: {element.name} names {controller!r}, which '
                                      f'is no other element with a branch current ({", ".join(BRANCH_KINDS)})')
         coupled = set()

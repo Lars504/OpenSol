@@ -612,11 +612,26 @@ A new accepted sync joins this list.
 ## External circuits (`circuit`, `circuit_netlist`, `circuit_mna`, `circuit_transient`)
 - Parser and MNA are separate: `circuit_netlist` (numpy only, imports circuit_sources and circuit_devices) turns text
   into a FLAT Netlist (subckt instances expanded, `.param` substituted, `.model` cards validated by `make_model` and
-  attached to each D / S / M / Q Element as `model`); `circuit` re-exports parse_netlist, Element, Netlist,
+  attached to each D / S / M / Q / J Element as `model`); `circuit` re-exports parse_netlist, Element, Netlist,
   ELEMENT_KINDS, BRANCH_KINDS, GROUND_NAMES, NONLINEAR_KINDS so `core.circuit` imports keep working. Engines never
   see .subckt / .param / .model text: everything they need is on the Element (new data goes there, not into a second
   pass over the text). Element stays backward compatible: new fields are appended with defaults (positional order
-  name, kind, nodes, value, source, device, control, controller, model, model_name, ic).
+  name, kind, nodes, value, source, device, control, controller, model, model_name, ic, delay).
+- `Netlist.n_unknowns` equals the size of its CircuitSystem (internal nodes of series resistances and the two port
+  currents of each T included: estimates read it). A device model's series resistance is a row of
+  `circuit_devices.DEVICE_SERIES`; every reader of an instance's intrinsic terminals goes through
+  `series_resistances(model)`. An element kind with a .model is in NONLINEAR_KINDS and MODEL_DEVICES, one whose result
+  voltage runs from its first to its third terminal in TRANSISTOR_KINDS: compare with these, never with letters.
+- Transmission lines (T, `circuit_lines`, equations in its header): two branch currents per line behind all others, not
+  in BRANCH_KINDS (F / H cannot name them; `index('T1')` and the result row are port a). In time a line has no entry in
+  the element charges and no stage coefficient: its past is `DelayLines` (in CircuitSystem.snapshot) and each stage gets
+  the arriving waves as numbers. So (1) no step may exceed the shortest delay (ValueError in stage): a driver caps its
+  largest step at `CircuitSystem.step_limit`, one whose steps end on whole time_steps with `capped_step`
+  (sub_steps.start_controller does it for every field solver); (2) the arrivals of jumps are breakpoints that exist only
+  once the steps after the jump are committed: never cache `breakpoints` over a commit (`corners` may be cached);
+  (3) a step taken with dt_previous None marks a corner of the waves, which is how jumps of the field's own drives reach
+  the lines: restart after each. `time_form` raises with lines, so a circuit with devices and a line has no periodic
+  steady state (definition_periodic.circuit_issues); a linear one closes exactly per order (harmonic_operator).
 - Element kinds are stored, never re-derived from the name: a flattened name starts with the instance ('X1.R2', kind
   'R'). Flattened names / internal nodes join with '.'; K / F / H references inside a subckt are prefixed at parse time
   (written locally), at the top level they may name flattened elements ('X1.L1'). An X line is a subckt instance when
@@ -631,8 +646,9 @@ A new accepted sync joins this list.
   (`source` = PULSE / PWM SourceSpec, on while value > SWITCH_ON_LEVEL, `control` ()); an engine branches on
   `source is None`. A switch waveform that never crosses the level raises at parse.
 - FieldCircuit (`circuit`) is a thin coupling on `circuit_mna.CircuitSystem` (its `system`): stationary = operating
-  point (DC values, L shorted / C open / K ignored, D / S / M / Q by Newton + continuation), harmonic = AC phasors of a
-  LINEAR netlist (D / S / M / Q raise in solve_harmonic: no operating point to linearise at), transient = stage solves.
+  point (DC values, L shorted / C open / K ignored, D / S / M / Q / J by Newton + continuation), harmonic = AC phasors
+  of a LINEAR netlist (D / S / M / Q / J raise in solve_harmonic: no operating point to linearise at), transient = stage
+  solves.
   IC= of C / L seeds only the transient state (SPICE UIC, `CircuitSystem.reset`), never stationary / harmonic. A
   field starting from DC calls `start_operating_point(physics, host, rhs, time)` instead (CircuitSystem.start: the
   operating point at the sources' transient values at `time`, committed with the port projections of the returned
@@ -671,14 +687,14 @@ A new accepted sync joins this list.
   them). It publishes with `FieldCircuit.set_periodic(results, period, n_samples)`: history = one synthesised period
   (t = 0 .. period, both ends, iterations 0), last_kind 'periodic', `_last_values` at t = period (kept by snapshot:
   a periodic state has no single solve to recompute them from).
-- A caller that discretises a whole period in time with D / S / M / Q itself (physics.magnetic.periodic_circuit) takes
-  the time forms of `CircuitSystem` (`time_form`, `source_waveforms`, `timed_states`, `switch_conductance`,
+- A caller that discretises a whole period in time with D / S / M / Q / J itself (physics.magnetic.periodic_circuit)
+  takes the time forms of `CircuitSystem` (`time_form`, `source_waveforms`, `timed_states`, `switch_conductance`,
   `device_samples`, `element_charges`, `element_waveforms`): batched over times, no transient state read or changed; a
   new element kind must be added there too. It publishes with `FieldCircuit.set_periodic_samples` (any increasing times
   from 0 to the period; its `means` go into result_table() as they are).
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
   Every physics passes `analyses=` (core.circuit.ANALYSES it runs, or a callable of its resolved settings such as
-  `frequency_analyses` of electric_currents_ac): a harmonic analysis refuses D / S / M / Q at validation, so a new
+  `frequency_analyses` of electric_currents_ac): a harmonic analysis refuses D / S / M / Q / J at validation, so a new
   harmonic physics must say so there, not rely on solve_harmonic raising mid-run. No PULSE / PWM resolution warning:
   every transient stepper with a circuit lands on each corner. Transient physics register `circuit_probe_feature(grids)` beside it. `circuit_step_params()` (adaptive_time_step, time_tolerance) are the
   shared step-control settings of a transient physics with a circuit; the physics keeps its own time_step /
@@ -743,8 +759,9 @@ A new accepted sync joins this list.
 
 ## Circuit devices (`circuit_devices`, numpy only, no MNA)
 - Evaluators return terminal currents INTO the device and terminal charges (both sum to zero) with their Jacobians
-  over terminal voltages; the MNA engine stamps them like any element and owns everything else (internal RS node of a
-  diode, gmin stepping, switch event location, Q history). Signs and polarity: module docstring.
+  over terminal voltages; the MNA engine stamps them like any element and owns everything else (internal nodes of
+  the series resistances DEVICE_SERIES, gmin stepping, switch event location, Q history). Signs and polarity: module
+  docstring.
 - Limiting is a round trip: pass the previous evaluation's `junctions` of the same instance as `limit_from` (None on
   a first iterate). The result is already linearised back to the actual voltages, so the engine never sees the
   limited point; but an iterate with any `limited` is not converged, and Q histories / accepted states come only from

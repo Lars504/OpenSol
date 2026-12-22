@@ -22,7 +22,7 @@ port p (a circuit-driven coil, load_p its load per ampere). Circuit rows (Circui
 (G + j omega_k C) x_k + S s_k - E V_k with s_k the sources' harmonics (harmonic_balance.source_spectrum: SIN / PULSE /
 PWM in their steady periodic state) and V_p,k = m_p (R_p I_p,k + depth j omega_k load_p . A_k) the coil's terminal
 voltage (m its mirror factor; a litz coil's R times its exact strand skin factor z(j omega_k) =
-sigma litz_strand_resistivity, 1 at dc). A circuit with diodes, switches or transistors (D / S / M / Q) is
+sigma litz_strand_resistivity, 1 at dc). A circuit with diodes, switches or transistors (D / S / M / Q / J) is
 solved in time instead (below). Laminated cores and litz windings (the transient's DispersiveRegions) are
 exact per order: their elements' blocks D_k = sum_c nu_c(omega_k) int Q_c^T Q_c dV with the frequency-domain laws the
 time-domain series approximate (transient_homogenization.exact_reluctivity: lamination_permeabilities,

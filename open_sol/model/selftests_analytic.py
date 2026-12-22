@@ -982,6 +982,35 @@ ANALYTIC_SELFTEST_CASES = (
         check=_core_circuit_check('check_circuit_nonlinear_dc'),
         max_wall_time=10.0),
     SelfTestCase(
+        name='mna_jfet',
+        label='Electrical circuits: level-1 JFET (regions, swapped drain and source, bias point, small signal)',
+        description='CPU checks of core.circuit_devices.jfet and circuit_transient (no model run): conductance and '
+                    'capacitance of an njf and a pjf (LAMBDA, gate junctions with CGS / CGD) cut off, in the linear '
+                    'and saturation regions, with a forward gate and with drain and source swapped against central '
+                    'differences, currents and Jacobian rows / columns summing to zero; the limiting round trip; '
+                    'operating points against BETA (VGS - VTO)^2 (1 + LAMBDA VDS), BETA VDS (2 (VGS - VTO) - VDS) (1 + '
+                    'LAMBDA VDS) and 0 for both polarities, also at VDS < 0 (1e-6 + gmin 1e-11 A); a self-biased '
+                    'stage with RD and RS (I = 1 mA in closed form, the internal nodes) and its small-signal gain '
+                    '-gm RL / (1 + gm RS) (1e-5). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_jfet'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='mna_transmission_line',
+        label='Electrical circuits: ideal transmission line (bounce diagram, delay, input impedance, dc)',
+        description='CPU checks of core.circuit_lines (T elements) on circuit_mna and circuit_transient (no model run, '
+                    '< 1000 steps of <= 7 unknowns): both ends of a mismatched 50 ohm, 1 ns line (25 ohm source, 100 '
+                    'ohm load) after a 1 V step against the bounce diagram at every step end over 7.5 delays, fixed '
+                    'and adaptive steps (1e-9), no step above a quarter delay; a delayed sine within the linear '
+                    'reading error 1.1 (omega h)^2 / 8 without restarts from smooth waves; a capacitor load charging '
+                    'with Z0 C (2e-3); the dc through connection; the input impedance with a 100 ohm load and a '
+                    'short at omega TD = 0 .. pi, the half wave (tan = 0) included, against Z0 (ZL + j Z0 tan) / (Z0 '
+                    '+ j ZL tan) (1e-9); a step longer than the delay refused, snapshot / restore bitwise, step caps '
+                    'and syntax refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_transmission_line'),
+        max_wall_time=10.0),
+    SelfTestCase(
         name='mna_switching_transients',
         label='Electrical circuits: half-wave rectifier and ideal-switch buck converter',
         description='CPU checks of core.circuit_transient.simulate_transient (no model run, a few thousand steps): '

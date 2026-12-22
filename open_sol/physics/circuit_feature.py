@@ -4,29 +4,33 @@ magnetic_fields_transient(_3d) coils): the netlist Param and its help (grammar o
 parameters read from core.circuit_devices.MODEL_PARAMETERS), its validation against the physics' circuit-driven
 features and analyses, the apply (solver.circuit = FieldCircuit), the table result, validate_circuit_drive of the
 device features, the port count of the estimates, the step-control settings circuit_step_params of the transient
-physics and their circuit_probe feature (one circuit voltage / current as a 'timeseries' for derived values). A physics adding it implements the port protocol of core.circuit (circuit_ports / circuit_solve) and calls
+physics and their circuit_probe feature (one circuit voltage / current as a 'timeseries' for derived values). A physics
+adding it implements the port protocol of core.circuit (circuit_ports / circuit_solve) and calls
 circuit.solve_stationary, solve_harmonic or solve_transient in its solve.
 
 Analyses (core.circuit.ANALYSES): every physics declares the circuit analyses it runs (`analyses=` of
 external_circuit_feature: a tuple, or a callable of the resolved physics settings for a type whose analysis follows a
 setting, e.g. electric_currents_ac: 'stationary' at frequency 0, else 'harmonic'). A harmonic analysis solves the AC
-phasors of a LINEAR netlist, so validation refuses D / S / M / Q (core.circuit_netlist.NONLINEAR_KINDS) there;
+phasors of a LINEAR netlist, so validation refuses D / S / M / Q / J (core.circuit_netlist.NONLINEAR_KINDS) there;
 stationary (operating point) and transient analyses take them. The settings are read at their resolved base values: a
-parameter sweep that moves electric_currents_ac off 0 Hz with a nonlinear netlist still raises at solve_harmonic."""
-
+parameter sweep that moves electric_currents_ac off 0 Hz with a nonlinear netlist still raises at solve_harmonic.
+Transmission lines (T) enter every analysis; a transient takes steps of a fraction of the shortest delay
+(core.sub_steps.start_controller), which validation reports (line_sub_steps) and circuit_substep_item prices."""
 
 from ..core.circuit import (ANALYSES, ELEMENT_KINDS, FLUX_ATOL, NONLINEAR_KINDS, RESULT_COLUMNS, FieldCircuit,
                             circuit_quantity, parse_netlist)
 from ..core.circuit_devices import MODEL_PARAMETERS, MODEL_TYPES
+from ..core.circuit_lines import MAX_DIVISIONS, STEPS_PER_DELAY, step_divisions
 from ..core.circuit_mna import ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL
-from ..core.circuit_netlist import SWITCH_ON_LEVEL
+from ..core.circuit_netlist import SWITCH_ON_LEVEL, line_step_text
 from ..core.model_check import ModelCheck, reported_elsewhere
 from ..core.sub_steps import MAX_TIME_TOLERANCE
-from ..model.schema import FeatureType, Issue, Param, feature_path, model_check_level
+from ..model.schema import (PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path,
+                            model_check_level)
 
 EXTERNAL_CIRCUIT_FEATURE = 'external_circuit'
 CIRCUIT_PROBE_FEATURE = 'circuit_probe'
-HARMONIC_ANALYSES = ('harmonic',)      # analyses that need a linear netlist (no D / S / M / Q)
+HARMONIC_ANALYSES = ('harmonic',)      # analyses that need a linear netlist (no D / S / M / Q / J)
 ADAPTIVE_TIME_STEP_SETTING = 'adaptive_time_step'
 TIME_TOLERANCE_SETTING = 'time_tolerance'
 DEFAULT_TIME_TOLERANCE = 1e-3
@@ -60,11 +64,15 @@ _NETLIST_HELP = (
     'centred in it, period mean vlo + d (vhi - vlo), fixed d = duty or sinusoidal PWM d = duty + index / 2 sin(2 pi '
     'fmod t + phase) sampled at each period start), E<name> / G<name> n+ n- nc+ nc- gain (voltage / current '
     'controlled by v(nc+) - v(nc-)), H<name> / F<name> n+ n- <branch> gain (controlled by the current of a V, L, X, E '
-    'or H element), X<name> n+ n- <feature>: a {devices} feature of this physics with drive circuit (current from n+ '
-    'into the device). Nonlinear (each names a .model of its device): D<name> anode cathode model; S<name> n+ n- nc+ '
-    'nc- model (voltage-controlled: RON above VT + VH, ROFF below VT - VH); S<name> n+ n- model PULSE(...) | PWM(...) '
+    'or H element), T<name> a+ a- b+ b- Z0=ohms TD=seconds or Z0=ohms F=hertz [NL=wavelengths, default 0.25] (ideal '
+    'lossless transmission line from port a to port b; its two return nodes carry the opposite currents and are not '
+    'connected to each other: tie both to ground, or each side floats), X<name> n+ n- <feature>: a {devices} '
+    'feature of this physics with drive circuit (current from n+ into the device). Nonlinear (each names a '
+    '.model of its device): D<name> anode cathode model; S<name> n+ n- nc+ nc- model '
+    '(voltage-controlled: RON above VT + VH, ROFF below VT - VH); S<name> n+ n- model PULSE(...) | PWM(...) '
     '(time-controlled: RON while the waveform > {on_level}); M<name> drain gate source bulk model (level 1); '
-    'Q<name> collector base emitter model (Gummel-Poon lite). Cards: .model <name> <type>(NAME=value ...) with type: '
+    'Q<name> collector base emitter model (Gummel-Poon lite); J<name> drain gate source model (JFET, level 1; VTO < 0 '
+    'is a depletion device for NJF and PJF alike). Cards: .model <name> <type>(NAME=value ...) with type: '
     'parameters=defaults (SI units; omitted ones keep the default) {models}; .param NAME=value ... (a value position '
     'takes a number, a parameter name or {name}; no expressions); .subckt <name> pin ... [PARAMS:] [NAME=default '
     '...] ... .ends [<name>], used as X<inst> node ... <name> [NAME=value ...] (elements become X<inst>.<element>, '
@@ -76,10 +84,13 @@ _NETLIST_HELP = (
     'VT + VH (on) or VT - VH (off), the step retaken to end there (linear interpolation of the control); a control '
     'that an ideal edge pushes past its threshold (e.g. a gate source through resistors) flips the switch at the '
     'edge (its level right after the edge, charges and coil currents held); VH > 0 keeps a control that hovers at VT '
-    'from chattering. Analyses: frequency-domain physics use the AC phasors of a linear netlist '
-    '(no AC = 0, as a SPICE AC analysis; D / S / M / Q are refused there); stationary (0 Hz / DC) solves the DC '
-    'operating point with inductors shorted and capacitors open (D / S / M / Q by Newton); transient physics use the '
-    'SIN / PWL / PULSE / PWM waveforms, else DC, from the IC= values (0 without), as SPICE UIC, or, where the '
+    'from chattering. A transmission line is solved by its travelling waves: the '
+    'steps are at most a quarter of the shortest delay TD (the time step is divided for it) and land on the arrivals '
+    'of jumps and their echoes; a delay far below the time step is refused: use L = Z0 TD and C = TD / Z0. '
+    'Analyses: frequency-domain physics use the AC phasors of a linear netlist '
+    '(no AC = 0, as a SPICE AC analysis; D / S / M / Q / J are refused there); stationary (0 Hz / DC) solves the DC '
+    'operating point with inductors shorted and capacitors open (D / S / M / Q / J by Newton); transient physics use '
+    'the SIN / PWL / PULSE / PWM waveforms, else DC, from the IC= values (0 without), as SPICE UIC, or, where the '
     "physics starts from a DC state (electric_currents_transient initial 'stationary'), from the operating point of "
     "the circuit closed through the field at the sources' start values (IC= refused there).")
 
@@ -119,7 +130,7 @@ def _checked_analyses(analyses, owner) -> tuple:
 def _make_validate(device_feature_types, analyses):
     def validate(vctx, physics_spec, feature_spec, values):
         """The netlist parses; every X element names an enabled device feature of this physics with drive
-        'circuit'; one external_circuit per physics; no D / S / M / Q under a harmonic analysis."""
+        'circuit'; one external_circuit per physics; no D / S / M / Q / J under a harmonic analysis."""
         path = feature_path(physics_spec, feature_spec)
         circuits = [feature for feature in physics_spec.features
                     if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE]
@@ -155,8 +166,37 @@ def _make_validate(device_feature_types, analyses):
                                                f'analysis), which needs a linear netlist; '
                                                f"{' / '.join(NONLINEAR_KINDS)} elements work only in stationary (DC "
                                                'operating point) and transient analyses'))
+        if netlist.lines and runs is not None and 'transient' in runs:
+            issues.extend(_line_issues(vctx, path, physics_spec, netlist))
         return issues
     return validate
+
+
+def line_sub_steps(netlist, settings_values) -> int:
+    """Sub-steps per time_step that the transmission lines of a netlist (or None) ask of a transient physics
+    (CircuitSystem.capped_step); 1 without any."""
+    if netlist is None or not netlist.lines or not settings_values.get('time_step'):
+        return 1
+    limit = min(line.delay for line in netlist.lines) / STEPS_PER_DELAY
+    return step_divisions(float(settings_values['time_step']), limit,
+                          halve=bool(settings_values.get(ADAPTIVE_TIME_STEP_SETTING)))
+
+
+def _line_issues(vctx, path, physics_spec, netlist) -> list:
+    """Of the transmission lines of a transient run: an error for a delay too short for the time_step, a warning when
+    the time_step is divided for them; none in a periodic steady state (no time steps)."""
+    settings = None if vctx.study_type == PERIODIC_STEADY_STATE_STUDY else _settings_values(vctx, physics_spec)
+    divisions = 1 if settings is None else line_sub_steps(netlist, settings)
+    if divisions == 1:
+        return []
+    time_step = float(settings['time_step'])
+    if divisions > MAX_DIVISIONS:
+        return [Issue('error', path, line_step_text(netlist, time_step))]
+    line = min(netlist.lines, key=lambda element: element.delay)
+    return [Issue('warning', path, f'the transmission line {line.name} (delay {line.delay:.4g} s) divides every '
+                                   f'time_step ({time_step:.4g} s) into {divisions} steps, and the run takes about '
+                                   'that many times longer; a line much shorter than the time step can be replaced by '
+                                   'its lumped L = Z0 TD and C = TD / Z0')]
 
 
 def circuit_port_count(physics_spec, device_feature_types=('coil',)) -> int:
@@ -167,19 +207,26 @@ def circuit_port_count(physics_spec, device_feature_types=('coil',)) -> int:
                and feature.params.get('drive') == 'circuit')
 
 
+def _enabled_netlist(physics_spec):
+    """Parsed netlist of the enabled external_circuit, None without one; ValueError when it does not parse."""
+    circuits = [feature for feature in physics_spec.features
+                if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE]
+    if not circuits:
+        return None
+    params = circuits[0].params if isinstance(circuits[0].params, dict) else {}
+    return parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'",
+                         reported_elsewhere())
+
+
 def circuit_breakpoint_count(physics_spec, duration):
     """Distinct corner times in (0, duration] of the enabled external_circuit's sources and time-controlled switches
     (core.circuit_sources.SourceSpec.breakpoints of the parsed netlist); 0 without an external circuit; None when the
     netlist does not parse (validation reports it) or a waveform spans more periods than breakpoints() takes."""
     import numpy as np
-    circuits = [feature for feature in physics_spec.features
-                if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE]
-    if not circuits:
-        return 0
-    params = circuits[0].params if isinstance(circuits[0].params, dict) else {}
     try:
-        netlist = parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'",
-                                reported_elsewhere())
+        netlist = _enabled_netlist(physics_spec)
+        if netlist is None:
+            return 0
         corners = [element.source.breakpoints(0.0, float(duration)) for element in netlist.elements
                    if element.source is not None]
     except ValueError:
@@ -190,23 +237,25 @@ def circuit_breakpoint_count(physics_spec, duration):
 def circuit_substep_item(estimate, physics_spec, settings_values, duration):
     """(TimeItem 'external circuit sub-steps' or None, not-estimated labels) of a transient physics' run-time
     estimate (per-step items at dt_limit = time_step) with an enabled external_circuit: the steps beyond duration /
-    time_step, SUBSTEPS_PER_BREAKPOINT per source / switch corner (circuit_breakpoint_count) plus, with
-    adaptive_time_step, (ADAPTIVE_STEP_FACTOR_GUESS - 1) x duration / time_step, each priced as one step of the
-    estimate (core.time_estimate.per_step_ops); the switching events of D / S / M / Q, retakes and the refactorisations
-    per new c0 / dt (a linear model's factor is per run) stay not estimated. (None, ()) without an external circuit; the
+    time_step, SUBSTEPS_PER_BREAKPOINT per source / switch corner (circuit_breakpoint_count) plus n duration /
+    time_step with the time_step divided by n for transmission lines (line_sub_steps), times ADAPTIVE_STEP_FACTOR_GUESS
+    with adaptive_time_step, each priced as one step of the estimate (core.time_estimate.per_step_ops); the switching
+    events of D / S / M / Q / J, the landings on the arrivals of a line's echoes, retakes and the refactorisations per
+    new c0 / dt (a linear model's factor is per run) stay not estimated. (None, ()) without an external circuit; the
     whole sub-step work not estimated when the duration (a study other than time_dependent) or the corners are
     unknown."""
     from ..core import time_estimate as te
     if not any(feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in physics_spec.features):
         return None, ()
-    events = ('external circuit switching events and retakes (D / S / M / Q state changes), refactorisations per new '
-              'c0 / dt of its sub-steps')
+    events = ('external circuit switching events, line echoes and retakes (D / S / M / Q / J state changes), '
+              'refactorisations per new c0 / dt of its sub-steps')
     corners = None if duration is None else circuit_breakpoint_count(physics_spec, duration)
     if corners is None:
         return None, ('external circuit sub-steps (breakpoints, switching events, retakes, adaptive steps)',)
     steps = SUBSTEPS_PER_BREAKPOINT * corners
-    if settings_values.get(ADAPTIVE_TIME_STEP_SETTING):
-        steps += (ADAPTIVE_STEP_FACTOR_GUESS - 1.0) * float(duration) / float(settings_values['time_step'])
+    factor = line_sub_steps(_enabled_netlist(physics_spec), settings_values) * (
+        ADAPTIVE_STEP_FACTOR_GUESS if settings_values.get(ADAPTIVE_TIME_STEP_SETTING) else 1.0)
+    steps += (factor - 1.0) * float(duration) / float(settings_values['time_step'])
     if steps <= 0.0:
         return None, (events,)
     return (te.TimeItem('external circuit sub-steps (breakpoint landings, adaptive steps)', 'step', steps, 'guess',
@@ -278,7 +327,7 @@ def circuit_probe_feature(grids) -> FeatureType:
                      "'values' ('at' a time, 'mean' / 'max' / 'min' / 'integral' over a window: 'integral' / window "
                      'length is the time mean on uneven steps); analytic curves overlay it with variable t. In a '
                      'periodic_steady_state study: one period, t = 0 .. T (both ends): synthesised from the harmonic '
-                     'solution at its frequency-time samples, with D / S / M / Q elements the circuit solution in '
+                     'solution at its frequency-time samples, with D / S / M / Q / J elements the circuit solution in '
                      'time at its own (uneven) times.'),
         apply=_apply_circuit_probe, result=_circuit_probe_result, validate=_validate_circuit_probe,
         grids=tuple(grids))
@@ -289,8 +338,9 @@ def circuit_step_params() -> tuple:
     the physics' Params): adaptive_time_step (bool, default False) and time_tolerance (float, default
     DEFAULT_TIME_TOLERANCE, shown when adaptive). Contract of a physics adding them: time_step is the largest step;
     adaptive steps follow core.time_stepping.StepController on FieldCircuit.step_error (circuit charges / fluxes and
-    the port flux linkages, rtol = time_tolerance) on the dt ladder time_step / 2^k (core.sub_steps); both modes land on FieldCircuit.breakpoints and switch events and
-    restart backward Euler after them."""
+    the port flux linkages, rtol = time_tolerance) on the dt ladder time_step / 2^k (core.sub_steps); transmission
+    lines divide time_step further; both modes land on FieldCircuit.breakpoints and switch events and restart backward
+    Euler after them."""
     return (
         Param(ADAPTIVE_TIME_STEP_SETTING, 'bool', False, label='Adaptive time step',
               help='False: every step is time_step, shortened only to land on the circuit breakpoints (PULSE / PWM / '
@@ -314,7 +364,7 @@ def circuit_step_params() -> tuple:
 def external_circuit_feature(device_feature_types, grids, *, analyses) -> FeatureType:
     """The external_circuit FeatureType of a physics whose `device_feature_types` (e.g. ('coil',)) take drive
     'circuit', on `grids`. `analyses`: the core.circuit.ANALYSES the physics runs (a tuple, or a callable of the
-    resolved physics settings returning one): a harmonic one refuses D / S / M / Q at validation (no PULSE / PWM
+    resolved physics settings returning one): a harmonic one refuses D / S / M / Q / J at validation (no PULSE / PWM
     resolution warning: every transient stepper lands on each corner)."""
     devices = ' / '.join(device_feature_types)
     owner = f'external_circuit_feature({devices})'
@@ -328,22 +378,23 @@ def external_circuit_feature(device_feature_types, grids, *, analyses) -> Featur
                       tip=f'SPICE-style circuit text; an X line connects a {devices} with drive "External circuit". '
                           'Diodes, switches and transistors need a .model card.'),),
         summary=f'Connects {devices} features to a circuit of resistors, inductors, capacitors, sources, diodes, '
-                'switches and transistors.',
+                'switches, transistors and transmission lines.',
         description=('A SPICE-like circuit solved together with the field (charge / flux-form modified nodal '
-                     'analysis, Newton for D / S / M / Q; the field devices enter through their impedance matrix, a '
-                     'Schur complement on the field factor). Element kinds: '
+                     'analysis, Newton for D / S / M / Q / J; the field devices enter through their impedance matrix, '
+                     'a Schur complement on the field factor). Element kinds: '
                      f"{', '.join(f'{letter} {kind}' for letter, kind in ELEMENT_KINDS.items())}. Result 'table': "
                      f"one row [{', '.join(RESULT_COLUMNS)}] per element of the last solve (voltage n+ - n-; current "
-                     "from n+ through the element; 'analysis' names the solve); transient runs add per committed "
-                     "step 'times', current_<element> and voltage_<node> series (flattened subcircuit names "
-                     "X1.R2 / X1.n3) and the 'newton_iterations' (circuit Newton iterations of the step) and "
-                     "'coupled_solves' (field solves coupled to the circuit in the step) series; a circuit_probe "
-                     "feature (transient physics) gives one of them as a 'timeseries' for derived values and "
+                     "from n+ through the element, of a transmission line at its port a; 'analysis' names the solve); "
+                     "transient runs add per committed step 'times', current_<element> and voltage_<node> series "
+                     "(flattened subcircuit names X1.R2 / X1.n3) and the 'newton_iterations' (circuit Newton "
+                     "iterations of the step) and 'coupled_solves' (field solves coupled to the circuit in the step) "
+                     "series; a circuit_probe feature (transient physics) "
+                     "gives one of them as a 'timeseries' for derived values and "
                      'analytic curves. In the periodic_steady_state study of magnetic_fields_transient(_3d) (harmonic '
                      'balance with the field) the table holds the values at the end of the period and the series one '
-                     'period (t = 0 .. T); with D / S / M / Q elements also the period means [W] average_power per '
+                     'period (t = 0 .. T); with D / S / M / Q / J elements also the period means [W] average_power per '
                      'element row, source_power, resistor_loss, device_loss, field_power (the coils) and '
-                     'power_balance_error. Netlists '
+                     'power_balance_error (no transmission line beside them there). Netlists '
                      'without field devices run in scripts through core.circuit_transient (operating_point, '
                      'ac_sweep, simulate_transient with backward Euler / BDF2 / TR-BDF2 and adaptive steps).'),
         apply=_apply_circuit, result=_circuit_result,

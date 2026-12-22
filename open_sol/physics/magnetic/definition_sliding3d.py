@@ -14,7 +14,7 @@ from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...model.definition_helpers import build_refusal_issues, enabled_feature_entities, study_duration
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path
 from ..circuit_feature import ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE
 from .band_travel import positions_between
 from .definition_band_travel import (TRAVEL_DESCRIPTION, has_travel, travel_issues, travel_keywords, travel_params,
@@ -279,7 +279,8 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
 
 def _circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step) -> list:
     """An enabled external_circuit beside the rotor (whole time_steps, each from one mesh position to another; the
-    solver's refusals: SlidingInterface3D.whole_steps_reason): errors for adaptive steps and (overridable) source /
+    solver's refusals: SlidingInterface3D.whole_steps_reason): errors for adaptive steps, transmission lines too
+    short for whole time_steps (their echoes between step ends only the run knows) and (overridable) source /
     time-controlled switch corners inside a time_step in the study's first _CORNER_STEPS steps; a warning for
     voltage-controlled switches, whose crossings only the run knows. None for a prescribed rotor at 0 rpm."""
     circuit = next((feature for feature in physics_spec.features
@@ -306,6 +307,13 @@ def _circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_ste
                                              f"'{circuit.name}': a crossing inside a time step stops the run beside "
                                              "the turning rotor (with model_check 'warning' the switch flips at the "
                                              'step end); a time-controlled switch or a diode avoids it'))
+    limit = coupled.system.step_limit
+    if (time_step is not None and time_step > limit * (1.0 + 1e-9)
+            and vctx.study_type != PERIODIC_STEADY_STATE_STUDY):
+        issues.append(Issue('error', path, f"'{circuit.name}' has a transmission line whose delay needs steps of at "
+                                           f'most {limit:.4g} s, but beside the turning rotor the circuit takes whole '
+                                           f'time_steps only ({reason}): refine time_step, or replace the line by its '
+                                           'lumped L = Z0 TD and C = TD / Z0'))
     duration = _number(study_duration(vctx))
     if None in (duration, time_step) or not (duration > 0.0 and time_step > 0.0):
         return issues

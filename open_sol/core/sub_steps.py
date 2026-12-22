@@ -1,7 +1,7 @@
 """Sub-step loop of the implicit transient field solvers with an optional external circuit (core.circuit FieldCircuit):
 SubStepLoop (a mixin: `_run_sub_steps(controller, t_end)` over the solver's hooks), start_controller (the StepController
-of a new run of sub-steps, from the circuit's committed time), the checks of the step settings (check_time_tolerance,
-check_step_control), FieldNotConverged and the attempt limits.
+of a new run of sub-steps, from the circuit's committed time and capped for its transmission lines), the checks of the
+step settings (check_time_tolerance, check_step_control), FieldNotConverged and the attempt limits.
 One loop for electric_currents_transient, magnetic_fields_transient (2D, 3D) and magnetic_fields_h_transient (2D, 3D);
 the circuit-only reference loop is core.circuit_transient.simulate_transient.
 
@@ -78,8 +78,9 @@ def controller_at(controller, t) -> bool:
 
 def start_controller(t, circuit, scheme, time_step, adaptive, label) -> StepController:
     """A new StepController (restart: backward Euler first; adaptive on the dt ladder) reset at t, or at the circuit's
-    committed time when that matches t within TIME_MATCH (bitwise, so stage times land exactly). RuntimeError when the
-    circuit has committed steps at another time (before its first step its reset state moves to the field's start)."""
+    committed time when that matches t within TIME_MATCH (bitwise, so stage times land exactly). A circuit with
+    transmission lines caps the steps at time_step / n (CircuitSystem.capped_step). RuntimeError when the circuit
+    has committed steps at another time (before its first step its reset state moves to the field's start)."""
     start = t
     if circuit is not None:
         committed = circuit.system.time
@@ -88,7 +89,8 @@ def start_controller(t, circuit, scheme, time_step, adaptive, label) -> StepCont
         elif circuit.history:
             raise RuntimeError(f'{label}: the step starts at t = {t:.12g} s but the external circuit is committed at '
                                f't = {committed:.12g} s')
-    controller = StepController(scheme, time_step, adaptive=adaptive, ladder=adaptive, label=label)
+    longest = time_step if circuit is None else circuit.system.capped_step(time_step, ladder=adaptive)
+    controller = StepController(scheme, longest, adaptive=adaptive, ladder=adaptive, label=label)
     controller.reset(start)
     return controller
 

@@ -5,8 +5,9 @@ elements need a field solve: FieldCircuit of core.circuit); each call accepts ne
 CircuitSystem (its tolerances; a transient resets its state).
 
 Transient loop (per attempt): dt = StepController.propose(t_end, breakpoints) landing on the source corners and
-time-controlled switch crossings (CircuitSystem.breakpoints, cached in windows: each corner is computed once) and on
-interpolated switching times; system.step (TR-BDF2: both stages; backward Euler after any restart); Newton failure ->
+time-controlled switch crossings (CircuitSystem.corners, cached in windows: each corner is computed once), on the
+arrivals of jumps through transmission lines (line_arrivals) and on interpolated switching times; system.step
+(TR-BDF2: both stages; backward Euler after any restart); Newton failure ->
 discard + newton_failed (dt x 1/4); switch_event: 'inside' -> discard, retake landing on the event time; 'start' ->
 discard, flip_switches, restart; 'end' -> judged as usual, commit flips them, restart. Adaptive: the local error of
 the element charges mapped onto V / A tolerances (CircuitSystem.error_norm, rtol = tolerance) is judged by the
@@ -18,10 +19,11 @@ capacitor, an ideal current-source edge through an inductor) cannot meet an erro
 below min_step and the run raises with the time, the last Newton diagnosis (worst unknown and its elements) and the
 element charge with the largest local error; give the edge a rise time or a series resistance.
 
-Cost: dense float64 Newton solves of size n = nodes + diode RS nodes + branch currents (n^3 / 3 flops per iteration,
-n^2 doubles); ac_sweep solves AC_CHUNK_BYTES worth of frequencies per batch. Recording grows linearly with the
-accepted steps: 8 bytes x (2 + recorded unknowns + device terminal currents + switches) per step (record= selects
-columns; a buffer doubling as it fills, so at most twice that)."""
+Cost: dense float64 Newton solves of size n = nodes + device RS / RD nodes + branch currents (n^3 / 3 flops per
+iteration, n^2 doubles); ac_sweep solves AC_CHUNK_BYTES worth of frequencies per batch. With transmission lines a step
+is at most CircuitSystem.step_limit, a fraction of the shortest delay. Recording grows linearly with the accepted steps:
+8 bytes x (2 + recorded unknowns + device terminal currents + switches) per step (record= selects columns; a buffer
+doubling as it fills, so at most twice that)."""
 import math
 from dataclasses import dataclass
 
@@ -29,9 +31,9 @@ import numpy as np
 
 from . import circuit_devices as devices
 from . import time_stepping
-from .circuit_mna import (CircuitSystem, HarmonicResult, INTERNAL_SUFFIX, ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL,
+from .circuit_mna import (CircuitSystem, HarmonicResult, ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL,
                           RELTOL)
-from .circuit_netlist import MODEL_DEVICES, Netlist, parse_netlist
+from .circuit_netlist import MODEL_DEVICES, NONLINEAR_KINDS, Netlist, parse_netlist
 
 INITIAL_STATES = ('rest', 'operating_point', 'ic')
 DEFAULT_STEP_DIVISIONS = 50        # max_step default: t_end / this (SPICE's tmax)
@@ -39,7 +41,6 @@ AC_CHUNK_BYTES = 64 * 2 ** 20      # complex matrices of one ac_sweep batch (mat
 MAX_RETAKES = 64                   # consecutive discarded attempts (switching events) at one time before raising
 MAX_STEPS = 10_000_000             # default cap of step attempts of one transient run
 _BREAKPOINT_FEW, _BREAKPOINT_MANY = 16, 1024   # corners per breakpoint window (it grows / shrinks)
-_EVALUATORS = {'diode': devices.diode, 'mosfet': devices.mosfet, 'bjt': devices.bjt}
 
 
 # --- shared helpers --------------------------------------------------------------------------------------------------
@@ -63,21 +64,21 @@ def _system(netlist, label) -> CircuitSystem:
 
 
 def _terminal_voltages(system, element, x) -> np.ndarray:
-    """Terminal voltages of a D / M / Q element at x (a diode with RS: the junction's internal anode node)."""
+    """Terminal voltages of a D / M / Q / J element at x (behind a series resistance: its internal node)."""
     nodes = list(element.nodes)
-    if element.kind == 'D' and element.model.RS > 0.0:
-        nodes[0] = system.index(element.name + INTERNAL_SUFFIX)
+    for position, _, suffix in devices.series_resistances(element.model):
+        nodes[position] = system.index(element.name + suffix)
     return np.array([x[node] if node >= 0 else 0.0 for node in nodes])
 
 
 def _device_evaluations(system, x) -> dict:
-    """{element name: (device, circuit_devices.DeviceEval)} of every D / M / Q element at x (unlimited, the system's
+    """{element name: (device, circuit_devices.DeviceEval)} of every D / M / Q / J element at x (unlimited, the system's
     gmin)."""
     evaluations = {}
     for element in system.netlist.elements:
-        if element.kind in 'DMQ':
+        if element.kind in NONLINEAR_KINDS and element.kind != 'S':
             device = MODEL_DEVICES[element.kind]
-            evaluations[element.name] = (device, _EVALUATORS[device](_terminal_voltages(system, element, x),
+            evaluations[element.name] = (device, devices.EVALUATORS[device](_terminal_voltages(system, element, x),
                                                                      element.model, gmin=system.gmin))
     return evaluations
 
@@ -98,12 +99,12 @@ def operating_point(netlist, *, time=None, label='circuit') -> dict:
     """DC operating point (capacitors open, inductors shorted) of a circuit without field devices: the sources' DC
     values (time None) or their transient waveforms at `time`; Newton, then gmin and source stepping
     (CircuitSystem.operating_point: RuntimeError naming every attempt's failure). Returns
-        node_voltages    {node: V} (diode RS internal nodes as '<diode>#internal')
+        node_voltages    {node: V} (internal nodes as '<diode>#internal', '<jfet>#drain', '<jfet>#source')
         branch_currents  {'I(<element>)': A} of the V L E H elements (from n+ through the element to n-)
         elements         {element: (voltage, current)} (CircuitSystem.element_values)
-        devices          {D / M / Q element: {device, model, terminals, voltages, currents, charges, conductance
+        devices          {D / M / Q / J element: {device, model, terminals, voltages, currents, charges, conductance
                          [nt, nt] dI/dV, capacitance [nt, nt] dQ/dV}} (terminal currents / charges INTO the device;
-                         a diode with RS: the intrinsic junction, voltages at its internal node)
+                         with a series resistance: the intrinsic device, voltages at its internal nodes)
         switches         {S element: {state, resistance}}
         unknown_names, x, iterations, diagnostics (CircuitSystem counters)."""
     system = _system(netlist, label)
@@ -138,7 +139,7 @@ def operating_point(netlist, *, time=None, label='circuit') -> dict:
 def ac_sweep(netlist, frequencies, *, label='circuit') -> dict:
     """Small-signal phasors over `frequencies` [Hz] (scalar or 1-D, finite >= 0) of a circuit without field devices:
     (G + j omega C) x = -s_ac with the AC magnitudes / phases of the V / I sources, linearised at the DC operating
-    point when the netlist has D / M / Q devices or switches (their states from it), exactly otherwise. Solved in
+    point when the netlist has D / M / Q / J devices or switches (their states from it), exactly otherwise. Solved in
     batches of AC_CHUNK_BYTES. Returns frequencies, omega, node_voltages {node: complex [nf]},
     branch_currents {'I(<element>)': complex [nf]}, elements {element: (V, I)} (CircuitSystem.element_values) and
     operating_point (the operating_point dict, None for a linear netlist without switches); scalars for a scalar
@@ -174,7 +175,8 @@ def ac_sweep(netlist, frequencies, *, label='circuit') -> dict:
 @dataclass(frozen=True, eq=False)
 class TransientResult:
     """Recorded transient of simulate_transient: times [n] (row 0 the initial state, then every accepted step),
-    node_voltages {node: [n]}, branch_currents {'I(<element>)': [n]} (V L E H, from n+ through the element),
+    node_voltages {node: [n]}, branch_currents {'I(<element>)': [n]} (V L E H, from n+ through the element; a T
+    element's port currents 'I(<T>)' and 'I(<T>#2)', into the line),
     device_currents {'I(<device>.<terminal>)': [n]} (current INTO the device terminal, conduction + charging; row 0:
     conduction only), switch_states {switch: bool [n]} (the states each step was solved with), newton_iterations
     int [n] (of the accepted step's stages; 0 for row 0), counters (step controller: accepted / rejected / Newton
@@ -304,7 +306,7 @@ class _Recorder:
 
 
 class _Breakpoints:
-    """Upcoming CircuitSystem.breakpoints cached in windows (each corner computed once; the window grows or shrinks
+    """Upcoming CircuitSystem.corners cached in windows (each corner computed once; the window grows or shrinks
     to hold _BREAKPOINT_FEW .. _BREAKPOINT_MANY corners, so dense PWM carriers stay cheap)."""
 
     def __init__(self, system, t0, t_end, span):
@@ -321,7 +323,7 @@ class _Breakpoints:
         horizon = min(float(horizon), self.t_end)
         while self.points.size == 0 and self.high < horizon:
             high = min(self.t_end, max(self.high, t) + self.span)
-            found = self.system.breakpoints(max(self.high, t), high)
+            found = self.system.corners(max(self.high, t), high)
             self.high = high
             if found.size > _BREAKPOINT_MANY:
                 self.span *= 0.5
@@ -362,10 +364,10 @@ def simulate_transient(netlist, t_end, *, scheme='bdf2', max_step=None, toleranc
                        label='circuit') -> TransientResult:
     """Transient of a circuit without field devices from t = 0 to t_end [s] (module header: loop, events, cost).
     scheme one of core.time_stepping.TIME_SCHEMES ('bdf2', 'backward_euler', 'tr_bdf2'); max_step default
-    t_end / DEFAULT_STEP_DIVISIONS; tolerance the relative local-error tolerance (rtol of
-    CircuitSystem.error_norm, with voltage_atol [V] / current_atol [A]; also caps the Newton reltol of a system
-    built here); adaptive False: fixed steps of max_step (landing on breakpoints, no error control); min_step /
-    initial_step as time_stepping.StepController.
+    t_end / DEFAULT_STEP_DIVISIONS (with transmission lines at most CircuitSystem.step_limit); tolerance the
+    relative local-error tolerance (rtol of CircuitSystem.error_norm, with voltage_atol [V] / current_atol [A];
+    also caps the Newton reltol of a system built here); adaptive False: fixed steps of max_step (landing on
+    breakpoints, no error control); min_step / initial_step as time_stepping.StepController.
     initial: 'rest' (every voltage and current 0, sources switched on at t = 0+; the netlist must not carry IC=),
     'operating_point' (the DC operating point at the sources' t = 0 values; IC= refused), 'ic' (SPICE UIC: capacitor
     voltages / inductor currents from IC=, the rest 0).
@@ -389,6 +391,10 @@ def simulate_transient(netlist, t_end, *, scheme='bdf2', max_step=None, toleranc
     system = _system(netlist, label)
     label = system.label
     max_step = t_end / DEFAULT_STEP_DIVISIONS if max_step is None else float(max_step)
+    if max_step > system.step_limit:     # transmission lines
+        if initial_step is not None and initial_step <= max_step:
+            initial_step = min(initial_step, system.step_limit)
+        max_step = system.step_limit
     controller = time_stepping.StepController(scheme, max_step, adaptive=adaptive, initial_step=initial_step,
                                               min_step=min_step, label=label)
     ic = _ic_elements(system)
@@ -418,7 +424,8 @@ def simulate_transient(netlist, t_end, *, scheme='bdf2', max_step=None, toleranc
                                f'{t_end:.9g} s ({controller.counters()}): raise max_steps or max_step / tolerance')
         t = controller.t
         tolerance_t = time_stepping.LAND_FRACTION * max(abs(t), controller.min_step)
-        upcoming = breakpoints.upcoming(t, t + 2.5 * max_step, tolerance_t)
+        upcoming = np.concatenate((breakpoints.upcoming(t, t + 2.5 * max_step, tolerance_t),
+                                   system.line_arrivals(t, t_end)))      # the arrivals are known step by step only
         if event_times:
             upcoming = np.concatenate((upcoming, event_times))
         try:

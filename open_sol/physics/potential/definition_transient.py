@@ -800,7 +800,8 @@ def _time_estimate(settings_values, mesh, context):
         ('adaptive sub-steps (counted at time_step)', adaptive),
         ('waveform / circuit corner landings (study duration unknown)',
          duration is None and bool(_sources(physics_spec))),
-        ('external circuit network solve, switching events and retakes', _has_circuit(physics_spec))) if present]
+        ('external circuit network solve, switching events, retakes, steps shortened for its transmission lines',
+         _has_circuit(physics_spec))) if present]
     parts.append(te.TimeEstimate(not_estimated=tuple(missing)))
     return te.combine(parts)
 

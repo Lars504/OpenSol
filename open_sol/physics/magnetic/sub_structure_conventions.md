@@ -1053,7 +1053,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_applied_load`, the input loses <f' g . K_layer (A - f g)>, and `select_sample` sets `_layer_lift` (exterior_current,
   snapshots). f comes from the spectrum, never from `external.factor(t)` (start ramp). A new reader of the open
   boundary at a sample needs that lift: the solver's default is the committed one.
-- External circuit without D / S / M / Q: rows (G + j omega_k C) x + S s_k - E V with `CircuitSystem.harmonic_operator`,
+- External circuit without D / S / M / Q / J: rows (G + j omega_k C) x + S s_k - E V with
+  `CircuitSystem.harmonic_operator` (a transmission line enters it exactly; beside D / S / M / Q / J a line is refused),
   V_p = m (R I + depth j omega_k load . A) (full A: held part included); the field rows get - I_p load_p. Sources:
   `harmonic_balance.source_spectrum` (SIN theta 0, PULSE ncycles 0, PWM; PWL refused; the AC token is ignored as in a
   transient run), truncated at highest_order; their fundamentals join `base_frequency`. Preconditioner per order:
@@ -1061,7 +1062,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   circuit first: no field term in a dc port voltage). GMRES and the line search weigh the circuit rows [V] by the
   state's field / circuit scale ratio; convergence is hypot of both relative residuals. The circuit's series /
   circuit_probe get one period synthesised at the AFT times (`FieldCircuit.set_periodic`, last_kind 'periodic').
-- External circuit with D / S / M / Q (`periodic_circuit.PeriodicCircuit`, `self.devices`): solved in time over the
+- External circuit with D / S / M / Q / J (`periodic_circuit.PeriodicCircuit`, `self.devices`): solved in time over the
   period, never as harmonics of its node voltages (they jump: Gibbs ringing through an exponential law). The circuit
   block of the unknowns is then the port emfs E_k = V_k - Z_inf,k I_k, not the MNA x: `_port_currents` and
   `_circuit_schur` are the linear circuit's only, read currents through `_state_currents(state)`. Z_inf = R_inf + j k
@@ -1122,8 +1123,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Unknowns per order: free edge dofs (class roots beside periodic ties), the drive w of every current- or circuit-driven
   solid conductor (the driver's border, V_0 = w_0, V_k = j k omega0 w_k), then the driver's circuit rows: the
   voltage-driven coils' currents of the DRAWN winding (rows in V), then the external circuit's MNA unknowns or, with
-  D / S / M / Q, one emf per port. A voltage-driven winding without resistance has no dc current: refused when order 0
-  is kept.
+  D / S / M / Q / J, one emf per port. A voltage-driven winding without resistance has no dc current: refused when
+  order 0 is kept.
 - Ports are one list, `port_items` = voltage-driven coils, then the X elements in netlist order (coils and conductors),
   with one array each of loads, border shares 1 / current_factor, series and voltage factors: the factors are those of
   the solver's `circuit_ports` (unfolded current, coil V x mirror_factor, conductor V x voltage_factor); change both

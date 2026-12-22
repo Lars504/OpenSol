@@ -1,6 +1,6 @@
-"""Nonlinear circuit device models (numpy only, no MNA knowledge): diode, voltage-controlled switch, level-1 MOSFET and
-Gummel-Poon-lite BJT evaluated for a charge-oriented engine F(x) + dQ(x)/dt = 0, the SPICE3 Newton limiters (pnjlim,
-fetlim, limvds) and the validated model table (MODEL_PARAMETERS, make_model).
+"""Nonlinear circuit device models (numpy only, no MNA knowledge): diode, voltage-controlled switch, level-1 MOSFET,
+Gummel-Poon-lite BJT and level-1 JFET evaluated for a charge-oriented engine F(x) + dQ(x)/dt = 0, the SPICE3 Newton
+limiters (pnjlim, fetlim, limvds) and the validated model table (MODEL_PARAMETERS, make_model).
 
 Terminals and signs. An evaluator takes the terminal (node) voltages v[..., n] in the order DEVICE_TERMINALS[device]
 and returns a DeviceEval:
@@ -16,14 +16,16 @@ The engine adds current[k] to the KCL residual row of terminal k's node, conduct
 charge[k] to Q of node k and capacitance[k, l] to C; ground rows / columns are dropped as for any element. Rows and
 columns of conductance and capacitance sum to zero (only voltage differences matter).
 
-Polarity. pmos / pnp devices are evaluated as nmos / npn on the normalised junctions j = polarity * (M v) (M the
-fixed junction-incidence matrix of the device); currents and charges are multiplied by polarity on return, the
-Jacobians are unchanged. A pmos threshold is given as in SPICE: VTO < 0 for an enhancement pmos (normalised
-threshold polarity * VTO).
+Polarity. pmos / pnp / pjf devices are evaluated as nmos / npn / njf on the normalised junctions j = polarity *
+(M v) (M the fixed junction-incidence matrix of the device); currents and charges are multiplied by polarity on
+return, the Jacobians are unchanged. A pmos threshold is given as in SPICE: VTO < 0 for an enhancement pmos (normalised
+threshold polarity * VTO). A JFET's VTO is, as in SPICE, a value of the normalised frame for both types: VTO < 0 is
+a depletion device (conducting at vgs = 0) for njf and pjf alike.
 
 Newton limiting (SPICE3 semantics). With limit_from (the junctions of the previous evaluation of the same instance)
-the junction voltages are limited (pnjlim on exponential junctions, fetlim + limvds on MOSFET gate / drain), the
-device is evaluated at the limited point j_lim and linearised back to the actual voltages:
+the junction voltages are limited (pnjlim on exponential junctions, fetlim + limvds on MOSFET gate / drain, both
+pnjlim and fetlim on the JFET's gate junctions), the device is evaluated at the limited point j_lim and linearised
+back to the actual voltages:
 current = I(j_lim) + dI/dj (j - j_lim), charge likewise, so the engine assembles a consistent Newton system without
 knowing about limiting. A Newton iterate with any `limited` True is not converged (SPICE noncon): the engine iterates
 on, and Q histories / accepted states are only taken from an evaluation with limited all False (or limit_from None).
@@ -31,15 +33,17 @@ limit_from None evaluates unlimited (first iterate, finite-difference checks). S
 
 Exponentials are linearised beyond EXP_ARG_MAX (value and slope continuous), so no evaluation overflows. The thermal
 voltage is the constant THERMAL_VOLTAGE = k T / q at T_NOMINAL = 300.15 K: the models carry no temperature.
-gmin (keyword, default 0) adds a conductance across every pn junction (diode; BJT b-e and b-c; MOSFET body diode)
-and across the MOSFET channel (drain-source), for gmin stepping.
+gmin (keyword, default 0) adds a conductance across every pn junction (diode; BJT b-e and b-c; MOSFET body diode;
+JFET g-s and g-d) and across the MOSFET channel (drain-source), for gmin stepping.
+
+Series resistances (DEVICE_SERIES: diode RS, JFET RD / RS) are NOT inside the evaluators: for each one > 0 the engine
+adds an internal node per instance, a linear resistor between the terminal's node and it, and evaluates the device on
+the internal node (series_resistances).
 
 Devices (normalised frame):
 - diode (anode, cathode): i = IS (exp(vd / N VT) - 1) - IBV (exp(-(vd + BV) / N VT) - exp(-BV / N VT)) (the
   breakdown term only for finite BV; i(0) = 0, i(-BV) ~ -IBV); q = TT IS (exp(vd / N VT) - 1) + depletion charge of
-  CJO, VJ, M, linearised in C beyond FC VJ (SPICE). RS is NOT inside the evaluator: for model.RS > 0 the engine adds an
-  internal node a' per instance, stamps a linear resistor RS between the anode node and a', and evaluates the
-  diode on (a', cathode).
+  CJO, VJ, M, linearised in C beyond FC VJ (SPICE).
 - switch (p, n), control (cp, cn) draws no current: resistor RON when state is True, ROFF when False; no smoothing,
   the control voltage does not enter the Jacobian. switch_next_state gives the state the control voltage implies
   (on above VT + VH, off below VT - VH, else unchanged); switch_threshold the control level of the next flip.
@@ -53,9 +57,13 @@ Devices (normalised frame):
   ir = IS (exp(vbc / NR VT) - 1), qb = q1 (1 + sqrt(1 + 4 if / IKF)) / 2 with q1 = 1 / (1 - vbc / VAF);
   ic = (if - ir) / qb - ir / BR, ib = if / BF + ir / BR; charges qbe = CJE vbe + TF if / qb, qbc = CJC vbc + TR ir.
   q1's denominator is clamped at EARLY_DENOMINATOR_MIN (vbc near VAF is outside the model; slope 0 there).
+- jfet (drain, gate, source), Shichman-Hodges level 1: with vgst = vgs - VTO, ids = BETA vgst^2 (1 + LAMBDA vds) in the
+  saturation (vgst <= vds), BETA vds (2 vgst - vds) (1 + LAMBDA vds) in the linear region, 0 for vgst <= 0; drain and
+  source swap roles for vds < 0. Gate junctions gate -> source and gate -> drain: IS (exp(v / N VT) - 1) each, with
+  depletion charges of CGS, CGD (PB, FC, grading JFET_GRADING). No temperature, no noise, no breakdown, no doping tail.
 
-Models: make_model(model_type, params) with SPICE model types MODEL_TYPES ('d', 'sw', 'nmos', 'pmos', 'npn', 'pnp';
-case-insensitive), parameter names case-insensitive; unknown names, non-numbers, NaN and values outside
+Models: make_model(model_type, params) with SPICE model types MODEL_TYPES ('d', 'sw', 'nmos', 'pmos', 'npn', 'pnp',
+'njf', 'pjf'; case-insensitive), parameter names case-insensitive; unknown names, non-numbers, NaN and values outside
 MODEL_PARAMETERS[device][name] bounds (inclusive) raise ValueError naming them. VAF / IKF = 0 mean infinite (SPICE).
 The record is an immutable namedtuple: device, model_type, polarity, then the parameters (upper-case attributes)."""
 import math
@@ -69,6 +77,7 @@ T_NOMINAL = 300.15                                   # [K] fixed device temperat
 THERMAL_VOLTAGE = K_B * T_NOMINAL / ELEMENTARY_CHARGE   # kT/q [V] at T_NOMINAL (~25.86 mV)
 EXP_ARG_MAX = 80.0               # exp(x) is continued linearly beyond this argument (overflow protection)
 EARLY_DENOMINATOR_MIN = 0.1      # clamp of 1 - vbc / VAF in the BJT base charge
+JFET_GRADING = 0.5               # grading coefficient of the JFET gate junctions (fixed in SPICE level 1)
 FLAG_UNIT = 'flag'               # unit of 0 / 1 switches in MODEL_PARAMETERS
 _SQRT2 = math.sqrt(2.0)
 _INF = math.inf
@@ -81,6 +90,7 @@ DEVICE_TERMINALS = {
     'switch': ('p', 'n'),                 # control terminals SWITCH_CONTROL draw no current
     'mosfet': ('drain', 'gate', 'source', 'bulk'),
     'bjt': ('collector', 'base', 'emitter'),
+    'jfet': ('drain', 'gate', 'source'),
 }
 SWITCH_CONTROL = ('cp', 'cn')
 DEVICE_JUNCTIONS = {
@@ -88,6 +98,12 @@ DEVICE_JUNCTIONS = {
     'switch': ('vpn',),
     'mosfet': ('vgs', 'vds', 'vbs'),
     'bjt': ('vbe', 'vbc'),
+    'jfet': ('vgs', 'vgd'),
+}
+# series resistance parameter -> (position in DEVICE_TERMINALS, suffix of the internal node's name)
+DEVICE_SERIES = {
+    'diode': {'RS': (0, '#internal')},
+    'jfet': {'RD': (0, '#drain'), 'RS': (2, '#source')},
 }
 # junction-incidence matrices: junctions = polarity * (M @ v)
 _INCIDENCE = {
@@ -98,6 +114,8 @@ _INCIDENCE = {
                         [0.0, 0.0, -1.0, 1.0]]),    # vbs
     'bjt': np.array([[0.0, 1.0, -1.0],              # vbe
                      [-1.0, 1.0, 0.0]]),            # vbc
+    'jfet': np.array([[0.0, 1.0, -1.0],             # vgs
+                      [-1.0, 1.0, 0.0]]),           # vgd
 }
 
 MODEL_TYPES = {     # SPICE .model type -> (device, polarity)
@@ -107,6 +125,8 @@ MODEL_TYPES = {     # SPICE .model type -> (device, polarity)
     'pmos': ('mosfet', -1),
     'npn': ('bjt', 1),
     'pnp': ('bjt', -1),
+    'njf': ('jfet', 1),
+    'pjf': ('jfet', -1),
 }
 
 _P = ModelParameter
@@ -159,6 +179,19 @@ MODEL_PARAMETERS = {
         'TF': _P(0.0, 0.0, _INF, 's', 'forward transit time'),
         'TR': _P(0.0, 0.0, _INF, 's', 'reverse transit time'),
     },
+    'jfet': {
+        'VTO': _P(-2.0, -_INF, _INF, 'V', 'threshold (pinch-off) voltage: < 0 = depletion device, njf and pjf alike'),
+        'BETA': _P(1e-4, 0.0, _INF, 'A/V^2', 'transconductance parameter (saturation BETA (vgs - VTO)^2)'),
+        'LAMBDA': _P(0.0, 0.0, 10.0, '1/V', 'channel-length modulation'),
+        'RD': _P(0.0, 0.0, _INF, 'ohm', 'drain resistance (engine adds an internal node when > 0)'),
+        'RS': _P(0.0, 0.0, _INF, 'ohm', 'source resistance (engine adds an internal node when > 0)'),
+        'CGS': _P(0.0, 0.0, _INF, 'F', 'zero-bias gate-source junction capacitance'),
+        'CGD': _P(0.0, 0.0, _INF, 'F', 'zero-bias gate-drain junction capacitance'),
+        'PB': _P(1.0, 0.01, 10.0, 'V', 'gate junction potential'),
+        'FC': _P(0.5, 0.0, 0.95, '', 'forward-bias depletion capacitance coefficient'),
+        'IS': _P(1e-14, 1e-50, 1.0, 'A', 'gate junction saturation current'),
+        'N': _P(1.0, 0.1, 100.0, '', 'gate junction emission coefficient'),
+    },
 }
 del _P
 _ZERO_MEANS_INFINITE = frozenset(('VAF', 'IKF'))
@@ -203,6 +236,16 @@ def make_model(model_type, params=None):
     if device == 'switch' and not values['ROFF'] > values['RON']:
         raise ValueError(f"{key} model: ROFF = {values['ROFF']!r} must exceed RON = {values['RON']!r}")
     return _RECORDS[device](device, key, polarity, **values)
+
+
+def series_resistances(model) -> tuple:
+    """((terminal position, resistance [ohm], internal node suffix), ...) of a model's series resistances > 0
+    (DEVICE_SERIES; () for None or a device without any)."""
+    if model is None:
+        return ()
+    return tuple((position, getattr(model, name), suffix)
+                 for name, (position, suffix) in DEVICE_SERIES.get(model.device, {}).items()
+                 if getattr(model, name) > 0.0)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -339,8 +382,8 @@ def _pn_current(vd, saturation_current, vtn):
 # diode
 
 def diode(v, model, *, limit_from=None, gmin=0.0):
-    """Diode junction (anode, cathode) at terminal voltages v[..., 2] -> DeviceEval (module docstring). model.RS is
-    not included: the engine places RS on an internal node."""
+    """Diode junction (anode, cathode) at terminal voltages v[..., 2] -> DeviceEval (module docstring), without
+    model.RS (series_resistances)."""
     _check_model(model, 'diode')
     j = _junctions('diode', v, 1)
     vd = j[..., 0]
@@ -582,3 +625,56 @@ def bjt(v, model, *, limit_from=None, gmin=0.0):
     charge = _vector((-q_bc, q_be + q_bc, -q_be), shape)
     dqdj = _matrix(((0.0, -c_bc_c), (c_be_e, c_be_c + c_bc_c), (-c_be_e, -c_be_c)), shape)
     return _finish('bjt', p, j, j_eval, current, didj, charge, dqdj)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# JFET level 1
+
+def jfet(v, model, *, limit_from=None, gmin=0.0):
+    """Level-1 JFET (drain, gate, source) at terminal voltages v[..., 3] -> DeviceEval (module docstring), without
+    model.RD / RS (series_resistances); junctions are the normalised (vgs, vgd)."""
+    _check_model(model, 'jfet')
+    p = model.polarity
+    j = _junctions('jfet', v, p)
+    vtn = model.N * THERMAL_VOLTAGE
+    if limit_from is None:
+        j_eval = j
+    else:   # SPICE jfetload: pnjlim, then fetlim, on both gate junctions (untouched voltages keep their exact bits)
+        old = _previous('jfet', limit_from, j)
+        vcrit = junction_vcrit(model.IS, vtn)
+        j_eval = np.stack(np.broadcast_arrays(*(
+            fetlim(pnjlim(j[..., k], old[..., k], vtn, vcrit)[0], old[..., k], model.VTO) for k in (0, 1))), axis=-1)
+    vgs, vgd = j_eval[..., 0], j_eval[..., 1]
+    shape = vgs.shape
+    vds = vgs - vgd
+    reverse = vds < 0.0
+    # effective (drain-side) operating point: drain and source swap for vds < 0
+    vgst = np.where(reverse, vgd, vgs) - model.VTO
+    vds_e = np.abs(vds)
+    beta, lam = model.BETA, model.LAMBDA
+    clm = 1.0 + lam * vds_e
+    on = vgst > 0.0
+    saturated = vgst <= vds_e
+    ids = np.where(saturated, beta * vgst * vgst * clm, beta * vds_e * (2.0 * vgst - vds_e) * clm)
+    gm = np.where(saturated, 2.0 * beta * vgst * clm, 2.0 * beta * vds_e * clm)
+    gds = np.where(saturated, beta * vgst * vgst * lam,
+                   2.0 * beta * (vgst - vds_e) * clm + beta * vds_e * (2.0 * vgst - vds_e) * lam)
+    ids, gm, gds = (np.where(on, values, 0.0) for values in (ids, gm, gds))
+    # channel current drain -> source and its derivatives in (vgs, vgd), vds = vgs - vgd
+    channel = np.where(reverse, -ids, ids)
+    d_vgs = np.where(reverse, gds, gm + gds)
+    d_vgd = np.where(reverse, -(gm + gds), -gds)
+    igs, ggs = _pn_current(vgs, model.IS, vtn)
+    igd, ggd = _pn_current(vgd, model.IS, vtn)
+    igs, ggs = igs + gmin * vgs, ggs + gmin
+    igd, ggd = igd + gmin * vgd, ggd + gmin
+    current = _vector((channel - igd, igs + igd, -channel - igs), shape)
+    didj = _matrix(((d_vgs, d_vgd - ggd), (ggs, ggd), (-d_vgs - ggs, -d_vgd)), shape)
+    q_gs, c_gs = _depletion(vgs, model.CGS, model.PB, JFET_GRADING, model.FC)
+    q_gd, c_gd = _depletion(vgd, model.CGD, model.PB, JFET_GRADING, model.FC)
+    charge = _vector((-q_gd, q_gs + q_gd, -q_gs), shape)
+    dqdj = _matrix(((0.0, -c_gd), (c_gs, c_gd), (-c_gs, 0.0)), shape)
+    return _finish('jfet', p, j, j_eval, current, didj, charge, dqdj)
+
+
+EVALUATORS = {'diode': diode, 'mosfet': mosfet, 'bjt': bjt, 'jfet': jfet}   # every device but the switch

@@ -2,7 +2,8 @@
 Jacobians against central differences and the limiting round trip (circuit_devices), .subckt / .param / .model
 parsing (circuit_netlist), the lumped_subckt export read back by ac_sweep (circuit_export), PULSE / PWM values,
 period means and breakpoints (circuit_sources) with their exact landing in simulate_transient, analytic transients
-and operating points (circuit_transient on circuit_mna.CircuitSystem), a voltage-controlled switch flipped by an
+and operating points (circuit_transient on circuit_mna.CircuitSystem), a level-1 JFET, an ideal transmission line
+(circuit_lines) in time, at dc and at a frequency, a voltage-controlled switch flipped by an
 ideal gate edge (the switch_event start probe), FieldCircuit with a one-unknown fake field port (circuit) and
 ideal edges on the step ends of the field solvers' sub-step loop (sub_steps). The SelfTestCases live in
 model.selftests_analytic, which passes its SubChecks.add (core imports no model).
@@ -28,6 +29,7 @@ _ROUND_TRIP_RTOL = 1e-10      # limited evaluation = linearisation of the evalua
 _EXACT_RTOL = 1e-9            # comparisons of the same linear equations written differently (round-off)
 _EXPORT_RTOL = 1e-9           # %.12g numbers of the exported text
 _DC_RTOL = 1e-6               # Newton operating points against closed forms (quadratic convergence, gmin 1e-12)
+_BIAS_RTOL = 1e-5             # self-biased JFET: the last Newton update (<= 1e-3) squared (~1e-6)
 _LAMBERT_RTOL = 1e-4          # diode + R: Newton reltol 1e-3 stops one quadratic step early (~1e-5 in V)
 _GMIN_ATOL = 1e-11            # [A] gmin 1e-12 S across junctions / the channel at a few volts
 _SOURCE_RTOL = 1e-12          # waveform values, period means (exact trapezoid of piecewise-linear values), corners
@@ -44,6 +46,8 @@ _BUCK_RIPPLE_RTOL = 0.1       # inductor ripple vs (Vin - RON I - Vout) D T / L 
 _STEP_END_RTOL = 1.5e-2       # R-L at 12 fixed BDF2 steps per period, restarted at every edge: 0.6 % (source edges),
 #                               1.0 % (switch edges) of the peak current; without the restarts 5.7 % and 2.0 %, with
 #                               the edge read one step early 8.6 %
+_LINE_DELAY = 1e-9           # [s] TD of the transmission line checks (Z0 = 50 ohm)
+_LINE_SMOOTH = 1.1            # x (omega h)^2 / 8, the error of reading a sine linearly between steps h
 _TINY = 1e-300
 
 
@@ -134,6 +138,8 @@ def _terminal_voltages(device, junctions, polarity) -> np.ndarray:
         v = (j[0], 0.0)
     elif device == 'mosfet':
         v = (j[1], j[0], 0.0, j[2])                 # (drain, gate, source, bulk) of (vgs, vds, vbs)
+    elif device == 'jfet':
+        v = (j[0] - j[1], j[0], 0.0)                # (drain, gate, source) of (vgs, vgd)
     else:
         v = (j[0] - j[1], j[0], 0.0)                # (collector, base, emitter) of (vbe, vbc)
     return polarity * np.array(v)
@@ -510,6 +516,157 @@ def check_circuit_nonlinear_dc(add):
                exponential * (1.0 + (collector - base) / early), _DC_RTOL, _GMIN_ATOL)
         _close(add, f'bjt_base_{base:g}V_{collector:g}V', -op['branch_currents']['I(VB)'],
                exponential / forward_beta, _DC_RTOL, _GMIN_ATOL)
+
+
+def check_circuit_jfet(add):
+    """Fill the sub-checks through add(name, passed, value=None, **details) (model's SubChecks.add)."""
+    from .circuit_devices import jfet, make_model
+    from .circuit_mna import CircuitSystem
+    from .circuit_netlist import parse_netlist
+    from .circuit_transient import ac_sweep, operating_point
+
+    parameters = {'VTO': -2.0, 'BETA': 1e-3, 'LAMBDA': 0.05, 'CGS': 2e-12, 'CGD': 1e-12, 'PB': 0.8, 'FC': 0.5}
+    njf, pjf = make_model('njf', parameters), make_model('pjf', parameters)
+    for label, v in (('cutoff', (1.2, -2.3, 0.2)),               # (drain, gate, source): vgs -2.5
+                     ('linear', (0.6, -0.3, 0.2)),               # vgst 1.5 > vds 0.4
+                     ('saturation', (3.2, -0.8, 0.2)),           # vgst 1 < vds 3
+                     ('gate_forward', (0.3, 0.8, 0.2)),          # vgs 0.6, vgd 0.5: C beyond FC PB
+                     ('swapped_linear', (-0.2, -0.9, 0.2)),      # vds -0.4: drain and source swap
+                     ('swapped_saturation', (-2.8, -3.8, 0.2))):
+        _check_jacobians(add, f'njf_{label}', jfet, njf, v)
+        _check_jacobians(add, f'pjf_{label}', jfet, pjf, -np.asarray(v))
+    _check_round_trip(add, 'round_trip_njf', jfet, njf, (1.2, -3.0), (-1.0, -6.0))
+
+    # the square law in the three regions and with drain and source swapped (VTO < 0 for both polarities)
+    beta, threshold, lam = 1e-3, -2.0, 0.02
+    card = f'(VTO={threshold:g} BETA={beta:g} LAMBDA={lam:g})\n'
+    for label, gate, drain in (('saturation', -1.0, 5.0), ('linear', 0.0, 0.5), ('cutoff', -2.5, 5.0),
+                               ('swapped', -0.5, -0.5)):
+        overdrive, across = max(gate, gate - drain) - threshold, abs(drain)
+        if overdrive <= 0.0:
+            expected = 0.0
+        elif across >= overdrive:
+            expected = beta * overdrive ** 2 * (1.0 + lam * across)
+        else:
+            expected = beta * across * (2.0 * overdrive - across) * (1.0 + lam * across)
+        expected = math.copysign(expected, drain)
+        for model_type, sign in (('NJF', 1.0), ('PJF', -1.0)):
+            op = operating_point(f'.model jm {model_type}{card}VG g 0 DC {sign * gate:g}\nVD d 0 DC {sign * drain:g}\n'
+                                 'J1 d g 0 jm\n', label=label)
+            _close(add, f'{model_type.lower()}_{label}_current', -op['branch_currents']['I(VD)'], sign * expected,
+                   _DC_RTOL, _GMIN_ATOL)
+
+    # self-bias: 1 kohm in the source (900 + RS), LAMBDA 0: with u = I x 1 kohm / 1 V, (2 - u)^2 = u -> I = 1 mA;
+    # gain v(d) / v(g) = -gm 2.2 kohm / (1 + gm 1 kohm), gm = 2 BETA (vgs - VTO) = 2 mS
+    circuit = ('.model jm NJF(VTO=-2 BETA=1e-3 RD=100 RS=100)\nVDD p 0 DC 12\nVG g 0 DC 0 AC 1\nRL p d 2.2k\n'
+               'J1 d g s jm\nR1 s 0 900\n')
+    result = ac_sweep(circuit, 0.0, label='jfet_bias')
+    op = result['operating_point']
+    _close(add, 'bias_drain_current', op['elements']['J1'][1], 1e-3, _BIAS_RTOL)
+    _close(add, 'bias_internal_source', op['node_voltages']['J1#source'], 1.0, _BIAS_RTOL)
+    _close(add, 'bias_internal_drain', op['node_voltages']['J1#drain'], 12.0 - 2.3, _BIAS_RTOL)
+    _close(add, 'small_signal_gain', result['node_voltages']['d'].real, -2e-3 * 2200.0 / 3.0, _BIAS_RTOL)
+    netlist = parse_netlist(circuit)
+    size = CircuitSystem(netlist).size
+    add('unknown_count', size == netlist.n_unknowns, size, expected=netlist.n_unknowns)
+    _raises(add, 'refuses_wrong_model', lambda: operating_point(
+        '.model qn NPN\nV1 d 0 DC 1\nJ1 d 0 0 qn\n'))
+
+
+def check_circuit_transmission_line(add):
+    """Fill the sub-checks through add(name, passed, value=None, **details) (model's SubChecks.add)."""
+    from .circuit_mna import CircuitSystem
+    from .circuit_netlist import parse_netlist
+    from .circuit_transient import ac_sweep, operating_point, simulate_transient
+
+    delay = _LINE_DELAY
+    line = f'T1 a 0 b 0 Z0=50 TD={delay:g}\n'
+
+    # bounce diagram of a 1 V step: reflection factors -1/3 (25 ohm source) and 1/3 (100 ohm load), 2/3 V launched
+    launched, source, load = 2.0 / 3.0, -1.0 / 3.0, 1.0 / 3.0
+    mismatched = f'V1 in 0 DC 1\nR1 in a 25\n{line}R2 b 0 100\n'
+    for label, options in (('fixed', {'adaptive': False, 'max_step': 0.19 * delay}), ('adaptive', {})):
+        run = simulate_transient(mismatched, 7.5 * delay, label=f'line_{label}', **options)
+        ends = run.times[1:]                        # (a step that ends on an arrival holds the level before it)
+        near, far = np.full(ends.size, launched), np.zeros(ends.size)
+        for k in range(4):
+            wave = launched * (source * load) ** k
+            far += np.where(ends > (2 * k + 1) * delay * (1.0 + _EXACT_RTOL), wave * (1.0 + load), 0.0)
+            near += np.where(ends > (2 * k + 2) * delay * (1.0 + _EXACT_RTOL), wave * load * (1.0 + source), 0.0)
+        for name, node, expected in (('near', 'a', near), ('far', 'b', far)):
+            error = _relative_max(run.node_voltages[node][1:], expected)
+            add(f'bounce_{label}_{name}_end', error <= _EXACT_RTOL, error, tolerance=_EXACT_RTOL, steps=int(ends.size))
+        longest = float(np.max(np.diff(run.times)))
+        add(f'bounce_{label}_step_limit', longest <= 0.25 * delay * (1.0 + _EXACT_RTOL), longest, limit=0.25 * delay)
+
+    # a sine from a matched source: v(b) = 2/3 sin(omega (t - TD)), linear reading between steps, and only the start
+    # (one restart) and its two arrivals restart the scheme: a smooth wave is no chain of jumps
+    omega, step = 2.0 * math.pi * 5e7, 0.23 * delay
+    run = simulate_transient(f'V1 in 0 SIN(0 1 50meg)\nR1 in a 50\n{line}R2 b 0 100\n', 10.0 * delay,
+                             adaptive=False, max_step=step, label='line_sine')
+    expected = np.where(run.times > delay, 2.0 / 3.0 * np.sin(omega * (run.times - delay)), 0.0)
+    error, bound = _relative_max(run.node_voltages['b'], expected), _LINE_SMOOTH * (omega * step) ** 2 / 8.0
+    add('sine_delayed', error <= bound, error, tolerance=bound)
+    add('sine_restarts', run.counters['restarts'] <= 4, run.counters['restarts'], limit=4)
+
+    # matched source, capacitor load: v(b) = 1 - exp(-(t - TD) / (Z0 C)) after one delay, no second reflection
+    run = simulate_transient(f'V1 in 0 DC 1\nR1 in a 50\n{line}C1 b 0 20p\n', 5.0 * delay,
+                             tolerance=_ADAPTIVE_TOLERANCE, label='line_capacitor')
+    expected = np.where(run.times > delay, 1.0 - np.exp(-(run.times - delay) / 1e-9), 0.0)
+    error = _relative_max(run.node_voltages['b'], expected)
+    add('capacitor_load', error <= _ADAPTIVE_ERROR, error, tolerance=_ADAPTIVE_ERROR)
+
+    # dc: a through connection
+    op = operating_point(mismatched)
+    _close(add, 'dc_voltage', op['node_voltages']['b'], 0.8, _EXACT_RTOL)
+    _close(add, 'dc_near_current', op['branch_currents']['I(T1)'], 8e-3, _EXACT_RTOL)
+    _close(add, 'dc_far_current', op['branch_currents']['I(T1#2)'], -8e-3, _EXACT_RTOL)
+    run = simulate_transient(mismatched, 3.0 * delay, initial='operating_point', label='line_dc_start')
+    _close(add, 'dc_start_stays', np.max(np.abs(run.node_voltages['b'] - 0.8)), 0.0, 0.0, _EXACT_RTOL)
+
+    # input impedance with TD given as a quarter wave at 250 MHz (default NL): theta = omega TD over 0 .. pi, both ends
+    # included (tan = 0: the load itself; a short: 0), 1 A pushed into port a
+    theta = np.array([0.0, 0.3, 1.2, 0.5 * math.pi, math.pi])
+    quarter = 'I1 0 a AC 1\nT1 a 0 b 0 Z0=50 F=250meg\n'
+    tangent = np.tan(theta)
+    result = ac_sweep(quarter + 'R2 b 0 100\n', theta / (2.0 * math.pi * delay))
+    error = _relative_max(result['node_voltages']['a'], 50.0 * (100.0 + 50.0j * tangent) / (50.0 + 100.0j * tangent))
+    add('impedance_loaded', error <= _EXACT_RTOL, error, tolerance=_EXACT_RTOL)
+    regular = np.array([0, 1, 2, 4])                # (a shorted quarter wave is an open circuit)
+    result = ac_sweep(quarter + 'VS b 0 DC 0\n', theta[regular] / (2.0 * math.pi * delay))
+    error = _relative_max(result['node_voltages']['a'], 50.0j * tangent[regular])
+    add('impedance_shorted', error <= _EXACT_RTOL, error, tolerance=_EXACT_RTOL)
+
+    # steps: longer than the delay refused; discarded attempts leave no trace; a restored state repeats bitwise
+    netlist = parse_netlist(f'V1 in 0 SIN(0 1 50meg)\nR1 in a 25\n{line}R2 b c 100\nC1 c 0 5p\n')
+    system = CircuitSystem(netlist)
+    add('unknown_count', system.size == netlist.n_unknowns, system.size, expected=netlist.n_unknowns)
+    system.reset(0.0)
+    _raises(add, 'refuses_step_over_delay', lambda: system.step('backward_euler', 1.5 * delay))
+
+    def march(count):
+        states = []
+        for _ in range(count):
+            system.step('backward_euler', 0.2 * delay, require=True)
+            system.commit()
+            states.append(np.array(system.x))
+        return np.array(states)
+
+    march(6)
+    saved = system.snapshot()
+    first = march(12)
+    system.restore(saved)
+    system.step('backward_euler', 0.07 * delay, require=True)
+    system.discard()
+    add('restored_run_repeats', bool(np.array_equal(first, march(12))))
+    _close(add, 'capped_step', system.capped_step(delay), 0.25 * delay, _EXACT_RTOL)
+    _close(add, 'capped_ladder_step', system.capped_step(1.5 * delay, ladder=True), 0.1875 * delay, _EXACT_RTOL)
+    _raises(add, 'refuses_time_step_far_over_delay', lambda: system.capped_step(1e4 * delay))
+    for name, text in (('refuses_ic', 'T1 a 0 b 0 Z0=50 TD=1n IC=0'), ('refuses_no_delay', 'T1 a 0 b 0 Z0=50'),
+                       ('refuses_two_delays', 'T1 a 0 b 0 Z0=50 TD=1n F=1g'),
+                       ('refuses_negative_impedance', 'T1 a 0 b 0 Z0=-50 TD=1n'),
+                       ('refuses_line_as_controller', 'T1 a 0 b 0 Z0=50 TD=1n\nF1 a 0 T1 2')):
+        _raises(add, name, lambda text=text: parse_netlist(f'{text}\nR1 a 0 50\nR2 b 0 50\n'))
 
 
 def check_circuit_switching_transients(add):

@@ -778,6 +778,12 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         circuit = self.circuit
         controller = start_controller(t, circuit, self.time_scheme, self.time_step, self.adaptive_time_step,
                                       self._label())
+        if self._sliding is not None and self._sliding.turning and circuit.system.step_limit < self.time_step * (
+                1.0 - 1e-9):
+            raise ValueError(f"{self._label()}: sliding interface '{self._sliding.name}': the transmission lines of "
+                             f'the external circuit need steps of at most {circuit.system.step_limit:.4g} s, but '
+                             'beside the turning rotor it takes whole time_steps only: '
+                             f'{self._sliding.whole_steps_reason}')
         if not circuit.history and not circuit.system.pending:
             if self._host_dirty:
                 self._build()   # the projections need the free dofs

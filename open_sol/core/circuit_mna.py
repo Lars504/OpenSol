@@ -3,16 +3,19 @@ CircuitSystem, the engine under the external circuits (FieldCircuit of core.circ
 nonlinear devices (core.circuit_devices), switches, field ports and one stage solver for every implicit scheme of
 core.time_stepping.
 
-Unknowns x (names: unknown_names): the node voltages (netlist order, ground removed), one internal node per diode
-with RS > 0 ('<diode>#internal', the junction's anode side; RS sits between the anode node and it), then the branch
-currents 'I(<name>)' of the V L X E H elements in netlist order (current from n+ through the element to n-). One
-equation per unknown: KCL at each node (sum of the currents leaving it into elements) and the branch relation of each
-branch element (v(n+) - v(n-) = V(t), = d flux / dt, = Z I + V0, ...).
+Unknowns x (names: unknown_names): the node voltages (netlist order, ground removed), one internal node per series
+resistance > 0 of a device model (circuit_devices.DEVICE_SERIES: '<diode>#internal', the junction's anode side;
+'<jfet>#drain', '<jfet>#source'; the resistor sits between the terminal's node and it), then the branch
+currents 'I(<name>)' of the V L X E H elements in netlist order (current from n+ through the element to n-), then the
+two port currents 'I(<name>)' and 'I(<name>#2)' of each T element (into the line at a+ / b+). One equation per unknown:
+KCL at each node (sum of the currents leaving it into elements) and the branch relation of each branch element (v(n+) -
+v(n-) = V(t), = d flux / dt, = Z I + V0, ...).
 
 Form F(x, t) + dQ(x)/dt = 0 with Q = P y, y the ELEMENT charges (element_charge_names): capacitor charges C v,
 inductor flux linkages L i + sum_j M i_j (K couplings; Q of the inductor row is -flux), device terminal charges.
 F = G0 x (R, RS, E G F H, branch incidences, constant) + switch conductances (state frozen within a step) + device
-currents (vectorised per model) + source terms + field-port rows. Every implicit stage solves
+currents (vectorised per model) + source terms + field-port rows + the arriving waves of T elements. Every implicit
+stage solves
     F(x) + c Q(x) + h = 0,   h = P h_y,   h_y = w_n y_n + w_previous y_n-1 + w_rate y'_n + w_stage y_g
 (stage_coefficients maps the core.time_stepping schemes onto (c, weights); y' is the stage's dy/dt = c y + h_y, kept
 per point so element currents (capacitors, device charges) and the TR history come from the same formula).
@@ -21,11 +24,19 @@ Field ports: an X element's branch row is v(n+) - v(n-) = sum_l Z[k, l] I_l + V0
 order; Z, V0 handed to every solve by the field's Schur complement; real for stationary / transient solves, complex
 for harmonic ones). A netlist with X elements needs (Z, V0) on every solve.
 
+Transmission lines (T: core.circuit_lines.DelayLines, whose header has the equations): the branch row of a port reads
+v - Z0 i - (the wave arriving there) = 0. In a transient that wave is a number known from the committed past, so a line
+is a constant in every stage whatever its scheme and coefficients; steps are at most as long as the shortest delay
+(else ValueError; step_limit and capped_step: what a driver takes), the jumps on their way are breakpoints (corners():
+those of the sources and timed switches alone) and a step end on any breakpoint is a corner of the waves. At an
+operating point the wave is what the other port sends now (v_1 = v_2, i_1 = -i_2), at a frequency that times
+exp(-j omega TD).
+
 Newton (stage / operating point): SPICE3 device limiting round trip (limit_from = the previous evaluation's
 junctions; any limited device = not converged), gmin across junctions (GMIN), convergence when no device limited and
 for every row |dx| <= reltol max(|x|, |x_new|) + (vntol for voltages | abstol for currents) and the residual
 |R| <= reltol (sum of |terms| of the row) + (abstol for KCL rows | vntol for branch rows); the accepted point is the
-last iterate x + dx with charges / device currents linearised to it. Linear netlists (no D / M / Q) take one solve.
+last iterate x + dx with charges / device currents linearised to it. Linear netlists (no D / M / Q / J) take one solve.
 A stage returns a Solution with `converged` (False: message names the worst unknown, the elements at it and the
 devices still limiting; the caller shrinks dt) or raises with require=True. The operating point tries plain Newton,
 then gmin stepping (a shunt from every node to ground, GMIN_STEP_START down to 0), then source stepping (all
@@ -52,7 +63,7 @@ flip_switches(event.switches) and retake from t_n with a restart. A time-control
 while its PULSE / PWM waveform > SWITCH_ON_LEVEL) takes its state at the middle of each step; its level crossings are
 breakpoints, and a step jumping over one reports an 'inside' event at the exact crossing.
 
-Harmonic: small-signal (G + j omega C) x = -s_ac at a linearisation point (linear netlist: exact; with D / M / Q the
+Harmonic: small-signal (G + j omega C) x = -s_ac at a linearisation point (linear netlist: exact; with D / M / Q / J the
 last operating_point() unless `at` is given), AC phasors of the V / I sources, ports (Z, V0) complex; omega scalar or
 1-D (batched).
 
@@ -67,7 +78,8 @@ import numpy as np
 
 from . import circuit_devices as devices
 from . import time_stepping
-from .circuit_netlist import SWITCH_ON_LEVEL, Netlist
+from .circuit_lines import MAX_DIVISIONS, DelayLines, step_divisions
+from .circuit_netlist import MODEL_DEVICES, SWITCH_ON_LEVEL, TRANSISTOR_KINDS, Netlist, line_step_text
 
 RELTOL = 1e-3                 # Newton relative tolerance (also the default LTE rtol)
 VNTOL = 1e-6                  # [V] Newton absolute tolerance of voltages (and branch-row residuals)
@@ -85,12 +97,10 @@ CONTINUATION_SOLVES = 400     # Newton solves per continuation (gmin or source s
 SWITCH_ROUNDS = 20            # operating point: rounds of switch-state updates before raising (oscillation)
 EVENT_FRACTION = 1e-3         # a switching crossing this fraction of dt from a step end counts as at that end
 MAX_START_FLIPS = 8           # flip_switches at one time more often than this raises (chattering)
-INTERNAL_SUFFIX = '#internal'  # name suffix of a diode's internal (RS) node
 ANALYSES = ('operating_point', 'transient')
+LINE_PORT_SUFFIX = '#2'       # name suffix of a line's port 2 current
 EVENT_PLACES = ('start', 'inside', 'end')
 
-_EVALUATORS = {'diode': devices.diode, 'mosfet': devices.mosfet, 'bjt': devices.bjt}
-_MODEL_DEVICE = {'D': 'diode', 'M': 'mosfet', 'Q': 'bjt'}
 _ROUNDING = 16.0 * float(np.finfo(np.float64).eps)
 
 StageCoefficients = namedtuple('StageCoefficients', 'scheme stage start time dt dt_previous c w_n w_previous w_rate '
@@ -103,10 +113,10 @@ SwitchEvent.__doc__ = """A switching inside the pending step: estimated crossing
 at = 'start' | 'inside' | 'end' (module header: what the caller does)."""
 TimeForm = namedtuple('TimeForm', 'conductance capacitance sources')
 TimeForm.__doc__ = """The constant matrices of F + dQ/dt = 0 (copies): conductance G0 [n, n], capacitance C0 [n, n] of
-the linear elements (switches and D / M / Q left out; a field port's branch row reads v(n+) - v(n-) alone), sources S
-[n, n_sources]: F gains S s(t), s the CircuitSystem.sources values."""
+the linear elements (switches and D / M / Q / J left out; a field port's branch row reads v(n+) - v(n-) alone), sources
+S [n, n_sources]: F gains S s(t), s the CircuitSystem.sources values."""
 DeviceSamples = namedtuple('DeviceSamples', 'current conductance charge capacitance junctions limited raw')
-DeviceSamples.__doc__ = """D / M / Q contributions at m iterates (CircuitSystem.device_samples): current and charge
+DeviceSamples.__doc__ = """D / M / Q / J contributions at m iterates (CircuitSystem.device_samples): current and charge
 [m, n], their Jacobians conductance and capacitance [m, n, n] on the unknowns, the junctions per group (the next call's
 limit_from), the instances still limiting (names) and the DeviceEval per group ([m, k, ...])."""
 _Point = namedtuple('_Point', 'time x charges junctions')
@@ -150,7 +160,7 @@ class HarmonicResult:
 
 @dataclass(eq=False)
 class _DeviceGroup:
-    """D / M / Q instances of one model, evaluated in one vectorised call."""
+    """D / M / Q / J instances of one model, evaluated in one vectorised call."""
     device: str
     model: tuple
     evaluate: object
@@ -239,17 +249,23 @@ class CircuitSystem:
         taken = set(names)
         internal = {}
         for element in netlist.elements:
-            if element.kind == 'D' and element.model.RS > 0.0:
-                name = element.name + INTERNAL_SUFFIX
+            for position, _, suffix in devices.series_resistances(element.model):
+                name = element.name + suffix
                 if name in taken:
-                    raise ValueError(f'{self.label}: node {name!r} clashes with the internal RS node of {element.name}')
-                internal[element.name] = len(names)
+                    raise ValueError(f'{self.label}: node {name!r} clashes with an internal node of {element.name}')
+                internal.setdefault(element.name, {})[position] = len(names)
                 names.append(name)
         self.n_voltages = len(names)          # node + internal-node voltages come first
         branch = {}
         for element in netlist.branch_elements:
             branch[element.name.upper()] = len(names)
             names.append(f'I({element.name})')
+        line_rows = []
+        for element in netlist.lines:
+            branch[element.name.upper()] = len(names)
+            line_rows += [len(names), len(names) + 1]
+            names += [f'I({element.name})', f'I({element.name}{LINE_PORT_SUFFIX})']
+        self._line_rows = np.array(line_rows, dtype=np.intp)   # branch rows of the T ports (DelayLines order)
         self.size = len(names)
         self.unknown_names = tuple(names)
         self._branch = branch
@@ -266,8 +282,10 @@ class CircuitSystem:
                     attached[node].append(element.name)
             if element.name.upper() in branch:
                 attached[branch[element.name.upper()]].append(element.name)
-            if element.name in internal:
-                attached[internal[element.name]].append(element.name)
+            if element.kind == 'T':
+                attached[branch[element.name.upper()] + 1].append(element.name)
+            for node in internal.get(element.name, {}).values():
+                attached[node].append(element.name)
         self._attached = [tuple(names_) for names_ in attached]
 
     def _ext(self, node) -> int:
@@ -307,9 +325,10 @@ class CircuitSystem:
         capacitors, inductors = [], []            # (element, p, n) / (element, row)
         groups = {}
         switches = []
+        waves = np.zeros((self._line_rows.size, n1))      # the waves v + Z0 i the T ports send, on the unknowns
         for element in netlist.elements:
             kind = element.kind
-            p, n = (ext(node) for node in element.nodes[:2]) if kind not in 'MQ' else (None, None)
+            p, n = (ext(node) for node in element.nodes[:2])
             if kind == 'R':
                 conductance(p, n, 1.0 / element.value)
             elif kind == 'C':
@@ -349,16 +368,31 @@ class CircuitSystem:
                 incidence(p, n, branch[element.name.upper()])
             elif kind == 'S':
                 switches.append(element)
-            elif kind in _MODEL_DEVICE:
+            elif kind == 'T':
+                first = branch[element.name.upper()]
+                port = int(np.flatnonzero(self._line_rows == first)[0])
+                for k, (plus, minus) in enumerate(((p, n), (ext(element.nodes[2]), ext(element.nodes[3])))):
+                    incidence(plus, minus, first + k)
+                    g0[first + k, first + k] -= element.value
+                    waves[port + k, plus] += 1.0
+                    waves[port + k, minus] -= 1.0
+                    waves[port + k, first + k] += element.value
+            elif kind in MODEL_DEVICES:
                 terminals = [ext(node) for node in element.nodes]
-                if kind == 'D' and element.name in self._internal:
-                    inner = self._internal[element.name]
-                    conductance(terminals[0], inner, 1.0 / element.model.RS)
-                    terminals[0] = inner
-                groups.setdefault((_MODEL_DEVICE[kind], element.model), []).append((element.name, terminals))
+                for position, resistance, _ in devices.series_resistances(element.model):
+                    inner = self._internal[element.name][position]
+                    conductance(terminals[position], inner, 1.0 / resistance)
+                    terminals[position] = inner
+                groups.setdefault((MODEL_DEVICES[kind], element.model), []).append((element.name, terminals))
             else:
                 raise ValueError(f'{self.label}: {element.name}: element kind {kind!r} has no MNA stamp')
         self._G0 = g0[:size, :size].copy()
+        self._waves = waves[:, :size].copy()
+        self._lines = None
+        if netlist.lines:
+            self._lines = DelayLines([element.delay for element in netlist.lines],
+                                     [element.name for element in netlist.lines], self.label)
+            self._line_dc = self._line_closure(np.ones(self._line_rows.size))
 
         # element charges y: capacitors, inductor flux linkages, device terminal charges
         n_linear = len(capacitors) + len(inductors)
@@ -366,7 +400,7 @@ class CircuitSystem:
         offset = n_linear
         for (device, model), members in groups.items():
             terminals = np.array([t for _, t in members], dtype=np.intp)
-            self._groups.append(_DeviceGroup(device, model, _EVALUATORS[device], tuple(n for n, _ in members),
+            self._groups.append(_DeviceGroup(device, model, devices.EVALUATORS[device], tuple(n for n, _ in members),
                                              terminals, offset))
             offset += terminals.size
         n_charges = offset
@@ -441,6 +475,15 @@ class CircuitSystem:
         self._controlled = np.flatnonzero(~self._timed)
         self._control_nodes = np.array([[ext(node) for node in switches[k].control] for k in self._controlled],
                                        dtype=np.intp).reshape(-1, 2)
+
+    def _line_closure(self, factors) -> np.ndarray:
+        """[..., 2 n_lines, size] what the arriving waves add to the T rows (_line_rows) when each is `factors`
+        [..., 2 n_lines] times what the other port sends at the same time (1 at dc, exp(-j omega TD) at a frequency)."""
+        return -np.asarray(factors)[..., None] * self._waves[self._lines.partner]
+
+    def _line_phases(self, omega) -> np.ndarray:
+        """[..., 2 n_lines] exp(-j omega TD) per T port at omega [...]."""
+        return np.exp(-1j * np.multiply.outer(np.asarray(omega), np.repeat(self._lines.delays, 2)))
 
     def _switch_matrix(self, states) -> np.ndarray:
         """[size, size] conductances of the switches in `states` (cached per state pattern)."""
@@ -529,9 +572,10 @@ class CircuitSystem:
         vector = np.abs(vt[-1])
         involved = np.flatnonzero(vector > 0.1 * vector.max())[:6]
         names = '; '.join(self._unknown_label(i) for i in involved)
-        return (f'the null space involves {names} (a floating node, a loop of voltage sources / inductors at DC, a '
-                f'cut set of current sources / capacitors at DC, or a field port without a closed path; smallest '
-                f'singular value {values[-1]:.3g})')
+        return (f'the null space involves {names} (a floating node, a loop of voltage sources / inductors / '
+                f'transmission lines at DC, a cut set of current sources / capacitors at DC, nodes that reach ground '
+                f'only through a transmission line, or a field port without a closed path; smallest singular value '
+                f'{values[-1]:.3g})')
 
     def _unknown_label(self, index) -> str:
         attached = self._attached[index]
@@ -564,15 +608,21 @@ class CircuitSystem:
         return impedance, open_voltage
 
     def _newton(self, *, analysis, time, c, h_y, x0, junctions, states, impedance, open_voltage, max_iterations,
-                scale=1.0, shunt=0.0, coefficients=None, held=None) -> Solution:
+                scale=1.0, shunt=0.0, coefficients=None, held=None, waves=None) -> Solution:
         """Solve F(x) + c Q(x) + h = 0 (c = 0, h_y None: F = 0) at `time` (None: DC source values) from x0; a
         Solution, converged or not. held: port currents the field ports keep (their rows become I = held; the
-        start probe of switch_event), else the ports are V = Z I + V0."""
+        start probe of switch_event), else the ports are V = Z I + V0. waves: the waves arriving at the T ports
+        (DelayLines.incoming); None: a dc solve, where each is what the other port sends."""
         where = f'at t = {time:.9g} s' if time is not None else '(DC)'
         constant = self._S @ self._source_values(time, scale)
         linear = self._G0 + self._switch_matrix(states)    # a new array: modified in place below
         if c:
             linear += c * self._C0
+        if self._lines is not None:
+            if waves is None:
+                linear[self._line_rows] += self._line_dc
+            else:
+                constant[self._line_rows] -= waves
         if self.port_rows.size and held is None:
             linear[np.ix_(self.port_rows, self.port_rows)] -= impedance
             constant[self.port_rows] -= scale * open_voltage
@@ -769,6 +819,8 @@ class CircuitSystem:
         self._rate = None           # y' of the step that reached the committed point (None: no step yet)
         self._pending = []
         self._start_flips = 0
+        if self._lines is not None:
+            self._lines.reset(point.time, self._waves @ point.x)
 
     @property
     def time(self) -> float:
@@ -797,6 +849,20 @@ class CircuitSystem:
     def pending(self) -> tuple:
         """Stage Solutions of the step being solved (empty after commit / discard)."""
         return tuple(self._pending)
+
+    @property
+    def step_limit(self) -> float:
+        """Longest step a driver takes: a fraction of the shortest delay of the transmission lines (DelayLines.limit;
+        inf without any)."""
+        return math.inf if self._lines is None else self._lines.limit
+
+    def capped_step(self, time_step, ladder=False) -> float:
+        """time_step / n <= step_limit with the smallest whole n (ladder: a power of two), for drivers whose steps end
+        on whole time_steps; ValueError for n > MAX_DIVISIONS."""
+        divisions = 1 if self._lines is None else step_divisions(time_step, self._lines.limit, halve=ladder)
+        if divisions > MAX_DIVISIONS:
+            raise ValueError(f'{self.label}: {line_step_text(self.netlist, time_step)}')
+        return time_step / divisions
 
     # --- stages ----------------------------------------------------------------------------------------------
     @staticmethod
@@ -887,7 +953,8 @@ class CircuitSystem:
         solution = self._record(self._newton(
             analysis='transient', time=coefficients.time, c=coefficients.c, h_y=h_y,
             x0=warm.x, junctions=warm.junctions, states=states, impedance=impedance, open_voltage=open_voltage,
-            max_iterations=max_iterations, coefficients=coefficients))
+            max_iterations=max_iterations, coefficients=coefficients,
+            waves=None if self._lines is None else self._lines.incoming(coefficients.time)))
         self._pending = self._pending[:k] + [solution]
         self.counters['stages'] += 1
         if require and not solution.converged:
@@ -925,6 +992,13 @@ class CircuitSystem:
         following = self._next_states(last.x, last.states)
         flipped = tuple(self.switch_names[k] for k in np.flatnonzero(following != last.states))
         point = _Point(last.time, last.x, last.charges, last.junctions)
+        if self._lines is not None:
+            window = max(self.event_fraction * (last.time - self.time),
+                         time_stepping.LAND_FRACTION * abs(last.time))     # what a driver takes for landed
+            if last.coefficients.restart:
+                self._lines.restarted()
+            corner = bool(flipped) or self.breakpoints(last.time - window, last.time + window).size > 0
+            self._lines.commit(last.time, self._waves @ last.x, corner, window)
         if last.coefficients.restart:
             self._history = [point, self._history[0]]
         else:
@@ -944,22 +1018,26 @@ class CircuitSystem:
         self._pending = []
 
     def snapshot(self) -> tuple:
-        """The committed transient state (history points, rate, switch states) for restore(); RuntimeError with a
-        pending step. The points are shared, not copied: committed arrays are never written in place."""
+        """The committed transient state (history points, rate, switch states, line waves) for restore(); RuntimeError
+        with a pending step. The points are shared, not copied: committed arrays are never written in place."""
         if self._pending:
             raise RuntimeError(f'{self.label}: snapshot with a pending step (commit or discard it first)')
-        return tuple(self._history), self._rate, self._states.copy()
+        return (tuple(self._history), self._rate, self._states.copy(),
+                None if self._lines is None else self._lines.snapshot())
 
     def restore(self, snapshot) -> None:
         """Back to a snapshot() of this system: its committed state, no pending step (counters keep counting)."""
-        history, rate, states = snapshot
-        if not history or np.shape(states) != (len(self._switches),) or history[0].x.shape != (self.size,):
+        history, rate, states, waves = snapshot
+        if not history or np.shape(states) != (len(self._switches),) or history[0].x.shape != (self.size,) \
+                or (waves is None) != (self._lines is None):
             raise ValueError(f'{self.label}: the snapshot is not of this circuit')
         self._history = list(history)
         self._rate = rate
         self._states = np.array(states, dtype=bool)
         self._pending = []
         self._start_flips = 0
+        if self._lines is not None:
+            self._lines.restore(waves)
 
     def flip_switches(self, names) -> None:
         """Flip the named switches at the committed time (a 'start' SwitchEvent; no pending step). The caller restarts
@@ -976,6 +1054,8 @@ class CircuitSystem:
             if self._timed[k]:
                 raise ValueError(f'{self.label}: {name} is time-controlled; its state follows its waveform')
             self._states[k] = not self._states[k]
+        if self._lines is not None:
+            self._lines.mark_corner()
         self.counters['switch_flips'] += len(names)
 
     # --- events, breakpoints, local error --------------------------------------------------------------------
@@ -1016,21 +1096,24 @@ class CircuitSystem:
 
     def _start_values(self, states, window) -> np.ndarray:
         """Unknowns right after the committed time t0 for switch_event: the committed x, unless t0 has no committed
-        step yet (a reset / start state) or a source / time-controlled-switch corner lies within `window` of it (an
-        ideal edge is left-continuous: x at t0 holds the old level). Then the start probe: one backward-Euler solve
-        over `window` (= event_fraction dt) from the committed point with the voltage-controlled switches in `states`,
-        the field ports holding their committed currents (inductive devices keep their flux; there is no (Z, V0) of
-        the field for so short a step): charges / fluxes stay, the algebraic unknowns (a control driven through
-        resistors) take the new source levels. RuntimeError when that solve does not converge."""
+        step yet (a reset / start state) or a source / time-controlled-switch corner lies within `window` of it or it
+        is a corner of the line waves (an ideal edge is left-continuous: x at t0 holds the old level). Then the start
+        probe: one backward-Euler solve over `window` (= event_fraction dt) from the committed point with the
+        voltage-controlled switches in `states`, the field ports holding their committed currents (inductive devices
+        keep their flux; there is no (Z, V0) of the field for so short a step): charges / fluxes stay, the algebraic
+        unknowns (a control driven through resistors) take the new source levels. RuntimeError when that solve does not
+        converge."""
         point = self._history[0]
         t0 = point.time
-        if self._rate is not None and not self.breakpoints(t0 - window, t0 + window).size:
+        if self._rate is not None and not self.breakpoints(t0 - window, t0 + window).size and (
+                self._lines is None or not self._lines.corner):
             return point.x
         c = 1.0 / window
         held = point.x[self.port_rows] if self.port_rows.size else None
         solution = self._newton(analysis='transient', time=t0 + window, c=c, h_y=-c * point.charges, x0=point.x,
                                 junctions=point.junctions, states=self._timed_states(states, t0 + 0.5 * window),
-                                impedance=None, open_voltage=None, max_iterations=STAGE_ITERATIONS, held=held)
+                                impedance=None, open_voltage=None, max_iterations=STAGE_ITERATIONS, held=held,
+                                waves=None if self._lines is None else self._lines.incoming(t0 + window))
         self.counters['start_probes'] += 1
         if not solution.converged:
             raise RuntimeError(f'{self.label}: the start probe of a switching event at t = {t0:.9g} s (the control '
@@ -1038,13 +1121,27 @@ class CircuitSystem:
         return solution.x
 
     def breakpoints(self, t0, t1) -> np.ndarray:
-        """Sorted times in (t0, t1] a stepper lands on: corners of the V / I source waveforms and level crossings of
-        the time-controlled switches (corners within rounding counted once; one within rounding of t1 belongs to this
+        """Sorted times in (t0, t1] a stepper lands on: corners() and the arrivals of jumps on their way through the
+        transmission lines (known from the committed steps only: ask again after each step)."""
+        corners = self.corners(t0, t1)
+        arrivals = self.line_arrivals(t0, t1)
+        return self._distinct([corners, arrivals], t0, t1) if arrivals.size else corners
+
+    def line_arrivals(self, t0, t1) -> np.ndarray:
+        """The breakpoints of (t0, t1] that corners() leaves out."""
+        return np.zeros(0) if self._lines is None else self._lines.arrivals(t0, t1)
+
+    def corners(self, t0, t1) -> np.ndarray:
+        """Sorted times in (t0, t1] of the corners of the V / I source waveforms and the level crossings of the
+        time-controlled switches (corners within rounding counted once; one within rounding of t1 belongs to this
         window, not to the next: SourceSpec.breakpoints)."""
         parts = [self._sources[k].source.breakpoints(t0, t1) for k in self._source_varying]
         parts += [_level_crossings(self._switches[k].source, t0, t1) for k in np.flatnonzero(self._timed)]
-        if not parts:
-            return np.zeros(0)
+        return self._distinct(parts, t0, t1) if parts else np.zeros(0)
+
+    @staticmethod
+    def _distinct(parts, t0, t1) -> np.ndarray:
+        """The times of the arrays `parts` sorted, those within rounding once."""
         points = np.sort(np.concatenate(parts))
         if points.size > 1:
             tolerance = _ROUNDING * (abs(float(t0)) + abs(float(t1)))
@@ -1067,15 +1164,19 @@ class CircuitSystem:
                    kind='max') -> float:
         """Weighted norm (1 = on tolerance) of the local error (default local_error()) mapped onto the unknowns:
         dx = J^-1 c P error (J the last Newton Jacobian, c the stage coefficient: the solution error a charge error
-        causes, stiff rows filtered), weighed by rtol max(|x_new|, |x_n|) + voltage_atol / current_atol."""
+        causes, stiff rows filtered), weighed by rtol max(|x_new|, |x_n|) + voltage_atol / current_atol. With the
+        default error also the reading error of the line waves (DelayLines.error), whichever is larger."""
         last = self._complete()
+        waves = 0.0
         if error is None:
             error = self.local_error()
+            if self._lines is not None:
+                waves = self._lines.error(last.time, self._waves @ last.x, rtol, voltage_atol)
         if last.jacobian is None:
             raise RuntimeError(f'{self.label}: the pending stage has no Jacobian')
         dx = self._solve(last.jacobian, last.coefficients.c * (self._P @ np.asarray(error)), 'in the error filter')
         atol = np.where(self._is_voltage, voltage_atol, current_atol)
-        return time_stepping.error_norm(dx, last.x, self._history[0].x, rtol=rtol, atol=atol, kind=kind)
+        return max(waves, time_stepping.error_norm(dx, last.x, self._history[0].x, rtol=rtol, atol=atol, kind=kind))
 
     # --- harmonic --------------------------------------------------------------------------------------------
     @property
@@ -1085,24 +1186,28 @@ class CircuitSystem:
         return self._sources
 
     def harmonic_operator(self, omega) -> tuple:
-        """(G + j omega C [size, size] complex, S [size, n_sources] float64) of a linear netlist without switches: the
-        rows harmonic() solves before its ports and sources (a field port's branch row reads v(n+) - v(n-), from which
-        harmonic() subtracts Z I + V0; the sources enter as + S s, s their phasors), for callers that close the ports
-        themselves (a harmonic balance with the field). ValueError with D / M / Q or S elements."""
+        """(G + j omega C [size, size] complex, exp(-j omega TD) of T elements included, S [size, n_sources] float64) of
+        a linear netlist without switches: the rows harmonic() solves before its ports and sources (a field port's
+        branch row reads v(n+) - v(n-), from which harmonic() subtracts Z I + V0; the sources enter as + S s, s their
+        phasors), for callers that close the ports themselves (a harmonic balance with the field). ValueError with D /
+        M / Q / J or S elements."""
         if self._groups or self._switches:
             names = [element.name for element in self.netlist.nonlinear_elements]
             raise ValueError(f'{self.label}: {", ".join(names)}: the harmonic operator needs a linear netlist without '
-                             'diodes, switches or transistors (D / S / M / Q)')
+                             'diodes, switches or transistors (D / S / M / Q / J)')
         omega = float(omega)
         if not math.isfinite(omega):
             raise ValueError(f'{self.label}: harmonic_operator needs a finite omega, got {omega}')
-        return self._G0 + 1j * omega * self._C0, self._S.copy()
+        operator = self._G0 + 1j * omega * self._C0
+        if self._lines is not None:
+            operator[self._line_rows] += self._line_closure(self._line_phases(omega))
+        return operator, self._S.copy()
 
     def harmonic(self, omega, impedance=None, open_voltage=None, *, at=None, sources=None) -> HarmonicResult:
         """Small-signal phasors (G + j omega C) x = -s_ac (AC phasors of the V / I sources, or `sources`: their phasors
         [n_sources] or [n_omega, n_sources] in the order of CircuitSystem.sources; ports V = Z I + V0, complex, Z
         [m, m] or [n_omega, m, m], V0 [m] or [n_omega, m]) linearised at `at` (a Solution), by default the last
-        operating_point() when the netlist has D / M / Q (RuntimeError without one), else x = 0 (exact). Switch
+        operating_point() when the netlist has D / M / Q / J (RuntimeError without one), else x = 0 (exact). Switch
         states: those of `at`, else the committed ones (time-controlled at t = 0)."""
         omega_array = np.asarray(omega, dtype=np.float64)
         if omega_array.ndim > 1 or not np.all(np.isfinite(omega_array)):
@@ -1121,7 +1226,7 @@ class CircuitSystem:
             phasors = np.broadcast_to(phasors, (omegas.size, len(self._sources)))
         if at is None and self._groups:
             if self.operating is None:
-                raise RuntimeError(f'{self.label}: a harmonic solve of a netlist with D / M / Q devices needs the '
+                raise RuntimeError(f'{self.label}: a harmonic solve of a netlist with D / M / Q / J devices needs the '
                                    'operating point first (operating_point()) or at=')
             at = self.operating
         states = at.states if at is not None else self._timed_states(self._states, 0.0)
@@ -1134,6 +1239,8 @@ class CircuitSystem:
             capacitance = capacitance + evaluation.capacitance
             device_linear = tuple((e.conductance, e.capacitance) for e in evaluation.raw)
         matrix = conductance[None] + 1j * omegas[:, None, None] * capacitance[None]
+        if self._lines is not None:
+            matrix[:, self._line_rows] += self._line_closure(self._line_phases(omegas))
         rhs = -(phasors @ self._S.T).astype(np.complex128)
         impedance, open_voltage = self._ports(impedance, open_voltage, real=False)
         if impedance is not None:
@@ -1154,7 +1261,10 @@ class CircuitSystem:
 
     # --- time forms ------------------------------------------------------------------------------------------
     def time_form(self) -> TimeForm:
-        """TimeForm of the netlist (its docstring)."""
+        """TimeForm of the netlist (its docstring); ValueError with T elements (F would need the past)."""
+        if self._lines is not None:
+            raise ValueError(f'{self.label}: {", ".join(self._lines.names)}: the time form F + dQ/dt = 0 has no delay '
+                             '(transmission lines)')
         return TimeForm(self._G0.copy(), self._C0.copy(), self._S.copy())
 
     def source_waveforms(self, times) -> np.ndarray:
@@ -1193,10 +1303,10 @@ class CircuitSystem:
         return xe[..., self._control_nodes[:, 0]] - xe[..., self._control_nodes[:, 1]]
 
     def device_samples(self, x, junctions=None) -> DeviceSamples:
-        """DeviceSamples of the D / M / Q at iterates x [m, n] (limit_from = junctions of the previous call, None:
+        """DeviceSamples of the D / M / Q / J at iterates x [m, n] (limit_from = junctions of the previous call, None:
         unlimited), gmin across the junctions as in every solve; ValueError without such elements."""
         if self.linear:
-            raise ValueError(f'{self.label}: device_samples needs D / M / Q elements')
+            raise ValueError(f'{self.label}: device_samples needs D / M / Q / J elements')
         x = np.asarray(x, dtype=np.float64)
         count, n1 = x.shape[0], self.size + 1
         xe = self._extended(x)
@@ -1237,8 +1347,9 @@ class CircuitSystem:
     def element_waveforms(self, times, x, states, rates) -> tuple:
         """(voltages, currents, powers) [m, n_elements] (netlist.elements order; element_values conventions) of a
         transient solution x [m, n] at `times` with the switch states [m, n_switches] and the element charges' rates
-        dy/dt [m, n_charges]. powers [W] is what an element takes from the circuit: v i, for M / Q the sum over all
-        terminals (their gate / base drive included); the powers of one time sum to 0 (Tellegen)."""
+        dy/dt [m, n_charges]. powers [W] is what an element takes from the circuit: v i, for M / Q / J the sum over
+        all terminals (their gate / base drive included; at the element's own nodes, so its series resistances count
+        too); the powers of one time sum to 0 (Tellegen)."""
         x, rates = np.asarray(x, dtype=np.float64), np.asarray(rates, dtype=np.float64)
         elements = self.netlist.elements
         raw = self.device_samples(x).raw if self._groups else []
@@ -1252,13 +1363,16 @@ class CircuitSystem:
         powers = voltages * currents
         xe = self._extended(x)
         for k, element in enumerate(elements):
-            if element.kind in 'MQ':
+            if element.kind == 'T':                                   # port 2 too
+                plus, minus = (self._ext(node) for node in element.nodes[2:])
+                powers[:, k] += (xe[:, plus] - xe[:, minus]) * x[:, self._branch[element.name.upper()] + 1]
+            elif element.kind in TRANSISTOR_KINDS:
                 g, i = self._device_slot[element.name]
                 group = self._groups[g]
                 count = group.terminals.shape[1]
                 start = group.offset + i * count
-                powers[:, k] = np.sum(xe[:, group.terminals[i]] * (raw[g].current[:, i]
-                                                                  + rates[:, start:start + count]), axis=1)
+                nodes = [self._ext(node) for node in element.nodes]   # outside the series resistances
+                powers[:, k] = np.sum(xe[:, nodes] * (raw[g].current[:, i] + rates[:, start:start + count]), axis=1)
         return voltages, currents, powers
 
     def unknown_label(self, index) -> str:
@@ -1276,9 +1390,9 @@ class CircuitSystem:
 
     def element_values(self, solution) -> dict:
         """{element name: (voltage, current)} of a Solution (real) or HarmonicResult (complex phasors, arrays over
-        omega when it is 1-D). Voltage v(n+) - v(n-) (M: drain - source, Q: collector - emitter); current from n+
-        through the element (C: dq/dt of the stage, 0 at an operating point; D / M / Q: into the anode / drain /
-        collector terminal, conduction plus charging; S: by its state)."""
+        omega when it is 1-D). Voltage v(n+) - v(n-) (M / J: drain - source, Q: collector - emitter); current from
+        n+ through the element (C: dq/dt of the stage, 0 at an operating point; D / M / Q / J: into the anode / drain /
+        collector / drain terminal, conduction plus charging; S: by its state; T: port 1, a+ to a-)."""
         harmonic = isinstance(solution, HarmonicResult)
         x = solution.x
         xe = self._extended(x)
@@ -1292,7 +1406,7 @@ class CircuitSystem:
         values = {}
         for element in self.netlist.elements:
             kind, nodes = element.kind, element.nodes
-            second = nodes[2] if kind in 'MQ' else nodes[1]
+            second = nodes[2] if kind in TRANSISTOR_KINDS else nodes[1]
             voltage = xe[..., self._ext(nodes[0])] - xe[..., self._ext(second)]
             name = element.name
             if kind == 'R':
@@ -1315,7 +1429,7 @@ class CircuitSystem:
                 k = switch_index[name]
                 current = (self._switch_on[k] if solution.states[k] else self._switch_off[k]) * \
                     (xe[..., self._ext(nodes[0])] - xe[..., self._ext(nodes[1])])
-            elif kind in _MODEL_DEVICE:
+            elif kind in MODEL_DEVICES:
                 g, i = self._device_slot[name]
                 group = self._groups[g]
                 if harmonic:
