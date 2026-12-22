@@ -989,11 +989,13 @@ _RESULTS_NOTES = (
         '(those that did not complete); --max-cells skips larger variants (default 2e7); exit 1 when a part '
         'raised.',
         'export MODEL.json FILE [--layers material|object] [--z Z] [--thickness T] [--unit M] [--tolerance M] '
-        '[--background] [--no-unfold] [--clip] [--layer NAME=N[/D] ...] [--cell NAME] [--set NAME=EXPR ...] [--json]: '
+        '[--background] [--no-unfold] [--clip] [--layer NAME=N[/D] ...] [--design RUN_DIR] [--cell NAME] '
+        '[--set NAME=EXPR ...] [--json]: '
         'CPU-only fabrication file of the model geometry (api.export_layout) by the FILE suffix: .gds (GDSII), .dxf '
         '(DXF R12), .svg, .gbr (Gerber RS-274X, one file per layer: FILE_<layer>.gbr when there are several) or .stl '
         '(binary STL, one file per layer likewise); prints per layer its item count (GDS: its layer / datatype) and '
-        'file, then the notes (objects skipped or exported as drawn); exit 1 when the model or an option does not '
+        'file, then the notes (objects skipped or exported as drawn); --design adds the finished designs of a saved '
+        'optimization run as layers PHYSICS.FEATURE; exit 1 when the model or an option does not '
         'fit (e.g. a 3D model without --z for a plane format).',
         'import-layout FILE ... --out MODEL.json [--model BASE.json] [--material LAYER=NAME ...] [--stack LAYER=Z0:Z1 '
         '...] [--sidewall LAYER=DEG ...] [--process-stack STACK.json [--unlisted warn|ignore|error]] '
@@ -1199,7 +1201,7 @@ _RESULTS_NOTES = (
         'that top-level derived, fields and results belong to, or null.',
         'Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, '
         'objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, '
-        'message} (optimization); noise_frequencies [Hz] '
+        'message; with a minimum width / gap length_scale: see that study} (optimization); noise_frequencies [Hz] '
         '(thermal_noise; quantum_noise: the analysis frequencies; empty unless completed); quantum {features '
         '[{feature, kind, physics}], optical [{physics, mode, ...}], mechanical [{physics, ...}], ...} (quantum_noise; '
         'its quantum stages add entries); n_modes (mode_analysis: mode snapshots); n_resonances '
@@ -1520,9 +1522,10 @@ _RESULTS_NOTES = (
         'azimuth) in degrees; objects that do not resolve are left out with a RuntimeWarning.',
         "export_layout(spec, path, parameters=None, layers='material', z=None, thickness=None, unit=None, "
         "tolerance=None, background=False, unfold=True, clip=False, layer_numbers=None, database_unit=1e-9, "
-        "cell='TOP') -> {files, layers: [{layer, file, items, gds_layer}], notes}: CPU-only fabrication file of the "
-        'model geometry by the suffix of path: .gds (GDSII: polygons without holes, holes joined by keyhole bridges, '
-        'at most 8190 vertices each, larger ones halved; integer coordinates on database_unit [m], user unit = unit; '
+        "cell='TOP', design=None) -> {files, layers: [{layer, file, items, gds_layer}], notes}: CPU-only fabrication "
+        'file of the model geometry by the suffix of path: .gds (GDSII: polygons without holes, holes joined by '
+        'keyhole bridges, at most 8190 vertices each, larger ones halved; integer coordinates on database_unit [m], '
+        'user unit = unit; '
         'layer_numbers {layer: number or (number, datatype)}, others 1, 2, ... in layer order; one structure cell), '
         '.dxf (DXF R12: closed POLYLINEs, outer loops and holes, one DXF layer per layer, $INSUNITS from unit), .svg '
         '(one group per layer, even-odd fill, y up, width / height in mm), .gbr (Gerber RS-274X with X2 attributes, '
@@ -1540,6 +1543,9 @@ _RESULTS_NOTES = (
         'of them: ValueError, a 3D boolean). unfold: on Cartesian mirror planes (symmetric / antisymmetric faces, '
         'symmetry features) the run\'s half is cut at the plane and joined with its mirror image (both faces of one '
         'axis: ValueError); clip: layers cut to the simulated window (STL of a 3D model: also 0 <= z <= size_z). '
+        'design (plane formats): a Results or saved run directory of an optimization study of the model; the finished '
+        "solid part of every design_region becomes the layer '<physics>.<feature>' and the material layers leave its "
+        'region out (one GDS number for both joins them). '
         'cad_solid objects are skipped with a note; notes also list empty layers, drawn shells and polygons that '
         'collapse on the GDS / Gerber grid. A drawn shell on a mirror plane gains a mirrored copy when it lies on the '
         "run's side, none when symmetric about the plane, ValueError when it crosses it otherwise. ValueError for a "

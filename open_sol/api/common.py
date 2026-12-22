@@ -75,7 +75,7 @@ _GERBER_TOLERANCE = 1e-6   # [m] default chord tolerance of Gerber (PCB) layouts
 
 def export_layout(spec, path, parameters=None, layers='material', z=None, thickness=None, unit=None, tolerance=None,
                   background=False, unfold=True, clip=False, layer_numbers=None, database_unit=GDS_DATABASE_UNIT,
-                  cell='TOP') -> dict:
+                  cell='TOP', design=None) -> dict:
     """CPU-only fabrication file of the model geometry by the suffix of path: .gds (GDSII), .dxf (DXF R12), .svg,
     .gbr (Gerber RS-274X, one file per layer) or .stl (binary, one file per layer). Layers: 'material' (each
     material's painted region, the paint order applied; the background material only with background) or 'object'
@@ -83,7 +83,10 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
     STL: a 2D model extruded to thickness [m], a 3D model's objects. unit [m] = one file length unit (default 1e-6;
     Gerber: millimetres), tolerance [m] = chord error of curves (default: database_unit for GDS, 1e-6 for Gerber,
     unit / 1000 otherwise); unfold adds the mirror image on mirror planes, clip cuts to the simulated window; GDS:
-    layer_numbers {layer: number or (number, datatype)}, database_unit [m], cell. Returns {'files', 'layers': [{layer,
+    layer_numbers {layer: number or (number, datatype)} (several layers may share one), database_unit [m], cell.
+    design (plane formats): a Results or saved run directory of an optimization study of this model: every
+    design_region's finished shape (its solid part, the threshold crossing interpolated between the cells) becomes the
+    layer '<physics>.<feature>', and the material layers leave its region out. Returns {'files', 'layers': [{layer,
     file, items, gds_layer (GDS)}], 'notes'}; ValueError for a model or option the format cannot take."""
     suffix = fab_format(path)
     model_spec = _as_spec(spec)
@@ -96,17 +99,41 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
     if suffix in SOLID_FORMATS:
         if z is not None:
             raise ValueError('z cuts plane formats only: an STL file holds the solid')
+        if design is not None:
+            raise ValueError('design adds mask outlines to plane formats only, not to an STL solid')
         layout = solid_layout(model_spec, values, thickness=thickness, **options)
     else:
         if thickness is not None:
             raise ValueError('thickness extrudes STL solids only: a plane format holds the region')
-        layout = plane_layout(model_spec, values, z=z, **options)
+        layout = plane_layout(model_spec, values, z=z, designs=_finished_designs(model_spec, design), **options)
     records = write_layout(layout, path, unit=unit, database_unit=database_unit, layer_numbers=layer_numbers,
                            cell=cell)
     collapsed = [f"layer '{record['layer']}': {record['collapsed']} polygon(s) narrower than the file's grid "
                  'collapsed to no area: not written' for record in records if record.get('collapsed')]
     return {'files': list(dict.fromkeys(record['file'] for record in records)), 'layers': records,
             'notes': list(layout.notes) + collapsed}
+
+
+def _finished_designs(spec, design) -> list:
+    """[(physics, feature, layout)] (fab_layout.plane_layout designs) of the enabled design regions of spec, read from
+    design: a Results or a saved run directory (None: []). ValueError without a design region or for a free 3D one."""
+    if design is None:
+        return []
+    from .results import Results   # results imports this module
+    results = design if isinstance(design, Results) else Results.load(design)
+    designs = []
+    for physics in spec.physics:
+        for feature in physics.features:
+            if not (feature.enabled and feature.type == 'design_region'):
+                continue
+            layout = results.result(physics.name, feature.name).get('layout')
+            if layout is None or 'density' not in layout:
+                raise ValueError(f"'{physics.name}.{feature.name}' has no planar design to draw: a 3D design needs "
+                                 "extrude_axis 'z', and a saved run its results.npz (saved with arrays)")
+            designs.append((physics.name, feature.name, layout))
+    if not designs:
+        raise ValueError('the model has no enabled design_region: there is no design to export')
+    return designs
 
 
 def import_layout(files, model=None, out=None, materials=None, stack=None, unit=None, cell=None, offset=None,

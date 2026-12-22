@@ -1,14 +1,17 @@
-"""Density design regions of the optimization study (C7): rho in [0, 1] per design cell -> area-weighted conic filter
--> tanh projection -> value = v_min + rho_bar^p (v_max - v_min) (a permittivity for the EM physics, p = 1; a conductivity
+"""Density design regions of the optimization study (C7): rho in [0, 1] per design cell -> area-weighted conic filter ->
+tanh projection -> value = v_min + rho_bar^p (v_max - v_min) (a permittivity for the EM physics, p = 1; a conductivity
 for the diffusion physics, SIMP p >= 1), and the transposed chain rule of a dJ/d value per cell. DesignMap is host numpy
-only; DesignRegion keeps the cropped run-backend mask and writes the material arrays; ElementDesignRegion is its twin
-on a per-element MaterialGrid (tetrahedra: the filter over element centroids, DesignMap.from_points)."""
+only; DesignRegion keeps the cropped run-backend mask and writes the material arrays; ElementDesignRegion is its twin on
+a per-element MaterialGrid (tetrahedra: the filter over element centroids, DesignMap.from_points, or one density per
+column of a z-extruded design, DesignMap.extruded). A planar region also carries its core.design_layout.DesignLayout,
+which the length-scale constraint / check / clean-up (core.length_scale) and the fab export read."""
 import math
 
 import numpy as np
 
 from .backend import to_host
 from .constants import DTYPE
+from .design_layout import DesignLayout
 
 
 def _filter_entries(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, radius, cell_volumes):
@@ -72,11 +75,45 @@ def point_filter_entries(centres, volumes, radius):
     return rows, cols, weights
 
 
+def _column_entries(points, centres, areas, radius, own_column):
+    """COO (rows, cols, weights) of the conic filter of planar columns (centres (c, 2) [m], areas) evaluated at the
+    points (r, 2): rows sum to 1; a point no column reaches within radius takes its own column."""
+    n_points = len(points)
+    rows, cols, weights = np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros(0)
+    if radius > 0.0:
+        from scipy.spatial import cKDTree
+        pairs = cKDTree(points).sparse_distance_matrix(cKDTree(centres), radius, output_type='ndarray')
+        weights = (radius - pairs['v']) * areas[pairs['j']]
+        keep = weights > 0.0
+        rows, cols, weights = (pairs['i'][keep].astype(np.int64), pairs['j'][keep].astype(np.int64), weights[keep])
+    missing = np.flatnonzero(np.bincount(rows, minlength=n_points) == 0)
+    rows = np.concatenate([rows, missing])
+    cols = np.concatenate([cols, own_column[missing]])
+    weights = np.concatenate([weights, np.ones(missing.size)])
+    weights /= np.bincount(rows, weights, minlength=n_points)[rows]
+    return rows, cols, weights
+
+
+def column_edges(positions, volumes) -> tuple:
+    """(x edges, y edges) [m] of a uniform planar grid over the plane positions (n, 2) of unstructured design elements
+    of these volumes [m^3], for DesignMap.extruded: pitch = the edge of a cube holding six median elements (the cell a
+    structured mesh cuts into tetrahedra)."""
+    positions = np.asarray(positions, dtype=np.float64)
+    pitch = (6.0 * float(np.median(volumes))) ** (1.0 / 3.0)
+    edges = []
+    for values in positions.T:
+        count = max(1, math.ceil(float(np.ptp(values)) / pitch + 1e-9))
+        start = 0.5 * (float(values.min()) + float(values.max())) - 0.5 * count * pitch
+        edges.append(start + pitch * np.arange(count + 1))
+    return tuple(edges)
+
+
 class DesignMap:
     """Host map of design densities rho (float64, one per design cell (cell_i[k], cell_j[k]) of the 1D centre / width
-    arrays) to the material value (eps_min / eps_max name the bounds whatever the property), and of a per-cell dJ/d
-    value back to dJ/d rho; penalty p >= 1 interpolates rho_bar^p (SIMP; 1 = linear, the EM map); cell_volumes (one per
-    design cell; None = planar areas) weight the filter and the fill fraction ((r, z): ring volumes)."""
+    arrays; n_variables of them, fewer than the n_cells values only for an extruded design) to the material value
+    (eps_min / eps_max name the bounds whatever the property), and of a per-cell dJ/d value back to dJ/d rho; penalty p
+    >= 1 interpolates rho_bar^p (SIMP; 1 = linear, the EM map); cell_volumes (one per design cell; None = planar areas)
+    weight the filter and the fill fraction ((r, z): ring volumes)."""
 
     def __init__(self, cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, eps_min, eps_max, filter_radius=0.0,
                  projection_beta=0.0, projection_eta=0.5, penalty=1.0, cell_volumes=None):
@@ -98,6 +135,15 @@ class DesignMap:
         self._rows, self._cols, self._weights = _filter_entries(
             cell_i, cell_j, np.asarray(x_centres, dtype=np.float64), np.asarray(y_centres, dtype=np.float64),
             x_widths, y_widths, float(filter_radius), volumes)
+        self.n_variables = self._n_rows = self.n_cells
+        centres = (np.asarray(x_centres, dtype=np.float64), np.asarray(y_centres, dtype=np.float64))
+        box_edges = []
+        for index, axis_centres, widths in zip((cell_i, cell_j), centres, (x_widths, y_widths)):
+            box = slice(int(index.min()), int(index.max()) + 1)
+            lower, half = axis_centres[box], 0.5 * widths[box]
+            box_edges.append(np.append(lower - half, lower[-1] + half[-1]))
+        self.layout = DesignLayout(cell_i - cell_i.min(), cell_j - cell_j.min(), *box_edges, filter_radius,
+                                   (self._rows, self._cols, self._weights))
 
     @classmethod
     def from_points(cls, centres, volumes, eps_min, eps_max, filter_radius=0.0, projection_beta=0.0,
@@ -116,6 +162,69 @@ class DesignMap:
         self.n_cells = int(volumes.size)
         self._area_shares = volumes / volumes.sum()
         self._rows, self._cols, self._weights = point_filter_entries(centres, volumes, float(filter_radius))
+        self.n_variables = self._n_rows = self.n_cells
+        return self
+
+    @classmethod
+    def extruded(cls, positions, volumes, x_edges, y_edges, eps_min, eps_max, filter_radius=0.0, projection_beta=0.0,
+                 projection_eta=0.5, penalty=1.0):
+        """DesignMap of one density per column along the extruded axis, on any 3D mesh (what one lithography step
+        makes): positions (n, 2) [m] of the cells' centres in the plane across the axis, volumes (n,) > 0 (fill
+        fraction), and the edges of the planar grid whose cells are the columns (a tensor mesh: its own edges, so every
+        cell of a column gets the same value; an unstructured one: column_edges). The densities are the columns holding
+        a cell (one-pixel holes between them closed). A cell takes the planar conic filter of the columns evaluated at
+        its own position; the transposed chain rule sums the gradient over the column. filter_radius [m] is a planar
+        one."""
+        self = cls.__new__(cls)
+        self._set_settings(eps_min, eps_max, filter_radius, projection_beta, projection_eta, penalty)
+        positions = np.asarray(positions, dtype=np.float64)
+        volumes = np.asarray(volumes, dtype=np.float64).reshape(-1)
+        edges = [np.asarray(axis_edges, dtype=np.float64) for axis_edges in (x_edges, y_edges)]
+        if positions.ndim != 2 or positions.shape[0] == 0 or positions.shape[1] != 2 or volumes.shape != (
+                positions.shape[0],):
+            raise ValueError(f'extruded design region needs positions (n, 2) and volumes (n,), got {positions.shape} '
+                             f'and {volumes.shape}')
+        if not (np.all(np.isfinite(positions)) and np.all(np.isfinite(volumes) & (volumes > 0.0))):
+            raise ValueError('design region positions must be finite and volumes finite and > 0')
+        if any(axis_edges.ndim != 1 or axis_edges.size < 2 or not np.all(np.diff(axis_edges) > 0.0)
+               for axis_edges in edges):
+            raise ValueError('extruded design region: the column edges must increase')
+        columns = []
+        for values, axis_edges in zip(positions.T, edges):
+            slack = 1e-9 * (axis_edges[-1] - axis_edges[0])
+            if values.min() < axis_edges[0] - slack or values.max() > axis_edges[-1] + slack:
+                raise ValueError('extruded design region: a cell centre lies outside the column grid')
+            index = np.clip(np.searchsorted(axis_edges, values, side='right') - 1, 0, axis_edges.size - 2)
+            columns.append(index)
+        box = [slice(int(index.min()), int(index.max()) + 1) for index in columns]
+        edges = [axis_edges[part.start:part.stop + 1] for axis_edges, part in zip(edges, box)]
+        columns = [index - part.start for index, part in zip(columns, box)]
+        occupied = np.zeros(tuple(axis_edges.size - 1 for axis_edges in edges), dtype=bool)
+        occupied[tuple(columns)] = True
+        if not occupied.all():
+            from scipy.ndimage import binary_closing
+            occupied |= binary_closing(np.pad(occupied, 1), np.ones((3, 3), dtype=bool))[1:-1, 1:-1]
+        cell_i, cell_j = np.nonzero(occupied)
+        widths = [np.diff(axis_edges) for axis_edges in edges]
+        centres = [0.5 * (axis_edges[:-1] + axis_edges[1:]) for axis_edges in edges]
+        areas = widths[0][cell_i] * widths[1][cell_j]
+        radius = float(filter_radius)
+        self.layout = DesignLayout(cell_i, cell_j, *edges, radius,
+                                   _filter_entries(cell_i, cell_j, *centres, *widths, radius, areas))
+        self.n_cells, self.n_variables = int(volumes.size), int(cell_i.size)
+        self._area_shares = volumes / volumes.sum()
+        # cells over one another share their filter row
+        grain = 1e-6 * min(float(axis_widths.min()) for axis_widths in widths)
+        _, first, expand = np.unique(np.round((positions - positions.min(axis=0)) / grain).astype(np.int64), axis=0,
+                                     return_index=True, return_inverse=True)
+        self._expand = expand.reshape(-1)
+        self._n_rows = int(first.size)
+        lookup = np.full(occupied.shape, -1, dtype=np.int64)
+        lookup[cell_i, cell_j] = np.arange(cell_i.size)
+        self._own_column = lookup[columns[0][first], columns[1][first]]
+        self._rows, self._cols, self._weights = _column_entries(
+            positions[first], np.column_stack([centres[0][cell_i], centres[1][cell_j]]), areas, radius,
+            self._own_column)
         return self
 
     def _set_settings(self, eps_min, eps_max, filter_radius, projection_beta, projection_eta, penalty):
@@ -135,6 +244,10 @@ class DesignMap:
         self.projection_beta = float(projection_beta)
         self.projection_eta = float(projection_eta)
         self.penalty = float(penalty)
+        self.layout = None        # DesignLayout of a planar design (2D, extruded); None: free 3D densities
+        self._expand = None       # extruded: row of the filter matrix of each cell (None: one row per cell)
+        self._own_column = None   # extruded: the column holding each filter row's cells
+        self.binary = None        # a finished design whose densities are its material, unfiltered (set_binary)
 
     @property
     def filter_entries(self) -> int:
@@ -142,8 +255,40 @@ class DesignMap:
         return int(self._weights.size)
 
     def filtered(self, density):
-        """Filtered density rho_tilde = W rho."""
-        return np.bincount(self._rows, self._weights * density[self._cols], minlength=self.n_cells)
+        """Filtered density rho_tilde = W rho per cell."""
+        filtered = np.bincount(self._rows, self._weights * density[self._cols], minlength=self._n_rows)
+        return filtered if self._expand is None else filtered[self._expand]
+
+    def _filter_transposed(self, cell_gradient):
+        """W^T g: dF/d rho of a dF/d rho_tilde per cell."""
+        if self._expand is not None:
+            cell_gradient = np.bincount(self._expand, cell_gradient, minlength=self._n_rows)
+        return np.bincount(self._cols, self._weights * cell_gradient[self._rows], minlength=self.n_variables)
+
+    def set_binary(self, solid):
+        """Fix a finished design: one bool per density, taken as it is (no filter, no projection) whenever these very
+        densities are set; returns them (0 / 1). Any other densities map as before. Needs a planar design."""
+        if self.layout is None:
+            raise ValueError('a binary design needs a planar design region (2D or extruded)')
+        solid = np.asarray(solid, dtype=bool)
+        if solid.shape != (self.n_variables,):
+            raise ValueError(f'binary design expects {self.n_variables} flags, got shape {solid.shape}')
+        self.binary = solid.astype(np.float64)
+        return self.binary.copy()
+
+    def is_binary(self, density) -> bool:
+        """Whether these densities are the set_binary design."""
+        return self.binary is not None and np.array_equal(density, self.binary)
+
+    def layout_density(self, density) -> tuple:
+        """(values per layout cell, threshold) of the design as a drawing: solid where value >= threshold (the filtered
+        densities and eta; a binary design: itself and 1/2). ValueError for free 3D densities."""
+        if self.layout is None:
+            raise ValueError('only a planar design region (2D or extruded) has a layout: a free 3D density cannot be '
+                             'drawn as one mask')
+        if self.is_binary(density):
+            return self.binary, 0.5
+        return self.layout.filtered(density), self.projection_eta
 
     def projected(self, filtered_density):
         """(rho_bar, d rho_bar / d rho_tilde) of the tanh projection; beta 0 = identity."""
@@ -168,8 +313,9 @@ class DesignMap:
 
     def eta_gradient(self, density, eps_gradient) -> float:
         """dJ/d eta of a per-cell dJ/d eps at densities rho: the change of J per unit raise of the projection threshold
-        over the whole region (> 0: J grows when the design erodes); NaN without a projection (beta 0)."""
-        if self.projection_beta == 0.0:
+        over the whole region (> 0: J grows when the design erodes); NaN without a projection (beta 0, a binary
+        design)."""
+        if self.projection_beta == 0.0 or self.is_binary(density):
             return float('nan')   # eta has no meaning without a projection
         filtered = self.filtered(density)
         slope = self.projection_eta_slope(filtered) * self._interpolation_slope(self.projected(filtered)[0])
@@ -188,11 +334,13 @@ class DesignMap:
     def fill_gradient(self, density):
         """d fill_fraction / d rho at densities rho (projection, then the transposed filter)."""
         _, slope = self.projected(self.filtered(density))
-        filtered_gradient = self._area_shares * slope
-        return np.bincount(self._cols, self._weights * filtered_gradient[self._rows], minlength=self.n_cells)
+        return self._filter_transposed(self._area_shares * slope)
 
     def physical_density(self, density):
-        """rho_bar (filtered, projected) of densities rho."""
+        """rho_bar (filtered, projected) per cell of densities rho; a binary design: its own 0 / 1."""
+        if self.is_binary(density):
+            columns = self.binary if self._own_column is None else self.binary[self._own_column]
+            return columns.copy() if self._expand is None else columns[self._expand]
         return self.projected(self.filtered(density))[0]
 
     def permittivity(self, density):
@@ -203,10 +351,10 @@ class DesignMap:
 
     def density_gradient(self, density, eps_gradient):
         """dJ/d rho of a per-cell dJ/d value at densities rho (interpolation, projection, then the transposed
-        filter)."""
+        filter); of the filtered design, so meaningless for a binary one."""
         physical, slope = self.projected(self.filtered(density))
         filtered_gradient = eps_gradient * (self.eps_max - self.eps_min) * slope * self._interpolation_slope(physical)
-        return np.bincount(self._cols, self._weights * filtered_gradient[self._rows], minlength=self.n_cells)
+        return self._filter_transposed(filtered_gradient)
 
 
 class DesignRegion:
@@ -246,12 +394,20 @@ class DesignRegion:
             cell_i - window[0].start, cell_j - window[1].start])
         self.map = DesignMap(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, eps_min, eps_max,
                              filter_radius, projection_beta, projection_eta, penalty, cell_volumes=design_volumes)
-        self.density = np.full(self.n_cells, initial_density)
+        self._cell_edges = domain.cell_edges()[:2]
+        self.length_check = None   # length_scale.measure_lengths of the finished design (the study's check)
+        self.mirrors = None        # length_scale.measure_lengths mirrors: the model's mirror planes (the study's)
+        self.density = np.full(self.n_variables, initial_density)
         self.history = []   # (iteration, objective J [W/m], grayness) per recorded iterate
         # dJ/d eta of the last optimization evaluation at the nominal threshold (NaN until one): J's fabrication
         # sensitivity to a uniform erosion (eta up) or dilation (eta down) of the region
         self.eta_sensitivity = float('nan')
         self._materials = domain.materials
+
+    @property
+    def n_variables(self) -> int:
+        """Densities of the region: one per design cell, one per column of an extruded design."""
+        return self.map.n_variables
 
     def overlaps(self, other) -> bool:
         """True when both regions write a common array on a common cell (of one MaterialGrid: other meshes never)."""
@@ -282,10 +438,10 @@ class DesignRegion:
             self._materials.assign_window(name, self.box, self.box_mask, box_values)
 
     def set_density(self, density):
-        """Store densities rho (copied, one per design cell) and write their eps."""
+        """Store densities rho (copied, n_variables) and write their eps."""
         density = np.array(density, dtype=np.float64)
-        if density.shape != (self.n_cells,):
-            raise ValueError(f'design region expects {self.n_cells} densities, got shape {density.shape}')
+        if density.shape != (self.n_variables,):
+            raise ValueError(f'design region expects {self.n_variables} densities, got shape {density.shape}')
         self.density = density
         self.write()
 
@@ -326,6 +482,42 @@ class DesignRegion:
         """Host rho_bar (filtered, projected) of the current densities."""
         return self.map.physical_density(self.density)
 
+    def _surroundings(self, margin):
+        """(x edges, y edges [m], bool solid) of the grid within margin [m] of the region's box, solid = the material
+        array nearer the density 1 value than the density 0 one (one transfer)."""
+        spans = []
+        for edges, part in zip(self._cell_edges, self.box):
+            start = int(np.searchsorted(edges, edges[part.start] - margin, side='right')) - 1
+            stop = int(np.searchsorted(edges, edges[part.stop] + margin, side='left'))
+            spans.append(slice(max(start, 0), min(stop, edges.size - 1)))
+        values = to_host(self._materials.device_array(self.array_names[0], tuple(spans)))
+        return (*(edges[span.start:span.stop + 1] for edges, span in zip(self._cell_edges, spans)),
+                self._is_solid(values))
+
+    def _is_solid(self, values):
+        """bool: material values nearer the density 1 value than the density 0 one."""
+        return np.abs(values - self.map.eps_max) < np.abs(values - self.map.eps_min)
+
+    def measure_lengths(self, minimum_width=0.0, minimum_gap=0.0) -> dict:
+        """core.length_scale.measure_lengths of the current design among the fixed structure around it."""
+        from .length_scale import measure_lengths, search_margin
+        values, threshold = self.map.layout_density(self.density)
+        return measure_lengths(self.map.layout, values, threshold, minimum_width, minimum_gap,
+                               self._surroundings(search_margin(minimum_width, minimum_gap)), self.mirrors)
+
+    def cleaned_densities(self, minimum_width=0.0, minimum_gap=0.0):
+        """The 0 / 1 densities of the current design with the lengths enforced (core.length_scale.cleaned_design), fixed
+        as the map's binary design: set_density of them writes exactly that structure."""
+        from .length_scale import cleaned_design, search_margin
+        values, threshold = self.map.layout_density(self.density)
+        return self.map.set_binary(cleaned_design(
+            self.map.layout, values, threshold, minimum_width, minimum_gap,
+            self._surroundings(search_margin(minimum_width, minimum_gap)), self.mirrors))
+
+    def layout_result(self) -> dict:
+        """DesignLayout.result of the current design (planar regions; ValueError for free 3D densities)."""
+        return self.map.layout.result(*self.map.layout_density(self.density))
+
     def paint_density(self, cell_array):
         """Write rho_bar into a full-grid run-backend float32 array on the design cells."""
         self._xp.copyto(cell_array[self.box], self._box_values(self.physical_density()), where=self.box_mask)
@@ -340,12 +532,13 @@ class ElementDesignRegion(DesignRegion):
     """DesignRegion of a per-element MaterialGrid (one value per element of an unstructured mesh: em_fdfd_3d on
     tetrahedra): the design cells are the elements of a bool (n_elements,) run-backend mask, centres (n_elements, d)
     [m] and volumes (n_elements,) [m^3] of every element (host) weigh the conic filter (DesignMap.from_points, k-d tree
-    pairs within filter_radius) and the fill fraction; the box is one element index range. Everything else (write,
-    gather, chain rule, history) as DesignRegion."""
+    pairs within filter_radius) and the fill fraction; the box is one element index range. extruded (3D): one density
+    per column along z (DesignMap.extruded on column_edges). Everything else (write, gather, chain rule, history) as
+    DesignRegion."""
 
     def __init__(self, domain, mask, array_names, centres, volumes, eps_min, eps_max, initial_density=0.5,
                  filter_radius=0.0, projection_beta=0.0, projection_eta=0.5, objective_unit='W', penalty=1.0,
-                 bound_names=('eps_min', 'eps_max'), material_cost=0.0):
+                 bound_names=('eps_min', 'eps_max'), material_cost=0.0, extruded=False):
         initial_density = float(initial_density)
         if not 0.0 <= initial_density <= 1.0:
             raise ValueError(f'design region initial_density must be in [0, 1], got {initial_density!r}')
@@ -375,9 +568,17 @@ class ElementDesignRegion(DesignRegion):
         if centres.shape[0] != n_elements or volumes.shape != (n_elements,):
             raise ValueError(f'element design region: centres {centres.shape} / volumes {volumes.shape} need one row '
                              f'per element ({n_elements})')
-        self.map = DesignMap.from_points(centres[elements], volumes[elements], eps_min, eps_max, filter_radius,
-                                         projection_beta, projection_eta, penalty)
-        self.density = np.full(self.n_cells, initial_density)
+        settings = (eps_min, eps_max, filter_radius, projection_beta, projection_eta, penalty)
+        if extruded:
+            if centres.shape[1] != 3:
+                raise ValueError(f'an extruded design region needs 3D elements, got centres {centres.shape}')
+            plane, own_volumes = centres[elements, :2], volumes[elements]
+            self.map = DesignMap.extruded(plane, own_volumes, *column_edges(plane, own_volumes), *settings)
+            self._centres = centres   # all elements: the structure around the design (measure_lengths)
+        else:
+            self.map = DesignMap.from_points(centres[elements], volumes[elements], *settings)
+        self.length_check = self.mirrors = None
+        self.density = np.full(self.n_variables, initial_density)
         self.history = []
         self.eta_sensitivity = float('nan')
         self._materials = domain.materials
@@ -392,6 +593,26 @@ class ElementDesignRegion(DesignRegion):
             raise TypeError('an element design region overlaps only element design regions of its MaterialGrid')
         return bool(np.intersect1d(mine, theirs, assume_unique=True).size)
 
+    def _surroundings(self, margin):
+        """As DesignRegion._surroundings on the column grid continued by margin: every column takes the element of the
+        design's height range whose centroid lies nearest in the plane (sharp within about an element)."""
+        from scipy.spatial import cKDTree
+        height = self._centres[:, 2]
+        design = height[self.elements]
+        level = np.flatnonzero((height >= design.min()) & (height <= design.max()))
+        edges = []
+        for axis_edges in (self.map.layout.x_edges, self.map.layout.y_edges):
+            pitch = axis_edges[1] - axis_edges[0]
+            count = math.ceil(margin / pitch)
+            edges.append(axis_edges[0] + pitch * np.arange(-count, axis_edges.size + count))
+        x_grid, y_grid = np.meshgrid(*(0.5 * (values[:-1] + values[1:]) for values in edges), indexing='ij')
+        nearest = level[cKDTree(self._centres[level, :2]).query(np.column_stack([x_grid.ravel(), y_grid.ravel()]))[1]]
+        values = to_host(self._materials.device_array(self.array_names[0]))[nearest]
+        return (*edges, self._is_solid(values).reshape(x_grid.shape))
+
+    def layout_result(self) -> dict:
+        return self.map.layout.result(*self.map.layout_density(self.density), extruded=True)
+
 
 def paint_regions(regions, shape, xp):
     """float32 `shape` array of the projected density rho_bar of every DesignRegion, 0 elsewhere (fresh array): the
@@ -405,16 +626,30 @@ def paint_regions(regions, shape, xp):
 def design_region_result(region) -> dict:
     """'xy' result of the recorded iterates versus iteration (0 = initial design): series objective [region
     objective_unit] and grayness [1]; extras of the current design (eta_sensitivity [objective_unit] = dJ/d eta of
-    the last optimization evaluation, NaN without one). Never raises: without an iterate one point + note."""
+    the last optimization evaluation, NaN without one). A planar region adds layout (DesignLayout.result: the design as
+    a drawing, read by the fab export) and, once the study measured it, minimum_width, minimum_gap, required_width,
+    required_gap, length_resolution [m], lengths_passed, n_length_violations and length_violations
+    (length_scale.measure_lengths). Never raises: without an iterate one point + note."""
     physical = region.physical_density()
     grayness_now = float(np.mean(4.0 * physical * (1.0 - physical)))
     history = region.history or [(0, float('nan'), grayness_now)]
     iterations, objectives, grayness = (np.array(column, dtype=np.float64) for column in zip(*history))
     note = '' if region.history else 'no iteration recorded: only an optimization study records J'
+    extras = {}
+    if region.map.layout is not None:
+        extras['layout'] = region.layout_result()
+        extras['n_variables'] = region.n_variables
+    if region.length_check is not None:
+        extras.update({key: region.length_check[key] for key in ('minimum_width', 'minimum_gap', 'required_width',
+                                                                 'required_gap')},
+                      length_resolution=region.length_check['resolution'],
+                      lengths_passed=region.length_check['passed'],
+                      n_length_violations=region.length_check['n_violations'],
+                      length_violations=region.length_check['violations'])
     return {'kind': 'xy', 'x': iterations, 'x_label': 'Iteration', 'x_unit': '1', 'y_label': 'Objective J',
             'series': {'objective': objectives, 'grayness': grayness},
             'series_units': {'objective': region.objective_unit, 'grayness': '1'}, 'n_cells': region.n_cells,
             region.bound_names[0]: region.map.eps_min, region.bound_names[1]: region.map.eps_max,
             'mean_density': float(physical.mean()), 'final_grayness': grayness_now,
             'eta_sensitivity': region.eta_sensitivity, 'fill_fraction': region.map.fill_fraction(region.density),
-            'note': note}
+            'note': note, **extras}

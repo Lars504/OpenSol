@@ -640,17 +640,18 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
 
     # ---- inverse design (fem_design3d, fem_adjoint3d; optimization study: solver_hooks.DesignAdjointSolver) ----
     def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
-                          projection_eta=0.5):
+                          projection_eta=0.5, extruded=False):
         """Density design region on the elements of a run-backend bool (n_elements,) mask: writes eps_min + rho_bar
         (eps_max - eps_min) into every allocated permittivity array (isotropic eps), conic filter over the element
-        centroids; the driven assemblies are then refreshed on the design elements only (fem_design3d.DesignSystems3D:
-        ValueError for design elements in the PML shell or with a Bloch phase)."""
+        centroids (extruded: one density per column along z, core DesignMap.extruded); the driven assemblies are then
+        refreshed on the design elements only (fem_design3d.DesignSystems3D: ValueError for design elements in the PML
+        shell or with a Bloch phase)."""
         from ...core.design_density import ElementDesignRegion
         from .fem_design3d import DesignSystems3D
         mesh = self.domain.mesh
         region = ElementDesignRegion(self.domain, mask, self.permittivity_arrays, mesh.centroids(), mesh.volumes(),
                                      eps_min, eps_max, initial_density, filter_radius, projection_beta,
-                                     projection_eta, objective_unit=self.objective_unit)
+                                     projection_eta, objective_unit=self.objective_unit, extruded=extruded)
         if any(region.overlaps(other) for other in self.design_regions):
             raise ValueError('design regions of one physics must not share elements')
         elements = np.concatenate([other.elements for other in self.design_regions] + [region.elements])

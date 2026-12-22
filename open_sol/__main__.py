@@ -229,6 +229,10 @@ def _build_parser():
                                type=_layer_number_pair,
                                help='GDS layer number (and datatype) of a layer (repeatable; others numbered 1, 2, '
                                     '... in paint order)')
+    export_parser.add_argument('--design', metavar='RUN_DIR',
+                               help='plane formats: also export the finished design of every design_region of this '
+                                    'saved optimization run as the layer PHYSICS.FEATURE (material layers leave its '
+                                    'region out)')
     export_parser.add_argument('--cell', default='TOP', help='GDS structure name (default TOP)')
     export_parser.add_argument('--set', action='append', default=[], metavar='NAME=EXPR', dest='overrides',
                                type=_override_pair,
@@ -1126,8 +1130,8 @@ def _export(args):
         result = api.export_layout(model_path, args.file, parameters=dict(args.overrides), layers=args.layers,
                                    z=args.z, thickness=args.thickness, unit=args.unit, tolerance=args.tolerance,
                                    background=args.background, unfold=not args.no_unfold, clip=args.clip,
-                                   layer_numbers=dict(args.layer_numbers), cell=args.cell)
-    except (ValueError, KeyError, TypeError) as exc:   # model, parameter or option errors
+                                   layer_numbers=dict(args.layer_numbers), cell=args.cell, design=args.design)
+    except (ValueError, KeyError, TypeError, FileNotFoundError) as exc:   # model, parameter, run or option errors
         print(f'open_sol export: {error_message(exc)}', file=sys.stderr)
         return 1
     if args.json:

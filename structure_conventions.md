@@ -31,7 +31,8 @@ open_sol/
 ├── simulation.py    # Simulation: Domain + named physics + one MultiphysicsRunner (scripting API)
 ├── core/            # constants (import, never redefine), grids and graded meshes, Domain / Domain3D, MaterialGrid,
 │                    # PhysicsSolver ABC, backend (cpu / gpu) and kernel twins, GPU / host memory, memory and run-time
-│                    # estimates, DiffusionSystem and its adjoint, design-density regions (EM and diffusion), metric,
+│                    # estimates, DiffusionSystem and its adjoint, design-density regions (EM and diffusion) with their
+│                    # minimum width / gap (constraint, check, clean-up, outline), the MMA optimizer, metric,
 │                    # mirror planes, cut cells, grid transfers, resonance finder, Maxwell stress and body force totals,
 │                    # dielectric dispersion models (eps_r(omega), pure numpy)
 ├── materials/       # library Materials (one file each), REGISTRY, crystal tensors

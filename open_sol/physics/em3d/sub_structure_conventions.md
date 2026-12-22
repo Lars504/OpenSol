@@ -463,6 +463,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   k-d tree, tanh projection) writes eps into every allocated permittivity array; the optimization study reaches
   em_fdfd_3d through `DesignAdjointSolver.solve_design` (one forward + one adjoint solve per design wavelength, J and
   dJ/d eps summed). Math, held-fixed quantities and refusals: `fem_adjoint3d` header; refresh: `fem_design3d` header.
+- extrude_axis 'z' = one density per column (`DesignMap.extruded`; columns of about the element size, the filter
+  evaluated at each element's own centroid): the solver and the gradient per element are unchanged. The drawn outline is
+  the column design; the elements follow it only to about their size (staircase of the tetrahedra). Lengths and the
+  mask export need it.
 - While `fem.design_systems` is set, `fem.driven_system` is `DesignSystems3D.system`: a kept assembly per design
   wavelength whose mass data are refreshed on the design entries only (slot map on the fixed CSR pattern, base values =
   everything but sum eps_e M0_e); a change of any non-design material (eps outside the design, mu, PEC) is detected

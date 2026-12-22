@@ -1,6 +1,7 @@
 """Model features 'design_region' and 'adjoint_objective' of em_fdfd_3d on tetrahedra (3D inverse design: the
-optimization study varies per-element densities, fem_design3d / fem_adjoint3d give J and its adjoint gradient): params,
-apply, results, validation and memory estimates; definition_fdfd3d appends DESIGN_FEATURES."""
+optimization study varies per-element or, z-extruded, per-column densities, fem_design3d / fem_adjoint3d give J and its
+adjoint gradient): params, apply, results, validation and memory estimates; definition_fdfd3d appends
+DESIGN_FEATURES."""
 import math
 from dataclasses import replace
 
@@ -18,6 +19,7 @@ from .fem_adjoint3d import (INTENSITY_COMPONENTS, OBJECTIVE_QUANTITIES_3D, Field
 
 DESIGN_REGION = 'design_region'
 ADJOINT_OBJECTIVE = 'adjoint_objective'
+EXTRUDE_AXES = ('none', 'z')
 # studies with a driven solve on tetrahedra (definition_fdfd3d: the 'linear' role and the frequency_domain checks)
 DRIVEN_STUDIES = (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY)
 _N_LOCAL = {1: 6, 2: 20}          # Nedelec dofs per tetrahedron
@@ -29,7 +31,16 @@ _FILTER_HELP = ('Radius R of the conic filter rho_tilde_a = sum_b w_ab V_b rho_b
                 '0 = none. Use >= 2 element sizes. Host memory 24 B per filter entry, ~ elements x 4/3 pi R^3 / '
                 '(mean element volume) entries (a k-d tree finds the pairs).')
 _DESIGN_PARAMS = tuple(replace(param, help=_FILTER_HELP) if param.name == 'filter_radius' else param
-                       for param in _PLANAR_DESIGN_PARAMS)
+                       for param in _PLANAR_DESIGN_PARAMS) + (
+    Param('extrude_axis', 'choice', 'none', label='Same shape along', choices=EXTRUDE_AXES,
+          choice_labels=(('none', 'Nothing (free 3D material)'), ('z', 'z (one etched mask)')),
+          help="'z': one density per column of a planar grid (pitch about the element size) for all elements over one "
+               'another, so the design is one mask etched straight down, as a lithography step makes; each element '
+               'takes the planar conic filter of the columns at its own (x, y), filter_radius is then a planar '
+               "radius and the gradient sums over each column. Needed for the study's minimum_width / minimum_gap and "
+               "for export_layout(design=...). 'none': one density per element.",
+          tip='z gives the design the same outline at every height, which one etched mask can make; it is needed for '
+              'minimum widths and for exporting the design as a mask.'),)
 _DESIGN_DESCRIPTION = (
     'Density design region of em_fdfd_3d on a tetrahedra mesh: every element of the selected objects has a density '
     'rho in [0, 1], filtered (conic, over the element centroids) and projected (tanh) to rho_bar, and gets eps = '
@@ -44,7 +55,8 @@ _DESIGN_DESCRIPTION = (
     'frequency_domain study solves the initial_density design. Output field design_density = rho_bar per element (0 '
     "outside). Result 'xy' versus iteration as the 2D design_region: series objective (J in the objectives' unit: W "
     'for port power) and grayness; extras n_cells (elements), eps_min, eps_max, mean_density, final_grayness, '
-    'fill_fraction (volume-weighted mean rho_bar), eta_sensitivity, note.')
+    'fill_fraction (volume-weighted mean rho_bar), eta_sensitivity, note. extrude_axis z: one density per column along '
+    "z (extra n_variables) and the design's mask as extra layout (planar cells and their filtered densities).")
 _DESIGN_SUMMARY = ('Marks the elements whose material a 3D optimization study may change one by one, between two '
                    "permittivities, to improve the 'Optimization objective' features.")
 
@@ -170,7 +182,8 @@ def _apply_design_region(ctx, solver, feature_spec, values, selection):
     return solver.add_design_region(ctx.domain_mask(selection.entities), values['eps_min'], values['eps_max'],
                                     initial_density=values['initial_density'], filter_radius=values['filter_radius'],
                                     projection_beta=values['projection_beta'],
-                                    projection_eta=values['projection_eta'])
+                                    projection_eta=values['projection_eta'],
+                                    extruded=values['extrude_axis'] == 'z')
 
 
 def _design_memory_estimate(values, n_selected_cells, mesh, context):
@@ -178,8 +191,8 @@ def _design_memory_estimate(values, n_selected_cells, mesh, context):
     fem_design3d.DESIGN_BLOCK_CACHE_BYTES, booked anyway: an upper figure), the slot map (int32 per block entry, int64
     per unique entry), per design wavelength the base values (complex128 per unique entry) and the material snapshot
     (4 complex128 + 1 bool per element), the kept K and M CSR of every design wavelength beyond the first, the filter
-    entries (24 B each, ~ elements x 4/3 pi R^3 / mean volume, capped at the design elements) and the density
-    vectors."""
+    entries (24 B each, ~ elements x 4/3 pi R^3 / mean volume, z-extruded pi R^2 / (6 mean volumes)^(2/3), capped at
+    the design elements) and the density vectors."""
     if mesh is None or mesh.kind != TETRAHEDRON_MESH:
         return MemoryEstimate.from_items()
     order = _element_order(context)
@@ -192,8 +205,11 @@ def _design_memory_estimate(values, n_selected_cells, mesh, context):
     volume = math.prod(float(mesh.extent[2 * axis + 1] - mesh.extent[2 * axis]) for axis in range(3))
     mean_volume = volume / max(n_elements, 1)
     radius = float(values['filter_radius'])
-    neighbours = (min(float(design), 1.0 + (4.0 / 3.0) * math.pi * radius ** 3 / mean_volume) if radius > 0.0
-                  else 1.0)
+    if values['extrude_axis'] == 'z':   # the columns within R: core.design_density.column_edges pitch
+        reached = math.pi * radius ** 2 / (6.0 * mean_volume) ** (2.0 / 3.0)
+    else:
+        reached = (4.0 / 3.0) * math.pi * radius ** 3 / mean_volume
+    neighbours = min(float(design), 1.0 + reached)
     rows = _nedelec_rows(mesh, order)
     matrix_bytes = 2 * _ROW_ENTRIES[order] * COMPLEX128_CSR_ENTRY_BYTES * rows   # K and M of one more wavelength
     items = (

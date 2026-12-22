@@ -199,6 +199,9 @@ templates, describe. Current state, no changelog.
   (untapered z prisms, boxes, z cylinders), each slice's region at its mid-height; spheres, tapered and x / y prisms
   are drawn shells, refused inside an intersection / difference (no 3D booleans); a cad_solid is skipped with a note.
   Anything skipped or approximated goes into `Layout.notes` (shown by every front end), never silently.
+  Finished designs (`plane_layout(designs=((physics, feature, layout), ...))`, layout = the `layout` entry of a
+  design_region result; api `design=`, CLI `--design`): the outline runs past the cells and is cut to the drawn region
+  of the feature, which the material layers leave out, so design and guides meet without slivers.
 - Polygon booleans (`polygon_booleans`): loops are stitched and triangles matched on exact float equality, which
   holds because x positions on a slab line are snapped (`_snapped`); a new producer of trapezoids keeps the shared
   slab-line points (extrusion walls are subdivided at them: STL watertightness). Outer loops counter-clockwise, holes
@@ -625,7 +628,12 @@ templates, describe. Current state, no changelog.
   adjoint physics sets `objective_unit` (the log / label unit of J). Robust runs solve 3 scenarios per evaluation, the
   nominal one last; time_counts 'scenarios' multiplies `definition_helpers.optimization_evaluations`, so recipes never
   multiply it themselves. `material_cost` (DesignRegion.cost_terms) enters J and its gradient in the study, never in a
-  physics' eps_sensitivity.
+  physics' eps_sensitivity. Density vectors are split by `region_slices()` (n_variables per region).
+- Minimum width / gap (`_LengthScalePhase`; settings on the study, for every design region alike): a separate MMA phase
+  after the last L-BFGS-B stage, then check, clean-up only if the check fails, and one more solve
+  (`evaluate_finished`: nominal design, also in a robust run, so its J is not the robust J). With both lengths 0 the
+  phase object is never made. A new design_region type gets it by having a planar `map.layout`; one with other settings
+  names for beta / filter_radius needs its own case in `_length_issues`.
 - StudySpec.solved_physics ([] = the Protocol decides; only in a study with `StudyType.supports_solved_physics`): the
   physics the study solves itself; the others, also of a type listing the study, run as stationary background
   physics (allowed as coupling sources into the listed ones). Run side `study._selected_physics` into

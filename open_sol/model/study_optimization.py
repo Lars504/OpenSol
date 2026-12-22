@@ -1,12 +1,16 @@
 """The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* /
 em_eme / em_fdfd_nonlinear / em_fdfd_3d (tetrahedra) physics and the steady diffusion physics (heat, electric_currents,
 electrostatics: core.fv_adjoint), maximising J = the sum of their adjoint_objective terms by scipy L-BFGS-B on the
-adjoint gradient."""
+adjoint gradient; with a minimum width / gap a constrained phase (core.mma, core.length_scale) follows, then the check
+and clean-up of the finished design."""
 import math
 
 import numpy as np
 
 from ..core.iteration_log import IterationStream, record as iteration_record
+from ..core.length_scale import LengthScaleConstraint
+from ..core.mirror import unfold_faces
+from ..core.mma import MovingAsymptotes
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import AdjointSolver, DesignAdjointSolver, HarmonicAdjointSolver
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
@@ -25,6 +29,11 @@ _OBJECTIVE_FLOOR = 1e-30                   # |J| (W/m, em_eme 1) of the initial 
 ROBUST_CHOICES = ('none', 'mean', 'worst')
 _ROBUST_SHIFT_SIGNS = {'none': (0.0,), 'mean': (1.0, -1.0, 0.0), 'worst': (1.0, -1.0, 0.0)}
 _SCENARIO_NAMES = {1.0: 'eroded', -1.0: 'dilated', 0.0: 'nominal'}
+# minimum width / gap phase: MMA after the last L-BFGS-B stage (which takes bounds only), at the final beta
+_LENGTH_MOVE = 0.1            # largest density change per iteration (sharp projection: small steps)
+_LENGTH_FEASIBLE = 0.05       # constraint value counted as satisfied (g <= 0 wanted; 1 = one more tolerated ridge)
+_LENGTH_QUIET_ITERATIONS = 3  # feasible iterations in a row with |change of J| below the tolerance that stop it
+_LENGTH_CELLS_ADVISED = 3     # cells per requested length below which the one-cell check resolution is warned about
 
 
 def _objective_unit_text(solvers):
@@ -80,7 +89,7 @@ class _DesignProblem:
                 if region.overlaps(other):
                     raise ValueError('two design regions of different physics write the same permittivity array on a '
                                      'common cell; give them disjoint domains')
-        self.offsets = np.concatenate(([0], np.cumsum([region.n_cells for region in self.regions]))).astype(int)
+        self.offsets = np.concatenate(([0], np.cumsum([region.n_variables for region in self.regions]))).astype(int)
         self.written_arrays = tuple(sorted({name for region in self.regions for name in region.array_names}))
         self.max_iterations = max_iterations
         if robust not in ROBUST_CHOICES:
@@ -119,7 +128,13 @@ class _DesignProblem:
 
     @property
     def n_cells(self):
+        """Design densities of every region (one per design cell, one per column of an extruded region)."""
         return int(self.offsets[-1])
+
+    def region_slices(self):
+        """[(region, slice of its densities)]."""
+        return [(region, slice(int(start), int(stop)))
+                for region, start, stop in zip(self.regions, self.offsets[:-1], self.offsets[1:])]
 
     def initial_densities(self):
         """Concatenated densities of every region (the initial_density designs at the start)."""
@@ -164,6 +179,21 @@ class _DesignProblem:
                        f'{objective:.6g}{self.unit_text}{self.scenario_text()}')
         self.live.update()
         return objective, gradient
+
+    def evaluate_finished(self, densities):
+        """J of finished 0 / 1 designs (DesignMap.set_binary): one solve of the nominal design whatever robust says (its
+        shifted thresholds have no meaning there); the scenario objectives and the eta sensitivities stay those of the
+        optimised design."""
+        kept = self.robust, self.shift_signs, self.scenario_objectives
+        sensitivities = [region.eta_sensitivity for region in self.regions]
+        self.robust, self.shift_signs = 'none', _ROBUST_SHIFT_SIGNS['none']
+        self.last = None   # the same densities may have been solved through the filter before
+        try:
+            return self.evaluate(densities)[0]
+        finally:
+            self.robust, self.shift_signs, self.scenario_objectives = kept
+            for region, sensitivity in zip(self.regions, sensitivities):
+                region.eta_sensitivity = sensitivity
 
     def _solve_written_design(self):
         """(J, [dJ/d eps per design cell of each region]) of the densities the regions wrote: every physics solved
@@ -222,15 +252,16 @@ class _DesignProblem:
         self.iteration += 1
         self.record(objective)
 
-    def record(self, objective):
-        """History point of every region and one snapshot labelled 'iteration k: J = ...' (+ ' W/m' unless em_eme)."""
+    def record(self, objective, detail=''):
+        """History point of every region and one snapshot labelled 'iteration k: J = ...' (+ ' W/m' unless em_eme);
+        detail goes into the log line."""
         for region in self.regions:
             region.record(self.iteration, objective)
         iteration_record(self.iteration_stream, self.iteration, objective)
         self.recorder.record(label=f'iteration {self.iteration}: J = {objective:.6g}{self.unit_text}')
         self.snapshot_current = not self.recorder.full
         self.emit(LogEvent('info', f'optimization iteration {self.iteration}: J = {objective:.6g}{self.unit_text}'
-                                   f'{self.scenario_text()} ({self.n_evaluations} evaluations)'))
+                                   f'{self.scenario_text()}{detail} ({self.n_evaluations} evaluations)'))
 
     def _progress(self, message):
         self.emit(_count_progress(self.runner, min(self.iteration / self.max_iterations, 1.0), self.iteration,
@@ -253,10 +284,152 @@ def _design_solvers(runner):
     return dict(runner.physics)
 
 
+class _LengthScalePhase:
+    """The minimum width / gap part of a run, on every design region: `optimise` continues the design under the
+    length-scale constraints (core.length_scale) with MMA, `finish` measures it and, where it fails, replaces it by its
+    cleaned 0 / 1 version and solves that again; `summary` is the 'length_scale' entry of the run summary."""
+
+    def __init__(self, session, problem, values, emit):
+        self.problem, self.emit = problem, emit
+        self.width, self.gap = values['minimum_width'], values['minimum_gap']
+        self.max_iterations = values['length_scale_iterations']
+        self.tolerance = values['tolerance']
+        self.clean_up = values['length_scale_cleanup']
+        domain_spec = session.spec.domain
+        if domain_spec.size_y is None or domain_spec.coordinates != 'cartesian':
+            raise ValueError('minimum_width / minimum_gap need a 2D or 3D model in cartesian coordinates')
+        self.constraints = []
+        for region in problem.regions:
+            if region.map.layout is None:
+                raise ValueError("minimum_width / minimum_gap need a planar design: set the design_region's "
+                                 "extrude_axis to 'z' (one density per column) in a 3D model")
+            if region.map.projection_beta == 0.0:
+                raise ValueError('minimum_width / minimum_gap need projection_beta > 0 on every design region')
+            self._check_resolution(region.map.layout)
+            self.constraints.append(LengthScaleConstraint(region.map.layout, self.width, self.gap,
+                                                          region.map.projection_eta))
+        for name, solver in problem.solvers.items():
+            if solver.design_regions:
+                faces, extent = unfold_faces(session.spec, name), session.domain_of(name).physical_extent()
+                planes = tuple(tuple(float(extent[2 * axis + side]) if f'{letter}_{end}' in faces else None
+                                     for side, end in enumerate(('lo', 'hi'))) for axis, letter in enumerate('xy'))
+                for region in solver.design_regions:
+                    region.mirrors = planes
+        self.stream = IterationStream(
+            'study/length_scale', ', '.join(problem.solvers), 'enforcing the minimum width and gap',
+            'method of moving asymptotes', 'largest length-scale constraint (0 or less: satisfied)', log_y=False)
+        self.summary = {'required_width': self.width, 'required_gap': self.gap}
+
+    def _check_resolution(self, layout):
+        shortest = min(length for length in (self.width, self.gap) if length > 0.0)
+        x_widths, y_widths = layout.widths
+        cells = shortest / max(float(x_widths.max()), float(y_widths.max()))
+        if cells < 1.0:
+            raise ValueError(f'the shortest requested length ({shortest:g} m) is {cells:.2g} cells of a design region: '
+                             'the mesh cannot resolve it; refine the mesh there')
+        if cells < _LENGTH_CELLS_ADVISED:
+            self.emit(LogEvent('warning', f'the shortest requested length ({shortest:g} m) is only {cells:.2g} design '
+                                          'cells: lengths are checked to within one cell, so use at least '
+                                          f'{_LENGTH_CELLS_ADVISED} cells'))
+
+    def _evaluate(self, densities):
+        """(constraint values, their gradients (m, n)) of every region at the full density vector."""
+        values, rows = [], []
+        for (region, part), constraint in zip(self.problem.region_slices(), self.constraints):
+            region_values, gradients = constraint.evaluate(region.map, densities[part])
+            block = np.zeros((region_values.size, densities.size))
+            block[:, part] = gradients
+            values.append(region_values)
+            rows.append(block)
+        return np.concatenate(values), np.concatenate(rows)
+
+    def optimise(self, densities):
+        """The best densities of up to max_iterations MMA steps from `densities`: the feasible design of the highest J,
+        else the one that violates least."""
+        problem, history = self.problem, []
+        steps = MovingAsymptotes(np.zeros(problem.n_cells), np.ones(problem.n_cells), move=_LENGTH_MOVE)
+        densities = np.clip(densities, 0.0, 1.0)
+        best_rank = best = None
+        previous, quiet = math.nan, 0
+        for step in range(self.max_iterations + 1):
+            objective, gradient = problem.evaluate(densities)
+            values, gradients = self._evaluate(densities)
+            violation = float(values.max())
+            history.append(violation)
+            if step:
+                problem.iteration += 1
+                problem.record(objective, f', length-scale constraint {violation:.3g}')
+            iteration_record(self.stream, step, violation)
+            feasible = violation <= _LENGTH_FEASIBLE
+            rank = (0, -objective) if feasible else (1, violation)
+            if best is None or rank < best_rank:
+                best_rank, best = rank, densities.copy()
+            change = abs(objective - previous) * problem.scale   # NaN at the first point: not quiet
+            previous = objective
+            quiet = quiet + 1 if feasible and change <= self.tolerance else 0
+            if quiet >= _LENGTH_QUIET_ITERATIONS or step == self.max_iterations:
+                break
+            densities = steps.step(densities, -problem.scale * gradient, values, gradients)
+        reached = float(self._evaluate(best)[0].max())
+        self.summary.update(iterations=len(history) - 1, constraint_initial=history[0], constraint_final=reached)
+        satisfied = reached <= _LENGTH_FEASIBLE
+        self.emit(LogEvent('info' if satisfied else 'warning',
+                           f'minimum width / gap: constraint {history[0]:.3g} -> {reached:.3g} in {len(history) - 1} '
+                           'iteration(s)' + ('' if satisfied else ' (not satisfied: raise length_scale_iterations or '
+                                                                 'the filter radius; the check below decides)')))
+        return best
+
+    def finish(self, densities):
+        """(densities, J) of the finished design the solvers end on: `densities` when every region passes the
+        measurement (or clean-up is off), else the cleaned 0 / 1 designs of all regions."""
+        problem = self.problem
+        objective, _ = problem.evaluate(densities)
+        checks = self._measure()
+        passed = all(check['passed'] for check in checks)
+        self.summary.update(passed_before_cleanup=passed, objective_before_cleanup=objective, cleaned=False)
+        if not passed and self.clean_up:
+            binary = np.concatenate([region.cleaned_densities(self.width, self.gap) for region in problem.regions])
+            nominal_before = problem.scenario_objectives['nominal']
+            densities, objective = binary, problem.evaluate_finished(binary)
+            checks = self._measure()
+            passed = all(check['passed'] for check in checks)
+            self.summary.update(cleaned=True, nominal_before_cleanup=nominal_before)
+            self.emit(LogEvent('info', f'clean-up of the finished design: nominal J {nominal_before:.6g} -> '
+                                       f'{objective:.6g}{problem.unit_text}'))
+        self.summary.update(
+            objective_after_cleanup=objective, passed=passed,
+            minimum_width=min(check['minimum_width'] for check in checks),
+            minimum_gap=min(check['minimum_gap'] for check in checks),
+            resolution=max(check['resolution'] for check in checks),
+            n_violations=sum(check['n_violations'] for check in checks),
+            grayness=max(float(np.mean(4.0 * density * (1.0 - density)))
+                         for density in (region.physical_density() for region in problem.regions)))
+        text = (f"measured minimum width {self.summary['minimum_width']:.4g} m (wanted {self.width:.4g}), gap "
+                f"{self.summary['minimum_gap']:.4g} m (wanted {self.gap:.4g}), known to within "
+                f"{self.summary['resolution']:.3g} m; grayness {self.summary['grayness']:.3g} (0: the solved material "
+                'is the drawn shape)')
+        if passed:
+            self.emit(LogEvent('info', f'finished design passes the length check: {text}'))
+        else:
+            kind, x, y, length = min((spot for check in checks for spot in check['violations']),
+                                     key=lambda spot: spot[3])
+            self.emit(LogEvent('warning', f"finished design FAILS the length check at {self.summary['n_violations']} "
+                                          f'place(s): {text}; shortest: {kind} {length:.4g} m at ({x:.6g}, {y:.6g}) m '
+                                          '(design_region result: length_violations)'))
+        return densities, objective
+
+    def _measure(self):
+        """measure_lengths of every region's current design, kept as its length_check."""
+        for region in self.problem.regions:
+            region.length_check = region.measure_lengths(self.width, self.gap)
+        return [region.length_check for region in self.problem.regions]
+
+
 def _run_optimization(session, values, emit, control, service):
     """Solve the initial design, then per continuation stage (projection beta raised toward the design_region values)
     L-BFGS-B over every design density (bounds [0, 1]) maximising J with one snapshot and history point per accepted
-    iteration; the solvers end on the returned design."""
+    iteration; with a minimum width / gap then the constrained phase, check and clean-up (_LengthScalePhase). The
+    solvers end on the returned design."""
     import scipy.optimize
     runner = session.runner
     solvers = _design_solvers(runner)
@@ -267,16 +440,22 @@ def _run_optimization(session, values, emit, control, service):
     max_iterations = values['max_iterations']
     stages = values['continuation_stages']
     stage_emit = _StageProgress(emit, ['Optimization']).stage_emit('Optimization')
-    problem = _DesignProblem(session, solvers, max_iterations * stages, recorder, live, stage_emit, control, service,
+    limits_length = values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0
+    planned_iterations = max_iterations * stages + (values['length_scale_iterations'] if limits_length else 0)
+    problem = _DesignProblem(session, solvers, planned_iterations, recorder, live, stage_emit, control, service,
                              robust=values['robust'], eta_shift=values['robust_eta_shift'],
                              robust_sharpness=values['robust_sharpness'])
+    lengths = _LengthScalePhase(session, problem, values, emit) if limits_length else None
     final_betas = [region.map.projection_beta for region in problem.regions]
     stage_text = f' in each of {stages} beta-continuation stages' if stages > 1 else ''
     robust_text = (f"; robust '{problem.robust}' over projection_eta -/+ {problem.eta_shift:g} (3 solves per "
                    'evaluation)' if problem.robust != 'none' else '')
+    length_text = (f"; then up to {values['length_scale_iterations']} MMA iterations for minimum width "
+                   f"{values['minimum_width']:g} m, gap {values['minimum_gap']:g} m" if limits_length else '')
     emit(LogEvent('info', f'Optimization study: {problem.n_cells} design cells in {len(problem.regions)} design '
-                          f'region(s), L-BFGS-B up to {max_iterations} iterations{stage_text}{robust_text}; physics '
-                          f"{', '.join(solvers)}"))
+                          f'region(s), L-BFGS-B up to {max_iterations} iterations{stage_text}{robust_text}'
+                          f"{length_text}; "
+                          f"physics {', '.join(solvers)}"))
     status, stage_messages = 'completed', []
     initial_objective = final_objective = float('nan')
     try:
@@ -313,6 +492,8 @@ def _run_optimization(session, values, emit, control, service):
         emit(LogEvent('info', f'L-BFGS-B stopped after {problem.iteration} iteration(s), {problem.n_evaluations} '
                               f"evaluations: {'; '.join(stage_messages)}; J {initial_objective:.6g} -> "
                               f'{final_objective:.6g}{problem.unit_text}'))
+        if lengths is not None:
+            densities, final_objective = lengths.finish(lengths.optimise(densities))
     except Cancelled:
         status = 'cancelled'
         if problem.last is not None:
@@ -322,13 +503,14 @@ def _run_optimization(session, values, emit, control, service):
         recorder.record(final=True, label=f'final: J = {problem.last[1]:.6g}{problem.unit_text}')
     live.update(final=True)
     _log_solve_summaries(solvers, emit, ' (last evaluation)')
+    length_summary = {} if lengths is None else {'length_scale': lengths.summary}
     return {'status': status, 'ticks': problem.iteration, 'tick_unit': 'iteration', 't_end': runner.t,
             'optimization': {'iterations': problem.iteration, 'evaluations': problem.n_evaluations,
                              'design_cells': problem.n_cells, 'objective_initial': initial_objective,
                              'objective_final': final_objective, 'continuation_stages': stages,
                              'robust': problem.robust, 'scenario_objectives': dict(problem.scenario_objectives),
                              'eta_sensitivities': [region.eta_sensitivity for region in problem.regions],
-                             'message': message}}
+                             'message': message, **length_summary}}
 
 
 def _validate_optimization(vctx, values):
@@ -351,6 +533,35 @@ def _validate_optimization(vctx, values):
                                                 'projection_beta > 0 (the stages only scale it)'))
     if values['robust'] != 'none':
         issues += _robust_issues(vctx, values)
+    if values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0:
+        issues += _length_issues(vctx, values)
+    return issues
+
+
+def _length_issues(vctx, values):
+    """Errors of a minimum width / gap that no design_region setting can carry: a 1D or curvilinear model, no
+    projection, a filter radius of at most half a requested length, a free 3D design."""
+    issues, domain = [], vctx.spec.domain
+    if domain.size_y is None or domain.coordinates != 'cartesian':
+        issues.append(Issue('error', ('study',), 'minimum_width / minimum_gap need a 2D or 3D model in cartesian '
+                                                 'coordinates'))
+    longest = max(values['minimum_width'], values['minimum_gap'])
+    for physics in vctx.spec.physics:
+        for feature in physics.features:
+            if not (feature.enabled and feature.type == _DESIGN_FEATURE):
+                continue
+            path = feature_path(physics, feature)
+            if _plain_number(feature.params.get('projection_beta', 0.0)) == 0.0:
+                issues.append(Issue('error', path, 'minimum_width / minimum_gap (study) need projection_beta > 0: '
+                                                   'without a projection the design has no edges to measure'))
+            radius = _plain_number(feature.params.get('filter_radius', 0.0))
+            if radius is not None and 2.0 * radius <= longest:
+                issues.append(Issue('error', path, f'a filter_radius of {radius:g} m cannot carry the minimum length '
+                                                   f'{longest:g} m of the study: use about the length itself (it must '
+                                                   'be above half of it)'))
+            if domain.size_z is not None and feature.params.get('extrude_axis', 'none') == 'none':
+                issues.append(Issue('error', path, "minimum_width / minimum_gap (study) need extrude_axis 'z' in a 3D "
+                                                   'model: lengths are defined on the mask of a planar design'))
     return issues
 
 
@@ -440,6 +651,34 @@ _OPTIMIZATION_PARAMS = (
                'of the worst. Larger: closer to the true minimum but a less smooth objective; typical 10-50.',
           tip='How strictly the worst version counts: larger follows the worst one more closely, smaller averages '
               'more.'),
+    Param('minimum_width', 'float', 0.0, label='Minimum width', unit='m', min=0.0,
+          help='Shortest width of solid (density 1) the finished design may have; 0 = no limit. With this or '
+               'minimum_gap > 0 the L-BFGS-B stages are followed by up to length_scale_iterations iterations of the '
+               'method of moving asymptotes at the final projection_beta under geometric length-scale constraints '
+               '(Zhou, Lazarov, Wang, Sigmund 2015: solid ridges of the filtered density above, void valleys below the '
+               'threshold that belongs to the length), then a measurement of the thresholded design (distance '
+               'transform, independent of the constraint, known to within one design cell) and, if it fails, the '
+               'clean-up. Needs projection_beta > 0 (typical 16-64) and filter_radius > half the length (typical: the '
+               'length itself), several cells per length, a cartesian 2D model or a 3D design with extrude_axis z.',
+          tip='Smallest line width your fabrication can make. The finished design is measured against it, and thin '
+              'parts are widened or removed. 0 sets no limit.'),
+    Param('minimum_gap', 'float', 0.0, label='Minimum gap', unit='m', min=0.0,
+          help='Shortest width of void (density 0) between solid parts, the fixed structure around the design region '
+               'included; 0 = no limit. As minimum_width.',
+          tip='Smallest gap or hole your fabrication can make. Narrower gaps are widened or filled. 0 sets no limit.'),
+    Param('length_scale_iterations', 'int', 40, label='Width / gap iterations', min=1, max=10000,
+          help='Limit of the constrained iterations of minimum_width / minimum_gap (one evaluation each; unused '
+               'without them). They stop earlier once the constraints hold and J changes by less than the tolerance '
+               'for three iterations. Typical 20-100.',
+          tip='Largest number of extra design updates that enforce the minimum width and gap. Each costs one '
+              'evaluation. Unused when both are 0.'),
+    Param('length_scale_cleanup', 'bool', True, label='Clean up the finished design',
+          help='When the finished design fails the minimum_width / minimum_gap measurement: replace it by a 0 / 1 '
+               'design per cell with too thin solid and too narrow gaps removed (morphological opening of solid and '
+               'void, widening of the necks left), measure it again and solve it once more; J before and after are in '
+               'the summary. False keeps the design and only reports the violations.',
+          tip='Removes or widens whatever is still too thin or too narrow at the end, then solves the corrected design '
+              'again. Off: such places are only reported.'),
     LIVE_UPDATE_PARAM,
 )
 _DESCRIPTION = (
@@ -465,7 +704,14 @@ _DESCRIPTION = (
     'nominal one) and J is their mean or smooth minimum; summary optimization also gives robust, '
     'scenario_objectives {eroded, dilated, nominal} (or {nominal}) of the last evaluation and eta_sensitivities '
     '(dJ/d projection_eta of each design region at the nominal design, region order; also the design_region result '
-    'extra eta_sensitivity). The gradient is exact for '
+    'extra eta_sensitivity). minimum_width / minimum_gap > 0 add a constrained phase, a measurement of the finished '
+    'design and its clean-up; summary optimization then gives length_scale {required_width, required_gap, iterations, '
+    'constraint_initial, constraint_final (0 or less: satisfied), passed_before_cleanup, objective_before_cleanup, '
+    'cleaned, nominal_before_cleanup (cleaned only), objective_after_cleanup, passed, minimum_width, minimum_gap (inf: '
+    'nothing below 3 x the longest requested length), resolution (one cell: a length passes from the requested one '
+    'minus this), n_violations, grayness}; objective_final is J of the design the solvers hold (cleaned: the nominal J '
+    'of the 0 / 1 design) and the design_region results list the violations. export_layout(design=...) writes the '
+    'finished design to GDSII / DXF / SVG. The gradient is exact for '
     'the discrete model except on source, port and objective lines (keep design regions off them); sigma_e, poles '
     'and mu_r of design cells are not optimised. em_fdfd_nonlinear: design_region writes eps_r, eps_xx, eps_yy; '
     'objectives of its channels; the adjoint is one transposed solve per channel in reverse order (undepleted) or the '
@@ -482,14 +728,24 @@ _DESCRIPTION = (
 def _time_counts(values):
     """Run-time estimate counts (StudyType.time_counts): the iteration limit over every stage and the evaluation limit
     (the initial design + maxfun per stage; each a forward and an adjoint solve, line-search trials included) and the
-    scenarios (designs solved) per evaluation: 3 in a robust run."""
+    scenarios (designs solved) per evaluation: 3 in a robust run. A minimum width / gap adds its iterations and the
+    solves of the best and the cleaned design."""
     iterations, stages = int(values['max_iterations']), int(values['continuation_stages'])
-    return {'iterations': iterations * stages, 'evaluations': 1 + stages * _EVALUATIONS_PER_ITERATION * iterations,
+    limited = values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0
+    extra = int(values['length_scale_iterations']) + 2 if limited else 0
+    return {'iterations': iterations * stages + extra,
+            'evaluations': 1 + stages * _EVALUATIONS_PER_ITERATION * iterations + extra,
             'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']])}
+
+
+def _length_scale_selftests():
+    from .selftests_length_scale import LENGTH_SCALE_SELFTEST_CASES
+    return LENGTH_SCALE_SELFTEST_CASES
 
 
 def register(registry):
     """Register the 'optimization' StudyType (no background study)."""
+    registry.register_selftests(_length_scale_selftests)
     registry.register_study(StudyType(
         STUDY_NAME, 'Optimization',
         summary='Changes the material of the design regions cell by cell to maximise the optimisation objectives of a '

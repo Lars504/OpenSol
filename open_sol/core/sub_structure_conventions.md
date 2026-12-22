@@ -576,6 +576,22 @@ A new accepted sync joins this list.
 - `ElementDesignRegion` / `DesignMap.from_points` are the unstructured twins (per-element MaterialGrid, em_fdfd_3d on
   tetrahedra): the filter pairs come from `point_filter_entries` (scipy cKDTree, ~24 B per pair), the box is one
   element index range and `overlaps` only compares element regions (TypeError against a grid region).
+- Densities versus cells: a region has `n_variables` densities (what an optimizer changes) and `n_cells` material
+  values; they differ for `DesignMap.extruded` (one density per column along z on any 3D mesh: a tensor grid passes its
+  own edges, an unstructured one `column_edges`). Size density vectors by n_variables, dJ/d value arrays by n_cells;
+  the map's chain rule sums over the columns, so a new 3D adjoint (e.g. FDTD) only delivers dJ/d value per cell.
+- A planar map (2D, extruded) carries `map.layout` (`design_layout.DesignLayout`: plane cells, filter, images); None =
+  free 3D densities, which have no lengths, outline or export. `map.layout_density(density)` = (values, threshold) is
+  the only definition of the drawn shape: check, clean-up, result entry `layout` and fab export all read it.
+- Length scales (`length_scale`; equations in its header): `LengthScaleConstraint.evaluate(map, density)` gives values
+  (<= 0 satisfied) and exact gradients at the map's present beta / eta; `measure_lengths` / `cleaned_design` never look
+  at the constraint. The constraint alone guarantees nothing; the check does, within its `resolution` (one design cell:
+  a length passes from the requested one minus a cell). `region.mirrors` (the study sets it) makes half a gap at a
+  mirror plane count twice.
+- A cleaned design is `DesignMap.set_binary`: those very densities bypass filter and projection (compared by value),
+  so their density gradient has no meaning and `eta_gradient` is NaN; every other density vector maps as before.
+- `mma.MovingAsymptotes`: scale objective and constraints to O(1) (elastic cost 1000); gradients come from the
+  caller, so it takes shape parameters as well as densities.
 - `fv_adjoint.coefficient_gradients` differentiates the face conductances through `face_lower_shares` (dg/dc_l = g
   s_l / c_l): every new c-dependent operator term (a diagonal in c, a new face formula, the azimuthal diagonal, 3D
   faces) needs its partial there, or the owner refuses the adjoint for it (`_design_refusal`, `_require_design_window`).
