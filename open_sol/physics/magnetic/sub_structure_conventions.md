@@ -416,8 +416,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   pattern's free block), every free-set solve goes through `_solve` (P^T rows, P y back) — Newton, `_saddle`, so
   circuit_solve too; never `self._factor.solve` directly. Free-set vectors stay full size (x_free = P y keeps the
   ties), so the convergence test, line-search slope (y . P^T r) and energy identity (h_free . r_free = 0) hold
-  unchanged. No scalar potential / cuts / multiplier here: the ties keep the operator SPD. Refused at the build: a
-  driven conductor beside any cut (`_bind_conductors`), a conductor owning a face on a cut, a non-self-image external
+  unchanged. No scalar potential / cuts here: the ties keep the operator SPD. Refused at the build: a driven
+  conductor that crosses the window beside any cut (`_bind_conductors`; a closed ring off the cuts may be driven), a
+  conductor owning a face on a cut, a non-self-image external
   field (per condition), face conditions / mirror planes on a cut, a rotation with a mirror plane or another
   condition. The builtin Kuhn meshes pair under translations and the lower-corner quarter turn about z, but are not
   mirror symmetric: a half turn on a face needs a mirrored mesh (the self-test builds one).
@@ -1839,8 +1840,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   element means of the Whitney field ((grad L_b - grad L_a) / 4).
 - Periodic / sector conditions: bullet in "Periodic / sector conditions" (free-set reduction: `_reduced` / `_solve`).
 - Scope: linear diagonal mu or isotropic saturation (bullet "Saturation" of the 2D type), straight elements (curved raises), no PML shell use (window elements only; a hole in
-  the window boundary raises), no closed conductor rings (a ring's net current needs a thick cut / the air's first
-  cohomology; a conductor feature with no window-side patch raises).
+  the window boundary raises).
 - No gauge: rho_air in every non-conducting element makes (c0 / dt) M + curl^T rho curl SPD, and the gradient part of
   h is fixed by the discrete div(mu H) the steps conserve (0 from rest). A constant applied field therefore relaxes to
   the exact uniform interpolant with uniform mu (the self-test's 'uniform' run relies on it).
@@ -1855,7 +1855,23 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   mirror plane (natural; an edge also on a held face is held). Every fully held face off the conductor patches must
   close under each profile separately (CLOSURE_TOLERANCE): a PMC face needs the applied field normal to it (overridable
   for the applied field: a net current through those faces; never for a conductor's profile).
-- Transport currents need no multiplier, unlike 2D: a conductor crosses the window, so every boundary loop around it
+- Closed rings (`TransportConductor3D.ring`: a conductor feature that meets no outer face at the default,
+  `_bind_ring`): the air is solved for H too, so a ring carries its free induced net current without any feature, cut
+  or multiplier; a feature only adds the drive. Section = the signed rim edges C of an integer chain of element faces
+  across the ring (`ring_sections3d.ring_section`: spanning tree of the element graph, one relation per interior edge,
+  exact integer elimination; the number of free unknowns = loops, exactly 1 wanted), I = C . h exactly. Drive 'voltage'
+  (rings only, `H3_CONDUCTOR_DRIVES`; the 2D CONDUCTOR_DRIVES stays without it): the load V C in the history term, no
+  solve. 'current' / 'circuit': C h = I in `_saddle` (`_sections`, `_ring_responses` Z = K_ff^-1 C_f per revision), V
+  the multiplier; nonlinear steps are lifted onto the current before the line search, whose descent uses r - V C (the
+  part along C is not free). The reported V is S^-T Z r (`_ring_voltages`), not a fit of r on the rim: the Newton
+  remainder of the stiff air edges there would show. V I goes into `_HStep3.held_power`. circuit_solve's layout has the
+  ring rows between dofs and held edges, [a; b; d]; K[held, :] is built only for circuit conductors that cross the
+  window (`_circuit_moves_held`). Factors: `joined` (even plane, lengthwise all round: currents) and `series` (odd
+  planes the ring runs across: half / quarter rings, section = an end patch, voltages), `reached` = both kinds. A plain
+  insulation face as end adds no image. Sense: right-handed about `axis` (`_ring_sense`). The default faces do not hold
+  the ring's own field. The definition decides "may be a ring" by bounding boxes (`definition_h3d.ring_conductors`,
+  also read by periodic.py and infinite_elements.py), the build by the mesh.
+- Transport currents through the window need no multiplier, unlike 2D: every boundary loop around the conductor
   is made of held edges and the held line-field profile (circling each patch rim exactly -+1, checked) fixes the net
   current; a 2D-style constraint row on its cross-section would have no free edge (a singular Schur complement), and
   holding the side faces at a closed profile while constraining the conductor would force the return current into
@@ -1868,16 +1884,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   separate transport term). The profile and all checks are per unit drawn current (prescribed = amplitude / joined).
 - External circuit (drive 'circuit', the 2D type's bullet "External circuit" mirrored; `_advance`, `_attempt` /
   `_newton`, `_coupled_step`, `_discard`, `_accept` returning the flipped switches follow h_formulation: keep them in
-  step). With no multiplier the circuit current enters only through the held values (h_held = I / joined p_c + the
-  rest), so circuit_solve is x = [dh; nu] for rhs [a; d]: dh_held = d, dh_free = K_ff^-1 (a_f - K_fh d), nu = a_held -
-  K[held, :] dh (`_saddle`); port column [0; p_c / joined], voltage_scale -joined, no series / offset, so the port
-  voltage is exactly `_voltage` (p_c . R_held) and the circuit's V I the field's held-edge input. K_fh comes from the
-  tangent's held rows (`_held_coupling` = CSR K[held, :] of the same pattern data, symmetric; built in `_operator` only
-  with circuit ports, kept in `_linear_key` for a linear model, whose revision keys the circuit's response cache:
-  `operator_changed(('h', revision))` via `_noticed_revision`, `_build` forgets all). Any new tangent term must go
-  through the pattern data both `reduced` and `_coupling` read, else Z and the field step disagree. A circuit-driven
-  conductor counts as driven (`TransportConductor3D.driven`: profile, set-face and mirror-row refusals, validation
-  `_driven`); its amplitude stays 0 (no drive waveform for cycle_loss).
+  step). With no multiplier the current of a crossing conductor enters only through the held values (h_held = I /
+  joined p_c + the rest), so circuit_solve (rings: their bullet) is x = [dh; nu] for rhs [a; d]: dh_held = d, dh_free
+  = K_ff^-1 (a_f - K_fh d), nu = a_held - K[held, :] dh (`_saddle`); port column [0; p_c / joined], voltage_scale
+  -joined, no series / offset, so the port voltage is exactly `_voltage` (p_c . R_held) and the circuit's V I the
+  field's held-edge input. K_fh comes from the tangent's held rows (`_held_coupling` = CSR K[held, :] of the same
+  pattern data, symmetric; built in `_operator` only with circuit ports, kept in `_linear_key` for a linear model,
+  whose revision keys the circuit's response cache: `operator_changed(('h', revision))` via `_noticed_revision`,
+  `_build` forgets all). Any new tangent term must go through the pattern data both `reduced` and `_coupling` read,
+  else Z and the field step disagree. A circuit-driven conductor counts as driven (`TransportConductor3D.driven`:
+  profile, set-face and mirror-row refusals, validation `_driven`); its amplitude stays 0 (no drive waveform for
+  cycle_loss).
 - Mirror planes as 2D (`set_mirror_faces`, signs of J; symmetry must lie on +1 faces), J polar like the 3D A types
   (external_field parity: `check_external_field(..., 'vector_3d')`). Reached faces are those where a region's element
   owns an outer face (`_reached`; a line or point contact does not join). Images of a conductor reflect both patch
@@ -1905,8 +1922,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `lift_factor` and the energy terms (`_HStep3.lift / .layer`, `_lift_stored`) are the 2D ones. Element fields and
   `_element_current` (the moment) read 0 on `_hidden`. Refused (build, both orders where it applies): anything but air
   in or beyond the layer (mu 1, sigma 0, no superconductor / saturable / bh_curve; mu, sigma and saturation overridable:
-  computed as air), any conductor feature (3D
-  conductors cross the window the layer closes), probes in or beyond it, periodic conditions. DC limit = the P1
+  computed as air), a conductor feature in the layer or crossing the window (which the layer closes; rings inside are
+  fine), probes in or beyond it, periodic conditions. DC limit = the P1
   reduced scalar potential of magnetostatics_3d with the same layer (the self-test's reference).
 
 ## Curie law (`curie.py`, coupling heat_magnetic_curie in coupling/definitions_curie)
@@ -2121,7 +2138,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`magnetic_h3d_infinite_elements`): the mu 10 block of `magnetic_ac_3d_infinite_elements` in a constant B_x inside
   the cartesian layer, 4 backward-Euler steps of rho_air dt / (mu0 h^2) ~ 1e7, B_abs probes against magnetostatics_3d
   'linear' with the same mesh and layer (the DC limit: equal up to relaxation and round-off), the truncated window
-  >= 2x worse, the energy balance.
+  >= 2x worse, the energy balance. A seventh, scripted (`magnetic_h3d_closed_ring`, `_ring_model`, 450 tetrahedra): a
+  3 x 3 cube ring with near-ideal corner cubes, so R = 4 / (sigma h) is exact on any mesh; end states per drive
+  (voltage, circuit, current with superconducting legs, half ring on an odd plane), the voltage / current duality over
+  a transient, the refusals of a block, a two-hole plate and a voltage on a crossing bar.
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in

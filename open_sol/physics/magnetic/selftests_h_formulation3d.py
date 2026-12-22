@@ -21,6 +21,10 @@ sector against its full model (element B and J, energies); the eddy losses of an
 a permeability changing at constant H.
 Case six, three runs: a permeable block in a constant field inside a cartesian infinite-element layer against
 magnetostatics_3d (P1) with the same layer (the DC limit: B_abs probes, the energy balance) and the truncated window.
+Case seven, scripted on a few hundred tetrahedra: a square ring closed inside the window, whose four poorly conducting
+legs between nearly ideal corner cubes give its resistance in closed form, driven by a voltage, by a current (also as a
+superconductor), by an external circuit and as half a ring on an odd mirror plane; the duality of the two drives over a
+transient; the refusals of bodies that are no single ring.
 Registered by definition_h3d (H3D_SELFTEST_CASES)."""
 import cmath
 import math
@@ -751,6 +755,110 @@ def _check_layer(results_by_name):
     return checks.result(B_abs=values, truncated_errors=errors['truncated'])
 
 
+# ---- closed rings: 3 x 3 cubes without the middle one, one cube thick, inside a window of 5 x 5 x 3 cubes ----
+_RING_CUBE = 0.01                      # m: h; the ring one cube off every face
+_RING_SIGMA = 1e5                      # S/m of the four legs (the cubes between the corners)
+_RING_CORNER_SIGMA = 1e9               # S/m of the corner cubes: equipotential leg ends, J uniform in the legs
+_RING_RESISTANCE = 4.0 / (_RING_SIGMA * _RING_CUBE)   # Ohm: four legs h / (sigma h^2)
+_RING_VOLTAGE = 100.0 * _RING_RESISTANCE               # V: 100 A
+_RING_INDEX, _RING_CRITICAL = 5.0, 1e6  # superconducting legs: E = E_c (J / J_c)^n, J_c h^2 = 100 A,
+_RING_CRITICAL_FIELD = _RING_CRITICAL / _RING_SIGMA    # V/m: the resistance of the normal legs at J_c
+_RING_SC_CURRENT = 80.0                # A
+_RING_SLOW, _RING_STEPS = 1.0, 4       # s, backward-Euler steps: L / R ~ 5 us, the corners' eddy currents ~ 10 ms
+_RING_FAST, _RING_FAST_STEPS = 5e-6, 3   # s ~ L / R: the transient of the duality check
+_RING_TOLERANCE = 1e-3                 # the corners' resistance (~1e-4) and the air's parallel path (~1e-5)
+_RING_DUAL = 1e-6                      # two solves of one discrete problem
+_RING_MOMENT = 0.2                     # the moment against I (2 h)^2 (the sense of the current; the corners' paths)
+
+
+def _ring_model(step, plan='ring', half=False, superconducting=False, netlist=None, **drive):
+    """MagneticHTransientFEMPhysics3D (backward Euler, built) of a window of Kuhn cubes with one conductor feature
+    'ring' (add_conductor keywords `drive`) in its middle layer: plan 'ring', 'block' (the middle filled), 'plate' (5 x
+    3 cubes with two holes) or 'bar' (one cube column across the window). half: cut at the middle of the ring by an odd
+    mirror plane on x_hi; superconducting: its legs; netlist: an external circuit."""
+    from ...core.circuit import FieldCircuit
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import structured_box_mesh
+    from .h_formulation3d import MagneticHTransientFEMPhysics3D
+    from .selftests_periodic_symmetry import _assign
+    x_edges = np.array([0.0, 1.0, 2.0, 2.5]) if half else np.arange(8.0 if plan == 'plate' else 6.0)
+    mesh = structured_box_mesh(_RING_CUBE * x_edges, _RING_CUBE * np.arange(6.0), _RING_CUBE * np.arange(4.0))
+    i, j, k = np.floor(mesh.centroids() / _RING_CUBE).astype(np.int64).T
+    body = (k == 1) & (j >= 1) & (j <= 3) & (i >= 1) & (i <= (5 if plan == 'plate' else 3))
+    if plan == 'bar':
+        body = (i == 2) & (j == 2)
+    elif plan != 'block':
+        body &= ~((j == 2) & (i % 2 == 0))
+    corner = body & (i % 2 == 1) & (j % 2 == 1)
+    legs = body & ~corner
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    physics = MagneticHTransientFEMPhysics3D(domain, step)
+    sigma = np.where(corner, _RING_CORNER_SIGMA, np.where(legs & (not superconducting), _RING_SIGMA, 0.0))
+    _assign(domain, {f'sigma_dc_{axis}': sigma.astype(np.float32) for axis in ('xx', 'yy', 'zz')})
+    if superconducting:
+        physics.add_superconductor('legs', legs, _RING_CRITICAL, _RING_INDEX, _RING_CRITICAL_FIELD)
+    if half:
+        physics.set_mirror_faces({'x_hi': -1})
+    physics.add_conductor('ring', body, **{'waveform': 'constant', **drive})
+    if netlist is not None:
+        physics.circuit = FieldCircuit(netlist, 'ring_supply')
+    physics.finalize()
+    return physics
+
+
+def _ring_run(physics, step, steps) -> tuple:
+    """(currents, voltages) of the 'ring' feature after each step."""
+    series = []
+    for index in range(steps):
+        physics.step(index * step, step)
+        scalars = physics.scalars()
+        series.append((scalars['ring_current'], scalars['ring_voltage']))
+    return tuple(np.array(values) for values in zip(*series))
+
+
+def _check_rings(results_by_name):
+    """End states V = I R (or 4 h E_c (I / I_c)^n) per drive, the sense of the current, the duality of the voltage and
+    current drives over a transient (V, element J, energy balance), the refusals."""
+    from .selftests_periodic_symmetry import _raises
+    from .waveforms import Waveform
+    checks = SubChecks()
+    current = _RING_VOLTAGE / _RING_RESISTANCE
+    sc_voltage = (4.0 * _RING_CUBE * _RING_CRITICAL_FIELD
+                  * (_RING_SC_CURRENT / (_RING_CRITICAL * _RING_CUBE ** 2)) ** _RING_INDEX)
+    runs = {'voltage': (dict(drive='voltage', voltage=_RING_VOLTAGE), current, _RING_VOLTAGE),
+            'half_ring': (dict(half=True, drive='voltage', voltage=_RING_VOLTAGE), current, _RING_VOLTAGE),
+            'circuit': (dict(netlist=f'V1 in 0 DC {_RING_VOLTAGE:g}\nR1 in a {_RING_RESISTANCE:g}\nX1 a 0 ring',
+                             drive='circuit'), 0.5 * current, 0.5 * _RING_VOLTAGE),
+            'superconductor': (dict(superconducting=True, current=_RING_SC_CURRENT), _RING_SC_CURRENT, sc_voltage)}
+    for name, (options, amps, volts) in runs.items():
+        physics = _ring_model(_RING_SLOW, **options)
+        currents, voltages = _ring_run(physics, _RING_SLOW, _RING_STEPS)
+        checks.add_relative(f'{name}_current', currents[-1], amps, _RING_TOLERANCE)
+        checks.add_relative(f'{name}_voltage', voltages[-1], volts, _RING_TOLERANCE)
+        scalars = physics.scalars()
+        checks.add_relative(f'{name}_loss_power', scalars['loss_power'], amps * volts, 2.0 * _RING_TOLERANCE)
+        checks.add_relative(f'{name}_moment', scalars['magnetic_moment_z'], amps * (2.0 * _RING_CUBE) ** 2,
+                            _RING_MOMENT)
+    driven = _ring_model(_RING_FAST, drive='voltage', voltage=_RING_VOLTAGE)
+    currents, voltages = _ring_run(driven, _RING_FAST, _RING_FAST_STEPS)
+    times = _RING_FAST * np.arange(_RING_FAST_STEPS + 1)
+    table = np.concatenate(([0.0], currents))
+    replay = Waveform('expression', function=lambda time: float(np.interp(time, times, table)), text='I(t)')
+    twin = _ring_model(_RING_FAST, current=1.0, waveform=replay)
+    _, returned = _ring_run(twin, _RING_FAST, _RING_FAST_STEPS)
+    checks.add_error('dual_voltage', np.abs(returned - voltages).max() / _RING_VOLTAGE, _RING_DUAL)
+    density = driven._element_current
+    checks.add_error('dual_J_elements', np.abs(twin._element_current - density).max() / np.abs(density).max(),
+                     _RING_DUAL)
+    for name, physics in (('voltage_drive', driven), ('current_drive', twin)):
+        scalars = physics.scalars()
+        checks.add_error(f'{name}_energy_balance', abs(scalars['energy_balance_error']) / scalars['input_energy'],
+                         _BALANCE_TOLERANCE)
+    for plan, fragment in (('block', 'no loop'), ('plate', '2 independent loops'), ('bar', 'around a closed ring')):
+        _raises(checks, f'{plan}_refused', lambda: _ring_model(_RING_SLOW, plan, drive='voltage'), fragment)
+    return checks.result(ring_resistance_ohm=_RING_RESISTANCE, transient_current_A=currents.tolist())
+
+
 H3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h3d_slab_and_uniform_field',
@@ -900,4 +1008,24 @@ H3D_SELFTEST_CASES = (
             f'{_LAYER_BALANCE:g} (the input: the work of the applied field through the interface). error = the '
             'largest error over its tolerance; tolerance 1.'),
         specs=_layer_runs, check=_check_layer),
+    SelfTestCase(
+        name='magnetic_h3d_closed_ring',
+        label='Magnetic fields, H formulation 3D: a closed ring driven by a voltage, a current, a circuit and on a '
+              'mirror plane',
+        description=(
+            'magnetic_fields_h_transient_3d, scripted (CPU): a square ring of 3 x 3 Kuhn cubes of '
+            f'{_RING_CUBE * 1e3:g} mm without the middle one, one cube thick, inside a window of 5 x 5 x 3 cubes (450 '
+            f'tetrahedra); corner cubes of {_RING_CORNER_SIGMA:g} S/m, the four legs of {_RING_SIGMA:g} S/m between '
+            f'them: R = 4 / (sigma h) = {_RING_RESISTANCE:g} Ohm. After {_RING_STEPS} backward-Euler steps of '
+            f'{_RING_SLOW:g} s (L / R ~ 5 us) its conductor feature has V = I R, loss_power = V I (relative '
+            f'{_RING_TOLERANCE:g} and twice that: the corners and the air) with a positive magnetic_moment_z (against '
+            f'I (2 h)^2, {_RING_MOMENT:g}) for: drive voltage {_RING_VOLTAGE:g} V; the same on half the ring ending on '
+            "an odd mirror plane (the full ring's V); drive circuit behind a resistor R (half the voltage); drive "
+            f'current {_RING_SC_CURRENT:g} A with superconducting legs (n = {_RING_INDEX:g}: V = 4 h E_c (I / I_c)^n, '
+            f'the constrained Newton steps). Duality over {_RING_FAST_STEPS} steps of {_RING_FAST:g} s ~ L / R: the '
+            'current of the voltage-driven ring prescribed on a second model returns its voltage and element J '
+            f'(relative {_RING_DUAL:g}), the energy balance of both (sum dt V I = losses + stored energy; '
+            f'{_BALANCE_TOLERANCE:g} of the input). Refused: a filled block (no loop), a plate with two holes (two '
+            'loops), a voltage around a bar that crosses the window.'),
+        specs=lambda: {}, check=_check_rings),
 )

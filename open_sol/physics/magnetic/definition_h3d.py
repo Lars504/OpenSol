@@ -1,14 +1,15 @@
 """Model-layer definition of the 'magnetic_fields_h_transient_3d' physics type (3D H formulation of time-domain
 magnetics on tetrahedra, with model mirror planes, periodic / sector conditions and an infinite-element layer: E-J
-power-law superconductors, normal conductors, transport currents through conductors crossing the window, a uniform
-applied field; settings,
+power-law superconductors, normal conductors, transport currents through conductors crossing the window or closed
+rings, a uniform applied field; settings,
 materials, features, validation, estimates, scalars) and its selftest loader; registered through definition.py. The
 create builds MagneticHTransientFEMPhysics3D (h_formulation3d.py) with the model mirror faces and the periodic
 conditions (periodic.py: h_periodic_feature_type(three_d=True)); conductors take drive 'current' or 'circuit'
-(external_circuit).
+(external_circuit), rings also 'voltage'.
 Imports no cupy at module level."""
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 from ...core import time_estimate as te
 from ...core.circuit import RESPONSE_CACHE_SIZE, response_cache_bytes
@@ -21,6 +22,7 @@ from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_ref
                                          enabled_feature_entities, face_conflicts,
                                          linear_solver_cudss, material_follows_state, mirror_feature_issues,
                                          numpy_calls, plain_number, selected_material_data, validate_points_inside)
+from ...model.geometry import resolve_geometry
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -32,7 +34,7 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANC
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
-from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
+from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, _winding_may_reach
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
 from .definition_curie import IGNORED_CURIE
 from .definition_h import (H_BH_CURVE_HELP, H_OPTIONAL_MATERIAL_SCHEMA, H_SATURATION_HELP, add_h_bh_curves,
@@ -42,7 +44,8 @@ from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, superconductor_
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .infinite_elements import INFINITE_ELEMENTS_H_3D, has_infinite_elements
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY
-from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, h_periodic_feature_type, periodic_mesh_axes
+from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, h_periodic_feature_type, periodic_faces,
+                       periodic_mesh_axes)
 from .renderer import MAGNETIC_H_3D_FIELD_INFOS
 from .superconductor import SUPERCONDUCTOR_FEATURE
 
@@ -53,6 +56,7 @@ _FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor',
 _TIME_SCHEMES = ('backward_euler', 'bdf2')           # = h_formulation3d.H3_TIME_SCHEMES (that module imports cupy)
 _AIR_RESISTIVITY = 1.0                               # Ohm m, = h_formulation.DEFAULT_AIR_RESISTIVITY
 _CONDITIONING_LIMIT = 1e12   # rho_air dt / (mu0 dx_min^2): curl over mass scale of the tangent above which we warn
+_RING_AXES = ('auto', 'x', 'y', 'z')                 # = h_formulation3d.RING_AXES
 _REGION_KEYS = ('loss', 'energy', 'cycle_loss', 'magnetization_x', 'magnetization_y', 'magnetization_z')
 # = h_formulation3d.H3_PROBE_COMPONENTS (the element fields)
 _PROBE_COMPONENTS = ('B_abs', 'B_x', 'B_y', 'B_z', 'H_abs', 'H_x', 'H_y', 'H_z', 'J_abs', 'J_x', 'J_y', 'J_z', 'E_x',
@@ -150,15 +154,51 @@ def _apply_conductor(ctx, solver, feature_spec, values, selection):
     return solver.add_conductor(feature_spec.name, ctx.domain_mask(selection.entities),
                                 0.0 if circuit else values['current'],
                                 'constant' if circuit else waveform_from_values(values, ctx.parameters),
-                                drive=values['drive'])
+                                drive=values['drive'], voltage=values['voltage'], ring_axis=values['ring_axis'])
+
+
+def ring_conductors(vctx, physics_spec) -> frozenset:
+    """Names of the enabled conductor features that cannot cross the window: no selected object reaches (bounding boxes)
+    an outer face at the default or a perfect magnetic conductor face that is no mirror plane, so the build takes them
+    as rings (h_formulation3d._bind_ring: closed inside the window, or cut by odd planes / insulation faces). A
+    selection that cannot be judged counts as crossing. vctx: spec, registry, parameters, shapes."""
+    conductors = [feature for feature in physics_spec.features if feature.enabled and feature.type == 'conductor']
+    if not conductors:
+        return frozenset()
+    kinds = {}   # the last face feature on a face wins
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, _FACE_FEATURES):
+        kinds.update({face: feature.type for face in _OUTER_FACES if face in entities})
+    closed = {*mirror_faces(vctx.spec, physics_spec.name), *periodic_faces(vctx, physics_spec),
+              *(face for face, kind in kinds.items() if kind == 'magnetic_insulation')}
+    crossed = [face for face in _OUTER_FACES if face not in closed]
+    return frozenset(feature.name for feature in conductors
+                     if not any(_winding_may_reach(vctx, feature, face) for face in crossed))
+
+
+def _drawn_rings(context) -> list:
+    """The conductor features of a memory / time estimate that are rings with a prescribed current (drive 'current' or
+    'circuit': one Schur column each)."""
+    if not _enabled(context, 'conductor'):
+        return []
+    shapes = resolve_geometry(context.spec, context.parameters, errors={})
+    rings = ring_conductors(SimpleNamespace(spec=context.spec, registry=context.registry,
+                                            parameters=context.parameters, shapes=shapes), context.physics_spec)
+    return [feature for feature in _enabled(context, 'conductor')
+            if feature.name in rings and feature.params.get('drive', 'current') != 'voltage']
 
 
 def _validate_conductor(vctx, physics_spec, feature_spec, values):
-    """drive 'circuit' needs an external_circuit naming the conductor (validate_circuit_drive); drive 'current' the
-    waveform checks."""
+    """drive 'circuit' needs an external_circuit naming the conductor (validate_circuit_drive); drive 'current' /
+    'voltage' the waveform checks; drive 'voltage' a closed ring (ring_conductors; the build checks its topology)."""
     issues = validate_circuit_drive(vctx, physics_spec, feature_spec, values)
-    if values.get('drive', 'current') == 'current':
+    if values.get('drive', 'current') in ('current', 'voltage'):
         issues = issues + waveform_issues(vctx, physics_spec, feature_spec, values)
+    if values.get('drive') == 'voltage' and feature_spec.name not in ring_conductors(vctx, physics_spec):
+        issues = issues + [Issue('error', feature_path(physics_spec, feature_spec),
+                                 "drive 'voltage' sets the voltage around a closed ring, but the selected objects "
+                                 'reach an outer face the conductor would cross: keep the ring inside the window, or '
+                                 'drive a crossing conductor by its current or by an external circuit with a voltage '
+                                 'source')]
     return issues
 
 
@@ -199,9 +239,11 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
 
 
 def _driven(vctx, physics_spec) -> list:
-    """Names of the enabled conductors whose current may be nonzero (a nonzero amplitude, or drive 'circuit')."""
+    """Names of the enabled conductors that may cross the window (not ring_conductors: their current needs no field held
+    on the outer faces) and whose current may be nonzero (a nonzero amplitude, or drive 'circuit')."""
+    rings = ring_conductors(vctx, physics_spec)
     return [feature.name for feature in physics_spec.features
-            if feature.enabled and feature.type == 'conductor'
+            if feature.enabled and feature.type == 'conductor' and feature.name not in rings
             and (feature.params.get('drive', 'current') == 'circuit'
                  or plain_number(feature.params.get('current', 0.0), vctx.parameters) != 0.0)]
 
@@ -212,7 +254,8 @@ _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfe
 
 def _validate_h3d(vctx, physics_spec, settings_values):
     """Face conflicts; the mirror planes (mirror_plane_issues: own symmetry faces take no other face feature, a warning
-    per plane of another physics no face feature sets); at most one external field; a transport current beside a face
+    per plane of another physics no face feature sets); at most one external field; a transport current through a
+    conductor that crosses the window (rings are free of these rules) beside a face
     feature on a face that is no mirror plane (magnetic_insulation: the build's overridable refusal), or between two
     mirror planes on one axis (errors); scipy; a cusolver_qr node; the host direct size limits; the air-resistivity
     conditioning (warning); the saturation material rules (definition_h.h_saturation_issues, once per model)."""
@@ -341,6 +384,11 @@ _ELEMENT_RESULTS = _N_FIELDS + 7   # host float64 per mesh element: the fields, 
 # per transport conductor, float64 per dof (upper figure: held and rim edges <= dofs): its held profile, the line
 # profile temporaries of one image (projected ends, angles), the full-length check vector, the rim loops
 _CONDUCTOR_DOF_VALUES = 12
+# per ring with a prescribed current, float64 per dof: its section row, K^-1 C and their product; bytes per element of
+# one section search (ring_sections3d, every element: an upper figure): face sort, owners, element graph, corners,
+# rims, relations
+_RING_DOF_VALUES = 3
+_RING_SEARCH_BYTES = 800
 # float64 per saturable element (h_saturation.SaturableMass, 4 points, 6 Whitney functions of 3 components): the
 # functions at the points (72), weights (4), mu / J_s / dofs (8); one Newton pass: point H, B, direction, B history,
 # the line-search change (5 x 12), |H|, mu, mu_d, W (4 x 4), the tangent's weighted functions and projections (72 + 24),
@@ -358,7 +406,8 @@ def _memory_estimate(settings_values, mesh, context):
     """Host: the real SPD factor (SuperLU 3D curl-curl heuristic, real share; MUMPS / PARDISO scaled; cuDSS:
     cudss_ldlt_estimate_items at 8 B on the 3D fill law), the pattern and its data arrays, the full mass and the reduced
     tangent, the element and dof arrays, one build chunk, the superconductors' tangent arrays (all elements: an upper
-    figure), the transport conductors' held profiles (no Schur columns: the held boundary carries their currents), the
+    figure), the transport conductors' held profiles (no Schur columns: the held boundary carries their currents), per
+    ring with a prescribed current (_drawn_rings) its section and response, the search of the rings' sections, the
     element results, with superconductors or saturable materials the kept-factor CG vectors
     (circuit.kept_factor_krylov_item), the saturable elements' point arrays (definition_h.h_saturable_fraction of the
     elements: SATURABLE_ELEMENT_VALUES_3D), with circuit-driven conductors the external circuit's port columns and
@@ -391,6 +440,11 @@ def _memory_estimate(settings_values, mesh, context):
     if conductors:
         built_items += (('transport conductor profiles and patch loops (host float64, every edge: an upper figure)',
                          conductors * _CONDUCTOR_DOF_VALUES * FLOAT64_BYTES * dofs),)
+    rings = len(_drawn_rings(context))
+    if rings:
+        built_items += (('ring sections: rim rows and responses (host float64), the section search (every element: an '
+                         'upper figure)', rings * _RING_DOF_VALUES * FLOAT64_BYTES * dofs
+                         + _RING_SEARCH_BYTES * elements),)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, tuple(param.name for param in _MATERIAL_PROPERTIES),
                                       value_bytes=FLOAT64_BYTES, dimensions=3)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
@@ -475,7 +529,9 @@ def _time_estimate(settings_values, mesh, context):
     circuit.kept_factor_newton_work; on cuDSS a factorisation each), a line search of LINE_SEARCH_EVALUATIONS_GUESS
     law evaluations; a linear model one solve per step on a factor kept while c0 / dt holds (factorised once, twice
     with bdf2); the accepted step's energies and fields, and per transport conductor its held values and voltage (no
-    extra solve: the held boundary carries the current). With an external circuit per tangent also the coupled solve
+    extra solve: the held boundary carries the current); per ring with a prescribed current (_drawn_rings) one more
+    solve per Newton tangent (a linear model: per kept factor, not counted). With an external circuit per tangent
+    also the coupled solve
     (base + one response per circuit-driven conductor: per step, an upper figure for a linear model, whose responses
     are cached per operator) and, nonlinear, the move of the held edges onto the circuit currents, the tangent's held
     rows beside each assembly, and the sub-steps of its breakpoints and adaptive steps
@@ -547,6 +603,8 @@ def _time_estimate(settings_values, mesh, context):
     per_tangent = 1.0 + ((1.0 + ports + (1.0 if ports and nonlinear else 0.0)) if circuit else 0.0)
     if circuit and not nonlinear:   # one coupled solve per step: its base, the port responses
         per_tangent = 1.0 + ports
+    if nonlinear:   # K^-1 C of the rings with a prescribed current
+        per_tangent += len(_drawn_rings(context))
     solves, factorizations = iterations * per_tangent, iterations if nonlinear else (2.0 if bdf2 else 1.0)
     if _enabled(context, PERIODIC_FEATURE):   # P^T K P beside each tangent assembly, P^T r and P y per solve
         items.extend((
@@ -625,7 +683,8 @@ _INSULATION_DESCRIPTION = ('Natural condition n x E = 0 on the selected outer fa
                            "with solver_defaults.model_check 'warning' the face acts as a perfect conductor that "
                            'carries return current while the other faces keep the free-space field: approximate near '
                            'the faces); on such a plane it makes the current odd (the image carries the mirrored '
-                           'current reversed; a conductor reaching the plane raises).')
+                           'current reversed; a conductor reaching the plane raises, unless it is half or a quarter of '
+                           'a ring that ends there: conductor feature).')
 _PMC_DESCRIPTION = ('n x H = 0 held on the selected outer faces (ideal iron: field lines cross at right angles); wins '
                     'over the applied field on shared edges. Beside an external_field the held faces must close its '
                     'circulation (the applied field normal to the face), else the build raises '
@@ -664,7 +723,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
 _CONDUCTOR_DESCRIPTION = (
     'A conductor carrying a prescribed net current I(t) = current x the waveform through the selected domains (in '
     'parallel: one voltage; elements that are neither superconducting nor of sigma_dc > 0 carry almost no current: a '
-    'warning, an error when no conducting path joins the ends), which must cross the window: they meet the '
+    'warning, an error when no conducting path joins the ends), which cross the window or close on themselves (Rings, '
+    'below). Crossing the window they meet the '
     'outer faces in exactly two patches on two different window sides at the default (a straight or bent wire or tape '
     'entering through one side and leaving through another, off the other sides and the window edges), and the '
     'current flows from the patch on the side first in x_lo, x_hi, y_lo, y_hi, z_lo, z_hi to the other (z_lo -> z_hi: '
@@ -678,15 +738,29 @@ _CONDUCTOR_DESCRIPTION = (
     'current is that of the joined conductor (the drawn part carries half per plane); reaching an odd plane raises; a '
     'driven conductor between two mirror planes on one axis is refused. Beside a periodic_condition only current 0 '
     '(validation error: its line field would need the row of periodic copies), and a conductor reaching a periodic cut '
-    'raises at the build. Refused at the build: closed rings and bodies '
-    'inside the window (a ring\'s current needs a cut: not supported), one patch or more than two, both on one side, a '
-    'patch on a face set by a face feature; any conductor beside infinite_elements (validation error: the layer '
-    'closes the window the conductor must cross). current 0: no net current (eddy currents only). Drive circuit: the '
-    'current is that of the X element naming this feature in the external_circuit (from n+ into the conductor = from '
-    'the entry patch to the exit patch; that of the joined conductor), solved with the field in each Newton iteration '
-    '(the field gives the resistance and inductance of the conductor over the step through the held boundary field '
-    'of its current); the outer faces then hold the field of the circuit current, and its voltage below is the device '
-    'voltage of the circuit. Reports '
+    'raises at the build. Refused at the build: one patch or more than two, both on one side, a '
+    'patch on a face set by a face feature; beside infinite_elements (validation error: the layer '
+    'closes the window the conductor must cross). current 0: no net current (eddy currents only). Rings: domains that '
+    'reach no outer face at the default form a ring (a closed coil turn, a persistent-current loop, a short-circuited '
+    'winding); without this feature it already carries the net current the field induces in it, with it that current '
+    'or the voltage around the loop is prescribed. The cross-section where the drive acts is found from the elements: '
+    'the conducting elements must hang together and close on exactly one loop (build errors: a block, a ring with an '
+    'insulating gap, two loops in one feature; each ring its own feature). current = the net current through the '
+    'cross-section (exact: the circulation of H around it; 0 = an open turn, its _voltage the induced one), positive '
+    'right-handed about ring_axis. Drive voltage: V(t) = voltage x the waveform is the electromotive force around the '
+    'loop, V = d(flux) / dt + the resistive drop, the current a result; voltage 0 = short-circuited (a pulse followed '
+    'by 0 leaves a persistent current in a superconductor). Drive circuit: the ring is opened at the cross-section '
+    'and connected there. The outer faces hold only the external field, not the field of the ring current: keep them '
+    'several ring sizes away or use infinite_elements (a ring inside the layer is allowed); face features and, off '
+    'the cuts, a periodic_condition may stand beside it. Half a ring that ends with two patches on one '
+    'magnetic_insulation face or odd mirror plane (or a quarter between two perpendicular ones) is driven alike; on a '
+    'mirror plane _voltage and voltage are those of the full ring, a plain magnetic_insulation face adds no image '
+    '(the drawn part alone). An even plane may cut the ring lengthwise all round (current: the joined ring). Drive '
+    'circuit: the current is that of the X element naming this feature in the external_circuit (from n+ into the '
+    'conductor = from the entry patch to the exit patch, in a ring the positive sense; that of the joined conductor), '
+    'solved with the field in each Newton iteration (the field gives the resistance and inductance of the conductor '
+    'over the step through the held boundary field of its current); the outer faces then hold the field of the '
+    "circuit current (not a ring's), and its voltage below is the device voltage of the circuit. Reports "
     '<feature>_current [A] (of the joined conductor), _voltage [V] (its share of the boundary work per ampere: V I is '
     'the power its drive feeds in, resistive and inductive), _loss [W], _energy [J], _cycle_loss [J] (AC loss of the '
     'last whole drive period), _magnetization_x / _y / _z [A/m], and a table row per step.')
@@ -704,7 +778,8 @@ _SC_DESCRIPTION = (
 _PROBE_DESCRIPTION = 'An element value (B, H, J, E, q_loss or J_ratio) at the point after every step.'
 _SCALARS_HELP = (
     'Energy bookkeeping (cumulative, J; with model mirror planes x 2 per plane: the images count): input_energy = sum dt '
-    'h_held . R_held (the work of the held boundary field, the transport drives V I included) + the work of an applied '
+    'h_held . R_held (the work of the held boundary field, the transport drives V I included) + sum dt V I of the '
+    'driven rings + the work of an applied '
     'field entering through periodic cuts or infinite elements; magnetic_energy = int H '
     'dB dV ((1/2) mu H^2 in linear elements, H . B - W(H) with W the co-energy in saturating ones); loss_energy = '
     'int int E . J dV dt (superconductors, normal conductors and the air resistivity); '
@@ -717,7 +792,8 @@ _SCALARS_HELP = (
     'infinite_elements of the modelled region only, while the energies and losses include the layer). Per enabled '
     'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (x 2 per mirror plane the region '
     'reaches), _magnetization_x / _y / _z [A/m] (about its centroid, per volume, of the region joined with its images); '
-    'per conductor <feature>_current [A] (of the joined conductor) and _voltage [V]. Beside a periodic_condition the '
+    'per conductor <feature>_current [A] (of the joined conductor; a ring\'s through its cross-section) '
+    'and _voltage [V] (a ring\'s: around the full loop). Beside a periodic_condition the '
     'window totals count every copy (cells or sectors) and a region reaching a periodic cut x the copies (else one '
     'copy); the moment and the magnetisations are those of the drawn copy.')
 _PHYSICS_DESCRIPTION = (
@@ -726,7 +802,8 @@ _PHYSICS_DESCRIPTION = (
     'superconductors (isotropic on |J|, with the Kim field dependence), normal conductors (sigma_dc, diagonal), and '
     'air_resistivity in every other element (no gauge needed); a uniform applied field held on the outer faces; '
     'transport currents per conductor feature through conductors that cross the window (held by the field on the '
-    'outer faces, giving their voltage), the current prescribed or set by an external circuit (SPICE-like netlist '
+    'outer faces, giving their voltage) or in closed rings (their net current or the voltage around the loop, the '
+    'cross-section found automatically), prescribed or set by an external circuit (SPICE-like netlist '
     'solved with the field). Model mirror planes: symmetry features (current even, n x H = 0 held), the '
     'planes of other physics (their parity: perfect magnetic conductor even, magnetic insulation odd, natural); totals '
     'count the images. Periodic / sector conditions (periodic_condition) tie the edge circulations of two faces (one '
@@ -737,8 +814,8 @@ _PHYSICS_DESCRIPTION = (
     'cycle, instantaneous loss and magnetisation per superconductor and conductor, transport voltages, the window '
     'magnetic moment, the energy balance, force and torque per selected body (force_calculation, per step: e.g. '
     'superconductor levitation). Permeability: linear (diagonal mu_dc) or saturating (saturation_polarization '
-    'or a bh_curve: isotropic anhysteretic B(H), Newton on the step co-energy). Not supported: closed conductor rings '
-    'with a net current (no cuts), hysteresis, remanence, curved elements; refused: tensor and triangle meshes.')
+    'or a bh_curve: isotropic anhysteretic B(H), Newton on the step co-energy). Not supported: '
+    'hysteresis, remanence, curved elements; refused: tensor and triangle meshes.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D by the H formulation, for superconductors (E-J power law) and '
                     'conductors in an applied field or with transport currents: AC losses, magnetisation and voltages.')
 
@@ -768,21 +845,40 @@ _FEATURES = (
                 validate=_validate_external_field, grids=_GRIDS),
     superconductor_feature(_GRIDS, description=_SC_DESCRIPTION),
     FeatureType('conductor', 'Transport-current conductor', 'domain_condition', 'domain', result_kind='table',
-                params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'circuit'),
-                              choice_labels=(('current', 'Current waveform'), ('circuit', 'External circuit')),
-                              help="'current': the net current below x the waveform; 'circuit': an external_circuit "
+                params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'voltage', 'circuit'),
+                              choice_labels=(('current', 'Current waveform'), ('voltage', 'Voltage waveform (rings)'),
+                                             ('circuit', 'External circuit')),
+                              help="'current': the net current below x the waveform; 'voltage': the voltage around a "
+                                   "closed ring below x the waveform (rings only); 'circuit': an external_circuit "
                                    'feature naming this conductor (X element, current from n+ into it = from the '
                                    'entry side to the exit side) sets the current; its voltage is the conductor '
                                    'voltage of this feature.',
-                              tip='Whether the current is given or set by an external circuit.'),
+                              tip='Whether the current is given, follows from a given voltage around a closed ring, or '
+                                  'is set by an external circuit.'),
                         Param('current', 'float', 0.0, label='Current amplitude', unit='A',
                               visible_if=(('drive', ('current',)),),
                               help='Net current from the entry side to the exit side (the side first in x_lo, x_hi, '
-                                   'y_lo, y_hi, z_lo, z_hi is the entry), times the waveform (0: no net current).',
+                                   'y_lo, y_hi, z_lo, z_hi is the entry), in a closed ring through its cross-section '
+                                   '(positive about ring_axis), times the waveform (0: no net current; a ring is then '
+                                   'an open turn).',
                               tip='Net current through the conductor; 0 for no net current.'),
-                        *waveform_params((('drive', ('current',)),))),
-                summary='Imposes a net transport current through selected domains that cross the window and reports '
-                        'their voltage and AC loss.',
+                        Param('voltage', 'float', 0.0, label='Voltage around the ring', unit='V',
+                              visible_if=(('drive', ('voltage',)),),
+                              help='Electromotive force around the closed loop times the waveform, positive about '
+                                   'ring_axis (0: short-circuited, the ring carries what is induced in it).',
+                              tip='Voltage that drives the current around a closed ring; 0 leaves the ring '
+                                  'short-circuited.'),
+                        Param('ring_axis', 'choice', 'auto', label='Ring axis', choices=_RING_AXES,
+                              choice_labels=(('auto', 'Automatic'), ('x', 'x axis'), ('y', 'y axis'), ('z', 'z axis')),
+                              help='Rings only: positive current and voltage turn right-handed about this axis '
+                                   "(counterclockwise seen from its positive end). 'auto': the axis closest to the "
+                                   'normal of the loop, refused at the build when the loop is tilted halfway between '
+                                   'two axes. Unused by conductors that cross the window.',
+                              tip='Direction that counts as positive in a closed ring: counterclockwise when you look '
+                                  'against this axis.'),
+                        *waveform_params((('drive', ('current', 'voltage')),))),
+                summary='Drives a net current through selected domains that cross the window or close to a ring, and '
+                        'reports their voltage and AC loss.',
                 description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result,
                 validate=_validate_conductor, grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,

@@ -121,9 +121,10 @@ _H3_DESCRIPTION = (
     'where the cell is cut), or when magnetic_insulation closes the faces the field crosses. A '
     'perfect_magnetic_conductor face along a component is refused too (beside a face that holds it: a net current '
     "through the cell). solver_defaults.model_check 'warning' runs these with a warning. Always refused: a conductor "
-    'carrying a transport current (current not 0, or drive '
-    'circuit: the held line field of its current would need the infinite row or ring of its copies), a conductor '
-    'reaching a cut, a face condition or mirror plane on the faces, a rotation together with a mirror plane or another '
+    'crossing the window with a transport current (current not 0, or drive '
+    'circuit: the held line field of its current would need the infinite row or ring of its copies; a closed ring off '
+    'the cuts may be driven), a conductor reaching a cut, a face condition or mirror plane on the faces, a rotation '
+    'together with a mirror plane or another '
     'periodic condition.')
 _H_SUMMARY = ('Repeats the field of one domain edge on another, unchanged or reversed: model one cell of a row of '
               'tapes or one sector of a ring; energies and losses count every copy.')
@@ -131,13 +132,20 @@ _H_SUMMARY = ('Repeats the field of one domain edge on another, unchanged or rev
 
 def _h_condition_issues(vctx, physics_spec, condition, path):
     """A transport current (conductor with drive 'circuit' or a current that is not a plain 0) and an external field
-    that is no image of itself under the condition (fem.periodic_constraints.uniform_image_misfit) are errors."""
+    that is no image of itself under the condition (fem.periodic_constraints.uniform_image_misfit) are errors; closed
+    rings of the 3D type carry their current without a held line field (definition_h3d.ring_conductors)."""
     issues = []
+    rings = frozenset()
+    if physics_spec.type == 'magnetic_fields_h_transient_3d':
+        from .definition_h3d import ring_conductors   # lazy: it imports this module
+        rings = ring_conductors(vctx, physics_spec)
     physics_type = vctx.registry.physics_type(physics_spec.type)
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
         params = feature.params if isinstance(feature.params, dict) else {}
+        if feature.name in rings:
+            continue
         if feature.type == 'conductor' and (params.get('drive', 'current') == 'circuit'
                                             or plain_number(params.get('current', 0.0), vctx.parameters) != 0.0):
             issues.append(Issue('error', path, f"conductor '{feature.name}' carries a transport current beside the "

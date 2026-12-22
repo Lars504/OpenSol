@@ -1,7 +1,7 @@
 """magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D): the 3D H formulation of time-domain magnetics on a
 tetrahedron mesh, for superconductors (isotropic E-J power law) and normal conductors in an applied uniform field, with
-transport currents through conductors that cross the window, model mirror planes, periodic / sector conditions and an
-infinite-element layer.
+transport currents through conductors that cross the window or close on themselves (rings), model mirror planes,
+periodic / sector conditions and an infinite-element layer.
 
 Unknowns: H on lowest-order Nedelec (Whitney) edges of the window tetrahedra, one circulation h_e per edge
 (fem.dofs3d.nedelec_dofs_3d degree 1, along the lower -> higher node: elements keep ascending nodes, so no signs).
@@ -44,7 +44,7 @@ An edge shared by a held and a natural face is held. Every outer face whose thre
 excepted) must close under each held profile (circulation 0: no current through the boundary), else ValueError (that of
 an external field is overridable: the current then flows through the window).
 
-Transport currents (add_conductor): the conductor's elements must cross the window. Its boundary triangles on the
+Transport currents (add_conductor) of a conductor crossing the window (rings: below). Its boundary triangles on the
 outer faces, minus those on even mirror planes it lies against, form exactly two patches (connected through shared
 edges) on two different window sides at the default; I(t) > 0 flows from the patch on the side first in FACES_3D (x_lo,
 x_hi, y_lo, y_hi, z_lo, z_hi) to the other (drive 'current': amplitude x waveform; 'circuit': the current of its X
@@ -57,13 +57,34 @@ held: the 2D type's constraint row would have no free edge). Exact boundary fiel
 two opposite sides; other cross-sections differ by their multipole fields, a bent conductor by the bend (keep the faces
 away from what is measured). The transport voltage is the conductor's share of the boundary work, V = p_c . R_held (p_c
 its profile per unit drawn current on the held edges, R the step residual there): V I is the power its drive feeds in
-(resistive and inductive). Refused at the build (ValueError): conductors with no patch (closed rings, bodies inside the
-window: a ring's current needs a cut), one or more than two patches, both on one side, a patch on a set face, no
-element that is superconducting or of sigma_dc > 0 (a warning when only some are: the others carry almost no current),
-overlapping conductors or shared rim edges; with a nonzero current also any perfect_magnetic_conductor face off the
-mirror planes and two mirror planes on one axis (an infinite row of images). Refused through core.model_check, so
-overridable: with a nonzero current no connected conducting path between the patches (it crosses elements of
-air_resistivity) and a magnetic_insulation face off the mirror planes (h_formulation.INSULATED_RETURN).
+(resistive and inductive). Refused at the build (ValueError): one or more than two patches, both on one side, a patch
+on a set face, drive 'voltage', no element that is superconducting or of sigma_dc > 0 (a warning when only some are:
+the others carry almost no current), overlapping conductors or shared rim edges; with a nonzero current also any
+perfect_magnetic_conductor face off the mirror planes and two mirror planes on one axis (an infinite row of images).
+Refused through core.model_check, so overridable: with a nonzero current no connected conducting path between the
+patches (it crosses elements of air_resistivity) and a magnetic_insulation face off the mirror planes
+(h_formulation.INSULATED_RETURN).
+
+Rings: every edge circulation inside the window is an unknown, also in the air (rho_air), so a conductor that closes on
+itself carries its free induced net current without any feature, cut or multiplier. A conductor feature over it (one
+that meets no outer face at the default) prescribes that current or the EMF around the loop. Its section is a surface
+S of element faces across the ring, found from the topology of its conducting elements (ring_sections3d: they must form
+one body with exactly one independent closed loop), as signed rim edges C: I = C . h is the net current through S
+(Ampere's law, exact). An EMF V acting in a thin gap at S adds int E_s . curl W dV = V C to the weak form, residual r =
+r_0 - V C, and feeds in the power V I exactly (h . V C). Drive 'voltage': V(t) prescribed, a load only (0 = closed, left
+to itself: with a superconductor the persistent current). Drive 'current' (0 = an open turn, V its induced EMF) and
+'circuit': the constraint C h = I with V its multiplier (the dual of the load, so V I is again the power fed in): per
+tangent one more solve Z = K_ff^-1 C_f, S = C Z (_ring_responses; kept with a linear model's factor), and the Newton
+updates keep C dh = 0, along which the convex Phi is minimised as without (_saddle). S may lie anywhere along the ring:
+two choices differ by the current that leaks into the air. I > 0 turns right-handed about ring_axis ('auto': the
+coordinate axis closest to the loop normal). The default outer faces hold the applied field only, not that of the
+ring's current (n x H = 0 without an external field): keep them away or use infinite elements (a ring in the modelled
+region may be driven beside them, and off the cuts beside periodic conditions). Half a ring ending with two patches on
+an odd mirror plane or an insulation face, or a quarter between two perpendicular ones, is driven alike with an end
+patch as S (series: V is the full loop's, x 2 per mirror plane; a plain insulation face adds no image); a ring that an
+even plane cuts lengthwise all round joins its image in parallel (joined: the drawn part carries I / 2). Refused at the
+build: no closed loop (a block, a ring with an insulating gap), several loops in one feature, separate bodies, a ring
+that ends or lies on the planes in another way. Conducting elements outside the feature that touch it: a warning.
 
 Model mirror planes (set_mirror_faces {face: sign of J}, core.mirror FACE_FEATURE_SIGNS / MIRROR_FEATURES): +1 (J even:
 symmetry, or a perfect magnetic conductor on another physics' plane) holds n x H = 0 on the plane, -1 (J odd: magnetic
@@ -72,9 +93,10 @@ insulation, or an unset face on another physics' plane) is natural; the applied 
 magnetic moment that of the unfolded window, a region's totals x 2 per plane it reaches (touch_factor), its
 magnetisation that of the joined region. A conductor lying against an even plane joins its image in parallel (the
 feature current is the joined conductor's, the drawn part carries current / 2 per plane, one voltage); one reaching an
-odd plane raises. Not here: anisotropic saturation (J_s with differing mu_dc axes raises), hysteresis and remanence (no
-ja_* / remanence properties), curved elements (raise). The external field is held as n x H whatever the material on the
-face: a saturable element there is well defined (its B is B(H), not the B0 of the feature).
+odd plane raises unless it is a ring cut by it (Rings, above). Not here: anisotropic saturation (J_s with differing
+mu_dc axes raises), hysteresis and remanence (no ja_* / remanence properties), curved elements (raise). The external
+field is held as n x H whatever the material on the face: a saturable element there is well defined (its B is B(H), not
+the B0 of the feature).
 
 Periodic / sector conditions (add_periodic_condition, physics/magnetic/periodic.py): every destination edge circulation
 = sign x the orientation of its image edge x the source circulation (H(T x) = sign R H(x);
@@ -87,16 +109,16 @@ Newton, line-search and saddle steps stay on the free-set vectors. No scalar pot
 so the ties keep the step operator SPD whatever the topology: a loop along a periodic direction is fixed by the held
 edges on it or left to the dynamics. Totals count the copies (window_mirror_factor; a region reaching a cut x the
 copies, one off the cuts is one copy); the magnetic moment and the magnetisations are those of the drawn copy (with its
-mirror images). Refused at the build: a conductor with a transport current (its held line field would need the row /
-ring of its copies), a conductor reaching a cut, an external field that is no image of itself (sign R B0 != B0), a face
-condition or mirror plane on a cut, a rotation beside a mirror plane or another condition, infinite elements. An applied
-component whose every face along it is a cut (B_z with x and y periodic; with x periodic alone the y faces hold it)
-enters by the jump of E across a translation cut, p f' a x B0, as a load on the cut faces (h_common._bind_cut_drive;
-mean B over the cell = B0 f) on a pair that no conducting region crosses; its work is part of the input. Refused there:
-no such pair, more than one conducting body that runs on through the third axis (its periodic cut or natural faces:
-their currents would depend on where the cell is cut), insulation on the faces the field crosses, perfect magnetic
-conductor / symmetry faces along it (also beside a face that holds it: a net current); each runs with a warning when
-core.model_check is overridden.
+mirror images). Refused at the build: a conductor crossing the window with a transport current (its held line field
+would need the row / ring of its copies), a conductor reaching a cut, an external field that is no image of itself
+(sign R B0 != B0), a face condition or mirror plane on a cut, a rotation beside a mirror plane or another condition,
+infinite elements. An applied component whose every face along it is a cut (B_z with x and y periodic; with x periodic
+alone the y faces hold it) enters by the jump of E across a translation cut, p f' a x B0, as a load on the cut faces
+(h_common._bind_cut_drive; mean B over the cell = B0 f) on a pair that no conducting region crosses; its work is part
+of the input. Refused there: no such pair, more than one conducting body that runs on through the third axis (its
+periodic cut or natural faces: their currents would depend on where the cell is cut), insulation on the faces the field
+crosses, perfect magnetic conductor / symmetry faces along it (also beside a face that holds it: a net current); each
+runs with a warning when core.model_check is overridden.
 
 Infinite elements (set_infinite_elements, fem.infinite_elements: the shared map of the 3D A types): in the layer H is
 the covariant pullback F^T H' of the physical field at the mapped point (H . dx = H' . dx': the edge circulations are
@@ -108,30 +130,29 @@ join the constant (linear) part of the operator. Every edge of the elements beyo
 inscribed in the window) and the layer's outer surface on the stretched window sides are held at 0 (the far field: a
 natural face there raises). The layer is air (mu_dc 1, sigma_dc 0: rho_air; no superconductor, saturating material or
 probe in it or beyond it; sigma_dc and saturation there are air too when core.model_check is overridden); no conductor
-feature (conductors cross the window, which the layer closes) and no periodic /
-sector condition beside it (both orders). External field beside it: applied at infinity. The unknowns are the total H in
-the modelled region (the map's `inner` elements) and the reduced H - f(t) H0 in the layer, joined by the lift g = H0 .
-(p_hi - p_lo) on the interface edges (edges of both): the layer reads h - f g (its J offset f J(g), the mass term's -D_t
-f M_layer g); the applied part of the layer solves mu0 d(f H0)/dt + curl E0 = 0 with the Faraday field E0 = -f' B0 x (x
-- c) / 2 about the layer centre c, which leaves only its boundary term on the interface faces, D_t f x Lo with Lo_i =
--int (n_L x E0 / f') . W_i dS (n_L out of the layer element; _interface_load), so normal B and tangential E stay
-continuous without an integral over the unbounded exterior. D_t f is the BDF rate of f with the committed lift factor 0
-at rest. Held faces of the modelled region keep the applied field, held faces of the layer off its outer surface hold
-the reduced field 0; natural faces need n x E0 = 0 (the field along the face, the centre on its plane), perfect magnetic
-conductor / symmetry / even faces n x B0 = 0 (build errors). The DC limit is the P1 total / reduced scalar potential of
-magnetostatics_3d with the same layer (the Whitney mass of gradients is the P1 stiffness, the layer at the same rule).
-Energies count the reduced field in the layer (W = 1/2 h M h - f h . M_L g + 1/2 f^2 g . M_L g), the input the applied
-field's work through the interface (the balance stays exact). Element fields read 0 in the layer and beyond; the
-magnetic moment leaves them out.
+crossing the window (which the layer closes; rings inside are fine) and no periodic / sector condition beside it (both
+orders). External field beside it: applied at infinity. The unknowns are the total H in the modelled region (the map's
+`inner` elements) and the reduced H - f(t) H0 in the layer, joined by the lift g = H0 . (p_hi - p_lo) on the interface
+edges (edges of both): the layer reads h - f g (its J offset f J(g), the mass term's -D_t f M_layer g); the applied
+part of the layer solves mu0 d(f H0)/dt + curl E0 = 0 with the Faraday field E0 = -f' B0 x (x - c) / 2 about the layer
+centre c, which leaves only its boundary term on the interface faces, D_t f x Lo with Lo_i = -int (n_L x E0 / f') . W_i
+dS (n_L out of the layer element; _interface_load), so normal B and tangential E stay continuous without an integral
+over the unbounded exterior. D_t f is the BDF rate of f with the committed lift factor 0 at rest. Held faces of the
+modelled region keep the applied field, held faces of the layer off its outer surface hold the reduced field 0; natural
+faces need n x E0 = 0 (the field along the face, the centre on its plane), perfect magnetic conductor / symmetry / even
+faces n x B0 = 0 (build errors). The DC limit is the P1 total / reduced scalar potential of magnetostatics_3d with the
+same layer (the Whitney mass of gradients is the P1 stiffness, the layer at the same rule). Energies count the reduced
+field in the layer (W = 1/2 h M h - f h . M_L g + 1/2 f^2 g . M_L g), the input the applied field's work through the
+interface (the balance stays exact). Element fields read 0 in the layer and beyond; the magnetic moment leaves them
+out.
 
 Energy per accepted step: input = dt h_held^T R_held (the work of the held boundary field, the transport drives
-included; an external field that enters as a load, beside an infinite-element layer or along periodic cuts: + its input,
-_newton's `layer`),
-loss = dt sum |K| E . J, magnetic W = (1/2) h^T M h + the saturable points' int H dB = H . B - W(H) (not mu H^2 / 2;
-beside the lift + _lift_stored), numerical dissipation h^T (c0 b - b_hist) - dW (backward Euler, linear, constant mu:
-(1/2) dh^T M dh; it also holds the energy int (1/2) H^2 dmu a changing permeability exchanges with its cause; beside the
-lift + the layer's work of the reduced field);
-energy_balance_error = input - W - loss - dissipation = -dt h_free^T r_free (the Newton residual).
+included) + dt V I of every ring with a conductor feature (an external field that enters as a load, beside an
+infinite-element layer or along periodic cuts: + its input, _newton's `layer`), loss = dt sum |K| E . J, magnetic W =
+(1/2) h^T M h + the saturable points' int H dB = H . B - W(H) (not mu H^2 / 2; beside the lift + _lift_stored),
+numerical dissipation h^T (c0 b - b_hist) - dW (backward Euler, linear, constant mu: (1/2) dh^T M dh; it also holds the
+energy int (1/2) H^2 dmu a changing permeability exchanges with its cause; beside the lift + the layer's work of the
+reduced field); energy_balance_error = input - W - loss - dissipation = -dt h_free^T r_free (the Newton residual).
 
 Heat port (take_loss_power, coupling magnetic_h_transient_3d_heat_loss): every accepted sub-step adds dt x its element
 density E . J (the q_loss of the step, the same elements as loss_energy: air_resistivity elements included) to a window
@@ -146,14 +167,14 @@ max(the h error, circuit.error_norm)), as h_formulation. A conductor has no mult
 through the held boundary values, h_held = (I / joined) p_c + the rest, so each Newton iteration solves the linearised
 field with the circuit closed through K dh + B nu = -r, dh_held = d + sum_c p_c dI_c / joined (B selects the held edges,
 nu their reaction = minus the linearised held residual; dh_free = K_ff^-1 (-r_f - K_fh dh_held)): circuit_solve,
-linear in its right-hand side [a; d]. Port c's column is [0; p_c / joined] and its voltage -joined (p_c / joined) . nu
-= p_c . R_held, the transport voltage above, so FieldCircuit's Schur complement V = Z I + V0 holds the conductor's
-resistance and inductance of the step (Z = p_c^T (K_hh - K_hf K_ff^-1 K_fh) p_c / joined). The held edges move with the
-circuit current within a step, so the tangent's held rows K[held, :] are kept beside it (_held_coupling; symmetric:
-K_fh = K[held, free]^T). Converged when that coupled step is within nonlinear_tolerance and the circuit currents
-settled (a linear field: one coupled solve per step); otherwise the held edges are moved onto the new currents (the
-free part along -K_ff^-1 K_fh: the inductive correction) and the free-edge Newton step with its line search
-follows.
+linear in its right-hand side [a; b; d] (b the ring currents). Port c's column is [0; p_c / joined] and its voltage
+-joined (p_c / joined) . nu = p_c . R_held, the transport voltage above, so FieldCircuit's Schur complement V = Z I +
+V0 holds the conductor's resistance and inductance of the step (Z = p_c^T (K_hh - K_hf K_ff^-1 K_fh) p_c / joined). The
+held edges move with the circuit current within a step, so the tangent's held rows K[held, :] are kept beside it
+(_held_coupling; symmetric: K_fh = K[held, free]^T). Converged when that coupled step is within nonlinear_tolerance and
+the circuit currents settled (a linear field: one coupled solve per step); otherwise the held edges are moved onto the
+new currents (the free part along -K_ff^-1 K_fh: the inductive correction) and the free-edge Newton step with its line
+search follows.
 
 Force and torque (force_calculation, physics/magnetic/body_force.py), as h_formulation: host_stress_fields gives the
 accepted step's element-mean B and H, step recorders (add_step_recorder) record after every accepted sub-step, a body
@@ -198,6 +219,7 @@ from .materials import MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY, check_vacuum_lay
 from .mirror_fields import check_external_field
 from .operator_cache import scale_key
 from .renderer import MAGNETIC_H_3D_FIELD_INFOS
+from .ring_sections3d import element_path, loop_area, ring_section
 from .superconductor import SuperconductorRegion, cycle_energy
 from .waveforms import as_waveform, common_period, waveform_value
 
@@ -205,6 +227,11 @@ H3_FIELD_NAMES = ('B_abs', 'B_x', 'B_y', 'B_z', 'H_abs', 'H_x', 'H_y', 'H_z', 'J
                   'E_y', 'E_z', 'q_loss', 'J_ratio')
 H3_PROBE_COMPONENTS = H3_FIELD_NAMES
 H3_TIME_SCHEMES = BDF_SCHEMES                # ('backward_euler', 'bdf2')
+H3_CONDUCTOR_DRIVES = (*CONDUCTOR_DRIVES, 'voltage')   # 'voltage': rings only (the EMF around the loop)
+RING_AXES = ('auto', 'x', 'y', 'z')          # add_conductor ring_axis: a ring's positive current turns about it
+AXIS_MARGIN = 0.9                            # 'auto' raises above this second largest / largest part of a loop's area
+AXIS_PART = 1e-3                             # a given ring_axis along which the loop's area is a smaller share raises
+RING_NOISE = 1e-12                           # x sum |h| over a ring's section rim: its current's round-off
 PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 CONDUCTIVITY_NAMES = ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz')
 ASSEMBLY_CHUNK = 50_000                      # window elements per mass / linear-curl block stack of the build
@@ -223,11 +250,11 @@ _P_AA, _P_AB = _MOMENTS[np.ix_(_A, _A)], _MOMENTS[np.ix_(_A, _B)]
 _P_BA, _P_BB = _MOMENTS[np.ix_(_B, _A)], _MOMENTS[np.ix_(_B, _B)]
 
 # An attempted step (_attempt -> _accept): end time, dt, the converged h, flux_history (w_n b_n + w_prev b_n-1), c0 /
-# dt, element J and E (m, 3), the superconductors' J_c, the held reaction power h_held^T R_held, the conductors' drawn
-# currents and voltages, Newton iterations, the saturable elements' (stored energy, b (n_dofs), element-mean B (p, 3))
-# or None without them, the conductors' circuit currents before the attempt (restored when it is dropped:
-# _discard), the factor f(t) of an external field that enters as a load (beside infinite elements, along periodic cuts;
-# 0 without), its (input, work) corrections of the energy bookkeeping or None
+# dt, element J and E (m, 3), the superconductors' J_c, the drive power h_held^T R_held + sum V I of the rings (drawn),
+# the conductors' drawn currents and voltages, Newton iterations, the saturable elements' (stored energy, b (n_dofs),
+# element-mean B (p, 3)) or None without them, the conductors' circuit currents before the attempt (restored when it is
+# dropped: _discard), the factor f(t) of an external field that enters as a load (beside infinite elements, along
+# periodic cuts; 0 without), its (input, work) corrections of the energy bookkeeping or None
 _HStep3 = namedtuple('_HStep3', 'time dt values flux_history scale current field critical held_power currents voltages '
                                 'iterations saturable saved lift layer')
 
@@ -246,22 +273,29 @@ class HExternalField3D:
 
 @dataclass(eq=False)
 class TransportConductor3D:
-    """One 'conductor' feature crossing the window: a net current through its (parallel) domains from the entry patch
-    to the exit patch (module header), held by the boundary profile; drive 'current' (amplitude x waveform) or
-    'circuit' (the current of its X element in the physics' external circuit: circuit_current, written by
-    core.circuit.FieldCircuit); its records. amplitude / circuit_current are the current of the joined conductor when it
-    lies against even mirror planes (the drawn part carries it / joined)."""
+    """One 'conductor' feature (module header): crossing the window, a net current through its (parallel) domains from
+    the entry patch to the exit patch, held by the boundary profile; or a ring closing on itself inside the window (or
+    across odd mirror planes / insulation faces), its current that through its section. drive 'current' (amplitude x
+    waveform), 'circuit' (the current of its X element in the physics' external circuit: circuit_current, written by
+    core.circuit.FieldCircuit) or, rings only, 'voltage' (amplitude x waveform = the EMF around the full loop); its
+    records. amplitude / circuit_current are the current of the joined conductor when it lies against even mirror planes
+    (the drawn part carries it / joined)."""
     name: str
     mask: np.ndarray                 # host bool (n_elements,)
-    amplitude: float                 # A (0: no net current; unused with drive 'circuit')
+    amplitude: float                 # A (0: no net current), V with drive 'voltage' (0: closed); unused with 'circuit'
     waveform: object
-    drive: str = 'current'           # h_formulation.CONDUCTOR_DRIVES
+    drive: str = 'current'           # H3_CONDUCTOR_DRIVES
+    axis: str = 'auto'               # RING_AXES: a ring's positive current is right-handed about it
     circuit_current: complex = 0j    # drive 'circuit': the circuit's current of the joined conductor [A]
     positions: np.ndarray = None     # positions among the window elements (build)
     ends: tuple = None               # area centroids [m] of the entry and exit patches (build)
     loops: tuple = None              # per patch (rim edges, outward circulation signs) (build)
-    reached: frozenset = frozenset()   # even mirror faces it lies against (build)
-    joined: float = 1.0              # 2 per reached plane: its images in parallel
+    reached: frozenset = frozenset()   # mirror faces it lies against (even) or a ring runs across (odd) (build)
+    joined: float = 1.0              # 2 per even plane reached: its images in parallel
+    ring: bool = False               # meets no outer face at the default: closes on itself (build)
+    section: tuple = None            # ring: (rim edges, integer signs) of its section, I = signs . h (build)
+    series: float = 1.0              # ring: 2 per odd plane it runs across (its images in series: V of the full loop)
+    found: tuple = None              # ring: (conducting positions, RingSection) of the last topology search
     current: float = 0.0             # I of the drawn part at the latest step [A]
     voltage: float = 0.0             # V [V] of the latest step
     loss: float = 0.0                # int E . J dV of the latest step [W]
@@ -271,15 +305,22 @@ class TransportConductor3D:
 
     @property
     def driven(self) -> bool:
-        """It may carry a net current (a nonzero amplitude, or drive 'circuit')."""
+        """It may carry a net current (a nonzero amplitude, or drive 'circuit'; an undriven ring of drive 'voltage' also
+        carries its induced current)."""
         return self.drive == 'circuit' or self.amplitude != 0.0
 
     def prescribed(self, time) -> float:
         """Current of the drawn part [A] at `time` (the joined conductor's / joined; drive 'circuit': the latest circuit
-        current)."""
+        current; 0 with drive 'voltage': the current is a result)."""
         if self.drive == 'circuit':
             return float(np.real(self.circuit_current)) / self.joined
+        if self.drive == 'voltage':
+            return 0.0
         return waveform_value(self.waveform, self.amplitude, 0.0, 0.0, time) / self.joined
+
+    def emf(self, time) -> float:
+        """Drive 'voltage': the EMF of the drawn part of the loop [V] at `time`."""
+        return waveform_value(self.waveform, self.amplitude, 0.0, 0.0, time) / self.series
 
     def clear(self) -> None:
         self.current = self.voltage = self.loss = self.energy = 0.0
@@ -407,7 +448,13 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         #                               conductors with drive 'circuit')
         self._step_operator = None    # (reduced tangent, revision) of the Newton iteration (circuit_solve reads it)
         self._held_coupling = None    # CSR K[held, :] of that tangent (conductors of drive 'circuit' only)
-        self._port_columns = {}       # conductor name -> circuit_solve rhs column [0; p_c / joined] (build)
+        self._port_columns = {}       # conductor name -> its circuit_solve rhs column (build: _bind_held)
+        # rings with a prescribed current (drive 'current' / 'circuit') and their section rims C as rows (k, n_dofs)
+        # (build); (revision, Z = K_ff^-1 C_f (k, n_free), S = C_f Z^T) of the latest tangent (_ring_responses)
+        self._constrained = []
+        self._sections = np.zeros((0, self.dofs.n_dofs))
+        self._response_cache = None
+        self._circuit_moves_held = False   # a conductor crossing the window has drive 'circuit' (build)
         self._noticed_revision = None   # operator revision last announced to the circuit (its response cache key)
         self._solve_reference = 0.0   # max |h| of the iterate: the kept-factor reuse scale of a coupled solve
         self._bh_curves = []          # (host bool mesh-element mask, saturation.BHCurve), later wins
@@ -526,7 +573,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         air currents included; beside an infinite-element layer the modelled region's only, the energies include the
         layer); per superconductor / conductor <name>_loss [W], _energy [J], _cycle_loss [J],
         _magnetization_x / _y / _z [A/m] (1/2 int (r - r_c) x J dV / V about its centroid); per conductor _current [A]
-        (of the joined conductor) and _voltage [V]. With the mirror images: window totals x 2 per plane and the moment
+        (of the joined conductor; a ring's through its section) and _voltage [V] (a ring's: the EMF of its drive around
+        the full loop). With the mirror images: window totals x 2 per plane and the moment
         of the unfolded window, region totals x 2 per plane the region reaches and the magnetisation of the joined
         region (nan with two reached planes on one axis: an infinite row). With periodic copies: window totals x
         sector_factor, region totals x sector_factor when the region reaches a cut (one copy off the cuts); the moment
@@ -782,25 +830,32 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         return region
 
     def add_conductor(self, name, mask, current=0.0, waveform='sine', frequency=50.0, phase=0.0,
-                      drive='current') -> TransportConductor3D:
+                      drive='current', voltage=0.0, ring_axis='auto') -> TransportConductor3D:
         """Net transport current current x waveform [A] through the masked elements (superconducting or sigma_dc > 0,
-        in parallel: one voltage), which must cross the window: two patches on two window sides at the default, the
-        current flowing from the patch on the side first in FACES_3D to the other (module header); lying against even
-        mirror planes it joins its images (current is the joined conductor's); 0: no net current. drive 'circuit': the
-        current is that of the X element naming `name` in the external circuit (self.circuit, set before finalize;
-        current and the waveform unused)."""
+        in parallel: one voltage), which must cross the window (two patches on two window sides at the default, the
+        current flowing from the patch on the side first in FACES_3D to the other) or close on itself (a ring inside the
+        window or cut by odd mirror planes / insulation faces; positive current right-handed about ring_axis, one of
+        RING_AXES) (module header); lying against even mirror planes it joins its images (current is the joined
+        conductor's); 0: no net current. drive 'circuit': the current is that of the X element naming `name` in the
+        external circuit (self.circuit, set before finalize; current and the waveform unused). drive 'voltage' (rings):
+        the EMF voltage x waveform [V] around the full loop, 0 = a closed ring left to itself."""
         if self.n_steps:
             raise ValueError(f'{self._label()}: conductors are added before the first step')
-        if drive not in CONDUCTOR_DRIVES:
-            raise ValueError(f"{self._label()}: conductor '{name}' drive must be one of {CONDUCTOR_DRIVES}, got "
+        if drive not in H3_CONDUCTOR_DRIVES:
+            raise ValueError(f"{self._label()}: conductor '{name}' drive must be one of {H3_CONDUCTOR_DRIVES}, got "
                              f'{drive!r}')
-        if not math.isfinite(float(current)):
-            raise ValueError(f"{self._label()}: conductor '{name}' needs a finite current, got {current}")
+        if ring_axis not in RING_AXES:
+            raise ValueError(f"{self._label()}: conductor '{name}' ring_axis must be one of {RING_AXES}, got "
+                             f'{ring_axis!r}')
+        if not (math.isfinite(float(current)) and math.isfinite(float(voltage))):
+            raise ValueError(f"{self._label()}: conductor '{name}' needs a finite current and voltage, got {current}, "
+                             f'{voltage}')
         mask = np.asarray(to_host(mask), dtype=bool).reshape(-1)
         if mask.shape != self.window.shape or not (mask & self.window).any():
             raise ValueError(f"{self._label()}: conductor '{name}' selects no window element")
-        conductor = TransportConductor3D(name, mask, 0.0 if drive == 'circuit' else float(current),
-                                         as_waveform(waveform, frequency, phase), drive=drive)
+        amplitude = {'current': float(current), 'voltage': float(voltage)}.get(drive, 0.0)
+        conductor = TransportConductor3D(name, mask, amplitude, as_waveform(waveform, frequency, phase), drive=drive,
+                                         axis=ring_axis)
         self.conductors.append(conductor)
         self._built = False
         return conductor
@@ -961,6 +1016,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         self._free_index = np.flatnonzero(free)
         self._constant = None
         self._linear_key = None
+        self._response_cache = None
         self._built = True
         if self.circuit is not None:   # every cached port response belongs to the old operators and columns
             self.circuit.operator_changed()
@@ -969,9 +1025,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
     def _bind_infinite(self, mu, conducting) -> None:
         """Refuses anything but air in the infinite-element layer and beyond it (materials.check_vacuum_layer: taken as
         mu_dc 1; sigma_dc, taken as 0 when core.model_check is overridden; saturating elements: _bind_saturable), with
-        a ValueError a superconductor there, a conductor feature beside the layer (a 3D conductor crosses the window,
-        which the layer closes) and a probe there (its element fields read 0); mu (m, 3) relative, conducting (m,)
-        bool."""
+        a ValueError a superconductor or conductor feature there and a probe there (its element fields read 0); mu (m,
+        3) relative, conducting (m,) bool."""
         if self._infinite is None:
             return
         label = f'{self._label()}: the infinite-element layer'
@@ -985,10 +1040,9 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         if any(hidden[region.positions].any() for region in self.superconductors):
             raise ValueError(f'{label} or the elements beyond it overlap a superconductor: the layer is air; keep it '
                              'inside')
-        if self.conductors:
-            raise ValueError(f"{self._label()}: conductor(s) {', '.join(c.name for c in self.conductors)} beside "
-                             'infinite elements: a 3D conductor crosses the window, which the layer closes (not '
-                             'supported: truncate the window without the layer)')
+        if any((conductor.mask[self.elements] & hidden).any() for conductor in self.conductors):
+            raise ValueError(f'{label} or the elements beyond it overlap a conductor feature: the layer is air; keep '
+                             'it inside')
         positions = np.searchsorted(self.elements, [element for _, element, _ in self.probes])
         bad = [name for (_, _, name), position in zip(self.probes, positions) if hidden[position]]
         if bad:
@@ -1135,16 +1189,30 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         return frozenset(FACES_3D[side] for side in sides if FACES_3D[side] in self.mirror_faces)
 
     def _bind_conductors(self, conductive) -> None:
-        """Per conductor (conductive: bool per window position, superconducting or sigma_dc > 0): its positions, the
-        mirror faces it reaches (even: joined; odd: ValueError), its two patches (entry first: the side first in
-        FACES_3D) with their rim loops (edges, outward circulation signs) and area centroids; the patch-interior edges
-        (natural) and the patch faces of all conductors; ValueError for the refusals of the module header."""
+        """Per conductor (conductive: bool per window position, superconducting or sigma_dc > 0): its positions; a ring
+        (no outer face at the default) its section (_bind_ring); one crossing the window the mirror faces it reaches
+        (even: joined; odd: ValueError), its two patches (entry first: the side first in FACES_3D) with their rim loops
+        (edges, outward circulation signs) and area centroids; the patch-interior edges (natural) and the patch faces of
+        all conductors; ValueError for the refusals of the module header."""
         n_dofs = self.dofs.n_dofs
         taken = np.zeros(self.elements.size, dtype=bool)
         rims = np.zeros(n_dofs, dtype=bool)
         self._patch_interior = np.zeros(n_dofs, dtype=bool)
         self._patch_face = np.zeros(self.outer_faces.size, dtype=bool)
-        driven = [conductor.name for conductor in self.conductors if conductor.driven]
+        default = ~self._cut_face & (self._plane == 0) & (self._face_kind != INSULATION)
+        for conductor in self.conductors:   # (a perfect magnetic conductor face counts as crossed: refused below)
+            conductor.ring = not default[conductor.mask[self.elements[self._outer_owner]]].any()
+        through = [conductor for conductor in self.conductors if not conductor.ring]
+        if through and self._infinite is not None:
+            raise ValueError(f"{self._label()}: conductor(s) {', '.join(c.name for c in through)} beside infinite "
+                             'elements cross the window, which the layer closes (not supported: truncate the window '
+                             'without the layer; only a ring that closes inside the window can be driven there)')
+        for conductor in through:
+            if conductor.drive == 'voltage':
+                raise ValueError(f"{self._label()}: conductor '{conductor.name}' crosses the window: drive 'voltage' "
+                                 'sets the EMF around a closed ring. Drive it by a current, or by an external circuit '
+                                 'with a voltage source')
+        driven = [conductor.name for conductor in through if conductor.driven]
         if driven:
             for kind in (PMC, INSULATION):
                 set_faces = (self._face_kind == kind) & (self._plane == 0)
@@ -1184,6 +1252,10 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                 raise ValueError(f"{label} reaches the periodic cut(s) {', '.join(cuts)}: its patches and rims would "
                                  'be tied to those of its copies (one strand through all copies, not supported); '
                                  'keep it off the cuts')
+            if conductor.ring:
+                conductor.positions = positions
+                self._bind_ring(conductor, label, owned, conductive)
+                continue
             plane = self._plane[owned]
             odd = sorted({FACES_3D[side] for side in self._side[owned[plane < 0]]})
             if odd:
@@ -1200,13 +1272,11 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                 raise ValueError(f"{label} meets the window side(s) {', '.join(sides)} set by {', '.join(kinds)}: the "
                                  'sides it crosses must hold the default (the applied field and its current)')
             labels, count = patch_labels(self._outer_face_edges[crossing])
-            if count != 2:
-                reason = ('it meets no window side: a closed ring or a body inside the window (a ring\'s current needs '
-                          'a cut, not supported; a body inside needs no conductor feature)' if count == 0 else
-                          f'it meets the window sides in {count} connected patch(es): it must enter through one side '
-                          'and leave through another, off the other sides (air around it) and off the window edges '
-                          '(one feature per strand)')
-                raise ValueError(f'{label} must cross the window, but {reason}')
+            if count != 2:   # (0: a ring, bound above)
+                raise ValueError(f'{label} meets the window sides in {count} connected patch(es): it must enter '
+                                 'through one side and leave through another, off the other sides (air around it) and '
+                                 'off the window edges (one feature per strand), or close on itself inside '
+                                 'the window (a ring)')
             patches = sorted((crossing[labels == index] for index in range(2)), key=lambda patch: self._side[patch].min())
             sides = [np.unique(self._side[patch]) for patch in patches]
             if any(side.size != 1 for side in sides) or sides[0][0] == sides[1][0]:
@@ -1237,6 +1307,111 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             conductor.positions, conductor.loops, conductor.ends = positions, tuple(loops), tuple(ends)
             conductor.reached = reached
             conductor.joined = touch_factor(self.mirror_faces, reached)
+            conductor.section, conductor.series = None, 1.0
+
+    def _bind_ring(self, conductor, label, owned, conductive) -> None:
+        """Section, sense and mirror factors of a conductor that meets no outer face at the default (owned: its outer
+        faces, positions in outer_faces). Off the odd planes and insulation faces: its conducting elements must form
+        one body with exactly one closed loop (ring_sections3d.ring_section, kept while they stay the same). Else an
+        arc whose two ends lie on one such side or on two perpendicular ones, the section its end patch there; its
+        images across the odd planes continue the loop (series). ValueError for anything else."""
+        positions = conductor.positions
+        live = positions[conductive[positions]]
+        elements = self.elements[live]
+        mesh = self.domain.mesh
+        even = frozenset(FACES_3D[side] for side in self._side[owned[self._plane[owned] > 0]])
+        ends = owned[self._natural_face[owned]]
+        odd = frozenset()
+        origin = self._window_centre.copy()
+        parts = np.ones(3)   # which parts of the loop's vector area add up with its images
+        if ends.size == 0:
+            if conductor.found is None or not np.array_equal(conductor.found[0], live):
+                conductor.found = (live, ring_section(mesh, elements, label))
+            found = conductor.found[1]
+            if found.loops != 1:
+                raise ValueError(
+                    f'{label} lies inside the window, but its conducting elements close on '
+                    + ('no loop: a block (or a ring with a gap) carries no net current. Remove the feature (its eddy '
+                       'currents need none), or let the conductor cross the window' if found.loops == 0 else
+                       f'{found.loops} independent loops (branches or holes): a driven ring has exactly one; use one '
+                       'conductor feature per loop, off each other'))
+            edges, signs, path = found.edges, found.signs, found.path
+            arms_closed = True
+        else:
+            sides = sorted({FACES_3D[side] for side in self._side[ends]})
+            labels, count = patch_labels(self._outer_face_edges[ends])
+            patches = [ends[labels == index] for index in range(count)]
+            on = [sorted({FACES_3D[side] for side in self._side[patch]}) for patch in patches]
+            if count != 2 or any(len(names) != 1 for names in on) or (on[0] != on[1] and on[0][0][0] == on[1][0][0]):
+                raise ValueError(f"{label} meets the odd mirror plane / magnetic insulation side(s) {', '.join(sides)} "
+                                 f'in {count} connected patch(es): a ring cut there must end in exactly two patches, '
+                                 'on one side (half a ring) or on two perpendicular sides (a quarter), not run along '
+                                 'the plane (its image would carry the opposite current) nor between opposite sides')
+            member = np.full(self.elements.size, -1, dtype=np.int64)
+            member[live] = np.arange(live.size)
+            feet = [member[self._outer_owner[patch]] for patch in patches]
+            if any((foot < 0).all() for foot in feet):
+                raise ValueError(f'{label}: an end of its arc on {on[0][0]} / {on[1][0]} touches no conducting element')
+            path = element_path(mesh, elements, *(foot[foot >= 0][0] for foot in feet))
+            if path is None:
+                raise ValueError(f'{label}: no connected path of conducting elements joins its two ends on '
+                                 f'{on[0][0]} / {on[1][0]}: its current would have to cross elements of '
+                                 'air_resistivity')
+            edges, signs, _ = self._patch_loop(patches[1])   # outward: the current along the path, first end -> second
+            for face in {on[0][0], on[1][0]}:   # the full loop's area: of the arc about the planes, its normal part off
+                axis = 'xyz'.index(face[0])
+                origin[axis] = self._planes[face]
+                parts[axis] = 0.0
+            odd = frozenset(face for names in on for face in names if face in self.mirror_faces)
+            arms_closed = False
+        for face in even:   # the image runs alongside: only the part normal to the plane adds up
+            parts *= np.array([float(name == face[0]) for name in 'xyz'])
+            contact = owned[self._side[owned] == FACES_3D.index(face)]
+            rows = self._outer_face_edges[contact]
+            if ends.size == 0:   # all round: one patch with one hole (Euler characteristic 0)
+                along = (np.unique(mesh.faces[self.outer_faces[contact]]).size - np.unique(rows).size
+                         + contact.size == 0)
+            else:                # from end to end
+                along = all(np.isin(self._outer_face_edges[patch], rows).any() for patch in patches)
+            if not along or patch_labels(rows)[1] != 1 or len({name[0] for name in even}) != len(even):
+                raise ValueError(f'{label} lies against the even mirror plane(s) {", ".join(sorted(even))} with only a '
+                                 'part of its loop, or against two on one axis: with its images it is no single ring. '
+                                 'Let the plane cut it lengthwise all round, or keep it off the plane')
+        turns = self._ring_sense(conductor, label, parts * loop_area(path, origin, closed=arms_closed))
+        conductor.section = (edges, turns * signs)
+        conductor.reached = even | odd
+        conductor.joined = touch_factor(self.mirror_faces, even)
+        conductor.series = touch_factor(self.mirror_faces, odd)
+        conductor.loops, conductor.ends = (), None
+        inside = np.zeros(self.window.size, dtype=bool)
+        inside[elements] = True
+        others = np.zeros(self.window.size, dtype=bool)
+        others[self.elements[conductive]] = True
+        others &= ~inside
+        first, second = mesh.face_elements.astype(np.int64).T
+        touching = (second >= 0) & ((inside[first] & others[second]) | (others[first] & inside[second]))
+        if touching.any():
+            model_check_of(self.domain).warn(
+                f'{label} touches conducting elements outside the feature ({int(touching.sum())} faces)',
+                'its current is that through its own section only; current may leave it into them (join them in the '
+                'feature when they are part of the ring)', key=(label, 'touching'))
+
+    def _ring_sense(self, conductor, label, area) -> float:
+        """+-1: whether a loop of vector area `area` turns right-handed about the conductor's ring axis ('auto': the
+        coordinate axis closest to the loop normal; ValueError when that is ambiguous)."""
+        sizes = np.abs(area)
+        order = np.argsort(sizes)
+        if conductor.axis == 'auto':
+            axis = int(order[-1])
+            if not sizes[axis] > 0.0 or sizes[order[-2]] > AXIS_MARGIN * sizes[axis]:
+                raise ValueError(f'{label}: its loop is tilted (vector area {area[0]:.3g}, {area[1]:.3g}, '
+                                 f'{area[2]:.3g} m^2): set ring_axis, the axis about which its positive current turns')
+        else:
+            axis = 'xyz'.index(conductor.axis)
+            if not sizes[axis] > AXIS_PART * sizes.max():
+                raise ValueError(f'{label}: its loop does not turn about ring_axis {conductor.axis} (vector area '
+                                 f'{area[0]:.3g}, {area[1]:.3g}, {area[2]:.3g} m^2)')
+        return 1.0 if area[axis] > 0.0 else -1.0
 
     def _joins_patches(self, conducting, patches) -> bool:
         """Whether one body of the elements at positions `conducting` (joined by shared faces) has an outer face in
@@ -1262,16 +1437,17 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
     def _bind_held(self) -> None:
         """Held edges (outer edges of a face that is not natural, the conductors' patch interiors excepted), their
         applied profile per unit waveform and each conductor's profile per unit drawn current (0 on perfect magnetic
-        conductor, symmetry and even-plane edges), the external circuit's port columns of the conductors with drive
-        'circuit' (circuit_ports); ValueError when a face with three held edges (patches excepted) does not close under
-        a profile, or a conductor profile does not circle its patch rims once. With periodic ties every class holding
-        a held edge is held whole and the applied profile takes the values its face-held members imply (propagated:
-        the held faces must be images of each other, else ValueError), an antiperiodic zero class is held at 0;
-        ValueError for an external field that is no image of itself (the conductor profiles are 0 there: a transport
-        current beside the ties is refused in _bind_conductors). Beside an infinite-element layer the layer's outer
-        surface and every edge beyond it are held at the far field 0 (ValueError for a natural face there), the applied
-        profile holds only the modelled region's edges (the layer's held edges: reduced 0), the layer's faces skip the
-        closure check, and _bind_infinite_external binds the applied field at infinity."""
+        conductor, symmetry and even-plane edges, 0 for a ring), the section rows of the rings with a prescribed
+        current, the external circuit's port columns of the conductors with drive 'circuit' (circuit_ports); ValueError
+        when a face with three held edges (patches excepted) does not close under a profile, or a conductor profile does
+        not circle its patch rims once. With periodic ties every class holding a held edge is held whole and the
+        applied profile takes the values its face-held members imply (propagated: the held faces must be images of each
+        other, else ValueError), an antiperiodic zero class is held at 0; ValueError for an external field that is no
+        image of itself (the conductor profiles are 0 there: a transport current beside the ties is refused in
+        _bind_conductors). Beside an infinite-element layer the layer's outer surface and every edge beyond it are held
+        at the far field 0 (ValueError for a natural face there), the applied profile holds only the modelled region's
+        edges (the layer's held edges: reduced 0), the layer's faces skip the closure check, and
+        _bind_infinite_external binds the applied field at infinity."""
         n_dofs = self.dofs.n_dofs
         face_edges = self._outer_face_edges
         held = np.zeros(n_dofs, dtype=bool)
@@ -1365,7 +1541,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         profiles = []
         for conductor in self.conductors:
             profile = np.zeros(self._held.size)
-            if conductor.driven:
+            if conductor.driven and not conductor.ring:
                 start, end = conductor.ends
                 for reflect, sign in images:
                     profile += sign * self._line_profile(reflect(start), reflect(end))
@@ -1380,13 +1556,27 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                                          'its patch (a curved or ring-shaped cross-section)?')
             profiles.append(profile)
         self._conductor_profiles = np.array(profiles).reshape(len(profiles), self._held.size)
-        # port of a conductor with drive 'circuit': rhs column [0 (n_dofs); p_c / joined (held edges)] of
-        # circuit_solve's layout, the device voltage -joined (column . x) = -p_c . nu = p_c . R_held (circuit_ports)
+        for conductor in self.conductors:
+            if conductor.ring and held[conductor.section[0]].all():
+                raise ValueError(f"{self._label()}: conductor '{conductor.name}': every edge around its section is "
+                                 'held: its current has no freedom; keep the ring off the held faces')
+        self._constrained = [conductor for conductor in self.conductors
+                             if conductor.ring and conductor.drive != 'voltage']
+        self._sections = np.zeros((len(self._constrained), n_dofs))
+        for row, conductor in zip(self._sections, self._constrained):
+            row[conductor.section[0]] = conductor.section[1]
+        # port of a conductor with drive 'circuit': rhs column [0 (n_dofs); e_c / joined (constrained rings); p_c /
+        # joined (held edges)] of circuit_solve's layout, the device voltage -joined series (column . x) (circuit_ports)
         self._port_columns = {}
+        self._circuit_moves_held = any(conductor.drive == 'circuit' and not conductor.ring
+                                       for conductor in self.conductors)
+        n_rings = len(self._constrained)
         for conductor, profile in zip(self.conductors, self._conductor_profiles):
             if conductor.drive == 'circuit':
-                column = np.zeros(n_dofs + self._held.size)
-                column[n_dofs:] = profile / conductor.joined
+                column = np.zeros(n_dofs + n_rings + self._held.size)
+                column[n_dofs + n_rings:] = profile / conductor.joined
+                if conductor.ring:
+                    column[n_dofs + self._constrained.index(conductor)] = 1.0 / conductor.joined
                 self._port_columns[conductor.name] = column
         self._bind_infinite_external()
 
@@ -1589,9 +1779,9 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         return self._reduced(data), self._revision
 
     def _coupling(self, data):
-        """CSR K[held, :] (n_held, n_dofs) of the tangent data when a conductor has drive 'circuit' (the held edges
-        move with the circuit current within a step: circuit_solve), else None."""
-        if not (self._port_columns and self._held.size):
+        """CSR K[held, :] (n_held, n_dofs) of the tangent data when a conductor crossing the window has drive 'circuit'
+        (the held edges move with the circuit current within a step: circuit_solve), else None."""
+        if not (self._circuit_moves_held and self._held.size):
             return None
         return self._pattern.full(data)[self._held]
 
@@ -1653,6 +1843,10 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             mass_history = mass_history - rate * self._lift_load   # + rate (interface load - M_layer g)
         if self._cut_load is not None:   # external field along periodic cuts: the E jump's load
             mass_history = mass_history + rate * self._cut_load
+        for conductor in self.conductors:   # the EMF around a ring: the load V C on its section's rim
+            if conductor.ring and conductor.drive == 'voltage':
+                edges, signs = conductor.section
+                mass_history[edges] += conductor.emf(time) * signs
         critical = self._critical()
         values = self.values.copy()
         if len(self._history) >= 2 and self._nonlinear:   # linear predictor from the last two committed states
@@ -1664,6 +1858,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         if coupled and coefficients is None:
             raise RuntimeError(f'{self._label()}: a step with an external circuit needs its stage coefficients')
         circuit_rows = [k for k, conductor in enumerate(self.conductors) if conductor.drive == 'circuit']
+        constrained = bool(self._constrained)   # rings with a prescribed current: C h = I, their V the multipliers
         exits = NewtonExits(self, coupled)
         iterations = 0
         converged = False
@@ -1674,6 +1869,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             magnetic = self._magnetic(values)
             residual = self._residual(values, scale, mass_history, electric, magnetic)
             matrix, revision = self._operator(scale, current, resistivity, spread, magnetic)
+            if constrained:
+                self._step_operator = (matrix, revision)
             if coupled:   # the linearised field with the circuit closed: the step and the new circuit currents
                 before = self._drawn_currents(time)[circuit_rows]
                 step = self._coupled_step(values, residual, time, dt, coefficients, matrix, revision)
@@ -1688,18 +1885,29 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                     values = values + step   # (a linear field: Phi quadratic, the coupled step is exact)
                     converged = True
                     break
+            if coupled or (constrained and self._nonlinear):   # (a linear field: the constrained full step does it)
                 target = self._held_values(time) - values[self._held]
-                if np.any(target):   # onto the new circuit currents along the inductive (K-orthogonal) correction
-                    values = values + self._saddle(np.zeros(values.size), target)
+                defect = self._ring_defect(values, time)
+                noise = RING_NOISE * np.abs(self._sections * values).sum(axis=1)
+                if np.any(target) or np.any(np.abs(defect) > noise):
+                    # onto the new currents along the inductive (K-orthogonal) correction
+                    values = values + self._saddle(np.zeros(values.size), defect, target)[0]
                     current = self._current(values, offset)
                     electric, resistivity, spread = self._law(current, critical)
                     magnetic = self._magnetic(values)
                     residual = self._residual(values, scale, mass_history, electric, magnetic)
             free_residual = residual[self._free_index]
             # a kept-factor re-solve is judged against the state (max |h|: the convergence test's scale)
-            solution = self._solve(matrix, -free_residual, revision, reference=float(np.abs(values).max(initial=0.0)))
-            update = np.zeros(self.values.size)
-            update[self._free_index] = solution
+            reference = float(np.abs(values).max(initial=0.0))
+            if constrained:   # the step that keeps the rings' currents; the descent of Phi along it: r - V C, V = -mu
+                update, multipliers = self._saddle(-residual, self._ring_defect(values, time),
+                                                   np.zeros(self._held.size), reference)
+                solution = update[self._free_index]
+                free_residual = free_residual + (multipliers @ self._sections)[self._free_index]
+            else:
+                solution = self._solve(matrix, -free_residual, revision, reference=reference)
+                update = np.zeros(self.values.size)
+                update[self._free_index] = solution
             size = float(np.abs(solution).max(initial=0.0))
             if not math.isfinite(size):
                 raise FieldNotConverged(f'{self._label()}: non-finite Newton update at t = {time:.9g} s')
@@ -1727,9 +1935,21 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         electric, _, _ = self._law(current, critical)
         magnetic = self._magnetic(values)
         residual = self._residual(values, scale, mass_history, electric, magnetic)
+        multipliers = np.zeros(0)
+        if constrained:   # the rings with a prescribed current: their EMF completes the residual
+            multipliers = self._ring_voltages(residual)
+            residual = residual - multipliers @ self._sections
         held_power = float(values[self._held] @ residual[self._held])
         currents = self._drawn_currents(time)
         voltages = self._conductor_profiles @ residual[self._held]   # each drive's boundary work per drawn ampere
+        solved = iter(multipliers.tolist())   # (_constrained: in the order of the conductors)
+        for index, conductor in enumerate(self.conductors):
+            if conductor.ring:
+                edges, signs = conductor.section
+                emf = conductor.emf(time) if conductor.drive == 'voltage' else next(solved)
+                currents[index] = signs @ values[edges]
+                voltages[index] = emf * conductor.series
+                held_power += emf * float(currents[index])
         saturable = self._saturable_step(magnetic)
         layer = None
         if self._cut_load is not None:   # the applied field's input through the periodic cuts
@@ -1749,21 +1969,47 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
     def _coupled_step(self, values, residual, time, dt, coefficients, matrix, revision) -> np.ndarray:
         """Newton step (n_dofs: the held edges' moves included) of the linearised field with the external circuit
         closed (FieldCircuit.solve_transient over circuit_solve; the conductors' circuit_current updated): right-hand
-        side [-r; the held targets without the circuit conductors - h_held] (their currents enter by the ports)."""
+        side [-r; the ring currents without the circuit conductors - C h; the held targets without them - h_held] (their
+        currents enter by the ports)."""
         self._step_operator = (matrix, revision)
         if self._noticed_revision != revision:   # the circuit's cached port responses are keyed by the operator
             self.circuit.operator_changed(('h', revision))
             self._noticed_revision = revision
         self._solve_reference = float(np.abs(values).max(initial=0.0))
         held = self._held_values(time, circuit=False) - values[self._held]
-        solution = self.circuit.solve_transient(self, None, np.concatenate((-residual, held)), time, dt,
-                                                coefficients=coefficients)
+        rhs = np.concatenate((-residual, self._ring_defect(values, time, circuit=False), held))
+        solution = self.circuit.solve_transient(self, None, rhs, time, dt, coefficients=coefficients)
         return np.real(np.asarray(solution[:values.size], dtype=np.float64))
 
-    def _saddle(self, rows, held, reference=0.0) -> np.ndarray:
-        """dh (n_dofs) of the current tangent (_step_operator) with the held edges moved: K dh + B nu = rows on the
-        free rows (B the held-edge selector), dh_held = held, so dh_free = K_ff^-1 (rows_f - K_fh held) (K_fh = K[held,
-        free]^T: _held_coupling, symmetric). A nonzero `held` needs the coupling (conductors of drive 'circuit')."""
+    def _ring_defect(self, values, time, circuit=True) -> np.ndarray:
+        """Drawn currents the constrained rings lack at h (k,) [A]: prescribed - C h (circuit False: 0 prescribed for
+        those of drive 'circuit')."""
+        wanted = np.array([conductor.prescribed(time) if circuit or conductor.drive != 'circuit' else 0.0
+                           for conductor in self._constrained])
+        return wanted - self._sections @ values
+
+    def _ring_responses(self) -> tuple:
+        """(Z = K_ff^-1 C_f as rows (k, n_free), S = C_f Z^T (k, k)) of the current tangent (_step_operator), kept per
+        operator revision (a linear model: no extra solve per step)."""
+        matrix, revision = self._step_operator
+        if self._response_cache is None or self._response_cache[0] != revision:
+            columns = self._sections[:, self._free_index]
+            responses = np.array([self._solve(matrix, column, revision) for column in columns])
+            self._response_cache = (revision, responses, columns @ responses.T)
+        return self._response_cache[1], self._response_cache[2]
+
+    def _ring_voltages(self, residual) -> np.ndarray:
+        """Drawn EMF of the constrained rings (k,) [V] at a step residual r (without them): the V of r_f = V C_f as the
+        next Newton step's multipliers, S^T V = Z r_f (insensitive to what the Newton tolerance leaves in r_f)."""
+        responses, schur = self._ring_responses()
+        return np.linalg.solve(schur.T, responses @ residual[self._free_index])
+
+    def _saddle(self, rows, constraint, held, reference=0.0) -> tuple:
+        """(dh (n_dofs), mu (k)) of the current tangent (_step_operator) with the held edges moved and the ring currents
+        set: K dh + C^T mu + B nu = rows on the free rows (B the held-edge selector, C the section rows), C dh =
+        constraint, dh_held = held, so dh_free = u - Z mu, u = K_ff^-1 (rows_f - K_fh held) (K_fh = K[held, free]^T:
+        _held_coupling, symmetric), mu = S^-1 (C (u, held) - constraint). A nonzero `held` needs the coupling
+        (conductors crossing the window with drive 'circuit')."""
         matrix, revision = self._step_operator
         free_rows = rows[self._free_index]
         if held.size and np.any(held):
@@ -1775,31 +2021,39 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         if np.any(free_rows):
             step[self._free_index] = self._solve(matrix, free_rows, revision, reference)
         step[self._held] = held
-        return step
+        multipliers = np.zeros(len(self._constrained))
+        if multipliers.size:
+            responses, schur = self._ring_responses()
+            multipliers = np.linalg.solve(schur, self._sections @ step - constraint)
+            step[self._free_index] -= multipliers @ responses
+        return step, multipliers
 
     # --- external circuit port protocol (core.circuit) ----------------------------
     def circuit_ports(self, host) -> list:
         """[(conductor, column, voltage_scale, series, offset)] of the conductors with drive 'circuit' in the layout of
-        circuit_solve (column: p_c / joined on the held edges: the circuit current of the joined conductor sets its
-        held line-field profile), voltage_scale = -joined: V = -p_c . nu = p_c . R_held, the profile's reaction (the
-        conductor's _voltage: its share of the boundary work per ampere; images in parallel share it); no series term,
-        no offset (the field's history is in the right-hand side)."""
-        return [(conductor, self._port_columns[conductor.name], -conductor.joined, 0.0, 0.0)
+        circuit_solve (column: p_c / joined on the held edges, a ring's 1 / joined on its current row: the circuit
+        current of the joined conductor sets its held line-field profile / its section current), voltage_scale =
+        -joined: V = -p_c . nu = p_c . R_held, the profile's reaction (the conductor's _voltage: its share of the
+        boundary work per ampere; images in parallel share it), a ring's -joined series: V = -series mu, the EMF around
+        the full loop; no series term, no offset (the field's history is in the right-hand side)."""
+        return [(conductor, self._port_columns[conductor.name], -conductor.joined * conductor.series, 0.0, 0.0)
                 for conductor in self.conductors if conductor.drive == 'circuit']
 
     def circuit_solve(self, rhs) -> np.ndarray:
-        """Solution x = [dh (n_dofs); nu (held edges)] of the current Newton tangent for rhs = [a (n_dofs); d (held
-        edges)]: K dh + B nu = a (B the held-edge selector), dh_held = d (_saddle; nu = a_held - K[held, :] dh: minus
-        the held rows' linearised residual, the held reaction). Linear in rhs; symmetric, so port responses are
-        reciprocal."""
-        n_dofs = self.dofs.n_dofs
+        """Solution x = [dh (n_dofs); mu (constrained rings); nu (held edges)] of the current Newton tangent for rhs =
+        [a (n_dofs); b (rings); d (held edges)]: K dh + C^T mu + B nu = a (B the held-edge selector), C dh = b, dh_held
+        = d (_saddle; nu = a_held - K[held, :] dh - C_held^T mu: minus the held rows' linearised residual, the held
+        reaction). Linear in rhs; symmetric, so port responses are reciprocal."""
+        n_dofs, n_rings = self.dofs.n_dofs, len(self._constrained)
         rhs = np.real(np.asarray(to_host(rhs), dtype=np.complex128)).astype(np.float64)
-        rows, held = rhs[:n_dofs], rhs[n_dofs:]
+        rows, constraint, held = rhs[:n_dofs], rhs[n_dofs:n_dofs + n_rings], rhs[n_dofs + n_rings:]
         reference = self._solve_reference if np.any(rows) else 0.0   # a port column: judged on its own norm
-        step = self._saddle(rows, held, reference)
+        step, multipliers = self._saddle(rows, constraint, held, reference)
         reaction = rows[self._held] - (self._held_coupling @ step if self._held_coupling is not None
                                        else np.zeros(self._held.size))
-        return np.concatenate((step, reaction))
+        if n_rings:
+            reaction = reaction - multipliers @ self._sections[:, self._held]
+        return np.concatenate((step, multipliers, reaction))
 
     def _residual(self, values, scale, mass_history, electric, magnetic=None) -> np.ndarray:
         residual = scale * (self._mass @ values) - mass_history

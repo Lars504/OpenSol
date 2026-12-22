@@ -654,8 +654,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac(_3d),
   magnetic_fields_transient (Jiles-Atherton, moving band), magnetic_fields_h_transient (H formulation, saturation by
   co-energy, external circuit), magnetic_fields_h_transient_3d (3D H formulation: transport currents of crossing
-  conductors, their external circuit through the held boundary, mirror planes, periodic / sector conditions on the
-  free set), self-tests.
+  conductors, their external circuit through the held boundary, driven closed rings, mirror planes, periodic / sector
+  conditions on the free set), self-tests.
 - `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (on every read and by the hook `read_sources`),
   free space and walls (no thin walls), weights and space charge, estimates.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.

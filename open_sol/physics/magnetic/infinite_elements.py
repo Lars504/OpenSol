@@ -404,19 +404,20 @@ _H_3D_DESCRIPTION = (
     'window face is a build error. The layer is air (mu_dc = 1, sigma_dc = 0: only the air_resistivity; others are '
     "refused by default, with solver_defaults.model_check 'warning' both are ignored and the layer stays air), no "
     'superconductor, saturating material or probe in it or beyond it (build errors; features sharing domain objects '
-    'with the layer: validation errors); no conductor feature (a 3D transport conductor crosses the window, which the '
-    'layer closes) and no periodic / sector condition beside it. With external_field the field is applied at '
-    'infinity: the unknown is the total H in the modelled region and the reduced H - f(t) B0 / mu0 in the layer, '
-    'joined by a lift on the interface edges; the applied field enters through its Faraday field E0 = -df/dt B0 x (x '
-    '- c) / 2 (c = the layer centre) on the interface faces, so normal B and tangential E stay continuous without an '
-    'integral over the exterior. Faces of the modelled region that hold the field keep it; a magnetic_insulation / '
-    'odd mirror face needs the field along it and the centre on its plane, a perfect_magnetic_conductor / symmetry / '
-    'even mirror face a field crossing it at right angles (build errors). Its DC limit is the magnetostatics_3d '
-    "field with the same layer ('linear' discretization). Totals: energies and losses include the layer (with "
-    'external_field the energy of the reduced field there, the input the work of the applied field through the '
-    'interface: the energy balance stays exact); the magnetic moment is that of the modelled region. Element fields '
+    'with the layer: validation errors); no conductor feature crossing the window (which the layer closes; a closed '
+    'ring inside the modelled region may be driven) and no periodic / sector condition beside it. With external_field '
+    'the field is applied at infinity: the unknown is the total H in the modelled region and the reduced H - f(t) B0 '
+    '/ mu0 in the layer, joined by a lift on the interface edges; the applied field enters through its Faraday field '
+    'E0 = -df/dt B0 x (x - c) / 2 (c = the layer centre) on the interface faces, so normal B and tangential E stay '
+    'continuous without an integral over the exterior. Faces of the modelled region that hold the field keep it; a '
+    'magnetic_insulation / odd mirror face needs the field along it and the centre on its plane, a '
+    'perfect_magnetic_conductor / symmetry / even mirror face a field crossing it at right angles (build errors). Its '
+    "DC limit is the magnetostatics_3d field with the same layer ('linear' discretization). Totals: energies and "
+    'losses include the layer (with external_field the energy of the reduced field there, the input the work of the '
+    'applied field through the interface: the energy balance stays exact); the magnetic moment is that of the '
+    'modelled region. Element fields '
     'read 0 in the layer and beyond. One per physics.')
-_H_3D_DOMAIN_FEATURES = ('superconductor',)   # a conductor feature is refused anywhere (_h_3d_issues)
+_H_3D_DOMAIN_FEATURES = ('superconductor', 'conductor')
 _H_3D_LAYER_CHUNK = 10_000   # = h_formulation3d.LAYER_CHUNK (layer elements per rule-point stack)
 _H_3D_RULE_POINTS = 14       # the layer's rule (degree 4: the 14-point tetrahedron rule)
 _H_3D_POINT_VALUES = 62      # float64 per layer rule point of one stack: points, mapped points, Whitney functions (18),
@@ -424,14 +425,18 @@ _H_3D_POINT_VALUES = 62      # float64 per layer rule point of one stack: points
 
 
 def _h_3d_issues(vctx, physics_spec, feature_spec, values, path) -> list:
-    """The edge-element rules (superconductor domains sharing objects with the layer, a periodic / sector condition
-    beside it) and any conductor feature beside the layer (errors)."""
+    """The edge-element rules (superconductor / conductor domains sharing objects with the layer, a periodic / sector
+    condition beside it) and a conductor feature that crosses the window beside the layer (errors; closed rings are
+    allowed: definition_h3d.ring_conductors)."""
+    from .definition_h3d import ring_conductors   # lazy: it imports this module
+    rings = ring_conductors(vctx, physics_spec)
     issues = _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=_H_3D_DOMAIN_FEATURES)
     for feature in physics_spec.features:
-        if feature.enabled and feature.type == 'conductor':
-            issues.append(Issue('error', path, f"conductor '{feature.name}' beside infinite elements is not supported "
-                                               'by this physics (a 3D transport conductor crosses the window, which '
-                                               'the layer closes): truncate the window without the layer'))
+        if feature.enabled and feature.type == 'conductor' and feature.name not in rings:
+            issues.append(Issue('error', path, f"conductor '{feature.name}' reaches an outer face beside infinite "
+                                               'elements: a 3D transport conductor crosses the window, which the layer '
+                                               'closes (not supported): truncate the window without the layer, or keep '
+                                               'a closed ring inside the modelled region'))
     return issues
 
 
