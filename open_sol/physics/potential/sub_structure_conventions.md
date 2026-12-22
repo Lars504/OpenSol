@@ -9,12 +9,24 @@ and Issue messages in `definition.py`; held fluxes, driven terminals, electrolyt
 docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
 
 ## Solvers
-- Three solvers share the `solver.KINDS` vocabulary (KindSpec: arrays, slot, field and flux names, units), the feature
-  API, held regions and scalar outputs: `PotentialPhysics` (tensor meshes, `solver.py`), `FEMPotentialPhysics`
-  (triangles) and `FEMPotentialPhysics3D` (tetrahedra), both on `solver_fem.FEMPotentialMixin`. Apply callbacks branch
-  on `ctx.domain.grid_kind`. Rules both mesh kinds follow are module functions of `solver.py` (`_face_held_by`,
-  `held_face_bc`, `ionic_medium`, `electrolyte_scalars`, `faces_touch_mirror`, `HELD_SCALAR_PREFIXES`): call them,
-  never a copy.
+- Four solvers share the `solver.KINDS` vocabulary (KindSpec: arrays, slot, field and flux names, units), the feature
+  API, held regions and scalar outputs: `PotentialPhysics` (2D tensor meshes, `solver.py`), its subclass
+  `PotentialPhysics3D` (3D box cells, electrostatics only, `solver_3d.py`), `FEMPotentialPhysics` (triangles) and
+  `FEMPotentialPhysics3D` (tetrahedra), both on `solver_fem.FEMPotentialMixin`. Apply callbacks branch on
+  `ctx.domain.grid_kind`. Rules both mesh kinds follow are module functions of `solver.py` (`_face_held_by`,
+  `held_face_bc`, `ionic_medium`, `electrolyte_scalars`, `faces_touch_mirror`, `HELD_SCALAR_PREFIXES`): call them, never
+  a copy.
+- `PotentialPhysics3D` exists so that the 3D EM types (box grids only) read E on their own cells: no field transfer in
+  the Pockels coupling. It inherits held regions, drives, electrolytes and the terminal matrix unchanged, so code of
+  `PotentialPhysics` stays dimension-free (`mirror_factor`, masks by `ndim`, `math.prod(mesh.window_axis_cells)` in
+  estimates, never `window_cell_count`, which is the xy plane); each 2D-only entry point (cut cells, waveforms,
+  infinite elements, designs) must raise in the subclass. Electric currents stay on tetrahedra in 3D.
+- 3D (box cells and tetrahedra) reads a diagonal eps_dc only: a non-zero xy, yz or xz (a crystal turned off the axes)
+  is a validation and build error (`_off_diagonal_text`), never dropped.
+- `stored_energy` is a scalar of both 3D electrostatics solvers and of no 2D one: `scalar_outputs` sees the model's
+  dimensions, not its mesh kind, so a scalar only one of the two reports would break derived values on the other.
+- Pockels arrays: `POCKELS_Z_ARRAYS` (response to E_z) are a trigger group of their own. 2D never reads them (E_z = 0),
+  and the double-count check of r beside the tensor counts them in 3D only.
 - eps_dc and its components come from `model.definition_helpers.static_permittivity_param` in every folder that declares
   them (> 0, below 1 overridable). Below 1 nothing needs a refusal of its own, transient types included: C (eps_inf > 0)
   is positive definite and the steps are implicit.
@@ -887,4 +899,5 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   triangles driven terminals (would fit cheaply: one factor, each basis a lift) and azimuthal_order != 0 (validation
   refuses all of them); a Stern layer on terminals / voltage object perimeters (needs per-face conductance factors on
   held edges). Not checked on tetrahedra: couplings (currents_heat_joule to heat on tetrahedra, Pockels / piezo) and
-  the gpu backend.
+  the gpu backend. Not on 3D box cells: breakdown_integral (refused), cylindrical sectors (refused), cut-cell
+  electrodes (staircased).

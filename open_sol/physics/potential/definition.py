@@ -1,6 +1,7 @@
 """Model-layer definitions of the potential physics types 'electric_currents' and 'electrostatics' (one factory:
 settings, features, material vocabulary, validation) plus their template and selftests. Loaded lazily by the
 registry (physics/potential/__init__.py must not import it)."""
+import math
 from dataclasses import dataclass, replace
 
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -47,9 +48,11 @@ from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS_3D, THREE_D_FIELD_IN
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
 from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES,
                      KINDS, NEWTON_MAX_STEP,
-                     OPTIONAL_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, POCKELS_TENSOR_ARRAYS, POTENTIAL_PROPERTY_ARRAYS,
-                     SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT, TERMINAL_WAVEFORMS,
-                     ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform, held_face_bc)
+                     OPTIONAL_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, POCKELS_TENSOR_ARRAYS, POCKELS_Z_ARRAYS,
+                     POTENTIAL_PROPERTY_ARRAYS, SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT, STORED_ENERGY_SCALAR,
+                     TERMINAL_WAVEFORMS, ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform,
+                     held_face_bc)
+from .solver_3d import PotentialPhysics3D
 from .piezoresistive import (GAUGE_FACTOR_ARRAY, OPTIONAL_PIEZORESISTIVE_SCHEMA, PI_ARRAYS, PIEZORESISTIVE_ARRAYS,
                              PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT,
                              piezoresistive_coupled)
@@ -214,7 +217,7 @@ _SIGMA_DC_HELP = (
     'value per element, at its root mean square |E|. Rectangular cells iterate it in the study loop, '
     'which converges for weak laws only.')
 _EPS_DC_HELP = (
-    'Sets eps_dc_xx, _yy and _zz (component entries override it; zz read only on 3D tetrahedra); unset = 1 (vacuum): '
+    'Sets eps_dc_xx, _yy and _zz (component entries override it; zz read only in 3D models); unset = 1 (vacuum): '
     'every cell takes part, one voltage / terminal anchors everything. NOT the optical eps_r = n^2: lithium niobate '
     'eps_dc 43 (eps_a) / 28 (eps_c) vs eps_r 4.9 / 4.6; silicon 11.7 vs 12.08; silica 3.9 vs 2.085; water 80.1 vs '
     '1.73. May depend on the field strength like sigma_dc: an expression of <physics>_E_abs (|E| [V/m]), D = eps0 '
@@ -278,10 +281,10 @@ _GAUGE_FACTOR_TIP = ('Relative resistance change per unit strain along the curre
                      '\n\nTypical: metal foil gauges about 2, polysilicon 20 to 40.')
 _POCKELS_HELP = (
     'Isotropic Pockels coefficient: sets r_xx, r_yy and r_zz (component entries override it), read only by '
-    'electrostatics_em_pockels: dn_ii = -1/2 n0_ii^3 r_ii E_k, E_k the applied component chosen by its '
-    'field_component; unset = 0. x-cut lithium niobate, field along the optic axis: r33 = 31e-12 on the optic-axis '
-    'component, r13 = 10e-12 on the others (library lithium_niobate_x_cut); 0 for silicon and silica. A crystal entry '
-    'sets pockels_r11 .. _r62 instead.')
+    'electrostatics_em_pockels: dn_ii = -1/2 n0_ii^3 r_ii E_k, E_k the applied component (x, y; 3D also z) '
+    'chosen by its field_component; unset = 0. x-cut lithium niobate, field along the optic axis: r33 = 31e-12 on the '
+    'optic-axis component, r13 = 10e-12 on the others (library lithium_niobate_x_cut); 0 for silicon and silica. A '
+    "crystal entry sets pockels_r11 .. _r62 (plane 'sagittal') or pockels_r11 .. _r33 ('full') instead.")
 _POCKELS_TIP = ('Strength of the electro-optic (Pockels) effect: how much a static electric field changes the '
                 'refractive index. Only the Pockels coupling to a wave physics uses it; empty means no effect.\n\n'
                 'Typical: lithium niobate 31e-12 along its optic axis, 10e-12 across it.')
@@ -296,6 +299,14 @@ _POCKELS_TENSOR_HELP = (
     'elastic_waves adds its index change via acoustics_em_acousto_optic, no double counting); YZ lithium niobate '
     '(model x = crystal Z, y = -Y): r11 = r33, r12 = 0, r21 = r13, r22 = -r22, r31 = r13, r32 = r22, r61 = 0, r62 = '
     'r51. Unset = 0; setting one allocates all eight arrays.')
+_POCKELS_Z_HELP = (
+    'Pockels tensor entry r_I3 (pockels_r<I>3) of a crystal in model axes: the response to a static field along z, '
+    'Delta(1/n^2)_I = r_I3 E_z, row I = 1 xx, 2 yy, 3 zz. Read only by electrostatics_em_pockels in 3D models, which '
+    'adds -1/2 n0_ii^3 r_i3 E_z whatever its field_component; a 2D model has E_z = 0 and ignores it. '
+    "z-cut lithium niobate (optic axis along z): r13, r13, r33 = 8.6e-12, 8.6e-12, 30.8e-12 (library "
+    "lithium_niobate_z_cut); a {'model': 'crystal', 'plane': 'full'} entry sets it. Unset = 0; setting one allocates "
+    'the three arrays (12 B per cell).')
+_POCKELS_FIELD_AXES = {'1': 'x', '2': 'y', '3': 'z (3D models only)'}
 _POCKELS_TENSOR_ROWS = {'1': 'x', '2': 'y', '3': 'z (out of the plane)', '6': 'x and y together (the cross term)'}
 _MATERIAL_PROPERTIES = {   # isotropic entries before their components (components override)
     'currents': (
@@ -331,7 +342,7 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
                                'Overrides eps_dc for this axis.',
                                tip=_EPS_DC_COMPONENT_TIP.format(axis='y')),
         _permittivity_property('eps_dc_zz', 'Static relative permittivity along z',
-                               'Overrides eps_dc for this axis (3D tetrahedra electrostatics, solid_mechanics_3d with '
+                               'Overrides eps_dc for this axis (3D electrostatics, solid_mechanics_3d with '
                                'piezoelectric on; 2D ignores it).',
                                tip="Static relative permittivity along z, used only in 3D models. Replaces 'Static "
                                    "relative permittivity' for this direction."),
@@ -344,12 +355,12 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
                              tip=_POCKELS_COMPONENT_TIP.format(axis=axis, where=where))
           for axis, where in (('x', 'in the plane'), ('y', 'in the plane'), ('z', 'out of the plane'))),
         *(_material_property(name, f'Electro-optic tensor {name[-3:]}', 'm/V',
-                             help_text=_POCKELS_TENSOR_HELP,
-                             tip=f'How strongly a static field along {"x" if name[-1] == "1" else "y"} changes the '
+                             help_text=_POCKELS_Z_HELP if name in POCKELS_Z_ARRAYS else _POCKELS_TENSOR_HELP,
+                             tip=f'How strongly a static field along {_POCKELS_FIELD_AXES[name[-1]]} changes the '
                                  'refractive index seen by light polarised along '
                                  f'{_POCKELS_TENSOR_ROWS[name[-2]]}, for a crystal. Usually filled in by a crystal '
                                  'entry; empty means none.')
-          for name in POCKELS_TENSOR_ARRAYS),
+          for name in (*POCKELS_TENSOR_ARRAYS, *POCKELS_Z_ARRAYS)),
         *pyroelectric_params(),
     ),
 }
@@ -620,7 +631,7 @@ def _electrolyte_memory_estimate(values, n_selected_cells, mesh):
                        _FEM_NEWTON_ARRAYS * points * FLOAT64_BYTES * selected),
                       ('nonlinear electrolyte: element matrices (float64)', n_local ** 2 * FLOAT64_BYTES * selected)]
         return MemoryEstimate.from_items(host_items=tuple(items))
-    window_cells = window_cell_count(mesh)
+    window_cells = math.prod(mesh.window_axis_cells)
     nonlinear = values['model'] == 'nonlinear'
     n_arrays = _NEWTON_WINDOW_ARRAYS if nonlinear else _IONIC_DIAGONAL_ARRAYS
     label = 'Newton iteration' if nonlinear else 'ionic diagonal'
@@ -868,6 +879,14 @@ def _make_scalar_outputs(kind):
     return scalar_outputs
 
 
+def _with_stored_energy(scalar_outputs):
+    """scalar_outputs (called with the model's dimensions) plus stored_energy in 3D models (electrostatics)."""
+    def outputs(settings_values, physics_spec, dimensions=None):
+        names = scalar_outputs(settings_values, physics_spec, dimensions=dimensions)
+        return (*names, STORED_ENERGY_SCALAR) if dimensions == 3 else names
+    return outputs
+
+
 _SCALAR_OUTPUTS_HELP = {
     'currents': 'current_<feature> (A/m; axisymmetric and 3D: A) per enabled voltage / terminal: its table result '
                 'current of the last solve. Example derived value {"name": "I_anode", "expression": '
@@ -892,7 +911,10 @@ _SCALAR_OUTPUTS_HELP = {
                       'voltage face or terminal touches. exterior_charge (C/m; 3D and axisymmetric: C) with a '
                       'bem_exterior (element meshes) or infinite_elements: the electric flux the window sends into the '
                       'unbounded exterior / to infinity (> 0 out), the net charge it encloses seen from outside (x 2 '
-                      'per model mirror plane; planar 2D bem_exterior without a grounded plane ~0, held at 0).',
+                      'per model mirror plane; planar 2D bem_exterior without a grounded plane ~0, held at 0). '
+                      'stored_energy (J, 3D models only): 1/2 int D . E of the window in the discrete form that '
+                      'balances the electrodes (without free charge 1/2 sum Q V; eps0 eps_dc |E|^2 / 2 for a '
+                      'pyroelectric; an infinite-element layer left out; x 2 per model mirror plane).',
 }
 
 
@@ -912,17 +934,19 @@ def _has_anchor(vctx, physics_spec, settings_values=None):
 
 
 def _double_pockels_issues(spec, material_name, properties, parameters, path) -> list:
-    """Refusal (overridable) of a material setting both the diagonal r / r_ii and the crystal tensor pockels_r<I><k>:
-    the Pockels transform adds them (e.g. library lithium_niobate_x_cut with a crystal entry counts r33 twice)."""
+    """Refusal (overridable) of a material setting both the diagonal r / r_ii and the crystal tensor pockels_r<I><k>
+    (3D models: its third column too): the Pockels transform adds them (e.g. library lithium_niobate_x_cut with a
+    crystal entry counts r33 twice)."""
     def nonzero(names):
         return [name for name in names if evaluates_to(properties.get(name), parameters, lambda value: value != 0.0)]
-    diagonal, tensor = nonzero(('r', 'r_xx', 'r_yy', 'r_zz')), nonzero(POCKELS_TENSOR_ARRAYS)
+    tensor_names = (*POCKELS_TENSOR_ARRAYS, *(POCKELS_Z_ARRAYS if spec.is_3d else ()))   # 2D reads no third column
+    diagonal, tensor = nonzero(('r', 'r_xx', 'r_yy', 'r_zz')), nonzero(tensor_names)
     if not (diagonal and tensor):
         return []
     return [refusal_issue(
         spec, path, f"material '{material_name}' sets both {', '.join(diagonal)} and the crystal tensor "
                     f"{', '.join(tensor)}: electrostatics_em_pockels adds them, counting the Pockels effect twice. "
-                    'Keep one: clear r / r_ii (set 0) or drop the crystal entry',
+                    'Keep one: clear r / r_ii (set 0), or drop the crystal entry / set the tensor entries 0',
         'the index change is the sum of both, twice the real one where they describe the same coefficients (right '
         'only when each holds a different part of the tensor)')]
 
@@ -1098,7 +1122,7 @@ def _make_validate(kind):
             issues.extend(_driven_issues(vctx, physics_spec, path))
             issues.extend(pyroelectric_issues(vctx, physics_spec))
         if vctx.spec.is_3d:
-            issues.extend(_three_d_issues(vctx, physics_spec, settings_values, names, path))
+            issues.extend(_three_d_issues(vctx, physics_spec, settings_values, kind, path))
         elif is_axisymmetric(settings_values):
             issues.extend(axisymmetric_issues(vctx, physics_spec, path, KINDS[kind].label,
                                               cross_prefix=names.property_prefix))
@@ -1176,26 +1200,54 @@ def _element_electrolyte_issues(vctx, physics_spec, kind) -> list:
     return issues
 
 
-def _three_d_issues(vctx, physics_spec, settings_values, names, path):
-    """Rules of a 3D model (FEMPotentialPhysics3D): a tetrahedron mesh, planar geometry and azimuthal_order 0, no
-    voltage waveforms, no xy coefficient materials (electrolytes: _element_electrolyte_issues). Mirror planes are
-    fine: held fluxes take FEMPotentialPhysics3D.mirror_factor."""
+_OFF_DIAGONAL_COMPONENTS_3D = ('xy', 'yz', 'xz')
+
+
+def _off_diagonal_text(names, prefix):
+    """Refusal of the materials `names` with a non-zero off-diagonal coefficient in a 3D model (validation, build)."""
+    return (f"{', '.join(names)}: {prefix}_xy / _yz / _xz is not zero, and 3D solves use a diagonal {prefix}_xx / "
+            '_yy / _zz only: turn the crystal so that its axes lie along x, y and z, or set those entries to 0 in the '
+            'material (its values win over a crystal entry) to accept the diagonal approximation')
+
+
+def _three_d_issues(vctx, physics_spec, settings_values, kind, path):
+    """Rules of a 3D model: electric currents on tetrahedra only; electrostatics also on box cells (_box_grid_issues);
+    planar geometry and azimuthal_order 0, no voltage waveforms, diagonal coefficients (electrolytes on tetrahedra:
+    _element_electrolyte_issues). Mirror planes are fine: held fluxes take the solvers' mirror_factor."""
+    names = _KIND_NAMES[kind]
     issues = []
     if not on_tetrahedra(vctx, physics_spec):
-        issues.append(Issue('error', path, f'{names.label} in a 3D model runs on a tetrahedron mesh only (MeshSpec '
-                                           "kind 'tetrahedra'): a 3D rectangular-cell (tensor) mesh is not supported; "
-                                           'assign it a mesh of kind tetrahedra'))
+        if kind == 'electrostatics':
+            issues.extend(_box_grid_issues(vctx, physics_spec, path))
+        else:
+            issues.append(Issue('error', path, f'{names.label} in a 3D model runs on a tetrahedron mesh only (MeshSpec '
+                                               "kind 'tetrahedra'): a 3D rectangular-cell (tensor) mesh is not "
+                                               'supported; assign it a mesh of kind tetrahedra'))
     if is_axisymmetric(settings_values) or azimuthal_order_of(settings_values):
         issues.append(Issue('error', path, "geometry 'axisymmetric' and azimuthal_order need a 2D model (this model is "
                                            "3D: size_z is set); use geometry 'planar' and azimuthal_order 0"))
     issues.extend(Issue('error', feature_path(physics_spec, feature),
                         'a voltage waveform needs a 2D model on a tensor mesh; in 3D use waveform none')
                   for feature in physics_spec.features if isinstance(feature.params, dict) and _is_driven(feature))
-    for material_name in cross_term_materials(vctx, names.property_prefix):
+    for material_name in cross_term_materials(vctx, names.property_prefix, _OFF_DIAGONAL_COMPONENTS_3D):
         issues.append(Issue('error', ('material', material_name),
-                            f"material '{material_name}' sets {names.property_prefix}_xy, which {names.label} in 3D "
-                            f"'{physics_spec.name}' does not support (diagonal {names.property_prefix}_xx / _yy / _zz "
-                            'only): remove it'))
+                            f"{names.label} '{physics_spec.name}': "
+                            + _off_diagonal_text((material_name,), names.property_prefix)))
+    return issues
+
+
+def _box_grid_issues(vctx, physics_spec, path) -> list:
+    """Errors of electrostatics on a 3D box grid (PotentialPhysics3D) beyond the common 3D rules: a cylindrical sector
+    and breakdown_integral (its field lines need tetrahedra in 3D)."""
+    issues = []
+    if vctx.spec.domain.coordinates != 'cartesian':
+        issues.append(Issue('error', path, 'electrostatics on 3D rectangular cells needs Cartesian domain coordinates, '
+                                           f"got '{vctx.spec.domain.coordinates}'"))
+    issues.extend(Issue('error', feature_path(physics_spec, feature),
+                        'breakdown_integral in a 3D model needs a tetrahedron mesh (its field lines are not traced on '
+                        '3D rectangular cells)')
+                  for feature in physics_spec.features
+                  if feature.enabled and feature.type == BREAKDOWN_FEATURE_TYPE.name)
     return issues
 
 
@@ -1225,8 +1277,17 @@ def _make_create(kind):
             apply_contact_layers(ctx, physics_spec, physics, kind)   # dofs split before anything reads them
             return physics
         if ctx.spec.is_3d:
-            raise ValueError(f"{_KIND_NAMES[kind].label} in a 3D model needs a tetrahedron mesh (MeshSpec kind "
-                             "'tetrahedra')")
+            if kind != 'electrostatics':
+                raise ValueError(f"{_KIND_NAMES[kind].label} in a 3D model needs a tetrahedron mesh (MeshSpec kind "
+                                 "'tetrahedra')")
+            if is_axisymmetric(values) or azimuthal_order_of(values):
+                raise ValueError("electrostatics in a 3D model takes geometry 'planar' and azimuthal_order 0")
+            off_diagonal = cross_term_materials(ctx, 'eps_dc', _OFF_DIAGONAL_COMPONENTS_3D)
+            if off_diagonal:
+                raise ValueError(_off_diagonal_text(off_diagonal, 'eps_dc'))
+            physics = PotentialPhysics3D(ctx.domain, linear_solver=linear_solver, **nonlinear)
+            physics.set_mirror_faces(mirror_faces(ctx.spec))
+            return physics
         physics = PotentialPhysics(ctx.domain, kind, axisymmetric=is_axisymmetric(values),
                                    azimuthal_order=azimuthal_order_of(values),
                                    linear_solver=linear_solver, **nonlinear)
@@ -1312,6 +1373,42 @@ def _motional_memory(mesh, window_cells, solve_bytes):
     return MemoryEstimate.from_items(build, run_items=run, transient_items=transient)
 
 
+def _with_scaled_windows(system, context, window_cells, refactorizes) -> tuple:
+    """(system, [transient estimate]) of a DiffusionSystem estimate with the three eps0-scaled float32 coefficient
+    windows the caller holds through each assembly: on the build peak and, when the run re-assembles, its phases."""
+    scaled_bytes = 3 * FLOAT32_BYTES * window_cells
+    system = replace(system, gpu_build_peak=system.gpu_build_peak + scaled_bytes)
+    if not refactorizes:
+        return system, []
+    # also beside a run re-assembly and its multigrid re-setup (the phases of `system`); one label per phase: the
+    # solve method puts the phases in different steps (assembly / prepare)
+    label = 'eps0-scaled coefficient windows (3 x float32)'
+    phases = ((('re-assembly', label),)
+              + ((('refactorisation', f'{label}, through the solver re-setup'),)
+                 if linear_solver_multigrid(context) else ()))
+    return system, [MemoryEstimate.from_items(
+        transient_items=tuple((phase, text, scaled_bytes) for phase, text in phases))]
+
+
+def _box_grid_memory(mesh, context, window_cells, n_fields, refactorizes, cudss):
+    """Memory of PotentialPhysics3D: n_fields float32 full-grid arrays (PotentialFields3D), the 7-point window system
+    with the scaled coefficient windows, the drives / capacitance matrix and a cuDSS factor."""
+    from ...model.schema import solver_backend   # where a multigrid setup aggregates
+    fields = MemoryEstimate.from_items(((f'fields ({n_fields} x float32)',
+                                         n_fields * FLOAT32_BYTES * int(mesh.n_cells)),))
+    system = diffusion_system_estimate(window_cells, linear_solver_precision(context), dimensions=3,
+                                       mixed=linear_solver_mixed(context), multigrid=linear_solver_multigrid(context),
+                                       direct=linear_solver_direct(context), pcg=pcg_linear_solver(context.solvers),
+                                       flux=True, backend=solver_backend(context.spec), refactorizes=refactorizes)
+    system, scaled = _with_scaled_windows(system, context, window_cells, refactorizes)
+    parts = [fields, system, *scaled,
+             terminal_memory_estimate(context, mesh, 'electrostatics', solve_bytes=_solve_bytes(context))]
+    if cudss:   # DiffusionDirectSolver factorises the kept A_solve
+        parts.append(cudss_diffusion_estimate(window_cells, 7 * window_cells, 3, cudss, input_copy=False,
+                                              refactorizes=refactorizes, symmetric_known=True))
+    return combine(parts)
+
+
 def _make_memory_estimate(kind):
     """memory_estimate: PotentialFields2D (float32 full grid; + q_joule with currents, + rho_ion with electrostatics)
     plus the window DiffusionSystem (a set xy coefficient: 9-point pattern; electrostatics: + the three eps0-scaled
@@ -1322,7 +1419,8 @@ def _make_memory_estimate(kind):
     terminals: the basis solutions (DC + one per waveform + one per floating / charge / current electrode; superposed
     in place into the fields: run items, first step); tetrahedra: the 3D fields (+ E_z and the z flux) per element +
     the FEM 3D system; the drives' ties / unit source and the matrix feature's columns
-    (definition_terminals.terminal_memory_estimate); a 3D tensor mesh (refused by validate) nothing."""
+    (definition_terminals.terminal_memory_estimate); 3D box cells: PotentialFields3D and the 7-point window
+    system (_box_grid_memory; electric currents, refused by validate, nothing)."""
     spec = KINDS[kind]
     n_fields = 7 + int(spec.with_joule) + int(spec.with_ions)
 
@@ -1330,7 +1428,7 @@ def _make_memory_estimate(kind):
         cudss = cudss_back_end(context.solvers)
         follows_state = _operator_changes(context, spec)
         # a reused sweep build repainting a coefficient re-assembles and sets the solver up per value, in the run
-        swept = material_follows_sweep(context, _coefficient_properties(spec))
+        swept = material_follows_sweep(context, _coefficient_properties(spec, context.spec.is_3d))
         refactorizes = follows_state or swept
         if mesh.kind in FREE_MESH_KINDS:   # FEMPotentialPhysics[3D]: the fields per element + FEM system
             triangles = mesh.kind == TRIANGLE_MESH
@@ -1362,7 +1460,13 @@ def _make_memory_estimate(kind):
                                           fem_order=order, swept=swept,
                                           drives=len(drive_features(context.physics_spec)))
         if context.spec.is_3d:
-            return MemoryEstimate()
+            if kind != 'electrostatics':
+                return MemoryEstimate()
+            window_cells = math.prod(mesh.window_axis_cells)
+            return _with_potential_method(
+                _box_grid_memory(mesh, context, window_cells, n_fields + 2, refactorizes, cudss), kind, settings_values,
+                context, follows_state, window_cells, 'one value per cell of the window', 7, swept=swept,
+                drives=len(drive_features(context.physics_spec)))
         n_waveforms = _driven_waveform_count(context.physics_spec) if spec.with_ions else 0
         n_drives = len(drive_features(context.physics_spec))   # with waveforms: one stored basis each
         window_cells = window_cell_count(mesh)
@@ -1389,16 +1493,7 @@ def _make_memory_estimate(kind):
                                            refactorizes=refactorizes)
         scaled = []
         if spec.coefficient_scale != 1.0:   # eps0 eps_dc: scaled float32 windows alive through assemble (currents: views)
-            scaled_bytes = len(spec.coefficient_arrays) * FLOAT32_BYTES * window_cells
-            system = replace(system, gpu_build_peak=system.gpu_build_peak + scaled_bytes)
-            if refactorizes:   # also beside a run re-assembly and its multigrid re-setup (the phases of `system`);
-                # one label per phase: the solve method puts the phases in different steps (assembly / prepare)
-                label = 'eps0-scaled coefficient windows (3 x float32)'
-                phases = ((('re-assembly', label),)
-                          + ((('refactorisation', f'{label}, through the solver re-setup'),)
-                             if linear_solver_multigrid(context) else ()))
-                scaled.append(MemoryEstimate.from_items(
-                    transient_items=tuple((phase, text, scaled_bytes) for phase, text in phases)))
+            system, scaled = _with_scaled_windows(system, context, window_cells, refactorizes)
         parts = [fields, system, *scaled,
                  terminal_memory_estimate(context, mesh, kind, solve_bytes=_solve_bytes(context))]
         if kind == 'currents' and _motional_coupled(context):
@@ -1593,15 +1688,18 @@ def _operator_changes(context, spec) -> bool:
     coefficient of the kind that follows a state field (a piezo / coupling source leaves the build's factor) or a
     piezoresistive coupling (each transfer re-assembles and re-factorises)."""
     return (_has_nonlinear_electrolyte(context.physics_spec)
-            or material_follows_state(context, _coefficient_properties(spec))
+            or material_follows_state(context, _coefficient_properties(spec, context.spec.is_3d))
             or (spec is KINDS['currents'] and (piezoresistive_coupled(context)
                                                or bool(enabled_reactions(context.physics_spec)))))
 
 
-def _coefficient_properties(spec) -> tuple:
-    """Material property names whose arrays are the kind's operator coefficients (eps_dc / sigma_dc and tensors)."""
-    return tuple(name for name, arrays in POTENTIAL_PROPERTY_ARRAYS.items()
-                 if set(arrays) & set(spec.coefficient_arrays))
+def _coefficient_properties(spec, three_d=False) -> tuple:
+    """Material property names whose arrays are the kind's operator coefficients (eps_dc / sigma_dc and tensors;
+    three_d: the zz component too)."""
+    coefficients = set(spec.coefficient_arrays)
+    if three_d:
+        coefficients.add(spec.coefficient_arrays[0].removesuffix('xx') + 'zz')
+    return tuple(name for name, arrays in POTENTIAL_PROPERTY_ARRAYS.items() if coefficients.intersection(arrays))
 
 
 def _active_fraction(context, mesh, kind) -> float:
@@ -1667,8 +1765,13 @@ def _make_time_estimate(kind):
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _PIEZORESISTIVE_ITEM, 'solve', rhs.count, 'bounded', (te.HostStream(stream), te.PythonCalls(40)),
                     limit=rhs.limit, per_step=rhs.per_step, counter=rhs.counter),))))
-        elif context.spec.is_3d:   # a 3D tensor mesh: refused by validate
-            return te.TimeEstimate(not_estimated=('3D tensor mesh (not supported)',))
+        elif context.spec.is_3d:
+            if kind != 'electrostatics':   # refused by validate
+                return te.TimeEstimate(not_estimated=('electric currents on a 3D tensor mesh (not supported)',))
+            unknowns, dimensions = context.window_cells(), 3
+            entries = stencil = 7
+            linear = diffusion_time_estimate(context, unknowns, dimensions, every_step=False, held=_HELD_POTENTIAL,
+                                             operator_changes=operator_changes)
         else:
             optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
             cross_term = context.material_sets(spec.coefficient_arrays[2])
@@ -1789,14 +1892,23 @@ _TETRAHEDRA_TEXTS = {   # kind -> (coefficient prefix, flux feature, held quanti
                  '; the integral of q_joule equals the sum of V * I'),
     'electrostatics': ('eps_dc', 'surface_charge', 'charge', 'C', 'D_x / D_y', 'D_z', ''),
 }
+_BOX_GRID_TEXTS = {
+    'currents': ' 3D models (size_z set) need a tetrahedra mesh (a 3D tensor mesh is a validation error): elements of '
+                'the discretization order,',
+    'electrostatics': ' 3D models (size_z set) run on box cells or tetrahedra. Box cells: finite volumes with one V '
+                      'per cell on the grid of em_fdtd_3d / em_fdfd_3d / em_eme_3d in the same model, so '
+                      'electrostatics_em_pockels hands E_x, E_y and E_z over cell by cell (an electro-optic '
+                      'modulator); diagonal eps_dc_xx / _yy / _zz, voltages, terminals (floating and charge-driven '
+                      'too), surface and volume charges, electrolytes, capacitance_matrix (F), force_calculation, '
+                      'Cartesian coordinates only; electrodes are staircased. Tetrahedra: elements of the '
+                      'discretization order,'}
 _TETRAHEDRA_DESCRIPTION = {
-    kind: (' 3D models (size_z set) need a tetrahedra mesh (a 3D tensor mesh is a validation error): elements of the '
-           f'discretization order, diagonal {prefix}_xx / _yy / _zz ({prefix}_zz set by the isotropic {prefix}; '
-           f'{prefix}_xy is a validation error); a voltage on objects holds their interface faces, a terminal every '
-           f'node of its elements, object {flux} is a sheet source on the interface faces (both sides); held '
-           f'{quantity}s are reactions in {unit} (exact Gauss balance{balance}); E, {outputs} are element means, plus '
-           f'3D-only output fields E_z, {flux_z}, {prefix}_zz (not in expressions), sampled on the uniform mesh '
-           'lattice. Mirror planes of the model (symmetry faces, x_lo ... z_hi) count held totals of the unfolded '
+    kind: (_BOX_GRID_TEXTS[kind] + f' diagonal {prefix}_xx / _yy / _zz ({prefix}_zz set by the isotropic {prefix}; '
+           f'{prefix}_xy / _yz / _xz are validation errors); a voltage on objects holds their interface faces, a '
+           f'terminal every node of its elements, object {flux} is a sheet source on the interface faces (both '
+           f'sides); held {quantity}s are reactions in {unit} (exact Gauss balance{balance}); E, {outputs} are element '
+           f'means, plus 3D-only output fields E_z, {flux_z}, {prefix}_zz (not in expressions), sampled on the uniform '
+           'mesh lattice. Mirror planes of the model (symmetry faces, x_lo ... z_hi) count held totals of the unfolded '
            'structure as in 2D. Not in 3D (validation errors): voltage waveforms, axisymmetric / '
            'azimuthal_order.')
     for kind, (prefix, flux, quantity, unit, outputs, flux_z, balance) in _TETRAHEDRA_TEXTS.items()}
@@ -1804,7 +1916,7 @@ _TETRAHEDRA_DESCRIPTION = {
 
 def _make_mesh_method(kind):
     """mesh_method: how the type solves on mesh_kind (finite volumes, triangles, tetrahedra) and, as problems, the
-    element-mesh and 3D rules validation reports (3D tensor mesh, waveforms)."""
+    element-mesh and 3D rules validation reports (electric currents on a 3D tensor mesh, waveforms)."""
     names = _KIND_NAMES[kind]
 
     def mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1814,7 +1926,9 @@ def _make_mesh_method(kind):
                 TETRAHEDRON_MESH: f'Finite elements on tetrahedra ({order} elements, the material values given per '
                                   'axis x, y and z).'}.get(mesh_kind, 'Finite volumes on rectangular cells.')
         problems = []
-        if three_d and mesh_kind != TETRAHEDRON_MESH:
+        if three_d and mesh_kind == TENSOR_MESH and kind == 'electrostatics':
+            text = 'Finite volumes on 3D rectangular cells, the material values given per axis x, y and z.'
+        elif three_d and mesh_kind != TETRAHEDRON_MESH:
             problems.append(f'{names.label} in 3D needs a tetrahedron mesh: change the mesh kind to tetrahedra.')
         if not (three_d or mesh_kind == TRIANGLE_MESH):
             return text, problems
@@ -1961,6 +2075,9 @@ def _potential_physics_type(kind):
         features += (pyroelectric_feature(),)   # temperature_change (definition_pyroelectric; element meshes)
     else:   # Butler-Volmer, Tafel, linear kinetics (definition_electrode_reactions; element meshes)
         features += (electrode_reaction_feature(),)
+    scalar_outputs = with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind)))
+    if kind == 'electrostatics':
+        scalar_outputs = _with_stored_energy(scalar_outputs)
     field_infos = tuple(names.renderer_class.field_infos.values())
     state_infos = tuple(info for info in field_infos   # computed on read, not in state()
                         if info.name not in ION_CONCENTRATION_FIELDS and info.name != DESIGN_DENSITY_INFO.name) + (
@@ -1972,7 +2089,8 @@ def _potential_physics_type(kind):
         family='',
         group='electrical',
         coordinate_grids=('cartesian', 'polar'),
-        # 1D (symmetry 2.20): a 2D Domain one cell across, Automatic linear solver 'banded'; 3D: tetrahedra only
+        # 1D (symmetry 2.20): a 2D Domain one cell across, Automatic linear solver 'banded'; 3D: tetrahedra, and
+        # electrostatics also box cells (PotentialPhysics3D)
         dimensions=(1, 2, 3),
         spaces_2d=('planar', 'cross_section', 'axisymmetric'),
         space_settings=AXISYMMETRIC_SPACE_SETTINGS,
@@ -1992,8 +2110,8 @@ def _potential_physics_type(kind):
         if kind == 'electrostatics' else {
             **OPTIONAL_SEEBECK_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA},
         state_fields=state_infos,
-        # E_z, z flux, zz: 3D only (J_z also 2D with a motional drive, tensor or triangles, as the Lorentz force
-        # fields: MHD couplings; lorentz_force_z on tetrahedra only)
+        # E_z, z flux, zz: 3D only, both mesh kinds (J_z also 2D with a motional drive, tensor or triangles, as the
+        # Lorentz force fields: MHD couplings; lorentz_force_z on tetrahedra only)
         output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()) + (
             tuple(MHD_FIELD_INFOS_3D.values()) if kind == 'currents' else ()),
         source_slots={spec.slot: _SLOT_DOCS[kind],
@@ -2013,8 +2131,8 @@ def _potential_physics_type(kind):
         # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells), the BEM
         # exterior block (definition_bem_exterior)
         build_time_estimate=with_exterior_build_time(with_shell_build_time(contact_layer_build_time)),
-        scalar_outputs=with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind))),
-        scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
+        scalar_outputs=scalar_outputs,
+        scalar_outputs_dimensions=True,   # force scalars: planar 2D force_x / _y, torque_z only; stored_energy: 3D
         scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind] + FILM_SCALARS_HELP[kind] + SHELL_SCALARS_HELP[kind] + (
             force_scalars_help(None) + BREAKDOWN_SCALARS_HELP if spec.with_ions else REACTION_SCALARS_HELP),
     )
@@ -2043,6 +2161,7 @@ def _selftest_cases():
     from .selftests_open_boundaries import OPEN_BOUNDARY_SELFTEST_CASES
     from .selftests_outer_contact_layers import OUTER_CONTACT_LAYER_SELFTEST_CASES
     from .selftests_shells import CURRENT_SHELL_SELFTEST_CASES
+    from .selftests_tensor3d import TENSOR_3D_SELFTEST_CASES
     from .selftests_terminal_network import TERMINAL_NETWORK_SELFTEST_CASES
     from .selftests_terminals import TERMINAL_SELFTEST_CASES
     return (SELFTEST_CASES + AZIMUTHAL_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + FEM_SELFTEST_CASES
@@ -2051,7 +2170,7 @@ def _selftest_cases():
             + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES
             + CURRENT_SHELL_SELFTEST_CASES + FIELD_LAW_SELFTEST_CASES + BEM_EXTERIOR_SELFTEST_CASES
             + BOUNDARY_CURRENT_DC_SELFTEST_CASES + ELECTRODE_REACTION_SELFTEST_CASES
-            + OUTER_CONTACT_LAYER_SELFTEST_CASES)
+            + OUTER_CONTACT_LAYER_SELFTEST_CASES + TENSOR_3D_SELFTEST_CASES)
 
 
 def register(registry):

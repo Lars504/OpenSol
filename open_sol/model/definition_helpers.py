@@ -1527,10 +1527,12 @@ def selected_material_sets(vctx, names) -> bool:
                for _, properties, _ in selected_material_data(vctx.spec, unresolved=True))
 
 
-def cross_term_materials(vctx, prefix):
-    """Names of the selected spec materials whose <prefix>_xy may be != 0 (as the builder merges them)."""
+def cross_term_materials(vctx, prefix, components=('xy',)):
+    """Names of the selected spec materials whose <prefix>_<component> may be != 0 for one of `components` (as the
+    builder merges them; 3D: xy, yz, xz); vctx: anything with .spec and .parameters (a BuildContext too)."""
     return [material.name for material, properties, _ in selected_material_data(vctx.spec)
-            if evaluates_to(properties.get(f'{prefix}_xy'), vctx.parameters, lambda value: value != 0.0)]
+            if any(evaluates_to(properties.get(f'{prefix}_{component}'), vctx.parameters, lambda value: value != 0.0)
+                   for component in components)]
 
 
 

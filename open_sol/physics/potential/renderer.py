@@ -1,5 +1,6 @@
 """CurrentsRenderer / ElectrostaticsRenderer: window-shaped V, E, flux, source, Joule and ion-concentration fields
-of a PotentialPhysics (electric_currents / electrostatics); THREE_D_FIELD_INFOS, the z components on tetrahedra;
+of a PotentialPhysics (electric_currents / electrostatics); ElectrostaticsRenderer3D of a 3D box grid;
+THREE_D_FIELD_INFOS, the z components of 3D models;
 MHD_FIELD_INFOS(_3D), the Lorentz force fields of a motional drive."""
 from ...core.renderer import FieldInfo, PhysicsRenderer, polar_field_infos
 from ...model.schema import OPTIMIZATION_STUDY
@@ -21,8 +22,8 @@ DESIGN_DENSITY_INFO = FieldInfo('design_density', 'Design density', unit='1', cm
                                 requires_study=OPTIMIZATION_STUDY)
 
 
-# The z components of a tetrahedron-mesh run (FEMPotentialPhysics3D, 3D models only): output fields beside the 2D
-# vocabulary, never listed by a 2D renderer.
+# The z components of a 3D run (FEMPotentialPhysics3D on tetrahedra; electrostatics also PotentialPhysics3D on box
+# cells): output fields beside the 2D vocabulary, never listed by a 2D renderer.
 _E_Z_INFO = FieldInfo('E_z', 'Electric field z', unit='V/m', signed=True, cmap='RdBu_r', parity='polar_z')
 THREE_D_FIELD_INFOS = {
     'currents': {
@@ -134,3 +135,13 @@ class ElectrostaticsRenderer(_PotentialRenderer):
         'eps_dc_yy': FieldInfo('eps_dc_yy', 'DC relative permittivity yy', unit='1', cmap='YlOrBr'),
         'design_density': DESIGN_DENSITY_INFO,
     }
+
+
+class ElectrostaticsRenderer3D(ElectrostaticsRenderer):
+    """Fields of a 3D box-grid electrostatics (PotentialPhysics3D): the 2D vocabulary plus E_z, D_z and eps_dc_zz."""
+
+    field_infos = {**ElectrostaticsRenderer.field_infos, **THREE_D_FIELD_INFOS['electrostatics']}
+
+    def __init__(self, physics):
+        super().__init__(physics)
+        self._field_attributes.update(E_z='E_z', D_z='flux_z')

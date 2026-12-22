@@ -1,6 +1,7 @@
 """Quasi-static potential solvers on the DiffusionSystem: electric currents (-div(sigma_dc grad V) = s) and
 electrostatics (-div(eps0 eps_dc grad V) = rho_free + rho_ion, rho_ion of linearised or Boltzmann electrolytes, the
-nonlinear one by damped Newton), 2D per unit z length or axisymmetric (r, z) whole rings."""
+nonlinear one by damped Newton), 2D per unit z length or axisymmetric (r, z) whole rings (3D box grids: the
+subclass solver_3d.PotentialPhysics3D)."""
 import functools
 import math
 from dataclasses import dataclass
@@ -54,7 +55,12 @@ POCKELS_SCHEMA = {'r_xx': 0.0, 'r_yy': 0.0, 'r_zz': 0.0}
 # eight, default 0), read only by electrostatics_em_pockels (both E components, beside r_ii E_k; row 6 = eps_xy).
 POCKELS_TENSOR_ARRAYS = ('pockels_r11', 'pockels_r12', 'pockels_r21', 'pockels_r22', 'pockels_r31', 'pockels_r32',
                          'pockels_r61', 'pockels_r62')
-OPTIONAL_POCKELS_SCHEMA = {name: (0.0, POCKELS_TENSOR_ARRAYS) for name in POCKELS_TENSOR_ARRAYS}
+# The third column (k = 3: the field along z), read by electrostatics_em_pockels in 3D models only (E_z = 0 in 2D): its
+# own trigger group, so a material without it allocates (and computes) nothing more. No row 6: no 3D EM type has an
+# eps_xy slot.
+POCKELS_Z_ARRAYS = ('pockels_r13', 'pockels_r23', 'pockels_r33')
+OPTIONAL_POCKELS_SCHEMA = {**{name: (0.0, POCKELS_TENSOR_ARRAYS) for name in POCKELS_TENSOR_ARRAYS},
+                           **{name: (0.0, POCKELS_Z_ARRAYS) for name in POCKELS_Z_ARRAYS}}
 
 # Seebeck coefficient S [V/K] per element: an optional electric_currents MaterialGrid array allocated only by the
 # heat_currents_seebeck coupling (no trigger property: a material's S alone allocates nothing), read on element meshes
@@ -64,8 +70,8 @@ SEEBECK_SLOT = 'temperature_gradient'
 SEEBECK_COUPLING = 'heat_currents_seebeck'   # the coupling filling the slot (coupling.definitions_thermoelectric)
 OPTIONAL_SEEBECK_SCHEMA = {SEEBECK_ARRAY: (0.0, ())}
 
-# The schemas also hold the zz component (sigma_dc_zz / eps_dc_zz, read by the tetrahedron solver
-# FEMPotentialPhysics3D; the 2D operator ignores it, as heat's k_zz; the 2D MHD motional drive's J_z reads sigma_dc_zz).
+# The schemas also hold the zz component (sigma_dc_zz / eps_dc_zz, read by the 3D solvers FEMPotentialPhysics3D and
+# PotentialPhysics3D; the 2D operator ignores it, as heat's k_zz; the 2D MHD motional drive's J_z reads sigma_dc_zz).
 KINDS = {
     'currents': KindSpec('electric currents', 1.0, ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_xy'),
                          {'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0, 'sigma_dc_xy': 0.0, 'sigma_dc_zz': 0.0},
@@ -85,7 +91,7 @@ POTENTIAL_PROPERTY_ARRAYS = {
     'eps_dc': ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz'), 'eps_dc_xx': ('eps_dc_xx',), 'eps_dc_yy': ('eps_dc_yy',),
     'eps_dc_zz': ('eps_dc_zz',), 'eps_dc_xy': ('eps_dc_xy',),
     'r': tuple(POCKELS_SCHEMA), 'r_xx': ('r_xx',), 'r_yy': ('r_yy',), 'r_zz': ('r_zz',),
-    **{name: (name,) for name in POCKELS_TENSOR_ARRAYS},
+    **{name: (name,) for name in (*POCKELS_TENSOR_ARRAYS, *POCKELS_Z_ARRAYS)},
     SEEBECK_ARRAY: (SEEBECK_ARRAY,),
     **{name: (name,) for name in PIEZORESISTIVE_ARRAYS},   # read by solid_currents_piezoresistive (piezoresistive.py)
     **{name: (name,) for name in PYROELECTRIC_ARRAYS},   # P = p dT on element meshes (pyroelectric.py)
@@ -103,6 +109,8 @@ DRIVE_VOLTAGE_PREFIX = 'voltage_'
 # Scalar of the element meshes' open boundary (a bem_exterior or an infinite-element layer): the flux the window sends
 # into the unbounded exterior / to infinity (> 0 out; FEMPotentialMixin._exterior_scalars).
 EXTERIOR_SCALAR_NAMES = {'currents': 'exterior_current', 'electrostatics': 'exterior_charge'}
+# Scalar output [J] of 3D electrostatics (box cells and tetrahedra; 2D reports none): stored_energy() of the solver.
+STORED_ENERGY_SCALAR = 'stored_energy'
 # Scalar outputs of an electrolyte feature: <prefix><feature> = the ElectrolyteRegion attribute.
 ELECTROLYTE_SCALAR_PREFIXES = {'ionic_strength_': 'ionic_strength', 'debye_length_': 'debye_length'}
 
@@ -1082,8 +1090,8 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             if faces_touch_mirror(mirror, region.faces):
                 touched.add(mirror)
             elif region.mask_window is not None:
-                axis = 'xy'.index(mirror[0])
-                layer = [slice(None)] * 2
+                axis = 'xyz'.index(mirror[0])
+                layer = [slice(None)] * region.mask_window.ndim
                 layer[axis] = 0 if mirror.endswith('lo') else -1
                 if bool(region.mask_window[tuple(layer)].any()):
                     touched.add(mirror)
@@ -1122,9 +1130,13 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             system.set_diagonal_loss(system.fixed_user, 0.0, 0.0, 0.0)
         if diagonal_only and system.refresh_diagonal():
             return
-        c_xx, c_yy, c_xy = self._coefficients()
-        system.assemble(c_xx, c_yy, c_xy, self.bcs, 0.0)
+        self._assemble_coefficients()
         self._face_scales = {}   # the faces of self.bcs (a superposition state overwrites this after its assembly)
+
+    def _assemble_coefficients(self):
+        """DiffusionSystem.assemble of the scaled coefficient windows and the declared BCs."""
+        c_xx, c_yy, c_xy = self._coefficients()
+        self.system.assemble(c_xx, c_yy, c_xy, self.bcs, 0.0)
 
     def _ionic_terms(self, potential):
         """(rho_ion [C/m^3], screening -d rho_ion / dV [F/m^3]) of every electrolyte at a window potential (float64)."""

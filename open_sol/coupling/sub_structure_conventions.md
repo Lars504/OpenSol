@@ -280,6 +280,12 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (`SlotSum.add` raises after).
 - Index slots = `index_reference.INDEX_SLOTS` (`<array>_update` of eps_r / eps_xx / eps_yy): a family-'em' type takes
   every index coupling (thermo-optic, Pockels, plasma dispersion, strain-optic, acousto-optic) through them.
+- 3D EM targets (em_fdtd_3d, em_fdfd_3d, em_eme_3d) hold a diagonal permittivity: an index coupling writes xx, yy, zz
+  and drops the yz / xz / xy changes, with a warning when a crystal has them (`crystal_off_diagonal_issues`: 'full'
+  entries for Pockels). An index coupling whose three shifts differ on an isotropic material needs
+  `target_material_arrays=('eps_xx', 'eps_yy')` (Pockels), since em_fdtd_3d allocates them on demand.
+- Pockels: `field_component` picks the field of r / r_ii only; tensor columns always use every component the source
+  has. `pockels._pockels_z_index_shift` adds the third column on top, so 2D runs keep their kernels and results.
 - They change the background permittivity only, never a pole: on a dispersive material whose background is small (the
   `*_dispersive` library entries) the shift is several times too small, so every index coupling, and any coupling that
   reads eps_r as the permittivity, warns in its validate callback (`definitions.dispersive_background_issues`).

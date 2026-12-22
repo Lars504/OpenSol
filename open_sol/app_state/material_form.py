@@ -6,7 +6,8 @@ from dataclasses import replace
 
 from .. import materials as material_library
 from ..materials.crystal_tensors import (CRYSTAL_MODEL, CRYSTALS, FULL_PIEZO_PROPERTIES, FULL_PLANE,
-                                         FULL_STIFFNESS_PROPERTIES, PIEZO_PROPERTIES, PLANES, SAGITTAL_PLANE,
+                                         FULL_POCKELS_PROPERTIES, FULL_STIFFNESS_PROPERTIES, PIEZO_PROPERTIES, PLANES,
+                                         SAGITTAL_PLANE,
                                          STIFFNESS_PROPERTIES, crystal_properties, entry_settings, full_crystal,
                                          is_crystal_entry, sagittal_crystal)
 from ..model.schema import Param
@@ -167,10 +168,14 @@ def full_crystal_summary(expanded):
     piezo = [f'e{name[-2:]} {values[name]:.3g}' for name in FULL_PIEZO_PROPERTIES if values[name] != 0.0]
     permittivity = [f'{name[-2:]} {values[name]:.4g}' for name in ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz', 'eps_dc_yz',
                                                                    'eps_dc_xz', 'eps_dc_xy') if values[name] != 0.0]
+    pockels = [f'r{name[-2:]} {values[name] * 1e12:.3g}' for names in FULL_POCKELS_PROPERTIES for name in names
+               if values.get(name)]
     return '\n'.join(['Values in the model axes (x travel, z surface normal; zero entries left out):',
                       'Stiffness [GPa]: ' + ', '.join(stiffness),
                       'Piezoelectric coupling [C/m²]: ' + (', '.join(piezo) or 'none'),
                       'Relative permittivity at constant strain: ' + ', '.join(permittivity),
+                      'Electro-optic (Pockels) coefficients at constant strain [pm/V]: '
+                      + (', '.join(pockels) or 'none'),
                       f"Density {values['rho']:.4g} kg/m³",
                       f'Data: {CRYSTALS[expanded.crystal].reference}. Check the values against the source before '
                       'relying on their last digits.'])

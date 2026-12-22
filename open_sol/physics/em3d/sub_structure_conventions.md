@@ -19,7 +19,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Probes (gpu): FieldProbes are recorded at the end of the E block; a new eager E-side writer after it (source,
   pole, mirror row) joins `_probes_need_resample`.
 - Materials: eps_r (= eps_zz), sigma_e, mu_r always; eps_xx / eps_yy / sigma_m only when a material sets them
-  (`optional_material_schema`): never assume them (`engine.material_arrays`, `physics.permittivity_arrays`,
+  (`optional_material_schema`) or an electrostatics_em_pockels coupling writes them (eps_xx / eps_yy,
+  `CouplingType.target_material_arrays`): never assume them (`engine.material_arrays`, `physics.permittivity_arrays`,
   `axis_permittivity`). The uint16 index (`material_index3d` header: re-quantisation of > 65534 values, error in
   `engine.quantisation_errors`, ~10 full-grid passes per continuous array per material change) is rebuilt only at
   finalize and after a material change (dirty flag in `step`).

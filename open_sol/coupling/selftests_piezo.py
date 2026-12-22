@@ -194,10 +194,10 @@ def _check_crystal_full_expansion(results):
     check)."""
     from ..materials import effective_material_data
     from ..materials.crystal_tensors import (CRYSTALS, FULL_PERMITTIVITY_PROPERTIES, FULL_PIEZO_PROPERTIES,
-                                             FULL_STIFFNESS_PROPERTIES, SAGITTAL_AXES, crystal_properties,
-                                             crystal_tensors, full_crystal, full_piezo, full_stiffness, model_tensors,
-                                             rotate_voigt, sagittal_crystal, substrate_rotation, voigt_piezo,
-                                             voigt_stiffness)
+                                             FULL_POCKELS_PROPERTIES, FULL_STIFFNESS_PROPERTIES, SAGITTAL_AXES,
+                                             crystal_properties, crystal_tensors, full_crystal, full_piezo,
+                                             full_stiffness, model_tensors, rotate_voigt, sagittal_crystal,
+                                             substrate_rotation, voigt_piezo, voigt_stiffness)
     from ..physics.nlfd.tensors import rotate_tensor
     errors, failed = {}, []
     for name in CRYSTALS:
@@ -227,6 +227,10 @@ def _check_crystal_full_expansion(results):
             expected.update({key: expanded.stiffness[int(key[1]) - 1, int(key[2]) - 1]
                              for key in FULL_STIFFNESS_PROPERTIES})
             expected.update({key: expanded.piezo[int(key[-2]) - 1, int(key[-1]) - 1] for key in FULL_PIEZO_PROPERTIES})
+            for names in FULL_POCKELS_PROPERTIES if expanded.pockels is not None else ():
+                entries = {key: expanded.pockels[int(key[-2]) - 1, int(key[-1]) - 1] for key in names}
+                if any(entries.values()):
+                    expected.update(entries)
             if set(properties) != set(expected):
                 failed.append(f'{label}: property names {sorted(set(properties) ^ set(expected))} differ')
             elif any(properties[key] != float(value) for key, value in expected.items()):
@@ -660,8 +664,9 @@ PIEZO_CASES = (
                      'explicit rank-4 / rank-3 / rank-2 index rotation (physics/nlfd/tensors) by the substrate rotation; '
                      "(2) rotated on by the sagittal axes (x, y, z) -> (X1', X3', -X2') they equal the 'sagittal' "
                      'tensors, and their c11 / c12 / c22 / c66 / eps_dc_xx / _yy / _xy the sagittal entry; (3) the '
-                     'properties are exactly rho, the 21 c_IJ, the 18 piezo_e<i><J> and the six eps_dc_* of the '
-                     "tensors, c symmetric. Also: full_crystal refuses a 'sagittal' entry and sagittal_crystal a 'full' "
+                     'properties are exactly rho, the 21 c_IJ, the 18 piezo_e<i><J>, the six eps_dc_* and the '
+                     "non-zero Pockels columns of the tensors, c symmetric. Also: "
+                     "full_crystal refuses a 'sagittal' entry and sagittal_crystal a 'full' "
                      'one; effective_material_data with lithium_niobate_x_cut + a full entry + user c44 (c11 None) '
                      'gives the user c44, the crystal c11 / c14 (library < crystal < user) and no leftover pole. error = '
                      f'the worst relative deviation + 1 per failed check; tolerance {_FULL_TOLERANCE:g} (the 1e-12 '

@@ -75,10 +75,12 @@ _SETTINGS = (
     Param('section_tolerance', 'float', 0.0, label='Section tolerance', unit='1', min=0.0,
           help="z layers whose material rows (eps_xx, eps_yy, eps_r, sigma_e, mu_r, sigma_m, pole regions) differ from "
                "the section's first layer by at most this fraction of each array's max |value| over the window join "
-               'it (solved on that layer); 0 = identical layers only. > 0 merges smoothly varying regions into a '
-               'material staircase: with a heat coupling every heated layer differs, so set e.g. 1e-5.',
+               'it (solved on that layer); 0 = identical layers only (4.8e-7, float32 round-off, once a coupling '
+               'writes the index, so a z-uniform index change stays one section). > 0 merges smoothly varying '
+               'regions into a material staircase: with a heat or Pockels coupling every heated / driven layer '
+               'differs where the field varies along z, so set e.g. 1e-5.',
           tip='How different two neighbouring slices may be and still count as one section. Use a small value such '
-              'as 0.00001 when the material varies smoothly, e.g. after heating.'),
+              'as 0.00001 when the material varies smoothly, e.g. after heating or near the ends of electrodes.'),
 ) + boundary_settings_params(_BC_HELP)
 
 # ---- material vocabulary (em_modes rows: E_x, E_y, E_z see eps_xx, eps_yy, eps_r) ----
@@ -448,9 +450,10 @@ _DESCRIPTION = (
     'at cell centres (sum of a_n e^{-j beta_n s} + b_n e^{-j beta_n (L - s)} per section; E_z of backward waves with '
     'the opposite sign): ex / ey / ez _re / _im, e_abs (primary), e_intensity, absorbed_power (1/2 omega eps0 (-Im '
     'eps) times the 3-point Gauss z mean of |E|^2, on lossy sections) and the permittivity arrays, shown as cut '
-    'planes (an x or y cut shows the propagation). em_heat_joule reads absorbed_power; heat_em_thermo_optic writes '
-    'eps_r, eps_xx, eps_yy. Memory: host dominates (one cross-section factorisation at a time, cached mode sets, '
-    'partial cascades, the E fields at 24 B per cell); GPU 4 B per cell of q_abs plus the material arrays. Eigen '
+    'planes (an x or y cut shows the propagation). em_heat_joule reads absorbed_power; heat_em_thermo_optic and '
+    'electrostatics_em_pockels write eps_r, eps_xx, eps_yy. Memory: host dominates (one cross-section '
+    'factorisation at a time, cached mode sets, partial cascades, the E fields at 24 B per cell); GPU 4 B per cell of '
+    "q_abs plus the material arrays. Eigen "
     "factorization 'cudss' "
     'factorises each cross-section on the GPU (general LU: the operator is not complex symmetric), '
     f"{' or '.join(repr(name) for name in HOST_DIRECT_DOUBLE_BACK_ENDS)} a MUMPS / PARDISO host LU under the SuperLU "

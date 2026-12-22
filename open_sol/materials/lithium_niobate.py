@@ -1,5 +1,5 @@
 """Library materials LITHIUM_NIOBATE_Z_CUT / _X_CUT: uniaxial lithium niobate films at 1.55 um (n_o / n_e along the
-optic axis), thermal, elastic and DC data, Pockels r on the x cut."""
+optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models)."""
 from ._base import Material
 
 
@@ -13,7 +13,8 @@ LITHIUM_NIOBATE_Z_CUT = Material(
     mechanical=dict(youngs_modulus=1.7e11, poisson_ratio=0.25),   # rough isotropic estimate of the trigonal crystal
     # clamped eps_a^S (in plane for a z-cut film; unclamped eps_a^T ~85), eps_c^S = 28 along the optic axis z (read by
     # the types that see E_z: 3D, xz cross-sections)
-    electrical=dict(eps_dc=43.0, eps_dc_zz=28.0),
+    # clamped r13^S, r13^S, r33^S [m/V] vs a field along the optic axis z (3D models only: 2D has no E_z)
+    electrical=dict(eps_dc=43.0, eps_dc_zz=28.0, pockels_r13=8.6e-12, pockels_r23=8.6e-12, pockels_r33=30.8e-12),
     description='Z-cut lithium niobate film at 1.55 um and room temperature, optic axis z (out of plane): eps_zz = '
                 'n_e^2 (n_e = 2.138) is seen by E_z (em_fdtd_ez, em_fdfd_ez), and the isotropic xy plane has eps_r = '
                 'n_o^2 (n_o = 2.211), seen by E_x / E_y (em_fdtd_hz, em_fdfd_hz). An eps_r override therefore does '
@@ -25,13 +26,16 @@ LITHIUM_NIOBATE_Z_CUT = Material(
                 'eps_a, the in-plane z-cut permittivity, and eps_dc_zz = eps_c along the optic axis, both clamped '
                 '(eps^S, valid above the acoustic resonances, as for RF / electro-optic electrodes; the unclamped DC '
                 'eps_a of a free crystal is ~85: override eps_dc for that case; an eps_dc override alone keeps the '
-                'library eps_dc_zz). No Pockels coefficients: an in-plane applied field of a z-cut film acts through '
-                'r22 with opposite signs on n_xx and n_yy, which the diagonal r_xx / r_yy / r_zz of '
-                'electrostatics_em_pockels cannot express.',
+                'library eps_dc_zz). Pockels coefficients of a field along the optic axis '
+                '(electrostatics_em_pockels in 3D models, E_z): pockels_r33 = r33 (n_e, E_z of the light), '
+                'pockels_r13 = pockels_r23 = r13 (n_o), clamped (r^S); 2D models have no E_z and ignore them. Not '
+                'included: an in-plane applied field acts through r22 (opposite signs on n_xx and n_yy) and r51, which '
+                'depend on how the crystal X axis lies in the plane; a crystal entry carries them.',
     summary='Z-cut lithium niobate film at 1550 nm: refractive index 2.138 for the electric field along z (out of '
             'the plane), 2.211 in the plane.\n\n'
             "To change the out-of-plane value, edit 'Relative permittivity, z (out of plane)', not 'Relative "
-            "permittivity'.",
+            "permittivity'.\n\n"
+            'Carries the electro-optic (Pockels) coefficients for a field applied along z, used in 3D models only.',
 )
 
 LITHIUM_NIOBATE_X_CUT = Material(
@@ -54,9 +58,9 @@ LITHIUM_NIOBATE_X_CUT = Material(
                 'electro-optic electrodes). Pockels coefficients for an applied field along the optic axis '
                 "(electrostatics_em_pockels with field_component 'x'): r_xx = r33 (n_e, E_x of the H_z types), r = "
                 'r13 on r_yy and r_zz (n_o), both clamped (r^S, consistent with the clamped eps_dc; the unclamped '
-                'r13 / r33 of a free crystal at low frequency are 10 / 32.2 pm/V). An applied field along y acts '
-                'through r22 / r51 terms, not modelled '
-                "(keep field_component 'x').",
+                'r13 / r33 of a free crystal at low frequency are 10 / 32.2 pm/V). An applied field along y or z '
+                'acts through r22 / r51 terms, not included '
+                "(keep field_component 'x', in 3D models too).",
     summary='X-cut lithium niobate film at 1550 nm, optic axis along x: refractive index 2.138 for the electric field '
             'along x, 2.211 along y and z.\n\n'
             'Carries the electro-optic (Pockels) coefficients for a field applied along x, as between electrodes on '

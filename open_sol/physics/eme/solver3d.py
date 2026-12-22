@@ -34,6 +34,10 @@ from .solver import INPUT_POWER_FLOOR, EME_PERMITTIVITY_ARRAYS, MODE_CACHE_BYTES
 _READ_ARRAYS_3D = ('eps_xx', 'eps_yy', 'eps_r', 'sigma_e', 'mu_r', 'sigma_m')
 _REFUSED_PORT_FACES = ('periodic', 'symmetric', 'antisymmetric')
 BEND_MODEL = 'exact'      # cross_section_modes bend model of the 3D bends
+# smallest section tolerance once a coupling wrote an index slot: n0 + dn squared in float32 (and the last digits of an
+# iterative static solve) differ by up to ~3 ulp between layers of one z-uniform index change, which would otherwise
+# split a uniform guide into one mode solve per layer
+INJECTED_INDEX_ROUND_OFF = 4.0 * float(np.finfo(np.float32).eps)
 FIELD_BLOCK_SLICES = 64   # z rows reconstructed per host block (n x 3 x nx ny complex128; lossy: 3 Gauss rows per layer)
 
 
@@ -67,6 +71,7 @@ class EMEPhysics3D(EMEBase):
 
     tracks_modes = True
     rendered_materials = tuple(EME_3D_MATERIAL_FIELDS)
+    _index_injected = False   # a coupling wrote a permittivity slot (INJECTED_INDEX_ROUND_OFF)
 
     def __init__(self, domain, boundary_config=None, wavelength=1.55e-6, n_modes=20, n_eff_guess=None,
                  section_tolerance=0.0, eigen_solver=None):
@@ -177,6 +182,10 @@ class EMEPhysics3D(EMEBase):
         labels = self._bend_labels(self._positions[layer:layer + 1])
         return np.vstack([host] + [np.full((1, host.shape[1]), value) for value in labels[:, 0]])
 
+    def inject_source(self, name, array):
+        super().inject_source(name, array)
+        self._index_injected = True
+
     def _find_sections(self):
         window = self.domain.physical_window()
         materials = self.domain.materials
@@ -186,7 +195,8 @@ class EMEPhysics3D(EMEBase):
             values = getattr(materials, name)[window]
             scales.append(max(float(xp.max(values)), -float(xp.min(values))))
         scales += [1.0] * (len(self._boxes()) + len(self.bends))
-        return find_sections(self._layer_rows, self._dz_cells, window[2], scales, self.section_tolerance)
+        tolerance = max(self.section_tolerance, INJECTED_INDEX_ROUND_OFF if self._index_injected else 0.0)
+        return find_sections(self._layer_rows, self._dz_cells, window[2], scales, tolerance)
 
     def _layer_pec(self, layer):
         """Host bool (nx, ny) PEC cells of z layer `layer`."""

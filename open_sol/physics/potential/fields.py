@@ -1,5 +1,5 @@
-"""PotentialFields2D: full-grid potential V, field E, flux (J or D), source slots, Joule heating and the
-electrolyte ion space charge of PotentialPhysics."""
+"""PotentialFields2D: full-grid potential V, field E, flux (J or D), source slots, Joule heating and the electrolyte ion
+space charge of PotentialPhysics; PotentialFields3D: the same with E_z and flux_z of PotentialPhysics3D."""
 import numpy as np
 
 from ...core.constants import DTYPE
@@ -23,3 +23,18 @@ class PotentialFields2D:
         self.source_ext = xp.zeros(shape, dtype=DTYPE)   # applied by features (sources add)
         self.q_joule = xp.zeros(shape, dtype=DTYPE) if with_joule else None
         self.rho_ion = xp.zeros(shape, dtype=DTYPE) if with_ions else None
+
+
+class PotentialFields3D:
+    """Full-grid (nx, ny, nz) float32 arrays of a 3D box-grid electrostatics: V [V], E_x / E_y / E_z [V/m], the
+    face-averaged D (flux_x / _y / _z [C/m^2]), coupled source and applied source_ext [C/m^3], the ion space charge
+    rho_ion [C/m^3] (q_joule None: electrostatics only); xp: the Domain's array module."""
+
+    def __init__(self, nx: int, ny: int, nz: int, xp=np):
+        self.nx = nx
+        self.ny = ny
+        self.nz = nz
+        shape = (nx, ny, nz)
+        for name in ('V', 'E_x', 'E_y', 'E_z', 'flux_x', 'flux_y', 'flux_z', 'source', 'source_ext', 'rho_ion'):
+            setattr(self, name, xp.zeros(shape, dtype=DTYPE))
+        self.q_joule = None

@@ -4,10 +4,10 @@ current-driven ones alike; the reference is everything else held at its value: o
 infinite-element surface, a linear electrolyte's bulk). q = C v at the operator of the last solve, q the flux each
 terminal sends into the domain (charge, current), v the terminal potentials.
 
-Units (held_flux per volt): planar 2D per unit depth (F/m, S/m), (r, z) the whole ring and tetrahedra whole totals
-(F, S), the 1D tensor slab per unit area (F/m^2, S/m^2): terminal_matrix_unit. Rows are unfolded totals: each row is
-scaled by its terminal's mirror factor (terminal_network.mirror_rows), so mixed factors make the matrix nonsymmetric
-by convention.
+Units (held_flux per volt): planar 2D per unit depth (F/m, S/m), (r, z) the whole ring and 3D whole totals (F, S), the
+1D tensor slab per unit area (F/m^2, S/m^2): terminal_matrix_unit. Rows are unfolded totals: each row is scaled by its
+terminal's mirror factor (terminal_network.mirror_rows), so mixed factors make the matrix nonsymmetric by
+convention.
 
 - Tensor meshes (PotentialPhysics, tensor_terminal_matrix): one unit solve per terminal on the live assembly, its
   faces and cells at 1 V, every other held value, face value and source 0 (the drive-unit states of solver.py, one per

@@ -31,6 +31,10 @@ FULL_STIFFNESS_PROPERTIES = tuple(f'c{row}{column}' for row in range(1, 7) for c
 FULL_PIEZO_PROPERTIES = tuple(f'piezo_e{row}{column}' for row in range(1, 4) for column in range(1, 7))
 FULL_PERMITTIVITY_PROPERTIES = {'eps_dc_xx': (0, 0), 'eps_dc_yy': (1, 1), 'eps_dc_zz': (2, 2), 'eps_dc_yz': (1, 2),
                                 'eps_dc_xz': (0, 2), 'eps_dc_xy': (0, 1)}
+# clamped Pockels of the 'full' expansion, by field column group: rows 1-3 (the diagonal index slots of the 3D EM types)
+# vs the field x, y and vs the field z; a group only when any of it is non-zero (each allocates its own arrays)
+FULL_POCKELS_PROPERTIES = (('pockels_r11', 'pockels_r12', 'pockels_r21', 'pockels_r22', 'pockels_r31', 'pockels_r32'),
+                           ('pockels_r13', 'pockels_r23', 'pockels_r33'))
 ZERO_RELATIVE = 1e-12          # rotated entries below this fraction of the largest of their tensor are set to 0
 #                                (a round-off eps_dc_xy or c16 would demand a uniform mesh / the monoclinic arrays)
 MIRROR_RELATIVE = 1e-9         # mirror_violation: sign-flipping entries above this fraction break the mirror symmetry
@@ -51,6 +55,7 @@ POCKELS_PROPERTIES = ('pockels_r11', 'pockels_r12', 'pockels_r21', 'pockels_r22'
 IN_PLANE_ROWS = (0, 1, 2, 5)    # index-ellipsoid rows the EM slots hold (xy: the em_fdfd_hz eps_xy slot)
 SHEAR_ROW = 5                   # xy: dropped by EM types without an eps_xy slot
 ANTI_PLANE_ROWS = (3, 4)        # yz, xz rows: always dropped
+OFF_DIAGONAL_ROWS = (3, 4, 5)   # yz, xz, xy rows: dropped by every 3D EM type
 
 
 @dataclass(frozen=True)
@@ -402,16 +407,17 @@ def model_tensors(crystal, euler_deg, axes=SAGITTAL_AXES):
     return _cleaned(stiffness), _cleaned(piezo), _cleaned(permittivity), rho
 
 
-def model_optical_tensors(crystal, euler_deg):
-    """(p (6, 6), r (6, 3)) of a crystal in sagittal model axes, entries cleaned; None where no data was entered."""
+def model_optical_tensors(crystal, euler_deg, axes=SAGITTAL_AXES):
+    """(p (6, 6), r (6, 3)) of a crystal in model axes (rows as in model_tensors, default sagittal), entries cleaned;
+    None where no data was entered."""
     photoelastic, pockels = optical_tensors(crystal)
-    rotation = SAGITTAL_AXES @ substrate_rotation(*euler_deg)
+    rotation = np.asarray(axes, dtype=np.float64) @ substrate_rotation(*euler_deg)
     photoelastic, pockels = rotate_optical(photoelastic, pockels, rotation)
     return (None if photoelastic is None else _cleaned(photoelastic), None if pockels is None else _cleaned(pockels))
 
 
 def _row_ratio(tensor, rows, columns):
-    """Largest |entry| of `rows` over the largest of all rows, in the given (in-plane) columns."""
+    """Largest |entry| of `rows` over the largest of all rows, in the given columns."""
     block = np.abs(tensor[:, list(columns)])
     largest = float(np.max(block))
     return float(np.max(block[list(rows)])) / largest if largest > 0.0 else 0.0
@@ -483,14 +489,17 @@ def _sagittal(crystal, euler_deg):
 @dataclass(frozen=True, eq=False)
 class FullCrystal:
     """A 'crystal' entry expanded in 3D model axes (x, y, z) = (X1', X2', X3'): the material properties (rho, the 21
-    c_IJ, 18 piezo_e<i><J>, six eps_dc_*; no optics) and the cleaned tensors c (6, 6) [Pa], e (3, 6) [C/m^2], eps^S
-    (3, 3)."""
+    c_IJ, 18 piezo_e<i><J>, six eps_dc_*, FULL_POCKELS_PROPERTIES where non-zero; no photoelastic entries), the cleaned
+    tensors c (6, 6) [Pa], e (3, 6) [C/m^2], eps^S (3, 3), the clamped Pockels r (6, 3) [m/V] (None: no data) and the
+    share of its dropped yz / xz / xy rows."""
     crystal: str
     euler_deg: tuple
     properties: dict
     stiffness: np.ndarray
     piezo: np.ndarray
     permittivity: np.ndarray
+    pockels: np.ndarray = None
+    off_diagonal_pockels_ratio: float = 0.0
 
 
 def full_crystal(entry):
@@ -512,7 +521,15 @@ def _full(crystal, euler_deg):
                        for name in FULL_STIFFNESS_PROPERTIES})
     properties.update({name: float(piezo[int(name[-2]) - 1, int(name[-1]) - 1]) for name in FULL_PIEZO_PROPERTIES})
     properties.update({name: float(permittivity[pair]) for name, pair in FULL_PERMITTIVITY_PROPERTIES.items()})
-    return FullCrystal(crystal, euler_deg, properties, stiffness, piezo, permittivity)
+    _, pockels = model_optical_tensors(crystal, euler_deg, FULL_AXES)
+    ratio = 0.0
+    if pockels is not None:
+        for names in FULL_POCKELS_PROPERTIES:
+            entries = {name: float(pockels[int(name[-2]) - 1, int(name[-1]) - 1]) for name in names}
+            if any(entries.values()):
+                properties.update(entries)
+        ratio = _row_ratio(pockels, OFF_DIAGONAL_ROWS, (0, 1, 2))
+    return FullCrystal(crystal, euler_deg, properties, stiffness, piezo, permittivity, pockels, ratio)
 
 
 def crystal_properties(entry):

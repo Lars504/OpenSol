@@ -512,10 +512,10 @@ A new accepted sync joins this list.
   A new input of the labelling needs its bit in the `_anchor_code` (else the cached signature skips the relabel).
 - In-place refreshes instead of a full assembly (each returns False when it cannot, and the caller assembles):
   `refresh_diagonal` / `refresh_capacity` (losses or C/dt), `update_face_value` (a face value of t; relies on outer
-  faces carrying no c_xy flux), `refresh_held_values` (set_fixed alone on cells already held). Combine
-  update_face_value before the set_fixed calls (it refuses once the operator is dirty). Each successful refresh, like
-  an assembly, bumps `operator_revision`: `restore_solution` restores the face rhs and marks only on the revision its
-  state was taken on, else dirties the operator (a new in-place mutation of A / rhs bumps it too).
+  faces carrying no c_xy flux), `refresh_held_values` (set_fixed alone on cells already held). Combine update_face_value
+  before the set_fixed calls (it refuses once the operator is dirty). 2D and 3D alike. Each successful refresh, like an
+  assembly, bumps `operator_revision`: `restore_solution` restores the face rhs and marks only on the revision its state
+  was taken on, else dirties the operator (a new in-place mutation of A / rhs bumps it too).
 - Extra solves of other values on the live assembly (potential terminal_matrix) bracket them with `value_state` /
   `restore_value_state`: exact device copies, no arithmetic undo of the refreshes (rhs_drive drifts by ulps per
   update), counters and the linear solver's last-solve record (`SOLVE_RECORD`) included. A new array that a value

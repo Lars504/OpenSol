@@ -1258,9 +1258,9 @@ class DiffusionSystem:
 
     def update_face_value(self, face, old_bc, new_bc) -> bool:
         """Replace one outer face's rhs term after a value-only change of its BCSide (same kind, h and conductance
-        factor: a dirichlet value, neumann flux or robin external) in the last 2D assembly: face_terms, rhs_drive and
-        rhs_offset in place, no re-assembly; False (nothing done: assemble) when stale, 3D or the conductance changes."""
-        if (self.operator_dirty or self.face_terms is None or self.dimensions == 3 or face not in self.face_terms
+        factor: a dirichlet value, neumann flux or robin external) in the last assembly: face_terms, rhs_drive and
+        rhs_offset in place, no re-assembly; False (nothing done: assemble) when stale or the conductance changes."""
+        if (self.operator_dirty or self.face_terms is None or face not in self.face_terms
                 or (old_bc.kind, old_bc.h, old_bc.conductance_factor)
                 != (new_bc.kind, new_bc.h, new_bc.conductance_factor)
                 or (self.wrap_sign and face in ('y_lo', 'y_hi'))):   # joined faces: the assembly refuses any BC there
@@ -1515,10 +1515,10 @@ class DiffusionSystem:
         and solve change on the live assembly, its counters (operator_revision, n_held_refreshes, n_solves: the owner's
         state revision) and the linear solver's last-solve record: restore_value_state puts them back exactly (no
         arithmetic undo, no drift), for a caller solving other held / face values on the same operator in between
-        (potential terminal_matrix). ~7 window arrays of the solve dtype. 2D (update_face_value's own limit);
-        RuntimeError unless the operator is current and a rhs was built."""
-        if self.operator_dirty or self.face_terms is None or self.rhs_full is None or self.dimensions == 3:
-            raise RuntimeError(f'{self.label()}: value_state needs a current, solved 2D assembly')
+        (potential terminal_matrix). ~7 window arrays of the solve dtype. RuntimeError unless the operator is current
+        and a rhs was built."""
+        if self.operator_dirty or self.face_terms is None or self.rhs_full is None:
+            raise RuntimeError(f'{self.label()}: value_state needs a current, solved assembly')
         marks = (self._operator_dirty, self._diagonal_only_change, self._held_values_only_change,
                  self._coefficients_only_change, self.cross_term_dirty)
         return {'unknown': self.unknown.copy(), 'face_terms': dict(self.face_terms),
@@ -1893,7 +1893,7 @@ class DiffusionPhysicsBase(PhysicsSolver):
 
     def set_face_value(self, face: str, bc: BCSide) -> None:
         """set_face_bc for a value-only change (a time-dependent feature value): the assembled rhs is updated in place
-        (DiffusionSystem.update_face_value), else (no current assembly, other kind / h, 3D) the operator is dirtied."""
+        (DiffusionSystem.update_face_value), else (no current assembly, other kind / h) the operator is dirtied."""
         self._check_face_bc(face, bc)
         previous = getattr(self.bcs, face)
         setattr(self.bcs, face, bc)

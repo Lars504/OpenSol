@@ -43,15 +43,29 @@ def _writes_heating(vctx, coupling_spec):
 def crystal_off_diagonal_issues(vctx, path, kind, what, physics_type):
     """Warning per selected material whose crystal entry has a dropped off-diagonal index change above
     OFF_DIAGONAL_WARNING_RATIO (kind 'photoelastic' | 'pockels'): the anti-plane yz / xz rows always, the xy row when
-    the target type has in-plane E but no eps_xy slot; malformed entries are reported at the material."""
+    the target type has in-plane E but no eps_xy slot; a 'full' (3D) entry: its yz / xz / xy Pockels rows (it carries
+    no photoelastic data); malformed entries are reported at the material."""
     from ..materials import crystal_entry   # lazy: physics -> materials stays out of module import time
-    from ..materials.crystal_tensors import sagittal_crystal
+    from ..materials.crystal_tensors import full_crystal, sagittal_crystal
     drops_shear = 'eps_xx_update' in physics_type.source_slots and not has_off_diagonal_slot(physics_type)
     components = '_yz / _xz / _xy' if drops_shear else '_yz / _xz'
     issues = []
     for material in vctx.spec.materials:
         entry = crystal_entry(material.dispersion)
         if entry is None or not material.selection:
+            continue
+        if vctx.spec.is_3d:
+            try:
+                ratio = full_crystal(entry).off_diagonal_pockels_ratio if kind == 'pockels' else 0.0
+            except ValueError:
+                continue
+            if ratio > OFF_DIAGONAL_WARNING_RATIO:
+                issues.append(Issue('warning', path,
+                                    f"material '{material.name}': its crystal {what} has off-diagonal parts in model "
+                                    f'axes (Delta(1/n^2)_yz / _xz / _xy up to {ratio:.3g} of its largest entry) which '
+                                    f'{physics_type.name} cannot hold (diagonal permittivity only): they are dropped. '
+                                    'They matter only for the applied field components that drive them: r51 of lithium '
+                                    'niobate needs a field across the optic axis'))
             continue
         try:
             crystal = sagittal_crystal(entry)

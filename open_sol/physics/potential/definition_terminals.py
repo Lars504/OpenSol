@@ -4,10 +4,12 @@ current in electric currents: solver.HELD_DRIVES; a non-voltage region is built 
 and its target follows reused sweep builds through set_drive_target, never set_held_voltage), the
 'capacitance_matrix' / 'conductance_matrix' FeatureTypes (terminal_matrix.py on the solver; the tables and the SPICE
 export of definition_matrices), their validation and their memory / run-time counts."""
+import math
+
 from ...core import time_estimate as te
 from ...core.circuit_export import REFERENCE_PIN
 from ...core.constants import FACES_3D, FREE_MESH_KINDS, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, window_cell_count
+from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.model_check import model_check_of
 from ...model.definition_helpers import (EXPORT_CLASH_NOTE, apply_matrix_marker, enabled_feature_entities,
                                          held_outline, mesh_kind_of)
@@ -463,7 +465,7 @@ def terminal_memory_estimate(context, mesh, kind, *, solve_bytes, n_dofs=0, acti
             host.append(('terminal matrix column vectors (host, transient)',
                          terminal_matrix_transient_bytes(n_dofs, False, solve_bytes)))
     else:
-        window = window_cell_count(mesh)
+        window = math.prod(mesh.window_axis_cells)
         if drives and _biased_electrolyte(physics_spec):
             run.append(('unit-solve source (float32 window: cancels the electrolyte bulk drive)',
                         FLOAT32_BYTES * window))

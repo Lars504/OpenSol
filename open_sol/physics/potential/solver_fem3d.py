@@ -20,7 +20,7 @@ from .contact_layers import contact_layer_notes, contact_layer_warnings
 from .electrolyte import ION_CONCENTRATION_FIELDS
 from .mhd import FORCE_FIELDS_3D, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM3D
 from .renderer import MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS
-from .solver import REMEDY_TEXT, RENDERERS, LazyState, electrolyte_scalars
+from .solver import REMEDY_TEXT, RENDERERS, STORED_ENERGY_SCALAR, LazyState, electrolyte_scalars
 from .solver_fem import FEMPotentialMixin
 
 # diagonal coefficient arrays (xx, yy, zz) of the operator and the z flux name per kind
@@ -51,6 +51,7 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
     per change of operator or sources; held fluxes from the reactions of the un-eliminated system."""
 
     _axes = 'xyz'
+    _energy = None    # 1/2 int E . C E dV of the last solve's window elements (_publish)
     _plane_tolerance = PLANE_TOLERANCE   # fem.mesh3d: nodes this close (x the longest side) to a window plane lie on it
 
     def __init__(self, domain, kind: str = 'currents', order: int = 2, linear_solver=None, **nonlinear):
@@ -154,14 +155,24 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
 
     def scalars(self) -> dict:
         """current_<feature> [A] or charge_<feature> [C] of every kept region, ionic_strength_ / debye_length_<feature>
-        of every electrolyte (+ the MHD scalars of a motional drive: MotionalCurrentsFEM3D.scalars); {} before a
-        solve."""
+        of every electrolyte (+ the MHD scalars of a motional drive: MotionalCurrentsFEM3D.scalars), electrostatics:
+        stored_energy [J]; {} before a solve."""
         if not self.system.n_solves:
             return {}
         scalars = {**self._held_scalars(), **electrolyte_scalars(self.electrolytes)}
         if self.motional is not None:
             scalars.update(self.motional.scalars())
+        if self.kind == 'electrostatics':
+            scalars[STORED_ENERGY_SCALAR] = self.stored_energy()
         return scalars
+
+    def stored_energy(self) -> float:
+        """1/2 int E . C E dV [J] of the last solve over the window's elements (_publish; without an infinite-element
+        layer, whose coordinates are stretched; thin layers and shells report their own), x 2 per model mirror
+        plane."""
+        if self._energy is None:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the stored energy needs a solve first")
+        return self._energy * self.window_mirror_factor
 
     def held_flux(self, region: FEMHeldRegion3D) -> float:
         """Flux [A | C] leaving the held faces / interface faces / elements of `region` into the domain (> 0 out): outer
@@ -281,3 +292,7 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         mean_potential, gradient = element_means(integrals)
         self._publish_ions(integrals['measure'], mean_potential)
         self._publish_fields(integrals, gradient)
+        density = integrals['dissipation']
+        if self.infinite is not None:
+            density = density[~(self.infinite.layer | self.infinite.outside)]
+        self._energy = 0.5 * float(density.sum())   # electrostatics: J (stored_energy)

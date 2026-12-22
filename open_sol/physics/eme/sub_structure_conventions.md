@@ -11,7 +11,9 @@ vocabulary, studies and refusals are in their help texts and validation, the met
 
 ## Sections, mode cache, normalisation
 - A slice joins a section while its rows stay within tolerance of the section's FIRST slice, not of its neighbour,
-  so a smooth taper never merges by small steps (`sections.find_sections`).
+  so a smooth taper never merges by small steps (`sections.find_sections`). 3D: once a coupling wrote an index slot
+  the tolerance is at least `solver3d.INJECTED_INDEX_ROUND_OFF` (float32 round-off of (n0 + dn)^2), or a z-uniform
+  index change would cost one mode solve per layer.
 - Mode cache: entries carried over at an unchanged omega count toward `MODE_CACHE_BYTES` like new ones, else the
   cache would grow by up to the cap per solve. At a new omega 3D starts ARPACK from the entry's start shell (summed
   H_x, H_y only): never use the shell as a mode. Mode ranks are per wavelength (crossings may swap port mode numbers).
