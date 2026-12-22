@@ -1,6 +1,7 @@
 """The 'infinite_elements' feature of the magnetic types (magnetostatics, magnetic_fields_ac, magnetic_fields_transient
 and magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d, magnetic_fields_transient_3d
-and magnetic_fields_h_transient_3d on tetrahedra; magnetostatics also on planar rectangular cells, a 'cartesian' frame:
+and magnetic_fields_h_transient_3d on tetrahedra, both H types with their AC twins _h_ac / _h_ac_3d; magnetostatics also
+on planar rectangular cells, a 'cartesian' frame:
 solver.MagneticPhysics.set_infinite_elements): its FeatureTypes (2D, 2D triangles only, 2D transient, 2D H formulation,
 3D scalar potential, the two 3D edge-element A types, the 3D H formulation) over the shared factory of
 model.definition_infinite (Params, apply, shared validation) with the magnetic texts, the external-field centring rule,
@@ -381,7 +382,7 @@ INFINITE_ELEMENTS_H_2D = infinite_elements_feature_type(
     memory_estimate=_h_2d_memory)
 
 
-# ---- magnetic_fields_h_transient_3d (3D H formulation, Whitney edges) ----
+# ---- magnetic_fields_h_transient_3d and magnetic_fields_h_ac_3d (3D H formulation, Whitney edges) ----
 _H_3D_DESCRIPTION = (
     'Infinite-element domain (3D H formulation): the selected domain objects form a layer around the modelled region '
     "(a frame of boxes for 'cartesian', a spherical or cylindrical shell for the others, e.g. a difference of two "
@@ -411,7 +412,8 @@ _H_3D_DESCRIPTION = (
     "DC limit is the magnetostatics_3d field with the same layer ('linear' discretization). Totals: energies and "
     'losses include the layer (with external_field the energy of the reduced field there, the input the work of the '
     'applied field through the interface: the energy balance stays exact); the magnetic moment is that of the '
-    'modelled region. Element fields '
+    'modelled region. At one frequency (magnetic_fields_h_ac_3d): the same terms as phasors, df/dt -> j omega, with '
+    'time averages of loss and energy (power_balance_error stays round-off). Element fields '
     'read 0 in the layer and beyond. One per physics.')
 _H_3D_DOMAIN_FEATURES = ('superconductor', 'conductor')
 _H_3D_LAYER_CHUNK = 10_000   # = h_formulation3d.LAYER_CHUNK (layer elements per rule-point stack)
@@ -440,8 +442,9 @@ def _h_3d_memory(values, n_selected_cells, mesh):
     """Host bool masks of the layer, its inner region and outside (per element) and the solver's position masks; the
     layer's unit-mu0 mapped Whitney masses (6 x 6), curl tensors and mapped resistivities (3 x 3 each) per layer
     element; the rule-point arrays of one LAYER_CHUNK stack; beside an external field the lift, M_layer g, the
-    interface load and their difference (float64 per edge), the lift's J (3 float64 per element) and the interface
-    search over the mesh faces (int64 element pairs and masks, ~2 faces per element)."""
+    interface load and their difference (float64 per edge), the lift's J (3 float64 per element; the imaginary parts of
+    a phasor's: definition_h_ac3d) and the interface search over the mesh faces (int64 element pairs and masks, ~2
+    faces per element)."""
     elements = int(getattr(mesh, 'n_elements', 0))
     edges = int(getattr(mesh, 'n_edges', 0)) or 2 * elements
     faces = int(getattr(mesh, 'n_faces', 0)) or 2 * elements

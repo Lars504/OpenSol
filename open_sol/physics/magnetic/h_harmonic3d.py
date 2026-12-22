@@ -1,51 +1,74 @@
 """magnetic_fields_h_ac_3d (MagneticHACFEMPhysics3D): the time-harmonic 3D H formulation on a tetrahedron mesh for
 linear conductors: uniform applied fields, currents through conductors that cross the window or close to rings
-(prescribed, from a voltage around a ring or from an external circuit), face conditions and model mirror planes of
-magnetic_fields_h_transient_3d at one frequency.
+(prescribed, from a voltage around a ring or from an external circuit), face conditions, model mirror planes, periodic /
+sector conditions and an infinite-element layer of magnetic_fields_h_transient_3d at one frequency.
 
 Phasors: exp(+j omega t), peak amplitudes, as magnetic_fields_ac_3d: X(t) = Re(X e^{j omega t}); an impedance of
 positive reactance is inductive. The discretisation is the transient solver's own (h_formulation3d, whose module
-header holds the symbols, the held outer edges, the conductors' patches and rings, the mirror planes and what is refused
-there): Whitney circulations h_e, J_K = curl H constant per tetrahedron, the air_resistivity floor. This class takes its
-geometry, features and build and replaces the time stepping, d/dt -> j omega in j omega mu H + curl(rho curl H) = 0:
+header holds the symbols, the held outer edges, the conductors' patches and rings, the mirror planes, the ties of the
+periodic conditions, the infinite-element layer and what is refused there): Whitney circulations h_e, J_K = curl H
+constant per tetrahedron, the air_resistivity floor. This class takes its geometry, features and build and replaces the
+time stepping, d/dt -> j omega in j omega mu H + curl(rho curl H) = 0:
 
-    r0(h) = j omega M h + sum_K |K| C_K (rho_K J_K),   J_K = C_K^T h
+    r0(h) = j omega M h + sum_K |K| C_K E_K,   E_K = rho_K (J_K - J_K(g)),   J_K = C_K^T h
+    r1(h) = r0(h) - C_e^T V_e - j omega G + j omega (L - M_layer g)
 
-    free edges: r0(h) - C_e^T V_e = C^T V,   C h = I,   h_held = the applied field + sum_c I_c p_c
+    free edges: r1(h) = C^T V,   C h = I,   h_held = the applied field + sum_c I_c p_c
 
-M: the Whitney mass at mu0 mu_dc (real, diagonal), C_K (6, 3) the element curls, rho_K = 1 / sigma_dc per axis or
-air_resistivity. C: one row per ring with its prescribed drawn current I (the signed rim edges of its section), V the
-electromotive force of its drive; C_e: the rows of the rings of drive 'voltage', V_e = their prescribed electromotive
-force / series, a load only (0: short-circuited), their drawn current C_e h a result; p_c: the line-field profile of a
-conductor crossing the window per drawn ampere (no multiplier: the held boundary carries its current). The operator K
-= j omega M + K_rho is complex symmetric (one LDL^T of the free-free block through the 'linear' role; after a change
-of frequency or material GMRES on the kept factor); rings by the Schur complement S = C Z^T, Z = K_ff^-1 C_f
-(_ring_responses, plain transposes). A solve is repeated on its residual (h_harmonic_common, which also holds the
-solver contract, the solution state and the refusals of nonlinear laws).
+M: the Whitney mass at mu0 mu_dc (real, diagonal; the mapped one in a layer), C_K (6, 3) the element curls, rho_K = 1 /
+sigma_dc per axis or air_resistivity (in a layer the mapped tensor rho_air T_K / |K|). g, M_layer, L: lift, mass and
+interface load of an applied field beside an infinite-element layer (0 without; J(g) is 0 outside the layer), G: the
+load of an applied field along periodic cuts (both below). C: one row per ring with its prescribed drawn current I (the
+signed rim edges of its section), V the electromotive force of its drive; C_e: the rows of the rings of drive 'voltage',
+V_e = their prescribed electromotive force / series, a load only (0: short-circuited), their drawn current C_e h a
+result; p_c: the line-field profile of a conductor crossing the window per drawn ampere (no multiplier: the held
+boundary carries its current). The operator K = j omega M + K_rho is complex symmetric (one LDL^T of the free-free block
+through the 'linear' role; after a change of frequency or material GMRES on the kept factor); rings by the Schur
+complement S = C Z^T, Z = K_ff^-1 C_f (_ring_responses, plain transposes). A solve is repeated on its residual
+(h_harmonic_common, which also holds the solver contract, the solution state and the refusals of nonlinear laws).
 
 Applied field (B_x e^{j phase_x}, B_y e^{j phase_y}, B_z e^{j phase_z}): the tip of such a field runs on an ellipse in
 one plane, so it is the sum of at most two real fields times phase factors (HarmonicExternalField3D.parts). The
 transient's binds, linear in the field, run once per part and add up; their checks (mirror planes, closed held faces)
 then hold for each part.
 
-Time averages: q_loss = rho |J|^2 / 2 (loss_power its integral), w_mag = (mu H . H*) / 4 (magnetic_energy). With r =
-r0 - C^T V - C_e^T V_e on every edge: voltage of a crossing conductor V_c = p_c . r_held, of a ring series x V (the
+Periodic / sector conditions: the transient's edge ties h_free = P y. The factor holds P^T K_ff P, _solve restricts its
+rows (P^T) and prolongs the solution (P), so every vector here (updates, ring responses, port responses) stays one of
+the free set and the equations above hold as P^T (r1 - C^T V)_free = 0. An applied component whose every face along it
+is a cut enters by the jump j omega p a x B0 of E across a translation pair: the load j omega G, G = p int_cut W . B0 dS
+(h_common._bind_cut_drive). The phasors are periodic or antiperiodic as the fields of the transient (sign +-1, no phase
+shift per copy). Totals count the copies (window_mirror_factor), moment and magnetisations are those of the drawn copy.
+
+Infinite elements: the transient's layer (mapped mass, mapped rho_air) and its applied field at infinity: total H in the
+modelled region, the reduced H - H0 in the layer, joined by the lift g = H0 . (p_hi - p_lo) on the interface edges; the
+load j omega L is the Faraday field E0 = -j omega B0 x (x - c) / 2 on the interface faces. Element fields read 0 in the
+layer and beyond it and the moment leaves both out; loss and energy include the layer, there of the reduced field.
+
+Time averages: q_loss = rho |J|^2 / 2 (in the layer Re(E . J*) / 2 of the reduced field; loss_power its integral, layer
+included), w_mag = (mu H . H*) / 4 (magnetic_energy; beside a lift (1/4) [h* . M h - 2 Re(h* . M_layer g) + g* . M_layer
+g]). With r = r1 - C^T V on every edge: voltage of a crossing conductor V_c = p_c . r_held, of a ring series x V (the
 full loop of a ring cut by odd mirror planes); impedance V_c / I_c = R + j omega L with I_c the joined conductor's
-current. Input of the drawn part S = (1/2) [h_held* . r_held + sum_rings V I*] (both kinds of rings): Re S =
-loss_power, Im S = 2 omega magnetic_energy; what is missing over |S| is power_balance_error. The magnetic moment and
-the magnetisations are the complex phasors of the transient's integrals (1/2) int (r - r_c) x J dV.
+current. Input of the drawn part (sum_rings: both kinds)
+
+    S = (1/2) [h_held* . r_held + sum_rings V I* + j omega h* . G - j omega h* . L - j omega (M_layer g)* . (h - g)
+               - sum_K |K| J_K(g)* . E_K]
+
+Re S = loss_power, Im S = 2 omega magnetic_energy: h* . r = h_held* . r_held because h_free* . r_free = y* . P^T r_free
+= 0, so this is an identity of the solved equations; what is missing over |S| is power_balance_error. The magnetic
+moment and the magnetisations are the complex phasors of the transient's integrals (1/2) int (r - r_c) x J dV.
 
 External circuit (h_harmonic_common; conductors of drive 'circuit', crossing or rings, are the X elements of
 solver.circuit, I from n+ into the conductor = its positive sense, that of the joined conductor): circuit_solve is
 
     K h + C^T mu + B nu = a,   C h = b,   h_held = d        (B: the held edges, nu their reaction)
 
-with a = C_e^T V_e for the open-circuit voltages V0 (b, d: the prescribed currents and the applied field) and one port
-per conductor for the impedance matrix Z (symmetric): crossing [0; 0; p_c / joined], V_c = -p_c . nu = p_c . r_held;
+with a = -r1(0) for the open-circuit voltages V0 (b, d: the prescribed currents and the applied field) and one port per
+conductor for the impedance matrix Z (symmetric): crossing [0; 0; p_c / joined], V_c = -p_c . nu = p_c . r_held;
 ring [0; e_c / joined; 0], V_c = -series mu_c (the transient's circuit_ports). The network solves V = Z I + V0.
 
-Not here, refused by the methods below: periodic / sector conditions, infinite elements. Drive 'voltage' of a conductor
-that crosses the window raises at the build (as the transient). Linear materials only: h_harmonic_common."""
+Refused as in the transient: a transport current through a conductor that crosses the window beside periodic conditions
+or a layer, a conductor on a cut, periodic conditions beside a layer, drive 'voltage' of a conductor that crosses the
+window. Linear materials only: h_harmonic_common."""
 import cmath
 import math
 from dataclasses import dataclass
@@ -178,19 +201,17 @@ class MagneticHACFEMPhysics3D(HarmonicHFormulation, MagneticHTransientFEMPhysics
         self._built = False
         return conductor
 
-    def add_periodic_condition(self, condition) -> None:
-        raise ValueError(f'{self._label()}: periodic / sector conditions are not supported (magnetic_fields_ac_3d and '
-                         f'{self.time_domain_type} take them)')
-
-    def set_infinite_elements(self, *args, **kwargs):
-        raise ValueError(f'{self._label()}: infinite elements are not supported (magnetic_fields_ac_3d and '
-                         f'{self.time_domain_type} take them): keep the outer faces several object sizes away')
+    def check_stress_surface(self, total):
+        """Keep a force_calculation body (model.definition_force.ForceTotal) for the check that its surface reads no
+        element of an infinite-element layer or beyond it (here and in _bind_infinite); returns it."""
+        return MagneticHTransientFEMPhysics3D.add_step_recorder(self, total)   # (the mixin hides it: no steps here)
 
     # --- build ----------------------------------------------------------------
     def _bind_held(self) -> None:
         """The transient's per part of the applied field; the conductor rows of its constrained rings, of the circuit's
         ports and of the rings of drive 'voltage', whose electromotive forces are the load _emf_load (None: all 0)."""
-        self._superpose(super()._bind_held, ('_external_profile',))
+        self._superpose(super()._bind_held, ('_external_profile', '_lift_unit', '_lift_current', '_lift_mass',
+                                             '_interface_load', '_lift_load'))
 
         def rows(selected):
             return np.array([k for k, conductor in enumerate(self.conductors) if selected(conductor)], dtype=np.int64)
@@ -218,21 +239,33 @@ class MagneticHACFEMPhysics3D(HarmonicHFormulation, MagneticHTransientFEMPhysics
             self.circuit.operator_changed()
 
     def _solve(self, matrix, rows, revision, reference=0.0) -> np.ndarray:
-        """Complex free-set solution for free-set rows (the transient's keeps the real part). A recycled solve starts
-        from 0: the latest solution belongs to another right-hand side (a correction is orders of magnitude smaller)."""
+        """Complex free-set solution for free-set rows (the transient's keeps the real part), with periodic ties P K^-1
+        P^T of them. A recycled solve starts from 0: the latest solution belongs to another right-hand side (a
+        correction is orders of magnitude smaller)."""
         self._factor.last_solution = None
+        reduction = self._reduction
         rows = np.asarray(rows, dtype=np.complex128)   # (the rings' section rows are real)
-        return np.asarray(to_host(self._factor.solve(matrix, rows, revision, reference=reference)))
+        if reduction is not None:
+            rows = reduction.restrict(rows)
+        solution = np.asarray(to_host(self._factor.solve(matrix, rows, revision, reference=reference)))
+        return solution if reduction is None else reduction.prolong(solution)
 
     def _phasor_residual(self, values, loads=True) -> tuple:
-        """(r0(h) - C_e^T V_e of the module header on every edge, J (m, 3)); loads False: the linear part r0(h)."""
-        current = self._current(values)
-        local = np.einsum('mkc,mc->mk', self._curls, self._rho * current) * self._volume[:, None]
+        """(r1(h) of the module header on every edge, J (m, 3), in an infinite-element layer that of h - g, E (m, 3) of
+        it); loads False: the linear part K h (no applied field, no electromotive force) and its J, E."""
+        current = self._current(values, self._lift_current if loads else None)
+        electric = self._linear_field(current)
+        local = np.einsum('mkc,mc->mk', self._curls, electric) * self._volume[:, None]
         residual = (1j * self.omega * (self._mass @ values)
                     + scatter_local(self.dofs.n_dofs, self._element_dofs, local))
-        if loads and self._emf_load is not None:
-            residual -= self._emf_load
-        return residual, current
+        if loads:
+            if self._emf_load is not None:
+                residual -= self._emf_load
+            if self._lift_load is not None:
+                residual += 1j * self.omega * self._lift_load
+            if self._cut_load is not None:
+                residual -= 1j * self.omega * self._cut_load
+        return residual, current, electric
 
     def _free_solve(self, rhs) -> np.ndarray:
         update = np.zeros(rhs.size, dtype=np.complex128)
@@ -288,7 +321,7 @@ class MagneticHACFEMPhysics3D(HarmonicHFormulation, MagneticHTransientFEMPhysics
         rings = self._constraint_currents(drawn)
         values[self._held] = self._held_phasors(drawn)
         values = self._corrected_solve(values, rings, lambda field: self._phasor_residual(field)[0])
-        residual, current = self._phasor_residual(values)
+        residual, current, electric = self._phasor_residual(values)
         forces, residual = self._split_forces(residual)
         voltages = self._conductor_profiles @ residual[self._held]
         power = complex(values[self._held].conj() @ residual[self._held]) + complex(forces @ rings.conj())
@@ -302,30 +335,47 @@ class MagneticHACFEMPhysics3D(HarmonicHFormulation, MagneticHTransientFEMPhysics
         if self._circuit_rows.size:
             self._check_ports(voltages, current)
         density = 0.5 * np.einsum('mc,mc->m', self._rho, np.abs(current) ** 2)   # W/m^3 per window element
+        layer = self._layer_positions
+        density[layer] = 0.5 * np.einsum('lc,lc->l', electric[layer], current[layer].conj()).real   # the mapped law
         for conductor, drawn_current, voltage in zip(self.conductors, drawn, voltages):
             conductor.current, conductor.voltage = complex(drawn_current), complex(voltage)
             conductor.loss = float(self._volume[conductor.positions] @ density[conductor.positions])
+        self._set_totals(values, electric, density, power)
+        if self._infinite is not None:   # the fields and the moment: the modelled region only
+            for array in (current, electric, density):
+                array[self._hidden] = 0.0
         self.values, self._element_current = values, current
-        self._set_totals(values, density, power)
-        self._set_phasor_fields(values, current, density)
+        self._set_phasor_fields(values, current, electric, density)
         self.n_steps += 1
         self._dirty = False
 
-    def _set_totals(self, values, density, power) -> None:
-        """_totals of the drawn window: loss, its part in non-conducting elements, magnetic energy, complex input power
-        (power: twice it); a warning when the air carries a visible share of the loss."""
+    def _set_totals(self, values, electric, density, power) -> None:
+        """_totals of the drawn window (module header): loss, its part in non-conducting elements, magnetic energy,
+        complex input power (power: twice that of the held edges and the rings; the applied field's loads are added
+        here); a warning when the air carries a visible share of the loss."""
         insulating = np.ones(self.elements.size, dtype=bool)
         for name in CONDUCTIVITY_NAMES:
             insulating &= self._host_material(name) <= 0.0
+        insulating |= self._hidden   # (the layer is air whatever its material: _bind_infinite)
         loss = float(self._volume @ density)
         air_loss = float(self._volume[insulating] @ density[insulating])
-        energy = 0.25 * float(np.real(values.conj() @ (self._mass @ values)))
+        omega, conjugate = self.omega, values.conj()
+        energy = 0.25 * float(np.real(conjugate @ (self._mass @ values)))
+        if self._cut_load is not None:
+            power += 1j * omega * complex(conjugate @ self._cut_load)
+        if self._lift_unit is not None:
+            lift, mass = self._lift_unit, self._lift_mass   # g, M_layer g
+            stored = float(np.real(lift.conj() @ mass))
+            energy += 0.25 * (stored - 2.0 * float(np.real(mass.conj() @ values)))
+            power -= (1j * omega * (complex(conjugate @ self._interface_load) + complex(mass.conj() @ values) - stored)
+                      + complex(self._volume @ np.einsum('mc,mc->m', self._lift_current.conj(), electric)))
         self._totals = {'loss': loss, 'air_loss': air_loss, 'energy': energy, 'power': 0.5 * power}
         if not insulating.all():
             self._warn_air_loss(loss, air_loss)
 
-    def _set_phasor_fields(self, values, current, density) -> None:
-        """Element fields of a solve."""
+    def _set_phasor_fields(self, values, current, electric, density) -> None:
+        """Element fields of a solve (current, electric, density: already 0 in an infinite-element layer and beyond it,
+        where the mapped, reduced H and its energy density are set to 0 here)."""
         local = values[self._element_dofs]
         field = np.einsum('mk,mkc->mc', local, self._mean_operator)
         stored = np.empty(self.elements.size)
@@ -333,10 +383,13 @@ class MagneticHACFEMPhysics3D(HarmonicHFormulation, MagneticHTransientFEMPhysics
             chunk = np.arange(start, min(start + ASSEMBLY_CHUNK, stored.size))
             product = np.einsum('mij,mj->mi', self._mass_blocks(chunk, self._mu[chunk]), local[chunk])
             stored[chunk] = 0.25 * np.einsum('mi,mi->m', local[chunk].conj(), product).real / self._volume[chunk]
+        if self._infinite is not None:
+            field[self._hidden] = 0.0
+            stored[self._hidden] = 0.0
         flux = self._mu * field
         columns = {'B_abs': np.sqrt(np.sum(np.abs(flux) ** 2, axis=1)),
                    'J_abs': np.sqrt(np.sum(np.abs(current) ** 2, axis=1)), 'q_loss': density, 'w_mag': stored}
-        for name, vector in zip('BHJE', (flux, field, current, self._rho * current)):
+        for name, vector in zip('BHJE', (flux, field, current, electric)):
             for index, axis in enumerate('xyz'):
                 columns[f'{name}_{axis}_re'] = vector[:, index].real
                 columns[f'{name}_{axis}_im'] = vector[:, index].imag
@@ -357,13 +410,15 @@ class MagneticHACFEMPhysics3D(HarmonicHFormulation, MagneticHTransientFEMPhysics
                 for axis, value in zip('xyz', moment)}
 
     def scalars(self) -> dict:
-        """Time averages with the mirror images: loss_power, air_loss_power (its part in elements without sigma_dc),
-        input_power [W], reactive_power [var] (Im S = 2 omega magnetic_energy), magnetic_energy [J],
-        power_balance_error; magnetic_moment_x / _y / _z (_re / _im [A m^2]) of the unfolded window about its centre,
-        air currents included; per conductor <name>_current, _voltage (peak phasors _re / _im, the joined conductor's; a
-        ring's voltage: around the full loop), _resistance [Ohm], _inductance [H] of V / I (NaN for a current 0), _loss
-        [W], _magnetization_x / _y / _z (_re / _im [A/m], about its centroid, of the region joined with its images); {}
-        before a solve."""
+        """Time averages with the mirror images and the periodic copies: loss_power, air_loss_power (its part in
+        elements without sigma_dc), input_power [W], reactive_power [var] (Im S = 2 omega magnetic_energy),
+        magnetic_energy [J], power_balance_error; magnetic_moment_x / _y / _z (_re / _im [A m^2]) of the unfolded window
+        about its centre (of the drawn copy; beside an infinite-element layer of the modelled region, while loss and
+        energy include the layer), air currents included; per conductor <name>_current, _voltage (peak phasors _re /
+        _im, the joined conductor's; a ring's voltage: around the full loop), _resistance [Ohm], _inductance [H] of
+        V / I (NaN for a current 0), _loss [W], _magnetization_x / _y / _z (_re / _im [A/m], about its centroid, of the
+        region joined with its images); {} before a solve. A conductor stays off the periodic cuts (the build raises),
+        so it is one copy."""
         if self.n_steps == 0:
             return {}
         if not self._built:   # a restored solution: the region positions of the current features
@@ -371,7 +426,7 @@ class MagneticHACFEMPhysics3D(HarmonicHFormulation, MagneticHTransientFEMPhysics
         values = self._power_scalars(self.window_mirror_factor)
         window = self._moment_phasors('moment', np.arange(self.elements.size), self._window_centre, self.mirror_faces)
         values.update(phasor_scalars('magnetic', window))
-        for conductor in self.conductors:
+        for conductor, copies in zip(self.conductors, self._region_copies):
             name, current = conductor.name, conductor.current * conductor.joined
             scale = touch_factor(self.mirror_faces, conductor.reached)
             volume = self._volume[conductor.positions]
@@ -381,5 +436,5 @@ class MagneticHACFEMPhysics3D(HarmonicHFormulation, MagneticHTransientFEMPhysics
                                            scale * size)
             values.update(phasor_scalars(name, {'current': current, 'voltage': conductor.voltage, **moments}))
             values.update(self._impedance_scalars(name, current, conductor.voltage))
-            values[f'{name}_loss'] = scale * conductor.loss
+            values[f'{name}_loss'] = scale * copies * conductor.loss
         return values

@@ -331,12 +331,13 @@ MAGNETIC_H_AC_3D_HEAT_LOSS = CouplingType(
             'physics. It adds up with the other heating couplings of that heat physics.',
     description='q_loss [W/m^3] of the last magnetic_fields_h_ac_3d solve (per element the period average rho |J|^2 / '
                 '2 of the peak phasors: the conductors and the air_resistivity loss of every other element, small at a '
-                'sound air_resistivity: scalar air_loss_power) becomes the heat source, on the same tetrahedron mesh. '
-                + HEAT_SOURCE_SUM_TEXT + ' Its integral over the drawn window is loss_power / the window mirror factor '
-                '(2 per model mirror plane). Transfers right after each magnetic solve, which repeats only when a '
-                'material changed: a sigma_dc expression of heat_T closes the loop (each change rebuilds the '
-                'operator). Stationary study: one fixed point; time-dependent: heat steps with the loss of the latest '
-                'solve.',
+                'sound air_resistivity: scalar air_loss_power; 0 in an infinite-element layer and beyond it) becomes '
+                'the heat source, on the same tetrahedron mesh. ' + HEAT_SOURCE_SUM_TEXT + ' Its integral over the '
+                'drawn window is loss_power / the window mirror factor (2 per model mirror plane) / the periodic '
+                'copies, less the share of an infinite-element layer. Transfers right after each magnetic solve, '
+                'which repeats only when a material changed: a sigma_dc expression of heat_T closes the loop (each '
+                'change rebuilds the operator). Stationary study: one fixed point; time-dependent: heat steps with '
+                'the loss of the latest solve.',
     create=_create_h_ac_loss,
     validate=_geometry_issues,
     writes=writes_heat_source,

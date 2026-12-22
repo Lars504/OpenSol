@@ -288,8 +288,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   0 in an infinite-element layer AND beyond it, while the shared `_apply` only drops the layer selection from the valid
   stress items: `h_formulation.refuse_hidden_surfaces` raises for a recorder surface reading a hidden element (a body
   beyond the layer), in `add_step_recorder` and in `_bind_infinite` (either may come first). A new reader of the H
-  element fields beside the layer needs the same rule (magnetic_fields_h_ac: `check_stress_surface`, called by the
-  feature's own apply, since a ForceTotal is no step recorder).
+  element fields beside the layer needs the same rule (magnetic_fields_h_ac / _h_ac_3d: `check_stress_surface`, called
+  by the feature's own apply, since a ForceTotal is no step recorder).
 - Transient rotors: `rotor_frame()` of both transient solvers (2D: window elements with centroid inside the band's
   r_inner, turned by band.theta about its centre; 3D: the sliding mask, `SlidingInterface3D.to_lab`). A body whose
   stress items are all rotor elements is turned to the lab; all outside (stator, or the 2D band annulus, whose fields
@@ -397,7 +397,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `multiphysics/analytic_tem_line_lc_product` (a held wire in a shield against electrostatics on the same mesh: the
   same Dirichlet nodes make V / V0 = A / A0 discretely, so L' C' = mu0 eps0 eps_r to round-off).
 
-## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient, magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d, magnetic_fields_transient_3d and magnetic_fields_h_transient_3d on tetrahedra)
+## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient, magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d, magnetic_fields_transient_3d and magnetic_fields_h_transient_3d on tetrahedra; the AC H types take those of their transient)
 - `periodic.py` holds only the magnetic texts and rules (Nedelec degree, moving band, external field) as hooks of
   the shared feature `model.definition_periodic` (condition, Params, shared validation, apply, mesh axes), which it
   re-exports; a rule every type needs goes there (Param names / choices are model JSON for every type using it).
@@ -475,6 +475,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   field (per condition), face conditions / mirror planes on a cut, a rotation with a mirror plane or another
   condition. The builtin Kuhn meshes pair under translations and the lower-corner quarter turn about z, but are not
   mirror symmetric: a half turn on a face needs a mirrored mesh (the self-test builds one).
+  `_h_condition_issues` names the 3D H types whose rings may be driven beside a cut: add a new one there.
 - magnetic_fields_transient_3d: the solve's unknowns are the class roots. Every free-set vector into the solve goes
   through `_solve_vector` (P^T v[free]: loads, port / coil columns, conductor couplings, Newton residuals), every
   operator through `_reduced` (P^T K P of the pattern's free block, before the border; cached c0 / dt operators hold
@@ -1591,7 +1592,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`nedelec_common3d`: feature types `INFINITE_ELEMENTS_AC_3D` / `_TRANSIENT_3D` with their own texts, entity rules
   and memory), magnetic_fields_transient on triangles (`INFINITE_ELEMENTS_TRANSIENT_2D`, below) and
   magnetic_fields_h_transient (`INFINITE_ELEMENTS_H_2D`) and magnetic_fields_h_transient_3d (`INFINITE_ELEMENTS_H_3D`),
-  each a bullet in its own section below. Rectangular cells: planar
+  both also of their AC types, each a bullet in its own section below. Rectangular cells: planar
   magnetostatics only (`INFINITE_ELEMENTS_2D` lists TENSOR_MESH; magnetic_fields_ac takes the triangles-only copy
   `INFINITE_ELEMENTS_2D_TRIANGLES`, its tensor solver and MagneticPhysics3D raise NotImplementedError pointing to the
   element meshes).
@@ -2200,10 +2201,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`_phasor_residual(loads=True)`), its current read from its section after the solve; its `phasor` is 0.
 - External circuit: the bullet above holds; a crossing conductor's port moves the held edges alone (no multiplier), a
   ring's its constraint row alone. circuit_probe is no feature of either type (it samples transient circuit steps).
-- Refused by solver methods AND `_REFUSED_FEATURES` of the definition: periodic / sector conditions, infinite elements,
-  superconductors (circuit_probe by the definition alone). The held faces and `_reduced` would take the ties, but
-  nothing here adds `sector_factor` copies per conductor, the cut load's residual or a layer's lift: add them before
-  opening a refusal.
+- Periodic / sector conditions: the transient's ties; `_solve` is the one place that restricts and prolongs, so every
+  solve goes through it and the vectors stay free-set ones. Infinite elements: the transient's layer and lift; every E
+  comes from `_linear_field` (`_rho` is 0 in the layer) of `_current(values, _lift_current)`, `q_loss` there is
+  Re(E . J*) / 2, and `_set_totals` runs before the hidden elements are set to 0. The loads (lift, cut, electromotive
+  force) enter `_phasor_residual` under `loads` only, each with its term of S in `_set_totals` (module header).
+- Refused by solver methods AND `_REFUSED_FEATURES` of the definition: superconductors (circuit_probe by the definition
+  alone). The rest is refused by the inherited build: a driven crossing conductor beside cuts or a layer, a conductor on
+  a cut, cuts beside a layer.
 
 ## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
 - No NedelecMagnetics3D, no MirrorTotals: it shares `h_common.HTransientBase` with the 2D H solver (step driver,
@@ -2537,12 +2542,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   coupled bars beside a mirror plane, against current-driven runs on the same mesh; no case: infinite elements beside a
   circuit) and `magnetic_h_ac_skin_effect`: a periodic slab row (cut drive, phase, `set_frequency`), a
   round wire's resistance, the wire in a rotating field beside an infinite-element layer (lift, complex magnetisation).
-- `selftests_h_ac3d.py` (definition_h_ac3d), three scripted cases: `magnetic_h_ac_3d_skin_effect` (a slab filling the
+- `selftests_h_ac3d.py` (definition_h_ac3d), five scripted cases: `magnetic_h_ac_3d_skin_effect` (a slab filling the
   box against the 1D solution per cell layer, an air box in a field of three phases, the refusals),
-  `magnetic_h_ac_3d_driven_conductors` (bar and ring, whole and beside an even / odd plane: R, V I* / 2, L, moment) and
+  `magnetic_h_ac_3d_driven_conductors` (bar and ring, whole and beside an even / odd plane: R, V I* / 2, L, moment),
   `magnetic_h_ac_3d_external_circuit` (bar and half ring in series with R and L, the half ring on a given voltage, a
-  ring in an applied field closed through R, against current-driven runs on the same mesh). No case: the force,
-  probes, the model path, the heat coupling, two ports in one circuit.
+  ring in an applied field closed through R, against current-driven runs on the same mesh),
+  `magnetic_h_ac_3d_periodic_conditions` (a driven ring in a quarter turn, periodic and antiperiodic, against its merged
+  copies; a row of plates with the field along both cuts against the 1D solution) and
+  `magnetic_h_ac_3d_infinite_elements` (a field of three phases, a driven and a short-circuited half ring inside a
+  cartesian layer against a large air box). No case: the force, probes, the model path, the heat coupling, two ports in
+  one circuit, a circuit beside cuts or a layer, radial layers, mirror planes beside cuts.
 - `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks

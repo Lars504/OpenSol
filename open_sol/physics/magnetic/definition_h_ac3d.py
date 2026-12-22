@@ -1,7 +1,8 @@
 """Model-layer definition of the 'magnetic_fields_h_ac_3d' physics type (time-harmonic 3D H formulation on tetrahedra,
 linear conductors: settings, features, validation, estimates, scalars) and its selftest loader; registered by
 definition_h_ac.register. The create builds MagneticHACFEMPhysics3D (h_harmonic3d.py). Rules of the discretisation are
-definition_h3d's, those of one linear phasor definition_h_ac's. Imports no cupy at module level."""
+definition_h3d's (periodic.py, infinite_elements.py: the features it shares with that type), those of one linear phasor
+definition_h_ac's. Imports no cupy at module level."""
 from dataclasses import replace
 
 from ...core import time_estimate as te
@@ -24,14 +25,19 @@ from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, MAGNETIC_AC_3D_LINEAR_ROLE
 from .definition_curie import IGNORED_CURIE
 from .definition_h3d import (_CHOOSE_PARITY, _CHUNK_VALUES, _CONDUCTOR_DOF_VALUES, _ELEMENT_VALUES, _FACE_FEATURES,
-                             _GRIDS, _RING_SEARCH_BYTES, RING_AXIS_PARAM, _apply_insulation, _apply_pmc, _apply_probe,
-                             _apply_symmetry, _circuit_ports, _drawn_rings, _enabled, _entries, _held_edges, _unknowns,
+                             _GRIDS, _LAYER_BYTES_PER_ELEMENT, _LAYER_ITERATION_BYTES_PER_ELEMENT, _LIFT_VECTOR_PASSES,
+                             _RING_SEARCH_BYTES, _TIE_DOF_BYTES, _TIE_ENTRY_BYTES, _TIE_MAP_BYTES_PER_DOF,
+                             _TIE_MAP_NUMPY_CALLS, _TIE_REDUCE_BYTES_PER_ENTRY, _TIE_REDUCE_NUMPY_CALLS,
+                             RING_AXIS_PARAM, _apply_insulation, _apply_pmc, _apply_probe, _apply_symmetry,
+                             _circuit_ports, _drawn_rings, _enabled, _entries, _held_edges, _unknowns,
                              h3d_transport_issues, ring_voltage_issues)
 from .definition_h_ac import (_CONVENTION, _PHASE_HELP, _SETTINGS as _SETTINGS_2D, CORRECTION_SOLVES_GUESS, _air_issues,
                               _conductor_result, nonlinear_materials)
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
+from .infinite_elements import INFINITE_ELEMENTS_H_3D, has_infinite_elements
 from .materials import MAGNETIC_AC_3D_SCHEMA, REMANENCE_3D_ARRAYS
+from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, h_periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_H_AC_3D_FIELD_INFOS
 
 MAGNETIC_H_AC_3D_TYPE_NAME = 'magnetic_fields_h_ac_3d'   # = h_harmonic3d.MagneticHACFEMPhysics3D.type_label
@@ -43,9 +49,6 @@ _REFUSED_FEATURES = {
     'circuit_probe': 'it records the time steps of a transient circuit (' + _TIME_DOMAIN_TYPE
                      + '); the result table of the external_circuit holds the voltage and current phasor of every '
                        'element',
-    'periodic_condition': 'periodic and sector conditions run in magnetic_fields_ac_3d and ' + _TIME_DOMAIN_TYPE,
-    'infinite_elements': 'infinite elements run in magnetic_fields_ac_3d and ' + _TIME_DOMAIN_TYPE
-                         + '; here keep the outer faces several object sizes away',
     'superconductor': 'the E-J power law is nonlinear and has no phasor; use ' + _TIME_DOMAIN_TYPE,
 }
 
@@ -80,6 +83,14 @@ def _apply_conductor(ctx, solver, feature_spec, values, selection):
                                 voltage=values['voltage'])   # (the solver reads the value of its drive only)
 
 
+_FORCE_FEATURE = magnetic_force_feature(3, _GRIDS, ac=True, h_formulation=True)
+
+
+def _apply_force(ctx, solver, feature_spec, values, selection):
+    """The shared force total, its surface checked against the infinite-element layer."""
+    return solver.check_stress_surface(_FORCE_FEATURE.apply(ctx, solver, feature_spec, values, selection))
+
+
 def _probe_result(session, solver, probe, feature_spec, options):
     from ...core.monitors import probe_result   # lazy: core.monitors imports cupy
     return probe_result(probe, unit=MAGNETIC_H_AC_3D_FIELD_INFOS[probe.field_component].unit)
@@ -106,8 +117,9 @@ def _validate_conductor(vctx, physics_spec, feature_spec, values):
 def _validate_h_ac_3d(vctx, physics_spec, settings_values):
     """The features of the related types that are missing here (_REFUSED_FEATURES); the magnetic_fields_h_transient_3d
     rules that hold without time steps (face conflicts, mirror planes, one external field, transport currents:
-    definition_h3d); the materials without a linear phasor (nonlinear_materials, once per model; overridden the build
-    reports them); scipy, a cusolver_qr node, the host direct size limits, the air-resistivity warnings
+    definition_h3d; those of the periodic conditions and the infinite-element layer: their features' own validation);
+    the materials without a linear phasor (nonlinear_materials, once per model; overridden the build reports them);
+    scipy, a cusolver_qr node, the host direct size limits, the air-resistivity warnings
     (definition_h_ac._air_issues)."""
     path = ('physics', physics_spec.name)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
@@ -150,8 +162,8 @@ def _validate_h_ac_3d(vctx, physics_spec, settings_values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """MagneticHACFEMPhysics3D with the build's 'linear' runtime and the model mirror faces; materials without a linear
-    phasor are refused here by name (core.model_check)."""
+    """MagneticHACFEMPhysics3D with the build's 'linear' runtime, the model mirror faces and the periodic / sector
+    conditions (after them); materials without a linear phasor are refused here by name (core.model_check)."""
     from ...core.model_check import model_check_of
     from .h_harmonic3d import MagneticHACFEMPhysics3D   # lazy: the solver imports cupy
     from .h_harmonic_common import NO_PHASOR
@@ -162,6 +174,7 @@ def _create(ctx, physics_spec, values):
                                      host_solver=ctx.solvers(physics_spec.name)['linear'])
     solver.materials_checked = True
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    apply_periodic_conditions(ctx, physics_spec, solver)   # edge ties and copy factor (checked at the build)
     ctx.follow_parameters(physics_spec.settings, values, ('frequency',), solver.set_frequency, solver,
                           f"physics '{physics_spec.name}' frequency")
     return solver
@@ -171,6 +184,9 @@ _PATTERN_DATA = 5             # 8 B per entry: mass and curl data, the complex o
 _DOF_VECTORS = 10             # complex128 per dof: h, residual, right-hand side, update, held values, a solve's copies
 _ELEMENT_RESULTS = len(_RESULT_FIELDS) + 7   # host float64 per mesh element: the fields, the material reads
 _COMPLEX_ELEMENT_VALUES = 60  # float64 per element of one field update: dof gather, H, B, J, E phasors, columns
+# imaginary parts (float64) of the applied phasor's lift beside a layer, whose feature books the real ones: per edge the
+# lift, M_layer g, the interface load and their difference; per element the lift's J
+_LIFT_DOF_VALUES, _LIFT_ELEMENT_VALUES = 4, 3
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -178,7 +194,9 @@ def _memory_estimate(settings_values, mesh, context):
     cudss_ldlt_estimate_items on the 3D fill law), the pattern and its data arrays, the full mass and the free-free
     operator, the element and dof arrays, one build chunk, the conductors' held profiles, per ring its section, response
     and the section search, the element results, per circuit-driven conductor its port column and response (one
-    operator); device: the float32 fields (uncalibrated)."""
+    operator), beside a periodic_condition the tie classes and the reduced operator P^T K P (the factor counted on all
+    edges: an upper figure), beside an infinite-element layer the complex parts of its lift (the rest: its feature);
+    device: the float32 fields (uncalibrated)."""
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     dofs, elements, entries = _unknowns(mesh), int(mesh.n_elements), _entries(mesh)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
@@ -205,6 +223,12 @@ def _memory_estimate(settings_values, mesh, context):
         size = dofs + rings + _held_edges(mesh)
         built_items += (('external-circuit port columns (float64) and responses (complex128, host)',
                          int(response_cache_bytes(size, ports, COMPLEX128_BYTES)) + ports * FLOAT64_BYTES * size),)
+    if _enabled(context, PERIODIC_FEATURE):
+        built_items += (('periodic tie map: classes, P and the reduced operator P^T K P with its slot map (host)',
+                         _TIE_DOF_BYTES * dofs + (_TIE_ENTRY_BYTES + FLOAT64_BYTES) * entries),)
+    if has_infinite_elements(context.physics_spec) and _enabled(context, 'external_field'):
+        built_items += (('infinite-element lift of the applied phasor: imaginary parts (host float64)',
+                         FLOAT64_BYTES * (_LIFT_DOF_VALUES * dofs + _LIFT_ELEMENT_VALUES * elements)),)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTIES, dimensions=3)
     fields = ((f'element fields ({len(_RESULT_FIELDS)} x float32)',
                len(_RESULT_FIELDS) * FLOAT32_BYTES * elements),)
@@ -223,7 +247,9 @@ def _time_estimate(settings_values, mesh, context):
     CORRECTION_SOLVES_GUESS solves with their residuals and the field update, one response per ring with a prescribed
     current and operator; one complex factorisation (cuDSS: one per operator). An external circuit adds, as in 2D, the
     correction of the closed field per solve event and CORRECTION_SOLVES_GUESS solves per circuit-driven conductor and
-    operator."""
+    operator. An infinite-element layer: its mapped blocks once and its mapped law with the lift terms per residual
+    (bounded by all elements); a periodic_condition: P^T K P per operator, P^T r and P y per solve (the reduced
+    system's smaller factor is not credited)."""
     unknowns, elements, entries = float(_unknowns(mesh)), float(mesh.n_elements), float(_entries(mesh))
     rings = float(len(_drawn_rings(context)))
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTIES)
@@ -239,19 +265,35 @@ def _time_estimate(settings_values, mesh, context):
     circuit, ports = bool(_enabled(context, EXTERNAL_CIRCUIT_FEATURE)), float(_circuit_ports(context))
     event_solves = CORRECTION_SOLVES_GUESS + (1.0 if circuit else 0.0)
     port_solves = CORRECTION_SOLVES_GUESS * ports * (1.0 if operators_per_step or not per_step else 0.0) * operators
-    items = (
+    residuals = events * (event_solves + 1.0) + port_solves
+    items = [
         te.TimeItem('element blocks and operator assembly', 'build', operators, kind if rebuilds else 'exact',
                     (te.HostStream(_BUILD_BYTES_PER_ELEMENT * elements + 3.0 * COMPLEX128_CSR_ENTRY_BYTES * entries),
                      numpy_calls(80)), per_step=operators_per_step),
-        te.TimeItem('residuals and corrections', 'solve', events * (event_solves + 1.0) + port_solves, 'guess',
+        te.TimeItem('residuals and corrections', 'solve', residuals, 'guess',
                     (te.HostStream(_RESIDUAL_BYTES_PER_ELEMENT * elements + _RESIDUAL_BYTES_PER_DOF * unknowns
                                    + COMPLEX128_CSR_ENTRY_BYTES * entries), numpy_calls(30)), per_step=per_step),
         te.TimeItem('field update', 'solve', events, kind,
                     (te.HostStream(_FIELD_BYTES_PER_ELEMENT * elements),
                      te.Transfer(len(_RESULT_FIELDS) * FLOAT32_BYTES * elements), numpy_calls(120)), per_step=per_step,
-                    counter=('solvers', context.name, 'counters', 'solves')))
+                    counter=('solvers', context.name, 'counters', 'solves'))]
     refactorised = rebuilds and on_cudss
     responses = rings * (operators if operators_per_step or not per_step else 0.0)
+    if has_infinite_elements(context.physics_spec):   # (bounded by all elements; complex: twice the float64 bytes)
+        items.append(te.TimeItem('infinite-element layer: mapped mass and curl tensors', 'setup', 1.0, 'exact',
+                                 (te.HostStream(_LAYER_BYTES_PER_ELEMENT * elements), numpy_calls(60))))
+        items.append(te.TimeItem('infinite-element layer: mapped law and applied-field lift terms', 'solve', residuals,
+                                 'guess', (te.HostStream(2 * _LAYER_ITERATION_BYTES_PER_ELEMENT * elements
+                                                         + _LIFT_VECTOR_PASSES * COMPLEX128_BYTES * unknowns),
+                                           numpy_calls(10)), per_step=per_step))
+    if _enabled(context, PERIODIC_FEATURE):   # (complex: the maps run on the real and the imaginary part)
+        items.append(te.TimeItem('periodic reduction P^T K P', 'build', operators, kind if rebuilds else 'exact',
+                                 (te.HostStream(2 * _TIE_REDUCE_BYTES_PER_ENTRY * entries),
+                                  numpy_calls(2 * _TIE_REDUCE_NUMPY_CALLS)), per_step=operators_per_step))
+        items.append(te.TimeItem('periodic maps P^T r and P y', 'solve',
+                                 events * event_solves + responses + port_solves, 'guess',
+                                 (te.HostStream(2 * _TIE_MAP_BYTES_PER_DOF * unknowns),
+                                  numpy_calls(2 * _TIE_MAP_NUMPY_CALLS)), per_step=per_step))
     linear = context.solver_work('linear', unknowns=unknowns, nnz=entries, value_bytes=16, dimensions=3,
                                  solves=events * event_solves + responses + port_solves, solves_kind='guess',
                                  per_step=per_step, factorizations=operators if refactorised else 1.0,
@@ -260,7 +302,7 @@ def _time_estimate(settings_values, mesh, context):
                                  **({} if on_cudss else {'backend': 'cpu'}))
     missing = ('recycled-factor GMRES iterations after an operator change',) if rebuilds and not on_cudss else ()
     missing += ('external circuit network solve',) if circuit else ()
-    return te.combine((te.TimeEstimate(items, not_estimated=missing), linear))
+    return te.combine((te.TimeEstimate(tuple(items), not_estimated=missing), linear))
 
 
 _WINDOW_SCALARS = ('loss_power', 'air_loss_power', 'input_power', 'reactive_power', 'magnetic_energy',
@@ -279,7 +321,7 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     return ('Lowest-order edge (Whitney) elements on tetrahedra for the complex magnetic field, solved directly once '
             'per frequency (repeated on its residual); the current of a conductor that crosses the window is held by '
             'the field on the outer faces, that of a closed ring by one constraint (a given voltage around '
-            'it needs none).', [])
+            'it needs none). Periodic faces share their edge unknowns.', [])
 
 
 # ---- texts ----
@@ -307,9 +349,15 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     "on; components with phases of their own give an elliptical (rotating) field. Selection 'all' only, one per "
     'physics: every outer face without a face feature holds n x H = n x B / mu0 (keep objects several object sizes '
     'away). Without it the default faces hold n x H = 0 (plus the fields of the conductors that cross them). Beside '
-    'model mirror planes each component must fit: normal to an even plane (symmetry), along an odd one. A component '
-    'that no face carries because all faces along it have a feature is refused at the build (overridable: '
-    'solver_defaults.model_check).')
+    'model mirror planes each component must fit: normal to an even plane (symmetry), along an odd one. Beside a '
+    'periodic_condition each component must be its own image; the cut faces are not held: a component whose every face '
+    'along it is a cut (B_z with x and y periodic) enters by the jump of E across a translation pair, its mean over '
+    'the cell being the given value; refused at the build when conducting regions cross every such pair or more than '
+    'one body (plate) runs through the cell. A component that no face carries because all faces along it have a '
+    "feature is refused too (these refusals run with a warning under solver_defaults.model_check 'warning'). Beside "
+    'infinite_elements the field is applied at infinity (the layer carries the reduced field): a magnetic_insulation / '
+    'odd mirror face then needs every component along it and the layer centre on its plane, a '
+    'perfect_magnetic_conductor / symmetry / even mirror face one normal to it (the build raises).')
 _CONDUCTOR_DESCRIPTION = (
     'A conductor with a net current of peak amplitude `current` at `phase`, or with that of an external_circuit (drive '
     'circuit), through the selected domains (in parallel: one voltage; sigma_dc > 0), which cross the window or close '
@@ -321,7 +369,10 @@ _CONDUCTOR_DESCRIPTION = (
     'that is no mirror plane keeps the default. Ring: domains that reach no outer face at the default and close on one '
     'loop; the current through the cross-section is held exactly, positive about ring_axis; half a ring ending on an '
     'odd mirror plane is driven alike and reported as the full ring. The outer faces do not hold the field of a ring '
-    'current: keep them several ring sizes away. current 0: no net current (a ring: an open turn, _voltage the induced '
+    'current: keep them several ring sizes away or use infinite_elements (a ring inside the layer is allowed, a '
+    'crossing conductor is an error: the layer closes the window). Beside a periodic_condition a crossing conductor '
+    'takes current 0 only, a ring may be driven, and either must stay off the periodic cuts (the build raises): its '
+    'values are those of one copy. current 0: no net current (a ring: an open turn, _voltage the induced '
     'one). A conducting region without this feature carries what is induced in it (a ring: short-circuited). Drive '
     'voltage (rings only): the peak electromotive force `voltage` at `phase` around the full loop, positive about '
     'ring_axis, the current a result; voltage 0 = short-circuited, as without the feature, with its current reported. '
@@ -336,16 +387,18 @@ _CONDUCTOR_DESCRIPTION = (
     'inductance of a crossing conductor depends on the window size.')
 _PROBE_DESCRIPTION = 'An element value at the point after every solve: a phasor part, an amplitude or a time average.'
 _SCALARS_HELP = (
-    'Time averages (mirror images counted): loss_power = int rho |J|^2 / 2 dV [W], of it air_loss_power in elements '
-    'without sigma_dc (an artefact of air_resistivity); magnetic_energy = int mu |H|^2 / 4 dV [J]; input_power and '
-    'reactive_power: real and imaginary part of the complex power fed in by the applied field and the conductor drives '
-    '[W, var] (= loss_power and 2 omega magnetic_energy); power_balance_error: what is missing of that, relative. '
-    'magnetic_moment_x / _y / _z (_re / _im) [A m^2]: peak phasor of (1/2) int (r - c) x J dV over the unfolded window '
-    'about its centre, currents in the air included (nan with two mirror planes on one axis). Per enabled conductor '
-    '<feature>_current_re / _im [A], _voltage_re / _im [V] (peak phasors of the joined conductor; a ring: around the '
-    'full loop), _resistance [Ohm], _inductance [H], _loss [W] (x 2 per mirror plane it reaches), _magnetization_x / '
-    '_y / _z (_re / _im) [A/m]: the moment about its centroid per volume, of the region joined with its images '
-    '(divided by the applied H: the complex AC susceptibility).')
+    'Time averages (mirror images and periodic copies counted): loss_power = int rho |J|^2 / 2 dV [W], of it '
+    'air_loss_power in elements without sigma_dc (an artefact of air_resistivity); magnetic_energy = int mu |H|^2 / 4 '
+    'dV [J]; input_power and reactive_power: real and imaginary part of the complex power fed in by the applied field '
+    'and the conductor drives [W, var] (= loss_power and 2 omega magnetic_energy); power_balance_error: what is '
+    'missing of that, relative. magnetic_moment_x / _y / _z (_re / _im) [A m^2]: peak phasor of (1/2) int (r - c) x J '
+    'dV over the unfolded window about its centre, currents in the air included (nan with two mirror planes on one '
+    'axis; beside a periodic_condition of the drawn copy; beside infinite_elements of the modelled region only, while '
+    'losses and energy include the layer, there of the reduced field). Per enabled conductor <feature>_current_re / '
+    '_im [A], _voltage_re / _im [V] (peak phasors of the joined conductor; a ring: around the full loop), _resistance '
+    '[Ohm], _inductance [H], _loss [W] (x 2 per mirror plane it reaches), _magnetization_x / _y / _z (_re / _im) '
+    '[A/m]: the moment about its centroid per volume, of the region joined with its images (divided by the applied H: '
+    'the complex AC susceptibility).')
 _PHYSICS_DESCRIPTION = (
     'Time-harmonic magnetic fields in 3D by the H formulation: the magnetic field phasor on lowest-order edge elements '
     'of tetrahedra, the current J = curl H constant per element, j omega mu H + curl(rho J) = 0, solved once per '
@@ -354,13 +407,14 @@ _PHYSICS_DESCRIPTION = (
     ' other element. A uniform applied field with a phase per component (elliptical, rotating), net currents through '
     'conductors that cross the window or close to rings, prescribed, from a voltage around a ring or from an external '
     'circuit (linear SPICE-like netlist, AC phasors, solved with the field), with their voltage and impedance, '
-    'magnetic insulation, perfect magnetic conductor and symmetry faces, model mirror planes, time-averaged force'
-    ' and torque: the rules of magnetic_fields_h_transient_3d. Beside magnetic_fields_ac_3d (the better default: '
-    'second order, coils, complex permeability, periodic conditions, infinite elements) it adds net '
-    'currents in rings without a cut, the complex magnetisation, and a second formulation that approaches the '
-    'solution from the other side: the difference of the two shows the mesh error. Refused: '
-    'periodic / sector conditions, infinite elements, and, having no linear phasor, superconductors (E-J power '
-    'law), saturation curves, Jiles-Atherton hysteresis and permanent magnets (magnetic_fields_h_transient_3d).')
+    'magnetic insulation, perfect magnetic conductor and symmetry faces, model mirror planes, periodic / sector '
+    'conditions (one cell of a row, one sector of a ring; totals count every copy), an infinite-element layer (the '
+    'applied field then acts at infinity), time-averaged force and torque: the rules of '
+    'magnetic_fields_h_transient_3d. Beside magnetic_fields_ac_3d (the better default: second order, coils, complex '
+    'permeability) it adds the applied field beside periodic cuts, net currents in rings without a cut, the complex '
+    'magnetisation, and a second formulation that approaches the solution from the other side: the difference of the '
+    'two shows the mesh error. Refused, having no linear phasor: superconductors (E-J power law), saturation curves, '
+    'Jiles-Atherton hysteresis and permanent magnets (magnetic_fields_h_transient_3d).')
 
 
 def _field_params() -> tuple:
@@ -435,7 +489,9 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(('conductor',), _GRIDS, analyses=('harmonic',)),
-    magnetic_force_feature(3, _GRIDS, ac=True, h_formulation=True),
+    h_periodic_feature_type(three_d=True),
+    INFINITE_ELEMENTS_H_3D,
+    replace(_FORCE_FEATURE, apply=_apply_force),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_H_AC_3D_FIELD_INFOS.values())
@@ -471,6 +527,7 @@ MAGNETIC_FIELDS_H_AC_3D = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element fields on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 

@@ -2,10 +2,10 @@
 shared 'periodic_condition' feature (model.definition_periodic: PeriodicCondition, validation,
 apply_periodic_conditions, periodic_mesh_axes, re-exported here) on magnetostatics,
 magnetic_fields_ac and magnetic_fields_transient (triangles), magnetostatics_3d, magnetic_fields_ac_3d and
-magnetic_fields_transient_3d (tetrahedra), and of magnetic_fields_h_transient (triangles) and
-magnetic_fields_h_transient_3d (tetrahedra): h_periodic_feature_type, Whitney edge circulations of H tied with the edge
-orientation. The solvers tie the dofs (add_periodic_condition) and
-count the copies in their totals (mirror_totals.MirrorTotals; the H solver its own window_mirror_factor)."""
+magnetic_fields_transient_3d (tetrahedra), and of magnetic_fields_h_transient / _h_ac (triangles) and
+magnetic_fields_h_transient_3d / _h_ac_3d (tetrahedra): h_periodic_feature_type, Whitney edge circulations of H tied
+with the edge orientation. The solvers tie the dofs (add_periodic_condition) and count the copies in their totals
+(mirror_totals.MirrorTotals; the H solver its own window_mirror_factor)."""
 # A_dst = sign A_src (3D: phi_m; H type: H(T x) = sign R H(x)). Totals (energy, losses, coil linkage of a coil on a
 # periodic cut, a moving band's torque) count every copy: the full model is the window repeated `copies` times.
 from ...fem.periodic_constraints import IMAGE_RTOL, uniform_image_misfit
@@ -105,9 +105,9 @@ _H3_DESCRIPTION = (
     'uniform field, a periodic rotation one along its axis, a 180 deg antiperiodic rotation one normal to its axis, '
     'everything else only B0 = 0). A component whose every face along it is a cut (B_z with x and y periodic) enters '
     'by the jump of E across a translation pair that no conducting region crosses, so its mean over the cell is B0 '
-    'f(t); refused at the build when conductors cross every such pair, when more than one separate conducting '
-    'body runs through the cell across the other pair (plates: draw one per cell, else the losses would depend on '
-    'where the cell is cut), or when magnetic_insulation closes the faces the field crosses. A '
+    'f(t) (the AC type: its phasor); refused at the build when conductors cross every such pair, when more than one '
+    'separate conducting body runs through the cell across the other pair (plates: draw one per cell, else the losses '
+    'would depend on where the cell is cut), or when magnetic_insulation closes the faces the field crosses. A '
     'perfect_magnetic_conductor face along a component is refused too (beside a face that holds it: a net current '
     "through the cell). solver_defaults.model_check 'warning' runs these with a warning. Always refused: a conductor "
     'crossing the window with a transport current (current not 0, or drive '
@@ -121,11 +121,12 @@ _H_SUMMARY = ('Repeats the field of one domain edge on another, unchanged or rev
 
 def _h_condition_issues(vctx, physics_spec, condition, path):
     """A transport current (conductor with drive 'circuit' or a current that is not a plain 0) and an external field
-    that is no image of itself under the condition (fem.periodic_constraints.uniform_image_misfit) are errors; closed
-    rings of the 3D type carry their current without a held line field (definition_h3d.ring_conductors)."""
+    that is no image of itself under the condition (fem.periodic_constraints.uniform_image_misfit; the AC types: of its
+    amplitudes, the component phases change nothing) are errors; closed rings of the 3D types carry their current
+    without a held line field (definition_h3d.ring_conductors)."""
     issues = []
     rings = frozenset()
-    if physics_spec.type == 'magnetic_fields_h_transient_3d':
+    if physics_spec.type in ('magnetic_fields_h_transient_3d', 'magnetic_fields_h_ac_3d'):
         from .definition_h3d import ring_conductors   # lazy: it imports this module
         rings = ring_conductors(vctx, physics_spec)
     physics_type = vctx.registry.physics_type(physics_spec.type)
@@ -162,10 +163,10 @@ def _h_condition_issues(vctx, physics_spec, condition, path):
 
 
 def h_periodic_feature_type(three_d=False):
-    """The 'periodic_condition' FeatureType of magnetic_fields_h_transient (triangles) or, three_d,
-    magnetic_fields_h_transient_3d (tetrahedra): the shared feature with the H texts and rules (_h_condition_issues;
-    an external field is checked there, not refused); applied at create after the mirror faces (the solver checks
-    faces, fields and conductors at its build)."""
+    """The 'periodic_condition' FeatureType of magnetic_fields_h_transient / _h_ac (triangles) or, three_d,
+    magnetic_fields_h_transient_3d / _h_ac_3d (tetrahedra): the shared feature with the H texts and rules
+    (_h_condition_issues; an external field is checked there, not refused); applied at create after the mirror faces
+    (the solver checks faces, fields and conductors at its build)."""
     return _shared_feature_type(
         three_d, summary=_H_SUMMARY, description=_H3_DESCRIPTION if three_d else _H_DESCRIPTION,
         periodicity_help='periodic: H(T x) = R H(x) (edge circulations tied with their image orientation); '
