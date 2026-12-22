@@ -68,7 +68,7 @@ from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_
                                  machine_time_items)
 from .definition_sliding3d import (MOTION_ITERATIONS_GUESS, ROTOR_ENERGY_SUFFIXES, SLIDING_FEATURE,
                                   SLIDING_FEATURE_TYPE, rotor_motion_params, rotor_motion_values, sliding_positions,
-                                  sliding_scalar_suffixes)
+                                  sliding_scalar_suffixes, whole_circuit_steps)
 from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
@@ -1069,7 +1069,8 @@ def _memory_estimate(settings_values, mesh, context):
     the Jiles-Atherton state when a material saturates / is hysteretic (and the Krylov vectors of the tangents'
     kept-factor re-solves: circuit.kept_factor_krylov_item), the conductors' vectors, the cached port
     responses of the external circuit (core.circuit.response_cache_bytes: one operator, OPERATOR_CACHE_SIZE for a
-    linear model on a host back end) and of the voltage-driven coils; a linear model beside a circuit on a host back
+    linear model on a host back end, beside a sliding interface one per kept rotor position and, BDF2, per restart
+    there: an upper figure) and of the voltage-driven coils; a linear model beside a circuit on a host back
     end keeps OPERATOR_CACHE_SIZE c0 / dt operators (constant matrix + factor; the solver's _caches_operators, an
     upper figure: a fixed dt without landings fills one); the periodic tie map and the reduced operator beside a
     periodic / sector condition (the factor counted on all dofs: an upper figure); the external-field lifts and, beside
@@ -1099,6 +1100,8 @@ def _memory_estimate(settings_values, mesh, context):
     if sliding is not None:   # one operator per distinct rotor position (+ the backward-Euler first step)
         operators = (positions + 1 if cache_positions and not _saturates(context)
                      and not linear_solver_cudss(context.solvers) else 1)
+        if operators > 1 and ports and not whole_circuit_steps(sliding):   # a standing rotor: sub-steps of several dt
+            operators = max(operators, OPERATOR_CACHE_SIZE)
     if operators > 1:   # the further cached factors and their constant (data, bordered matrix) pairs
         factor_items += ((f'{operators - 1} further cached operators: factors and constant matrices (host float64; '
                           + ('one per distinct rotor position of the sliding interface, an upper figure for a sector)'
@@ -1179,9 +1182,13 @@ def _memory_estimate(settings_values, mesh, context):
         nonlinear_items += ((label,
                              per_row * _JA_ROWS[order] * FLOAT64_BYTES * elements),)
     if ports:   # core.circuit.FieldCircuit: one cached response per port and operator (real factor solves)
+        if sliding is not None and operators > 1 and settings_values.get('time_scheme') == 'bdf2':
+            responses = max(2 * positions, OPERATOR_CACHE_SIZE)   # the step's and the restart's c0 / dt per position
+        else:
+            responses = operators
         nonlinear_items += (('external-circuit port responses (host float64)',
                              int(response_cache_bytes(unknowns + voltage_coils, ports, FLOAT64_BYTES,
-                                                      entries=operators))),)
+                                                      entries=responses))),)
     if voltage_coils:   # the responses and their columns while built (circuit_solve's Schur complement)
         nonlinear_items += (('voltage-coil port responses (host float64)',
                              2 * voltage_coils * FLOAT64_BYTES * unknowns),)
@@ -1209,7 +1216,8 @@ def _memory_estimate(settings_values, mesh, context):
 def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step; with an external circuit the steps at time_step plus the item 'external
     circuit sub-steps' of its breakpoint landings and adaptive steps, each priced as one step:
-    circuit_feature.circuit_substep_item): the 'linear' solves (saturating or hysteretic: a guess of
+    circuit_feature.circuit_substep_item; beside a turning sliding rotor every step is a whole time_step: no such
+    item): the 'linear' solves (saturating or hysteretic: a guess of
     NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; off cuDSS about one factorisation per
     step and Krylov re-solves on the kept factor: circuit.kept_factor_newton_work; linear: one solve on the kept factor,
     factorised once per c0 / dt: twice per run with BDF2), the Newton passes over the nonlinear elements, their
@@ -1240,6 +1248,9 @@ def _time_estimate(settings_values, mesh, context):
         kept = cache_positions and not on_cudss
         factorizations, per_step = (float(positions + 1), False) if kept else (trials, True)
     solves = iterations * (1.0 + ports) if saturating else trials
+    if sliding is not None and not saturating:   # a new position each step: its voltage-coil responses, and the
+        circuit_ports, voltage_coils = _port_counts(context.physics_spec)   # circuit's unless kept with the factors
+        solves *= 1.0 + voltage_coils + (circuit_ports if per_step else 0)
     reuse_items = []
     if _kept_factor_reuse(settings_values, context):   # about one factorisation per step, Krylov re-solves
         work = kept_factor_newton_work(iterations, 1.0 + ports)
@@ -1340,6 +1351,12 @@ def _time_estimate(settings_values, mesh, context):
     items += machine_time_items(context.physics_spec)
     items += force_time_items(context.physics_spec, mesh)
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated, dt_limit=time_step), linear))
+    if whole_circuit_steps(sliding):   # (the restarts after corners on step ends: one factorisation each)
+        if _enabled(context.physics_spec, EXTERNAL_CIRCUIT_FEATURE) and not saturating:
+            estimate = te.combine((estimate, te.TimeEstimate(
+                (), not_estimated=('external circuit: one refactorisation per backward-Euler restart after a source '
+                                   'corner or switching',), dt_limit=time_step)))
+        return estimate
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
                                               context.count('duration'))
     return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,

@@ -600,7 +600,9 @@ A new accepted sync joins this list.
 - `sub_steps.SubStepLoop` is the one sub-step loop of the implicit field solvers (electric_currents_transient, the 2D /
   3D A and H magnetic transients; `FieldNotConverged`, MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES and the step-setting checks
   `check_time_tolerance` / `check_step_control` live there):
-  a solver supplies hooks (`_attempt`, `_discard`, `_accept`, `_sub_step_*`), never a copy of the loop (one that runs it
+  a solver supplies hooks (`_attempt`, `_discard`, `_accept`, `_sub_step_*`), never a copy of the loop (a solver whose
+  steps can end only at certain times moves or refuses the corners in `_sub_step_breakpoints`, the switch crossings in
+  `_sub_step_event` and the shorter retakes in `_sub_step_failed`: the 3D sliding interface; one that runs the loop
   without a circuit too sets `long_step = SUB_STEPS`), and a change
   of the attempt order goes into the loop for all of them. `start_controller` builds every adaptive controller on the
   dt ladder (time_step / 2^k), which the solvers' c0 / dt factor caches rely on. A step to t_end with a corner within
@@ -642,8 +644,9 @@ A new accepted sync joins this list.
   recycling stay untouched. A physics owning a circuit must call `operator_changed()` after every rebuild of its matrix
   (else stale responses) and implement `circuit_ports(host)` / `circuit_solve(rhs)` (results may be cupy: read through
   `backend.to_host`); device targets are matched by `.name` = the feature name. `operator_changed(key)` with a hashable
-  key that fully identifies the operator (dt ladder: (c0 / dt, angle)) keeps up to RESPONSE_CACHE_SIZE (4) operators'
-  responses (estimates: `response_cache_bytes(unknowns, ports, value_bytes, entries)`); without a key every entry is
+  key that fully identifies the operator (dt ladder: (c0 / dt, angle)) keeps up to `FieldCircuit.response_cache_size`
+  (default RESPONSE_CACHE_SIZE = 4; a physics with a longer cycle of operators raises it) operators' responses
+  (estimates: `response_cache_bytes(unknowns, ports, value_bytes, entries)`); without a key every entry is
   forgotten (one live entry, the old behaviour); a material / geometry rebuild must use the key-less form.
 - FieldCircuit transient contract: `solve_transient(..., coefficients=None)` is backward Euler with c = 1 / dt to the
   caller's `time` from the committed state (a restart each step: the old companion model's equations, rounding may

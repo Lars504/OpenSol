@@ -22,7 +22,8 @@ def scale_key(scale) -> float:
 class OperatorCache:
     """LRU of at most `size` step operators: key -> entry (any object with a `factor` that has drop()). get() moves a
     hit to the newest end; put() evicts (and drops the factor of) the oldest beyond `size`; clear(keep) drops every factor
-    but `keep` (the solver's current one, which refactorises at its next solve on a new revision)."""
+    but `keep` (the solver's current one, which refactorises at its next solve on a new revision). make_room(recurring):
+    keys of a cycle that fills the cache (one per rotor position) are not evicted for one that comes up once."""
 
     def __init__(self, size=OPERATOR_CACHE_SIZE):
         if int(size) < 1:
@@ -40,10 +41,14 @@ class OperatorCache:
             self._entries.move_to_end(key)
         return entry
 
-    def make_room(self) -> None:
-        """Evict the oldest entries (their factors dropped) until one more fits."""
+    def make_room(self, recurring=None) -> None:
+        """Evict the oldest entries (their factors dropped) until one more fits; recurring(key) -> bool: the oldest
+        entry without it goes first (LRU alone would drop the next key of a cycle for every key outside it)."""
         while len(self._entries) >= self.size:
-            self._entries.popitem(last=False)[1].factor.drop()
+            key = next(iter(self._entries))
+            if recurring is not None:
+                key = next((kept for kept in self._entries if not recurring(kept)), key)
+            self._entries.pop(key).factor.drop()
 
     def put(self, key, entry) -> None:
         """Keep `entry` under `key` as the newest (make_room first)."""

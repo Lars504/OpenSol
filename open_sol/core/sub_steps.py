@@ -128,6 +128,12 @@ class SubStepLoop:
     def _sub_step_failed(self, token) -> None:
         """Undo what a failed _attempt left behind (before the circuit's discard)."""
 
+    def _sub_step_event(self):
+        """The circuit's SwitchEvent of the pending attempt, None without. A solver whose steps cannot end at an
+        'inside' event refuses it here, or returns None: a voltage-controlled switch then flips at the step end
+        (commit), a time-controlled one keeps its state at the step's middle."""
+        return self.circuit.switch_event()
+
     def _sub_step_restarted(self) -> None:
         """The committed point became a restart point (switches flipped at the start of a step)."""
 
@@ -180,7 +186,7 @@ class SubStepLoop:
                 controller.newton_failed()
                 continue
             if circuit is not None:
-                event = circuit.switch_event()
+                event = self._sub_step_event()
                 if event is not None and event.at != 'end':
                     self._discard(attempt)
                     controller.discard()

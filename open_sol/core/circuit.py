@@ -20,11 +20,13 @@ the rhs and for each column, forms the device impedance matrix Z = scale (C^T X)
 voltages V0 = scale (C^T x0) + offset, solves the circuit with the devices as V = Z I + V0, writes
 target.circuit_current and returns the field solution x0 + X I.
 
-Response cache: the column responses X (and C^T X) of an operator are kept in a small LRU (RESPONSE_CACHE_SIZE
-entries, each n_unknowns x ports values: response_cache_bytes) keyed by the operator: operator_changed() (no key) after
-a rebuild forgets every entry (one entry is ever live, as before); operator_changed(key) with a hashable key that
-identifies the operator completely (e.g. (c0 / dt, rotor angle) of a dt ladder) makes that key current and reuses its
-entry when it recurs. The columns must be fixed for a key (they are not compared).
+Response cache: the column responses X (and C^T X) of an operator are kept in a small LRU (response_cache_size
+entries, default RESPONSE_CACHE_SIZE, each n_unknowns x ports values: response_cache_bytes; a field physics whose
+operators recur in a longer cycle, such as one per rotor position, raises it) keyed by the operator:
+operator_changed() (no key) after a rebuild forgets every entry (one entry is ever live, as before);
+operator_changed(key) with a hashable key that identifies the operator completely (e.g. (c0 / dt, rotor angle) of a
+dt ladder) makes that key current and reuses its entry when it recurs. The columns must be fixed for a key (they are
+not compared).
 
 Transient protocol. Default (coefficients None, what every caller had): each step is backward Euler from the
 committed state with c = 1 / dt (a restart: no history), the stage time = the caller's `time`; this is the old
@@ -72,7 +74,7 @@ ANALYSES = ('stationary', 'harmonic', 'transient')
 # Element result columns (FieldCircuit.result_table)
 RESULT_COLUMNS = ('element', 'kind', 'voltage_re', 'voltage_im', 'current_re', 'current_im')
 RESULT_UNITS = ('', '', 'V', 'V', 'A', 'A')
-RESPONSE_CACHE_SIZE = 4   # operators whose port responses are kept (keyed operator_changed): response_cache_bytes
+RESPONSE_CACHE_SIZE = 4   # default operators whose port responses are kept (keyed operator_changed)
 FLUX_ATOL = 1e-9          # [Wb] default absolute tolerance of the port flux-linkage local error
 TIME_MATCH = 1e-9         # relative tolerance of a step's start / stage time against the circuit's (rounding of t + dt)
 
@@ -97,10 +99,10 @@ class CircuitNotConverged(RuntimeError):
 
 def response_cache_bytes(unknowns, ports, value_bytes=16, entries=1) -> float:
     """Bytes of the cached field responses of `ports` circuit ports over `unknowns` field unknowns (value_bytes 16
-    complex, 8 real): `entries` operators (1 for callers of operator_changed() without a key, up to
-    RESPONSE_CACHE_SIZE with keys)."""
-    if not 1 <= entries <= RESPONSE_CACHE_SIZE:
-        raise ValueError(f'response_cache_bytes: entries must be 1..{RESPONSE_CACHE_SIZE}, got {entries}')
+    complex, 8 real): `entries` operators (1 for callers of operator_changed() without a key, up to the circuit's
+    response_cache_size with keys)."""
+    if entries < 1:
+        raise ValueError(f'response_cache_bytes: entries must be >= 1, got {entries}')
     return float(entries) * float(unknowns) * float(ports) * float(value_bytes)
 
 
@@ -161,7 +163,8 @@ class FieldCircuit:
         self._device_names = frozenset(element.device for element in self.netlist.devices)
         self._n_ports = len(self.system.port_names)
         self._nonlinear = tuple(element.name for element in self.netlist.nonlinear_elements)
-        self._responses = OrderedDict()    # operator key -> _Responses (LRU, at most RESPONSE_CACHE_SIZE)
+        self.response_cache_size = RESPONSE_CACHE_SIZE   # operators kept with keys (the field physics may raise it)
+        self._responses = OrderedDict()    # operator key -> _Responses (LRU, at most response_cache_size)
         self._revision = 0
         self._operator_key = ('revision', 0)
         self.n_solves = 0
@@ -183,7 +186,7 @@ class FieldCircuit:
     def operator_changed(self, key=None) -> None:
         """The field operator was rebuilt. No key: every cached port response is stale (forgotten). A hashable key
         identifying the new operator completely: that operator's cached responses are reused when it recurs (LRU of
-        RESPONSE_CACHE_SIZE); a material / geometry change must still call operator_changed() without a key."""
+        response_cache_size); a material / geometry change must still call operator_changed() without a key."""
         if key is None:
             self._revision += 1
             self._responses.clear()
@@ -298,7 +301,7 @@ class FieldCircuit:
         entry = _Responses(responses, columns.T @ responses)
         self._responses[key] = entry
         self._responses.move_to_end(key)
-        while len(self._responses) > RESPONSE_CACHE_SIZE:
+        while len(self._responses) > self.response_cache_size:
             self._responses.popitem(last=False)
         return entry
 

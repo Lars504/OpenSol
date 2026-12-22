@@ -1105,7 +1105,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     wrap sign and its sign per whole sector turned). The free set and the reduced unknown count are the same at every
     position (checked): P changes only the copies' columns, so start values and the BDF history carry over.
   - Operators are keyed (c0 / dt, position): a linear model with cache_factors keeps one factor per distinct position
-    (period / gcd(segments per step, period) + 1; period N, N_s or 2 N_s) and the position's reduction (P plus its
+    (period / gcd(segments per step, period), + 1 for the restart steps; period N, N_s or 2 N_s) and the position's
+    reduction (P plus its
     P^T K P slot map); memory grows with the positions (the estimate counts them). Nonlinear models refactorise.
   - Lagrangian rotor: its element fields, probes, Lorentz density and magnetic_stress_fields stay at the drawn
     position in rotor axes; scalar Lorentz totals of rotor bodies and the window are turned to the lab (to_lab). The
@@ -1131,8 +1132,24 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     `motion_iterations` counts them. Not adaptive dt (cannot land on step ends, unbounded at standstill). The cache
     holds `period + 1` positions. Kinetic energy is outside the field balance: `<name>_motion_dissipation` =
     `RigidRotor.rest(tie work)`.
-  - Refused: quadratic elements, a circuit (sub-steps land between positions), external fields, thin layers /
-    impedance boundaries (one dof split), a moving_conductor in the rotor, mirror planes not normal to the axis (a plane
+  - External circuit (prescribed rotor only): the sub-step loop takes exactly one sub-step per time_step, so every
+    coupled solve stands on a mesh position (`locked` in `_attempt` stays the last guard). Circuit corners on step
+    ends restart as usual; a corner (`_sub_step_breakpoints`) or voltage-controlled crossing (`_sub_step_event`)
+    inside a step goes through `between_positions` (core.model_check; overridden: at the step end),
+    adaptive_time_step is refused and a failed Newton is final (`_sub_step_failed`). Also refused where a corner meets
+    an intermediate mesh position (several segments per step): the BDF2 ratio cap would split the step after it off
+    the positions. Never sub-step with the rotor held at the nearest position: the turn's whole flux change then falls
+    into one sub-step, a port voltage ~ d(lambda) / dt_sub. A rotor at 0 rpm (`turning` False) sub-steps freely.
+    Port columns are P^T load and the responses belong to P^T K P, so both are keyed (c0 / dt, position) like the
+    operators: a new cached port quantity takes that key. load . A is in the coil's own dofs: port flux linkages and
+    histories need no transfer between positions. Sizes: `response_cache_size` positions x 2 with BDF2 (the step's and
+    the restart's c0 / dt); the operator cache positions + 1 (at least OPERATOR_CACHE_SIZE), its restart operators
+    evicted first (`_recurring_operator`: plain LRU over a full cycle would miss at every position). Validation checks
+    the corners of the first _CORNER_STEPS steps (`_circuit_issues`), the estimates drop the sub-step item
+    (`whole_circuit_steps`).
+  - Refused: quadratic elements, a circuit beside a dynamic rotor (its position loop re-solves the step), external
+    fields, thin layers / impedance boundaries (one dof split), a moving_conductor in the rotor, mirror planes not
+    normal to the axis (a plane
     containing the axis would mirror the spin), a periodic sector about another axis or a
     translation across the axis, infinite elements touching the rotor, rotor and stator sharing nodes off the surface.
   - Model meshes: only swept tetrahedra with `MeshSpec.polar_segments` (model sub file "Swept prism layers") yield

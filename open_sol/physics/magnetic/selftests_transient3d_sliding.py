@@ -18,6 +18,10 @@ radius, linear elements with backward Euler (no conductor: every step is the sta
   period: k_e against the flux linkage of the closed-form field int T . B dV, psi_d against k_e, and with q-axis
   currents (phased from that closed form) torque_dq against (3/2) k_e I and the Maxwell-stress mean torque (less the
   open-circuit mean) against torque_dq.
+- External circuit: the coil of the machine case fed by a voltage source of a netlist against the same coil with its
+  own voltage drive (both a Schur complement on the step operator, one through the circuit's port columns and cached
+  responses, one through the solver's), with a salient rotor, so a port response kept from another position shows; three
+  positions, the first one twice. A source corner between two positions: refused, overridden moved to the step end.
 - drive_off_side alone (a drive field moved off the rotor: zero there, every face circulation kept; refused when not
   curl-free there) and the refusals (not step-locked, a surface not meshed with the given segments, a conductor at the
   surface).
@@ -61,6 +65,11 @@ _TURNS, _CURRENT = 100, 10.0            # turns, phase current amplitude [A] of 
 _KE_TOLERANCE = 0.1                     # k_e against the closed-form flux linkage (24 cells, constant-B elements)
 _DQ_TOLERANCE = 0.02                    # psi_d against k_e, torque_dq against (3/2) k_e I: one balanced winding
 _MACHINE_TORQUE_TOLERANCE = 0.15        # the window-mean Maxwell torque against torque_dq
+# external circuit: a third of a turn per step (positions 8, 16, 0, 8 of 24), mu_r along the magnet axis
+_CIRCUIT_SPEED = 60.0 * 8 / (_MACHINE_SEGMENTS * _STEP)   # rpm
+_CIRCUIT_MU, _CIRCUIT_SIGMA = 4.0, 5.8e7                  # rotor saliency; S/m of the winding (its R_dc)
+_CIRCUIT_VOLTAGE, _CIRCUIT_FREQUENCY, _CIRCUIT_PHASE = 5.0, 125.0, 30.0   # V, Hz, deg
+_CIRCUIT_TOLERANCE = 1e-6                                 # one linear system closed twice, direct solves
 
 
 def _mesh(half=False):
@@ -403,6 +412,48 @@ def _check_machine(_):
                          warnings=opened['warnings'] + loaded['warnings'])
 
 
+def _circuit_run(properties, drive):
+    """(physics, coil currents [A], rotor torques [N m]) over _STEPS steps with the coil on the same sine voltage, its
+    own ('voltage') or a netlist's ('circuit')."""
+    from ...core.circuit import FieldCircuit
+    mesh = _machine_mesh()
+    physics = _physics(mesh, properties, segments=_MACHINE_SEGMENTS, speed=_CIRCUIT_SPEED)
+    physics.add_coil('coil', _winding(mesh, _COIL_STARTS[0]), 'z', _TURNS, _CIRCUIT_VOLTAGE, 'sine',
+                     _CIRCUIT_FREQUENCY, _CIRCUIT_PHASE, drive=drive, path=_cut(_COIL_STARTS[0]))
+    if drive == 'circuit':
+        physics.circuit = FieldCircuit(f'V1 a 0 SIN(0 {_CIRCUIT_VOLTAGE:g} {_CIRCUIT_FREQUENCY:g} 0 0 '
+                                       f'{_CIRCUIT_PHASE:g})\nX1 a 0 coil', 'sliding self-test')
+    scalars = [values for _, values in _run(physics)]
+    return (physics, np.array([values['coil_current'] for values in scalars]),
+            np.array([values['rotor_torque'] for values in scalars]))
+
+
+def _check_circuit(_):
+    """Case F: a coil on a netlist's voltage source against its own voltage drive beside a turning salient rotor."""
+    from ...core.circuit import FieldCircuit
+    from ...core.model_check import reported_elsewhere
+    mesh = _machine_mesh()
+    properties = _properties(mesh, ring=False)
+    properties['mu_dc_xx'] = np.where(_polar(mesh.centroids())[0] < _MAGNET, _CIRCUIT_MU, 1.0).astype(np.float32)
+    sigma = np.where(_winding(mesh, _COIL_STARTS[0]), _CIRCUIT_SIGMA, 0.0).astype(np.float32)
+    properties.update({f'sigma_dc_{axis}': sigma for axis in ('xx', 'yy', 'zz')})
+    _, currents, torques = _circuit_run(properties, 'voltage')
+    physics, circuit_currents, circuit_torques = _circuit_run(properties, 'circuit')
+    checks = SubChecks()
+    for name, values, reference in (('current', circuit_currents, currents), ('torque', circuit_torques, torques)):
+        checks.add_error(name, float(np.abs(values - reference).max() / np.abs(reference).max()), _CIRCUIT_TOLERANCE,
+                         values=values.tolist(), reference=reference.tolist())
+    checks.add('one_circuit_step_per_step', len(physics.circuit.history) == _STEPS, len(physics.circuit.history))
+    # corners at 0.3 and 1.3 steps (no solve): 2.4 segments into the first step
+    physics.circuit = FieldCircuit(f'V1 a 0 PULSE(0 1 {0.3 * _STEP:g} 0 0 {_STEP:g} {4.0 * _STEP:g})\nX1 a 0 coil',
+                                   'sliding self-test')
+    checks.add_raises('refuses_corner_between_positions', lambda: physics._sub_step_breakpoints(0.0, _STEP))
+    physics.domain.model_check = reported_elsewhere()
+    moved = physics._sub_step_breakpoints(0.0, _STEP)
+    checks.add('overridden_corner_at_step_end', np.array_equal(moved, [_STEP]), moved.tolist())
+    return checks.result(currents=circuit_currents.tolist(), torques=circuit_torques.tolist())
+
+
 _NOTE = ('Polar slab of polar_prism_mesh (radii ' + ', '.join(f'{value / _MM:g}' for value in _RADII) + f' mm, '
          f'{_SEGMENTS} angular cells, one {_HEIGHT / _MM:g} mm layer, insulation on z, the bare outer cylinder an '
          f'ideal iron boundary), rotor inside {_SLIDING / _MM:g} mm, linear elements, backward Euler, one segment per '
@@ -453,6 +504,17 @@ TRANSIENT_3D_SLIDING_CASES = (
             f'({_MACHINE_TORQUE_TOLERANCE:g}). Linear elements, backward Euler, insulation on z, the outer cylinder an '
             'ideal iron boundary.'),
         specs=lambda: {}, check=_check_machine, max_wall_time=180.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_circuit',
+        label='Magnetic fields transient 3D: external circuit beside a turning sliding rotor',
+        description=(
+            f'CPU, scripted: one coil of the machine-outputs slab beside the PM rotor (mu_r {_CIRCUIT_MU:g} along its '
+            f'magnetisation, so the coil impedance depends on the angle) turning 120 deg per step, {_STEPS} steps: fed '
+            f'by a {_CIRCUIT_VOLTAGE:g} V sine source of a netlist it carries the current and the rotor the torque of '
+            f'the same coil with its own voltage drive ({_CIRCUIT_TOLERANCE:g} of their peaks), one circuit step per '
+            'time step; a PULSE corner inside a step is refused, overridden moved to the step end. Linear elements, '
+            'backward Euler.'),
+        specs=lambda: {}, check=_check_circuit, max_wall_time=180.0),
     SelfTestCase(
         name='magnetic_transient_3d_sliding_rules',
         label='Magnetic fields transient 3D: sliding-interface coil drive field and refusals',

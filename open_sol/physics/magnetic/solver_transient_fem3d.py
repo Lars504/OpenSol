@@ -15,7 +15,7 @@ Stranded coils driven by a current waveform, a voltage waveform (internal Schur 
 responses, nested inside the circuit's: circuit_solve) or an external circuit (core.circuit transient ports on the
 same BDF2 / backward-Euler stage as the field; with a circuit step() sub-steps through
 core.time_stepping.StepController, landing on the circuit's breakpoints and switch events, optionally
-error-controlled); solid conductors with two
+error-controlled; beside a turning sliding rotor whole time_steps only); solid conductors with two
 terminal faces (E = -dA/dt - V grad phi0, phi0 the DC potential: 1 on the plus face, 0 on the minus face) driven by a
 voltage, a net current (bordered unknown V dt / c0) or an external circuit. Outer faces: insulation (n x A = 0, the
 default), perfect magnetic conductor or an applied tangential H(t) (natural load); model mirror planes (MirrorTotals:
@@ -77,6 +77,7 @@ sliding interface (_bind_permittivity). Core loss (add_core_loss; core_loss.Time
 components): Steinmetz / iGSE / Bertotti over windows of the element-mean B(t) of the accepted steps, q_core and
 <feature>_loss (x the window mirror factor); a post-process the field does not see."""
 import math
+import sys
 from collections import namedtuple
 from dataclasses import dataclass, replace
 
@@ -91,7 +92,7 @@ from ...core.iteration_log import IterationStream, active_log
 from ...core.model_check import model_check_of
 from ...core.sub_steps import (FieldNotConverged, SubStepLoop, check_step_control, check_time_tolerance, controller_at,
                                start_controller)
-from ...core.time_stepping import BDF_SCHEMES, StepController, bdf_coefficients
+from ...core.time_stepping import BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients
 from ...fem.assembly3d import nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d, rule_values_3d
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_gradient_matrix
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, tetrahedron_geometry
@@ -538,6 +539,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._slide_reaction = None  # tie reaction on the surface dofs at the committed step (the trapezoid work)
         self._slide_pending = None   # (mesh position, angle [rad], speed [rad/s]) of the step being solved
         self._slide_per_step = 0     # segments per step of a prescribed rotor
+        self._slide_distinct = 0     # rotor positions a run visits (_bind_sliding)
+        self._slide_scale = None     # scale_key(c0 / dt) of the steps between restarts (_recurring_operator)
         self._motion_iterations = 0  # field solves of the dynamic rotors' motion loops (work counter)
         self.step_recorders = []     # objects with record(solver) / clear(): machine_outputs.MachineOutputs
         # laminated cores (add_lamination) and litz windings (add_coil winding 'litz'), transient_homogenization: the
@@ -570,9 +573,15 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         check_step_control(self, needs_circuit=True)
         self._check_mirror_face_kinds()
         if self._sliding is not None and self.circuit is not None:
-            raise ValueError(f"{self._label()}: sliding interface '{self._sliding.name}' beside an external circuit: "
-                             'the circuit lands steps between the step-locked rotor positions; drive the coils by '
-                             'current or voltage waveforms')
+            own = f"{self._label()}: sliding interface '{self._sliding.name}'"
+            if self._sliding.dynamic:
+                raise ValueError(f"{own}: motion 'dynamic' beside an external circuit: its position loop re-solves the "
+                                 'step, which the circuit cannot retake; prescribe the speed or drive the coils by '
+                                 'current or voltage waveforms')
+            if self.adaptive_time_step and self._sliding.turning:
+                raise ValueError(f'{own}: adaptive_time_step beside an external circuit: its shorter steps end between '
+                                 'the mesh positions of the turning rotor; switch it off and choose time_step for the '
+                                 'circuit')
         dynamic = [region.name for region in self.moving if region.mechanics is not None]
         if dynamic and self.circuit is not None:
             raise ValueError(f"{self._label()}: dynamic moving conductor '{dynamic[0]}' beside an external circuit: "
@@ -742,6 +751,35 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         followed by a restart."""
         self._run_sub_steps(self._step_controller(t), t_end)
 
+    def _sub_step_breakpoints(self, start, t_end):
+        """The circuit's corners in (start, t_end]. Beside a turning sliding rotor only whole time_steps from `start`
+        are taken (sliding3d header): a corner inside one is refused (core.model_check), overridden it moves to that
+        step's end (backward Euler after it; the sources are read at the step end)."""
+        corners = super()._sub_step_breakpoints(start, t_end)
+        sliding = self._sliding
+        if sliding is None or not sliding.turning or not corners.size:
+            return corners
+        tolerance = LAND_FRACTION * max(abs(start), abs(t_end))   # the loop's landing tolerance (t_end includes it)
+        steps = (corners - start) / self.time_step
+        inside = ((corners < t_end - 2.0 * tolerance)
+                  & (np.abs(steps - np.round(steps)) * self.time_step > tolerance))
+        if not inside.any():
+            return corners
+        sliding.between_positions('the external circuit has a source or switch corner', float(corners[inside][0]),
+                                  self._label(), model_check_of(self.domain))
+        return np.where(inside, np.minimum(start + np.ceil(steps) * self.time_step, t_end), corners)
+
+    def _sub_step_event(self):
+        """The circuit's switching event; beside a turning sliding rotor one inside the step is refused, overridden
+        None (a voltage-controlled switch flips at the step end)."""
+        event = super()._sub_step_event()
+        sliding = self._sliding
+        if event is None or event.at != 'inside' or sliding is None or not sliding.turning:
+            return event
+        sliding.between_positions(f"the external circuit's switch {', '.join(event.switches)} crosses its threshold",
+                                  event.time, self._label(), model_check_of(self.domain))
+        return None
+
     def _sub_step_unjudged(self) -> bool:
         return not self.circuit.history
 
@@ -754,7 +792,13 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         return self._committed_currents
 
     def _sub_step_failed(self, token) -> None:
+        """Port currents back to the committed ones; beside a turning sliding rotor the failure is final (a shorter
+        step would end between its mesh positions)."""
         self._release_step(token)
+        if self._sliding is not None and self._sliding.turning:
+            raise RuntimeError(f"{self._label()}: sliding interface '{self._sliding.name}': a time step beside the "
+                               f'external circuit failed and cannot be retaken shorter (the rotor stands on a mesh '
+                               f'position only at whole time_steps): {sys.exc_info()[1]}')
 
     def dt_limit(self) -> float:
         return self.time_step
@@ -1198,10 +1242,12 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         [N m], whole machine; moving_band.RigidRotor), the field's rotor on the mesh position nearest the integrated
         angle (sliding3d header; at most max_iterations trial positions per step). cache_factors: a linear model keeps
         one factor per distinct rotor position (prescribed: period / gcd(segments per step, period), + 1 for the
-        backward-Euler first step; dynamic: the period + 1; host back ends), else refactorises each step. Linear
-        elements only, one per physics, before the first step; refused at the build: an external circuit, external
-        fields, thin layers / impedance boundaries, a moving conductor in the rotor, mirror planes not normal to the
-        axis, infinite elements touching the rotor, a non-air element at the surface, a coil winding on both sides."""
+        backward-Euler first step; dynamic: the period + 1; host back ends), else refactorises each step. An external
+        circuit beside a prescribed rotor steps with it over whole time_steps (sliding3d header; refused beside a
+        dynamic one and with adaptive_time_step). Linear elements only, one per physics, before the first step; refused
+        at the build: external fields, thin layers / impedance boundaries, a moving conductor in the rotor, mirror
+        planes not normal to the axis, infinite elements touching the rotor, a non-air element at the surface, a coil
+        winding on both sides."""
         label = self._label()
         if self.order != 1:
             raise ValueError(f"{label}: sliding interface '{name}' needs discretization 'linear' (Nedelec degree 1: "
@@ -2146,6 +2192,9 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._drop_operator_cache()
         if self.circuit is not None:
             self.circuit.operator_changed()   # keyed port responses of the old operators are stale too
+            if self._sliding is not None:   # responses per position, of the scheme's step and the restart step
+                self.circuit.response_cache_size = max(
+                    self._slide_distinct * (2 if self.time_scheme == 'bdf2' else 1), OPERATOR_CACHE_SIZE)
         self._voltage_responses = None
         self._host_dirty = False
         self._built = True
@@ -2213,9 +2262,9 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     def _bind_sliding(self) -> None:
         """Every build: the refusals that need no materials; once (the first build): the sliding surface and the
         rotor-side copies of its edges (self.dofs split: originals keep their numbers), the base periodic classes on
-        the split map, the position pattern and an operator cache of one entry per distinct position (+ the
-        backward-Euler first step); each coil once: its drive field moved off the other side (drive_off_side) and its
-        load on the split map."""
+        the split map, the position pattern and an operator cache of one entry per distinct position (+ one for the
+        backward-Euler steps after a start or circuit corner, _recurring_operator); each coil once: its drive field
+        moved off the other side (drive_off_side) and its load on the split map."""
         from ...fem.interface_layers import split_dof_map_3d
         from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints
         sliding, label, mesh = self._sliding, self._label(), self.domain.mesh
@@ -2262,8 +2311,10 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             distinct = (sliding.period if sliding.dynamic else
                         sliding.period // math.gcd(self._slide_per_step % sliding.period, sliding.period))
             self._operator_cache.clear(keep=self._factor)
-            self._operator_cache = OperatorCache(distinct + 1)
+            self._operator_cache = OperatorCache(max(distinct + 1, OPERATOR_CACHE_SIZE))
             self._slide_distinct = distinct
+            self._slide_scale = scale_key(bdf_coefficients(self.time_step, self.time_step, self.time_scheme)[0]
+                                          / self.time_step)
         natural = None
         for coil in self.coils:
             if id(coil) in self._slide_coils:
@@ -3012,7 +3063,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._operator_key = key
         if self._nonlinear.size == 0:
             if caching:
-                self._operator_cache.make_room()
+                self._operator_cache.make_room(None if self._sliding is None else self._recurring_operator)
                 self._factor = self._new_factor()
                 self._set_matrix(self._constant[1], key=key)
                 self._operator_cache.put(key, _CachedOperator(self._constant, self._factor, self._operator_revision))
@@ -3024,9 +3075,16 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         """Whether _constant_operator keeps several operators: a linear model (the matrix is the constant part)
         beside an external circuit (sub-steps of several dt) on a host back end (cuDSS keeps one factor on its plan:
         device memory). A sliding interface with cache_factors: one operator per distinct rotor position (its
-        _bind_sliding sizes the cache), keyed (s, position)."""
+        _bind_sliding sizes the cache), keyed (s, position) as the circuit's port responses: at every position the
+        ports are those of its own ties."""
         driver = self.circuit is not None if self._sliding is None else self._sliding.cache_factors
         return driver and self._nonlinear.size == 0 and self.host_solver.back_end not in CUDSS_BACK_ENDS
+
+    def _recurring_operator(self, key) -> bool:
+        """A cached operator beside a sliding interface that comes back every turn: the c0 / dt of a time_step after a
+        time_step. The restarts (backward Euler at a start or circuit corner) give way first: one key outside the full
+        cycle of positions would else evict each position just before its turn."""
+        return key[0] == self._slide_scale
 
     def _new_factor(self) -> RecycledFactor:
         return RecycledFactor(self.host_solver, real=True, symmetric=not self.moving)
