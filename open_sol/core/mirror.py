@@ -68,6 +68,7 @@ MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
                        'magnetic_fields_h_transient_3d', 'magnetic_fields_h_ac', 'magnetic_fields_h_ac_3d',
                        'solid_mechanics', 'solid_mechanics_3d', 'laminar_flow')},
                    'pressure_acoustics': {'symmetry': 1, 'antisymmetry': -1},   # sound hard / sound soft
+                   'electrostatics_bem': {'symmetry': 1, 'antisymmetry': -1},   # image panels: E_n = 0 / V = 0
                    'thermoviscous_acoustics': {'symmetry': 1},   # slip, adiabatic
                    'magnetostatics_3d': {'symmetry': -1},
                    'magnetostrictive_vibration': {'symmetry': 1}}

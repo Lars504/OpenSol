@@ -1,6 +1,7 @@
 """Model-layer definition of the 'electrostatics_bem' physics type (capacitance extraction of conductors in an
-unbounded homogeneous dielectric by boundary elements on the conductor surfaces of a triangle (planar or axisymmetric
-(r, z) 2D) or tetrahedron (3D) mesh: settings, conductor / capacitance matrix / probe features, validation, estimates)
+unbounded homogeneous dielectric, optionally with dielectric bodies in it, by boundary elements on the conductor (and
+interface) surfaces of a triangle (planar or axisymmetric (r, z) 2D) or tetrahedron (3D) mesh: settings, conductor /
+mirror plane / capacitance matrix / probe features, validation, estimates)
 and its selftest loader; registered by physics/potential/definition.register."""
 import math
 
@@ -11,20 +12,26 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces
 from ...core.model_check import model_check_of
+from ...fem.bem_coupling import exterior_flops, exterior_pair_bytes, exterior_ring_functions
 from ...fem.bem_hmatrix import (ACA_BATCH_VALUES, CG_MAX_ITERATIONS, CG_TOLERANCE_FACTOR, ETA, LEAF_SIZE,
                                  aca_rank_model, near_leaf_count, values_per_panel)
+from ...fem.bem_regions import region_solve_bytes
 from ...fem.bem_laplace import CHUNK_VALUES, FAR_FACTOR, NEAR_FACTOR, RING_RULE_POINTS, RULE_POINTS, TOUCH_FACTOR
 from ...model.definition_bem_exterior import elliptic_parts
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, EXPORT_CLASH_NOTE, apply_matrix_marker,
-                                         axisymmetric_issues, geometry_param, is_axisymmetric, numpy_calls,
-                                         validate_points_inside)
+                                         axisymmetric_issues, geometry_param, is_axisymmetric, merged_materials,
+                                         mirror_feature_issues, numpy_calls, optional_material_param, plain_number,
+                                         spec_merged_materials, static_permittivity_param, validate_points_inside)
 from ...model.expressions import is_identifier
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
+                             known_physics)
 from ...solvers.sparse_direct import scipy_available
 from .definition_matrices import matrix_tables, node_subckt_export, subckt_pin_issues
 from .definition_terminals import MATRIX_CONVENTIONS
-from .solver_bem import (ACA_TOLERANCE, AUTO_DENSE_PANELS, DRIVES, FAST_FIELD_PAIRS, FIELD_INFOS, MAX_PANELS,
-                         MAX_REFINEMENT, METHODS, fast_field, resolve_method, state_names)
+from .solver import POTENTIAL_PROPERTY_ARRAYS
+from .solver_bem import (ACA_TOLERANCE, AUTO_DENSE_PANELS, DIELECTRICS, DRIVES, FAST_FIELD_PAIRS, FIELD_INFOS,
+                         FROM_MATERIALS, HOMOGENEOUS, MAX_PANELS, MAX_REFINEMENT, MAX_REGIONS, METHODS,
+                         PERMITTIVITY_ARRAYS, fast_field, resolve_method, state_names)
 from .terminal_network import mutual_from_maxwell
 
 TYPE_NAME = 'electrostatics_bem'   # = selftests_bem.TYPE_NAME (selftests never import this)
@@ -32,6 +39,7 @@ INSTANCE_NAME = 'electrostatics_bem'
 CONDUCTOR_FEATURE = 'conductor'
 MATRIX_FEATURE = 'capacitance_matrix'
 PROBE_FEATURE = 'potential_probe'
+SYMMETRY_FEATURE, ANTISYMMETRY_FEATURE = 'symmetry', 'antisymmetry'   # core.mirror.MIRROR_FEATURES of the type
 _GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 _PANEL_LIMIT = 2_000_000
 # recipe (uncalibrated): float64 arrays a dense block streams per (target, panel) pair (centroid distances, ratio,
@@ -89,23 +97,41 @@ _SETTINGS = (
         'every conductor edge but those on the axis is a ring panel (the 3D single layer averaged over the ring: '
         'complete elliptic integrals K, E), so values are those of the whole bodies as in 3D (capacitances F, charges '
         'C, potentials relative to infinity or the ground plane z = ground_position; a single conductor has a '
-        'capacitance); a model mirror plane stays refused',
+        'capacitance); model mirror planes: z planes (y_lo, y_hi) only',
         'capacitances and charges are per metre of depth.',
         'Capacitances and charges are those of the whole round bodies.',
         axis_text='a conductor drawn against it continues across it: no panel there',
         axis_tip='A conductor that reaches the axis is drawn against the left edge; that edge is not part of its '
                  'surface.'),
     Param('eps_r', 'float', 1.0, label='Relative permittivity', unit='1', min=0.0, min_exclusive=True,
-          help='Relative permittivity of the one homogeneous dielectric filling all space around the conductors '
-               '(vacuum / air 1). The model materials are not read: several dielectrics need the FEM electrostatics '
-               'type (a FEM-BEM coupling is not built).',
+          help='Relative permittivity of the unbounded dielectric around the conductors (vacuum / air 1). '
+               "dielectrics 'homogeneous': it fills all space and the model materials are not read. 'materials': the "
+               'medium beyond the window; the part of the window around the dielectric bodies must have the same '
+               'eps_dc.',
           tip='Permittivity of the medium around the conductors, relative to vacuum.'),
+    Param('dielectrics', 'choice', HOMOGENEOUS, label='Dielectrics', choices=DIELECTRICS,
+          choice_labels=((HOMOGENEOUS, 'One medium everywhere'), (FROM_MATERIALS, 'Bodies from the materials')),
+          help="homogeneous: eps_r everywhere, material properties not read. materials: every element takes its "
+               "material's isotropic eps_dc (unset = 1; the conductors' own is not read); each connected body whose "
+               'eps_dc differs from eps_r is a dielectric region bounded by panels on its mesh faces (3D) / edges '
+               '(2D), split by panel_refinement like the conductors. Symmetric multi-region boundary elements (P1 '
+               'potential on the interfaces, one Steklov block per region: fem.bem_regions): charges and capacitances '
+               'are those of the free charge, a floating or isolated body stays exactly neutral at any permittivity '
+               'ratio. Planar, axisymmetric and 3D; dense only (method aca refused; several dense blocks, so ~3-5 x '
+               'the work of a homogeneous model of the same panels). Refused: an anisotropic eps_dc, more than '
+               f'{MAX_REGIONS} bodies (graded or field-dependent values: use electrostatics), a body crossing the '
+               'ground plane, and (overridable) a body cut by the outer edge of the mesh other than at a mirror or '
+               'ground plane or the axis. The field inside a body of permittivity ratio q has ~q x the relative '
+               'error of the field outside.',
+          tip='What fills the space between the conductors:\n\n- One medium everywhere: the relative permittivity '
+              'above, whatever materials are assigned.\n- Bodies from the materials: insulators such as a substrate '
+              'or a coating with their own static relative permittivity, in the medium above.'),
     Param('panel_refinement', 'int', 0, label='Panel refinement', min=0, max=MAX_REFINEMENT,
           help='3D: each mesh face of a conductor surface is split into 4^level flat panels on the (curved, '
                'geometry_order 2) face; planar 2D: each mesh edge into 2^level chords of the curved edge. The surface '
                'resolution independent of the element size, one constant charge density per panel (capacitance error '
-               '~ panel size^2 on curved surfaces). Panels grow 4x (2D 2x) per level, the dense matrix 16x (4x), the '
-               'factorisation 64x (8x).',
+               "~ panel size^2 on curved surfaces); dielectrics 'materials' splits the interfaces alike. Panels "
+               'grow 4x (2D 2x) per level, the dense matrix 16x (4x), the factorisation 64x (8x).',
           tip='Splits each surface triangle (3D) or edge (2D) of the conductors into smaller panels.'),
     Param('ground_plane', 'bool', False, label='Ground plane',
           help='An infinite grounded conducting plane z = ground_position (3D and axisymmetric (r, z): the plane '
@@ -152,13 +178,14 @@ _SETTINGS = (
 )
 
 _DRIVE_LABELS = (('voltage', 'Voltage'), ('floating', 'Floating (uncharged)'), ('charge', 'Given charge'))
+_PERMITTIVITY_NAMES = ('eps_dc', 'eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz', 'eps_dc_xy')
 _CONDUCTOR_PARAMS = (
     Param('drive', 'choice', 'voltage', label='Drive', choices=DRIVES, choice_labels=_DRIVE_LABELS,
           help="voltage: the conductor is held at 'voltage'. floating: an isolated conductor with net charge 0. "
                "charge: a conductor carrying the total charge 'charge'. floating / charge: the potential is solved "
                '(3D and axisymmetric: relative to infinity, or to the ground plane). Planar 2D without a ground '
-               'plane needs a voltage-driven conductor (the total charge is held at 0, the potential at infinity is '
-               'free).',
+               'or antisymmetry plane needs a voltage-driven conductor (the total charge is held at 0, the potential '
+               'at infinity is free).',
           tip='How the conductor is driven:\n\n- Voltage: held at the voltage you give.\n- Floating: an uncharged '
               'conductor; its voltage is found by the solve.\n- Charge: a conductor carrying the charge you give; '
               'its voltage is found by the solve.'),
@@ -169,7 +196,7 @@ _CONDUCTOR_PARAMS = (
     Param('charge', 'float', 1e-12, label='Charge', unit='C/m', space_units=(('3d', 'C'), ('axisymmetric', 'C')),
           visible_if=(('drive', ('charge',)),),
           help='Total free charge on the conductor (drive charge): 3D and axisymmetric the whole conductor [C], '
-               'planar 2D per metre of depth [C/m].',
+               'planar 2D per metre of depth [C/m]; a conductor cut by a symmetry plane: of the unfolded one.',
           tip='Total charge of the conductor (planar models: per metre of depth).'),
 )
 _MATRIX_PARAMS = (
@@ -226,8 +253,11 @@ def _matrix_result(session, solver, marker, feature_spec, options):
     parts = [(maxwell, 'capacitance', unit, None), (mutual_from_maxwell(maxwell), 'mutual_capacitance', unit, None)]
     result = matrix_tables(names, parts if convention == 'maxwell' else parts[::-1])
     result.update(convention=convention, unit=unit)
-    per_length = solver.dimensions == 2
-    reference = ('the ground plane' if solver.ground_plane else
+    per_length = solver.dimensions == 2 and not solver.axisymmetric
+    odd = [face for face, sign in sorted(solver.mirror_signs.items()) if sign < 0]
+    planes = [*(['the ground plane'] if solver.ground_plane else []),
+              *([f"the antisymmetry plane {', '.join(odd)}"] if odd else [])]
+    reference = (' and '.join(planes) if planes else
                  'none: planar 2D without a ground plane, the rows sum to 0' if per_length else 'infinity')
     comment = (f'{feature_spec.name}: Maxwell capacitance matrix of the conductors of electrostatics_bem '
                f"'{solver.name}'; pin {REFERENCE_PIN} = the reference ({reference})"
@@ -240,11 +270,15 @@ def _matrix_result(session, solver, marker, feature_spec, options):
 
 def _create(ctx, physics_spec, values):
     from .solver_bem import ElectrostaticsBEMPhysics   # lazy: solver code at create only
-    return ElectrostaticsBEMPhysics(ctx.domain, eps_r=values['eps_r'], panel_refinement=values['panel_refinement'],
-                                    ground_plane=values['ground_plane'], ground_position=values['ground_position'],
-                                    field_output=values['field_output'], method=values['method'],
-                                    aca_tolerance=values['aca_tolerance'], max_panels=values['max_panels'],
-                                    axisymmetric=is_axisymmetric(values))
+    solver = ElectrostaticsBEMPhysics(ctx.domain, eps_r=values['eps_r'], panel_refinement=values['panel_refinement'],
+                                      ground_plane=values['ground_plane'], ground_position=values['ground_position'],
+                                      field_output=values['field_output'], method=values['method'],
+                                      aca_tolerance=values['aca_tolerance'], max_panels=values['max_panels'],
+                                      axisymmetric=is_axisymmetric(values), dielectrics=values['dielectrics'])
+    planes = mirror_faces(ctx.spec, physics_spec.name)
+    if planes:
+        solver.set_mirror_faces(planes)
+    return solver
 
 
 # ---- validation (CPU only) ----
@@ -257,38 +291,117 @@ def _drive(feature) -> str:
     return params.get('drive', 'voltage')
 
 
+def _plane_issues(planes, settings_values, axisymmetric, three_d, path) -> list:
+    """Image planes: one per axis (model mirror planes {face: sign} and the ground plane), axisymmetric: z planes."""
+    issues = []
+    radial = sorted(face for face in planes if axisymmetric and face[0] == 'x')
+    if radial:
+        issues.append(Issue('error', path, f"model mirror plane {', '.join(radial)} (r = const) has no image in a body "
+                                           'of revolution: an axisymmetric electrostatics_bem mirrors in z planes '
+                                           '(y_lo, y_hi) only'))
+    axes = [face[0] for face in planes]
+    ground_axis = 'z' if three_d else 'y'
+    if settings_values.get('ground_plane'):
+        axes.append(ground_axis)
+    doubled = sorted({axis for axis in axes if axes.count(axis) > 1})
+    if doubled:
+        ground = ' and the ground plane' if ground_axis in doubled and settings_values.get('ground_plane') else ''
+        issues.append(Issue('error', path, f"two parallel planes along {', '.join(doubled)} (model mirror planes "
+                                           f"{', '.join(sorted(planes))}{ground}) would need infinitely many images: "
+                                           'keep one plane per axis'))
+    return issues
+
+
+def _dielectric_issues(vctx, physics_spec, settings_values, path) -> list:
+    """dielectrics 'materials': method, one isotropic eps_dc per material (values that are numbers; the solver checks
+    the rest), the eps_dc of the window background against eps_r. 'homogeneous': a warning for a user-set eps_dc on a
+    domain that is no conductor, which nothing reads."""
+    conductors = set()
+    for feature in _conductors(physics_spec):
+        conductors.update(_expanded(vctx.spec, feature.selection))
+    issues, materials = [], []
+    for material, properties, _ in merged_materials(vctx):
+        entities = [name for name in _expanded(vctx.spec, material.selection) if name not in conductors]
+        if properties is not None and entities:
+            materials.append((material, properties, entities))
+    if settings_values.get('dielectrics') != FROM_MATERIALS:
+        read_elsewhere = any(param.name == 'eps_dc' for other, other_type in known_physics(vctx.spec, vctx.registry)
+                             if other.type != TYPE_NAME for param in other_type.material_properties)
+        unread = [] if read_elsewhere else [
+            material.name for material, _, _ in materials
+            if isinstance(material.properties, dict) and any(material.properties.get(name) is not None
+                                                             for name in _PERMITTIVITY_NAMES)]
+        if unread:
+            issues.append(Issue('warning', path, f"eps_dc of material {', '.join(map(repr, unread))} is not "
+                                                 f"read: dielectrics '{HOMOGENEOUS}' fills all space with eps_r (set "
+                                                 f"dielectrics to '{FROM_MATERIALS}' for dielectric bodies)"))
+        return issues
+    if settings_values.get('method') == 'aca':
+        issues.append(Issue('error', path, "method 'aca' solves the homogeneous dielectric only: use 'dense' or 'auto' "
+                                           f"with dielectrics '{FROM_MATERIALS}'"))
+    background = 1.0
+    components = ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz') if vctx.spec.is_3d else ('eps_dc_xx', 'eps_dc_yy')
+    for material, properties, entities in materials:
+        isotropic = properties.get('eps_dc')
+        raw = [properties.get(name) if properties.get(name) is not None else isotropic for name in components]
+        values = [1.0 if value is None else plain_number(value, vctx.parameters) for value in raw]
+        cross = plain_number(properties.get('eps_dc_xy'), vctx.parameters)
+        if (None not in values and len(set(values)) > 1) or cross:
+            issues.append(Issue('error', ('material', material.name),
+                                f"anisotropic eps_dc: electrostatics_bem '{physics_spec.name}' takes one eps_dc per "
+                                'body (use the electrostatics type for anisotropic dielectrics)'))
+        elif 'all' in entities:
+            background = values[0]
+    medium = settings_values.get('eps_r')
+    if background is not None and medium is not None and not math.isclose(background, medium, rel_tol=1e-6):
+        issues.append(Issue('warning', path, f'the window outside every material body has eps_dc {background:g}, space '
+                                             f'beyond the window eps_r {medium:g}: where that background reaches the '
+                                             'outer edge of the mesh the build refuses it as a cut dielectric body '
+                                             "(set eps_r, or the eps_dc of a material on 'all', to the same value)"))
+    return issues
+
+
+def _expanded(spec, selection) -> list:
+    from ...model.geometry import expand_entities
+    try:
+        return list(expand_entities(spec, selection))
+    except (ValueError, KeyError, TypeError):   # reported by the selection checks
+        return []
+
+
 def _validate(vctx, physics_spec, settings_values):
-    """A conductor; planar 2D without a ground plane: >= 2 conductors and a voltage-driven one (the gauge);
-    axisymmetric: 2D only, the shared (r, z) rules (definition_helpers.axisymmetric_issues); no model mirror planes;
-    scipy (the dense Cholesky and the ring kernel's elliptic integrals; planar / 3D method aca needs numpy only)."""
+    """A conductor; planar 2D without a ground or antisymmetry plane: >= 2 conductors and a voltage-driven one (the
+    gauge); axisymmetric: 2D only, the shared (r, z) rules (definition_helpers.axisymmetric_issues); the image planes
+    (_plane_issues) and dielectric bodies (_dielectric_issues); scipy (the dense Cholesky and the
+    ring kernel's elliptic integrals; planar / 3D method aca needs numpy only)."""
     path = ('physics', physics_spec.name)
     if not settings_values:
         return []
     issues = []
     axisymmetric = is_axisymmetric(settings_values)
     conductors = _conductors(physics_spec)
+    try:
+        planes = mirror_faces(vctx.spec, physics_spec.name)
+    except (ValueError, KeyError, TypeError):
+        planes = {}
+    grounded = bool(settings_values.get('ground_plane')) or -1 in planes.values()
     if vctx.spec.is_3d and axisymmetric:
         issues.append(Issue('error', path, "geometry 'axisymmetric' needs a 2D model; use 'planar' in 3D"))
     elif axisymmetric:
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, TYPE_NAME))
     if not conductors:
         issues.append(Issue('error', path, 'no conductor: select the conductor domains with conductor features'))
-    elif not vctx.spec.is_3d and not axisymmetric and not settings_values.get('ground_plane'):
+    elif not vctx.spec.is_3d and not axisymmetric and not grounded:
         if len(conductors) < 2:
             issues.append(Issue('error', path, 'a single isolated conductor in planar 2D has no finite capacitance '
-                                               '(its potential grows like ln r): add a second conductor or the '
-                                               'ground plane'))
+                                               '(its potential grows like ln r): add a second conductor, the '
+                                               'ground plane or an antisymmetry plane'))
         if not any(_drive(feature) == 'voltage' for feature in conductors):
-            issues.append(Issue('error', path, 'planar 2D without a ground plane needs a voltage-driven conductor '
+            issues.append(Issue('error', path, 'planar 2D without a ground or antisymmetry plane needs a '
+                                               'voltage-driven conductor '
                                                '(the total charge is held at 0; the voltages set the level)'))
-    try:
-        planes = mirror_faces(vctx.spec)
-    except (ValueError, KeyError, TypeError):
-        planes = {}
-    if planes:
-        issues.append(Issue('error', path, f"model mirror planes ({', '.join(sorted(planes))}) are not supported by "
-                                           'electrostatics_bem (the boundary elements see the whole structure): draw '
-                                           'the whole structure; a grounded plane is the ground_plane setting'))
+    issues.extend(_plane_issues(planes, settings_values, axisymmetric, vctx.spec.is_3d, path))
+    issues.extend(_dielectric_issues(vctx, physics_spec, settings_values, path))
     if axisymmetric and not scipy_available():
         issues.append(Issue('error', path, 'axisymmetric electrostatics_bem evaluates its ring kernel with scipy '
                                            '(elliptic integrals), which is not installed: pip install scipy',
@@ -298,6 +411,11 @@ def _validate(vctx, physics_spec, settings_values):
                                            "installed: pip install scipy (or set method 'aca')",
                             missing_package='scipy'))
     return issues
+
+
+def _validate_mirror(vctx, physics_spec, feature_spec, values):
+    """symmetry / antisymmetry: the shared mirror-feature rules (definition_helpers.mirror_feature_issues)."""
+    return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS)
 
 
 def _validate_conductor(vctx, physics_spec, feature_spec, values):
@@ -334,15 +452,27 @@ def _scalar_outputs(settings_values, physics_spec):
 
 _SCALAR_OUTPUTS_HELP = (
     'electric_energy (J; planar 2D J/m) = v . q / 2 of the conductors; charge_<feature> (C; planar 2D C/m) and '
-    'voltage_<feature> (V) per enabled conductor of the last solve (axisymmetric: whole bodies, J and C). Example '
+    'voltage_<feature> (V) per enabled conductor of the last solve (axisymmetric: whole bodies, J and C; free charge '
+    'with dielectric bodies; mirror planes: of the unfolded structure). Example '
     'derived value {"name": "C_wire", "expression": "electrostatics_bem_charge_wire / '
     'electrostatics_bem_voltage_wire"} = the capacitance of a lone 3D or axisymmetric conductor to infinity.')
 
 
 # ---- estimates ----
+def _surface_selections(context) -> list:
+    """Selections whose surfaces carry panels: the conductors', with dielectrics 'materials' those of the materials
+    setting an eps_dc too (without 'all': the background)."""
+    lists = [feature.selection for feature in _conductors(context.physics_spec)]
+    settings = context.physics_spec.settings if isinstance(context.physics_spec.settings, dict) else {}
+    if settings.get('dielectrics') == FROM_MATERIALS:
+        lists += [material.selection for material, properties, _ in spec_merged_materials(context.spec)
+                  if properties and any(properties.get(name) is not None for name in _PERMITTIVITY_NAMES)]
+    return lists
+
+
 def _surface_size(context, three_d) -> float:
-    """Upper bound of the conductor surfaces: 3D area [m^2] (a sphere's area, else the bounding-box surface), 2D
-    perimeter [m] (the bounding-box perimeter), summed over the conductors' domain objects (0 when the geometry does
+    """Upper bound of the panel surfaces (_surface_selections): 3D area [m^2] (a sphere's area, else the bounding-box
+    surface), 2D perimeter [m] (the bounding-box perimeter), summed over their domain objects (0 when the geometry does
     not resolve: validate reports it)."""
     from ...model.geometry import domain_object_boxes, domain_size_z, resolve_geometry, z_extent
     spec = context.spec
@@ -350,7 +480,7 @@ def _surface_size(context, three_d) -> float:
         shapes = resolve_geometry(spec, context.parameters, errors={})
     except (ValueError, KeyError, TypeError):
         return 0.0
-    lists = [feature.selection for feature in _conductors(context.physics_spec)]
+    lists = _surface_selections(context)
     size_z = domain_size_z(spec, context.parameters) if three_d else None
     total, seen = 0.0, set()
     for name, (x0, y0, x1, y1) in domain_object_boxes(spec, shapes, lists, skip_all=True):
@@ -384,13 +514,9 @@ def _panel_count(settings_values, mesh, context) -> float:
     if mesh.kind == TETRAHEDRON_MESH:
         return 4.0 ** level * _surface_size(context, True) / (_FACE_AREA * spacing * spacing)
     outline = getattr(mesh, 'outline_edges', None) or {}
-    from ...model.geometry import expand_entities
     names = set()
-    for feature in _conductors(context.physics_spec):
-        try:
-            names.update(name for name in expand_entities(context.spec, feature.selection) if name != 'all')
-        except (ValueError, KeyError, TypeError):
-            continue
+    for selection in _surface_selections(context):
+        names.update(name for name in _expanded(context.spec, selection) if name != 'all')
     if names and all(name in outline for name in names):
         edges = float(sum(outline[name] for name in names))
     else:
@@ -399,10 +525,31 @@ def _panel_count(settings_values, mesh, context) -> float:
 
 
 def _counts(settings_values, mesh, context) -> tuple:
-    """(panels, conductors, dimensions, method) of the estimates (method: solver_bem.resolve_method of the bound)."""
+    """(panels, conductors, dimensions, method) of the estimates (method: solver_bem.resolve_method of the bound;
+    dielectrics 'materials': 'dense')."""
     panels = _panel_count(settings_values, mesh, context)
-    return (panels, max(len(_conductors(context.physics_spec)), 1), 3 if mesh.kind == TETRAHEDRON_MESH else 2,
-            resolve_method(settings_values['method'], panels))
+    method = 'dense' if _with_bodies(settings_values) else resolve_method(settings_values['method'], panels)
+    return (panels, max(len(_conductors(context.physics_spec)), 1), 3 if mesh.kind == TETRAHEDRON_MESH else 2, method)
+
+
+def _with_bodies(settings_values) -> bool:
+    return settings_values.get('dielectrics') == FROM_MATERIALS
+
+
+def _region_sizes(panels, dimensions) -> list:
+    """[(panels, P1 dofs)] per region of the dielectric estimate: the background and the bodies each at most every
+    panel (a panel has two sides); dofs ~ panels (2D), panels / 2 (3D, a closed triangulation)."""
+    dofs = panels * (0.5 if dimensions == 3 else 1.0)
+    return [(panels, dofs)] * 2
+
+
+def _image_sets(settings_values, spec, name) -> int:
+    """Panel sets of the kernel sums: 2 per plane (model mirror planes, the ground plane)."""
+    try:
+        planes = len(mirror_faces(spec, name))
+    except (ValueError, KeyError, TypeError):
+        planes = 0
+    return 2 ** (planes + bool(settings_values.get('ground_plane')))
 
 
 def _hmatrix_values(panels, dimensions, tolerance) -> dict:
@@ -421,7 +568,13 @@ def _memory_estimate(settings_values, mesh, context):
     panels, conductors, dimensions, method = _counts(settings_values, mesh, context)
     names = state_names(dimensions)
     geometry = int(FLOAT64_BYTES * panels * (dimensions * dimensions + dimensions + 4))
-    if method == 'dense':
+    if _with_bodies(settings_values):
+        sizes = _region_sizes(panels, dimensions)
+        solve = (('dielectric regions: dense Steklov build of the largest, kept flux maps, reduced matrix (bounded '
+                  'panels)', int(region_solve_bytes(sizes, sizes[0][1] + conductors))),
+                 (f'charge density columns ({conductors} x 2 float64 per panel)',
+                  int(2 * FLOAT64_BYTES * panels * conductors)))
+    elif method == 'dense':
         solve = (('dense single-layer matrix (bounded panels; Cholesky in place)', int(FLOAT64_BYTES * panels ** 2)),
                  (f'conductor columns and right-hand sides ({conductors} x 2 float64 per panel)',
                   int(2 * FLOAT64_BYTES * panels * conductors)),
@@ -473,9 +626,11 @@ def _listed_work(panels, dimensions, ring) -> tuple:
     return _ANALYTIC_BYTES[dimensions] * analytic + _PRODUCT_BYTES * product, 0.0
 
 
-def _hmatrix_time_items(panels, conductors, dimensions, tolerance, listed_stream, counters, listed_ring=None) -> list:
+def _hmatrix_time_items(panels, conductors, dimensions, tolerance, listed_stream, counters, listed_ring=None,
+                        n_sets=1) -> list:
     """The H-matrix assembly (near blocks, ACA far blocks, block-Jacobi factors) and the CG iterations (recipe
-    above); listed_ring: ring panels, the listed pairs' kernel values (None: flat panels)."""
+    above); listed_ring: ring panels, the listed pairs' kernel values (None: flat panels); n_sets: panel sets of
+    every generated entry (_image_sets)."""
     values = _hmatrix_values(panels, dimensions, tolerance)
     rank = aca_rank_model(dimensions, tolerance)
     near_leaves = near_leaf_count(dimensions, ETA)
@@ -484,9 +639,10 @@ def _hmatrix_time_items(panels, conductors, dimensions, tolerance, listed_stream
     extent = panels * near_leaves * levels
     steps = 2.0 * rank * math.ceil(extent / ACA_BATCH_VALUES)
     generated = values['near'] + 0.5 * values['diagonal'] + values['far']
-    stream = (_BLOCK_ARRAYS * FLOAT64_BYTES * generated + listed_stream + 3.0 * rank * FLOAT64_BYTES * values['far'])
+    stream = (n_sets * _BLOCK_ARRAYS * FLOAT64_BYTES * generated + listed_stream
+              + 3.0 * rank * FLOAT64_BYTES * values['far'])
     far_blocks = 2.0 * panels * near_leaves / LEAF_SIZE
-    ring = () if listed_ring is None else elliptic_parts(generated + listed_ring)
+    ring = () if listed_ring is None else elliptic_parts(n_sets * generated + listed_ring)
     setup = te.TimeItem('H-matrix (exact near blocks, ACA far blocks) and block-Jacobi factors', 'setup', 1, 'exact',
                         (te.HostStream(stream),
                          te.DenseFlops(4.0 * panels * LEAF_SIZE ** 2 + _RECOMPRESS_FLOPS * rank * values['far'],
@@ -502,9 +658,9 @@ def _hmatrix_time_items(panels, conductors, dimensions, tolerance, listed_stream
     return [setup, solve]
 
 
-def _fast_field_parts(points, panels, dimensions, tolerance, ring=False) -> tuple:
-    """Time parts of the H-matrix field sums at `points` points (recipe above; ring: two elliptic integrals per
-    evaluated pair)."""
+def _fast_field_parts(n_sets, points, panels, dimensions, tolerance, ring=False) -> tuple:
+    """Time parts of the H-matrix field sums of n_sets panel sets at `points` points (recipe above; ring: two
+    elliptic integrals per evaluated pair)."""
     rank = aca_rank_model(dimensions, tolerance)
     near_leaves = near_leaf_count(dimensions, ETA)
     point_levels = max(math.log2(max(points, 1.0) / LEAF_SIZE), 0.0)
@@ -512,17 +668,30 @@ def _fast_field_parts(points, panels, dimensions, tolerance, ring=False) -> tupl
     near_pairs = points * min(panels, near_leaves * LEAF_SIZE)
     extent = near_leaves * ((dimensions + 1) * points * point_levels + panels * panel_levels)
     far_pairs = rank * near_leaves * (points * point_levels + panels * panel_levels)
-    stream = _FIELD_ARRAYS * FLOAT64_BYTES * (near_pairs + far_pairs) + 3.0 * rank * FLOAT64_BYTES * rank * extent
+    stream = FLOAT64_BYTES * (n_sets * _FIELD_ARRAYS * (near_pairs + far_pairs) + 3.0 * rank * rank * extent)
     steps = 2.0 * rank * math.ceil(extent / ACA_BATCH_VALUES)
     return (te.HostStream(stream),
             numpy_calls(_ACA_STEP_CALLS * steps + _NEAR_CHUNK_CALLS * math.ceil(near_pairs / CHUNK_VALUES) + 40),
-            *(elliptic_parts(2.0 * (near_pairs + far_pairs)) if ring else ()))
+            *(elliptic_parts(2.0 * n_sets * (near_pairs + far_pairs)) if ring else ()))
+
+
+def _dielectric_time_item(panels, dimensions, n_sets, ring, counters):
+    """The Steklov blocks of the regions (_region_sizes) and the Cholesky of the interface matrix (fem.bem_regions)."""
+    sizes = _region_sizes(panels, dimensions)
+    flops = sum(exterior_flops(n_p, n_d, n_sets) + n_p * n_p * n_d for n_p, n_d in sizes) + sizes[0][1] ** 3 / 3.0
+    stream = sum(exterior_pair_bytes(n_p, n_sets, ring) for n_p, _ in sizes)
+    functions = sum(exterior_ring_functions(n_p, n_sets) for n_p, _ in sizes) if ring else 0.0
+    return te.TimeItem('dielectric regions: Steklov blocks and interface Cholesky', 'setup', 1, 'exact',
+                       (te.HostStream(stream), te.DenseFlops(flops, host=True), numpy_calls(200 * n_sets),
+                        *elliptic_parts(functions)),
+                       counter=counters + ('assemblies',), seconds_counter=counters + ('assembly_seconds',))
 
 
 def _time_estimate(settings_values, mesh, context):
     """Dense: one assembly + Cholesky per build (the far pairs' dense blocks over the lower triangle, the listed near
     pairs by tier, n^3 / 3 flops, the conductor columns); aca: the H-matrix assembly and the CG iterations
-    (_hmatrix_time_items); per solve the field at the dielectric element centroids (field_output: elements x panels
+    (_hmatrix_time_items); dielectric bodies: _dielectric_time_item; every kernel sum once per panel set
+    (_image_sets); per solve the field at the dielectric element centroids (field_output: elements x panels
     far sums, near pairs not counted; with solver_bem.fast_field the H-matrix point sums, _fast_field_parts);
     axisymmetric: the ring kernel's elliptic integrals of every far entry, listed pair point and field pair (recipe
     above). Panels bounded, uncalibrated."""
@@ -534,24 +703,28 @@ def _time_estimate(settings_values, mesh, context):
     counters = ('solvers', context.name, 'counters')
     ring = is_axisymmetric(settings_values)
     listed_stream, listed_ring = _listed_work(panels, dimensions, ring)
-    if method == 'dense':
-        stream = _BLOCK_ARRAYS * FLOAT64_BYTES * 0.5 * panels * panels + listed_stream
+    n_sets = _image_sets(settings_values, context.spec, context.name)
+    if _with_bodies(settings_values):
+        items = [_dielectric_time_item(panels, dimensions, n_sets, ring, counters)]
+    elif method == 'dense':
+        stream = n_sets * _BLOCK_ARRAYS * FLOAT64_BYTES * 0.5 * panels * panels + listed_stream
         items = [te.TimeItem('single-layer matrix (dense blocks and near pairs) and Cholesky', 'setup', 1, 'exact',
                              (te.HostStream(stream),
                               te.DenseFlops(panels ** 3 / 3.0 + 2.0 * panels * panels * conductors, host=True),
-                              numpy_calls(60), *(elliptic_parts(0.5 * panels * panels + listed_ring) if ring else ())),
+                              numpy_calls(60 * n_sets),
+                              *(elliptic_parts(0.5 * n_sets * panels * panels + listed_ring) if ring else ())),
                              counter=counters + ('assemblies',), seconds_counter=counters + ('assembly_seconds',))]
     else:
         items = _hmatrix_time_items(panels, conductors, dimensions, settings_values['aca_tolerance'], listed_stream,
-                                    counters, listed_ring if ring else None)
+                                    counters, listed_ring if ring else None, n_sets)
     if settings_values['field_output']:
         field_points = float(mesh.n_elements)
         if fast_field(method, field_points, panels):
-            parts = _fast_field_parts(field_points, panels, dimensions, settings_values['aca_tolerance'], ring)
+            parts = _fast_field_parts(n_sets, field_points, panels, dimensions, settings_values['aca_tolerance'], ring)
             label = 'field at the dielectric element centroids (cluster trees, ACA far pairs)'
         else:
-            parts = (te.HostStream(_FIELD_ARRAYS * FLOAT64_BYTES * field_points * panels), numpy_calls(40),
-                     *(elliptic_parts(2.0 * field_points * panels) if ring else ()))
+            parts = (te.HostStream(n_sets * _FIELD_ARRAYS * FLOAT64_BYTES * field_points * panels), numpy_calls(40),
+                     *(elliptic_parts(2.0 * n_sets * field_points * panels) if ring else ()))
             label = 'field at the dielectric element centroids'
         items.append(te.TimeItem(label, 'solve', 1, 'bounded', parts, counter=counters + ('solves',),
                                  seconds_counter=counters + ('field_seconds',)))
@@ -560,18 +733,28 @@ def _time_estimate(settings_values, mesh, context):
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     if mesh_kind in _GRIDS:
+        bodies = (', and on those of the dielectric bodies (continuous potential)' if _with_bodies(settings_values)
+                  else '')
         ring = (' (axisymmetric: rings, the edges on the axis are no surface)' if is_axisymmetric(settings_values)
                 else '')
         return ('Boundary elements on the surfaces of the selected conductors (constant charge per flat panel'
-                f'{ring}); the mesh elements only carry the surfaces and show the field. Use geometry order 2 for '
-                'curved conductors.', [])
+                f'{ring}){bodies}; the mesh elements only carry the surfaces and show the field. Use geometry order 2 '
+                'for curved conductors.', [])
     return 'Needs a triangle (2D) or tetrahedron (3D) mesh.', ['rectangular-cell meshes are not supported']
 
 
 _CONDUCTOR_TEXT = ('The surface of the selected domains (every mesh face (3D) / edge (2D) between them and a '
                    'non-conductor element, split by panel_refinement) carries the unknown charge; the domains must be '
-                   'closed inside the window (axisymmetric: they may lie against the axis x_lo, which is no surface), '
-                   'and conductors may not touch each other. The later conductor feature wins a shared domain.')
+                   'closed inside the window (they may lie against the axis x_lo of an axisymmetric model or a '
+                   'symmetry plane, where they continue and which is no surface; charges are then those of the whole '
+                   'conductor), and conductors may not touch each other. The later conductor feature wins a shared '
+                   'domain.')
+_MIRROR_TEXT = (
+    'Results are those of the unfolded structure: a conductor reaching the plane doubles its charge (charge drives '
+    'give the total) and its capacitance row, so conductors of different reach make the matrix nonsymmetric (no SPICE '
+    'export then); an image that does not touch its original is another conductor at the mirrored voltage, whose '
+    'charge is not added; electric_energy doubles per plane. Fields unfold for display (Results.field(unfold=True)). '
+    'One plane per axis, the ground plane included; axisymmetric: z planes (y_lo, y_hi) only.')
 _FEATURES = (
     FeatureType(CONDUCTOR_FEATURE, 'Conductor', 'domain_condition', 'domain', params=_CONDUCTOR_PARAMS,
                 result_kind='table', apply=_apply_conductor, result=_conductor_result, validate=_validate_conductor,
@@ -602,6 +785,39 @@ _FEATURES = (
                 description=('V [V], E components and |E| [V/m] at the point after the last solve, from the panel '
                              'charges (analytic near panels; no mesh interpolation): inside a conductor its potential '
                              'and E = 0, at or below the ground plane 0.')),
+    FeatureType(SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
+                validate=_validate_mirror, grids=_GRIDS,
+                summary='Makes the selected domain edges mirror planes, so only half (or a quarter) of a structure '
+                        'that is the same on both sides of them needs to be drawn.',
+                description=('Even model mirror plane on outer faces (x_lo ... z_hi; core.mirror) by image panels of '
+                             'sign +1: the mirrored conductors carry the same voltages and charges, no normal field '
+                             'crosses the plane. A conductor (or dielectric body) drawn against the plane continues '
+                             'in its image: its faces there are no panels. ' + _MIRROR_TEXT)),
+    FeatureType(ANTISYMMETRY_FEATURE, 'Antisymmetry', 'boundary_condition', 'boundary', allow_interior=False,
+                validate=_validate_mirror, grids=_GRIDS,
+                summary='Makes the selected domain edges mirror planes at zero volts, across which the voltages '
+                        'change sign, for the half of a structure driven oppositely on the two sides.',
+                description=('Odd model mirror plane on outer faces (core.mirror) by image panels of sign -1: V = 0 in '
+                             'the plane, the mirrored conductors carry the opposite voltages and charges (a balanced '
+                             'pair drawn as one half). The plane is the reference potential, so a single planar 2D '
+                             'conductor has a capacitance; numerically the ground_plane setting, except that the '
+                             'other side exists: energies count it. A conductor touching it is a short (refused). '
+                             + _MIRROR_TEXT)),
+)
+
+# eps_dc and its components (read with dielectrics 'materials'); bounds shared with every type that reads them
+_PERMITTIVITY_HELP = ("Read with dielectrics 'materials': the permittivity of a dielectric body, unset = 1 (vacuum); "
+                      'one isotropic value per body (components that differ are refused).')
+_PERMITTIVITY_TIP = 'Relative permittivity for static fields; empty means vacuum, 1.'
+_MATERIAL_PROPERTIES = (
+    static_permittivity_param('eps_dc', 'Static relative permittivity', POTENTIAL_PROPERTY_ARRAYS['eps_dc'],
+                              _PERMITTIVITY_HELP, _PERMITTIVITY_TIP),
+    *(static_permittivity_param(f'eps_dc_{axis}{axis}', f'Static relative permittivity along {axis}',
+                                POTENTIAL_PROPERTY_ARRAYS[f'eps_dc_{axis}{axis}'], f'Overrides eps_dc along {axis}. '
+                                + _PERMITTIVITY_HELP, _PERMITTIVITY_TIP) for axis in 'xyz'),
+    optional_material_param('eps_dc_xy', 'Static relative permittivity, cross term', '1',
+                            POTENTIAL_PROPERTY_ARRAYS['eps_dc_xy'], help_text='Refused unless 0. ' + _PERMITTIVITY_HELP,
+                            tip='Cross term of a rotated crystal; not solved by this physics.'),
 )
 
 ELECTROSTATICS_BEM = PhysicsType(
@@ -610,8 +826,8 @@ ELECTROSTATICS_BEM = PhysicsType(
     default_instance_name=INSTANCE_NAME,
     family='',
     group='electrical',
-    summary='Capacitances of conductors in open space (one homogeneous insulator), from their surfaces only: no '
-            'surrounding mesh or outer boundary needed. Planar 2D, axisymmetric (r, z) or 3D.',
+    summary='Capacitances of conductors in open space, in one insulator or with insulating bodies around them, from '
+            'their surfaces only: no surrounding mesh or outer boundary needed. Planar 2D, axisymmetric (r, z) or 3D.',
     description='Laplace boundary elements (fem.bem_laplace and solver_bem module headers): a constant surface charge '
                 'density on flat panels (3D: triangles, the mesh faces of the conductor surfaces split '
                 '4^panel_refinement times on the curved P2 face; planar 2D: chords of the outline edges; axisymmetric '
@@ -632,12 +848,17 @@ ELECTROSTATICS_BEM = PhysicsType(
                 'panels, sign -1); planar 2D without one holds the total charge at 0 (the potential at infinity is '
                 'the free constant; a lone 2D conductor has no capacitance: refused). Outputs: conductor voltages and '
                 'charges, the capacitance matrix, the energy, the surface charge density per conductor element, V and '
-                'E at probes and at the dielectric element centroids. The dielectric (setting eps_r) is homogeneous '
-                'and unbounded: the materials are not read, the window and the elements outside the conductors are '
-                'ignored (display only), conductors must be closed inside the window. Not here: several dielectrics '
-                '(FEM-BEM), model mirror planes (refused; axisymmetric too: no symmetry images).',
+                'E at probes and at the dielectric element centroids. The dielectric (setting eps_r) is unbounded, '
+                "and homogeneous by default: the materials are then not read; dielectrics 'materials' puts bodies of "
+                "the materials' isotropic eps_dc in it by symmetric multi-region boundary elements (fem.bem_regions; "
+                'dense, free charges). Model mirror planes (features symmetry, antisymmetry, or those of another '
+                'physics) by image panels. The window is no boundary: conductors must be closed inside it or continue '
+                'across a symmetry plane. Not here: anisotropic or graded dielectrics, dielectric layers running '
+                'beyond the window (electrostatics, with its bem_exterior).',
     settings=_SETTINGS,
     features=_FEATURES,
+    material_properties=_MATERIAL_PROPERTIES,
+    optional_material_schema={name: (default, _PERMITTIVITY_NAMES) for name, default in PERMITTIVITY_ARRAYS.items()},
     state_fields=tuple(FIELD_INFOS[name] for name in state_names(2)),
     output_fields=tuple(FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY,),

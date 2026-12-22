@@ -184,7 +184,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `npml_sides` is padding, not only PML: an EM mirror face (symmetric / antisymmetric) pads one ghost cell
   (`BoundaryConfig.ghost_faces`), so the mirror plane is the window edge for every physics of the model; code sizing
   CPML layers reads the bc type, not the count. Model mirror planes also come from features (the `symmetry` feature
-  of every non-EM type, membrane / pressure_acoustics / the 3D magnetic A types also `antisymmetry`: `core.mirror.MIRROR_FEATURES`; validated
+  of every non-EM type, membrane / pressure_acoustics / electrostatics_bem / the 3D magnetic A types also `antisymmetry`: `core.mirror.MIRROR_FEATURES`; validated
   through `definition_helpers.mirror_feature_issues`): code listing them calls `mirror_faces(spec[, physics])`, never
   reads bc settings or feature types; displays unfold over `unfold_faces(spec, physics)`. A magnetic applied field
   beside a plane is allowed when its parity fits the plane (B0 normal to a 'B normal' plane, parallel to a

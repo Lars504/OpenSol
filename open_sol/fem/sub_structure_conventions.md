@@ -681,8 +681,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   (Wilton / segment closed forms), < NEAR_FACTOR outer rule x analytic, < FAR_FACTOR product rule, beyond the
   centroid rule; the diagonal: 3D the 'self' composite rule x analytic, 2D the closed form L^2 (ln L - 3/2).
   Changing a factor or RULE_POINTS changes the estimators in physics/potential/definition_bem.py (they import them).
-- Images (`LaplacePanels.mirrored`) enter with sign -1 (grounded plane); the 2D kernel's R0 shift is only valid
-  without images (the image pair cancels it).
+- Images: `image=` of every kernel entry point is None, one LaplacePanels (a grounded plane: sign -1) or
+  ((LaplacePanels, sign), ...) (`signed_images`; `plane_images` makes all reflection products of planes on different
+  axes, sign +1 mirror / -1 grounded or odd). The 2D kernel's R0 shift counts 1 + sum of the signs times: 0 with any odd
+  plane; with even planes only, R0 must span the images too (`log_capacity_radius(panels, images)`).
 - The tier dispatch is one function (`_tier_values`) shared by the dense blocks (`_pair_block`: galerkin_lower,
   galerkin_rows of fem.bem_coupling) and the listed pairs (`galerkin_entries`: the H-matrix's near blocks and ACA rows /
   columns): a tier change reaches all of them; never give the H-matrix a quadrature of its own, or its near field
@@ -733,6 +735,18 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   own plane (coplanar pairs, the principal value), so own-face and seam-image pairs need no special case.
 - `surface_triangles.py` (moved from acoustics/surface3d, which re-exports it): flat sub-triangles of curved faces for
   every BEM; `surface_mesh.py` is unrelated.
+
+## Dielectric regions (`bem_regions.py`; runtime: electrostatics_bem, dielectrics 'materials')
+- Symmetric multi-region form on the skeleton of panels between two sides: one P1 potential per skeleton point and one
+  Steklov block `steklov_fluxes` per region (`ExteriorSurface.bounded` for all but region 0, the unbounded background),
+  normals INTO the region; sum_R eps_R D_R on the free dofs. Never replace it by a single layer of the total charge
+  with the normal-jump condition: that is unsymmetric and loses accuracy like the permittivity ratio.
+- Constants are projected out of D and T of a bounded region only without an odd / grounded plane (a constant is no
+  solution there): `constant_kernel` in `_steklov`. A region closes on a plane only where it has a face in it.
+- Dofs are numbered from the mesh topology (`lattice_ids`), never by coordinates; `surface_triangles(...).flipped` keeps
+  them in step with the reoriented corners. Side codes: regions >= 0, `conductor_side(k)` = -1 - k.
+- Ring blocks are per radian (RING_ANGLE), everything `dielectric_columns` returns is of whole rings, for vacuum
+  permittivity 1. The estimators in potential/definition_bem.py follow `region_solve_bytes`.
 
 ## FEM-BEM exterior (`bem_coupling.py`; runtime: bem_exterior of physics/potential and the magnetic types)
 - Axisymmetric (r, z) (`exterior_surface(axisymmetric=True)`, ring panels): the 3D formulation on rings, W by Maue

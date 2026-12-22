@@ -12,7 +12,8 @@ host numpy only (no scipy)."""
 # transpose, the diagonal leaf blocks are symmetrised from their lower triangles. The operator is exactly symmetric
 # (CG needs it) and its near blocks equal the dense matrix (in cluster order) to rounding.
 # Admissibility: min(diam I, diam J) <= ETA dist(I, J) on the boxes of the panels' corners (not only the centroids);
-# image panels (a ground plane) need no test of their own: |x - P y| >= |x - y| for x, y above the plane.
+# image panels (grounded / mirror planes, several on different axes) need no test of their own: |x - P y| >= |x - y| for
+# x, y on one side of the plane, for boxes too (panels crossing a plane are the caller's to refuse).
 # ACA (Bebendorf): residual row of the pivot row -> column pivot j* = argmax |r|, v = r / r_j*, residual column u at
 # j*, next pivot row = argmax |u| over unused rows; stop when |u| |v| <= tolerance |S_k|_F (the running Frobenius norm
 # of the approximation, updated by its cross terms), when the pivot is 0, or at rank min(|I|, |J|) (then exact). The
@@ -35,9 +36,10 @@ host numpy only (no scipy)."""
 # rows (potential, field components) per point (d + 1 rows: the row space in y is shared, so the stacked rank is about
 # the potential's; a pivot column evaluates each (point, panel) pair once for all its rows), the field rows weighted by
 # the distance of the blocks' box centres (field x distance ~ potential, so one relative tolerance holds for both),
-# applied to the density at once (no factors kept, no recompression). Planar 2D without images: the kernel is shifted
-# to ln(r / R0) (R0 of bem_laplace.log_capacity_radius: O(1) around the conductors, where ln r alone can be a large
-# constant that the relative ACA tolerance would measure against) and the shift's sum taken off again.
+# applied to the density at once (no factors kept, no recompression). Planar 2D unless the image signs cancel (a
+# grounded plane): the kernel is shifted to ln(r / R0) per set (R0 of bem_laplace.log_capacity_radius: O(1) around the
+# conductors, where ln r alone can be a large constant that the relative ACA tolerance would measure against) and the
+# shift's sum taken off again.
 # Axisymmetric ring panels (bem_laplace module header): everything above on the meridional (r, z) coordinates (the ring
 # kernel is smooth off coincident meridional points, the axis included), the entries from the same generators; no
 # shift (the kernel decays like 1 / r); aca_rank_model / near_leaf_count take dimensions 2 (curves in the half-plane).
@@ -46,7 +48,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .bem_laplace import CHUNK_VALUES, LaplacePanels, galerkin_entries, log_capacity_radius, point_entries
+from .bem_laplace import (CHUNK_VALUES, LaplacePanels, galerkin_entries, log_capacity_radius, point_entries,
+                          signed_images)
 
 LEAF_SIZE = 48              # panels per leaf cluster at most
 ETA = 1.5                   # admissibility min(diam) <= ETA x distance
@@ -444,7 +447,7 @@ def _recompressed(u, v, rank, row_offset, height, column_offset, width, toleranc
 
 # ---- the H-matrix ----
 class HMatrix:
-    """H-matrix of A = scale (I - I') + shift a a^T (bem_laplace.galerkin_entries) on a BlockTree (module comment):
+    """H-matrix of A = scale (I + images) + shift a a^T (bem_laplace.galerkin_entries) on a BlockTree (module comment):
     products and the solve take and return arrays in the PANEL order. tolerance: the ACA relative tolerance per far
     block. counts (dict, updated): listed pairs per tier of every generated entry. ValueError when a diagonal leaf
     block is not positive definite or an entry is not finite."""
@@ -460,7 +463,7 @@ class HMatrix:
         self.order = tree.order
         self.count = panels.count
         ordered = _reordered(panels, self.order)
-        ordered_image = None if image is None else _reordered(image, self.order)
+        ordered_image = _reordered_images(signed_images(panels, image), self.order)
         counts = {} if counts is None else counts
 
         def entries(rows, columns, block=None):
@@ -709,7 +712,7 @@ def _near_point_sums(ordered, image, points, density, target, source, rows, colu
 
 def point_sums_hmatrix(panels, density, points, *, tolerance, image=None, panel_tree=None, eta=ETA,
                        leaf_size=LEAF_SIZE, statistics=None) -> tuple:
-    """(sum_j density_j (I_j - I'_j) (p,), sum_j density_j (F_j - F'_j) (p, d)) at points (p, d) off the panels, as
+    """(potential sums (p,), field sums (p, d)) at points (p, d) off the panels, on their side of every image plane, as
     bem_laplace.point_sums (same tiers, images), through a cluster tree of the points against the panels' (module
     comment "Point sums"): near leaf pairs exact, far pairs by ACA of the stacked potential / field rows to the
     relative `tolerance` per block. panel_tree: the panels' ClusterTree (an HMatrix's; None: built here). statistics
@@ -722,9 +725,7 @@ def point_sums_hmatrix(panels, density, points, *, tolerance, image=None, panel_
     density = np.asarray(density, dtype=np.float64).reshape(-1)
     if density.size != panels.count:
         raise ValueError(f'{density.size:,} densities for {panels.count:,} panels')
-    if image is not None and (image.count != panels.count or image.dimensions != dimensions
-                              or image.axisymmetric != panels.axisymmetric):
-        raise ValueError('image panels must mirror the panels one to one')
+    images = signed_images(panels, image)
     statistics = {} if statistics is None else statistics
     count = points.shape[0]
     if count == 0:
@@ -735,11 +736,12 @@ def point_sums_hmatrix(panels, density, points, *, tolerance, image=None, panel_
     target = point_cluster_tree(points, leaf_size)
     far_rows, far_columns, near_rows, near_columns = cross_blocks(target, source, eta)
     ordered = _reordered(panels, source.order)
-    ordered_image = None if image is None else _reordered(image, source.order)
+    ordered_image = _reordered_images(images, source.order)
     ordered_points = points[target.order]
     ordered_density = density[source.order]
     planar = dimensions == 2 and not panels.axisymmetric
-    shift = -math.log(log_capacity_radius(panels)) if planar and image is None else 0.0
+    total_sign = 1.0 + sum(sign for _, sign in images)   # 0 with a grounded / odd plane: the logarithms cancel
+    shift = -total_sign * math.log(log_capacity_radius(panels, images)) if planar and total_sign else 0.0
     stacked = dimensions + 1   # rows per point: potential, field components
     out = np.zeros((count, stacked))
     near_pairs = _near_point_sums(ordered, ordered_image, ordered_points, ordered_density, target, source, near_rows,
@@ -797,6 +799,10 @@ def point_sums_hmatrix(panels, density, points, *, tolerance, image=None, panel_
     potential[target.order] = out[:, 0]
     field[target.order] = out[:, 1:]
     return potential, field
+
+
+def _reordered_images(images, order) -> tuple:
+    return tuple((_reordered(mirrored, order), sign) for mirrored, sign in images)
 
 
 def _reordered(panels, order) -> LaplacePanels:

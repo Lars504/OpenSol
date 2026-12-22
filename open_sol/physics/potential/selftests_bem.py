@@ -7,12 +7,14 @@ its field outside, two coaxial spheres, a sphere above a ground plane, a thin di
 the sphere above the plane, the coax and the coaxial ring spheres also by method 'aca' (fem.bem_hmatrix, on the same
 panels; with its point sums at probe grids); the model path on planar triangles (two wires: matrix, charges, energy,
 probe; its SPICE export read back by core.circuit_netlist), on axisymmetric triangles (a sphere against the axis,
-its export too) and on gmsh tetrahedra (sphere above the ground plane, charge drive; skipped without gmsh). Physics
-modules and scipy inside the checks; registered by definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered
-by the potential definition): the FEM-BEM exterior of fem.bem_coupling at kernel level (a cube surface: the flux of
-a point source, alone and with an insulating plane's image; a square: the energy of a dipole trace and the planar
-gauge; a ring-panel sphere: the Steklov eigenvalues (l + 1) / a of l = 0, 1) and on models (two wires in a small
-planar electrostatics window; a sphere on gmsh tetrahedra, skipped without gmsh)."""
+its export too) and on gmsh tetrahedra (sphere above the ground plane, charge drive; skipped without gmsh). Model
+mirror planes (image panels of both signs) and dielectric bodies (fem.bem_regions) at kernel level and as a quarter
+model of a coated coax on planar triangles. Physics modules and scipy inside the checks; registered by
+definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered by the potential definition): the FEM-BEM exterior
+of fem.bem_coupling at kernel level (a cube surface: the flux of a point source, alone and with an insulating plane's
+image; a square: the energy of a dipole trace and the planar gauge; a ring-panel sphere: the Steklov eigenvalues
+(l + 1) / a of l = 0, 1) and on models (two wires in a small planar electrostatics window; a sphere on gmsh
+tetrahedra, skipped without gmsh)."""
 import math
 
 import numpy as np
@@ -20,8 +22,8 @@ import numpy as np
 from ...core.constants import AXISYMMETRIC, EPS0, GEOMETRY_SETTING, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import SubChecks, raises, relative_error
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           RefinementSpec, SolverDefaultsSpec, StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 
 TYPE_NAME = 'electrostatics_bem'   # = definition_bem.TYPE_NAME (selftests never import definitions)
 PHYSICS = 'electrostatics_bem'
@@ -548,6 +550,313 @@ def _check_sphere_model(results_by_name):
     return checks.result(capacitance=capacitance)
 
 
+# ---- kernels: model mirror planes and dielectric bodies (fem.bem_regions) ----
+# Tolerances: a cut model has the panels of the full one; its entries differ by the outer quadrature of the
+# touching pairs only (target and source trade places there)
+_MIRROR_TOLERANCE = 1e-4           # cut against full model, relative
+_MIRROR_SEGMENTS = 96              # chords per full circle (corners at 0 and 180 deg: on the cutting plane)
+_COATING = 2e-3                    # m, outer radius of the coating on the inner coax conductor (_A, _COAX)
+_COATING_EPS = (4.0, 1000.0)       # relative permittivities of the coating
+_INTERFACE_TOLERANCE = 5e-3        # P1 potential / P0 flux on chords ~0.13 a: ~(chord / a)^2 / 4
+_SPLIT_EPS = (4.0, 2.0)            # coax filled above / below y = 0
+_SPLIT_PANELS = 24                 # panels of each interface between the conductors (~0.08 a)
+_SPLIT_TOLERANCE = 1e-2            # local values (charge of half a conductor, V at the interface points)
+_FLOATING_EPS = 1e6                # a dielectric cylinder this polarisable is a floating conductor to ~1e-6
+_NEUTRALITY = 1e-9                 # row sums of C of max |C| (exact by construction)
+_COATED_BALL_TOLERANCE = 6e-2      # 192 flat panels per sphere (as _SPHERE_TOLERANCES[0])
+
+
+def _half_circle(centre, radius):
+    """The chords (n, 2, 2) with y >= centre y of a circle of _MIRROR_SEGMENTS chords, ends exactly on y = centre y."""
+    angle = 2.0 * math.pi * np.arange(_MIRROR_SEGMENTS // 2 + 1) / _MIRROR_SEGMENTS
+    points = np.column_stack([centre[0] + radius * np.cos(angle), centre[1] + radius * np.sin(angle)])
+    points[[0, -1], 1] = centre[1]
+    return np.stack([points[:-1], points[1:]], axis=1)
+
+
+def _check_mirror_planes(_):
+    """Two wires d = 4 a: the upper halves with an even plane through both axes (planar gauge; dense and aca, with the
+    H-matrix point sums), and half of one wire with that plane and an odd plane between them, against the full pair and
+    C' = pi eps0 / acosh(2); a ring sphere cut by an even plane."""
+    from ...fem.bem_hmatrix import point_sums_hmatrix
+    from ...fem.bem_laplace import plane_images, point_sums
+    from .solver_bem import ACA_TOLERANCE, conductor_columns, infinity_row
+    checks = SubChecks()
+    upper = [_half_circle((-2.0 * _A, 0.0), _A), _half_circle((2.0 * _A, 0.0), _A)]
+    lower = [corners[::-1, ::-1] * np.array([1.0, -1.0]) for corners in upper]
+    panels, owner = _union([np.concatenate(pair) for pair in zip(upper, lower)])
+    full, unneutral, capacitance = conductor_columns(panels, owner, 2, EPS0, neutral=True)
+    exact = math.pi * EPS0 / math.acosh(2.0)
+    checks.add_relative("full pair C'", -capacitance[0, 1], exact, _PLANAR_TOLERANCE)
+    voltages = np.array([1.0, 0.0])
+    probes = _grid_probes([(-2.0 * _A, 0.0), (2.0 * _A, 0.0)], _A, (-4.0 * _A, 0.2 * _A), (4.0 * _A, 4.0 * _A))
+    level = infinity_row(unneutral) @ voltages
+    expected = -point_sums(panels, full @ (voltages - level), probes)[0] / (2.0 * math.pi * EPS0) + level
+    half, owner = _union(upper)
+    images = plane_images(half, ((1, 0.0, 1.0),))
+    columns, unneutral, drawn = conductor_columns(half, owner, 2, EPS0, image=images, neutral=True)
+    checks.add_error('even plane: 2 C of the halves', float(np.max(np.abs(2.0 * drawn - capacitance)))
+                     / float(np.max(np.abs(capacitance))), _MIRROR_TOLERANCE, value=(2.0 * drawn).tolist(),
+                     expected=capacitance.tolist())
+    level = infinity_row(unneutral) @ voltages
+    density = columns @ (voltages - level)
+    sums, _ = point_sums(half, density, probes, image=images)
+    checks.add_error('even plane: V at a grid',
+                     float(np.max(np.abs(-sums / (2.0 * math.pi * EPS0) + level - expected))), _MIRROR_TOLERANCE)
+    statistics = {}
+    compressed = conductor_columns(half, owner, 2, EPS0, image=images, neutral=True, method='aca',
+                                   aca_tolerance=ACA_TOLERANCE, statistics=statistics)[2]
+    checks.add_error('even plane: aca vs dense', float(np.max(np.abs(compressed - drawn)) / np.max(np.abs(drawn))),
+                     _ACA_FACTOR * ACA_TOLERANCE)
+    checks.add('even plane: aca far blocks', statistics['far_blocks'] > 0, value=statistics['far_blocks'])
+    fast, _ = point_sums_hmatrix(half, density, probes, tolerance=ACA_TOLERANCE, image=images)
+    checks.add_error('even plane: H-matrix point sums', float(np.max(np.abs(fast - sums)) / np.max(np.abs(sums))),
+                     _ACA_FACTOR * ACA_TOLERANCE)
+    quarter, owner = _union(upper[1:])
+    planes = ((0, 0.0, -1.0), (1, 0.0, 1.0))
+    drawn = conductor_columns(quarter, owner, 1, EPS0, image=plane_images(quarter, planes))[2]
+    checks.add_relative('odd and even plane: 2 C of the quarter', 2.0 * drawn[0, 0],
+                        capacitance[0, 0] - capacitance[0, 1], _MIRROR_TOLERANCE)   # +1 V / -1 V
+    checks.add('parallel planes refused', raises(lambda: plane_images(half, ((1, 0.0, 1.0), (1, 1.0, -1.0)))))
+    meridian = _meridian(0.0, _RADIUS, _RING_CHORDS)[_RING_CHORDS // 2:]
+    meridian[0, 0, 1] = 0.0                                  # the equator exactly on the plane z = 0
+    rings, owner = _rings([meridian])
+    drawn = conductor_columns(rings, owner, 1, EPS0, image=plane_images(rings, ((1, 0.0, 1.0),)))[2]
+    checks.add_relative('ring sphere cut by an even plane: 2 C', 2.0 * drawn[0, 0], 4.0 * math.pi * EPS0 * _RADIUS,
+                        _RING_TOLERANCE)
+    return checks.result()
+
+
+def _skeleton(loops, permittivity, conductors, planes=(), closed=True, axisymmetric=False):
+    """RegionSkeleton of polylines ((m, 2, 2) corners, front side, back side): consecutive chords share a dof, a closed
+    one its ends too; every region closes on all `planes`."""
+    from ...fem.bem_regions import RegionSkeleton, conductor_side
+    dofs, front, back, start = [], [], [], 0
+    for corners, ahead, behind in loops:
+        count = len(corners)
+        ids = start + np.stack([np.arange(count), np.arange(1, count + 1)], axis=1)
+        if closed:
+            ids[-1, 1] = start
+        start += count + (0 if closed else 1)
+        dofs.append(ids)
+        front.append(np.full(count, ahead, dtype=np.int64))
+        back.append(np.full(count, behind, dtype=np.int64))
+    dofs, front, back = np.concatenate(dofs), np.concatenate(front), np.concatenate(back)
+    holder = np.full(start, -1, dtype=np.int64)
+    for index in range(conductors):
+        side = conductor_side(index)
+        holder[dofs[(front == side) | (back == side)]] = index
+    return RegionSkeleton(np.concatenate([corners for corners, _, _ in loops]), dofs, front, back, start, holder,
+                          tuple(permittivity), (tuple(planes),) * len(permittivity), axisymmetric)
+
+
+def _check_coated_coax(checks):
+    """Inner conductor a, coating to _COATING (region 1), gap to b (region 2, the background permittivity), outer
+    conductor: C' = 2 pi eps0 / (ln(c / a) / eps + ln(b / c)), the potential in the coating and the gap from the
+    equivalent charges, rows of C summing to 0."""
+    from ...fem.bem_laplace import point_sums
+    from ...fem.bem_regions import conductor_side, dielectric_columns
+    b, outside = _COAX
+    inner, outer = conductor_side(0), conductor_side(1)
+    circles = [_circle((0.0, 0.0), radius) for radius in (_A, _COATING, b, outside)]   # normals point to the centre
+    sides = ((inner, 1), (1, 2), (2, outer), (outer, 0))
+    for permittivity in _COATING_EPS:
+        skeleton = _skeleton([(corners, *side) for corners, side in zip(circles, sides)],
+                             (1.0, permittivity, 1.0), 2)
+        solution = dielectric_columns(skeleton, 2)
+        resistance = math.log(_COATING / _A) / permittivity + math.log(b / _COATING)
+        name = f'coated coax eps {permittivity:g}'
+        checks.add_relative(f"{name} C'", -solution.capacitance[0, 1], 2.0 * math.pi / resistance, _INTERFACE_TOLERANCE)
+        checks.add_error(f'{name} rows sum to 0', float(np.max(np.abs(solution.capacitance.sum(axis=1))))
+                         / float(np.max(np.abs(solution.capacitance))), _NEUTRALITY)
+        on_inner = np.arange(len(circles[0]))
+        charge = float(solution.free[on_inner, 0] @ skeleton.panels.measure[on_inner])
+        checks.add_relative(f'{name} free charge density', charge, 2.0 * math.pi / resistance, _INTERFACE_TOLERANCE)
+        radii = np.array([1.5e-3, 2.5e-3])
+        points = np.column_stack([0.6 * radii, 0.8 * radii])
+        potential = (-point_sums(skeleton.panels, solution.equivalent[:, 0], points)[0] / (2.0 * math.pi)
+                     + solution.infinity[0])
+        expected = np.array([1.0 - math.log(radii[0] / _A) / (permittivity * resistance),
+                             math.log(b / radii[1]) / resistance])
+        checks.add_error(f'{name} V in the coating and the gap', float(np.max(np.abs(potential - expected))),
+                         _INTERFACE_TOLERANCE, value=potential.tolist(), expected=expected.tolist())
+
+
+def _check_split_coax(checks):
+    """Coax a / b filled with _SPLIT_EPS above and below y = 0: the field stays V0 / (r ln(b / a)), so C' = pi eps0
+    (eps_1 + eps_2) / ln(b / a), the charge of the inner upper half pi eps0 eps_1 / ln(b / a) and V along the
+    interfaces ln(b / r) / ln(b / a) (triple lines at both conductors; the potential varies along the interface)."""
+    from ...fem.bem_regions import RegionSkeleton, conductor_side, dielectric_columns
+    b, outside = _COAX
+    inner, outer = conductor_side(0), conductor_side(1)
+    upper = [_half_circle((0.0, 0.0), radius) for radius in (_A, b, outside)]             # normals point to the centre
+    lower = [corners[::-1, ::-1] * np.array([1.0, -1.0]) for corners in upper]
+    steps = np.column_stack([np.linspace(_A, b, _SPLIT_PANELS + 1), np.zeros(_SPLIT_PANELS + 1)])
+    right = np.stack([steps[:-1], steps[1:]], axis=1)                                     # normals point up
+    left = right[::-1, ::-1] * np.array([-1.0, 1.0])
+    parts = ((upper[0], inner, 1), (lower[0], inner, 2), (upper[1], 1, outer), (lower[1], 2, outer),
+             (upper[2], outer, 0), (lower[2], outer, 0), (right, 1, 2), (left, 1, 2))
+    corners = np.concatenate([part for part, _, _ in parts])
+    front, back = (np.concatenate([np.full(len(part[0]), part[side], dtype=np.int64) for part in parts])
+                   for side in (1, 2))
+    corner_dofs, points = _numbered(corners, 1e-6 * _A)
+    holder = np.full(len(points), -1, dtype=np.int64)
+    for index, side in enumerate((inner, outer)):
+        holder[corner_dofs[(front == side) | (back == side)]] = index
+    skeleton = RegionSkeleton(corners, corner_dofs, front, back, len(points), holder, (1.0, *_SPLIT_EPS), ((),) * 3)
+    solution = dielectric_columns(skeleton, 2)
+    scale = math.pi / math.log(b / _A)
+    checks.add_relative("split coax C'", -solution.capacitance[0, 1], scale * sum(_SPLIT_EPS), _INTERFACE_TOLERANCE)
+    above = np.arange(len(upper[0]))
+    checks.add_relative('split coax charge on the upper half', solution.free[above, 0]
+                        @ skeleton.panels.measure[above], scale * _SPLIT_EPS[0], _SPLIT_TOLERANCE)
+    interface = np.flatnonzero(holder < 0)
+    radii = np.linalg.norm(points[interface], axis=1)
+    checks.add_error('split coax V on the interfaces', float(np.max(np.abs(
+        solution.potentials[interface, 0] - np.log(b / radii) / math.log(b / _A)))), _SPLIT_TOLERANCE,
+        points=int(interface.size))
+
+
+def _check_polarisable_cylinder(checks):
+    """A dielectric cylinder of _FLOATING_EPS between two wires against an uncharged conductor in its place (the
+    homogeneous single-layer solve): the charge of the driven wire."""
+    from ...fem.bem_regions import conductor_side, dielectric_columns
+    from .solver_bem import conductor_columns, conductor_solution
+    wires = [_circle((-2.5 * _A, 0.0), _A), _circle((2.5 * _A, 0.0), _A)]
+    middle = _circle((0.0, 0.3 * _A), _A)
+    skeleton = _skeleton([(wires[0], conductor_side(0), 0), (wires[1], conductor_side(1), 0), (middle, 1, 0)],
+                         (1.0, _FLOATING_EPS), 2)
+    charge = dielectric_columns(skeleton, 2).capacitance[0, 0]
+    panels, owner = _union([*wires, middle])
+    maxwell = conductor_columns(panels, owner, 3, EPS0, neutral=True)[2]
+    _, charges = conductor_solution(maxwell, ('voltage', 'voltage', 'floating'), (1.0, 0.0, 0.0))
+    checks.add_relative('polarisable cylinder = floating conductor', EPS0 * charge, charges[0], _INTERFACE_TOLERANCE)
+
+
+def _check_coated_spheres(checks):
+    """Conducting sphere a coated to 2 a (eps = _COATING_EPS[0]), C = 4 pi eps0 / ((1 / a - 1 / (2 a)) / eps + 1 / (2
+    a)): ring panels, their upper half with an even plane, and an octant of flat triangles with three (uncoated too)."""
+    from ...fem.bem_laplace import plane_images
+    from ...fem.bem_regions import RegionSkeleton, conductor_side, dielectric_columns
+    from .solver_bem import conductor_columns
+    permittivity, metal = _COATING_EPS[0], conductor_side(0)
+    expected = 4.0 * math.pi / (0.5 / (_RADIUS * permittivity) + 0.5 / _RADIUS)
+    meridians = [_meridian(0.0, scale * _RADIUS, _RING_CHORDS) for scale in (1.0, 2.0)]   # normals point to the axis
+    skeleton = _skeleton([(meridians[0], metal, 1), (meridians[1], 1, 0)], (1.0, permittivity), 1, closed=False,
+                         axisymmetric=True)
+    checks.add_relative('coated ring sphere C', dielectric_columns(skeleton, 1).capacitance[0, 0], expected,
+                        _RING_TOLERANCE)
+    skeleton = _skeleton([(meridians[0], metal, 1), (_meridian(0.5 * _RADIUS, 2.0 * _RADIUS, _RING_CHORDS), 1, 0)],
+                         (1.0, 1.0), 1, closed=False, axisymmetric=True)   # an eccentric "coating" of vacuum
+    checks.add_relative('ring sphere in a vacuum body C', dielectric_columns(skeleton, 1).capacitance[0, 0],
+                        4.0 * math.pi * _RADIUS, _RING_TOLERANCE)
+    halves = [corners[_RING_CHORDS // 2:].copy() for corners in meridians]
+    for corners in halves:
+        corners[0, 0, 1] = 0.0
+    skeleton = _skeleton([(halves[0], metal, 1), (halves[1], 1, 0)], (1.0, permittivity), 1, closed=False,
+                         axisymmetric=True, planes=((1, 0.0, 1.0),))
+    checks.add_relative('coated ring sphere cut by an even plane: 2 C',
+                        2.0 * dielectric_columns(skeleton, 1).capacitance[0, 0], expected, _RING_TOLERANCE)
+    ball = _ball_corners()[0]                                # normals point outwards
+    corners = ball[(ball.mean(axis=1) > 0.0).all(axis=1)]    # one octant, mirrored in three even planes
+    corners[corners < 1e-9 * _RADIUS] = 0.0
+    planes = tuple((axis, 0.0, 1.0) for axis in range(3))
+    ids, points = _numbered(corners, 1e-6 * _RADIUS)
+    count, n = len(points), len(corners)
+    regions = np.repeat([1, 0], n)
+    skeleton = RegionSkeleton(np.concatenate([corners, 2.0 * corners]), np.concatenate([ids, ids + count]), regions,
+                              np.repeat([metal, 1], n), 2 * count, np.repeat([0, -1], count), (1.0, permittivity),
+                              (planes, planes))
+    checks.add_relative('octant of a coated ball: 8 C (triangles)',
+                        8.0 * dielectric_columns(skeleton, 1).capacitance[0, 0], expected, _COATED_BALL_TOLERANCE)
+    skeleton = RegionSkeleton(corners, ids, regions[n:], np.full(n, metal), count, np.zeros(count, dtype=np.int64),
+                              (1.0,), (planes,))
+    panels, owner = _union([corners])
+    single = conductor_columns(panels, owner, 1, 1.0, image=plane_images(panels, planes))[2][0, 0]
+    checks.add_relative('uncoated octant C = the single-layer solve',
+                        dielectric_columns(skeleton, 1).capacitance[0, 0], single, _INTERFACE_TOLERANCE)
+
+
+def _check_mesh_skeleton(checks):
+    """mesh_skeleton on the outer faces of the curved tetrahedron ball, split once: corners that share a number coincide
+    (else it raises) and the closed surface has n / 2 + 2 points (Euler: none is numbered twice)."""
+    from ...fem.bem_regions import conductor_side, mesh_skeleton
+    from ...fem.curved3d import curved_mesh
+    from ...fem.selftests_curved3d import ball_mesh, sphere_surface
+    mesh = curved_mesh(ball_mesh(_BALL_CELLS, _RADIUS), [sphere_surface(_RADIUS)])
+    faces = np.flatnonzero(mesh.face_elements[:, 1] < 0)
+    front, back = np.zeros(faces.size, dtype=np.int64), np.full(faces.size, conductor_side(0))
+    skeleton, _ = mesh_skeleton(mesh, faces, front, back, mesh.face_elements[faces, 0], (1.0,), ((),), (), level=1,
+                                tolerance=1e-9 * _RADIUS)
+    checks.add('split mesh faces: points of a closed surface', skeleton.n_dofs == len(skeleton.corners) // 2 + 2,
+               value=skeleton.n_dofs, panels=len(skeleton.corners))
+
+
+def _check_dielectrics(_):
+    checks = SubChecks()
+    _check_coated_coax(checks)
+    _check_split_coax(checks)
+    _check_polarisable_cylinder(checks)
+    _check_coated_spheres(checks)
+    _check_mesh_skeleton(checks)
+    return checks.result()
+
+
+# ---- model: a quarter of a coated coax on planar triangles (two symmetry planes, dielectrics 'materials') ----
+_QUARTER_WINDOW = 4e-3             # m, square window; the coax axis at its corner
+_QUARTER_SHELL = (3e-3, 3.5e-3)    # m, inner and outer radius of the outer conductor
+_QUARTER_PROBE = 1.5e-3            # m, probe radius (in the coating) at (0.6, 0.8)
+_QUARTER_FIELD_TOLERANCE = 2e-2    # relative E in the coating (permittivity ratio 4)
+
+
+def _quarter_spec():
+    inner, outer = _QUARTER_SHELL
+    circles = {'core': _A, 'coat': _COATING, 'cavity': inner, 'can': outer}
+    geometry = [GeometrySpec(name, 'circle', {'cx': 0.0, 'cy': 0.0, 'r': radius}) for name, radius in circles.items()]
+    geometry += [GeometrySpec('shell', 'difference', {'base': 'can', 'subtract': ['cavity']}),
+                 GeometrySpec('inside', 'point', {'x': 0.6 * _QUARTER_PROBE, 'y': 0.8 * _QUARTER_PROBE})]
+    features = [FeatureSpec('wire', 'conductor', ['core'], {'drive': 'voltage', 'voltage': 1.0}),
+                FeatureSpec('screen', 'conductor', ['shell'], {'drive': 'voltage', 'voltage': 0.0}),
+                FeatureSpec('mirrors', 'symmetry', ['x_lo', 'y_lo']),
+                FeatureSpec(_MATRIX, 'capacitance_matrix', [], {'convention': 'maxwell'}),
+                FeatureSpec('probe', 'potential_probe', ['inside'])]
+    return ModelSpec(
+        title='Self-test: electrostatics BEM, a quarter of a coated coax (planar)',
+        domain=DomainSpec(size_x=_QUARTER_WINDOW, size_y=_QUARTER_WINDOW), geometry=geometry,
+        materials=[MaterialSpec('coating', properties={'eps_dc': _COATING_EPS[0]}, selection=['coat'])],
+        physics=[PhysicsSpec(PHYSICS, TYPE_NAME, settings={'dielectrics': 'materials', 'panel_refinement': 1},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_WIRE_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[DerivedValueSpec('energy', f'{PHYSICS}_electric_energy', operation='expression')])
+
+
+def _check_quarter(results_by_name):
+    """Totals of the whole coax from its quarter: C' = 2 pi eps0 / (ln(c / a) / eps + ln(b / c)) (Maxwell matrix),
+    charges +-C', energy C' / 2, V and |E| = C' / (2 pi eps0 eps r) in the coating."""
+    checks = SubChecks()
+    results = results_by_name['quarter']
+    permittivity = _COATING_EPS[0]
+    resistance = math.log(_COATING / _A) / permittivity + math.log(_QUARTER_SHELL[0] / _COATING)
+    capacitance = 2.0 * math.pi * EPS0 / resistance
+    maxwell = np.array(results.result(PHYSICS, _MATRIX)['capacitance'], dtype=np.float64)
+    expected = capacitance * np.array([[1.0, -1.0], [-1.0, 1.0]])
+    checks.add_error('Maxwell matrix', float(np.max(np.abs(maxwell - expected))) / capacitance, _MODEL_TOLERANCE,
+                     value=maxwell.tolist(), expected=expected.tolist())
+    for name, sign in (('wire', 1.0), ('screen', -1.0)):
+        checks.add_relative(f'charge {name}', results.result(PHYSICS, name)['charge'], sign * capacitance,
+                            _MODEL_TOLERANCE)
+    checks.add_relative('energy', float(results.summary()['derived']['energy']), 0.5 * capacitance, _MODEL_TOLERANCE)
+    probe = results.result(PHYSICS, 'probe')
+    potential = 1.0 - math.log(_QUARTER_PROBE / _A) / (permittivity * resistance)
+    checks.add_error('probe V', abs(float(probe['V']) - potential), _MODEL_TOLERANCE, value=float(probe['V']),
+                     expected=potential)
+    checks.add_relative('probe |E|', probe['e_abs'], 1.0 / (permittivity * resistance * _QUARTER_PROBE),
+                        _QUARTER_FIELD_TOLERANCE)
+    checks.add_relative('probe E direction', probe['E_x'] / probe['E_y'], 0.75, _QUARTER_FIELD_TOLERANCE)
+    return checks.result(capacitance_per_metre=capacitance)
+
+
 BEM_SELFTEST_CASES = (
     SelfTestCase(
         name='electrostatics_bem_kernels',
@@ -617,6 +926,50 @@ BEM_SELFTEST_CASES = (
                      f'Q^2 / (2 C), each within {_SPHERE_MODEL_TOLERANCE:g}. error = number of failed sub-checks, '
                      'tolerance 0.'),
         specs=_sphere_specs, check=_check_sphere_model),
+    SelfTestCase(
+        name='electrostatics_bem_mirror_planes',
+        label='Electrostatics BEM: cut models with even and odd image planes against the full model',
+        description=(f'CPU, no mesh, vacuum: two wires a = 1 mm, d = 4 a ({_MIRROR_SEGMENTS} chords per circle). The '
+                     'upper halves with an even plane through both axes (planar gauge): 2 C and V at a grid equal '
+                     f'the full pair within {_MIRROR_TOLERANCE:g}, method aca (with far blocks) and the H-matrix point '
+                     f'sums the dense ones within {_ACA_FACTOR:g} x the ACA tolerance; half a wire with that plane '
+                     'and an odd plane midway: 2 C = C_11 - C_12 of the pair; two parallel planes refused. The full '
+                     f"pair's C' = pi eps0 / acosh(2) within {_PLANAR_TOLERANCE:g}. A ring-panel sphere cut by an even "
+                     f'plane: 2 C = 4 pi eps0 a within {_RING_TOLERANCE:g}. error = number of failed sub-checks, '
+                     'tolerance 0.'),
+        specs=lambda: {}, check=_check_mirror_planes, backends=('cpu',)),
+    SelfTestCase(
+        name='electrostatics_bem_dielectrics',
+        label='Electrostatics BEM: coated and split coax, polarisable cylinder, coated spheres (regions)',
+        description=('CPU, no mesh: fem.bem_regions.dielectric_columns on hand-built skeletons. Coax a = 1, b = 3 mm '
+                     f"with a coating to {_COATING * 1e3:g} mm, eps {_COATING_EPS[0]:g} and {_COATING_EPS[1]:g}: C' = "
+                     '2 pi eps0 / (ln(c / a) / eps + ln(b / c)), the free charge of the inner conductor and V in the '
+                     f'coating and the gap (equivalent charges) within {_INTERFACE_TOLERANCE:g}, rows of C summing to '
+                     f'0 within {_NEUTRALITY:g}. The coax filled with eps {_SPLIT_EPS[0]:g} above and '
+                     f"{_SPLIT_EPS[1]:g} below y = 0 (triple lines): C' = pi eps0 (eps_1 + eps_2) / ln(b / a) within "
+                     f'{_INTERFACE_TOLERANCE:g}, the charge of the inner upper half and V = ln(b / r) / ln(b / a) '
+                     f'along the interfaces within {_SPLIT_TOLERANCE:g}. A cylinder of eps {_FLOATING_EPS:g} between '
+                     'two wires against an '
+                     'uncharged conductor there (single-layer solve). A sphere coated to 2 a, eps '
+                     f'{_COATING_EPS[0]:g}: C = 4 pi eps0 / ((1 / a - 1 / 2 a) / eps + 1 / 2 a) on ring panels, '
+                     'with an eccentric body of vacuum instead of the coating (C = 4 pi eps0 a), and '
+                     f'their half with an even plane within {_RING_TOLERANCE:g}, on an octant of 192 triangles per '
+                     f'surface with three even planes within {_COATED_BALL_TOLERANCE:g}; without the coating the '
+                     'single-layer capacitance. The point numbering of split curved mesh faces. error = number of '
+                     'failed sub-checks, tolerance 0.'),
+        specs=lambda: {}, check=_check_dielectrics, backends=('cpu',)),
+    SelfTestCase(
+        name='electrostatics_bem_quarter_coated_coax',
+        label='Electrostatics BEM: a quarter of a coated coax on planar triangles (symmetry planes, materials)',
+        description=(f"Stationary electrostatics_bem, dielectrics 'materials', on built-in triangles "
+                     f'({_WIRE_ELEMENT * 1e3:g} mm, curved circle edges, panel_refinement 1): wire a = 1 mm at 1 V, '
+                     f'coating eps {_COATING_EPS[0]:g} to {_COATING * 1e3:g} mm, screen '
+                     f'{_QUARTER_SHELL[0] * 1e3:g}-{_QUARTER_SHELL[1] * 1e3:g} mm at 0 V, symmetry on x_lo and y_lo '
+                     "through the axis. Totals of the whole coax: Maxwell matrix, charges +-C' and energy C' / 2, C' = "
+                     '2 pi eps0 / (ln(c / a) / eps + ln(b / c)), and V in the coating within '
+                     f'{_MODEL_TOLERANCE:g}, E there within {_QUARTER_FIELD_TOLERANCE:g}. error = number of failed '
+                     'sub-checks, tolerance 0.'),
+        specs=lambda: {'quarter': _quarter_spec()}, check=_check_quarter, backends=('cpu',)),
 )
 
 

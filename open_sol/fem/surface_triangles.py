@@ -17,13 +17,15 @@ MAX_LEVEL = 3
 @dataclass(frozen=True, eq=False)
 class SurfaceTriangles:
     """Flat triangles (host float64): corners (n, 3, 3) counter-clockwise about the unit normals (n, 3), areas (n,),
-    centroids (n, 3), longest edges (n,) and the row of the parent face in the faces argument (n,)."""
+    centroids (n, 3), longest edges (n,) and the row of the parent face in the faces argument (n,); flipped (k,) bool
+    per parent face: its sub-triangles swap the second and third corner of the lattice triangles."""
     corners: np.ndarray
     normal: np.ndarray
     area: np.ndarray
     centroid: np.ndarray
     diameter: np.ndarray
     face_row: np.ndarray
+    flipped: np.ndarray
 
     @property
     def count(self) -> int:
@@ -92,4 +94,4 @@ def surface_triangles(mesh, faces, side_elements, level) -> SurfaceTriangles:
     edges = np.stack([sub[:, 1] - sub[:, 0], sub[:, 2] - sub[:, 1], sub[:, 0] - sub[:, 2]], axis=1)
     return SurfaceTriangles(corners=sub, normal=normal / double_area[:, None], area=0.5 * double_area,
                             centroid=sub.mean(axis=1), diameter=np.linalg.norm(edges, axis=2).max(axis=1),
-                            face_row=np.repeat(np.arange(faces.size, dtype=np.int64), count))
+                            face_row=np.repeat(np.arange(faces.size, dtype=np.int64), count), flipped=flip)

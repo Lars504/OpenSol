@@ -22,8 +22,10 @@ mass; host numpy (scipy inside functions)."""
 # corners) the composite 'touch' rule x analytic; the diagonal: 3D the finer composite 'self' rule x analytic (the inner
 # integral is continuous on the panel, with log-type slopes at its edges), 2D exactly L^2 (ln L - 3/2). Only i >= j is
 # assembled (scipy's Cholesky of the transposed, Fortran-ordered view reads exactly that triangle, in place: one n x n
-# float64 array is the whole peak). Image panels (a grounded plane: K(x, y) - K(x, P y)) keep the matrix symmetric
-# (|x - P y| = |P x - y|) and positive definite; their pairs take the same tiers (never self). galerkin_entries gives
+# float64 array is the whole peak). Image panels (`image`: signed_images; a grounded plane: K(x, y) - K(x, P y),
+# a mirror plane + K(x, P y), several planes on different axes every product of their reflections with the product of
+# the signs: plane_images) keep the matrix symmetric (|x - P y| = |P x - y|) and positive definite on panels that lie
+# on one side of every plane; their pairs take the same tiers (never self). galerkin_entries gives
 # any listed (target, source) pairs by the same tiers (_tier_values, shared with the dense blocks), so an H-matrix's
 # near blocks equal the dense entries and its ACA rows / columns are the dense matrix's rows / columns.
 # Axisymmetric ring panels (LaplacePanels.axisymmetric; corners (n, 2, 2) in the meridional half-plane, (r, z) with
@@ -78,6 +80,7 @@ mass; host numpy (scipy inside functions)."""
 # const, linear on one r = const (O(h^2) from the FEM's trace between, equal at the corners), and a corner on the axis
 # (A_phi = 0 there) drops out by itself. f1 and F_z vanish like r at the axis, which the centroid rule misses however
 # far the pair is: the far entries take the panels' second radial moments (_axis_factors, corner_moments).
+import itertools
 import math
 from dataclasses import dataclass
 from functools import lru_cache
@@ -130,6 +133,37 @@ class LaplacePanels:
         centroid = self.centroid.copy()
         centroid[:, axis] = 2.0 * float(position) - centroid[:, axis]
         return LaplacePanels(corners, centroid, self.measure, self.diameter, self.axisymmetric)
+
+
+def plane_images(panels, planes) -> tuple:
+    """((image LaplacePanels, sign), ...) of every product of the reflections in planes ((axis, position, sign), ...),
+    at most one per axis (else infinitely many images: ValueError): sign +1 a mirror plane (even charge), -1 a grounded
+    or odd plane, products multiply. The panels must lie on one side of every plane, none in it."""
+    axes = [int(axis) for axis, _, _ in planes]
+    if len(set(axes)) != len(axes):
+        raise ValueError('two parallel image planes would need infinitely many images: keep one plane per axis')
+    images = []
+    for count in range(1, len(planes) + 1):
+        for subset in itertools.combinations(planes, count):
+            image, total = panels, 1.0
+            for axis, position, sign in subset:
+                image, total = image.mirrored(axis, position), total * float(sign)
+            images.append((image, total))
+    return tuple(images)
+
+
+def signed_images(panels, image) -> tuple:
+    """((LaplacePanels, sign), ...) of an `image` argument of this module and fem.bem_hmatrix: None (no images), the
+    LaplacePanels of one grounded plane (sign -1) or such a sequence (plane_images); ValueError unless every image
+    mirrors the panels one to one."""
+    if image is None:
+        return ()
+    images = ((image, -1.0),) if isinstance(image, LaplacePanels) else tuple(image)
+    for mirrored, _ in images:
+        if (mirrored.count != panels.count or mirrored.dimensions != panels.dimensions
+                or mirrored.axisymmetric != panels.axisymmetric):
+            raise ValueError('image panels must mirror the panels one to one')
+    return images
 
 
 AXIS_TOLERANCE = 1e-12      # x the largest |corner coordinate|: ring panel corners this far below r = 0 sit on the axis
@@ -560,12 +594,10 @@ def _listed_integrals(target, source, rows, columns, own, counts) -> np.ndarray:
 
 
 def galerkin_lower(panels, *, scale, image=None, shift=0.0, counts=None) -> np.ndarray:
-    """C-ordered float64 (n, n) whose lower triangle (i >= j) is A_ij = scale (I_ij - I'_ij) + shift a_i a_j (I' the
-    image panels' integrals, none without `image`); the strict upper triangle holds unspecified values. counts (dict,
-    updated): listed pairs per tier."""
-    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions
-                              or image.axisymmetric != panels.axisymmetric):
-        raise ValueError('image panels must mirror the panels one to one')
+    """C-ordered float64 (n, n) whose lower triangle (i >= j) is A_ij = scale (I_ij + sum_s sign_s I^s_ij) + shift a_i
+    a_j (I^s the image panels' integrals, `image` as signed_images takes it); the strict upper triangle holds
+    unspecified values. counts (dict, updated): listed pairs per tier."""
+    images = signed_images(panels, image)
     counts = {} if counts is None else counts
     n = panels.count
     matrix = np.empty((n, n), dtype=np.float64)
@@ -578,31 +610,29 @@ def galerkin_lower(panels, *, scale, image=None, shift=0.0, counts=None) -> np.n
         else:
             out[...] = 0.0
         _pair_block(panels, panels, low, high, True, out, float(scale), counts)
-        if image is not None:
-            _pair_block(panels, image, low, high, False, out, -float(scale), counts)
+        for mirrored, sign in images:
+            _pair_block(panels, mirrored, low, high, False, out, sign * float(scale), counts)
     return matrix
 
 
 def galerkin_entries(panels, rows, columns, *, scale, image=None, shift=0.0, counts=None) -> np.ndarray:
-    """(m,) float64 A_ij = scale (I_ij - I'_ij) + shift a_i a_j of listed panel pairs, panel rows[k] the target (outer
-    rule) and columns[k] the source, each by the tier of galerkin_lower (whose lower triangle i >= j holds exactly
-    these pairs; I' the image panels, none without `image`), in batches of CHUNK_VALUES pairs. The entry generator of
+    """(m,) float64 A_ij of galerkin_lower (same scale, image, shift) of listed panel pairs, panel rows[k] the target
+    (outer rule) and columns[k] the source, each by the tier of galerkin_lower (whose lower triangle i >= j holds
+    exactly these pairs), in batches of CHUNK_VALUES pairs. The entry generator of
     fem.bem_hmatrix (near blocks and the ACA rows / columns). counts (dict, updated): listed pairs per tier."""
     rows = np.asarray(rows, dtype=np.int64).reshape(-1)
     columns = np.asarray(columns, dtype=np.int64).reshape(-1)
     if rows.size != columns.size:
         raise ValueError(f'galerkin_entries: {rows.size} rows but {columns.size} columns')
-    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions
-                              or image.axisymmetric != panels.axisymmetric):
-        raise ValueError('image panels must mirror the panels one to one')
+    images = signed_images(panels, image)
     counts = {} if counts is None else counts
     out = np.empty(rows.size)
     for low in range(0, rows.size, CHUNK_VALUES):
         part = slice(low, min(rows.size, low + CHUNK_VALUES))
         pick_rows, pick_columns = rows[part], columns[part]
         values = _listed_integrals(panels, panels, pick_rows, pick_columns, True, counts)
-        if image is not None:
-            values -= _listed_integrals(panels, image, pick_rows, pick_columns, False, counts)
+        for mirrored, sign in images:
+            values += sign * _listed_integrals(panels, mirrored, pick_rows, pick_columns, False, counts)
         values *= float(scale)
         if shift:
             values += float(shift) * panels.measure[pick_rows] * panels.measure[pick_columns]
@@ -1004,8 +1034,8 @@ def _listed_point_values(panels, points, rows, columns) -> tuple:
 
 
 def point_entries(panels, points, rows, columns, *, image=None, shift=0.0) -> tuple:
-    """(P (m,), F (m, d)) of listed (point rows[k], panel columns[k]) pairs, P = I_j - I'_j + shift a_j and
-    F = F_j - F'_j at points (p, d) off the panels (I', F' of the image panels, none without `image`), by the tiers of
+    """(P (m,), F (m, d)) of listed (point rows[k], panel columns[k]) pairs, P = I_j + sum_s sign_s I^s_j + shift a_j
+    and F = F_j + sum_s sign_s F^s_j at points (p, d) off the panels (signed_images of `image`), by the tiers of
     point_sums (so sum_j P density_j = point_sums' potential + shift sum_j a_j density_j), in batches of CHUNK_VALUES
     pairs. The entry generator of fem.bem_hmatrix.point_sums_hmatrix."""
     points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, panels.dimensions)
@@ -1013,43 +1043,44 @@ def point_entries(panels, points, rows, columns, *, image=None, shift=0.0) -> tu
     columns = np.asarray(columns, dtype=np.int64).reshape(-1)
     if rows.size != columns.size:
         raise ValueError(f'point_entries: {rows.size} rows but {columns.size} columns')
-    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions
-                              or image.axisymmetric != panels.axisymmetric):
-        raise ValueError('image panels must mirror the panels one to one')
+    images = signed_images(panels, image)
     potential = np.empty(rows.size)
     field = np.empty((rows.size, panels.dimensions))
     for low in range(0, rows.size, CHUNK_VALUES):
         part = slice(low, min(rows.size, low + CHUNK_VALUES))
         pick_rows, pick_columns = rows[part], columns[part]
         potential[part], field[part] = _listed_point_values(panels, points, pick_rows, pick_columns)
-        if image is not None:
-            values, gradient = _listed_point_values(image, points, pick_rows, pick_columns)
-            potential[part] -= values
-            field[part] -= gradient
+        for mirrored, sign in images:
+            values, gradient = _listed_point_values(mirrored, points, pick_rows, pick_columns)
+            potential[part] += sign * values
+            field[part] += sign * gradient
         if shift:
             potential[part] += float(shift) * panels.measure[pick_columns]
     return potential, field
 
 
 def point_sums(panels, density, points, image=None) -> tuple:
-    """(sum_j density_j (I_j - I'_j) (p,), sum_j density_j (F_j - F'_j) (p, d)) at points (p, d) off the panels (I',
-    F' of the image panels; none without `image`)."""
+    """(sum_j density_j (I_j + sum_s sign_s I^s_j) (p,), the same of F_j (p, d)) at points (p, d) off the panels (I^s,
+    F^s of the signed_images of `image`)."""
     points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, panels.dimensions)
     density = np.asarray(density, dtype=np.float64).reshape(-1)
+    images = signed_images(panels, image)
     potential = np.zeros(points.shape[0])
     field = np.zeros(points.shape)
     rows_per_chunk = max(1, CHUNK_VALUES // max(panels.count, 1))
     for low in range(0, points.shape[0], rows_per_chunk):
         part = slice(low, min(points.shape[0], low + rows_per_chunk))
         _point_block(panels, density, points[part], potential[part], field[part])
-        if image is not None:
-            _point_block(image, -density, points[part], potential[part], field[part])
+        for mirrored, sign in images:
+            _point_block(mirrored, sign * density, points[part], potential[part], field[part])
     return potential, field
 
 
-def log_capacity_radius(panels) -> float:
-    """A length R0 > the logarithmic capacity of the panels' union (2 x the diagonal of their bounding box): the 2D
-    kernel ln(R0 / r) is positive definite on any charge then (capacity <= diameter / 2)."""
-    corners = panels.corners.reshape(-1, panels.dimensions)
+def log_capacity_radius(panels, images=()) -> float:
+    """A length R0 > the logarithmic capacity of the union of the panels and their images (signed_images pairs) (2 x the
+    diagonal of their bounding box): the 2D kernel ln(R0 / r) is positive definite on any charge then (capacity <=
+    diameter / 2)."""
+    corners = np.concatenate([part.corners for part in (panels, *(mirrored for mirrored, _ in images))])
+    corners = corners.reshape(-1, panels.dimensions)
     return 2.0 * float(np.linalg.norm(corners.max(axis=0) - corners.min(axis=0)))
 

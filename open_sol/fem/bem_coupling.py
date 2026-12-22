@@ -61,6 +61,12 @@ magnetic_fields_ac_3d as a border of its edge-element operator (physics.magnetic
 # radian is that of all space beyond Gamma. A trace corner on the axis (u = 0) has a zero row and column. Planes z =
 # const by images: sign -1 where u = 0 (B along the plane, opposite image currents), +1 where t = 0 (B normal to it,
 # equal image currents). The FEM side must be per radian in the same curl form (its natural condition is t = 0).
+# Bounded region (ExteriorSurface.bounded; fem.bem_regions: a dielectric body, an enclosed pocket): the same block with
+# the panel normals pointing INTO the region (as they point into the exterior above) is the region's own Dirichlet-to-
+# Neumann map: with m = -(outward normal), t = du/dm and K_m = -K, Green's identity inside reads V t = (K_m - 1/2) u and
+# t = (1/2 - K_m') t - W u, the exterior's equations. Constants are then in its kernel in 3D and on rings too (K_m 1 =
+# 1/2, so B 1 = 0; projected, unless a grounded plane bounds the region), and in planar 2D the gauge's zero net flux is
+# an identity rather than a choice (V shifted alike; no equilibrium charge or far level).
 # Incident potential (an applied uniform field: u_inc = offset - E0 . x, harmonic everywhere, not decaying): the
 # exterior carries the scattered u - u_inc, so -t = S (u - u_inc) - t_inc and the weak form gains the load
 # c_e (S u_inc + <t_inc, v>) on the right (FEMDiffusionSystemCommon.exterior_incident_load: D u_inc of the interpolated
@@ -95,7 +101,8 @@ class ExteriorSurface:
     into the trace numbering 0 .. n_dofs - 1, full_ids (n_dofs,) ascending int64 full-mesh dof ids of the trace dofs;
     images: (LaplacePanels, corner_dofs, sign) of the plane reflections (own panel order); faces: the Gamma faces;
     planes: ((face, sign), ...) of the imaged window faces; vector_potential: ring panels whose trace is A_phi (module
-    header), not a scalar potential."""
+    header), not a scalar potential; bounded: the normals point into a bounded region (module header), not into the
+    unbounded exterior."""
     panels: LaplacePanels
     corner_dofs: np.ndarray
     full_ids: np.ndarray
@@ -103,6 +110,7 @@ class ExteriorSurface:
     faces: tuple
     planes: tuple
     vector_potential: bool = False
+    bounded: bool = False
 
     @property
     def n_dofs(self) -> int:
@@ -329,8 +337,18 @@ def steklov_unit(surface, counts=None) -> np.ndarray:
     return _steklov(surface, counts)[0]
 
 
-def _steklov(surface, counts=None) -> tuple:
-    """(D of steklov_unit, equilibrium e, robin rho) of an ExteriorSurface; (D, None, nan) when it is not neutral."""
+def steklov_fluxes(surface, counts=None) -> tuple:
+    """(D, T, e) of an ExteriorSurface: D of steklov_unit, T (n_p, n_dofs) with -du/dn = T u per panel (the normal field
+    leaving the panels into the region their normals point into; T = V~^-1 B, D = W + B^T T) and the equilibrium e of
+    the planar 2D gauge (its far level is e . u; None otherwise and for a bounded region)."""
+    fluxes = []
+    unit, equilibrium, _ = _steklov(surface, counts, fluxes)
+    return unit, fluxes[0], equilibrium
+
+
+def _steklov(surface, counts=None, fluxes=None) -> tuple:
+    """(D of steklov_unit, equilibrium e, robin rho) of an ExteriorSurface; (D, None, nan) when it is not neutral or
+    bounded. fluxes (a list): T of steklov_fluxes is appended."""
     from scipy.linalg import LinAlgError, cho_factor, solve_triangular
     counts = {} if counts is None else counts
     own = surface.panels
@@ -387,13 +405,26 @@ def _steklov(surface, counts=None) -> tuple:
         projected = reduced.T @ weights
         capacity = float(weights @ weights)   # a^T V~^-1 a
         hypersingular -= np.outer(projected, projected) / capacity
-        equilibrium = projected / projected.sum()   # sum = capacity up to rounding (B 1 = a): 1^T e = 1 exactly
-        robin = 1.0 / capacity - shift
+        if not surface.bounded:   # bounded: B 1 = 0, no far level
+            equilibrium = projected / projected.sum()   # sum = capacity up to rounding (B 1 = a): 1^T e = 1 exactly
+            robin = 1.0 / capacity - shift
+    constant_kernel = neutral or (surface.bounded and all(sign > 0.0 for _, _, sign in surface.images))
+    if fluxes is not None:
+        transfer = solve_triangular(factor, reduced, lower=False, overwrite_b=True, check_finite=False)   # V~^-1 B
+        if neutral:
+            transfer -= np.outer(solve_triangular(factor, weights, lower=False, check_finite=False),
+                                 projected / capacity)
+        if constant_kernel:   # T P of the projection below: constants carry no flux
+            transfer -= transfer.mean(axis=1)[:, None]
+        if not np.all(np.isfinite(transfer)):
+            raise ValueError('the boundary-element flux map has non-finite entries')
+        fluxes.append(transfer)
+        del transfer
     del factor, reduced, operator
     hypersingular += hypersingular.T.copy()
     hypersingular *= 0.5 / RING_ANGLE if ring else 0.5   # rings: per radian (the FEM's x r integrals)
     counts.update({f'w_{tier}': count for tier, count in curl_counts.items()})
-    if neutral:   # constants in the kernel: P D P with P = I - 1 1^T / n
+    if constant_kernel:   # constants in the kernel: P D P with P = I - 1 1^T / n
         hypersingular -= hypersingular.mean(axis=0)[None, :]
         hypersingular -= hypersingular.mean(axis=1)[:, None]
     if not np.all(np.isfinite(hypersingular)):
@@ -564,4 +595,4 @@ def factor_fill_bytes(n_dofs) -> int:
 __all__ = ('MAX_BOUNDARY_DOFS', 'RING_ANGLE', 'ExteriorBlock', 'ExteriorSurface', 'checked_coefficient',
            'edge_flux_matrix', 'exterior_block', 'exterior_bytes', 'exterior_flops', 'exterior_pair_bytes',
            'exterior_ring_functions', 'exterior_surface', 'factor_fill_bytes', 'image_sets', 'incident_plane_problems',
-           'on_axis', 'steklov_unit')
+           'on_axis', 'steklov_fluxes', 'steklov_unit')

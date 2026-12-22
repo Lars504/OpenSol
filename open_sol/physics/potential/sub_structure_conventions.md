@@ -575,11 +575,25 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   (sections above); heat: `coupling/selftests_acdc_heat.py`.
 
 ## electrostatics_bem (`definition_bem.py`, `solver_bem.py`; kernels `fem/bem_laplace.py`)
-- Capacitance extraction of conductors in ONE unbounded homogeneous dielectric (eps_r setting): the conductor
-  features' domain objects are the conductors, every face (edge) between a conductor element and a non-conductor
-  element is a panel; the rest of the mesh is display only (fields sampled there). No materials, no multi-dielectric,
-  no model mirror planes (validation refuses them: draw the whole structure); a conductor face on the window boundary
-  (open surface) and two touching conductors are refused at finalize.
+- Capacitance extraction of conductors in an unbounded dielectric (eps_r setting): the conductor features' domain
+  objects are the conductors, every face (edge) between a conductor element and a non-conductor element is a panel; the
+  rest of the mesh is display only (fields sampled there). A conductor face on the window boundary (open surface, but
+  in a symmetry plane or on the axis) and two touching conductors are refused at finalize.
+- Setting `dielectrics`: 'homogeneous' (default) never reads materials (validation warns of an unread eps_dc);
+  'materials' solves the bodies of the materials' eps_dc in it (`_dielectric_skeleton`, fem/bem_regions.py). Then:
+  dense only ('aca' refused, 'auto' = dense); one isotropic eps_dc per body, at most MAX_REGIONS bodies; background
+  eps_r = the window parts of equal eps_dc that reach the outer mesh edge (a body of another eps_dc cut there is refused
+  through core.model_check); a body may end on a mirror / ground plane, never cross the ground plane; conductor
+  materials are not read; conductors may not even share a mesh point. `density` is the EQUIVALENT charge in the
+  background (field sums only), `free_density` the free one: charges, sigma_s and C never come from `density`.
+  materials_changed marks the panels stale: regions and matrices are rebuilt before the next solve.
+- Mirror planes (features `symmetry` / `antisymmetry`, core.mirror.MIRROR_FEATURES) are image panels like the ground
+  plane, one plane per axis (ground plane included; two would need infinitely many images), axisymmetric: z planes only.
+  A conductor touching a symmetry plane continues in its image (its faces in the plane are no panels); one touching an
+  antisymmetry plane is a short (refused). `solver.capacitance` and the solve are of the DRAWN part; results are of the
+  unfolded conductors: charges, charge targets and rows of `capacitance_matrix()` x the conductor's mirror factor
+  (terminal_network.mirror_rows, 2 per touched plane), energy x window_mirror_factor. The ground plane is no mirror
+  plane: no factor. An untouched conductor's image is another conductor (even: at the same voltage) and is not added.
 - Galerkin single layer, P0 charge per flat panel (3D: `fem/surface_triangles.surface_triangles` splits the (curved)
   faces 4^panel_refinement; 2D: 2^panel_refinement chords of the P2 edge). The matrix is assembled as the LOWER triangle
   only and Cholesky-factored in place (`cho_factor(matrix.T, lower=False, overwrite_a=True)` reads it as the upper
@@ -596,13 +610,14 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Y = A^-1 B (n x conductors) is kept: changing a conductor's voltage / charge (or drive values in a sweep) needs no
   reassembly; drives go through `terminal_network.solve_units` on the Maxwell matrix (`conductor_solution`).
 - Planar 2D gauge: the kernel is -ln(r / R0) / (2 pi eps) with R0 = 2 x the conductors' bounding-box diagonal
-  (positive definite); without a ground plane the total charge is held at 0 by the neutral projection C = C0 -
-  (C0 1)(1^T C0) / (1^T C0 1), and the potential at infinity c = 1^T C0 v / 1^T C0 1 is a free level, so >= 2
-  conductors and a voltage-driven one are required. A single isolated planar conductor is refused (no finite C).
+  (positive definite); without a ground / antisymmetry plane (`neutral`) the total charge is held at 0 by the neutral
+  projection C = C0 - (C0 1)(1^T C0) / (1^T C0 1), and the potential at infinity c = 1^T C0 v / 1^T C0 1 is a free
+  level, so >= 2 conductors and a voltage-driven one are required. A single isolated planar conductor is refused (no
+  finite C).
 - geometry 'axisymmetric' (2D only, `geometry_param`): ring panels (fem.bem_laplace), 3D scaling and units (C, F),
   no gauge / neutral projection (an isolated conductor has a finite C). Outer edges on the axis (both nodes at r ~ 0,
-  `_axis_edges`) are no panels: a body drawn against the axis is closed by it. Mirror planes stay refused like
-  planar / 3D; the ground plane is z = ground_position. Not in core.mirror.AXIS_UNFOLD_TYPES (no display unfold).
+  `_axis_edges`) are no panels: a body drawn against the axis is closed by it. The ground plane is
+  z = ground_position. Not in core.mirror.AXIS_UNFOLD_TYPES (no display unfold).
   Estimators price an elliptic K / E evaluation as a share of a te.BesselFunctions argument
   (`model.definition_bem_exterior.elliptic_parts`, also every axisymmetric bem_exterior's) and count RING_RULE_POINTS
   evaluations per pair.
