@@ -2041,6 +2041,7 @@ def _selftest_cases():
     from .selftests_forces import FORCE_SELFTEST_CASES
     from .selftests_mirror import MIRROR_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_SELFTEST_CASES
+    from .selftests_outer_contact_layers import OUTER_CONTACT_LAYER_SELFTEST_CASES
     from .selftests_shells import CURRENT_SHELL_SELFTEST_CASES
     from .selftests_terminal_network import TERMINAL_NETWORK_SELFTEST_CASES
     from .selftests_terminals import TERMINAL_SELFTEST_CASES
@@ -2049,7 +2050,8 @@ def _selftest_cases():
             + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES
             + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES
             + CURRENT_SHELL_SELFTEST_CASES + FIELD_LAW_SELFTEST_CASES + BEM_EXTERIOR_SELFTEST_CASES
-            + BOUNDARY_CURRENT_DC_SELFTEST_CASES + ELECTRODE_REACTION_SELFTEST_CASES)
+            + BOUNDARY_CURRENT_DC_SELFTEST_CASES + ELECTRODE_REACTION_SELFTEST_CASES
+            + OUTER_CONTACT_LAYER_SELFTEST_CASES)
 
 
 def register(registry):

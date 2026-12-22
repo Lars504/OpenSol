@@ -5,8 +5,10 @@ split_nedelec_interface does the same for the Nedelec edge (and degree-2 face) d
 jump of the tangential trace: magnetic thin sheets); split_dof_map / split_dof_map_3d put the copies into a Lagrange
 (3D also Nedelec) map; interface_coupling_matrix assembles the jump term int h (u0 - u1)
 (v0 - v1) dS (facet_trace_weights: its row sums, for layer fluxes and mean jumps; interface_trace_mass: its per-facet
-blocks, for film fluxes); interface_facets finds the facets between a member region and the rest; the edge trace
-helpers are shared with the magnetic thin layers. Host numpy, scipy inside functions."""
+blocks, for film fluxes); electrode sides (split_interface electrode_facets, ElectrodeSides) put a film between one
+solved element and an electrode on an outer face or an unsolved held body; interface_facets finds the facets between a
+member region and the rest; the edge trace helpers are shared with the magnetic thin layers. Host numpy, scipy inside
+functions."""
 # Conventions:
 # - Entities: the Lagrange numbering of fem.dofs / fem.dofs3d (P1 node, P2 node or n_points + edge). A copy of entity e
 #   is entity n_entities + i (InterfaceSplit.origin[i] = e): a full-mesh map with copies keeps global id == full index,
@@ -30,6 +32,20 @@ helpers are shared with the magnetic thin layers. Host numpy, scipy inside funct
 #   n_entities, origin and the copies count DOFS (fem.dofs3d Nedelec numbering, copies after it) and incidence_slots
 #   are element-local dof slots (degree 2: edge k -> 2 k, 2 k + 1, face f -> 12 + 2 f + s). A copy keeps its
 #   original's orientation (ascending nodes: no signs), so a side's traces are the element's own functions.
+# - Electrode sides (split_interface electrode_facets / electrode_groups; ElectrodeSides): a film on a facet with ONE
+#   element of the split set, an electrode (held or tied: one potential) on its other side. The elements keep the dofs
+#   they have (originals, or the copies of interior films); the electrode gets copies of its own, one per (entity,
+#   electrode group), used by no element and numbered after the interior copies: the electrode sits on them, so its
+#   Dirichlet values, ties and reactions work as on any dofs and the jump term is the Robin condition h (V_e - V). The
+#   maps are ElectrodeDofMap / ElectrodeDofMap3D: edge_dofs / face_dofs of a film facet give the electrode's copies, of
+#   any other facet the element sides only. Shared entities of the film's rim (no short circuit through a film end that
+#   the model does not contain):
+#   * two electrodes meeting at a corner have separate copies, each held by its own;
+#   * a facet without film beside a solved element holds the element side of its nodes (the neighbouring electrode's
+#     value there, or the same electrode's where its film ends: jump 0 at that rim, conforming, as an interior rim);
+#   * a facet without film and without a solved element beside it (the electrode over an insulator) holds none of the
+#     film's entities: it touches the solved region at the film's end only.
+#   A map without electrode sides is a plain DofMap / DofMap3D.
 # - Jump term: per facet K_f = int h phi_i phi_j dS over its two traces (side 0 / 1 = the edge_elements /
 #   face_elements columns), block [[K, -K], [-K, K]]: zero row sums (anchors nothing), symmetric (complex symmetric for
 #   complex h), a pattern fixed by the facets and the map whatever h (explicit zeros kept, also where a shared end dof
@@ -39,11 +55,30 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from .assembly import _to_csr, append_blocks
-from .dofs import _compress
-from .dofs3d import (_face_edges, element_entities as _element_entities_3d, face_entities as _face_entities_3d,
-                     member_side)
+from .dofs import DofMap, _compress
+from .dofs3d import (DofMap3D, _face_edges, element_entities as _element_entities_3d,
+                     face_entities as _face_entities_3d, member_side)
 from .elements import edge_geometry
+from .mesh import one_sided, side_members
 from .quadrature import gauss_line
+
+
+@dataclass(frozen=True, eq=False)
+class ElectrodeSides:
+    """The electrode sides of a split (module header): film facets with one element of the split set, each with the copy
+    dofs its electrode sits on."""
+    facets: np.ndarray    # int64 (k,) sorted
+    elements: np.ndarray  # int64 (k,) the split set's element beside each facet
+    copies: np.ndarray    # int64 (k, n_trace) copy index (InterfaceSplit.origin) of each trace entity, trace order
+    first: int            # index of the first electrode copy: the copies below it are sides of interior facets
+    solved: np.ndarray    # bool (n_elements,) the split set
+    entities: np.ndarray  # int64 sorted entities of the facets
+
+    def find(self, facets) -> tuple:
+        """(bool per facet: it has an electrode side, its position in `facets` of this record)."""
+        facets = np.asarray(facets, dtype=np.int64)
+        position = np.minimum(np.searchsorted(self.facets, facets), self.facets.size - 1)
+        return self.facets[position] == facets, position
 
 
 @dataclass(frozen=True, eq=False)
@@ -51,7 +86,7 @@ class InterfaceSplit:
     """Copies of the Lagrange entities (family 'nedelec': of the Nedelec dofs) along interior interface facets (module
     header): incidence (element, local slot) i uses copy incidence_copies[i], i.e. entity n_entities +
     incidence_copies[i]; origin[j] is the entity copy j stands for."""
-    facets: np.ndarray               # int64 sorted interface facets (2D mesh edges, 3D mesh faces)
+    facets: np.ndarray               # int64 sorted interface facets (2D mesh edges, 3D faces), electrode sides included
     elements: np.ndarray             # bool (n_elements,) the split set the sides were grouped on
     order: int                       # Lagrange order 1 / 2 (Nedelec degree 1 / 2)
     n_entities: int                  # entities of the unsplit numbering (n_points (+ n_edges for P2); Nedelec dofs)
@@ -60,6 +95,7 @@ class InterfaceSplit:
     incidence_copies: np.ndarray     # int64 (c,) copy index j
     origin: np.ndarray               # int64 (n_copies,) the original entity of each copy
     family: str = 'lagrange'         # 'nedelec': entities are the dofs of the unsplit map (module header)
+    electrode_sides: ElectrodeSides | None = None   # their copies follow the interior ones; None without any
 
     @property
     def n_copies(self) -> int:
@@ -69,6 +105,11 @@ class InterfaceSplit:
     def n_dofs(self) -> int:
         """Full-mesh dofs with the copies (n_entities + n_copies)."""
         return self.n_entities + self.n_copies
+
+    @property
+    def interior_origin(self) -> np.ndarray:
+        """origin of the copies on interior facets (without the electrode sides)."""
+        return self.origin if self.electrode_sides is None else self.origin[:self.electrode_sides.first]
 
 
 # ---- mesh tables (2D triangles / 3D tetrahedra) ----
@@ -202,18 +243,30 @@ def _group_sides(n_entities, is_interface, member_ids, local, link_facets, link_
             group_entity[copy_groups])
 
 
-def split_interface(mesh, order, facets, elements=None, *, junctions=True, label='interface layer'):
+def split_interface(mesh, order, facets, elements=None, *, junctions=True, label='interface layer',
+                    electrode_facets=(), electrode_groups=None):
     """InterfaceSplit of the Lagrange P1 / P2 entities along interior `facets` (2D mesh edges, 3D mesh faces), sides
     grouped on `elements` (bool per element; None = all; module header); None without facets. ValueError for a facet
     without a set element on both sides (one-sided surfaces are Robin / impedance terms) and, with junctions=False, for
-    an entity with more than two sides."""
+    an entity with more than two sides. electrode_facets: facets with exactly one set element (else ValueError), an
+    electrode on their other side; electrode_groups (int >= 0 per facet; None: one electrode) names it: an entity gets
+    one electrode copy per group (ElectrodeSides)."""
     if order not in (1, 2):
         raise ValueError(f'{label}: interface dofs split Lagrange P1 / P2 maps, got order {order!r}')
+    electrode_facets = np.asarray(electrode_facets, dtype=np.int64).reshape(-1)
+    n_entities = mesh.n_points + (mesh.n_edges if order == 2 else 0)
     checked = _checked_facets(mesh, facets, elements, label)
     if checked is None:
-        return None
+        if not electrode_facets.size:
+            return None
+        member = np.ones(mesh.n_elements, dtype=bool) if elements is None else np.array(elements, dtype=bool)
+        if member.shape != (mesh.n_elements,):
+            raise ValueError(f'{label}: split element mask of shape {member.shape}, expected ({mesh.n_elements},)')
+        empty = np.zeros(0, dtype=np.int64)
+        return _with_electrode_sides(mesh, InterfaceSplit(
+            facets=empty, elements=member, order=int(order), n_entities=int(n_entities), incidence_elements=empty,
+            incidence_slots=empty, incidence_copies=empty, origin=empty), electrode_facets, electrode_groups, label)
     facets, member, facet_elements = checked
-    n_entities = mesh.n_points + (mesh.n_edges if order == 2 else 0)
     is_interface = np.zeros(n_entities, dtype=bool)
     is_interface[_facet_entities(mesh, order, facets).ravel()] = True
     member_ids = np.flatnonzero(member).astype(np.int64)
@@ -227,9 +280,39 @@ def split_interface(mesh, order, facets, elements=None, *, junctions=True, label
     elements_used, slots, copies, origin = _group_sides(
         n_entities, is_interface, member_ids, _element_entities(mesh, order, member_ids), candidates,
         _facet_entities(mesh, order, candidates), facet_elements, junctions, label, where)
-    return InterfaceSplit(facets=facets, elements=member.copy(), order=int(order), n_entities=int(n_entities),
-                          incidence_elements=elements_used, incidence_slots=slots, incidence_copies=copies,
-                          origin=origin)
+    split = InterfaceSplit(facets=facets, elements=member.copy(), order=int(order), n_entities=int(n_entities),
+                           incidence_elements=elements_used, incidence_slots=slots, incidence_copies=copies,
+                           origin=origin)
+    if not electrode_facets.size:
+        return split
+    return _with_electrode_sides(mesh, split, electrode_facets, electrode_groups, label)
+
+
+def _with_electrode_sides(mesh, split, facets, groups, label):
+    """`split` with the electrode sides of `facets` (split_interface electrode_facets / electrode_groups)."""
+    groups = (np.zeros(facets.size, dtype=np.int64) if groups is None
+              else np.asarray(groups, dtype=np.int64).reshape(-1))
+    if groups.shape != facets.shape or (groups < 0).any():
+        raise ValueError(f'{label}: the electrode sides need one group >= 0 per facet')
+    ranked = np.argsort(facets, kind='stable')
+    facets, groups = facets[ranked], groups[ranked]
+    if (np.diff(facets) == 0).any():
+        raise ValueError(f'{label}: an electrode facet is listed twice (one film per facet)')
+    facet_elements = _facet_elements(mesh)
+    if facets[0] < 0 or facets[-1] >= len(facet_elements):
+        raise ValueError(f'{label}: an electrode facet index lies outside 0 .. {len(facet_elements) - 1}')
+    pairs = facet_elements[facets].astype(np.int64)
+    first, second = side_members(pairs, split.elements)
+    if (first == second).any():
+        raise ValueError(f'{label}: {int((first == second).sum())} electrode facet(s) do not have exactly one element '
+                         'of the split set beside them: an electrode side closes a film whose other side is solved')
+    entities = _facet_entities(mesh, split.order, facets)
+    keys, copies = np.unique(groups[:, None] * split.n_entities + entities, return_inverse=True)
+    sides = ElectrodeSides(facets=facets, elements=np.where(first, pairs[:, 0], pairs[:, 1]),
+                           copies=split.n_copies + np.asarray(copies, dtype=np.int64).reshape(entities.shape),
+                           first=split.n_copies, solved=split.elements, entities=np.unique(entities))
+    return replace(split, facets=np.union1d(split.facets, facets),
+                   origin=np.concatenate([split.origin, keys % split.n_entities]), electrode_sides=sides)
 
 
 def split_nedelec_interface(mesh, order, faces, elements=None, *, junctions=False, label='interface layer'):
@@ -283,10 +366,100 @@ def split_nedelec_interface(mesh, order, faces, elements=None, *, junctions=Fals
         family='nedelec')
 
 
+# ---- maps with electrode sides ----
+def _plain_facets(sides, mesh, facets) -> tuple:
+    """(copy indices of the electrode sides on `facets`, the other facets with a solved element beside them, the other
+    facets without one) of an edge_dofs / face_dofs query (module header "Electrode sides")."""
+    facets = np.asarray(facets, dtype=np.int64).reshape(-1)
+    on_film, position = sides.find(facets)
+    plain = facets[~on_film]
+    first, second = side_members(_facet_elements(mesh)[plain], sides.solved)
+    beside = first | second
+    return np.unique(sides.copies[position[on_film]]), plain[beside], plain[~beside]
+
+
+@dataclass(frozen=True, eq=False)
+class ElectrodeDofMap(DofMap):
+    """Triangle Lagrange DofMap of a split with electrode sides (split_dof_map; module header): their copies are dofs of
+    no element, present where the map holds the element beside the film."""
+    electrode_sides: ElectrodeSides | None = None
+
+    def edge_dofs(self, edges) -> np.ndarray:
+        """DofMap.edge_dofs of the element sides (never an electrode copy), except film edges with an electrode side:
+        the copies its electrode sits on; an edge beside no solved element leaves the film's entities out."""
+        copies, beside, bare = _plain_facets(self.electrode_sides, self.mesh, edges)
+        parts = [super().edge_dofs(beside)]
+        if bare.size:
+            loose = super().edge_dofs(bare)
+            parts.append(loose[~np.isin(self.entity_ids()[loose], self.electrode_sides.entities)])
+        ids = self.entity_count + copies
+        found = np.minimum(np.searchsorted(self.global_ids, ids), max(self.n_dofs - 1, 0))
+        parts.append(found[self.global_ids[found] == ids])
+        return np.unique(np.concatenate(parts))
+
+    def _dofs_of(self, ids) -> np.ndarray:
+        found = super()._dofs_of(ids)
+        return found[self.global_ids[found] < self.entity_count + self.electrode_sides.first]
+
+
+@dataclass(frozen=True, eq=False)
+class ElectrodeDofMap3D(DofMap3D):
+    """Full-mesh tetrahedron Lagrange DofMap3D of a split with electrode sides (split_dof_map_3d; module header): their
+    copies are the last dofs, used by no element."""
+    electrode_sides: ElectrodeSides | None = None
+
+    def face_dofs(self, faces) -> np.ndarray:
+        """DofMap3D.face_dofs of the element sides (never an electrode copy), except film faces with an electrode side:
+        the copies its electrode sits on; a face beside no solved element leaves the film's entities out."""
+        sides = self.electrode_sides
+        copies, beside, bare = _plain_facets(sides, self.mesh, faces)
+        first_copy = self.entity_count + sides.first
+        ids, loose = super().face_dofs(beside), super().face_dofs(bare)
+        loose = loose[~np.isin(self.entity_ids()[loose], sides.entities)]
+        return np.unique(np.concatenate([ids[ids < first_copy], loose, self.entity_count + copies]))
+
+
+def electrode_side_dofs(dofs, facets) -> np.ndarray:
+    """(k, n) dofs of the electrode sides of film facets in trace order (as facet_trace_dofs gives the element's).
+    ValueError for a facet without an electrode side or whose solved element is not in the map."""
+    sides = getattr(dofs, 'electrode_sides', None)
+    if sides is None:
+        raise ValueError('electrode_side_dofs: the map has no electrode sides')
+    hit, position = sides.find(facets)
+    if not hit.all():
+        raise ValueError(f'electrode_side_dofs: {int((~hit).sum())} facet(s) have no electrode side')
+    ids = dofs.entity_count + sides.copies[position]
+    if _three_d(dofs.mesh):
+        return ids
+    found = np.minimum(np.searchsorted(dofs.global_ids, ids), max(dofs.n_dofs - 1, 0))
+    if not np.array_equal(dofs.global_ids[found], ids):
+        raise ValueError('electrode_side_dofs: the element beside a film facet is not in the map')
+    return found
+
+
+def held_region_dofs(dofs, mask) -> np.ndarray:
+    """Sorted dofs a held element region (bool per element) holds on a map with electrode sides: those of its solved
+    elements' own sides, and of its unsolved elements what their outline facets hold (edge_dofs / face_dofs: the
+    electrode copies where a film lies on them), never the element side of a film through the region's inside."""
+    sides, mesh = dofs.electrode_sides, dofs.mesh
+    mask = np.asarray(mask, dtype=bool)
+    own, dead = mask & sides.solved, mask & ~sides.solved
+    if _three_d(mesh):
+        own_dofs, outline_dofs = np.unique(dofs.element_dofs[own]), dofs.face_dofs
+    else:
+        positions = dofs.element_position[own]
+        own_dofs, outline_dofs = np.unique(dofs.element_dofs[positions[positions >= 0]]), dofs.edge_dofs
+    if not dead.any():
+        return own_dofs
+    outline = np.flatnonzero(one_sided(_facet_elements(mesh), dead))
+    return held_side_dofs(dofs, np.union1d(own_dofs, outline_dofs(outline)), own_dofs)
+
+
 def split_dof_map(dofs, split):
     """Triangle Lagrange DofMap with the copies of `split` (None: `dofs` itself): the map's incidences of copied
     entities take their copy (global id n_entities + j), renumbered compressed, so an original no map element uses any
-    more drops out and copies used by no map element are absent; `copy_origin` set (fem.dofs.DofMap)."""
+    more drops out and copies used by no map element are absent; `copy_origin` set (fem.dofs.DofMap). With electrode
+    sides an ElectrodeDofMap: the copies of the facets beside map elements follow."""
     if split is None:
         return dofs
     _check_split(dofs, split)
@@ -294,14 +467,25 @@ def split_dof_map(dofs, split):
     position = dofs.element_position[split.incidence_elements]
     keep = position >= 0
     local[position[keep], split.incidence_slots[keep]] = split.n_entities + split.incidence_copies[keep]
-    return _compress(dofs.mesh, dofs.family, dofs.order, dofs.geometry_order, dofs.elements, local,
-                     copy_origin=split.origin)
+    compressed = _compress(dofs.mesh, dofs.family, dofs.order, dofs.geometry_order, dofs.elements, local,
+                           copy_origin=split.origin)
+    sides = split.electrode_sides
+    if sides is None:
+        return compressed
+    beside = dofs.element_position[sides.elements] >= 0   # their ids lie past every id an element uses
+    global_ids = np.concatenate([compressed.global_ids, split.n_entities + np.unique(sides.copies[beside])])
+    return ElectrodeDofMap(mesh=compressed.mesh, family=compressed.family, order=compressed.order,
+                           geometry_order=compressed.geometry_order, elements=compressed.elements,
+                           element_dofs=compressed.element_dofs, global_ids=global_ids,
+                           element_position=compressed.element_position, copy_origin=split.origin,
+                           electrode_sides=sides)
 
 
 def split_dof_map_3d(dofs, split):
     """Full-mesh tetrahedron Lagrange (split_interface) or Nedelec (split_nedelec_interface) DofMap3D with the copies
     of `split` (None: `dofs` itself): n_dofs = n_entities + n_copies, originals keep their numbers, copy_origin set
-    (fem.dofs3d.DofMap3D), split_elements the split set; the side-1 elements' element_dofs name the copies."""
+    (fem.dofs3d.DofMap3D), split_elements the split set; the side-1 elements' element_dofs name the copies. With
+    electrode sides an ElectrodeDofMap3D."""
     if split is None:
         return dofs
     _check_split(dofs, split)
@@ -309,6 +493,10 @@ def split_dof_map_3d(dofs, split):
         raise ValueError('split_dof_map_3d: the map is not the full-mesh map of the split')
     element_dofs = dofs.element_dofs.copy()
     element_dofs[split.incidence_elements, split.incidence_slots] = split.n_entities + split.incidence_copies
+    if split.electrode_sides is not None:
+        return ElectrodeDofMap3D(mesh=dofs.mesh, family=dofs.family, order=dofs.order, element_dofs=element_dofs,
+                                 n_dofs=split.n_dofs, copy_origin=split.origin, split_elements=split.elements,
+                                 electrode_sides=split.electrode_sides)
     return replace(dofs, element_dofs=element_dofs, n_dofs=split.n_dofs, copy_origin=split.origin,
                    split_elements=split.elements)
 
@@ -456,8 +644,9 @@ def interface_coupling_matrix(dofs, facets, coefficient=1.0, *, elements=None, a
     conductance per area, j omega eps_film / d (dielectric film, complex), their sum, ... as a number, one per mesh
     facet or callable f(points (k, q, d), facets (k,)) (complex allowed: complex CSR). `elements` (bool per element,
     default every map element) are the solved ones: facets with no solved side are skipped, one with a single solved
-    side raises (a film needs two solved sides). Axisymmetric (2D only): x r, per radian. ValueError when a facet keeps
-    one trace on both sides (dofs not split)."""
+    side raises (a film needs two solved sides), except on an electrode side of the map (ElectrodeSides: u0 the
+    electrode's copies, u1 its element, which must be solved). Axisymmetric (2D only): x r, per radian. ValueError when
+    a facet keeps one trace on both sides (dofs not split)."""
     mesh = dofs.mesh
     three_d = _three_d(mesh)
     if dofs.family != 'lagrange' or dofs.order not in (1, 2):
@@ -468,6 +657,16 @@ def interface_coupling_matrix(dofs, facets, coefficient=1.0, *, elements=None, a
     solved = np.ones(mesh.n_elements, dtype=bool) if three_d else dofs.element_position >= 0
     if elements is not None:
         solved = solved & np.asarray(elements, dtype=bool)
+    sides = getattr(dofs, 'electrode_sides', None)
+    electrode = np.zeros(0, dtype=np.int64)
+    if sides is not None:
+        on_electrode, position = sides.find(facets)
+        electrode, beside = facets[on_electrode], sides.elements[position[on_electrode]]
+        if not solved[beside].all():
+            raise ValueError(f'interface layer: the element beside {int((~solved[beside]).sum())} facet(s) under an '
+                             'electrode is outside the solve (no conduction there): a film needs a solved region '
+                             'against the electrode')
+        facets = facets[~on_electrode]
     pairs = _facet_elements(mesh)[facets].astype(np.int64)
     inside = (pairs >= 0) & solved[np.maximum(pairs, 0)]
     count = inside.sum(axis=1)
@@ -477,10 +676,14 @@ def interface_coupling_matrix(dofs, facets, coefficient=1.0, *, elements=None, a
                          'solved regions; a contact on the outline of an unsolved electrode is a Robin condition')
     facets, pairs = facets[count == 2], pairs[count == 2]
     shape = (dofs.n_dofs, dofs.n_dofs)
-    if not facets.size:
+    if not facets.size + electrode.size:
         return _to_csr([], [], [], shape)
     first = facet_trace_dofs(dofs, facets, pairs[:, 0])
     second = facet_trace_dofs(dofs, facets, pairs[:, 1])
+    if electrode.size:
+        first = np.concatenate([first, electrode_side_dofs(dofs, electrode)])
+        second = np.concatenate([second, facet_trace_dofs(dofs, electrode, beside)])
+        facets = np.concatenate([facets, electrode])
     if (first == second).all(axis=1).any():
         raise ValueError('interface layer: a facet keeps one dof per trace point on both sides (its dofs were not split: '
                          'split_interface on these facets first, or a one-element film whose both ends lie inside)')

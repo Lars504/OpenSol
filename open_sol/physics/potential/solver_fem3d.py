@@ -13,6 +13,7 @@ from ...core.fv_diffusion import BCSide
 from ...fem.diffusion import element_means
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
 from ...fem.elements3d import tetrahedron_geometry
+from ...fem.interface_layers import held_region_dofs
 from ...fem.mesh3d import PLANE_TOLERANCE, sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
 from .contact_layers import contact_layer_notes, contact_layer_warnings
@@ -66,7 +67,7 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
 
     def finalize(self) -> None:
         """Assemble (fails early on unanchored regions); warnings on sliver elements and on contact layers that lost
-        selected interior facets, notes on their outer-surface facets."""
+        selected facets, notes on the outer-surface facets of their outlines."""
         self.rebuild_operator()
         label = f"{self.spec.label} '{self.name}'"
         self.finalize_warnings = sliver_warnings(self.domain.mesh) + contact_layer_warnings(self.contact_layers, label)
@@ -205,7 +206,8 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         if region.surfaces is not None:
             dofs.append(full.face_dofs(region.surfaces))
         if region.elements is not None:
-            dofs.append(full.element_dofs_of(region.elements))
+            dofs.append(full.element_dofs_of(region.elements) if getattr(full, 'electrode_sides', None) is None
+                        else held_region_dofs(full, region.elements))
         return dofs
 
     def _electrode_dofs(self, region) -> tuple:
@@ -218,10 +220,10 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
             surface.append(full.face_dofs(region.surfaces))
         parts = list(surface)
         if region.elements is not None:
-            inside = full.element_dofs_of(region.elements)
+            inside, shared = self._tied_region_dofs(region.elements)
             parts.append(inside)
             if not surface:   # the dofs the set shares with the other window elements
-                surface.append(np.intersect1d(inside, full.element_dofs_of(~region.elements & system.window_elements)))
+                surface.append(shared)
         empty = np.zeros(0, dtype=np.int64)
         return (np.unique(np.concatenate(parts)) if parts else empty,
                 np.unique(np.concatenate(surface)) if surface else empty)

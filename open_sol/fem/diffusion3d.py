@@ -249,6 +249,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         if shells:   # a shell over unsolved elements (an insulator's face): its trace dofs join the active dofs
             terms.extend(shells)
             active_dofs[self._shell_dofs()] = True
+        sides = None if self.interface_split is None else self.interface_split.electrode_sides
+        if sides is not None:   # the electrodes' own dofs under films (no element uses them)
+            active_dofs[full.entity_count + sides.copies[active[sides.elements]]] = True
         kept.drop_unused()
         terms.extend(self.extra_terms.values())   # owner terms (magnetic thin sheets): no anchors
         fixed_value, _ = self._fixed_values()
@@ -257,6 +260,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         free = np.flatnonzero(active_dofs & ~held)
         matrix = self._sum.sum(terms)   # pattern_sum: one pattern whatever the coefficients (cuDSS plan reuse)
         reduced, coupling = self._split.split(matrix, free, fixed)   # value gathers while pattern and dofs repeat
+        anchored_dofs[self._film_anchors(full, held, self.periodic)] = True
         anchored_rows = anchored_dofs[free]
         self.reduction = None if self.periodic is None else self.periodic.reduction(free)
         if self.reduction is not None:   # periodic / sector ties: the class roots, P^T K P (kept slot map)
@@ -279,8 +283,13 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         for faces, condition, sequence in self._all_face_conditions():
             if len(faces) and condition.kind == 'dirichlet':
                 constraints.append((sequence, self._dirichlet_dofs(faces), condition.value))
+        split = self.interface_split
         for mask, value, sequence in self.held:
-            ids = full.element_dofs_of(mask)
+            if split is not None and split.electrode_sides is not None:
+                from .interface_layers import held_region_dofs
+                ids = held_region_dofs(full, mask)
+            else:
+                ids = full.element_dofs_of(mask)
             constraints.append((sequence, ids[active_dofs[ids]], value))
         for ids, values, sequence in self.fixed_dofs:
             keep = active_dofs[ids]

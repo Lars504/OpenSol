@@ -923,10 +923,12 @@ def _selftest_cases():
     from .selftests_contact_layers import CONTACT_LAYER_AC_SELFTEST_CASES
     from .selftests_field_law_ac import FIELD_LAW_AC_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_AC_SELFTEST_CASES
+    from .selftests_outer_contact_layers import OUTER_CONTACT_LAYER_AC_SELFTEST_CASES
     from .selftests_shells import CURRENT_SHELL_AC_SELFTEST_CASES
     return (CURRENTS_AC_SELFTEST_CASES + OPEN_BOUNDARY_AC_SELFTEST_CASES + CONTACT_LAYER_AC_SELFTEST_CASES
             + CURRENT_SHELL_AC_SELFTEST_CASES + BOUNDARY_CURRENT_AC_SELFTEST_CASES
-            + FIELD_LAW_AC_SELFTEST_CASES + BREAKDOWN_AC_SELFTEST_CASES)
+            + FIELD_LAW_AC_SELFTEST_CASES + BREAKDOWN_AC_SELFTEST_CASES
+            + OUTER_CONTACT_LAYER_AC_SELFTEST_CASES)
 
 
 def register(registry):

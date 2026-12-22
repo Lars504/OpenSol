@@ -386,32 +386,46 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
 
 ## Contact layers (`contact_layers.py` solver side, `definition_contact_layers.py` feature)
 - contact_layer (film d / sigma_film / eps_film, or contact_resistance R_c) on interior edges / faces of triangles and
-  tetrahedra for all four FEM kinds. It applies at create (after periodic conditions, before every other feature)
-  because it splits the dofs: DC through `system.add_interface_layer` (must precede the first assembly), AC /
-  transient through `ContactLayerHost._split_contact_layers` (split_interface + split_dof_map on the full map, then
-  `interface_coupling_matrix` added to the operator; G in conduction, C in capacitance for transient).
-- Facets are oriented out of the first selected object that holds them (positive film current leaves that object).
-  Facets on the outer surface or with fewer than two solved neighbours carry no film (`ContactLayer.dropped`): the
-  solvers' finalize reports the outer-surface count as a finalize_note (a selected object meeting the window: normal)
-  and the unsolved-neighbour count as a finalize_warning (`contact_layer_notes` / `_warnings`); no facet kept raises
-  (`film_sides`), as does one next to an unsolved held / driven region in DC (`check_dc_contact_layers`: the held
-  side would be split away from the film).
+  tetrahedra, or on an outer face under its electrode (next item), for all four FEM kinds. It applies at create (after
+  periodic conditions, before every other feature) because it splits the dofs: DC through `system.add_interface_layer`
+  (must precede the first assembly), AC / transient through `ContactLayerHost._split_contact_layers` (split_interface +
+  split_dof_map on the full map, then `interface_coupling_matrix` added to the operator; G in conduction, C in
+  capacitance for transient).
+- Film under an electrode (fem "Electrode sides"): the electrode holds or ties its own copies of the facet's dofs,
+  the film couples them to the one solved element, so drives, reactions, circuits and matrices need nothing of their
+  own. `_electrode_numbers` reads the electrode of each facet off the feature list before those features are applied
+  (last one wins, as at apply; a new electrode feature type must join `_BOUNDARY_ELECTRODES`); a declared electrode
+  that then does not hold its copies raises (`_film_anchors`, `ContactLayerHost._check_film_electrodes`). Outer faces
+  take a film only when selected by name; an object outline's part on the window edge never does. An electrode body
+  inside the window counts where its elements are unsolved (electric_currents without sigma_dc).
+- Rim of such a film: a dof shared with a facet without film is the solved element's own, held by that facet's
+  electrode: the jump tapers to 0 over one element under the same electrode, and a neighbouring electrode does not
+  touch the film's copies (no short circuit through the corner). Copies are per electrode.
+- Orientation (positive film current): out of the first selected object that holds the facet; on a named outer face
+  from the electrode into the model (inner = -1 marks the electrode side), so it equals the terminal current.
+  Facets without two solved sides or one and an electrode carry no film (`ContactLayer.dropped`): an outline's part on
+  the outer surface is a finalize_note, unsolved neighbours and named faces without electrode a finalize_warning
+  (`contact_layer_notes` / `_warnings`); no facet kept raises (`film_sides`).
 - DC solved mask (window & diagonal coefficient > 0) is fixed at create: a material change that makes a film side
   insulating later is not re-checked. A swept film parameter rebuilds the session (no sweep reuse).
-- Refused on film entities: voltage outlines, grounds / terminals (AC, transient), periodic ties and the infinite
-  layer (raise at add; validation refuses the shared objects first). Tied DC electrodes (floating / charge / current
-  drives) next to a film hit fem's NotImplementedError for ties on split entities; validation refuses non-voltage
-  terminals sharing objects.
+- Refused on entities of a film between two regions: voltage outlines, grounds / terminals (AC, transient), periodic
+  ties and the infinite layer (raise at add; validation refuses the shared objects first). Tied DC electrodes (floating
+  / charge / current drives) next to a film hit fem's NotImplementedError for ties on split entities; validation
+  refuses non-voltage terminals sharing objects. On an outer face: mirror planes, periodic faces, a Stern layer (the
+  same Robin condition), electrode reactions (their film_resistance), shells and prescribed currents; a face without an
+  electrode.
 - Callable coefficients are wrapped by `checked_coefficient` (every evaluation must be real, finite, >= 0). AC at 0 Hz
   and a transient stationary start need a conducting film (an insulating film leaves a floating island).
-- Heat: the G part of the film loss is put into q_joule half in the inner, half in the outer element of each facet
-  (DC `FEMPotentialMixin._film_heat` over element_integrals' measure; AC / transient `ContactLayerHost._film_heat` over
-  `_film_measure`, the q_joule rule's measures kept per dof-map object) and into the transient loss window, exactly as
-  the shell heat: the q_joule integral stays joule_loss (DC: sum V I). The film mass and the measure share the
-  axisymmetric x r weighting (no ring / mirror factor: those are the scalars' only). A heated element without measure
-  raises (`film_heat_density`), never drops the heat.
+- Heat: the G part of the film loss is put into q_joule half in the inner, half in the outer element of each facet,
+  whole in the one element under an electrode (DC `FEMPotentialMixin._film_heat` over element_integrals' measure; AC /
+  transient `ContactLayerHost._film_heat` over `_film_measure`, the q_joule rule's measures kept per dof-map object)
+  and into the transient loss window, exactly as the shell heat: the q_joule integral stays joule_loss (DC: sum V I).
+  The film mass and the measure share the axisymmetric x r weighting (no ring / mirror factor: those are the scalars'
+  only). A heated element without measure raises (`film_heat_density`), never drops the heat.
 - AC tetrahedra: the admittivity SplitCoefficient whose constant part is an (n, 3) diagonal is accepted by
   `assembly3d.tensor_coefficient_at` (complex included); the film coupling itself is a scalar per facet.
+- Self-tests of films under electrodes: `selftests_outer_contact_layers.py` (series closed forms; not covered: P2 or
+  AC / transient tetrahedra, floating / circuit electrodes, axisymmetric models).
 - Self-tests (`selftests_contact_layers.py`): the series stack (V linear per layer, exact) in electric_currents (P1 / P2
   triangles and P1 builtin Kuhn tetrahedra), electrostatics, electric_currents_ac and electric_currents_transient. The
   transient case switches the stack on from rest with eps / sigma equal in every layer and the film (C = tau G), so

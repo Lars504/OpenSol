@@ -110,6 +110,7 @@ class FEMDiffusionSystemCommon:
         # interface layers (add_interface_layer; fem.interface_layers): [facets, coefficient, version] per layer, the
         # split of their union (None: no layer or no facet) grouped on `interface_elements`
         self.interface_layers = []
+        self._interface_electrodes = []   # per layer the electrode group per facet (-1: interior), None: all interior
         self.interface_split = None
         self.interface_elements = None
         # thin conducting shells (add_shell; fem.surface_stiffness): [facets, coefficient, version] per shell; their
@@ -129,7 +130,7 @@ class FEMDiffusionSystemCommon:
         raise NotImplementedError
 
     # ---- interface layers (thin resistive films, contact resistances) ----
-    def add_interface_layer(self, facets, coefficient, elements=None) -> int:
+    def add_interface_layer(self, facets, coefficient, elements=None, electrodes=None) -> int:
         """Thin layer on interior facets (2D mesh edges, 3D mesh faces) across which the unknown jumps: the flux h (u0
         - u1) crosses it, h [c u / m^2 per unit jump] a film's sigma_film / d (k_film / d for heat), a contact
         conductance per area, or their series / parallel combination (real >= 0: a number, one per mesh facet, or
@@ -137,8 +138,11 @@ class FEMDiffusionSystemCommon:
         the union of every layer (split_interface: sides grouped on `elements`, default the window elements; pass
         the elements that carry the unknown, so a film ending on an insulator splits to its end; one set per
         system). Before the first assembly only: the full numbering grows by the copies, appended (full ids taken
-        before keep their dofs and name the first side; `values` of a copy start at its original's). Returns the
-        handle of set_interface_coefficient."""
+        before keep their dofs and name the first side; `values` of a copy start at its original's). `electrodes`
+        (int per facet, facets then unique; -1 or None: interior): a facet with one of `elements` beside it under the
+        electrode of that number >= 0 (an outer face, an unsolved held body), which then holds or ties the facet's
+        electrode copies (interface_layers.ElectrodeSides: edge_dofs / face_dofs give them) instead of the element's
+        dofs: the Robin condition h (V_electrode - u). Returns the handle of set_interface_coefficient."""
         if self._matrix is not None:
             raise RuntimeError(f'{self.label()}: interface layers are added before the first assembly (they change '
                                'the dof numbering)')
@@ -150,7 +154,15 @@ class FEMDiffusionSystemCommon:
             raise ValueError(f'{self.label()}: every interface layer of a system groups its sides on the same '
                              'elements')
         _check_interface_coefficient(coefficient, self.label)
-        self.interface_layers.append([np.unique(np.asarray(facets, dtype=np.int64)), coefficient, 0])
+        facets, first = np.unique(np.asarray(facets, dtype=np.int64), return_index=True)
+        if electrodes is not None:
+            electrodes = np.asarray(electrodes, dtype=np.int64).reshape(-1)
+            if electrodes.size != facets.size:
+                raise ValueError(f'{self.label()}: {electrodes.size} electrode numbers for {facets.size} distinct '
+                                 'interface facets')
+            electrodes = electrodes[first]
+        self.interface_layers.append([facets, coefficient, 0])
+        self._interface_electrodes.append(electrodes)
         self.interface_elements = mask.copy()
         self._split_interfaces()
         self.operator_dirty = True
@@ -168,8 +180,13 @@ class FEMDiffusionSystemCommon:
         """Split the union of the layers' facets, rebuild the full maps with the copies and extend `values` (a copy
         starts at its original's value); periodic / electrode ties are rebuilt on the new numbering."""
         from .interface_layers import split_interface
-        facets = np.unique(np.concatenate([entry[0] for entry in self.interface_layers]))
-        split = split_interface(self.mesh, self.order, facets, self.interface_elements, label=self.label())
+        groups = np.concatenate([np.full(entry[0].size, -1, dtype=np.int64) if given is None else given
+                                 for entry, given in zip(self.interface_layers, self._interface_electrodes)])
+        facets = np.concatenate([entry[0] for entry in self.interface_layers])
+        covered = groups >= 0
+        split = split_interface(self.mesh, self.order, np.unique(facets[~covered]), self.interface_elements,
+                                label=self.label(), electrode_facets=facets[covered],
+                                electrode_groups=groups[covered])
         n_entities = self.values.size if self.interface_split is None else self.interface_split.n_entities
         self.interface_split = split
         self._apply_split(split)
@@ -179,6 +196,11 @@ class FEMDiffusionSystemCommon:
             values[n_entities:] = values[split.origin]
         self.values = values
         if self._periodic_pairs:
+            if split is not None and split.electrode_sides is not None:   # ties added before the split: a film on them
+                ties = np.concatenate([np.concatenate(pairs[:2]) for pairs in self._periodic_pairs])
+                if np.isin(ties, split.electrode_sides.entities).any():
+                    raise NotImplementedError(f'{self.label()}: an interface layer under an electrode reaches a '
+                                              'periodic / sector boundary (keep the layer off tied boundaries)')
             self._rebuild_periodic()
 
     def _apply_split(self, split) -> None:
@@ -186,12 +208,13 @@ class FEMDiffusionSystemCommon:
         raise NotImplementedError
 
     def _rebuild_periodic(self) -> None:
-        """PeriodicConstraints of the stored pairs on the current full numbering; ties on an entity an interface layer
-        split raise (a copy would need its own partner)."""
+        """PeriodicConstraints of the stored pairs on the current full numbering; ties on an entity an interior
+        interface layer split raise (a copy would need its own partner; the entities under an electrode side stay one
+        element dof, which a tied electrode holds at its film's rim)."""
         from .periodic_constraints import PeriodicConstraints
         destination, source, sign = (np.concatenate(parts) for parts in zip(*self._periodic_pairs))
         split = self.interface_split
-        if split is not None and np.isin(np.concatenate([destination, source]), split.origin).any():
+        if split is not None and np.isin(np.concatenate([destination, source]), split.interior_origin).any():
             raise NotImplementedError(f'{self.label()}: periodic / sector / electrode ties on dofs an interface layer '
                                       'splits are not supported (keep the layer off tied boundaries and electrodes)')
         self.periodic = PeriodicConstraints(self.full.n_dofs, destination, source, sign, label=self.label)
@@ -219,6 +242,32 @@ class FEMDiffusionSystemCommon:
                 return matrix
             terms.append(kept.term(f'interface {index}', (key, facets, coefficient, version), build))
         return terms
+
+    def _film_anchors(self, dofs, held, periodic) -> np.ndarray:
+        """Dofs of an assembly map on the element side of the layers under an electrode whose copies are all fixed
+        (held: bool per dof), where h > 0: such a film anchors its region like a Robin condition (periodic: the tie
+        classes on the map or None). ValueError when the electrode side of a film facet is neither held nor tied: the
+        electrode it was declared for holds something else, so the film would end on nothing."""
+        found = [np.zeros(0, dtype=np.int64)]
+        for (facets, coefficient, _), electrodes in zip(self.interface_layers, self._interface_electrodes):
+            covered = facets[:0] if electrodes is None else facets[electrodes >= 0]
+            if not covered.size:
+                continue
+            from .interface_layers import electrode_side_dofs, facet_trace_dofs
+            sides = self.interface_split.electrode_sides
+            copies = electrode_side_dofs(dofs, covered)
+            fixed = held[copies].all(axis=1)
+            closed = fixed if periodic is None else fixed | np.isin(copies, periodic.tied).all(axis=1)
+            if not closed.all():
+                raise ValueError(f'{self.label()}: {int((~closed).sum())} facet(s) of an interface layer lie under an '
+                                 'electrode that does not hold them (no voltage, no tied potential there): the film '
+                                 'would end on nothing')
+            if not callable(coefficient):   # an insulating film facet anchors nothing
+                h = np.asarray(coefficient)
+                fixed = fixed & ((h if h.ndim == 0 else h[covered]) > 0.0)
+            beside = sides.elements[sides.find(covered)[1]]
+            found.append(facet_trace_dofs(dofs, covered[fixed], beside[fixed]).ravel())
+        return np.concatenate(found)
 
     def _refuse_interface_facets(self, facets, what) -> None:
         """NotImplementedError when mesh facets of a one-sided term (a Robin / flux condition) lie on an interface
@@ -902,8 +951,9 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         fixed = np.flatnonzero(~np.isnan(fixed_value))
         free = np.flatnonzero(np.isnan(fixed_value))
         reduced, coupling = self._split.split(matrix, free, fixed)   # value gathers while pattern and dofs repeat
-        anchored_rows = anchored_dofs[free]
         periodic = self._periodic_on(dofs)
+        anchored_dofs[self._film_anchors(dofs, ~np.isnan(fixed_value), periodic)] = True
+        anchored_rows = anchored_dofs[free]
         self.reduction = None if periodic is None else periodic.reduction(free)
         if self.reduction is not None:   # periodic / sector / electrode ties: the class roots, P^T K P (kept slot map)
             reduced = self.reduction.reduce(reduced)
@@ -1075,6 +1125,9 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
     def _held_dofs(self, dofs, mask) -> np.ndarray:
         """Dofs of an assembly map on the edges of the masked elements; of a split entity only the sides the masked
         map elements use (fem.interface_layers.held_side_dofs)."""
+        if self.interface_split is not None and self.interface_split.electrode_sides is not None:
+            from .interface_layers import held_region_dofs
+            return held_region_dofs(dofs, mask)
         ids = dofs.edge_dofs(self.mesh.element_edges[mask].ravel())
         if dofs.copy_origin is None:
             return ids

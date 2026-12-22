@@ -51,10 +51,10 @@ Contact layers (add_contact_layer, contact_layers.ContactLayerHost): a film's co
 conduction operator and its capacitance C per area the capacitance operator on dofs doubled along it (at create), so
 reactions, totals and energies include them; per film its current G dphi + C d(dphi)/dt, loss and stored energy are
 series and scalars, its loss G dphi^2 also in q_joule and the heat port's loss window (half to each element beside a
-film facet: ContactLayerHost._film_heat). Current shells (add_current_shell, shells.ShellHost): a shell's sheet
-conductance G_s joins the conduction and its C_s the capacitance operator as tangential terms; per shell its loss and
-stored energy are series and scalars, its loss also in q_joule and the heat port's loss window (the elements beside
-it).
+film facet, whole under an electrode: ContactLayerHost._film_heat). Current shells (add_current_shell,
+shells.ShellHost): a shell's sheet conductance G_s joins the conduction and its C_s the capacitance operator as
+tangential terms; per shell its loss and stored energy are series and scalars, its loss also in q_joule and the heat
+port's loss window (the elements beside it).
 
 Open boundaries (solver_ac_fem.OpenBoundaryHost, shared with electric_currents_ac): periodic conditions tie dofs in
 the same classes as the tied terminals (add_periodic_condition: both operators see the ties through the one
@@ -998,7 +998,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         return boundary_dofs(self.dofs, self.dimensions, entities)
 
     def add_ground(self, name: str, entities) -> TransientGround:
-        """V = 0 on boundary entities (triangle edges / tetrahedron faces); none on a contact layer."""
+        """V = 0 on boundary entities (triangle edges / tetrahedron faces); none on a contact layer between two regions
+        (on a film under the ground the dofs are the film's electrode side: boundary_dofs of the split map)."""
         self._refuse_film_entities(name, entities)
         dofs = claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
         self._note_electrode(name, entities)

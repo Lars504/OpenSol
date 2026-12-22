@@ -17,6 +17,7 @@ from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
 from ...core.solver_base import quasi_static_step
 from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, element_means
 from ...fem.indicators import diffusion_indicator
+from ...fem.interface_layers import held_region_dofs
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
 from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, checked_coefficient,
@@ -545,6 +546,9 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
             raise ValueError(f'{label}: an axisymmetric model takes a periodic condition only as a translation along '
                              f'z (y_lo -> y_hi); {condition.name!r} is a {condition.symmetry.kind} on '
                              f"{', '.join(faces)}")
+        if getattr(self.system.full, 'electrode_sides', None) is not None:
+            raise RuntimeError(f'{label}: periodic condition {condition.name!r}: periodic conditions are added before '
+                               'the contact layers on electrodes (they renumber the face dofs)')
         set_faces = [face for face in faces if face in self.bcs
                      and not (self.bcs[face].kind == 'neumann' and not (self.bcs[face].value or 0.0))]
         if set_faces:
@@ -784,13 +788,16 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         return self._mirror_factor_of(self._held_points(region), region.faces)
 
     # --- contact layers (contact_layers.py) -----------------------------------
-    def add_contact_layer(self, name, facets, inner, conductance=0.0, capacitance=0.0):
-        """A thin film / contact resistance on interior mesh facets (2D edges, 3D faces) oriented out of the `inner`
+    def add_contact_layer(self, name, facets, inner, conductance=0.0, capacitance=0.0, electrodes=None):
+        """A thin film / contact resistance on mesh facets (2D edges, 3D faces) oriented out of the `inner`
         elements (one per facet; contact_layers.oriented_facets): the jump term h (V_in - V_out) with h = conductance
         G [S/m^2] (electric_currents, > 0) or capacitance C [F/m^2] (electrostatics, > 0) per area (a number, one per
         mesh facet or a callable f(points, facets), checked real >= 0 at every evaluation); the other one must be 0.
-        Facets on the outer surface or beside an unsolved element (no conductivity / outside the window) are dropped
-        (counted: finalize_notes / finalize_warnings; all dropped: ValueError).
+        electrodes (int per facet, -1 / None: none): a facet with one solved element under the electrode of that number
+        (an outer face: inner -1; an unsolved held body), which must hold or tie it: the film then lies between the
+        two (contact_layers header "Electrode sides"). Other facets on the outer surface or beside an unsolved
+        element (no conductivity / outside the window) are dropped (counted: finalize_notes / finalize_warnings; all
+        dropped: ValueError).
         fem.diffusion add_interface_layer on the elements solved at this call (the coefficient diagonal > 0 in the
         window): before the first assembly, the periodic ties and tied electrodes on split dofs raise there. Returns
         the ContactLayer (its film flux / loss: contact_layer_values)."""
@@ -810,9 +817,9 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
             self._contact_solved = solved & self.system.window_elements
         layer = make_contact_layer(self.domain.mesh, name, facets, inner, self._contact_solved,
                                    coefficient if self.kind == 'currents' else 0.0,
-                                   coefficient if self.kind != 'currents' else 0.0, label)
+                                   coefficient if self.kind != 'currents' else 0.0, label, electrodes)
         layer.handle = self.system.add_interface_layer(layer.facets, self._film_coefficient(layer),
-                                                       elements=self._contact_solved)
+                                                       elements=self._contact_solved, electrodes=layer.electrodes)
         self.contact_layers.append(layer)
         self._source_dirty = True
         return layer
@@ -845,8 +852,9 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
 
     def _film_heat(self, measure) -> np.ndarray | None:
         """(n_elements,) loss density [W/m^3] of the films at the last solve, half of each facet's G (V_in - V_out)^2
-        in the inner and half in the outer element (contact_layers header "Heat"), measure the element measures of
-        q_joule (element_integrals; x r axisymmetric, as the film mass); None without films or for electrostatics."""
+        in the inner and half in the outer element, whole in the one element under an electrode (contact_layers header
+        "Heat"), measure the element measures of q_joule (element_integrals; x r axisymmetric, as the film mass); None
+        without films or for electrostatics."""
         if self.kind != 'currents' or not self.contact_layers:
             return None
         dofs, values = self._film_map()
@@ -973,6 +981,19 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
             dofs = np.unique(np.concatenate(dofs))
             flux += system.reaction(dofs[np.isin(system._dof_owner[dofs], sequences)])
         return float(flux)
+
+    def _tied_region_dofs(self, elements) -> tuple:
+        """(full-mesh dofs of a tied element region, those on its surface: shared with the other window elements or, on
+        films, the electrode's own copies: fem.interface_layers.held_region_dofs)."""
+        full = self.system.full
+        elements = np.asarray(elements, dtype=bool)
+        others = full.element_dofs[~elements & self.system.window_elements]
+        sides = getattr(full, 'electrode_sides', None)
+        if sides is None:
+            inside = np.unique(full.element_dofs[elements])
+            return inside, np.intersect1d(inside, others)
+        inside = held_region_dofs(full, elements)
+        return inside, np.union1d(np.intersect1d(inside, others), inside[inside >= full.entity_count + sides.first])
 
     def _outline_conditions(self) -> list:
         """[mesh entities, condition, sequence] of the outline conditions (2D object edges)."""
@@ -1143,7 +1164,8 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         self.prepare(domain)
 
     def finalize(self) -> None:
-        """Assemble (fails early on unanchored regions); warnings on contact layers that lost selected facets."""
+        """Assemble (fails early on unanchored regions); warnings and notes on contact layers that lost selected
+        facets."""
         self.rebuild_operator()
         label = f"{self.spec.label} '{self.name}'"
         self.finalize_warnings = contact_layer_warnings(self.contact_layers, label)
@@ -1281,10 +1303,10 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
             surface.append(full.edge_dofs(region.edges))
         parts = list(surface)
         if region.elements is not None:
-            inside = np.unique(full.element_dofs[region.elements])
+            inside, shared = self._tied_region_dofs(region.elements)
             parts.append(inside)
             if not surface:   # the dofs the set shares with the other window elements
-                surface.append(np.intersect1d(inside, full.element_dofs[~region.elements & system.window_elements]))
+                surface.append(shared)
         empty = np.zeros(0, dtype=np.int64)
         return (np.unique(np.concatenate(parts)) if parts else empty,
                 np.unique(np.concatenate(surface)) if surface else empty)

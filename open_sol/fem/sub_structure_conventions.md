@@ -650,14 +650,21 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   set of each assembly: an end the active set alone separates (a film ending on an element that stops conducting
   later) stays shared there (conforming, local error). A physics passes the elements carrying its unknown.
 - Diffusion systems (both dims): `add_interface_layer(facets, h, elements)` before the first assembly (RuntimeError
-  after: the full numbering grows; `full` and `values` are replaced, so nothing may keep them across it), the union
-  of every layer split once; `set_interface_coefficient` any time (re-assembly). The term is one kept term per layer
+  after: the full numbering grows; `full` and `values` are replaced, so nothing may keep them across it), the union of
+  every layer split once; `set_interface_coefficient` any time (re-assembly). The term is one kept term per layer
   (inputs: map / active set, facets, h, a version that set_interface_coefficient bumps: a callable h is otherwise
-  reused while the same object). Refused: complex h; a facet with one solved side (a contact on an unsolved
-  electrode's outline is a Robin condition); Robin or nonzero Neumann conditions on layer facets; periodic /
-  electrode ties on split entities; a layer in an infinite-element layer; a point source on a split node (2D).
-  Dirichlet edges / faces hold every side; held regions (2D) their own side (`_held_dofs`, also `region_dofs`
-  reactions), every side when their elements are unsolved; full ids taken before the split name the first side.
+  reused while the same object). Refused: complex h; a facet with one solved side unless `electrodes` numbers it; Robin
+  or nonzero Neumann conditions on layer facets; periodic / electrode ties on split entities; a layer in an
+  infinite-element layer; a point source on a split node (2D). Dirichlet edges / faces hold every side; held regions
+  (2D) their own side (`_held_dofs`, also `region_dofs` reactions), every side when their elements are unsolved; full
+  ids taken before the split name the first side.
+- Electrode sides (`InterfaceSplit.electrode_sides`, `add_interface_layer(..., electrodes)`; module header): a facet
+  with one solved element under an electrode gets copies per (entity, electrode) that NO element uses, numbered after
+  the interior copies. `ElectrodeDofMap(3D)`'s `edge_dofs` / `face_dofs` return on such a facet only the copies (what
+  an electrode holds, ties and reads its reaction on); the element side is `facet_trace_dofs(dofs, facets, elements)`.
+  A dof set taken from `element_dofs` misses them: held or tied regions use `held_region_dofs`, a compressed or
+  active map must keep them (3D `active_dofs`), and the film anchors its region through `_film_anchors`. Periodic
+  ties are added before such a layer and may not reach it; electrode ties come after it.
 
 ## Shells (`surface_stiffness.py`; thin conducting shells, tangential conduction along facets)
 - Trace rule (module header): per facet the solved elements' trace; none solved -> a carrier (first allowed element

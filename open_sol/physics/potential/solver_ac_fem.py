@@ -952,7 +952,7 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         C) (V_in - V_out) dS; loss [W]: time average int G |V_in - V_out|^2 / 2 dS; energy [J]: time average int C
         |V_in - V_out|^2 / 4 dS (0 Hz: DC values, G dV^2 and C dV^2 / 2) of the last solve; whole device (2D planar x
         thickness, axisymmetric the whole ring, x the mirror factor of its nodes: the unfolded film). Part of
-        joule_loss / electric_energy; the loss also in q_joule (half to each element beside a film facet)."""
+        joule_loss / electric_energy; the loss also in q_joule (contact_layers header "Heat")."""
         if self._n_harmonic_solves == 0:
             raise RuntimeError(f"{self._label()}: contact layer '{layer.name}' needs a solve first")
         first, second, (conductance, capacitance) = self._film_terms(layer)
@@ -1233,7 +1233,8 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
 
     def _claim(self, name, entities) -> np.ndarray:
-        """Dofs of a new ground / terminal (claim_boundary); none on a contact layer (it would short the film)."""
+        """Dofs of a new ground / terminal (claim_boundary); none on a contact layer between two regions (it would short
+        the film); under a film on an electrode the film's electrode side (boundary_dofs of the split map)."""
         self._refuse_film_entities(name, entities)
         dofs = claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
         self._note_electrode(name, entities)
