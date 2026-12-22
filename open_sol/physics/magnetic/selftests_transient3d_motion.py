@@ -8,7 +8,9 @@ the rotation, so this is the drawn instant's answer: check_invariance off), so t
 the field step has diffused in. Linear elements with backward Euler and quadratic with BDF2; the energy bookkeeping
 (with the mechanical term) closes. The streamline stabilisation (invisible at the bar's Pe) is checked at the function
 level at Pe 2-5 (_check_streamline: no run), and so is the invariance refusal that the bar case switches off
-(_check_invariance: refuse_variant_region on a small Kuhn box mesh, no run). Registered by definition_transient3d."""
+(_check_invariance: refuse_variant_region on a small Kuhn box mesh, no run). A bar braked by a coil, its speed from its
+equation of motion beside an external circuit (_check_spin_circuit, scripted): against the coil's own voltage drive, and
+by the identities of every accepted sub-step over a switching event. Registered by definition_transient3d."""
 import math
 
 import numpy as np
@@ -250,6 +252,145 @@ def _check_invariance(_results):
     return checks.result(elements=int(elements.size), mesh_elements=int(mesh.n_elements))
 
 
+# ---- magnetic_transient_3d_spin_circuit (scripted) ----
+# 8 x 8 x 6 Kuhn cubes of 1 mm, insulation on every face: a square winding around z (one cell thick, two high) and in
+# its hole a copper bar along x (4 x 2 x 2 cells) spinning about its own axis at Rm = mu0 sigma omega w^2 ~ 1, so the
+# coil's impedance moves with the speed; the inertia (far below the bar's own) lets the drag change it within a step
+_BRAKE_CELL, _BRAKE_CELLS = 1e-3, (8, 8, 6)                  # m
+_BRAKE_BAR = ((2, 3, 2), (6, 5, 4))                          # cells: its corners
+_BRAKE_OUTER, _BRAKE_HOLE, _BRAKE_HEIGHT = (1, 7), (2, 6), (2, 4)   # cells: the winding in x and y, its hole, in z
+_BRAKE_TURNS, _BRAKE_SIGMA = 100, 5.8e7                      # -, S/m (bar and, with fill 1, winding)
+_BRAKE_VOLTAGE, _BRAKE_FREQUENCY, _BRAKE_PHASE = 60.0, 2e3, 30.0   # V, Hz, deg
+_BRAKE_STEP = 2e-5                                           # s: 14.4 deg of the source, ~ the coil's L / R
+_BRAKE_RPM, _BRAKE_INERTIA = 30000.0, 1e-12                  # rpm at t = 0, kg m^2
+_BRAKE_DAMPING, _BRAKE_LOAD = 1e-9, 1e-6                     # N m s, N m
+_BRAKE_STEPS, _BRAKE_SWITCH_STEPS = 3, 5
+_BRAKE_SWITCHING = 2.4                                       # steps: the source voltage crosses the switch threshold
+_BRAKE_SAME = 1e-6                      # one linear system closed twice; the speeds within angle_tolerance / dt, 2e-9
+_BRAKE_BALANCE = 1e-7                   # |energy_balance_error| / input energy: solve rounding
+_BRAKE_SLOWED = 0.97                    # the brake works: speed after _BRAKE_STEPS below this share of the initial one
+
+
+class _MotionRecorder:
+    """Rows (time, dt, omega, torque about the axis) of the accepted (sub-)steps (solver.step_recorders)."""
+
+    def __init__(self):
+        self.rows = []
+
+    def record(self, solver):
+        mechanics = solver.moving[0].mechanics
+        self.rows.append((solver.time, solver._dt_previous, mechanics.omega, solver.scalars()['bar_axis_torque']))
+
+    def clear(self):
+        self.rows.clear()
+
+
+def _brake_physics(drive, sigma_winding=_BRAKE_SIGMA, devices=''):
+    """The bar and the coil on the sine voltage, its own ('voltage') or a netlist's source at node a ('circuit': devices
+    = the netlist between a and the coil at node b), unfinalised, linear elements, backward Euler."""
+    from ...core.circuit import FieldCircuit
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import structured_box_mesh
+    from .solver_transient_fem3d import MagneticTransientFEMPhysics3D
+    mesh = structured_box_mesh(*(np.arange(count + 1) * _BRAKE_CELL for count in _BRAKE_CELLS))
+    cells = np.floor(mesh.centroids() / _BRAKE_CELL).astype(int)
+    bar = ((cells >= _BRAKE_BAR[0]) & (cells < _BRAKE_BAR[1])).all(axis=1)
+    plane, height = cells[:, :2], cells[:, 2]
+    winding = (((plane >= _BRAKE_OUTER[0]) & (plane < _BRAKE_OUTER[1])).all(axis=1)
+               & ~((plane >= _BRAKE_HOLE[0]) & (plane < _BRAKE_HOLE[1])).all(axis=1)
+               & (height >= _BRAKE_HEIGHT[0]) & (height < _BRAKE_HEIGHT[1]))
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    sigma = np.where(bar, _BRAKE_SIGMA, np.where(winding, sigma_winding, 0.0)).astype(np.float32)
+    properties = {f'sigma_dc_{axis}': sigma for axis in ('xx', 'yy', 'zz')}
+    properties.update({f'mu_dc_{axis}': np.ones(mesh.n_elements, dtype=np.float32) for axis in ('xx', 'yy', 'zz')})
+    domain.materials.add_properties(dict.fromkeys(properties, 0.0))
+    for name, values in properties.items():
+        domain.materials.assign(name, None, values)
+    physics = MagneticTransientFEMPhysics3D(domain, _BRAKE_STEP, discretization='linear',
+                                            time_scheme='backward_euler')
+    physics.add_coil('coil', winding, 'z', _BRAKE_TURNS, _BRAKE_VOLTAGE, 'sine', _BRAKE_FREQUENCY, _BRAKE_PHASE,
+                     drive=drive)
+    centre = [0.5 * (low + high) * _BRAKE_CELL for low, high in zip(*_BRAKE_BAR)]
+    physics.add_moving_conductor('bar', bar, 'rotation', axis=(1.0, 0.0, 0.0), centre=centre, speed=_BRAKE_RPM,
+                                 check_invariance=False, dynamics='dynamic', inertia=_BRAKE_INERTIA,
+                                 damping=_BRAKE_DAMPING, load=lambda time, omega, theta: _BRAKE_LOAD)
+    if drive == 'circuit':
+        physics.circuit = FieldCircuit(f'V1 a 0 SIN(0 {_BRAKE_VOLTAGE:g} {_BRAKE_FREQUENCY:g} 0 0 {_BRAKE_PHASE:g})\n'
+                                       f'{devices}\nX1 b 0 coil', 'spin self-test')
+    physics.step_recorders.append(_MotionRecorder())
+    physics.finalize()
+    return physics
+
+
+def _brake_run(physics, start, stop):
+    """[(coil current, axis torque, speed, angle)] after each of the steps start .. stop - 1."""
+    rows = []
+    for index in range(start, stop):
+        physics.step(index * _BRAKE_STEP, _BRAKE_STEP)
+        scalars = physics.scalars()
+        rows.append([scalars[name] for name in ('coil_current', 'bar_axis_torque', 'bar_speed', 'bar_angle')])
+    return np.array(rows)
+
+
+def _check_spin_circuit(_results):
+    """A: the coil on a netlist's source and resistor against its own voltage drive (a winding of the same total
+    resistance). B: a voltage-controlled switch across the resistor closing inside a step (retakes): the identities of
+    every accepted sub-step (motion, field balance, circuit work) and the run after a restored state."""
+    checks = SubChecks()
+    reference = _brake_physics('voltage')
+    expected = _brake_run(reference, 0, _BRAKE_STEPS)
+    resistance = 0.5 * reference.coils[0].resistance   # the winding's at twice the conductivity, the netlist's R1
+    resistor = f'R1 a b {float(resistance)!r}'
+    physics = _brake_physics('circuit', 2.0 * _BRAKE_SIGMA, resistor)
+    values = _brake_run(physics, 0, _BRAKE_STEPS)
+    for column, name in enumerate(('current', 'torque', 'speed', 'angle')):
+        checks.add_error(name, float(np.abs(values[:, column] - expected[:, column]).max()
+                                     / np.abs(expected[:, column]).max()), _BRAKE_SAME,
+                         values=values[:, column].tolist(), reference=expected[:, column].tolist())
+    checks.add_bound('braked', expected[-1, 2] / _BRAKE_RPM, _BRAKE_SLOWED)
+    trials = physics.work_counters().get('motion_iterations', 0)
+    checks.add('speeds_rejected', trials > _BRAKE_STEPS, trials)
+    checks.add('one_circuit_step_per_step', len(physics.circuit.history) == _BRAKE_STEPS, len(physics.circuit.history))
+
+    phase = math.radians(_BRAKE_PHASE) + 2.0 * math.pi * _BRAKE_FREQUENCY * _BRAKE_SWITCHING * _BRAKE_STEP
+    switch = (f'S1 a b a 0 short\n.model short SW(RON={0.1 * resistance:.9g} ROFF=1e6 '
+              f'VT={_BRAKE_VOLTAGE * math.sin(phase):.12g})')
+    physics = _brake_physics('circuit', 2.0 * _BRAKE_SIGMA, f'{resistor}\n{switch}')
+    before = int(_BRAKE_SWITCHING)
+    _brake_run(physics, 0, before)
+    saved = physics.solution_state()
+    values = _brake_run(physics, before, _BRAKE_SWITCH_STEPS)
+    scalars, rows = physics.scalars(), np.array(physics.step_recorders[0].rows)
+    checks.add('retaken', physics.work_counters().get('sub_step_discarded_steps', 0) >= 1,
+               physics.work_counters())
+    times, step, omega, torque = rows.T
+    checks.add_error('switch_landing', abs(times[before] / _BRAKE_STEP - _BRAKE_SWITCHING), 5e-3)
+    checks.add('accepted_steps', len(rows) == len(physics.circuit.history) == _BRAKE_SWITCH_STEPS + 1, len(rows))
+    initial = _BRAKE_RPM * 2.0 * math.pi / 60.0
+    change = np.diff(np.concatenate(([initial], omega)))
+    motion = _BRAKE_INERTIA * change / step + _BRAKE_DAMPING * omega + _BRAKE_LOAD - torque
+    checks.add_error('equation_of_motion', float(np.abs(motion).max() / np.abs(torque).max()), _BRAKE_SAME)
+    supplied = scalars['input_energy']
+    checks.add_error('field_balance', abs(scalars['energy_balance_error']) / abs(supplied), _BRAKE_BALANCE)
+    kinetic = 0.5 * _BRAKE_INERTIA * initial ** 2
+    checks.add_error('motion_balance', abs(scalars['bar_motion_dissipation']
+                                           - 0.5 * _BRAKE_INERTIA * float(change @ change)) / kinetic, _BRAKE_SAME)
+    _, voltage, _ = physics.circuit.series('V(b)')
+    _, current, _ = physics.circuit.series('I(X1)')
+    work = float(np.sum(step * (voltage - physics.coils[0].resistance * current) * current))
+    checks.add_error('circuit_work', abs(work - supplied) / abs(supplied), _BRAKE_SAME, work=work, supplied=supplied)
+    physics.restore_solution(saved)
+    again = _brake_run(physics, before, _BRAKE_SWITCH_STEPS)
+    checks.add_error('restored', float((np.abs(again - values).max(axis=0) / np.abs(values).max(axis=0)).max()),
+                     _BRAKE_SAME)
+    checks.add_error('restored_balance', abs(physics.scalars()['energy_balance_error']) / abs(supplied),
+                     _BRAKE_BALANCE)
+    checks.add('restored_history', len(physics.circuit.history) == _BRAKE_SWITCH_STEPS + 1,
+               len(physics.circuit.history))
+    return checks.result(sub_steps=times.tolist(), speeds=(omega * 60.0 / (2.0 * math.pi)).tolist(),
+                         torques=torque.tolist(), trials=trials)
+
+
 TRANSIENT_3D_MOTION_CASES = (
     SelfTestCase(
         name='magnetic_transient_3d_spinning_bar_drag',
@@ -288,4 +429,19 @@ TRANSIENT_3D_MOTION_CASES = (
                      'translating along the bar passes (an infinite slab direction), translating across it is '
                      'refused (it would leave through x_hi, which it does not reach).'),
         specs=lambda: {}, check=_check_invariance),
+    SelfTestCase(
+        name='magnetic_transient_3d_spin_circuit',
+        label='Magnetic fields transient 3D: bar braked by a coil on an external circuit, speed from its inertia',
+        description=(f'CPU, scripted: a copper bar (4 x 2 x 2 mm on Kuhn cubes of {_BRAKE_CELL * 1e3:g} mm, '
+                     f'check_invariance off) in the hole of a {_BRAKE_TURNS}-turn coil, dynamics dynamic from '
+                     f'{_BRAKE_RPM:g} rpm against a friction and a constant load; linear elements, backward Euler. A '
+                     f'{_BRAKE_VOLTAGE:g} V sine source of a netlist through a resistor against the same coil with its '
+                     'own voltage drive and a winding of the same total resistance: current, torque, speed and angle '
+                     f'over {_BRAKE_STEPS} steps ({_BRAKE_SAME:g} of their peaks, uncalibrated). A voltage-controlled '
+                     'switch across the resistor that closes inside a step (retaken to land there): each accepted '
+                     'sub-step fulfils J d omega/dt = T - b omega - T_load, the field balance closes '
+                     f'({_BRAKE_BALANCE:g} of the input energy), the motion dissipation is the sum of J (d omega)^2 / '
+                     '2, the circuit\'s work on the coil less R I^2 is the input energy, and a run after a restored '
+                     'state ends the same.'),
+        specs=lambda: {}, check=_check_spin_circuit, max_wall_time=120.0),
 )

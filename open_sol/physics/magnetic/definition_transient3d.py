@@ -409,8 +409,8 @@ def _moving_result(session, solver, region, feature_spec, options):
 
 def _validate_moving(vctx, physics_spec, feature_spec, values):
     """motion_issues_3d (a zero rotation axis, a core_loss sharing an object with it); dynamics 'dynamic': a
-    translation, a load_torque expression error, a periodic condition, an external circuit / external field or
-    another dynamic rotor beside it (errors)."""
+    translation, a load_torque expression error, a periodic condition, an external field or another dynamic rotor
+    beside it (errors)."""
     path = feature_path(physics_spec, feature_spec)
     issues = motion_issues_3d(vctx, physics_spec, feature_spec, values, (CORE_LOSS_FEATURE,))
     if values.get('dynamics') == 'dynamic':
@@ -419,11 +419,11 @@ def _validate_moving(vctx, physics_spec, feature_spec, values):
                                                'equation of motion is not built)'))
         issues.extend(load_torque_issues(vctx, path, values))
         refused = [feature.name for feature in physics_spec.features if feature.enabled and feature.type in (
-            PERIODIC_FEATURE, EXTERNAL_CIRCUIT_FEATURE, 'external_field')]
+            PERIODIC_FEATURE, 'external_field')]
         if refused:
             issues.append(Issue('error', path, f"dynamics 'dynamic' beside {', '.join(refused)}: not built (a periodic "
-                                               'sector, an external circuit or external fields with a speed that '
-                                               'changes the operator every step)'))
+                                               'sector or external fields with a speed that changes the operator every '
+                                               'step)'))
         rotors = [feature.name for feature in physics_spec.features if feature.enabled and feature is not feature_spec
                   and ((feature.type == SLIDING_FEATURE and _dynamic_sliding(feature))
                        or (feature.type == 'moving_conductor' and _dynamic_moving(feature)))]
@@ -1052,7 +1052,8 @@ def _memory_estimate(settings_values, mesh, context):
     linear model on a host back end, beside a sliding interface one per kept rotor position and, BDF2, per restart
     there: an upper figure) and of the voltage-driven coils; a linear model beside a circuit on a host back
     end keeps OPERATOR_CACHE_SIZE c0 / dt operators (constant matrix + factor; the solver's _caches_operators, an
-    upper figure: a fixed dt without landings fills one); the periodic tie map and the reduced operator beside a
+    upper figure: a fixed dt without landings fills one; beside a dynamic moving conductor just the current one, port
+    responses alike); the periodic tie map and the reduced operator beside a
     periodic / sector condition (the factor counted on all dofs: an upper figure); the external-field lifts and, beside
     infinite elements, their inner lifts, loads and the layer gauge; a BEM exterior's fill in the further cached
     factors (its block and the first fill are items of the feature); the thin layers / impedance boundaries
@@ -1078,10 +1079,11 @@ def _memory_estimate(settings_values, mesh, context):
     trace_dofs = exterior_trace_dofs(mesh, context, order)
     exterior_fill = int(_EXTERIOR_FILL_BYTES * trace_dofs ** 2)
     ports, voltage_coils = _port_counts(context.physics_spec)
+    spinning = any(_dynamic_moving(feature) for feature in _enabled(context.physics_spec, 'moving_conductor'))
     operators = (OPERATOR_CACHE_SIZE if ports and not _saturates(context) and not linear_solver_cudss(context.solvers)
-                 else 1)   # the solver's _caches_operators
+                 and not spinning else 1)   # the solver's _caches_operators (a new speed, a new operator: none kept)
     sliding, positions, cache_positions = sliding_positions(context.physics_spec)
-    if sliding is not None:   # one operator per distinct rotor position (+ the backward-Euler first step)
+    if sliding is not None and not spinning:   # one operator per distinct rotor position (+ the first step's)
         operators = (positions + 1 if cache_positions and not _saturates(context)
                      and not linear_solver_cudss(context.solvers) else 1)
         # a standing rotor: sub-steps of several dt; a dynamic one: restarts at any of a few positions between its stops
@@ -1154,7 +1156,7 @@ def _memory_estimate(settings_values, mesh, context):
                for feature in _enabled(context.physics_spec, 'moving_conductor')):   # the same for the streamline term
             built_items += (('streamline term data and its full matrix (host float64)',
                              2 * FLOAT64_BYTES * entries + FLOAT64_CSR_ENTRY_BYTES * entries),)
-        if any(_dynamic_moving(feature) for feature in _enabled(context.physics_spec, 'moving_conductor')):
+        if spinning:
             built_items += (('per-region motion term at unit speed (host float64 pattern data)',
                              FLOAT64_BYTES * entries),)
     nonlinear_items = ()
@@ -1211,7 +1213,8 @@ def _time_estimate(settings_values, mesh, context):
     item): the 'linear' solves (saturating or hysteretic: a guess of
     NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; off cuDSS about one factorisation per
     step and Krylov re-solves on the kept factor: circuit.kept_factor_newton_work; linear: one solve on the kept factor,
-    factorised once per c0 / dt: twice per run with BDF2), the Newton passes over the nonlinear elements, their
+    factorised once per c0 / dt: twice per run with BDF2; a dynamic moving conductor: a factorisation and the port
+    responses per trial speed), the Newton passes over the nonlinear elements, their
     Jiles-Atherton rows, the post-processing of the accepted step (the constants above) and the surface terms
     (_surface_time_items; their dof split and blocks at the build: definition_ac3d._build_time_estimate) and the
     laminated cores' / litz windings' auxiliary states (homogenization_time_items: the step context and the commit)
@@ -1237,11 +1240,11 @@ def _time_estimate(settings_values, mesh, context):
     factorizations = iterations if (saturating or spinning) else (2.0 if bdf2 else 1.0)
     per_step = saturating or spinning
     if sliding is not None and not saturating:   # one factor per rotor position: kept (a run's first pass) or per step
-        kept = cache_positions and not on_cudss
+        kept = cache_positions and not on_cudss and not spinning
         factorizations, per_step = (float(positions + 1), False) if kept else (trials, True)
-    solves = iterations * (1.0 + ports) if saturating else trials
-    if sliding is not None and not saturating:   # a new position each step: its voltage-coil responses, and the
-        circuit_ports, voltage_coils = _port_counts(context.physics_spec)   # circuit's unless kept with the factors
+    solves = iterations * (1.0 + ports) if (saturating or spinning) else trials   # (port responses per new operator)
+    if sliding is not None and not saturating and not spinning:   # a new position each step: its voltage-coil
+        circuit_ports, voltage_coils = _port_counts(context.physics_spec)   # responses, the circuit's unless kept
         solves *= 1.0 + voltage_coils + (circuit_ports if per_step else 0)
     reuse_items = []
     if _kept_factor_reuse(settings_values, context):   # about one factorisation per step, Krylov re-solves
@@ -1462,10 +1465,12 @@ _MOVING_DESCRIPTION = (
     "'dynamic' (rotation): the speed from J d omega/dt = T_em - T_load(t, omega, theta) - b omega (moving_band "
     'conventions), each step a secant on the speed with one factorisation per trial; scalars <feature>_speed [rpm], '
     '_angle [deg], _kinetic_energy, _friction_energy, _load_energy, _motion_dissipation [J] (the field\'s work on '
-    'the conductor less kinetic change, friction and load work); not beside a periodic condition, an external circuit '
-    'or external fields. Not on a coil, solid conductor, Jiles-Atherton material or another '
-    'moving conductor; elements without sigma_dc stand still (a warning, an error when none has it). The operator '
-    'becomes nonsymmetric (an LU factor, a residual '
+    'the conductor less kinetic change, friction and load work); beside an external_circuit every (sub-)step solves '
+    'field, circuit and speed together, a retaken one (switching event, step error, failed Newton) from the state '
+    'before it; adaptive_time_step judges the circuit and the coil flux linkages, not the speed: time_step, its '
+    'longest step, must resolve the motion; not beside a periodic condition or external fields. Not on a coil, solid '
+    'conductor, Jiles-Atherton material or another moving conductor; elements without sigma_dc stand still (a '
+    'warning, an error when none has it). The operator becomes nonsymmetric (an LU factor, a residual '
     "line search in Newton). Result 'table': [feature, power, force_x .. torque_z, axis_torque, peclet] at the latest "
     'step; scalars <feature>_power [W] = int v . (J x B) dV (the field\'s work rate on the conductor: negative for a '
     'drag the drive overcomes; the mechanical power delivered by the drive is its negative), <feature>_axis_torque '
@@ -1675,9 +1680,11 @@ _FEATURES = (
                               help="'dynamic' (rotation only): J d omega/dt = T_em - T_load(t, omega, theta) - b "
                                    'omega from speed (backward Euler, the moving_band conventions; T_em the Lorentz '
                                    'torque about the axis, unfolded over the mirror planes it reaches): a secant on '
-                                   'the speed, each trial one factorisation and field solve.',
+                                   'the speed, each trial one factorisation and field solve (with an external_circuit '
+                                   'closed around it, in each of its sub-steps).',
                               tip='Whether the conductor spins at a set speed or is driven by the magnetic torque '
-                                  'against its inertia and load.'),
+                                  'against its inertia and load. Coils fed by an external circuit may drive or brake '
+                                  'it.'),
                         *rotor_motion_params((('dynamics', ('dynamic',)),),
                                              'Trial speeds per step (each one factorisation and field solve) before '
                                              'the run stops (error).'),

@@ -1283,11 +1283,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     translation inside it.
   - dynamics 'dynamic' (rotation only; `_spin_step`, `moving_band.RigidRotor`): backward Euler on the step-end speed,
     secant on g(omega) = speed_after(T_em(omega)) - omega, each trial rescales the unit-speed C (`_motion_parts`),
-    recomputes the streamline term and refactorises (also drops the per-position operator cache). The committed speed
-    is the field's last trial (its power is the booked work), within angle_tolerance / dt of the motion's.
-    T_em = `lorentz_axis_torque` x 2 per reached mirror plane. Refused: translation, a circuit, a periodic condition,
-    external fields, a second dynamic rotor (moving or sliding). A rebuild resets `region.speed` from the mechanics:
-    `_spin_step` builds before its first trial.
+    recomputes the streamline term and refactorises. The committed speed is the field's last trial (its power is the
+    booked work), within angle_tolerance / dt of the motion's. T_em = `lorentz_axis_torque` x 2 per reached mirror
+    plane. Refused: translation, a periodic condition, external fields, a second dynamic rotor (moving or sliding). A
+    rebuild resets `region.speed` from the mechanics:
+    `_attempt` builds before the first trial. The loop runs inside `_attempt` (spin None -> `_spin_step`, which returns
+    the last trial's attempt, its speed in `_spin_pending`; `_accept` commits the motion, `_discard` drops it).
+  - Circuit beside it: as beside the dynamic sliding rotor below, but the motion has no mesh positions, so the circuit
+    sub-steps, lands, retakes and adapts freely (the step error does not see the speed; a speed loop without a root
+    raises FieldNotConverged: retaken shorter). The trial speed is in the operator but not in the key (c0 / dt,
+    position): `_caches_operators` is False, so every new operator reaches the circuit without a key and drops its port
+    responses; a keyed one would hand back those of another speed.
 - Sliding interface (`sliding3d.py`, `definition_sliding3d.py`, `add_sliding_interface`): a rotor of any shape turns
   rigidly (prescribed speed, or motion 'dynamic' below); the mesh faces between rotor and stator (solved elements) are
   the sliding surface. Matching ties, not mortar: the surface must repeat under one pitch 2 pi / N (both sides meshed

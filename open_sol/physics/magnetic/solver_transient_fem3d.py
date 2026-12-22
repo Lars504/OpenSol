@@ -556,6 +556,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._slide_per_step = 0     # segments per step of a prescribed rotor
         self._slide_distinct = 0     # rotor positions a run visits (_bind_sliding)
         self._slide_scale = None     # scale_key(c0 / dt) of the steps between restarts (_recurring_operator)
+        self._spin_pending = None    # step-end speed [rad/s] of the dynamic moving conductor of the step being solved
         self._motion_iterations = 0  # field solves of the dynamic rotors' motion loops (work counter)
         self.step_recorders = []     # objects with record(solver) / clear(): machine_outputs.MachineOutputs
         # laminated cores (add_lamination) and litz windings (add_coil winding 'litz'), transient_homogenization: the
@@ -592,11 +593,6 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             raise ValueError(f"{self._label()}: sliding interface '{self._sliding.name}': adaptive_time_step beside an "
                              f'external circuit is refused: {self._sliding.whole_steps_reason}; switch it off and '
                              'choose time_step for the circuit')
-        dynamic = [region.name for region in self.moving if region.mechanics is not None]
-        if dynamic and self.circuit is not None:
-            raise ValueError(f"{self._label()}: dynamic moving conductor '{dynamic[0]}' beside an external circuit: "
-                             'its speed loop inside the circuit steps is not built; drive the coils by current or '
-                             'voltage waveforms')
         self.runtime_warnings = []
         self._build()
         self._bind_harmonics()
@@ -719,10 +715,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         end = t + float(dt)
         if self.circuit is None:
             dt_previous = self._dt_previous if self._previous is not None else None
-            if self._spinning is not None:
-                self._spin_step(end, float(dt), dt_previous)
-            else:   # (a dynamic sliding rotor's position loop: inside _attempt)
-                self._accept(self._attempt(end, float(dt), dt_previous))
+            self._accept(self._attempt(end, float(dt), dt_previous))   # (a dynamic rotor's loop: inside _attempt)
         else:
             self._sub_steps(t, end)
         probe_values = self._record_probes(end)
@@ -1213,7 +1206,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         damping [N m s], load -> [N m]; moving_band.RigidRotor; T_em the Lorentz torque about the axis, unfolded over
         the mirror planes the region reaches), a secant on the speed per step (_spin_step: at most max_iterations
         trial speeds, converged when dt x the speed change <= angle_tolerance [rad]); one per physics, not beside a
-        dynamic sliding interface, a periodic condition, an external circuit or external fields. Refused at the build:
+        dynamic sliding interface, a periodic condition or external fields. Refused at the build:
         a coil winding, solid conductor, Jiles-Atherton element or another moving region in it, a remanence there
         (overridable: FIXED_REMANENCE), an element without sigma_dc, an element Peclet number above max_peclet without
         stabilization, a region visibly not invariant under its motion (motion3d.refuse_variant_region; skipped with
@@ -2557,7 +2550,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     def _set_spin(self, region, omega) -> None:
         """The dynamic region at omega [rad/s]: its speed, the Peclet check (_check_peclet) and the motion /
         streamline terms (_assemble_motion; the operator and its factor are rebuilt at the next attempt)."""
-        if region.speed * RPM == omega:
+        if region.speed == omega / RPM:
             return
         region.speed = omega / RPM
         self._check_peclet(region)
@@ -2571,31 +2564,31 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         else:
             self._set_spin(region, region.mechanics.omega)
 
-    def _spin_step(self, time, dt, dt_previous) -> None:
-        """One accepted step of a dynamic moving conductor (motion3d header): backward Euler on J d omega/dt = T_em -
-        T_load - b omega with the field solved at the step-end speed. g(omega) = speed_after(T_em(omega)) - omega,
-        T_em the region's Lorentz torque about its axis at the field solved with the motion term at omega
-        (motion3d.lorentz_axis_torque, x 2 per mirror plane the region reaches); the first trial is the committed
-        speed, the second omega + g, then the secant; converged when dt |g| <= angle_tolerance [rad] (the angle the
-        field's speed and the motion's differ by over the step), the field's speed is the one committed (its
-        mechanical power is the one booked). Each trial reassembles C (linear in omega) and refactors the operator.
-        RuntimeError after max_iterations trial speeds (a step too long for the torque's speed stiffness, T_em ~
-        -k omega with dt k / J >> 1 makes the secant slow: reduce time_step)."""
-        if self._host_dirty:
-            self._build()   # (a build puts the region at the committed speed: before the trial speeds)
+    def _spin_step(self, time, dt, dt_previous, coefficients=None) -> _Attempt3D:
+        """The solved step of a dynamic moving conductor for _accept / _discard (called by _attempt; motion3d header),
+        its step-end speed waiting in _spin_pending: backward Euler on J d omega/dt = T_em - T_load - b omega with the
+        field solved at the step-end speed. g(omega) = speed_after(T_em(omega)) - omega, T_em the region's Lorentz
+        torque about its axis at the field solved with the motion term at omega (motion3d.lorentz_axis_torque, x 2 per
+        mirror plane the region reaches); the first trial is the committed speed, the second omega + g, then the secant;
+        converged when dt |g| <= angle_tolerance [rad] (the angle the field's speed and the motion's differ by over the
+        step), the field's speed is the one committed (its mechanical power is the one booked). Each trial reassembles C
+        (linear in omega) and refactors the operator. coefficients: the external circuit's stage of the step (or None),
+        closed anew at every trial speed from the committed circuit state; every trial but the last is discarded (its
+        pending stage and port currents). The motion takes any step length (Eulerian: no mesh position), so the
+        circuit's sub-steps, corners, retakes and adaptive steps carry it along (the step error does not judge the
+        speed). FieldNotConverged after max_iterations trial speeds (a step too long for the torque's speed stiffness,
+        T_em ~ -k omega with dt k / J >> 1 makes the secant slow: reduce time_step; beside a circuit retaken
+        shorter)."""
         region = self._spinning
         mechanics = region.mechanics
         mirror = getattr(self, 'mirror_faces', {}) or {}
         planes = reached_planes(mirror, self._body_touched(region.name), self.domain.mesh.window) if mirror else []
         factor = 2.0 ** len(planes)
         degree = 2 * self.order
-        attempt, previous, tried = None, None, []
+        previous, tried = None, []
         omega = mechanics.omega
         for _ in range(region.max_iterations):
-            if attempt is not None:
-                self._discard(attempt)
-            self._set_spin(region, omega)
-            attempt = self._attempt(time, dt, dt_previous)
+            attempt = self._attempt(time, dt, dt_previous, coefficients, spin=omega)
             self._motion_iterations += 1
             values = self._full(attempt.state)
             rate = attempt.scale * values - attempt.history / dt
@@ -2603,19 +2596,19 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             residual = mechanics.speed_after(time, dt, torque) - omega
             tried.append((omega, residual))
             if dt * abs(residual) <= region.angle_tolerance:
-                break
+                self._spin_pending = omega
+                return attempt
+            self._discard(attempt)
             if previous is not None and residual != previous[1]:
                 proposal = omega - residual * (omega - previous[0]) / (residual - previous[1])
             else:
                 proposal = omega + residual
             previous = (omega, residual)
             omega = proposal
-        else:
-            raise RuntimeError(f"{self._label()}: dynamic moving conductor '{region.name}' found no step-end speed at "
-                               f't = {time:.9g} s within {region.max_iterations} trial speeds (omega [rad/s], '
-                               f'residual: {tried}): raise motion_max_iterations, angle_tolerance or reduce time_step')
-        mechanics.commit(time, dt, mechanics.theta + dt * omega, omega)   # (before the step recorders read it)
-        self._accept(attempt)
+        raise FieldNotConverged(f"{self._label()}: dynamic moving conductor '{region.name}' found no step-end speed at "
+                                f't = {time:.9g} s within {region.max_iterations} trial speeds (omega [rad/s], '
+                                f'residual: {tried}): raise motion_max_iterations, angle_tolerance or reduce '
+                                'time_step')
 
     def _check_sliding(self, permeability, sigma, curve_index, winding) -> None:
         """Build: every element touching the sliding surface is air (sigma 0, linear mu_r 1, no remanence, winding,
@@ -3200,7 +3193,10 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         beside an external circuit (sub-steps of several dt) on a host back end (cuDSS keeps one factor on its plan:
         device memory). A sliding interface with cache_factors: one operator per distinct rotor position (its
         _bind_sliding sizes the cache), keyed (s, position) as the circuit's port responses: at every position the
-        ports are those of its own ties."""
+        ports are those of its own ties. None beside a dynamic moving conductor: its speed is in the operator but not in
+        the key, and no speed recurs (without a key the circuit forgets its responses with every new operator)."""
+        if self._spinning is not None:
+            return False
         driver = self.circuit is not None if self._sliding is None else self._sliding.cache_factors
         return driver and self._nonlinear.size == 0 and self.host_solver.back_end not in CUDSS_BACK_ENDS
 
@@ -3438,16 +3434,23 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             self._voltage_responses = (self._operator_revision, responses, impedance)
         return self._voltage_responses[1:]
 
-    def _attempt(self, time, dt, dt_previous, coefficients=None, position=None) -> _Attempt3D:
+    def _attempt(self, time, dt, dt_previous, coefficients=None, position=None, spin=None) -> _Attempt3D:
         """Solve one step to `time` over dt from the committed state (dt_previous None: backward Euler, else the
         scheme's variable step; coefficients: the circuit's StageCoefficients of the step, required with a circuit;
         position: a dynamic sliding rotor's trial mesh position, None beside one: _turning_step finds it by attempts at
-        trial positions and returns the last): the linear solve or the Newton loop. Touches only the step's scratch
-        (step context, lift, operator and factor, the port currents, the hysteresis trial, the circuit's pending stage),
+        trial positions and returns the last; spin: a dynamic moving conductor's trial speed [rad/s], alike by
+        _spin_step): the linear solve or the Newton loop. Touches only the step's scratch (step context, lift, motion
+        term, operator and factor, the port currents, the hysteresis trial, the circuit's pending stage),
         never the committed state: _accept commits it, _discard drops it. FieldNotConverged / CircuitNotConverged when
         Newton fails."""
         if self._host_dirty:
-            self._build()
+            self._build()   # (puts a dynamic moving conductor at its committed speed)
+        spinning = self._spinning
+        if spinning is not None:
+            if spin is None:
+                return self._spin_step(time, dt, dt_previous, coefficients)
+            self._spin_pending = None   # _spin_step sets the accepted one
+            self._set_spin(spinning, spin)
         if self._sliding is not None:   # the ties of the rotor position at the step end
             sliding = self._sliding
             if sliding.dynamic:
@@ -3516,10 +3519,17 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         return _Attempt3D(state, iterations, history, scale, time, dt, currents, surface, rates)
 
     def _accept(self, attempt) -> tuple:
-        """Commit an _attempt (nothing solved in between): the circuit (returns its flipped switches), the hysteresis
-        trial of the last Newton pass (the converged A), the magnet caps, then _finish_step (terminal values, fields,
-        energies, the moving regions' power, the BDF history)."""
+        """Commit an _attempt (nothing solved in between): the circuit (returns its flipped switches), a dynamic moving
+        conductor's motion, the hysteresis trial of the last Newton pass (the converged A), the magnet caps, then
+        _finish_step (terminal values, fields, energies, the moving regions' power, the BDF history)."""
         flipped = () if self.circuit is None else self.circuit.commit()
+        spinning = self._spinning
+        if spinning is not None:   # the motion (before the step recorders read it)
+            if self._spin_pending is None:
+                raise RuntimeError(f'{self._label()}: a dynamic moving conductor step accepted without its motion')
+            omega, self._spin_pending = self._spin_pending, None
+            mechanics = spinning.mechanics
+            mechanics.commit(attempt.time, attempt.dt, mechanics.theta + attempt.dt * omega, omega)
         old_hysteresis = None
         if self._hysteresis is not None:   # the last Newton pass was at the converged A
             old_hysteresis = self._hysteresis.state
@@ -3535,10 +3545,12 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         return flipped
 
     def _discard(self, attempt) -> None:
-        """Drop an _attempt (rejected or retaken): the circuit's pending step, the port currents back to the committed
-        ones (the hysteresis trial is redone by the next attempt's first pass)."""
+        """Drop an _attempt (rejected or retaken): the circuit's pending step, a dynamic moving conductor's pending
+        speed (the next attempt starts from the committed one), the port currents back to the committed ones (the
+        hysteresis trial is redone by the next attempt's first pass)."""
         if self.circuit is not None:
             self.circuit.discard()
+        self._spin_pending = None
         self._release_step(attempt.currents)
 
     @property
