@@ -618,7 +618,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   its copies filled from the originals (magnetic `_to_solve_map`); interface_coupling_matrix stays Lagrange-only.
 - Copies are numbered after every mesh entity (`DofMap` / `DofMap3D.copy_origin`): entity lookups (`edge_dofs`,
   `node_dofs`, `face_dofs`) return every side of a split entity, element lookups (`element_dofs`, 3D
-  `face_local_dofs(faces, elements)`) the element's own side; `dof_points` / `entity_ids` put a copy at its entity;
+  `face_local_dofs(faces, elements)`) the element's own side. Elements outside the split set keep the originals, so a
+  one-sided face term or trace reading beside an unsolved region must take the set's element: `face_local_dofs`
+  without `elements` does (`DofMap3D.split_elements`, so every `assemble_face_*_3d` too), 2D readings use
+  `split_side_elements` (2D edge terms run on the active map); `dof_points` / `entity_ids` put a copy at its entity;
   `sampling.node_values` (display nodes) shows the first side. Code that reads a split map by entity must decide
   which it wants (held regions: `held_side_dofs`).
 - The split groups on a fixed element set chosen at setup (`interface_elements`, default the window), not the active

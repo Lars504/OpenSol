@@ -778,11 +778,18 @@ class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
         self.system.set_edge_condition(handle, condition)
 
     def _entity_rise(self, edges) -> np.ndarray:
-        """Rise at the edge midpoints (P2: the midside dof; P1: the mean of the end nodes)."""
-        mesh, values = self.domain.mesh, self.system.values
-        if self.system.order == 2:
+        """Rise at the edge midpoints (P2: the midside dof, never split off a contact layer; P1: the mean of the end
+        nodes, beside a contact layer from the conducting element's side)."""
+        mesh, system = self.domain.mesh, self.system
+        values, split = system.values, system.interface_split
+        if system.order == 2:
             return values[mesh.n_points + edges]
-        return values[mesh.edges[edges]].mean(axis=1)
+        if split is None:
+            return values[mesh.edges[edges]].mean(axis=1)
+        from ...fem.interface_layers import facet_trace_dofs, split_side_elements
+        full = system.full
+        traces = facet_trace_dofs(full, edges, split_side_elements(split, mesh, edges))
+        return values[full.global_ids[traces]].mean(axis=1)
 
     def _facet_elements(self) -> np.ndarray:
         return self.domain.mesh.edge_elements

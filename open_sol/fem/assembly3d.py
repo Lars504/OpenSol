@@ -968,8 +968,9 @@ def _face_basis(order, bary) -> np.ndarray:
 
 
 def _face_entities(dofs, faces) -> tuple:
-    """(face-local dofs (k, n), areas (k,)) of mesh faces, kept per face set in `dofs.face_quadrature` (read-only):
-    the per-solve Neumann / Robin face loads of a fixed face set skip the edge lookup."""
+    """(face-local dofs (k, n), areas (k,)) of mesh faces, kept per face set in `dofs.face_quadrature` (read-only; on a
+    map with interface copies the trace of the split set's element, DofMap3D.face_local_dofs): the
+    per-solve Neumann / Robin face loads of a fixed face set skip the edge lookup."""
     key = hashlib.blake2b(faces.tobytes(), digest_size=16).digest()
     cache = dofs.face_quadrature
     found = cache.get(key)
@@ -1042,7 +1043,7 @@ def _face_basis_derivatives(order, bary) -> np.ndarray:
 
 
 def face_stiffness_blocks_3d(dofs, faces, coefficient=1.0, degree=None) -> tuple:
-    """(face-local dofs (k, n) of the first element of each face (DofMap3D.face_local_dofs), blocks (k, n, n) of int_face
+    """(face-local dofs (k, n) of mesh faces (DofMap3D.face_local_dofs, default side), blocks (k, n, n) of int_face
     h grad_t phi_i . grad_t phi_j dA in the face-local order) of mesh faces, grad_t the surface gradient of the trace on
     each (affine) face; face coefficient forms of the module header (complex allowed); rule degree default 2 (order -
     1) (exact for a face-constant h). The metric per face: with e1, e2 the edges from the first face node, grad_t u .
@@ -1069,7 +1070,7 @@ def face_stiffness_blocks_3d(dofs, faces, coefficient=1.0, degree=None) -> tuple
 
 def assemble_face_stiffness_3d(dofs, faces, coefficient=1.0, degree=None):
     """CSR (n_dofs, n_dofs) of int_faces h grad_t phi_i . grad_t phi_j dA (a wall's tangential Laplacian: the
-    thermoviscous boundary layer): face_stiffness_blocks_3d scattered on the faces' first-element traces."""
+    thermoviscous boundary layer): face_stiffness_blocks_3d scattered on the faces' face-local dofs."""
     local, blocks = face_stiffness_blocks_3d(dofs, faces, coefficient, degree)
     rows, columns, stored = [], [], []
     append_blocks(rows, columns, stored, local, blocks)

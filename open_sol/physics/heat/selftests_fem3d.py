@@ -1,13 +1,15 @@
 """Heat on tetrahedron meshes (FEMHeatPhysics3D, builtin Kuhn 'tetrahedra' meshes, no gmsh): a heated slab between held
 faces (quadratic and linear) and with a convective face (quadratic) against the closed forms, a temperature held on an
-object's interface faces, the decay rate of a transient slab, and the cpu vs gpu backends; model runs read through
-feature results (probes) only. Registered by definition.register."""
+object's interface faces, the decay rate of a transient slab, two blocks parted by a contact layer that radiate into
+the unsolved gap beside it (also on triangles), and the cpu vs gpu backends; model runs read through feature results
+(probes) only. Registered by definition.register."""
 import math
 
 import numpy as np
 
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks, last_value
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from .selftests_fem import _decay_rate, _probe_rise   # same PHYSICS_NAME and REFERENCE_T
@@ -43,6 +45,19 @@ INITIAL_RISE = 100.0               # K
 # relative decay-rate error: P2 eigenvalue at h = L / 8 ~ (pi h / L)^4 / 1440 ~ 2e-5 (1D estimate), third mode at
 # step 20 ~7e-6, float32 probes ~4e-6
 TRANSIENT_TOLERANCE = 3e-4
+
+# ---- heat_contact_layer_gap_radiation: blocks a (x < c) and b (x > c), 0 < up < c, conduct; the covers above them are
+# a k = 0 gap whose outlines radiate, cover_a to T_a and cover_b to T_b; everything else is insulated. The contact
+# plane x = c between the blocks passes ~no heat, so each block sits at its own ambient, uniform: exact for P1 / P2.
+# The radiating facets of both blocks meet the contact at its rim, where the gap elements keep the first block's dofs.
+GAP_CELL = 1e-3                    # m: c = element size, one cube per block and cover
+GAP_CONDUCTIVITY = 1.0             # W/(m K)
+GAP_CONTACT = 1e9                  # m^2 K/W: 1e-7 W/m^2 leaks at 100 K, ~1e-8 K against 4 sigma T^3 ~ 10 W/(m^2 K)
+GAP_AMBIENTS = {'a': 350.0, 'b': 450.0}   # K (exact in float32)
+GAP_START = 400.0                  # K, T0
+GAP_TOLERANCE = 1e-5               # of T_b - T_a: float32 probes (3e-7), Newton to 1e-7 of T
+_GAP_RUNS = {'triangles_linear': (TRIANGLE_MESH, 'linear'), 'tetrahedra_linear': (TETRAHEDRON_MESH, 'linear'),
+             'tetrahedra_quadratic': (TETRAHEDRON_MESH, 'quadratic')}
 
 _BACKEND_TOLERANCE = 1e-5          # relative probe-rise difference cpu vs gpu (float32 T, exact solves)
 
@@ -173,6 +188,61 @@ def _check_transient(results_by_name):
                         'n_samples': n_samples, 'run_time_step_s': run_step}}
 
 
+# ---- two blocks parted by a contact layer, radiating into the gap beside it ----
+def _gap_spec(kind, discretization) -> ModelSpec:
+    cell, three_d = GAP_CELL, kind == TETRAHEDRON_MESH
+    up = 'z' if three_d else 'y'
+
+    def part(name, column, row):
+        bounds = {'x0': column * cell, 'x1': (column + 1) * cell, f'{up}0': row * cell, f'{up}1': (row + 1) * cell}
+        if three_d:
+            bounds.update(y0=0.0, y1=cell)
+        return GeometrySpec(name, 'box' if three_d else 'rectangle', bounds)
+
+    def probe(name, column):
+        point = {'x': (column + 0.4) * cell, up: 0.3 * cell}
+        if three_d:
+            point['y'] = 0.45 * cell
+        return GeometrySpec(f'point_{name}', 'point', point)
+
+    size = {'size_x': 2.0 * cell, f'size_{up}': 2.0 * cell}
+    if three_d:
+        size['size_y'] = cell
+    mesh = (_tetrahedra_mesh(cell) if three_d
+            else [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=cell)])
+    return ModelSpec(
+        title=f'Self-test: blocks parted by a contact layer radiating into a gap ({kind}, {discretization})',
+        domain=DomainSpec(**size),
+        geometry=[geometry for column, name in enumerate(GAP_AMBIENTS)
+                  for geometry in (part(name, column, 0), part(f'cover_{name}', column, 1), probe(name, column))],
+        materials=[MaterialSpec('gap', properties={'k': 0.0}, selection=['all']),
+                   MaterialSpec('solid', properties={'k': GAP_CONDUCTIVITY}, selection=list(GAP_AMBIENTS))],
+        physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME,
+                             settings={'T0': GAP_START, 'discretization': discretization}, features=[
+                                 FeatureSpec('contact', 'contact_layer', ['a'],
+                                             {'specify': 'contact_resistance', 'R_c': GAP_CONTACT}),
+                                 *(FeatureSpec(f'glow_{name}', 'radiation', [f'cover_{name}'],
+                                               {'emissivity': 1.0, 'T_amb': ambient})
+                                   for name, ambient in GAP_AMBIENTS.items()),
+                                 *(FeatureSpec(f'T_{name}', 'temperature_probe', [f'point_{name}'])
+                                   for name in GAP_AMBIENTS)])],
+        meshes=mesh,
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY))
+
+
+def _check_gap(results_by_name):
+    """Each block's T against its own ambient per run, over T_b - T_a."""
+    checks = SubChecks()
+    span = GAP_AMBIENTS['b'] - GAP_AMBIENTS['a']
+    for run in _GAP_RUNS:
+        for name, ambient in GAP_AMBIENTS.items():
+            measured = last_value(results_by_name[run], PHYSICS_NAME, f'T_{name}')
+            checks.add_error(f'{run}_{name}', abs(measured - ambient) / span, GAP_TOLERANCE, measured=measured,
+                             expected=ambient)
+    return checks.result()
+
+
 # ---- cpu vs gpu ----
 def _backend_runs():
     """The quadratic held slab on the cpu (Automatic host SuperLU) and on the gpu (Automatic: cuDSS with nvmath-python,
@@ -224,6 +294,18 @@ FEM_3D_SELFTEST_CASES = (
                      f'{TRANSIENT_WINDOW[1]} against ln(1 + mu dt) / dt of the continuum mode mu = D pi^2 / L^2. '
                      f'Tolerance {TRANSIENT_TOLERANCE:g}.'),
         specs=_transient_runs, check=_check_transient),
+    SelfTestCase(
+        name='heat_contact_layer_gap_radiation',
+        label='Heat: blocks parted by a contact layer radiating into the gap beside it (triangles, tetrahedra)',
+        description=(f'Stationary heat on two {GAP_CELL * 1e3:g} mm blocks a and b (k = {GAP_CONDUCTIVITY:g}) that '
+                     f'touch along a contact_layer (R_c = {GAP_CONTACT:g} m^2 K/W: no heat crosses) under a k = 0 gap '
+                     'whose two halves radiate (eps = 1) to T_amb = '
+                     f"{GAP_AMBIENTS['a']:g} K over a and {GAP_AMBIENTS['b']:g} K over b, T0 = {GAP_START:g} K, one "
+                     'element cube per block; linear triangles, linear and quadratic builtin tetrahedra. Each block '
+                     'sits at its own ambient (uniform: exact), so the radiating facets that end at the rim of the '
+                     'contact must load and read the dofs of their own block, not those the gap elements keep. '
+                     f'Probes in both blocks, error over T_b - T_a, tolerance {GAP_TOLERANCE:g}.'),
+        specs=lambda: {run: _gap_spec(*settings) for run, settings in _GAP_RUNS.items()}, check=_check_gap),
     SelfTestCase(
         name='heat_fem3d_cpu_gpu', label='Heat on tetrahedra: CPU backend vs GPU',
         description=('The quadratic held heat_fem3d_slab on solver_defaults.backend cpu (Automatic host SuperLU) and '

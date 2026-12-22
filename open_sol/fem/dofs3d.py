@@ -10,6 +10,7 @@ import numpy as np
 
 from .elements3d import LAGRANGE_COUNTS_3D, LOCAL_EDGES, LOCAL_FACES, NEDELEC_COUNTS_3D
 from .dofs import bloch_master_map
+from .mesh import side_members
 from .mesh3d import periodic_node_partners
 
 _LOCAL_EDGE_OF = {pair: index for index, pair in enumerate(LOCAL_EDGES)}
@@ -29,6 +30,8 @@ class DofMap3D:
     # entity_count + i is a copy of entity / dof copy_origin[i] (numbered after every mesh entity); None: no copies, a
     # dof = its mesh entity
     copy_origin: np.ndarray | None = None
+    # bool per element: the set the sides of that split were grouped on (InterfaceSplit.elements); None without copies
+    split_elements: np.ndarray | None = None
     face_quadrature: dict = field(default_factory=dict, init=False, repr=False)   # assembly3d's face term cache
     # elasticity3d's host J^-1 per element (element_inverse_jacobians_3d; a device copy is never kept), read-only
     element_geometry: dict = field(default_factory=dict, init=False, repr=False)
@@ -81,8 +84,9 @@ class DofMap3D:
     def face_local_dofs(self, faces, elements=None) -> np.ndarray:
         """(k, 3 | 6) int64 Lagrange P1 / P2 dofs of mesh faces in the face-local order: the face nodes ascending (a,
         b, c), then (P2) the edges ab, ac, bc (fem.assembly3d face integrals). With interface copies (copy_origin) the
-        trace is read from an element holding each face (`elements` (k,), default the first of face_elements): the
-        side of a split entity that element uses."""
+        trace is read from an element holding each face: the side of a split entity that element uses (`elements`
+        (k,), default member_side in the split set: beside an unsolved region the solved element, not the other one,
+        which keeps the original entities whatever block the face belongs to)."""
         if self.family != 'lagrange' or self.order not in (1, 2):
             raise ValueError('face_local_dofs needs a Lagrange P1 / P2 map')
         faces = np.asarray(faces, dtype=np.int64)
@@ -90,7 +94,7 @@ class DofMap3D:
         if self.copy_origin is None and elements is None:
             return entities
         if elements is None:
-            elements = self.mesh.face_elements[faces, 0]
+            elements = member_side(self.mesh.face_elements[faces], self.split_elements)
         elements = np.asarray(elements, dtype=np.int64)
         local = element_entities(self.mesh, self.order, elements)   # (k, n_local) entities in local order
         slots = np.argmax(local[:, None, :] == entities[:, :, None], axis=2)
@@ -118,6 +122,16 @@ class DofMap3D:
             face_centres = mesh.points[mesh.faces].mean(axis=1)
             points = np.concatenate([np.repeat(edge_centres, 2, axis=0), np.repeat(face_centres, 2, axis=0)])
         return points if self.copy_origin is None else np.concatenate([points, points[self.copy_origin]])
+
+
+def member_side(pairs, member) -> np.ndarray:
+    """(k,) int64 element of each facet (pairs (k, 2): face_elements / edge_elements rows) whose trace stands for it:
+    the first one, the second where only that lies in `member` (bool per element; None: the first everywhere)."""
+    pairs = np.asarray(pairs, dtype=np.int64)
+    if member is None:
+        return pairs[:, 0]
+    first, second = side_members(pairs, member)
+    return np.where(second & ~first, pairs[:, 1], pairs[:, 0])
 
 
 def face_entities(mesh, order, faces) -> np.ndarray:
