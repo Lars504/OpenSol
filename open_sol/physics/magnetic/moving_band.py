@@ -32,7 +32,8 @@ recomputed per angle: pattern, blocks and the field basis at the fixed points ar
 system (CondensedBand). The periodic steady state (periodic_band.PeriodicBand) uses the angle-mean block (mean_matrix),
 the per-order coupling coefficients (coupling) and the amplitude-level energy / flux (energy_of_amplitudes,
 flux_of_amplitudes). The backward-Euler speed equation (implicit_speed) and the rigid-rotor state RigidRotor are
-shared with the 3D rotors (sliding3d, motion3d dynamic motion).
+shared with the 3D rotors (sliding3d, motion3d dynamic motion), its translational twin RigidMover (the linear band's
+conventions) with motion3d's translating conductors.
 
 Linear machines (LinearMovingBand): a straight strip of height h between mover and stator, both one period L of the
 motion direction s (translation-periodic or antiperiodic side faces). Laplace's equation, the Dirichlet energy and a
@@ -173,8 +174,8 @@ def implicit_speed(inertia, damping, load, speed, angle, time, dt, torque, label
         if value_b == value_a:
             break
         omega_a, value_a, omega_b = omega_b, value_b, omega_b - value_b * (omega_b - omega_a) / (value_b - value_a)
-    raise RuntimeError(f'{label}: the speed equation at t = {time:.6g} s did not converge (a load torque not smooth '
-                       'in omega?): use a smaller time_step')
+    raise RuntimeError(f'{label}: the speed equation at t = {time:.6g} s did not converge (a load not smooth in '
+                       'the speed?): use a smaller time_step')
 
 
 class RigidRotor:
@@ -187,9 +188,12 @@ class RigidRotor:
     own sums, with its impact losses [J], impact count and the stop's reaction at the step end [N m]) and the initial
     kinetic energy (the mechanical side of the energy balance)."""
 
+    inertia_text = 'inertia > 0 kg m^2'   # (messages; RigidMover has its own)
+    load_text = 'the load torque is {value} at t = {time:.6g} s, omega = {omega:.6g} rad/s'
+
     def __init__(self, label, inertia, damping=0.0, load=None, theta0=0.0, omega0=0.0):
         if inertia is None or not (math.isfinite(float(inertia)) and float(inertia) > 0.0):
-            raise ValueError(f'{label}: dynamic motion needs a finite inertia > 0 kg m^2, got {inertia}')
+            raise ValueError(f'{label}: dynamic motion needs a finite {self.inertia_text}, got {inertia}')
         if not (math.isfinite(float(damping)) and float(damping) >= 0.0):
             raise ValueError(f'{label}: damping must be finite and >= 0, got {damping}')
         self.label = label
@@ -218,7 +222,8 @@ class RigidRotor:
         """T_load [N m]; a non-finite value raises."""
         value = float(self._load(float(time), float(omega), float(theta)))
         if not math.isfinite(value):
-            raise ValueError(f'{self.label}: the load torque is {value} at t = {time:.6g} s, omega = {omega:.6g} rad/s')
+            raise ValueError(f'{self.label}: ' + self.load_text.format(value=value, time=time, omega=omega,
+                                                                       theta=theta))
         return value
 
     def speed_after(self, time, dt, torque) -> float:
@@ -276,6 +281,19 @@ class RigidRotor:
     def restore(self, state) -> None:
         (self.theta, self.omega, self.friction_energy, self.load_energy, self.impact_loss, self.impacts,
          self.contact_torque) = state
+
+
+class RigidMover(RigidRotor):
+    """RigidRotor along a line (motion3d's translating conductors), the linear band's conventions: m dv/dt = F_em -
+    F_load(t, v, x) - b v, dx/dt = v. inertia is the mass m [kg], damping b [N s/m], load(t, v, x) -> F_load [N] (> 0
+    opposes motion along +direction), torque the force F_em [N]; the state theta is the position x [m] (from 0), omega
+    the speed v [m/s]. No stops or return spring."""
+
+    inertia_text = 'mass > 0 kg'
+    load_text = 'the load force is {value} at t = {time:.6g} s, v = {omega:.6g} m/s, x = {theta:.6g} m'
+
+    def set_travel(self, initial_angle, **settings) -> None:
+        raise NotImplementedError(f'{self.label}: no end stops or return spring of a translation')
 
 
 class MovingBand:

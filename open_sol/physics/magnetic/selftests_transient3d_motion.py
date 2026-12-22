@@ -12,7 +12,9 @@ level at Pe 2-5 (_check_streamline: no run), and so is the invariance refusal th
 equation of motion beside an external circuit (_check_spin_circuit, scripted): against the coil's own voltage drive, and
 by the identities of every accepted sub-step over a switching event. The same bar driven by external fields alone
 (_check_spin_field, scripted): braked by a static field against its closed form, spun up by a rotating one with the
-field held on the faces, beside infinite elements and a BEM exterior. Registered by definition_transient3d."""
+field held on the faces, beside infinite elements and a BEM exterior. A slab translating by its equation of motion
+through a static field held on the faces (_check_slide_field, scripted), against its closed form, in full and as half a
+model on a mirror plane. Registered by definition_transient3d."""
 import math
 
 import numpy as np
@@ -523,6 +525,117 @@ def _check_spin_field(_results):
     return checks.result(**details)
 
 
+# ---- magnetic_transient_3d_slide_field (scripted) ----
+# Kuhn cubes of 1 mm, 4 x 4 x 4: a slab through the window along x and y, the two middle cells high, in B0 z held on the
+# insulation faces, moving along x: v x B0 = -v B0 y drives J = sigma v x B0 onto the held y faces (the electrodes,
+# joined at infinity), so F = -k v with k = sigma B0^2 V of the slab's volume V in the window. 'half': the upper half on
+# the mirror plane z_lo (perfect magnetic conductor, B normal to it), the motion parallel to it
+_SLIDE_CELL, _SLIDE_CELLS = 1e-3, {'full': (4, 4, 4), 'half': (4, 4, 2)}      # m, cells
+_SLIDE_SLAB = {'full': (1, 3), 'half': (0, 1)}                                # cells: its z layers
+_SLIDE_SIGMA, _SLIDE_B0, _SLIDE_SPEED = 1e6, 0.1, 0.2                         # S/m, T, m/s: Rm = mu0 sigma v L = 1e-3
+_SLIDE_VOLUME = 4e-3 * 4e-3 * 2e-3                                            # m^3, the whole slab
+_SLIDE_DRAG = _SLIDE_SIGMA * _SLIDE_B0 ** 2 * _SLIDE_VOLUME                   # N s/m: k
+_SLIDE_STEP, _SLIDE_STEPS = 0.1, 4                                            # s (diffusion: mu0 sigma h^2 ~ 5 us)
+_SLIDE_MASS, _SLIDE_DAMPING = 4.0 * _SLIDE_STEP * _SLIDE_DRAG, 0.5 * _SLIDE_DRAG   # kg (dt k / m = 1 / 4), N s/m
+# full: braked from _SLIDE_SPEED against a load; half: from rest, pulled along -x by a negative load
+_SLIDE_RUNS = {'full': {'velocity': (_SLIDE_SPEED, 0.0, 0.0), 'load': 0.1 * _SLIDE_DRAG * _SLIDE_SPEED},
+               'half': {'direction': (-2.0, 0.0, 0.0), 'load': -_SLIDE_DRAG * _SLIDE_SPEED}}
+_SLIDE_CLOSED = 1e-3                    # O(Rm^2), O(diffusion time / step): ~1e-5 expected, uncalibrated
+_SLIDE_SAME = 1e-6                      # identities: the speed loop's tolerance / step is 5e-9 of the speed
+_SLIDE_BALANCE = 1e-7                   # |energy_balance_error| / (stored + eddy energy): solve rounding
+_SLIDE_COLUMNS = ('speed', 'position', 'force', 'power', 'force_x', 'motion_dissipation')
+
+
+def _slide_physics(kind, load, velocity=(0.0, 0.0, 0.0), direction=(0.0, 0.0, 0.0)):
+    """The slab in B0 z (linear elements, backward Euler), finalised."""
+    from ...fem.mesh3d import structured_box_mesh, window_faces
+    from .solver_transient_fem3d import MagneticTransientFEMPhysics3D
+    mesh = structured_box_mesh(*(np.arange(count + 1) * _SLIDE_CELL for count in _SLIDE_CELLS[kind]))
+    layer = np.floor(mesh.centroids()[:, 2] / _SLIDE_CELL).astype(int)
+    slab = (layer >= _SLIDE_SLAB[kind][0]) & (layer < _SLIDE_SLAB[kind][1])
+    physics = MagneticTransientFEMPhysics3D(_conducting_domain(mesh, np.where(slab, _SLIDE_SIGMA, 0.0)), _SLIDE_STEP,
+                                            discretization='linear', time_scheme='backward_euler')
+    if kind == 'half':
+        physics.set_mirror_faces({'z_lo': 1})
+        physics.set_boundary(window_faces(mesh, 'z_lo'), 'perfect_magnetic_conductor')
+    physics.add_external_field('field', (0.0, 0.0, _SLIDE_B0))
+    physics.add_moving_conductor('slab', slab, 'translation', velocity=velocity, direction=direction,
+                                 dynamics='dynamic', mass=_SLIDE_MASS, damping=_SLIDE_DAMPING,
+                                 load=lambda time, v, x: load, position_tolerance=1e-10)
+    physics.finalize()
+    return physics
+
+
+def _slide_run(physics, start, stop):
+    """_SLIDE_COLUMNS of the slab after each of the steps start .. stop - 1."""
+    rows = []
+    for index in range(start, stop):
+        physics.step(index * _SLIDE_STEP, _SLIDE_STEP)
+        scalars = physics.scalars()
+        rows.append([scalars[f'slab_{name}'] for name in _SLIDE_COLUMNS])
+    return np.array(rows)
+
+
+def _check_slide_field(_results):
+    """Per run: m dv/dt = -(k + b) v - F_load by backward Euler, v_n+1 = (v_n - dt F_load / m) / (1 + dt (k + b) / m),
+    and F = -k v (both from the second step on, the first carries the field's switch-on), of the whole slab in the half
+    model too; the equation of motion with the reported force, the power, the position, the motion dissipation and the
+    field balance at every step. Half: a restored state runs on alike; a motion normal to the mirror plane is refused
+    from rest. The line of motion: none given, a velocity off the direction."""
+    from .motion3d import translation_start
+    checks = SubChecks()
+    details = {}
+    for kind, run in _SLIDE_RUNS.items():
+        physics = _slide_physics(kind, **run)
+        rows = _slide_run(physics, 0, 1)
+        saved = physics.solution_state()
+        rows = np.concatenate((rows, _slide_run(physics, 1, _SLIDE_STEPS)))
+        speed, position, force, power, force_x, dissipation = rows.T
+        scalars = physics.scalars()
+        initial = _SLIDE_SPEED if 'velocity' in run else 0.0
+        before = np.concatenate(([initial], speed[:-1]))
+        share = _SLIDE_STEP / _SLIDE_MASS
+        expected = (before - share * run['load']) / (1.0 + share * (_SLIDE_DRAG + _SLIDE_DAMPING))
+        checks.add_error(f'{kind}_speed', float(np.abs(speed / expected - 1.0)[1:].max()), _SLIDE_CLOSED,
+                         speeds=speed.tolist(), expected=expected.tolist())
+        checks.add_error(f'{kind}_force', float(np.abs(force / (-_SLIDE_DRAG * speed) - 1.0)[1:].max()), _SLIDE_CLOSED)
+        scale = float(np.abs(force).max())
+        motion = (speed - before) / share + _SLIDE_DAMPING * speed + run['load'] - force
+        checks.add_error(f'{kind}_equation_of_motion', float(np.abs(motion).max()) / scale, _SLIDE_SAME)
+        sense = 1.0 if 'velocity' in run else -1.0
+        checks.add_error(f'{kind}_direction', float(np.abs(force_x - sense * force).max()) / scale, _SLIDE_SAME)
+        checks.add_error(f'{kind}_power', float(np.abs(power - force * speed).max() / np.abs(power).max()), _SLIDE_SAME)
+        checks.add_error(f'{kind}_position', float(np.abs(position / (_SLIDE_STEP * np.cumsum(speed)) - 1.0).max()),
+                         _SLIDE_SAME)
+        lost = 0.5 * _SLIDE_MASS * float(np.sum((speed - before) ** 2))
+        checks.add_error(f'{kind}_motion_balance', abs(dissipation[-1] - lost)
+                         / (0.5 * _SLIDE_MASS * float(np.abs(speed).max()) ** 2), _SLIDE_SAME)
+        checks.add_error(f'{kind}_field_balance', abs(scalars['energy_balance_error'])
+                         / (abs(scalars['energy']) + abs(scalars['eddy_energy'])), _SLIDE_BALANCE)
+        details[kind] = {'speeds': speed.tolist(), 'forces': force.tolist(),
+                         'trials': physics.work_counters().get('motion_iterations', 0)}
+        if kind == 'half':
+            physics.restore_solution(saved)
+            again = _slide_run(physics, 1, _SLIDE_STEPS)
+            checks.add_error('restored', float((np.abs(again - rows[1:]).max(axis=0) / np.abs(rows).max(axis=0)).max()),
+                             _SLIDE_SAME)
+
+    def refusal(function, *arguments, **keywords):
+        try:
+            function(*arguments, **keywords)
+        except ValueError as exc:
+            return str(exc)
+        return ''
+
+    message = refusal(_slide_physics, 'half', 0.0, direction=(0.0, 0.0, 1.0))
+    checks.add('motion_normal_to_the_plane_refused', 'would not move with it' in message, message)
+    message = refusal(translation_start, (0.0, 0.0, 0.0))
+    checks.add('no_line_refused', 'direction_x' in message, message)
+    message = refusal(translation_start, (1.0, 0.0, 0.0), (1.0, 1.0, 0.0))
+    checks.add('velocity_off_the_line_refused', 'not along the direction' in message, message)
+    return checks.result(**details)
+
+
 TRANSIENT_3D_MOTION_CASES = (
     SelfTestCase(
         name='magnetic_transient_3d_spinning_bar_drag',
@@ -591,4 +704,18 @@ TRANSIENT_3D_MOTION_CASES = (
                      f'T, the field balance closes ({_FIELD_BALANCE:g}), and a run after a restored state ends the '
                      'same.'),
         specs=lambda: {}, check=_check_spin_field, max_wall_time=120.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_slide_field',
+        label='Magnetic fields transient 3D: slab braked and pulled through an applied field, speed from its mass',
+        description=(f'CPU, scripted: a {_SLIDE_SIGMA:g} S/m slab through the window (4 x 4 x 2 mm on Kuhn cubes of '
+                     f'{_SLIDE_CELL * 1e3:g} mm, linear elements, backward Euler) translating along x by its equation '
+                     f'of motion in an external_field of {_SLIDE_B0:g} T along z held on the insulation faces, '
+                     f'{_SLIDE_STEPS} steps with friction and a constant load. F = -k v with k = sigma B0^2 V and '
+                     'm dv/dt = -(k + b) v - F_load by backward Euler (the sign and size of the force and of v x B0, '
+                     f'{_SLIDE_CLOSED:g}, uncalibrated): the whole slab from {_SLIDE_SPEED:g} m/s, and half of it on a '
+                     'mirror plane parallel to the motion from rest along -x, with the same whole-slab force and mass. '
+                     f'Equation of motion, power = F v, position, motion dissipation ({_SLIDE_SAME:g}), field balance '
+                     f'({_SLIDE_BALANCE:g}), a run after a restored state; refused: a motion normal to the plane, no '
+                     'line of motion, a velocity off the direction.'),
+        specs=lambda: {}, check=_check_slide_field, max_wall_time=60.0),
 )

@@ -10,6 +10,17 @@ region's boundary, one element layer of tolerance; a rotating region's sigma / m
 Pe = mu sigma |v| h / 2 (mu the initial permeability, h the longest edge, |v| the largest corner speed) must stay <=
 max_peclet (Galerkin oscillates beyond 1) unless the region has stabilization 'streamline'.
 
+Motion by an equation of motion (transient only; mechanics, one scalar speed u: omega [rad/s] about the axis or v [m/s]
+along the unit direction d): J d omega/dt = T_em - T_load - b omega, m dv/dt = F_em - F_load - b v, backward Euler with
+the field at the step-end speed. The load of the field is the Lorentz one along the motion (lorentz_motion_load, int
+(dv/du) . (J x B) dV = the booked power / u): complete for magnetic conductors too, the magnetisation force -H^2 / 2
+grad mu being normal to any motion the region is invariant under. Over the mirror planes the region reaches it is
+doubled per plane, never cancelled: the image force is L F (L the reflection), and refuse_mirror_misfit allows only
+planes the motion maps onto itself (L d = d for a translation; an axis normal to the plane keeps the torque about it).
+At a plane normal to d the image would move the other way with the opposite force (sum 0): no rigid body, refused. The
+region never leaves its drawn place, so the angle / position is bookkeeping (and the argument of the load): a finite
+plunger leaving its region is not modelled.
+
 Streamline stabilisation (streamline_blocks): a consistent SUPG for the edge-element curl-curl form would test the
 strong residual (curl nu curl A + sigma dA/dt - sigma v x curl A) with v x curl W, whose second-order part needs the
 broken curl curl of the elements (zero at degree 1: the method degenerates there) and a gauge-dependent weight; not
@@ -62,8 +73,10 @@ class MovingConductor3D:
     """A moving region: host bool window mask, motion 'translation' (velocity (3,) [m/s]) or 'rotation' (unit axis
     (3,) through centre (3,) [m] at speed [rpm], right-handed about +axis), max_peclet, check_invariance (False: a
     low-Rm snapshot of a non-invariant body, refuse_variant_region skipped), stabilization 'none' / 'streamline'
-    (streamline_blocks), mechanics: a moving_band.RigidRotor for a rotation by its equation of motion (speed then
-    follows it; max_iterations trial speeds per step, angle_tolerance [rad]), None for a prescribed speed. Build data:
+    (streamline_blocks), mechanics: the equation of motion, a moving_band.RigidRotor (rotation) or RigidMover
+    (translation: along the unit direction (3,), speed then its v [m/s] and prescribed_velocity unused), which speed
+    follows (max_iterations trial speeds per step, motion_tolerance [rad] / [m]); None for a prescribed speed. Build
+    data:
     elements (its conducting elements), sigma (their (m, 3) diagonal conductivity), peclet (the largest element Peclet
     number at the current speed); power [W]: int v . (J x B) dV of the drawn region at the latest step, work [J] its
     cumulative dt sum. magnetic_fields_ac_3d (time averages of the drawn region at the latest solve): power, loss [W],
@@ -71,7 +84,7 @@ class MovingConductor3D:
     name: str
     mask: np.ndarray
     motion: str
-    velocity: np.ndarray
+    prescribed_velocity: np.ndarray
     axis: np.ndarray
     centre: np.ndarray
     speed: float
@@ -80,7 +93,8 @@ class MovingConductor3D:
     stabilization: str = 'none'
     mechanics: object = None
     max_iterations: int = 20
-    angle_tolerance: float = 1e-10
+    motion_tolerance: float = 1e-10
+    direction: np.ndarray = None
     elements: np.ndarray = None
     sigma: np.ndarray = None
     peclet: float = math.nan
@@ -90,6 +104,16 @@ class MovingConductor3D:
     force: np.ndarray = field(default_factory=lambda: np.zeros(3))
     moment: np.ndarray = field(default_factory=lambda: np.zeros(3))
     touched: frozenset = frozenset()
+
+    @property
+    def velocity(self) -> np.ndarray:
+        """(3,) [m/s] of a translation: the prescribed one, or speed x direction by its equation of motion."""
+        return self.prescribed_velocity if self.direction is None else self.speed * self.direction
+
+    @property
+    def speed_unit(self) -> float:
+        """The equation of motion's speed (rad/s; m/s) per unit of `speed` (rpm; m/s)."""
+        return RPM if self.motion == 'rotation' else 1.0
 
     @property
     def still(self) -> bool:
@@ -123,17 +147,22 @@ class MovingConductor3D:
 
 def moving_conductor(name, mask, motion, velocity, axis, centre, speed, max_peclet, label,
                      check_invariance=True, stabilization='none', mechanics=None, max_iterations=20,
-                     angle_tolerance=1e-10) -> MovingConductor3D:
+                     motion_tolerance=1e-10, direction=None) -> MovingConductor3D:
     """MovingConductor3D with the argument checks (finite values, a nonzero axis, max_peclet > 0, a known
-    stabilization; mechanics only for a rotation, with max_iterations >= 1 and angle_tolerance > 0)."""
+    stabilization; mechanics with max_iterations >= 1 and motion_tolerance > 0, for a translation with its unit
+    direction (translation_start), which nothing else takes)."""
     if motion not in MOTIONS:
         raise ValueError(f"{label}: moving conductor '{name}': motion must be one of {MOTIONS}, got {motion!r}")
     if stabilization not in STABILIZATIONS:
         raise ValueError(f"{label}: moving conductor '{name}': stabilization must be one of {STABILIZATIONS}, got "
                          f'{stabilization!r}')
-    if mechanics is not None and (motion != 'rotation' or int(max_iterations) < 1 or not float(angle_tolerance) > 0.0):
-        raise ValueError(f"{label}: moving conductor '{name}': an equation of motion needs motion 'rotation' (a "
-                         "translating conductor's is not built), max_iterations >= 1 and angle_tolerance > 0")
+    if mechanics is not None and (int(max_iterations) < 1 or not float(motion_tolerance) > 0.0):
+        tolerance = 'angle_tolerance' if motion == 'rotation' else 'position_tolerance'
+        raise ValueError(f"{label}: moving conductor '{name}': an equation of motion needs max_iterations >= 1 and "
+                         f'{tolerance} > 0')
+    if (direction is not None) != (mechanics is not None and motion == 'translation'):
+        raise ValueError(f"{label}: moving conductor '{name}': a direction belongs to a translation by its equation of "
+                         'motion, and only to it')
     velocity = np.asarray(velocity, dtype=np.float64).reshape(3)
     axis = np.asarray(axis, dtype=np.float64).reshape(3)
     centre = np.asarray(centre, dtype=np.float64).reshape(3)
@@ -147,7 +176,29 @@ def moving_conductor(name, mask, motion, velocity, axis, centre, speed, max_pecl
         raise ValueError(f"{label}: moving conductor '{name}': the rotation axis must not be zero")
     return MovingConductor3D(name, mask, motion, velocity, axis / length if length > 0.0 else axis, centre,
                              float(speed), float(max_peclet), bool(check_invariance), stabilization, mechanics,
-                             int(max_iterations), float(angle_tolerance))
+                             int(max_iterations), float(motion_tolerance), direction)
+
+
+def translation_start(velocity, direction=(0.0, 0.0, 0.0)) -> tuple:
+    """(unit direction d (3,), initial speed v0 . d [m/s]) of a translation by its equation of motion: d along
+    `direction` (any length; zero: along the initial velocity v0 [m/s]). ValueError when neither gives a direction or
+    v0 is not along `direction` (either sense). Used by the solver and the validation."""
+    velocity = np.asarray(velocity, dtype=np.float64).reshape(3)
+    direction = np.asarray(direction, dtype=np.float64).reshape(3)
+    if not (np.isfinite(velocity).all() and np.isfinite(direction).all()):
+        raise ValueError('the initial velocity and the direction must be finite')
+    size, length = float(np.linalg.norm(velocity)), float(np.linalg.norm(direction))
+    if length == 0.0:
+        if size == 0.0:
+            raise ValueError('a translation by its equation of motion needs the line it moves along: give its initial '
+                             'velocity (velocity_x / _y / _z) or, from rest, direction_x / _y / _z')
+        return velocity / size, size
+    unit = direction / length
+    speed = float(velocity @ unit)
+    if float(np.linalg.norm(velocity - speed * unit)) > PARALLEL_TOLERANCE * size:
+        raise ValueError(f'the initial velocity {tuple(velocity.tolist())} m/s is not along the direction '
+                         f'{tuple(direction.tolist())}: the conductor moves along one line')
+    return unit, speed
 
 
 def element_peclet(mesh, elements, region, permeability, sigma) -> np.ndarray:
@@ -239,14 +290,15 @@ def streamline_blocks(dofs, sigma, permeability, elements, region, degree) -> np
     return blocks
 
 
-def lorentz_axis_torque(dofs, values, rate, region, degree) -> float:
-    """Torque [N m] about the region's axis of the Lorentz force on its conducting elements (drawn window):
-    int a . ((r - c) x (J x B)) dV, J = sigma (-dA/dt + v x B) (no electric potential in a moving region) on the
-    tetrahedron_rule(degree) points (the post-processing's: omega times it is the mechanical power the solver books).
-    values / rate: A and dA/dt (n_dofs,) of a step."""
+def lorentz_motion_load(dofs, values, rate, region, degree) -> float:
+    """The Lorentz load along the region's motion on its conducting elements (drawn window): a rotation's torque [N m]
+    about the axis int a . ((r - c) x (J x B)) dV, the force [N] along the direction int d . (J x B) dV of a translation
+    by its equation of motion; J = sigma (-dA/dt + v x B) (no electric potential in a moving region) on the
+    tetrahedron_rule(degree) points (the post-processing's: the speed times it is the mechanical power the solver
+    books). values / rate: A and dA/dt (n_dofs,) of a step."""
     mesh = dofs.mesh
     rule = tetrahedron_rule(degree)
-    torque = 0.0
+    load = 0.0
     for start in range(0, region.elements.size, VELOCITY_CHUNK):
         chunk = region.elements[start:start + VELOCITY_CHUNK]
         _, flux, weights = rule_values_3d(dofs, values, chunk, degree)
@@ -254,9 +306,12 @@ def lorentz_axis_torque(dofs, values, rate, region, degree) -> float:
         positions = rule_positions(mesh, chunk, rule.points)
         current = region.sigma[start:start + chunk.size, None, :] * (np.cross(region.velocity_at(positions), flux)
                                                                      - change)
-        arms = np.cross(region.axis, positions - region.centre)   # a . (r x f) = (a x r) . f
-        torque += float(np.einsum('mqc,mqc,mq->', arms, np.cross(current, flux), weights))
-    return torque
+        if region.motion == 'rotation':
+            arms = np.cross(region.axis, positions - region.centre)   # a . (r x f) = (a x r) . f
+        else:
+            arms = np.broadcast_to(region.direction, positions.shape)
+        load += float(np.einsum('mqc,mqc,mq->', arms, np.cross(current, flux), weights))
+    return load
 
 
 def motional_field(regions, owners, positions, flux) -> np.ndarray:

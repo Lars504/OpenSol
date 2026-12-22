@@ -1,8 +1,9 @@
 """The 'sliding_interface' feature of magnetic_fields_transient_3d (solver: add_sliding_interface, sliding3d): a rotor
 turning at a prescribed speed or by its equation of motion (with end stops and a return spring:
 definition_band_travel), tied to the stator per mesh position across a structured sliding surface. Params
-(rotor_motion_params: the 3D rotors' equation of motion, also the dynamic moving_conductor's), apply, 'xy' result,
-validation and the estimate figures (definition_transient3d adds them). Imports no cupy at module level."""
+(rotor_motion_params: the 3D rotors' equation of motion, also the dynamic moving_conductor's, with mover_motion_params
+those of its translation), apply, 'xy' result, validation and the estimate figures (definition_transient3d adds them).
+Imports no cupy at module level."""
 import math
 
 import numpy as np
@@ -17,7 +18,7 @@ from ..circuit_feature import ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATU
 from .band_travel import positions_between
 from .definition_band_travel import (TRAVEL_DESCRIPTION, has_travel, travel_issues, travel_keywords, travel_params,
                                      travel_scalar_names)
-from .definition_transient import load_torque_function, load_torque_issues
+from .definition_transient import _LOAD_FORCE_NAMES, load_torque_function, load_torque_issues
 
 SLIDING_FEATURE = 'sliding_interface'
 SLIDING_RESULT_COLUMNS = ('angle', 'speed', 'torque', 'power')
@@ -58,6 +59,37 @@ def rotor_motion_params(visible_if, iterations_help) -> tuple:
         Param('motion_max_iterations', 'int', 20, label='Motion iteration limit', unit='1', min=1,
               visible_if=visible_if, help=iterations_help,
               tip='Most field solves per step for the rotor motion before the run stops.'))
+
+
+def mover_motion_params(visible_if) -> tuple:
+    """direction_x / _y / _z, mass, linear_damping, load_force, position_tolerance of a moving_conductor translating by
+    its equation of motion (names and conventions of the 2D linear_moving_band; linear_damping: `damping` is the
+    rotor's, N m s), shown with visible_if."""
+    return (
+        *(Param(f'direction_{axis}', 'float', 0.0, label=f'Direction {axis} (translation)', unit='1',
+                visible_if=visible_if,
+                help="motion 'translation': the line it moves along, positive sense (normalised). All 0: along the "
+                     'initial velocity; needed to start from rest. Beside a velocity: parallel to it (either sense).',
+                tip=f'{axis} part of the direction a sliding conductor moves along.\n\nLeave all three at 0 to use '
+                    'the direction of its starting velocity; give it when the conductor starts from rest.')
+          for axis in 'xyz'),
+        Param('mass', 'float', 1.0, label='Moving mass (translation)', unit='kg', min=0.0, min_exclusive=True,
+              visible_if=visible_if,
+              help="motion 'translation': mass m of everything that moves with the conductor, of the whole machine "
+                   '(with its mirror images, and the parts of a rail or plate beyond the window, where no force acts).',
+              tip='Mass of everything that slides with the conductor.'),
+        Param('linear_damping', 'float', 0.0, label='Viscous damping (translation)', unit='N s/m', min=0.0,
+              visible_if=visible_if, help="motion 'translation': b of the friction force b v, whole machine.",
+              tip='Friction force per unit speed of a sliding conductor; 0 for none.'),
+        Param('load_force', 'str', '0', label='Load force (translation)', unit='N', visible_if=visible_if,
+              help="motion 'translation': expression of the parameters, t [s], v [m/s] and x [m] (the way travelled); "
+                   '> 0 opposes motion along +direction, e.g. 5 + 2 * v or a spring 1e3 * x; whole machine.',
+              tip='Force the load takes from a sliding conductor; may depend on time t, speed v and the way travelled '
+                  'x.'),
+        Param('position_tolerance', 'float', 1e-12, label='Position tolerance (translation)', unit='m', min=0.0,
+              min_exclusive=True, visible_if=visible_if,
+              help="motion 'translation': dt x the change of the trial speed ending the per-step speed loop.",
+              tip='Accuracy of the way a sliding conductor travels in each step; keep the default.'))
 
 _DESCRIPTION = (
     'Rotor of any shape (the selected objects, with an air layer around them) turning rigidly about the axis through '
@@ -119,6 +151,14 @@ def rotor_motion_values(ctx, values) -> dict:
     return {'inertia': values['inertia'], 'damping': values['damping'],
             'load': load_torque_function(ctx.parameters, values['load_torque']),
             'max_iterations': values['motion_max_iterations']}
+
+
+def mover_motion_values(ctx, values) -> dict:
+    """add_moving_conductor keywords of a translation by its equation of motion (mover_motion_params)."""
+    return {'direction': tuple(values[f'direction_{axis}'] for axis in 'xyz'), 'mass': values['mass'],
+            'damping': values['linear_damping'],
+            'load': load_torque_function(ctx.parameters, values['load_force'], _LOAD_FORCE_NAMES),
+            'max_iterations': values['motion_max_iterations'], 'position_tolerance': values['position_tolerance']}
 
 
 def _apply_sliding(ctx, solver, feature_spec, values, selection):

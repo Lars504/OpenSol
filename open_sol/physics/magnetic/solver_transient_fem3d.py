@@ -28,7 +28,8 @@ element at degree 1 / per Newton rule point at degree 2; Newton then globalises 
 trapezoid JA energy being only sub-increment consistent). Energy bookkeeping (_bookkeeping): input = stored + hysteresis
 + eddy + numerical dissipation, closed to the Newton residual for either time scheme. Lorentz force density: element
 means of J x B (lorentz_force_density, the 3D Lorentz coupling). Moving conductors (motion3d, Eulerian): J = sigma (E +
-v x B) with a prescribed rigid translation / rotation, the operator term -C (nonsymmetric: RecycledFactor then factors
+v x B) with a rigid translation / rotation, prescribed or by its equation of motion (one region: _spin_step, which
+"spins" a translation alike), the operator term -C (nonsymmetric: RecycledFactor then factors
 LU, and Newton globalises by the residual-norm search), drag force / torque and the mechanical power in the
 bookkeeping. Drives are waveforms.Waveform objects (sine, step, sum of sines, expression; offset, ramp). External
 fields (add_external_field, superposed): A_held(t) = sum_k f_k(t) A0_k on the insulation-face dofs, A0_k = B_k x (r -
@@ -128,15 +129,15 @@ from .lorentz3d import rule_positions
 from .materials import (CONDUCTIVITY_3D_ARRAYS, JA_INITIAL_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA,
                         MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_3D_ARRAYS, PERMITTIVITY_3D_ARRAYS, REMANENCE_3D_ARRAYS,
                         SATURATION_ARRAY, check_vacuum_winding)
-from .motion3d import (RPM, check_peclet, lorentz_axis_torque, moving_conductor, refuse_mirror_misfit,
+from .motion3d import (RPM, check_peclet, lorentz_motion_load, moving_conductor, refuse_mirror_misfit,
                        refuse_unrepeated_motion, refuse_variant_region, streamline_blocks, touched_sides,
-                       velocity_blocks)
+                       translation_start, velocity_blocks)
 from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
 from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NAMES, POST_CHUNK, NedelecMagnetics3D,
                                SurfaceTerm3D)
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
-from .moving_band import RigidRotor
+from .moving_band import RigidMover, RigidRotor
 from .sliding3d import AIR_TOLERANCE, OFF_LOCK_CONSEQUENCE, SlidingInterface3D, drive_off_side, sector_of
 from .solver_transient_fem import DEFAULT_TIME_TOLERANCE, FIXED_REMANENCE, BHRecorder
 from .surface_impedance_fit import DEFAULT_POLES, admittance_scale, fit_sqrt_admittance
@@ -557,7 +558,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._slide_per_step = 0     # segments per step of a prescribed rotor
         self._slide_distinct = 0     # rotor positions a run visits (_bind_sliding)
         self._slide_scale = None     # scale_key(c0 / dt) of the steps between restarts (_recurring_operator)
-        self._spin_pending = None    # step-end speed [rad/s] of the dynamic moving conductor of the step being solved
+        self._spin_pending = None    # step-end speed [rad/s; a translation m/s] of the dynamic moving conductor of the
+                                     # step being solved
         self._motion_iterations = 0  # field solves of the dynamic rotors' motion loops (work counter)
         self.step_recorders = []     # objects with record(solver) / clear(): machine_outputs.MachineOutputs
         # laminated cores (add_lamination) and litz windings (add_coil winding 'litz'), transient_homogenization: the
@@ -1004,21 +1006,27 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     def _motion_scalars(self) -> dict:
         """<region>_power (x 2 per model mirror plane the region reaches: its joined images move with it) and, for a
         rotation, <region>_axis_torque of the unfolded Lorentz totals about the axis; a dynamic region also its
-        _speed [rpm], _angle [deg] (from 0 at rest) and the mechanical side of the field's work on it (whole region):
-        _kinetic_energy, _friction_energy, _load_energy, _motion_dissipation (RigidRotor.rest)."""
+        _speed [rpm], _angle [deg] (from 0 at rest) (a translation: _force [N] along its direction, unfolded, _speed
+        [m/s], _position [m]) and the mechanical side of the field's work on it (whole region): _kinetic_energy,
+        _friction_energy, _load_energy, _motion_dissipation (RigidRotor.rest)."""
         mirror = getattr(self, 'mirror_faces', {}) or {}
         window = self.domain.mesh.window
         values = {}
         for region in self.moving:
             planes = reached_planes(mirror, self._body_touched(region.name), window) if mirror else []
             values[f'{region.name}_power'] = 2.0 ** len(planes) * region.power
-            if region.motion == 'rotation' and region.name in self._lorentz_totals:
-                values[f'{region.name}_axis_torque'] = region.axis_torque(
-                    *unfold_totals(*self._lorentz_totals[region.name], planes))
             mechanics = region.mechanics
+            if region.name in self._lorentz_totals and (region.motion == 'rotation' or mechanics is not None):
+                force, moment = unfold_totals(*self._lorentz_totals[region.name], planes)
+                if region.motion == 'rotation':
+                    values[f'{region.name}_axis_torque'] = region.axis_torque(force, moment)
+                else:
+                    values[f'{region.name}_force'] = float(region.direction @ force)
             if mechanics is not None:
-                values.update({f'{region.name}_speed': mechanics.omega / RPM,
-                               f'{region.name}_angle': math.degrees(mechanics.theta),
+                place = (('angle', math.degrees(mechanics.theta)) if region.motion == 'rotation'
+                         else ('position', mechanics.theta))
+                values.update({f'{region.name}_speed': mechanics.omega / region.speed_unit,
+                               f'{region.name}_{place[0]}': place[1],
                                f'{region.name}_kinetic_energy': mechanics.kinetic_energy,
                                f'{region.name}_friction_energy': mechanics.friction_energy,
                                f'{region.name}_load_energy': mechanics.load_energy,
@@ -1198,34 +1206,47 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     def add_moving_conductor(self, name, mask, motion='translation', velocity=(0.0, 0.0, 0.0), axis=(0.0, 0.0, 1.0),
                              centre=(0.0, 0.0, 0.0), speed=0.0, max_peclet=1.0, check_invariance=True,
                              stabilization='none', dynamics='prescribed', inertia=None, damping=0.0, load=None,
-                             max_iterations=20, angle_tolerance=1e-10):
+                             max_iterations=20, angle_tolerance=1e-10, mass=None, direction=(0.0, 0.0, 0.0),
+                             position_tolerance=1e-12):
         """Rigid motion of the conductor on the masked window elements (motion3d, Eulerian: the mesh stays, J = sigma
         (E + v x B) there): 'translation' at velocity (3,) [m/s] or 'rotation' about the unit axis through centre [m]
         at speed [rpm] (right-handed about +axis). stabilization 'streamline': the artificial streamline reluctivity
-        (motion3d.streamline_blocks; max_peclet then warns instead of refusing). dynamics 'dynamic' (rotation only):
+        (motion3d.streamline_blocks; max_peclet then warns instead of refusing). dynamics 'dynamic', a rotation:
         speed is the initial speed, J d omega/dt = T_em - load(t, omega, theta) - damping omega (inertia [kg m^2],
         damping [N m s], load -> [N m]; moving_band.RigidRotor; T_em the Lorentz torque about the axis, unfolded over
-        the mirror planes the region reaches), a secant on the speed per step (_spin_step: at most max_iterations
-        trial speeds, converged when dt x the speed change <= angle_tolerance [rad]); one per physics, not beside a
-        dynamic sliding interface or a periodic condition. Refused at the build:
+        the mirror planes the region reaches); a translation: m dv/dt = F_em - load(t, v, x) - damping v along
+        direction (3,) (normalised; zeros: along velocity, the initial one, else parallel to it), mass [kg], damping
+        [N s/m], load -> [N], moving_band.RigidMover, F_em the Lorentz force along it, unfolded alike. A secant on the
+        speed per step (_spin_step: at most max_iterations trial speeds, converged when dt x the speed change <=
+        angle_tolerance [rad] / position_tolerance [m]); one per physics, not beside a dynamic sliding interface or a
+        periodic condition. Refused at the build:
         a coil winding, solid conductor, Jiles-Atherton element or another moving region in it, a remanence there
         (overridable: FIXED_REMANENCE), an element without sigma_dc, an element Peclet number above max_peclet without
         stabilization, a region visibly not invariant under its motion (motion3d.refuse_variant_region; skipped with
         check_invariance False: a low-Rm snapshot of a non-invariant body)."""
         self._refuse_duplicate(name)
         label = self._label()
-        mechanics = None
+        mechanics = line = None
+        tolerance = angle_tolerance
         if dynamics == 'dynamic':
             if any(region.mechanics is not None for region in self.moving):
                 raise ValueError(f"{label}: moving conductor '{name}': one dynamic moving conductor per physics")
-            mechanics = RigidRotor(f"{label}: moving conductor '{name}'", inertia, damping, load, 0.0,
-                                   float(speed) * RPM)
+            owner = f"{label}: moving conductor '{name}'"
+            if motion == 'translation':
+                try:
+                    line, speed = translation_start(velocity, direction)
+                except ValueError as exc:
+                    raise ValueError(f'{owner}: {exc}') from None
+                mechanics = RigidMover(owner, mass, damping, load, 0.0, speed)
+                tolerance = position_tolerance
+            else:   # (moving_conductor refuses an unknown motion)
+                mechanics = RigidRotor(owner, inertia, damping, load, 0.0, float(speed) * RPM)
         elif dynamics != 'prescribed':
             raise ValueError(f"{label}: moving conductor '{name}': dynamics must be 'prescribed' or 'dynamic', got "
                              f'{dynamics!r}')
         region = moving_conductor(name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window, motion,
                                   velocity, axis, centre, speed, max_peclet, label, check_invariance, stabilization,
-                                  mechanics, max_iterations, angle_tolerance)
+                                  mechanics, max_iterations, tolerance, line)
         if not region.mask.any():
             raise ValueError(f"{label}: moving conductor '{name}' selects no window element")
         self.moving.append(region)
@@ -2549,12 +2570,13 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         return next((region for region in self.moving if region.mechanics is not None), None)
 
     def _set_spin(self, region, omega) -> None:
-        """The dynamic region at omega [rad/s]: its speed, the Peclet check (_check_peclet) and the motion /
-        streamline terms (_assemble_motion; the operator and its factor are rebuilt at the next attempt), and their
-        action on the external fields' lift where the region reaches held faces (_bind_lift_stiffness)."""
-        if region.speed == omega / RPM:
+        """The dynamic region at omega [rad/s; a translation m/s]: its speed, the Peclet check (_check_peclet) and the
+        motion / streamline terms (_assemble_motion; the operator and its factor are rebuilt at the next attempt), and
+        their action on the external fields' lift where the region reaches held faces (_bind_lift_stiffness)."""
+        speed = omega / region.speed_unit
+        if region.speed == speed:
             return
-        region.speed = omega / RPM
+        region.speed = speed
         self._check_peclet(region)
         self._assemble_motion()
         if self._lift_moves:
@@ -2564,26 +2586,27 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         """The dynamic region's motion terms at its committed speed (a reset or restored state); unbuilt: the build's
         _bind_motion takes it."""
         if self._host_dirty or region.elements is None:
-            region.speed = region.mechanics.omega / RPM
+            region.speed = region.mechanics.omega / region.speed_unit
         else:
             self._set_spin(region, region.mechanics.omega)
 
     def _spin_step(self, time, dt, dt_previous, coefficients=None) -> _Attempt3D:
         """The solved step of a dynamic moving conductor for _accept / _discard (called by _attempt; motion3d header),
         its step-end speed waiting in _spin_pending: backward Euler on J d omega/dt = T_em - T_load - b omega with the
-        field solved at the step-end speed. g(omega) = speed_after(T_em(omega)) - omega, T_em the region's Lorentz
-        torque about its axis at the field solved with the motion term at omega (motion3d.lorentz_axis_torque, x 2 per
-        mirror plane the region reaches); the first trial is the committed speed, the second omega + g, then the secant;
-        converged when dt |g| <= angle_tolerance [rad] (the angle the field's speed and the motion's differ by over the
-        step), the field's speed is the one committed (its mechanical power is the one booked). Each trial reassembles C
-        (linear in omega) and refactors the operator; an external field's v x B0 is in both, A being the total potential
-        in the region (held faces: the lift's motion term moves along, _set_spin). coefficients: the external circuit's
-        stage of the step (or None), closed anew at every trial speed from the committed circuit state; every trial but
-        the last is discarded (its pending stage and port currents). The motion takes any step length (Eulerian: no mesh
-        position), so the circuit's sub-steps, corners, retakes and adaptive steps carry it along (the step error does
-        not judge the speed). FieldNotConverged after max_iterations trial speeds (a step too long for the torque's
-        speed stiffness, T_em ~ -k omega with dt k / J >> 1 makes the secant slow: reduce time_step; beside a circuit
-        retaken shorter)."""
+        field solved at the step-end speed (a translation alike: m dv/dt = F_em - F_load - b v, omega the speed v [m/s],
+        T_em the force along the direction). g(omega) = speed_after(T_em(omega)) - omega, T_em the region's Lorentz
+        torque about its axis at the field solved with the motion term at omega (motion3d.lorentz_motion_load, x 2 per
+        mirror plane the region reaches: motion3d header); the first trial is the committed speed, the second omega + g,
+        then the secant; converged when dt |g| <= motion_tolerance [rad / m] (the angle or way the field's speed and the
+        motion's differ by over the step), the field's speed is the one committed (its mechanical power is the one
+        booked). Each trial reassembles C (linear in omega) and refactors the operator; an external field's v x B0 is in
+        both, A being the total potential in the region (held faces: the lift's motion term moves along, _set_spin).
+        coefficients: the external circuit's stage of the step (or None), closed anew at every trial speed from the
+        committed circuit state; every trial but the last is discarded (its pending stage and port currents).
+        The motion takes any step length (Eulerian: no mesh position), so the circuit's sub-steps, corners, retakes and
+        adaptive steps carry it along (the step error does not judge the speed). FieldNotConverged after max_iterations
+        trial speeds (a step too long for the torque's speed stiffness, T_em ~ -k omega with dt k / J >> 1 makes the
+        secant slow: reduce time_step; beside a circuit retaken shorter)."""
         region = self._spinning
         mechanics = region.mechanics
         mirror = getattr(self, 'mirror_faces', {}) or {}
@@ -2597,10 +2620,10 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             self._motion_iterations += 1
             values = self._full(attempt.state)
             rate = attempt.scale * values - attempt.history / dt
-            torque = factor * lorentz_axis_torque(self.dofs, values, rate, region, degree)
+            torque = factor * lorentz_motion_load(self.dofs, values, rate, region, degree)
             residual = mechanics.speed_after(time, dt, torque) - omega
             tried.append((omega, residual))
-            if dt * abs(residual) <= region.angle_tolerance:
+            if dt * abs(residual) <= region.motion_tolerance:
                 self._spin_pending = omega
                 return attempt
             self._discard(attempt)
@@ -2610,9 +2633,11 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 proposal = omega + residual
             previous = (omega, residual)
             omega = proposal
+        quantity, tolerance = (('omega [rad/s]', 'angle_tolerance') if region.motion == 'rotation'
+                               else ('v [m/s]', 'position_tolerance'))
         raise FieldNotConverged(f"{self._label()}: dynamic moving conductor '{region.name}' found no step-end speed at "
-                                f't = {time:.9g} s within {region.max_iterations} trial speeds (omega [rad/s], '
-                                f'residual: {tried}): raise motion_max_iterations, angle_tolerance or reduce '
+                                f't = {time:.9g} s within {region.max_iterations} trial speeds ({quantity}, '
+                                f'residual: {tried}): raise motion_max_iterations, {tolerance} or reduce '
                                 'time_step')
 
     def _check_sliding(self, permeability, sigma, curve_index, winding) -> None:
@@ -3032,10 +3057,10 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         standing still), refusals (overlaps, no conducting element, the Peclet limit without stabilization, a
         mirror-plane misfit, a region not invariant under its motion; a dynamic region beside a periodic condition or a
         dynamic sliding interface) and the motion term C (motion3d.velocity_blocks, on the
-        post-processing rule) of the moving regions: per region its C data (a dynamic region's at 1 rad/s, scaled by
-        its trial speed in _assemble_motion) and its conductivity / permeability for the streamline term; the sums
-        through _assemble_motion. None without; the factor turns LU with motion (C is nonsymmetric). initial: (n,) the
-        initial relative permeability (the Peclet number's); permeability: (n, 3) the per-axis mu_dc."""
+        post-processing rule) of the moving regions: per region its C data (a dynamic region's at 1 rad/s or 1 m/s,
+        scaled by its trial speed in _assemble_motion) and its conductivity / permeability for the streamline term; the
+        sums through _assemble_motion. None without; the factor turns LU with motion (C is nonsymmetric). initial: (n,)
+        the initial relative permeability (the Peclet number's); permeability: (n, 3) the per-axis mu_dc."""
         self._moving_of = np.full(self.window.size, -1, dtype=np.int64)
         self._velocity_data = self._velocity_matrix = None
         self._upwind_data = self._upwind_matrix = None
@@ -3062,7 +3087,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             moving = np.zeros(self.window.size, dtype=bool)
             moving[elements] = True
             region.elements, region.sigma = elements, sigma_eddy[elements]
-            sweep = region if region.mechanics is None else replace(region, speed=1.0 / RPM)   # dynamic: 1 rad/s
+            # dynamic: at 1 rad/s or 1 m/s (also for the checks of its motion: it may start from rest)
+            sweep = region if region.mechanics is None else replace(region, speed=1.0 / region.speed_unit)
             if self._exterior is not None:
                 self._exterior.check_motion((sweep,))
             if region.mechanics is not None:
@@ -3070,15 +3096,15 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                     raise ValueError(f"{self._label()}: dynamic moving conductor '{region.name}' beside a periodic "
                                      'condition or a dynamic sliding interface: not built (its speed changes the '
                                      'operator every step)')
-                region.speed = region.mechanics.omega / RPM   # the committed speed (rest: the initial one)
+                region.speed = region.mechanics.omega / region.speed_unit   # the committed one (rest: the initial one)
             self._check_peclet(region)
             touched = self._body_touched(region.name)
             if mirror:
-                refuse_mirror_misfit(region, touched & set(mirror), self._label())
+                refuse_mirror_misfit(sweep, touched & set(mirror), self._label())
             refuse_unrepeated_motion(region, self.domain.mesh.points[np.unique(self.domain.mesh.tets[elements])],
                                      self._periodic_conditions, touched, self._label())
             if region.check_invariance:
-                refuse_variant_region(self.domain, replace(region, mask=moving), elements, self.outer_faces,
+                refuse_variant_region(self.domain, replace(sweep, mask=moving), elements, self.outer_faces,
                                       self._touched_sides(moving), sigma_eddy[elements],
                                       permeability[elements[curve_index[elements] < 0]], self._label())
             self._moving_of[elements] = index
@@ -3102,12 +3128,12 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
 
     def _assemble_motion(self) -> None:
         """Sum the moving regions' motion terms into _velocity_data / _velocity_matrix (a dynamic region's unit-speed C
-        x its speed in rad/s) and their streamline terms into _upwind_data / _upwind_matrix (None without one;
+        x its speed in rad/s or m/s) and their streamline terms into _upwind_data / _upwind_matrix (None without one;
         recomputed for a dynamic region at its speed); the operator is rebuilt at the next attempt. One prescribed region
         shares its arrays with the sums (nothing mutates them in place)."""
         data = upwind = None
         for region, part in zip(self.moving, self._motion_parts):
-            term = part[0] if region.mechanics is None else (region.speed * RPM) * part[0]
+            term = part[0] if region.mechanics is None else (region.speed * region.speed_unit) * part[0]
             data = term if data is None else data + term
             if region.stabilization != 'streamline':
                 continue
@@ -3456,7 +3482,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         """Solve one step to `time` over dt from the committed state (dt_previous None: backward Euler, else the
         scheme's variable step; coefficients: the circuit's StageCoefficients of the step, required with a circuit;
         position: a dynamic sliding rotor's trial mesh position, None beside one: _turning_step finds it by attempts at
-        trial positions and returns the last; spin: a dynamic moving conductor's trial speed [rad/s], alike by
+        trial positions and returns the last; spin: a dynamic moving conductor's trial speed [rad/s; m/s], alike by
         _spin_step): the linear solve or the Newton loop. Touches only the step's scratch (step context, lift, motion
         term, operator and factor, the port currents, the hysteresis trial, the circuit's pending stage),
         never the committed state: _accept commits it, _discard drops it. FieldNotConverged / CircuitNotConverged when

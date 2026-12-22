@@ -1278,16 +1278,22 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     (Pe ~ 1e-4) only as a path check. Its scale and sign are checked at the function level
     (`magnetic_transient_3d_streamline_weight`: upwind_weight and one tetrahedron's block against the hand-integrated
     int B . N B dV at Pe 2-5); the solved O(h) effect at Pe >~ 1 has no closed-form check (Rm ~ 12 Pe there).
-  - The invariance refusal runs in no solved self-test or example (all set check_invariance off): it is covered at
-    the function level (`magnetic_transient_3d_invariance_refusal`: a square bar on a Kuhn box, rotating refused,
+  - The invariance refusal of a rotation runs in no solved self-test or example (all set check_invariance off;
+    `magnetic_transient_3d_slide_field` passes a translating slab through it): it is covered at the function level
+    (`magnetic_transient_3d_invariance_refusal`: a square bar on a Kuhn box, rotating refused,
     translating along it passes, across it refused, anisotropic sigma refused). A change of the test motions or the
     one-layer tolerance keeps the bar's rotation misfit (~2 cells there) above the tolerance and the along-bar
     translation inside it.
-  - dynamics 'dynamic' (rotation only; `_spin_step`, `moving_band.RigidRotor`): backward Euler on the step-end speed,
+  - dynamics 'dynamic' (`_spin_step`; `moving_band.RigidRotor`, a translation `RigidMover`: the same scalar equation
+    with omega = v [m/s], theta = x [m], mass, F_em; "spin" names mean both): backward Euler on the step-end speed,
     secant on g(omega) = speed_after(T_em(omega)) - omega, each trial rescales the unit-speed C (`_motion_parts`),
     recomputes the streamline term and refactorises. The committed speed is the field's last trial (its power is the
-    booked work), within angle_tolerance / dt of the motion's. T_em = `lorentz_axis_torque` x 2 per reached mirror
-    plane. Refused: translation, a periodic condition, a second dynamic rotor (moving or sliding). A
+    booked work), within angle_tolerance / dt of the motion's. T_em = `lorentz_motion_load` x 2 per reached mirror
+    plane (never cancelled: `refuse_mirror_misfit` leaves only planes the motion maps onto itself). Refused: a periodic
+    condition, a second dynamic rotor (moving or sliding), a translation without a line (`translation_start`:
+    direction_x / _y / _z, or the initial velocity's). The motion's checks at the build take the unit-speed copy
+    `sweep`, never `region`: it may start from rest, where every one of them passes. A translation's `velocity` is
+    speed x direction, never assigned. Position is bookkeeping: no finite plunger. A
     rebuild resets `region.speed` from the mechanics:
     `_attempt` builds before the first trial. The loop runs inside `_attempt` (spin None -> `_spin_step`, which returns
     the last trial's attempt, its speed in `_spin_pending`; `_accept` commits the motion, `_discard` drops it).

@@ -50,9 +50,9 @@ from .definition_ac3d import (_FEATURES as _AC_3D_FEATURES, _SHEET_TRACE_DOFS, _
                               sheet_copy_dofs, sheet_faces_guess, thin_gap_feature_3d,
                               validate_external_field_3d, validate_solid_conductor)
 from .definition_ac import EPS_DC_TIP
-from .definition_transient import (TRANSIENT_DISPLACEMENT_PARAM, TRANSIENT_EPS_DC_VALUES, _ja_increments, _sets_ja,
-                                   jiles_atherton_ops, load_torque_issues, transient_displacement_issues,
-                                   vector_jiles_atherton_ops)
+from .definition_transient import (_LOAD_FORCE_NAMES, TRANSIENT_DISPLACEMENT_PARAM, TRANSIENT_EPS_DC_VALUES,
+                                   _ja_increments, _sets_ja, jiles_atherton_ops, load_torque_issues,
+                                   transient_displacement_issues, vector_jiles_atherton_ops)
 from .definition_transient_homogenization import (LITZ_COIL_DESCRIPTION_3D,
                                                   LITZ_COIL_PARAMS, feature_painted_elements, homogenization_issues,
                                                   homogenization_memory_items, homogenization_scalar_names,
@@ -70,8 +70,9 @@ from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_re
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
                                  machine_time_items)
 from .definition_sliding3d import (MOTION_ITERATIONS_GUESS, ROTOR_ENERGY_SUFFIXES, SLIDING_FEATURE,
-                                  SLIDING_FEATURE_TYPE, rotor_motion_params, rotor_motion_values, sliding_positions,
-                                  sliding_scalar_suffixes, whole_circuit_steps)
+                                  SLIDING_FEATURE_TYPE, mover_motion_params, mover_motion_values, rotor_motion_params,
+                                  rotor_motion_values, sliding_positions, sliding_scalar_suffixes,
+                                  whole_circuit_steps)
 from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_motion3d import (INVARIANCE_PARAM_3D, MOTION_DESCRIPTION_3D, apply_motion_3d, motion_issues_3d,
                                   motion_params_3d)
@@ -376,13 +377,15 @@ def _validate_harmonic_analysis(vctx, physics_spec, feature_spec, values):
 
 def _apply_moving_conductor(ctx, solver, feature_spec, values, selection):
     dynamics = {'dynamics': values['dynamics']}
-    if values['dynamics'] == 'dynamic':
+    if values['dynamics'] == 'dynamic' and values['motion'] == 'translation':
+        dynamics.update(mover_motion_values(ctx, values))
+    elif values['dynamics'] == 'dynamic':
         dynamics.update(rotor_motion_values(ctx, values), angle_tolerance=values['angle_tolerance'])
     return apply_motion_3d(ctx, solver, feature_spec, values, selection, **dynamics)
 
 
 def _dynamic_moving(feature) -> bool:
-    """An enabled moving_conductor feature spun by its equation of motion."""
+    """A moving_conductor feature turned or moved along by its equation of motion."""
     params = feature.params if isinstance(feature.params, dict) else {}
     return params.get('dynamics', 'prescribed') == 'dynamic'
 
@@ -409,14 +412,16 @@ def _moving_result(session, solver, region, feature_spec, options):
 
 def _validate_moving(vctx, physics_spec, feature_spec, values):
     """motion_issues_3d (a zero rotation axis, a core_loss sharing an object with it); dynamics 'dynamic': a
-    translation, a load_torque expression error, a periodic condition or another dynamic rotor beside it (errors)."""
+    load_torque / load_force expression error, a translation without a line to move along (_line_issues), a periodic
+    condition or another dynamic rotor beside it (errors; the build refuses them too)."""
     path = feature_path(physics_spec, feature_spec)
     issues = motion_issues_3d(vctx, physics_spec, feature_spec, values, (CORE_LOSS_FEATURE,))
     if values.get('dynamics') == 'dynamic':
-        if values.get('motion') != 'rotation':
-            issues.append(Issue('error', path, "dynamics 'dynamic' needs motion 'rotation' (a translating conductor's "
-                                               'equation of motion is not built)'))
-        issues.extend(load_torque_issues(vctx, path, values))
+        if values.get('motion') == 'rotation':
+            issues.extend(load_torque_issues(vctx, path, values))
+        else:
+            issues.extend(load_torque_issues(vctx, path, values, 'load_force', _LOAD_FORCE_NAMES))
+            issues.extend(_line_issues(path, values))
         refused = [feature.name for feature in _enabled(physics_spec, PERIODIC_FEATURE)]
         if refused:
             issues.append(Issue('error', path, f"dynamics 'dynamic' beside {', '.join(refused)}: not built (a periodic "
@@ -428,6 +433,20 @@ def _validate_moving(vctx, physics_spec, feature_spec, values):
             issues.append(Issue('error', path, f"dynamics 'dynamic' beside the dynamic rotor(s) {', '.join(rotors)}: "
                                                'one equation of motion per physics'))
     return issues
+
+
+def _line_issues(path, values) -> list:
+    """Error of a translation by its equation of motion whose literal initial velocity and direction give no single line
+    (motion3d.translation_start, as the build)."""
+    from .motion3d import translation_start   # lazy: the FEM modules
+    line = [[values.get(f'{name}_{axis}') for axis in 'xyz'] for name in ('velocity', 'direction')]
+    if not all(isinstance(value, (int, float)) for vector in line for value in vector):
+        return []
+    try:
+        translation_start(*line)
+    except ValueError as exc:
+        return [Issue('error', path, f"dynamics 'dynamic': {exc}")]
+    return []
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
@@ -987,7 +1006,7 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
         symbols += (('V_{k}', 'terminal voltage of solid conductor k (an unknown when its current is set)'),
                     (r'\phi_{0, k}', 'terminal potential of conductor k (1 on its plus face, 0 on its minus face)'))
     if moving:
-        symbols += ((r'\mathbf{v}', 'velocity of a moving conductor (prescribed translation or rotation)'),)
+        symbols += ((r'\mathbf{v}', 'velocity of a moving conductor (a rigid translation or rotation)'),)
     return SolveMethod(tuple(steps), set_up=set_up,
                        equation=(r'\nabla \times \mathbf{H}\left( \mathbf{B} \right) + \sigma \frac{\partial '
                                  r'\mathbf{A}}{\partial t} + \alpha \mathbf{A} &= \mathbf{J}_{c}' + applied + motion
@@ -1344,7 +1363,7 @@ def _time_estimate(settings_values, mesh, context):
                           + ('; the Maxwell torque per trial position of the dynamic rotor' if turning else ''),)
     if spinning:
         not_estimated += ('dynamic moving conductors: the motion term (and its streamline term) reassembled and its '
-                          'Lorentz torque per trial speed'
+                          'Lorentz torque / force per trial speed'
                           + ('; where it reaches insulation faces that hold an external field, one more full-matrix '
                              'assembly per trial speed' if _enabled(context.physics_spec, 'external_field') else ''),)
     if _enabled(context.physics_spec, 'solid_conductor'):
@@ -1382,10 +1401,11 @@ def _scalar_outputs(settings_values, physics_spec):
     (electric_energy with displacement_current,) numerical_dissipation, energy_balance_error, the window's Lorentz
     totals lorentz_force_x .. lorentz_torque_z, then <coil>_current / _voltage / _flux_linkage per enabled coil,
     <conductor>_current / _voltage per enabled solid_conductor and <region>_power (+ _axis_torque for a rotation;
-    dynamic: _speed, _angle and the rotor energies ROTOR_ENERGY_SUFFIXES) per enabled moving_conductor, each with its
-    Lorentz totals <feature>_force_x .. _torque_z (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis
-    <feature>_steady, _steady_time, _change; per enabled sliding_interface <feature>_angle, _speed, _torque, _power
-    (dynamic: + ROTOR_ENERGY_SUFFIXES and those of end stops / a return spring); per enabled thin_layer /
+    dynamic: _speed, _angle, a translation _force, _speed, _position, and the rotor energies ROTOR_ENERGY_SUFFIXES) per
+    enabled moving_conductor, each with its Lorentz totals <feature>_force_x .. _torque_z
+    (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis <feature>_steady, _steady_time, _change; per
+    enabled sliding_interface <feature>_angle, _speed, _torque, _power (dynamic: + ROTOR_ENERGY_SUFFIXES and those of
+    end stops / a return spring); per enabled thin_layer /
     impedance_boundary <feature>_loss, then surface_loss_energy; the laminated-core / litz losses and
     homogenized_loss_energy (homogenization_scalar_names); <feature>_loss per enabled core_loss; then the outputs of
     each enabled machine_outputs (definition_machine.machine_scalar_names)."""
@@ -1399,10 +1419,12 @@ def _scalar_outputs(settings_values, physics_spec):
             names.extend((f'{feature.name}_current', f'{feature.name}_voltage'))
         elif feature.enabled and feature.type == 'moving_conductor':
             names.append(f'{feature.name}_power')
-            if isinstance(feature.params, dict) and feature.params.get('motion') == 'rotation':
+            rotating = isinstance(feature.params, dict) and feature.params.get('motion') == 'rotation'
+            if rotating:
                 names.append(f'{feature.name}_axis_torque')
             if _dynamic_moving(feature):
-                names.extend(f'{feature.name}_{key}' for key in ('speed', 'angle', *ROTOR_ENERGY_SUFFIXES))
+                names.extend(f'{feature.name}_{key}' for key in (
+                    *(('speed', 'angle') if rotating else ('force', 'speed', 'position')), *ROTOR_ENERGY_SUFFIXES))
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
             continue
@@ -1461,9 +1483,17 @@ _CONDUCTOR_DESCRIPTION = (
     'terminal on a symmetry plane or both terminals on mirror planes are errors.')
 _MOVING_DESCRIPTION = (
     MOTION_DESCRIPTION_3D + 'dynamics '
-    "'dynamic' (rotation): the speed from J d omega/dt = T_em - T_load(t, omega, theta) - b omega (moving_band "
-    'conventions), each step a secant on the speed with one factorisation per trial; scalars <feature>_speed [rpm], '
-    '_angle [deg], _kinetic_energy, _friction_energy, _load_energy, _motion_dissipation [J] (the field\'s work on '
+    "'dynamic', rotation: the speed from J d omega/dt = T_em - T_load(t, omega, theta) - b omega (moving_band "
+    'conventions); translation: the speed v along the direction (direction_x / _y / _z, or that of the initial '
+    'velocity) from m dv/dt = F_em - F_load(t, v, x) - b v (linear_moving_band conventions; mass, linear_damping, '
+    'load_force), F_em = the Lorentz force along it, x 2 per mirror plane the conductor reaches (the planes run along '
+    'the motion: every image is pulled the same way; a plane across it is refused, its image would move the other '
+    'way): a rail or plate dragged along by a travelling field or braked by a magnet. The conductor must run through '
+    'the window along its motion; its position x is only counted (and may enter load_force), the field never sees it: '
+    'a finite plunger or slider that leaves its drawn region, shows an end or closes a gap is NOT modelled (2D: '
+    'linear_moving_band). Either way each step is a secant on the speed with one factorisation per trial; scalars '
+    '<feature>_speed [rpm] and _angle [deg] (translation: _force [N] along the direction, _speed [m/s], _position '
+    '[m]), _kinetic_energy, _friction_energy, _load_energy, _motion_dissipation [J] (the field\'s work on '
     'the conductor less kinetic change, friction and load work); beside an external_circuit every (sub-)step solves '
     'field, circuit and speed together, a retaken one (switching event, step error, failed Newton) from the state '
     'before it; adaptive_time_step judges the circuit and the coil flux linkages, not the speed: time_step, its '
@@ -1523,7 +1553,9 @@ _SCALARS_HELP = (
     '[W]: int v . (J x B) '
     'dV over the moving_conductor features at the latest step (the field\'s work rate on them), mechanical_energy [J]: '
     'its cumulative dt sum (with a sliding_interface also the field\'s work on the rotor); per moving_conductor '
-    '<feature>_power [W] and, rotating, <feature>_axis_torque [N m]; per sliding_interface <feature>_angle [deg], '
+    '<feature>_power [W] and, rotating, <feature>_axis_torque [N m], with dynamics dynamic _speed [rpm] and _angle '
+    '[deg] (translation: _force [N] along its direction, _speed [m/s], _position [m]), _kinetic_energy, '
+    '_friction_energy, _load_energy and _motion_dissipation [J]; per sliding_interface <feature>_angle [deg], '
     '_speed [rpm], _torque [N m] (Maxwell stress about +axis) and _power [W], dynamic also _kinetic_energy, '
     '_friction_energy, _load_energy and _motion_dissipation [J] (the field\'s work on the rotor less the kinetic and '
     'spring energy changes, friction, load and impact losses), with end stops or a return spring _spring_energy, '
@@ -1575,8 +1607,9 @@ _PHYSICS_DESCRIPTION = (
     'beside infinite elements too; totals count every copy. '
     'One real symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu '
     'backend with nvmath-python, else host SuperLU; LU with moving conductors). Moving conductors (moving_conductor): '
-    'prescribed rigid translation or rotation in the Eulerian form J = sigma (E + v x B), for conductors invariant '
-    'under their motion, below an element Peclet limit. A rotor of any shape turns at a prescribed speed or by its '
+    'a rigid translation or rotation, prescribed or by its equation of motion (inertia or mass, load), in the Eulerian '
+    'form J = sigma (E + v x B), for conductors invariant under their motion, below an element Peclet limit. A rotor '
+    'of any shape turns at a prescribed speed or by its '
     'equation of motion (inertia, load, end stops, return spring) across a sliding interface (sliding_interface: '
     'mesh positions of a structured air-gap surface; rotor eddy currents in the rotor frame). '
     'Homogenized windings and cores in time: laminated_core (sheet eddy '
@@ -1678,21 +1711,29 @@ _FEATURES = (
                               choices=('prescribed', 'dynamic'),
                               choice_labels=(('prescribed', 'Prescribed speed'),
                                              ('dynamic', 'Equation of motion (inertia, load)')),
-                              help="'dynamic' (rotation only): J d omega/dt = T_em - T_load(t, omega, theta) - b "
+                              help="'dynamic', rotation: J d omega/dt = T_em - T_load(t, omega, theta) - b "
                                    'omega from speed (backward Euler, the moving_band conventions; T_em the Lorentz '
-                                   'torque about the axis, unfolded over the mirror planes it reaches): a secant on '
+                                   'torque about the axis, unfolded over the mirror planes it reaches); translation: '
+                                   'm dv/dt = F_em - F_load(t, v, x) - b v from the initial velocity along its '
+                                   'direction (linear_moving_band conventions; F_em the Lorentz force along it, '
+                                   'unfolded alike). A secant on '
                                    'the speed, each trial one factorisation and field solve (with an external_circuit '
-                                   'closed around it, in each of its sub-steps).',
-                              tip='Whether the conductor spins at a set speed or is driven by the magnetic torque '
-                                  'against its inertia and load. Coils, circuits and applied fields may drive or '
-                                  'brake it.'),
+                                   'closed around it, in each of its sub-steps). The conductor stays where it is '
+                                   'drawn: a finite plunger that leaves its region is not modelled.',
+                              tip='Whether the conductor moves at a set speed or is driven by the magnetic force or '
+                                  'torque against its mass or inertia and its load. Coils, circuits and applied '
+                                  'fields may drive or brake it.\n\nA sliding conductor must run through the whole '
+                                  'domain along its motion, like a long rail or plate. A short plunger that moves out '
+                                  'of its place cannot be modelled this way.'),
                         *rotor_motion_params((('dynamics', ('dynamic',)),),
                                              'Trial speeds per step (each one factorisation and field solve) before '
                                              'the run stops (error).'),
                         Param('angle_tolerance', 'float', 1e-10, label='Angle tolerance', unit='rad', min=0.0,
                               min_exclusive=True, visible_if=(('dynamics', ('dynamic',)),),
-                              help='dt x the change of the trial speed ending the per-step speed loop.',
+                              help="motion 'rotation': dt x the change of the trial speed ending the per-step speed "
+                                   'loop.',
                               tip='Accuracy of the rotor angle in each step; keep the default.'),
+                        *mover_motion_params((('dynamics', ('dynamic',)),)),
                         INVARIANCE_PARAM_3D),
                 summary='Moves a conductor (a spinning disc, a sliding plate) through the field and reports the drag '
                         'force, torque and power at every step.',
