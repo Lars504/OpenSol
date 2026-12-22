@@ -285,6 +285,16 @@ CONTRACTS = (
     Contract('laser_importers', 'open_sol.laser is imported by no package module but selftests modules (a model of a '
              'photonic link takes its OpticalWaveform as plain arrays)', importers=('*',), never=tree('laser'),
              skip=tree('laser') + SELFTEST_MODULES),
+    Contract('photonic_link_pure', 'open_sol.photonic_link (optical links in the time domain on plain numbers) imports '
+             'only itself and core: envelopes of open_sol.laser and transmissions of open_sol.circuit are handed to it '
+             'as arrays or functions (its selftests module uses both as references)', importers=tree('photonic_link'),
+             only=tree('photonic_link', 'core'), skip=SELFTEST_MODULES),
+    Contract('photonic_link_module_level', 'open_sol.photonic_link imports only core.constants, core.model_check '
+             '(standard library only) and itself at module level (core.kernels, which imports the backend, and scipy '
+             'inside functions)', importers=tree('photonic_link'), scope='module',
+             only=('core.constants', 'core.model_check') + tree('photonic_link'), skip=SELFTEST_MODULES),
+    Contract('photonic_link_importers', 'open_sol.photonic_link is imported by no package module but selftests modules',
+             importers=('*',), never=tree('photonic_link'), skip=tree('photonic_link') + SELFTEST_MODULES),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',

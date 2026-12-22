@@ -111,6 +111,8 @@ Kerr mapping; lugiato_lefever: the LLE, its normalisation, the literature mappin
 - Tabulated data (Touchstone files, solver results) are interpolated, never extrapolated (FREQUENCY_MATCH_RTOL of the
   top frequency), and must be complete (a port sweep first). 'polar' interpolation assumes the table samples each
   entry's phase finer than pi per step; nothing can detect an aliased phase.
+- Signals in time through a solved circuit: `open_sol.photonic_link.apply_transmission` (feed-forward; resonances and
+  reflections belong inside the circuit handed to it).
 - A nested `Circuit.component()` re-solves its netlist at every evaluation (and follows later netlist edits); its
   external names must be dot-free. Its evaluate hands S back in the caller's frequency order (`solve` sorts).
 - Ring compact models are circuits of couplers and guides (no closed-form code to drift from the solver); the closed

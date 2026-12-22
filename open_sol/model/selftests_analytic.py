@@ -6,7 +6,8 @@ the quantum package (quantum_*, run from quantum.selftests), of the circuit pack
 circuit.selftests and circuit.selftests_lle; sparameter_format and circuit_sparameter_network from
 circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run from thin_film.selftests), of
 the quantum wells (quantum_well_*, run from quantum_well.selftests), of the laser package (laser_*, run from
-laser.selftests) and of the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
+laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests) and of the electrical
+circuit engine of core (mna_*, run from core.selftests_circuit)."""
 import copy
 import math
 
@@ -369,6 +370,18 @@ def _laser_check(name):
     """Case check running laser.selftests.<name> on a SubChecks (the checks live in laser, which imports no model)."""
     def check(results_by_name):
         from ..laser import selftests
+        checks = SubChecks()
+        getattr(selftests, name)(checks)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _photonic_link_check(name):
+    """Case check running photonic_link.selftests.<name> on a SubChecks (the checks live in photonic_link, which
+    imports no model)."""
+    def check(results_by_name):
+        from ..photonic_link import selftests
         checks = SubChecks()
         getattr(selftests, name)(checks)
         return checks.result()
@@ -950,6 +963,76 @@ ANALYTIC_SELFTEST_CASES = (
         specs=lambda: {},
         check=_laser_check('check_laser_from_gain_map'),
         max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_link_signals',
+        label='Optical link: bit sequences, Gray code, edges and low-pass filters',
+        description='CPU checks of photonic_link.signals (no model run): sequences of order 7 to 15 follow their '
+                    'polynomial, repeat after 2^n - 1 bits, hold 2^(n - 1) ones and have the autocorrelation -1; Gray '
+                    'pairs; linear and raised-cosine edges; half power at the bandwidth of the three responses, 45 deg '
+                    'lag of one pole, delay 2.114 / (2 pi B) of the Bessel-Thomson filter. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_signals'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_link_modulators',
+        label='Optical link: Mach-Zehnder and microring modulators',
+        description='CPU checks of photonic_link.modulators (no model run): cos^2 transfer and its complement, chirp '
+                    'exp(-j phi / 2) of a single drive, extinction 1 / (2 s - 1)^2 of uneven couplers, response of '
+                    'sqrt(1/2) and -45 deg at the electrical bandwidth; the ring against circuit.ring_all_pass and '
+                    'ring_add_drop within 20 GHz of a resonance (1e-3, drop power 1e-2), its static limit (1e-10), '
+                    'its response to a 1 MHz shift at 20 GHz against the linearised mode equation (1e-3), energy '
+                    'balance under a strong drive (2e-3); refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_modulators'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_link_propagation',
+        label='Optical link: fibre and S-parameter blocks in the time domain',
+        description='CPU checks of photonic_link.propagation (no model run): the complex field of a Gaussian pulse '
+                    'behind 20 km of dispersive fibre (1e-9), its delay by the dispersion slope, 4 dB of loss, Kerr '
+                    'phase gamma P L_eff (1e-10), a fundamental soliton over one dispersion length (5e-3); delay, loss '
+                    'and phase of a guide from an S-parameter table and from a function (1e-6), a ring as a table '
+                    'against the function (1e-3) and against the time-domain ring at rest (3e-3); refusal of a table '
+                    'that is too narrow, too coarse or conjugate; change of the time grid. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_propagation'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_link_receiver',
+        label='Optical link: shot, thermal and laser noise',
+        description='CPU checks of photonic_link.receiver and continuous_wave (no model run): variance of shot, '
+                    'relative intensity and thermal noise behind one pole, 2 q I + RIN I^2 + i_n^2 times B atan(f_N / '
+                    'B) (2e-5), behind detector and receiver poles in series, and behind a step of the light; drawn '
+                    'against computed noise (8 %), intensity and phase noise of the laser (2 %). error = number of '
+                    'failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_receiver'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_link_errors',
+        label='Optical link: bit error rates of ideal two- and four-level signals',
+        description='CPU checks of photonic_link.eye (no model run): estimated rate 1/2 erfc(Q / sqrt 2) at Q = 2 and '
+                    '7 and its logarithm at Q = 50, noise that differs between the levels, interference of the '
+                    'previous symbol, four Gray-coded levels, 3/4 T(d) + 1/2 T(3 d) - 1/4 T(5 d); the counted rates of '
+                    '5e4 and 1e5 bits hold them within their confidence interval; bound without errors, delay and '
+                    'polarity of a shifted signal, extinction ratio, eye histogram, refusals. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_errors'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_link_complete',
+        label='Optical link: laser, modulator, fibre and detector to an eye diagram and bit error rate',
+        description='CPU checks of a 10 Gb/s link (no model run): laser.LumpedLaser with noise, push-pull '
+                    'Mach-Zehnder, 10 km of fibre and a receiver with a 7.5 GHz Bessel-Thomson filter: extinction '
+                    'ratio (1 + s) / (1 - s) (0.1), fibre loss, estimated error rate near that of Q = 2.5 and inside '
+                    'the confidence interval of 24600 counted bits, eye histogram and opening, rates falling with the '
+                    'received power. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_complete'),
+        max_wall_time=60.0),
     SelfTestCase(
         name='circuit_lle_steady',
         label='Kerr frequency combs: Lugiato-Lefever homogeneous states, instability and soliton steady states',

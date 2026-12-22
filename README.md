@@ -21,6 +21,10 @@ linewidth-enhancement factor of strained InGaAsP / InGaAs / InP wells from a lay
 Lasers: `open_sol.laser` turns such a gain map (or plain numbers) into a laser diode for scripts: light-current curve,
 modulation bandwidth, noise and linewidth, transients with chirp from rate equations, and a travelling-wave model of
 Fabry-Perot and distributed-feedback lasers and optical amplifiers.
+Optical links: `open_sol.photonic_link` runs a bit pattern through a transmitter, fibre and receiver in the time domain,
+for scripts: a laser waveform or continuous-wave source, phase, Mach-Zehnder and microring modulators with voltage laws
+from a simulation, any S-parameter block, a photodetector with its noise, then eye diagram and bit error rate (two or
+four levels; estimated and counted).
 Electrical circuits: an `external_circuit` feature couples a SPICE-like netlist (R L C K V I E F G H, diodes,
 switches, MOSFETs, BJTs, JFETs with `.model` cards, ideal transmission lines, `.param`, `.subckt`, `IC=`, DC / AC /
 SIN / PWL / PULSE / PWM sources) to the coils and terminals of the magnetic and electric-current physics: AC phasors,
