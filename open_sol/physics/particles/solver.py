@@ -1,14 +1,20 @@
 """charged_particle_tracing (ChargedParticlePhysics): relativistic charged particles (tracer.py) in the static E of an
 electrostatics / electric_currents physics and the B of a magnetostatics (triangles) / magnetostatics_3d (tetrahedra)
 physics on the same mesh, released at points or from boundaries, stopped or reflected where they leave the free
-elements (window, obstacles, infinite-element layers); MeshParticleFields is the tracer's field / wall provider. One
-trace per changed source field: in step() once the sources are solved, at the end of the study's solve
+elements (window, obstacles, infinite-element layers); MeshParticleFields is the tracer's field / wall provider. The
+releases of kind 'emitter' (emission.py) take their current from the field of each trace. One trace per changed source
+field: in step() once the sources are solved, at the end of the study's solve
 (read_sources), else on read (digest of the source fields).
 Host numpy; the display fields per element on the domain's array module."""
 # Source reads: a study may step this physics before its sources (without couplings their order is free), so every read
 # (fields, scalars, results, step) compares a digest of the source fields with the traced one and re-traces on a change;
 # step() traces only once every source has solved (n_solves > 0). The studies call read_sources() after the last solve
 # (solver_hooks.SourceReadingSolver), so the trace's warnings reach the log.
+# Space-charge feedback (enable_space_charge_feedback, by the coupling particles_electrostatics_space_charge): the
+# stationary study iterates field -> trace -> space_charge -> field. The deposit is then split exactly at the element
+# faces (residence.py), the study judges convergence on space_charge (primary field) beside V, and the warnings of the
+# intermediate traces are dropped: read_sources() reports those of the last one.
+from dataclasses import replace
 import hashlib
 import math
 import time
@@ -18,20 +24,24 @@ import numpy as np
 from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import C0, DTYPE, ELEMENTARY_CHARGE, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.metric import ring_angle
+from ...core.model_check import model_check_of
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
 from ...fem.field_samplers import (ElementLinearVectorSampler, ElementVectorSampler, LagrangeGradientSampler,
                                    MagneticFluxSampler, locate_points)
 from ...fem.sampling import Location
-from .tracer import (AXISYMMETRIC, FLYING, INTERACTIONS, INVALID_START, MAX_STEPS, METHODS, PLANAR, SPACE,
-                     STALL_CONTACTS, STATUS_NAMES, STEP_UNDERFLOW, STOPPED, TRANSIT_FRACTION, around_axis, azimuth,
-                     kinetic_energy, momentum_per_mass, plane_to_space, to_plane, trace_particles)
+from .residence import ElementWalk
+from .tracer import (AXISYMMETRIC, FLYING, INTERACTIONS, INVALID_START, MAX_STEPS, METHODS, NOT_EMITTED, PLANAR,
+                     SPACE, STALL_CONTACTS, STATUS_NAMES, STEP_UNDERFLOW, STOPPED, TRANSIT_FRACTION, around_axis,
+                     azimuth, kinetic_energy, momentum_per_mass, plane_to_space, to_plane, trace_particles)
 
 TYPE_NAME = 'charged_particle_tracing'
+SPACE_CHARGE_COUPLING = 'particles_electrostatics_space_charge'   # coupling.definitions_space_charge
 ELECTRIC_SOURCE_KINDS = ('electrostatics', 'currents')   # FEM potential solver kinds read as E = -grad V
 MAGNETIC_SOURCE_LABELS = {2: 'magnetostatics', 3: 'magnetostatics_3d'}   # type_label of the B source per dimension
 RELEASE_DIRECTIONS = ('vector', 'isotropic', 'normal', 'lambert')
 SURFACE_DIRECTIONS = ('normal', 'lambert')   # boundary releases only: about the normal into the free region
+PLACEMENTS = ('random', 'even')   # boundary releases: seeded draws by area, or equal shares of the area in face order
 STATE_NAMES = ('dwell_time', 'space_charge')
 FIELD_INFOS = {
     'dwell_time': FieldInfo('dwell_time', 'Particle dwell time (summed over the traced particles)', unit='s',
@@ -39,10 +49,16 @@ FIELD_INFOS = {
     'space_charge': FieldInfo('space_charge', 'Space charge density of the particle currents', unit='C/m^3',
                               signed=True, cmap='RdBu_r'),
 }
+EMITTER_WITHOUT_FEEDBACK = ('the emitted current follows from the field without the beam in it and is too large, by '
+                            'about the square root of the gap length over the virtual distance in a planar diode')
 DEFAULT_WALL = 0          # wall index of the window edge and every boundary no wall / obstacle feature claims
 START_OFFSET = 1e-9       # x the window diagonal: boundary releases start this far inside the free region
 # automatic step: at most TRANSIT_FRACTION (tracer) of a small element crossed per step at top speed
 SIZE_PERCENTILE = 10.0    # the 'small element' of the automatic step: this percentile of the free element sizes
+RETURN_WARNING = 1e-3     # share of a release's current coming back to it that the feedback run reports
+SELF_FIELD_WARNING = 0.1  # beta^2: the neglected magnetic self-force of a beam over its electric one
+_BALANCE_TOLERANCE = 1e-6   # deposited charge against current x flight time (exact deposit: round-off)
+_EVEN_STEPS = (0.7548776662466927, 0.5698402909980532)   # R2 low-discrepancy sequence: even points within 3D faces
 _FOOT_ITERATIONS = 5      # Gauss-Newton steps to a crossing's parameters on its curved face (it lies on it)
 _AXES = {PLANAR: ('x', 'y'), AXISYMMETRIC: ('r', 'z'), SPACE: ('x', 'y', 'z')}
 _END_AXES = {PLANAR: ('x', 'y', 'z'), AXISYMMETRIC: ('r', 'z', 'phi'), SPACE: ('x', 'y', 'z')}
@@ -96,9 +112,10 @@ class MeshParticleFields:
     V from a LagrangeGradientSampler, B from a MagneticFluxSampler (triangles) or the magnetic source's flux_sampler()
     (tetrahedra: ElementVectorSampler / ElementLinearVectorSampler); either may be None (absent: 0). free: host bool
     per element where particles fly; face_wall / element_wall: wall index per mesh edge (2D) / face (3D) and per
-    element (-1: unclaimed); element_height: _element_heights(mesh)."""
+    element (-1: unclaimed); element_height: _element_heights(mesh); walk: residence.ElementWalk (exact dwell times) or
+    None. hit_faces: the mesh faces of the wall() calls, in the order of the trace's hits."""
 
-    def __init__(self, domain, frame, free, electric, magnetic, face_wall, element_wall, element_height):
+    def __init__(self, domain, frame, free, electric, magnetic, face_wall, element_wall, element_height, walk=None):
         mesh = domain.mesh
         self.domain = domain
         self.frame = frame
@@ -115,6 +132,8 @@ class MeshParticleFields:
         self.face_wall = face_wall
         self.element_wall = element_wall
         self.element_height = element_height
+        self.walk = walk
+        self.hit_faces = []
         if self.dimensions == 2:
             self._vertices, self._faces, self._face_elements = mesh.triangles, mesh.element_edges, mesh.edge_elements
         else:
@@ -164,6 +183,7 @@ class MeshParticleFields:
             local[none] = np.argmin(barycentric[none], axis=1)
         rows = np.arange(len(element))
         face, neighbour = faces[rows, local], other[rows, local]
+        self.hit_faces.append(face)
         claimed = np.where(neighbour >= 0, self.element_wall[np.maximum(neighbour, 0)], -1)
         wall = self.face_wall[face]
         wall = np.where(wall >= 0, wall, np.where(claimed >= 0, claimed, DEFAULT_WALL))
@@ -182,9 +202,9 @@ class ParticleRelease:
     kinetic energy [eV], the direction rule ('vector' about `vector` (3,) in frame components: planar (x, y, z),
     axisymmetric (r, z, phi), 3d (x, y, z); 'isotropic'; boundaries also 'normal' / 'lambert' about the normal into the
     free region), the cone half angle `spread` [rad] and the current [A] (planar: per metre of depth) its particles
-    carry. start / stop: its slice of the solver's particles (set at finalize)."""
+    carry; placement (boundaries): PLACEMENTS. start / stop: its slice of the solver's particles (set at finalize)."""
 
-    def __init__(self, name, kind, places, count, energy, direction, vector, spread, current):
+    def __init__(self, name, kind, places, count, energy, direction, vector, spread, current, placement='random'):
         if kind not in ('points', 'boundary'):
             raise ValueError(f"release '{name}': kind must be 'points' or 'boundary', got {kind!r}")
         if direction not in RELEASE_DIRECTIONS or (kind == 'points' and direction in SURFACE_DIRECTIONS):
@@ -195,6 +215,9 @@ class ParticleRelease:
         if not (int(count) >= 1 and energy >= 0.0 and 0.0 <= spread <= math.pi and current >= 0.0):
             raise ValueError(f"release '{name}': needs count >= 1, energy >= 0, spread in [0, 180] deg and current "
                              f'>= 0, got {count!r}, {energy!r}, {spread!r}, {current!r}')
+        if placement not in PLACEMENTS:
+            raise ValueError(f"release '{name}': placement must be one of {', '.join(PLACEMENTS)}, got {placement!r}")
+        self.placement = placement
         self.name = name
         self.kind = kind
         self.places = places
@@ -330,6 +353,7 @@ class ChargedParticlePhysics(PhysicsSolver):
         self.finalize_notes = []
         self.runtime_warnings = []
         self._physics_by_name = None
+        self.space_charge_feedback = False
         self.prepare(domain)
 
     def _label(self) -> str:
@@ -375,6 +399,10 @@ class ChargedParticlePhysics(PhysicsSolver):
         self.particle_weight = None    # (n,) charge flow [A] each stands for (sign of the charge)
         self._trace = None
         self._digest = None
+        self._walk = None              # residence.ElementWalk (exact deposit), built once
+        self._beam = {}                # totals of the latest trace (_beam_totals)
+        self._previous_returned = {}   # their returned shares of the trace before it
+        self._held_warnings = []       # feedback: the latest trace's warnings, reported by read_sources
         self.used_time_step = math.nan
         self.n_traces = 0
         self.trace_seconds = 0.0
@@ -384,6 +412,30 @@ class ChargedParticlePhysics(PhysicsSolver):
         """The name -> solver mapping the source physics are looked up in at each trace (Simulation.physics: a live
         view, so physics added later are found)."""
         self._physics_by_name = physics_by_name
+
+    def enable_space_charge_feedback(self) -> None:
+        """The space_charge field goes back into the electric source (module header "Space-charge feedback"): at the
+        coupling's create, before the first trace."""
+        if self._trace is not None:
+            raise RuntimeError(f'{self._label()}: the space-charge feedback must be switched on before the first trace')
+        if not self.electric_physics:
+            raise ValueError(f'{self._label()}: the space-charge feedback needs an electric field physics')
+        self.space_charge_feedback = True
+
+    @property
+    def emitters(self) -> list:
+        """The releases whose current follows the field (emission.SpaceChargeEmitter)."""
+        return [release for release in self.releases if release.kind == 'emitter']
+
+    @property
+    def exact_residence(self) -> bool:
+        """Dwell times split at the element faces: with the feedback or an emitter; else a step is booked whole."""
+        return self.space_charge_feedback or bool(self.emitters)
+
+    def element_walk(self) -> ElementWalk:
+        if self._walk is None:
+            self._walk = ElementWalk(self.mesh, self.free)
+        return self._walk
 
     def finalize(self) -> None:
         """The particles of every release (positions, momenta, weights; seeded), the element sizes and volumes."""
@@ -406,12 +458,18 @@ class ChargedParticlePhysics(PhysicsSolver):
         self.element_volume = volume
         self.element_size = float(np.percentile(size[self.free], SIZE_PERCENTILE))
         self.element_height = _element_heights(mesh)
-        starts, momenta, weights = [], [], []
+        self._walk = None
+        starts, momenta, weights, notes = [], [], [], []
         offset = 0
         for index, release in enumerate(self.releases):
-            rng = np.random.default_rng([self.seed, 2, index])
-            start, momentum = self._release_particles(release, rng)
-            weight = math.copysign(release.current / len(start), self.charge) if self.charge != 0.0 else 0.0
+            if release.kind == 'emitter':   # momenta and currents: per trace (_emit)
+                start, note = release.place(self)
+                momentum, weight = np.zeros_like(start), 0.0
+                notes.append(note)
+            else:
+                rng = np.random.default_rng([self.seed, 2, index])
+                start, momentum = self._release_particles(release, rng)
+                weight = math.copysign(release.current / len(start), self.charge) if self.charge != 0.0 else 0.0
             starts.append(start)
             momenta.append(momentum)
             weights.append(np.full(len(start), weight))
@@ -422,15 +480,18 @@ class ChargedParticlePhysics(PhysicsSolver):
         self.particle_weight = np.concatenate(weights)
         self._trace = self._digest = None
         self.finalize_notes = [f'{offset:,} particles from {len(self.releases)} release(s), {len(self.walls) - 1} '
-                               f'wall / obstacle feature(s), integrator {self.integrator}']
+                               f'wall / obstacle feature(s), integrator {self.integrator}', *notes]
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """A trace when every source has solved and its field changed since the last trace (module header)."""
         self._ensure(required=False)
 
     def read_sources(self) -> None:
-        """SourceReadingSolver: the trace of the sources' latest solves (module header)."""
-        self._ensure(required=False)
+        """SourceReadingSolver: the trace of the sources' latest solves (module header); with the space-charge feedback
+        also the warnings of that trace and of the beam (_feedback_warnings)."""
+        if self._ensure(required=False) and self.space_charge_feedback:
+            self.runtime_warnings.extend(self._held_warnings + self._feedback_warnings())
+            self._held_warnings = []
 
     def dt_limit(self) -> float:
         return math.inf
@@ -443,7 +504,7 @@ class ChargedParticlePhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """released, absorbed_fraction, flying_fraction, invalid_fraction, mean_end_energy [eV], max_energy_error [eV],
-        time_step [s] of the latest trace; {} before one."""
+        time_step [s], emitted_current, returned_current [A], beam_charge [C] of the latest trace; {} before one."""
         trace = self.traced(required=False)
         if trace is None:
             return {}
@@ -452,14 +513,15 @@ class ChargedParticlePhysics(PhysicsSolver):
         flying = np.isin(status, (FLYING, MAX_STEPS, STEP_UNDERFLOW))
         end_energy = trace.end_energy / ELEMENTARY_CHARGE
         error = np.abs(trace.energy_change) / ELEMENTARY_CHARGE
-        finite = np.isfinite(end_energy) & (status != INVALID_START)
+        finite = np.isfinite(end_energy) & (status != INVALID_START) & (status != NOT_EMITTED)
         return {'released': float(trace.n_particles),
                 'absorbed_fraction': np.count_nonzero(status == STOPPED) / count,
                 'flying_fraction': np.count_nonzero(flying) / count,
                 'invalid_fraction': np.count_nonzero(status == INVALID_START) / count,
                 'mean_end_energy': float(end_energy[finite].mean()) if finite.any() else math.nan,
                 'max_energy_error': float(error[finite].max()) if finite.any() else math.nan,
-                'time_step': float(self.used_time_step)}
+                'time_step': float(self.used_time_step), 'emitted_current': self._beam['emitted'],
+                'returned_current': self._beam['returned'], 'beam_charge': self._beam['charge']}
 
     def work_counters(self) -> dict:
         counters = {'traces': self.n_traces, 'trace_seconds': self.trace_seconds,
@@ -587,6 +649,51 @@ class ChargedParticlePhysics(PhysicsSolver):
         on the release's faces that bound a free element, by face area (axisymmetric: ring area at the chord
         midpoint; within a face uniform in its parameters, on the P2 geometry)."""
         mesh = self.mesh
+        faces, element, weight = self.release_faces(release)
+        cumulative = np.cumsum(weight)
+        if release.placement == 'even':   # the middle of `count` equal shares of the area
+            position = (np.arange(release.count) + 0.5) / release.count * cumulative[-1]
+            chosen = np.minimum(np.searchsorted(cumulative, position, side='right'), len(faces) - 1)
+        else:
+            chosen = rng.choice(len(faces), size=release.count, p=weight / float(weight.sum()))
+        face, element = faces[chosen], element[chosen]
+        if self.dimensions == 2:
+            along = (np.clip((position - cumulative[chosen]) / weight[chosen] + 1.0, 0.0, 1.0)
+                     if release.placement == 'even' else rng.random(len(face)))
+            point, normal = edge_points(mesh, face, along)
+        else:
+            draw = (np.mod(0.5 + np.arange(1, len(face) + 1)[:, None] * np.array(_EVEN_STEPS), 1.0)
+                    if release.placement == 'even' else rng.random((len(face), 2)))
+            root = np.sqrt(draw[:, 0])
+            point, normal = face_points(mesh, face, element, np.column_stack(
+                [1.0 - root, root * (1.0 - draw[:, 1]), root * draw[:, 1]]))
+        normal = self.into_element(point, normal, element)
+        plane = point + self.start_offset() * normal
+        return plane, self.space_normal(normal)
+
+    def start_offset(self) -> float:
+        """START_OFFSET x the window diagonal [m]."""
+        extent = self.domain.physical_extent()
+        return START_OFFSET * math.sqrt(sum((extent[2 * axis + 1] - extent[2 * axis]) ** 2
+                                            for axis in range(self.dimensions)))
+
+    def into_element(self, point, normal, element) -> np.ndarray:
+        """Face normals (n, d), either sign, turned into their elements."""
+        outward = np.einsum('nd,nd->n', normal, point - self.mesh.centroids()[element]) > 0.0
+        return np.where(outward[:, None], -normal, normal)
+
+    def space_normal(self, normal) -> np.ndarray:
+        """(n, 3) space vectors of drawn-plane vectors (n, d) at azimuth 0."""
+        if self.frame == PLANAR:
+            return np.column_stack([normal, np.zeros(len(normal))])
+        if self.frame == AXISYMMETRIC:
+            return np.column_stack([normal[:, 0], np.zeros(len(normal)), normal[:, 1]])
+        return normal
+
+    def release_faces(self, release) -> tuple:
+        """(faces, the free element behind each, weight: length / length x r / area) of a boundary release's faces that
+        bound the free region; ValueError where its direction does not fit them."""
+        mesh = self.mesh
         faces = release.places
         pairs = np.asarray((mesh.edge_elements if self.dimensions == 2 else mesh.face_elements)[faces], dtype=np.int64)
         first, second = pairs[:, 0], pairs[:, 1]
@@ -609,24 +716,9 @@ class ChargedParticlePhysics(PhysicsSolver):
             corners = mesh.points[mesh.faces[faces]]
             weight = 0.5 * np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
                                           axis=1)
-        total = float(weight.sum())
-        if not total > 0.0:
+        if not float(weight.sum()) > 0.0:
             raise ValueError(f"{self._label()}: release '{release.name}': its faces have no area (the axis?)")
-        chosen = rng.choice(len(faces), size=release.count, p=weight / total)
-        face, element = faces[chosen], element[chosen]
-        if self.dimensions == 2:
-            point, normal = _edge_points(mesh, face, rng)
-        else:
-            point, normal = _face_points(mesh, face, element, rng)
-        outward = np.einsum('nd,nd->n', normal, point - mesh.centroids()[element]) > 0.0
-        normal = np.where(outward[:, None], -normal, normal)   # into the free element
-        extent = self.domain.physical_extent()
-        diagonal = math.sqrt(sum((extent[2 * axis + 1] - extent[2 * axis]) ** 2 for axis in range(self.dimensions)))
-        plane = point + START_OFFSET * diagonal * normal
-        space_normal = (np.column_stack([normal, np.zeros(len(normal))]) if self.frame == PLANAR else
-                        np.column_stack([normal[:, 0], np.zeros(len(normal)), normal[:, 1]])
-                        if self.frame == AXISYMMETRIC else normal)
-        return plane, space_normal
+        return faces, element, weight
 
     # --- sources and the trace --------------------------------------------------
     def _source(self, name):
@@ -730,7 +822,9 @@ class ChargedParticlePhysics(PhysicsSolver):
         else:
             magnetic = magnetic_input
         fields = MeshParticleFields(self.domain, self.frame, self.free, electric, magnetic, self.face_wall,
-                                    self.element_wall, self.element_height)
+                                    self.element_wall, self.element_height,
+                                    self.element_walk() if self.exact_residence else None)
+        gap_time, gap_charge, launched = self._emit(fields) if self.emitters else (0.0, 0.0, None)
         top_momentum = self._top_momentum(electric_input)
         dt = self.time_step if self.time_step > 0.0 else self.automatic_step(top_momentum, magnetic)
         started = time.perf_counter()
@@ -738,22 +832,24 @@ class ChargedParticlePhysics(PhysicsSolver):
                                 self.particle_weight, max_time=self.max_time, time_step=dt, max_steps=self.max_steps,
                                 interactions=[INTERACTIONS.index(interaction) for _, interaction in self.walls],
                                 method=self.integrator, seed=self.seed, tolerance=self.tolerance,
-                                speed_scale=top_momentum, trajectory_points=self.trajectory_points)
+                                speed_scale=top_momentum, trajectory_points=self.trajectory_points,
+                                launched=launched)
         self.trace_seconds += time.perf_counter() - started
         self.n_traces += 1
         self._trace, self._digest, self.used_time_step = trace, digest, dt
         self.trace_counters = dict(trace.counters)
+        messages = []
         invalid = int(np.count_nonzero(trace.status == INVALID_START))
         if invalid:
-            self.runtime_warnings.append(f'{invalid} particle(s) start outside the free region and were not traced '
-                                         '(status invalid_start)')
+            messages.append(f'{invalid} particle(s) start outside the free region and were not traced '
+                            '(status invalid_start)')
         unfinished = trace.status == MAX_STEPS
         if unfinished.any():
             times = trace.end_time[unfinished]
             boris = '' if self.integrator != 'boris' else (
                 f' (at this step, {dt:.3g} s, max_time takes {math.ceil(self.max_time / dt):,}) or lengthen the time '
                 'step')
-            self.runtime_warnings.append(
+            messages.append(
                 f'{np.count_nonzero(unfinished)} of {trace.n_particles} particle(s) were cut at max_steps '
                 f'{self.max_steps:,} before max_time {self.max_time:g} s (status max_steps, at t = {times.min():.3g} '
                 f'to {times.max():.3g} s): their end points, the absorbed fractions and the dwell time are '
@@ -761,7 +857,7 @@ class ChargedParticlePhysics(PhysicsSolver):
         stuck = int(trace.counters['stuck_particles'])
         if stuck:
             ending = 'ended there, status step_underflow' if self.integrator == 'adaptive' else 'traced on'
-            self.runtime_warnings.append(
+            messages.append(
                 f'{stuck} particle(s) stuck at a reflecting wall ({STALL_CONTACTS} reflections in a row without '
                 f'moving; {ending}): a corner narrower than the step or a force pressing them on the wall; refine the '
                 "mesh there, shorten the time step or let that wall 'stop' them")
@@ -769,12 +865,105 @@ class ChargedParticlePhysics(PhysicsSolver):
         if self.integrator == 'adaptive':
             underflow -= stuck   # ended with this status
         if underflow > 0:
-            self.runtime_warnings.append(f'{underflow} particle(s) stopped at the smallest adaptive step (status '
-                                         'step_underflow): loosen the tolerance or shorten the time step')
-        density = np.where(self.element_volume > 0.0, trace.dwell_charge / np.maximum(self.element_volume, 1e-300),
-                           0.0)
-        for name, values in (('dwell_time', trace.dwell_time), ('space_charge', density)):
+            messages.append(f'{underflow} particle(s) stopped at the smallest adaptive step (status '
+                            'step_underflow): loosen the tolerance or shorten the time step')
+        if self.space_charge_feedback:
+            self._held_warnings = messages
+        else:
+            self.runtime_warnings.extend(messages)
+        dwell_time, dwell_charge = trace.dwell_time + gap_time, trace.dwell_charge + gap_charge
+        self._previous_returned = self._beam.get('returned_shares', {})
+        self._beam = self._beam_totals(trace, fields, dwell_charge)
+        density = np.where(self.element_volume > 0.0, dwell_charge / np.maximum(self.element_volume, 1e-300), 0.0)
+        for name, values in (('dwell_time', dwell_time), ('space_charge', density)):
             self.xp.copyto(self.fields[name], self.xp.asarray(values, dtype=DTYPE))
+
+    def _emit(self, fields) -> tuple:
+        """(gap dwell time [s], gap charge [C] per element, launched (n,) bool) of the emitters in this trace's field;
+        their slices of particle_momentum / particle_weight are set in new arrays (a kept solution_state holds the old
+        ones). Without the feedback the law reads a field that does not know the beam: a model_check refusal."""
+        if not self.space_charge_feedback:
+            names = ', '.join(f"'{release.name}'" for release in self.emitters)
+            model_check_of(self.domain).refuse(
+                f'{self._label()}: the space-charge-limited emitter(s) {names} need the coupling '
+                f'{SPACE_CHARGE_COUPLING} from this physics to its electrostatics', EMITTER_WITHOUT_FEEDBACK,
+                key=(self.name, 'emitter without feedback'))
+        self.particle_momentum, self.particle_weight = self.particle_momentum.copy(), self.particle_weight.copy()
+        gap_time, gap_charge = np.zeros(self.mesh.n_elements), np.zeros(self.mesh.n_elements)
+        launched = np.ones(len(self.particle_weight), dtype=bool)
+        for release in self.emitters:
+            rows = slice(release.start, release.stop)
+            emission = release.emit(self, fields)
+            self.particle_momentum[rows], self.particle_weight[rows] = emission.momentum, emission.current
+            launched[rows] = emission.current != 0.0
+            gap_time += emission.gap_time
+            gap_charge += emission.gap_charge
+        return gap_time, gap_charge, launched
+
+    def _beam_totals(self, trace, fields, dwell_charge) -> dict:
+        """{emitted, returned (absorbed on the faces of their own release) [A], charge (in flight) [C], returned_shares
+        {release: share of its current}, flying_share (of the current, not absorbed), beta_squared (the fastest
+        particle with a current)} of a trace; RuntimeError when an exact deposit is not the current x flight time."""
+        weight = self.particle_weight
+        if self.exact_residence:
+            gap = sum(float(np.sum(release.emission.gap_charge)) for release in self.emitters)
+            deposited = float(np.sum(dwell_charge))
+            expected = float(np.dot(weight, trace.end_time)) + gap
+            scale = float(np.dot(np.abs(weight), trace.end_time)) + abs(gap)
+            if not abs(deposited - expected) <= _BALANCE_TOLERANCE * scale:
+                raise RuntimeError(f'{self._label()}: the deposited charge {deposited:.9g} C is not current x flight '
+                                   f'time, {expected:.9g} C')
+        faces = np.concatenate(fields.hit_faces) if fields.hit_faces else np.zeros(0, dtype=np.int64)
+        if len(faces) != len(trace.hit_wall):
+            raise RuntimeError(f'{self._label()}: {len(faces)} wall faces for {len(trace.hit_wall)} recorded hits')
+        flying = np.isin(trace.status, (FLYING, MAX_STEPS, STEP_UNDERFLOW))
+        total = float(np.abs(weight).sum())
+        flying_share = float(np.abs(weight[flying]).sum()) / total if total > 0.0 else 0.0
+        returned, shares = 0.0, {}
+        for release in self.releases:
+            if release.kind == 'points':
+                continue
+            own = ((trace.hit_particle >= release.start) & (trace.hit_particle < release.stop) & ~trace.hit_reflected
+                   & np.isin(faces, release.places))
+            back, total = (float(values.sum()) for values in (weight[trace.hit_particle[own]],
+                                                              weight[release.start:release.stop]))
+            returned += back
+            shares[release.name] = back / total if total != 0.0 else 0.0
+        fastest = np.nan_to_num(np.maximum(trace.start_energy, trace.end_energy)[weight != 0.0])
+        gamma = 1.0 + (float(fastest.max()) if fastest.size else 0.0) / (self.mass * C0 * C0)
+        return {'emitted': float(weight.sum()), 'returned': returned, 'charge': float(np.sum(dwell_charge)),
+                'returned_shares': shares, 'flying_share': flying_share, 'beta_squared': 1.0 - 1.0 / gamma ** 2}
+
+    def _feedback_warnings(self) -> list:
+        """What the final state of a self-consistent beam leaves out or cannot be: current turned back to its emitter
+        (in one of the last two traces: a virtual cathode swings between two states), rays without an end and the
+        magnetic self-field; plus the emitters' own warnings."""
+        messages = [message for release in self.emitters for message in release.warnings(self)]
+        if self._beam['flying_share'] > RETURN_WARNING:
+            messages.append(f"{100.0 * self._beam['flying_share']:.3g} % of the current is not absorbed within "
+                            f'max_time {self.max_time:g} s (or max_steps): a steady beam goes on beyond that, so the '
+                            'space charge of the rest of these paths is missing; raise max_time, unless they never '
+                            'leave')
+        emitting = {release.name for release in self.emitters}
+        for name, share in self._beam['returned_shares'].items():
+            share = max(share, self._previous_returned.get(name, 0.0))
+            if share > RETURN_WARNING and name in emitting:
+                messages.append(f"{100.0 * share:.3g} % of the current of emitter '{name}' turns back to it (a "
+                                'magnetic field or an electrode): its emission law assumes that none returns, so the '
+                                'current is too large')
+            elif share > RETURN_WARNING:
+                messages.append(
+                    f"{100.0 * share:.3g} % of the current of release '{name}' turns back to the boundary it left. If "
+                    'its own space charge (not a magnetic field or an electrode) stops it, the prescribed current is '
+                    'above the space-charge limit: a virtual cathode, which has no steady ray solution, so this result '
+                    'is not reliable. Lower the current or use a space_charge_limited_emitter')
+        if self._beam['beta_squared'] > SELF_FIELD_WARNING:
+            messages.append(
+                f"the beam reaches v = {math.sqrt(self._beam['beta_squared']):.3g} c: the magnetic field of its own "
+                'current, which is not computed, would cancel up to '
+                f"{100.0 * self._beam['beta_squared']:.3g} % of the sideways push of its space charge; the beam "
+                'spreads less in reality')
+        return messages
 
     def _top_momentum(self, electric_input) -> float:
         """|u| [m/s] at the largest start energy plus |q| (V_max - V_min) of the electric source."""
@@ -809,12 +998,18 @@ class ChargedParticlePhysics(PhysicsSolver):
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) ---------------
     def solution_state(self, materials=False) -> dict:
         return {'fields': {name: host_copy(self.fields[name]) for name in STATE_NAMES}, 'trace': self._trace,
-                'digest': self._digest, 'time_step': self.used_time_step}
+                'digest': self._digest, 'time_step': self.used_time_step, 'beam': self._beam,
+                'emission': (self.particle_momentum, self.particle_weight,
+                             [release.emission for release in self.emitters])}
 
     def restore_solution(self, state) -> None:
         for name, values in state['fields'].items():
             write_host_into(self.fields[name], values)
         self._trace, self._digest, self.used_time_step = state['trace'], state['digest'], state['time_step']
+        self._beam = state['beam']
+        self.particle_momentum, self.particle_weight, emissions = state['emission']
+        for release, emission in zip(self.emitters, emissions):
+            release.emission = emission
 
     # --- display ---------------------------------------------------------------
     def _element_values(self, component) -> tuple:
@@ -832,11 +1027,15 @@ class ChargedParticlePhysics(PhysicsSolver):
         return self._element_values(component)
 
     def renderer(self):
+        """The display fields; with the space-charge feedback space_charge is the primary one (the stationary study
+        judges the convergence of a loop on the primary fields)."""
+        primary = 'space_charge' if self.space_charge_feedback else 'dwell_time'
+        infos = {name: replace(info, primary=name == primary) for name, info in FIELD_INFOS.items()}
         if self.dimensions == 2:
             from ...fem.renderer import FEMFieldRenderer
-            return FEMFieldRenderer(self, self.name, FIELD_INFOS, self._time_label)
+            return FEMFieldRenderer(self, self.name, infos, self._time_label)
         from ...fem.renderer3d import LagrangeSampleRenderer
-        return LagrangeSampleRenderer(self, self.name, FIELD_INFOS, self._time_label)
+        return LagrangeSampleRenderer(self, self.name, infos, self._time_label)
 
     def _time_label(self) -> str:
         count = 0 if self.particle_start is None else len(self.particle_start)
@@ -944,10 +1143,10 @@ def _face_map(w, corners, middles) -> np.ndarray:
 
 
 # ---- surface sampling ----
-def _edge_points(mesh, edges, rng) -> tuple:
-    """(points (n, 2), unit normals (n, 2), either sign) at uniform parameters on mesh edges, on the P2 edge (the
-    midside node: on the exact curve for curved edges)."""
-    t = rng.random(len(edges))[:, None]
+def edge_points(mesh, edges, along) -> tuple:
+    """(points (n, 2), unit normals (n, 2), either sign) at the parameters along (n,) in [0, 1] of mesh edges, on the P2
+    edge (the midside node: on the exact curve for curved edges)."""
+    t = along[:, None]
     first, second = mesh.points[mesh.edges[edges, 0]], mesh.points[mesh.edges[edges, 1]]
     middle = mesh.midside_points[edges]
     point = first * (1.0 - t) * (1.0 - 2.0 * t) + second * t * (2.0 * t - 1.0) + middle * 4.0 * t * (1.0 - t)
@@ -956,15 +1155,11 @@ def _edge_points(mesh, edges, rng) -> tuple:
     return point, normal / np.linalg.norm(normal, axis=1, keepdims=True)
 
 
-def _face_points(mesh, faces, element, rng) -> tuple:
-    """(points (n, 3), unit normals (n, 3) of the straight face, either sign) uniform on mesh faces (barycentric
-    square-root rule) of the elements holding them, on the P2 face map when the mesh has mid-edge nodes."""
-    count = len(faces)
+def face_points(mesh, faces, element, weights) -> tuple:
+    """(points (n, 3), unit normals (n, 3) of the straight face, either sign) at barycentric weights (n, 3) of mesh
+    faces of the elements holding them, on the P2 face map when the mesh has mid-edge nodes."""
     local = np.argmax(np.asarray(mesh.element_faces[element], dtype=np.int64) == faces[:, None], axis=1)
     corners, middles = _face_nodes(mesh, element, local)
-    draw = rng.random((count, 2))
-    root = np.sqrt(draw[:, 0])
-    weights = np.column_stack([1.0 - root, root * (1.0 - draw[:, 1]), root * draw[:, 1]])
     point = (np.einsum('nk,nkc->nc', weights, corners) if middles is None
              else _face_map(weights, corners, middles))
     normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])

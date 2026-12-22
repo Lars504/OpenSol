@@ -15,7 +15,8 @@ from ...model.definition_infinite import INFINITE_ELEMENTS_FEATURE
 from ...model.definition_periodic import PERIODIC_FEATURE
 from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue,
                              resolve_values)
-from .solver import FIELD_INFOS, STATE_NAMES, TYPE_NAME
+from .solver import (EMITTER_WITHOUT_FEEDBACK, FIELD_INFOS, PLACEMENTS, SPACE_CHARGE_COUPLING, STATE_NAMES,
+                     TYPE_NAME)
 from .tracer import DWELL_CHUNK, INTERACTIONS, METHODS
 
 INSTANCE_NAME = 'particles'
@@ -49,6 +50,14 @@ _HIT_BYTES = 6 * FLOAT64_BYTES + BOOL_BYTES   # particle, wall, time, plane poin
 # geometry, the P2 / Nedelec-1 contractions at the four corners and the table; counted from the code) and its calls
 _CORNER_TABLE_BYTES = 1000.0
 _CORNER_TABLE_CALLS = 40      # per element chunk
+EMITTER_FEATURE = 'space_charge_limited_emitter'
+_RELEASE_FEATURES = ('point_release', 'boundary_release', EMITTER_FEATURE)
+# exact deposit (feedback or emitter): the face walk of residence.ElementWalk, float64 values per element and vertex
+# (gradient d + 1 by d, neighbour, origin), and host bytes per particle and round (a move leaves its element every
+# 1 / TRANSIT_FRACTION rounds; einsum passes over (d + 1, d) blocks); calls of the walk per round
+_WALK_BYTES = 1000.0
+_WALK_CALLS = 60
+_FEEDBACK_ITERATIONS = 20    # guess: traces of a space-charge loop at relaxation 0.3 to 0.5
 _CORNER_CHUNK = 20_000        # = magnetic solver_fem3d.POST_CHUNK (a literal: no import of a later package)
 
 
@@ -166,7 +175,7 @@ def _release_params(boundary):
     return (
         Param('count', 'int', 100 if boundary else 1, min=1, max=100_000_000,
               label='Particles' if boundary else 'Particles per point',
-              help=('Particles drawn on the selected boundary by area (axisymmetric: ring area), seeded.'
+              help=('Particles on the selected boundary by area (axisymmetric: ring area); see placement.'
                     if boundary else 'Particles released at each selected point.'),
               tip='How many particles start here.'),
         Param('energy', 'float', 0.0, min=0.0, label='Kinetic energy', unit='eV',
@@ -192,11 +201,35 @@ def _release_params(boundary):
               help='Charge flow the release stands for, shared equally by its particles (sign: the charge): weights '
                    'the hit currents of walls and the space_charge field; 0 = counts only.',
               tip='The beam current these particles represent; zero just counts particles.'),
+        *((Param('placement', 'choice', 'random', choices=PLACEMENTS, label='Start points',
+                 choice_labels=(('random', 'Random over the boundary'), ('even', 'Evenly spaced')),
+                 help="'random': drawn by area, seeded; 'even': each particle in the middle of an equal share of the "
+                      'area, in the order of the mesh faces (3D: a low-discrepancy sequence within them): a smooth '
+                      'space charge from few particles.',
+                 tip='How the start points are spread; even spacing gives a smoother beam with few particles.'),)
+          if boundary else ()),
     )
 
 
 POINT_RELEASE_PARAMS = _release_params(False)
 BOUNDARY_RELEASE_PARAMS = _release_params(True)
+EMITTER_PARAMS = (
+    Param('rays_per_face', 'int', 4, min=1, max=10_000, label='Paths per mesh face',
+          help='Particle paths from each selected mesh edge (2D: evenly spaced) or face (3D: rounded up to a square '
+               'number of equal triangles); each carries the current of its share of the area.',
+          tip='How many particle paths start from each mesh face of the emitter; more paths give a smoother beam.'),
+    Param('virtual_distance', 'float', 0.0, min=0.0, label='Virtual distance', unit='m',
+          help='Depth d of the virtual diode: the potential is sampled and the paths start at this distance from the '
+               'surface along its normal. 0 = automatic: 3 x the median depth of the elements on the emitter. Small '
+               'against the curvature radius of the emitter and the distance to the next electrode, but at least about '
+               'two elements (the build refuses a mesh correction of half the voltage or more).',
+          tip='Thickness of the thin layer in front of the emitter that is solved by formula; zero takes three mesh '
+              'elements.'),
+    Param('max_current_density', 'float', 0.0, min=0.0, label='Largest current density', unit='A/m^2',
+          help='What the surface can supply (thermionic or extraction limit): the emission is the smaller of this and '
+               'the space-charge limit; 0 = no such limit.',
+          tip='The most current per area the surface can give off; zero means only the space charge limits it.'),
+)
 
 
 def _vector(values):
@@ -220,7 +253,15 @@ def _apply_boundary_release(ctx, solver, feature_spec, values, selection):
     from .solver import ParticleRelease
     return solver.add_release(ParticleRelease(feature_spec.name, 'boundary', _faces(ctx, solver, selection),
                                               values['count'], values['energy'], values['direction'], _vector(values),
-                                              math.radians(values['spread']), values['current']))
+                                              math.radians(values['spread']), values['current'],
+                                              values['placement']))
+
+
+def _apply_emitter(ctx, solver, feature_spec, values, selection):
+    from .emission import SpaceChargeEmitter
+    return solver.add_release(SpaceChargeEmitter(feature_spec.name, _faces(ctx, solver, selection),
+                                                 values['rays_per_face'], values['virtual_distance'],
+                                                 values['max_current_density']))
 
 
 def _apply_wall(ctx, solver, feature_spec, values, selection):
@@ -324,15 +365,39 @@ def _validate(vctx, physics_spec, settings_values):
             'about the plane, not where it changes sign); released and collected currents and counts are those of the '
             'modelled half only'))
     enabled = [feature for feature in physics_spec.features if feature.enabled]
-    if not any(feature.type in ('point_release', 'boundary_release') for feature in enabled):
-        issues.append(Issue('error', path, 'no release: add a point_release or boundary_release'))
+    if not any(feature.type in _RELEASE_FEATURES for feature in enabled):
+        issues.append(Issue('error', path, f"no release: add a {', '.join(_RELEASE_FEATURES[:-1])} or "
+                                           f'{EMITTER_FEATURE}'))
+    electric = settings_values.get('electric_field_physics')
+    for coupling in vctx.spec.couplings:
+        if (coupling.enabled and coupling.type == 'field_transfer' and coupling.source == physics_spec.name
+                and coupling.target == electric):
+            issues.append(Issue('error', ('coupling', coupling.name),
+                                f"'{coupling.name}' returns a field of the particles to the physics that moves them, "
+                                f'but a field_transfer is applied once, without iterating; use '
+                                f'{SPACE_CHARGE_COUPLING}'))
     charge, mass = species_charge_mass(settings_values)
     if not mass > 0.0:
         issues.append(Issue('error', path, f'the particle mass is {mass:g} kg: it must be > 0 (an ion of atomic mass '
                                            'below its charge_state electron masses?)'))
     if charge == 0.0:
         issues.append(Issue('info', path, 'the particles carry no charge: they fly in straight lines'))
+    if any(feature.type == EMITTER_FEATURE for feature in enabled):
+        if charge == 0.0:
+            issues.append(Issue('error', path, f'a {EMITTER_FEATURE} needs charged particles'))
+        if not electric:
+            issues.append(Issue('error', path, f'a {EMITTER_FEATURE} needs an electric_field_physics (electrostatics)'))
+        elif not space_charge_feedback(vctx.spec, physics_spec.name):
+            issues.append(refusal_issue(
+                vctx.spec, path, f'a {EMITTER_FEATURE} needs the coupling {SPACE_CHARGE_COUPLING} from '
+                                 f"'{physics_spec.name}' to '{electric}'", EMITTER_WITHOUT_FEEDBACK))
     return issues
+
+
+def space_charge_feedback(spec, physics_name) -> bool:
+    """An enabled coupling returns the space charge of this particle physics to its field."""
+    return any(coupling.enabled and coupling.type == SPACE_CHARGE_COUPLING and coupling.source == physics_name
+               for coupling in spec.couplings)
 
 
 def _validate_obstacle(vctx, physics_spec, feature_spec, values):
@@ -356,19 +421,32 @@ def _validate_point_release(vctx, physics_spec, feature_spec, values):
 
 
 # ---- estimates ----
-def particle_count(physics_spec, parameters) -> int:
-    """Particles of the enabled releases (a point release: count x its selected entries; unresolved values skipped)."""
+def particle_count(physics_spec, parameters, mesh) -> int:
+    """Particles of the enabled releases (a point release: count x its selected entries; an emitter: a guess of one side
+    of the window per selected entry; unresolved values skipped)."""
     total = 0
     for feature in physics_spec.features:
-        if not feature.enabled or feature.type not in ('point_release', 'boundary_release'):
+        if not feature.enabled or feature.type not in _RELEASE_FEATURES:
             continue
-        params = POINT_RELEASE_PARAMS if feature.type == 'point_release' else BOUNDARY_RELEASE_PARAMS
+        params = {'point_release': POINT_RELEASE_PARAMS, 'boundary_release': BOUNDARY_RELEASE_PARAMS,
+                  EMITTER_FEATURE: EMITTER_PARAMS}[feature.type]
         try:
             values = resolve_values(params, feature.params, parameters)
         except ValueError:   # reported by validation
             continue
+        if feature.type == EMITTER_FEATURE:
+            dims = _dimensions(mesh)
+            faces = math.ceil((mesh.n_elements / (2.0 if dims == 2 else 6.0)) ** ((dims - 1) / dims)) * (dims - 1)
+            total += faces * int(values['rays_per_face']) * max(len(feature.selection), 1)
+            continue
         total += int(values['count']) * (max(len(feature.selection), 1) if feature.type == 'point_release' else 1)
     return total
+
+
+def _exact_deposit(context) -> bool:
+    """The run splits dwell times at the element faces (ChargedParticlePhysics.exact_residence)."""
+    return space_charge_feedback(context.spec, context.physics_spec.name) or any(
+        feature.enabled and feature.type == EMITTER_FEATURE for feature in context.physics_spec.features)
 
 
 def _dimensions(mesh) -> int:
@@ -384,13 +462,15 @@ def _memory_estimate(settings_values, mesh, context):
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
     dims = _dimensions(mesh)
-    count = particle_count(context.physics_spec, context.parameters)
+    count = particle_count(context.physics_spec, context.parameters, mesh)
     elements = int(mesh.n_elements)
     faces = (dims + 1) * elements // 2   # mesh edges / faces: each interior one shared by two elements
     points = int(settings_values['trajectory_points']) + 2
     integrator = settings_values['integrator']
     source_table = (('magnetic source B at the element corners (12 x float64 per element)',
                      12 * FLOAT64_BYTES * elements),) if dims == 3 and settings_values['magnetic_field_physics'] else ()
+    walk = ((('element walk of the exact deposit', elements * FLOAT64_BYTES * ((dims + 1) ** 2 + dims)),)
+            if _exact_deposit(context) else ())
     return MemoryEstimate.from_items(
         ((f'display fields ({len(STATE_NAMES)} x float32 per element)', len(STATE_NAMES) * FLOAT32_BYTES * elements),),
         host_items=(('element tables (free, wall, volume, dwell time / charge)',
@@ -399,7 +479,7 @@ def _memory_estimate(settings_values, mesh, context):
                     ('trajectories', count * (points * dims * FLOAT64_BYTES + 3 * INT64_BYTES)),
                     ('integrator state', count * _STATE_VALUES[integrator] * FLOAT64_BYTES),
                     ('dwell entries', min(DWELL_CHUNK, max(count, 1) * 64) * 3 * FLOAT64_BYTES),
-                    ('wall hits', count * (_HIT_BYTES + (dims - 1) * FLOAT64_BYTES)), *source_table))
+                    ('wall hits', count * (_HIT_BYTES + (dims - 1) * FLOAT64_BYTES)), *source_table, *walk))
 
 
 def rounds_guess(settings_values, mesh) -> tuple:
@@ -413,19 +493,27 @@ def rounds_guess(settings_values, mesh) -> tuple:
 
 
 def _time_estimate(settings_values, mesh, context):
-    """One trace: per integrator round the locate + field sample of every particle (six stage points adaptive), the
-    push and state passes, the round's numpy calls; all particles counted running; with a magnetostatics_3d source the
-    B corner table that source builds once for the trace (uncalibrated)."""
+    """One trace, with the space-charge feedback one per iteration of the study's loop (a guess): per integrator
+    round the locate + field sample of every particle (six stage points adaptive), the push
+    and state passes, the round's numpy calls; all particles counted running; with a magnetostatics_3d source the B
+    corner table that source builds once for the trace (uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('charged_particle_tracing on a rectangular-cell mesh',))
-    count = particle_count(context.physics_spec, context.parameters)
+    count = particle_count(context.physics_spec, context.parameters, mesh)
     integrator = settings_values['integrator']
     rounds, kind = rounds_guess(settings_values, mesh)
     per_round = (count * (_LOCATES[integrator] * _POINT_BYTES[mesh.kind] + _PUSH_BYTES[integrator]))
-    ops = (te.PythonCalls(_ROUND_CALLS[integrator]), te.HostStream(per_round))
+    calls = _ROUND_CALLS[integrator]
+    if _exact_deposit(context):
+        per_round, calls = per_round + count * _WALK_BYTES, calls + _WALK_CALLS
+    traces, limit = 1, 1
+    if space_charge_feedback(context.spec, context.physics_spec.name):
+        limit = context.count('fixed_point_limit', te.FIXED_POINT_ITERATIONS_GUESS)
+        traces, kind = min(_FEEDBACK_ITERATIONS, limit), 'guess'
+    ops = (te.PythonCalls(calls), te.HostStream(per_round))
     counters = ('solvers', context.name, 'counters')
-    items = [te.TimeItem('particle push rounds (locate, sample, push, walls)', 'round', rounds, kind, ops,
-                         limit=float(settings_values['max_steps']), counter=(*counters, 'iterations'),
+    items = [te.TimeItem('particle push rounds (locate, sample, push, walls)', 'round', rounds * traces, kind, ops,
+                         limit=float(settings_values['max_steps']) * limit, counter=(*counters, 'iterations'),
                          seconds_counter=(*counters, 'trace_seconds'))]
     if mesh.kind == TETRAHEDRON_MESH and settings_values['magnetic_field_physics']:
         chunks = max(1, math.ceil(mesh.n_elements / _CORNER_CHUNK))
@@ -443,8 +531,9 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 
 
 _SCALARS = ('released', 'absorbed_fraction', 'flying_fraction', 'invalid_fraction', 'mean_end_energy',
-            'max_energy_error', 'time_step')
+            'max_energy_error', 'time_step', 'emitted_current', 'returned_current', 'beam_charge')
 _WALL_SCALARS = ('count', 'fraction', 'current', 'mean_energy')
+_EMITTER_SCALARS = ('current', 'current_density')
 
 
 def _scalar_outputs(settings_values, physics_spec):
@@ -452,6 +541,8 @@ def _scalar_outputs(settings_values, physics_spec):
     for feature in physics_spec.features:
         if feature.enabled and feature.type in ('particle_wall', 'particle_obstacle'):
             names.extend(f'{feature.name}_{key}' for key in _WALL_SCALARS)
+        elif feature.enabled and feature.type == EMITTER_FEATURE:
+            names.extend(f'{feature.name}_{key}' for key in _EMITTER_SCALARS)
     return tuple(names)
 
 
@@ -459,16 +550,20 @@ _SCALARS_HELP = (
     'released [1] (particles traced), absorbed_fraction / flying_fraction (still flying at max_time or max_steps) / '
     'invalid_fraction (started outside the free region) [1], mean_end_energy [eV] (kinetic, over the traced '
     'particles), max_energy_error [eV] (largest |kinetic + q V change| of a particle: 0 in exact static fields; the '
-    'integration and field error), time_step [s] (the step used). Per enabled particle_wall / particle_obstacle: '
+    'integration and field error), time_step [s] (the step used), emitted_current [A] (planar A/m; all '
+    'releases, sign of the charge), returned_current [A] (absorbed on the boundary it was released from), beam_charge '
+    '[C] (planar C/m; the charge in flight: current x flight time). Per enabled particle_wall / particle_obstacle: '
     '<feature>_count [1] (particles it absorbed), <feature>_fraction [1] (of all released: the transmission to a '
     'collector), <feature>_current [A] (planar A/m; sign of the charge) and <feature>_mean_energy [eV] (of the '
-    'absorbed ones at impact). Example {"name": "T", "expression": "particles_collector_fraction"}.')
+    'absorbed ones at impact). Per enabled space_charge_limited_emitter: <feature>_current [A] (planar A/m) and '
+    '<feature>_current_density [A/m^2] (mean over the emitting faces), sign of the charge. Example '
+    '{"name": "T", "expression": "particles_collector_fraction"}.')
 
 _RELEASE_RESULT = ("Result 'table', one row per particle: start (plane), end (planar x, y, z; axisymmetric r, z, phi; "
                    '3d x, y, z), end_time [s], start / end kinetic energy and energy_error [eV], steps, status '
-                   '(flying, stopped, max_steps, invalid_start, step_underflow), wall (the feature that stopped it, '
-                   "'window' for the default walls); extras points (m, d) / line_start (n + 1,) of the decimated "
-                   'trajectories, released, absorbed_fraction, mean_end_energy.')
+                   '(flying, stopped, max_steps, invalid_start, step_underflow, not_emitted), wall (the feature that '
+                   "stopped it, 'window' for the default walls); extras points (m, d) / line_start (n + 1,) of the "
+                   'decimated trajectories, released, absorbed_fraction, mean_end_energy.')
 _WALL_RESULT = ("Result 'table', one row per contact (absorbed or reflected): particle, release, time [s], plane point, "
                 'kinetic energy [eV], reflected; extras count, fraction, current, mean_energy (also scalars).')
 
@@ -483,9 +578,27 @@ _FEATURES = (
                 result_kind='table', apply=_apply_boundary_release, result=_runtime_result,
                 validate=_validate_release, grids=_GRIDS,
                 summary='Starts particles spread over a boundary, for example an emitting cathode surface.',
-                description='count particles drawn on the selected edges (2D) / faces (3D) that bound the free '
-                            'region, by area (axisymmetric: ring area), uniformly within a face on its curved '
-                            '(P2) geometry, moved 1e-9 x the window diagonal into the free region. ' + _RELEASE_RESULT),
+                description='count particles on the selected edges (2D) / faces (3D) that bound the free region, by '
+                            'area (axisymmetric: ring area), uniformly within a face on its curved (P2) geometry, '
+                            'drawn at random or evenly spaced (placement), moved 1e-9 x the window diagonal '
+                            'into the free region. ' + _RELEASE_RESULT),
+    FeatureType(EMITTER_FEATURE, 'Space-charge-limited emitter', 'source', 'boundary', params=EMITTER_PARAMS,
+                result_kind='table', apply=_apply_emitter, result=_runtime_result, grids=_GRIDS,
+                summary='An emitting surface, such as a hot cathode or an ion source opening, that gives off as much '
+                        'current as the charge of the beam in front of it allows. Needs the coupling that returns the '
+                        'beam space charge to the electric field.',
+                description='Child-Langmuir emission over a virtual planar diode of depth d (virtual_distance) in '
+                            'front of each path: J = (4 eps0 / 9) sqrt(2 |q| / m) U^(3/2) / d^2, U the voltage '
+                            'across d in the solved field (corrected for the element-wise constant charge), at most '
+                            'max_current_density; no emission where the field pushes the particles back (status '
+                            'not_emitted). The paths start at the depth d along the surface normal with the energy '
+                            'q U; the charge within d follows from the exact planar solution. Particles leave the '
+                            'surface at rest (no thermal velocities), a magnetic field is ignored within d, the law '
+                            'is nonrelativistic (warned from q U = 0.1 m c^2) and vacuum (eps0) is assumed. Needs '
+                            f'the coupling {SPACE_CHARGE_COUPLING}. ' + _RELEASE_RESULT + ' Times and start energies '
+                            'count from the depth d; more columns current and gap_voltage and extras current, '
+                            'current_density, virtual_distance, mesh_correction, limited_fraction (share of the '
+                            'current at max_current_density).'),
     FeatureType('particle_wall', 'Particle wall', 'boundary_condition', 'boundary', params=(_INTERACTION_PARAM,),
                 result_kind='table', apply=_apply_wall, result=_runtime_result, grids=_GRIDS,
                 summary='Sets what particles do at a boundary (absorbed or reflected) and counts the particles and '
@@ -517,8 +630,11 @@ CHARGED_PARTICLE_TRACING = PhysicsType(
                 'elements (window edge, obstacles, infinite-element layers of the sources: stop / specular / diffuse), '
                 'crossings found by bisection. One trace per changed source field (in the stationary study once the '
                 'sources are solved, else on read). Outputs: per-release particle tables with the trajectories, hit '
-                'tables and scalars per wall, the dwell_time and space_charge fields per element (no self-consistent '
-                'space charge: the fields do not see the particles). Planar models move particles in 3D in a field '
+                'tables and scalars per wall, the dwell_time and space_charge fields per element. The fields '
+                'see the particles only with the coupling particles_electrostatics_space_charge (steady beams: field '
+                'and trace repeated until they agree; emission by a fixed release current or a '
+                'space_charge_limited_emitter; no transient particle-in-cell model, no magnetic field of the beam). '
+                'Planar models move particles in 3D in a field '
                 'uniform along z; axisymmetric ones in a field symmetric about the axis.',
     settings=_SETTINGS,
     features=_FEATURES,

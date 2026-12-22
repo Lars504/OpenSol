@@ -8,6 +8,8 @@ feature texts in definition.py.
 - `tracer.py`: the engine on plain host numpy (no model, no domain): `trace_particles` over any ParticleFields
   object. `solver.py`: `MeshParticleFields` (the triangle / tetrahedron provider over `fem.field_samplers`),
   `ChargedParticlePhysics`, the release / wall runtimes. `definition.py`: the `charged_particle_tracing` type.
+  `residence.py`: residence times split at element faces, the time laws of a move and of the emitter gap (plain numpy).
+  `emission.py`: `SpaceChargeEmitter` (Child-Langmuir over a virtual diode; equations in its header).
   `selftests.py`: uniform fields (planar, axisymmetric, tetrahedra; a gpu variant of the planar run) and walls (curved
   mirror, obstacle and dwell time of adaptive steps).
 - The package sorts before `potential` / `magnetic`: source type names are literals in definition.py, never imports.
@@ -46,7 +48,25 @@ feature texts in definition.py.
   nor elements between the stages); keep the cap in any new integrator, dwell time and wall hits rest on it.
 - Weights: a release's `current` is shared equally by its particles with the sign of the charge; wall currents and the
   `space_charge` field sum these weights (charge flow x dwell time / element volume: planar per metre of depth,
-  axisymmetric whole rings, `ring_angle`). The fields do not see the space charge (no self-consistent iteration).
+  axisymmetric whole rings, `ring_angle`).
+
+## Space-charge feedback (steady beams)
+- The fields see the beam only through the coupling `particles_electrostatics_space_charge`
+  (`coupling/definitions_space_charge.py`; self-tests beside it). Its create calls `enable_space_charge_feedback`; the
+  loop is the stationary study's (its relaxation / Anderson mixing), never one of this package. A `field_transfer` back
+  into the electric source is a validation error: the source read is no coupling, so the study would see no cycle.
+- With the feedback `space_charge` is the primary field (`renderer`), so the study judges convergence on V and the
+  deposit; the warnings of intermediate traces are dropped, `read_sources` reports the last trace and the beam
+  (`_feedback_warnings`: returned current = virtual cathode, current still flying, self magnetic field).
+- `exact_residence` (feedback or an emitter): the tracer books every move through `fields.walk`; without it a step is
+  booked whole on one element and results stay as they were. A new integrator books through `_Run.book` only.
+  `_beam_totals` raises when the deposit is not current x flight time.
+- An emitter's currents and start momenta are a function of V alone, set per trace (`_emit`, new arrays each time) and
+  part of `solution_state`: the digest of the source fields stays the only re-trace test. The charge between the surface
+  and the virtual surface is added to the deposit analytically; `end_time` starts at the virtual surface.
+- The emission law reads V with a mesh correction (an element's charge is spread evenly by the load). Refining the mesh at
+  a fixed virtual distance removes it; the automatic distance follows the mesh (3 elements), so there it stays constant
+  relative to the gap voltage while its effect on the current falls with the distance over the electrode gap.
 
 ## Estimates
 - Memory and time are counted from the code per particle and per integrator round (definition.py constants); the

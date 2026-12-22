@@ -660,7 +660,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   magnetostrictive_vibration (triangles) and
   magnetostrictive_vibration_3d (tetrahedra), self-tests.
 - `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (on every read and by the hook `read_sources`),
-  free space and walls (no thin walls), weights and space charge, estimates.
+  free space and walls (no thin walls), weights, space-charge feedback and space-charge-limited emission, estimates.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries, tabulated
   curves (B-H tables), permanent magnets (no remanence, magnet_coercivity opt-out).

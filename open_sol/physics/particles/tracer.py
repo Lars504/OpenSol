@@ -15,7 +15,9 @@ ParticleFields object (module header)."""
 #   .replaced(rows, other); sample(located, plane) -> (E (n, d), B (n, d), V (n,)) plane components (0 where absent or
 #   outside); wall(element (k,), plane (k, d)) -> (wall index (k,) int64, unit normal (k, d) out of the free region) of
 #   the face of the free element `element` that a crossing point lies on: the normal of the surface locate() ends the
-#   free region at, in that point (on a curved wall a chord's normal can send a grazing particle back into the wall).
+#   free region at, in that point (on a curved wall a chord's normal can send a grazing particle back into the wall),
+#   called once per batch of recorded hits, in their order; walk (optional, residence.ElementWalk; None: the dwell time
+#   of a step is booked whole on one element, as below; with a walk it is split exactly at the faces it crosses).
 # Boris (fixed step): x at whole steps, u at half steps (u^-1/2 from a backward half push, the end u from a forward
 # one), the magnetic rotation with t = (q dt / 2 m gamma-) B, s = 2 t / (1 + t^2): |u| is exact in a pure B (energy to
 # round-off), the rotation angle per step 2 atan(omega dt / 2) (gyro-phase error (omega dt)^3 / 12 per step, radius
@@ -31,6 +33,7 @@ ParticleFields object (module header)."""
 # most TRANSIT_FRACTION of the particle's element height (_transit_step): the error test cannot see a wall between the
 # stages (field-free steps would grow without bound), and the dwell time of a step is booked on its first element.
 # steps counts accepted steps, wall contacts and probes.
+# launched False: a particle that is not traced (status not_emitted: the emitter's field holds it back).
 # Sticking: STALL_CONTACTS reflections in successive steps that leave the particle in place mark it as stuck (counter
 # 'stuck_particles'): a corner narrower than the step, or a force pressing it on the wall. Boris carries on (it may come
 # free); an adaptive particle ends (step_underflow), as its time hardly advances.
@@ -41,14 +44,15 @@ import numpy as np
 
 from ...core.constants import C0
 from ...core.field_lines import DORMAND_PRINCE_A, DORMAND_PRINCE_ERROR
+from .residence import accelerated_time_fraction
 
 PLANAR, AXISYMMETRIC, SPACE = 'planar', 'axisymmetric', '3d'
 FRAMES = (PLANAR, AXISYMMETRIC, SPACE)
 METHODS = ('boris', 'adaptive')
 INTERACTIONS = ('stop', 'specular', 'diffuse')
 STOP, SPECULAR, DIFFUSE = range(len(INTERACTIONS))
-STATUS_NAMES = ('flying', 'stopped', 'max_steps', 'invalid_start', 'step_underflow')
-FLYING, STOPPED, MAX_STEPS, INVALID_START, STEP_UNDERFLOW = range(len(STATUS_NAMES))
+STATUS_NAMES = ('flying', 'stopped', 'max_steps', 'invalid_start', 'step_underflow', 'not_emitted')
+FLYING, STOPPED, MAX_STEPS, INVALID_START, STEP_UNDERFLOW, NOT_EMITTED = range(len(STATUS_NAMES))
 CROSSING_TOLERANCE = 1e-10   # x length_scale: bisection of a wall crossing ends below this segment length
 MAX_BISECTIONS = 64
 DWELL_CHUNK = 1 << 20        # (element, duration) entries buffered before one bincount
@@ -276,6 +280,7 @@ class _Run:
     def __init__(self, fields, charge, mass, weight, interactions, seed, trajectory_points):
         self.fields = fields
         self.frame = fields.frame
+        self.walk = getattr(fields, 'walk', None)
         self.charge, self.mass = float(charge), float(mass)
         self.charge_mass = self.charge / self.mass
         self.weight = np.asarray(weight, dtype=np.float64)
@@ -309,6 +314,34 @@ class _Run:
         self.counters['sampled_points'] += len(position)
         E, B, V = self.fields.sample(located, to_plane(self.frame, position))
         return to_space(self.frame, position, E), to_space(self.frame, position, B), V
+
+    # -- dwell time --
+    def book(self, particles, element, duration, start, end, end_element, velocity=None, whole=None) -> None:
+        """Residence of `particles` that moved from start (k, 3) in `element` to end (k, 3) in `end_element` within
+        `duration` (k,) [s]. Without a walk the whole time goes to `whole` (default `element`); with one it is split at
+        the faces of the straight move: linear in time, or from `velocity` (k, 3) at its start under constant
+        acceleration (residence module header)."""
+        weight = self.weight[particles]
+        if self.walk is None:
+            self.dwell.add(element if whole is None else whole, duration, weight)
+            return
+        duration = np.broadcast_to(np.asarray(duration, dtype=np.float64), np.shape(element))
+        moved = element != end_element
+        stayed = ~moved
+        self.dwell.add(element[stayed], duration[stayed], weight[stayed])
+        if not moved.any():
+            return
+        start, end, duration, weight = start[moved], end[moved], duration[moved], weight[moved]
+        row, cell, low, high, _ = self.walk.pieces(element[moved], to_plane(self.frame, start),
+                                                   to_plane(self.frame, end))
+        if velocity is not None:
+            chord, velocity = end - start, velocity[moved]
+            if self.frame == PLANAR:   # z crosses nothing
+                chord, velocity = chord[:, :2], velocity[:, :2]
+            length = np.einsum('kc,kc->k', chord, chord)
+            share = np.clip(duration * np.einsum('kc,kc->k', velocity, chord) / np.maximum(length, 1e-300), 0.0, 2.0)
+            low, high = (accelerated_time_fraction(fraction, share[row]) for fraction in (low, high))
+        self.dwell.add(cell, (high - low) * duration[row], weight[row])
 
     # -- walls --
     def cross(self, start, end, element) -> tuple:
@@ -393,13 +426,14 @@ class _Run:
 # ---- the trace ----
 def trace_particles(fields, charge, mass, start, momentum, weight, *, max_time, time_step, max_steps, interactions,
                     method='boris', seed=1, tolerance=1e-6, speed_scale=0.0, min_step=None,
-                    trajectory_points=500) -> ParticleTrace:
+                    trajectory_points=500, launched=None) -> ParticleTrace:
     """Push every particle from its start (n, 3) space positions [m] with momenta per mass u = gamma v (n, 3) [m/s]
     through `fields` (module header) until max_time [s], max_steps, or a stopping wall. charge [C], mass [kg] > 0;
     weight (n,) [A]: the charge flow each particle stands for (dwell charge). interactions: per wall index of
     fields.wall, one of STOP / SPECULAR / DIFFUSE. method 'boris': fixed time_step [s]; 'adaptive': Dormand-Prince
     5(4) from time_step, error tolerance (relative to length_scale and |u| + speed_scale [m/s]), each step at most
-    TRANSIT_FRACTION of an element, min_step [s] (None: _MIN_STEP_FRACTION). seed: the diffuse-wall draws."""
+    TRANSIT_FRACTION of an element, min_step [s] (None: _MIN_STEP_FRACTION). seed: the diffuse-wall draws. launched
+    (n,) bool: particles that fly (None: all); the others end at their start with status not_emitted."""
     if method not in METHODS:
         raise ValueError(f"trace_particles: method must be one of {', '.join(METHODS)}, got {method!r}")
     if fields.frame not in FRAMES:
@@ -417,11 +451,15 @@ def trace_particles(fields, charge, mass, start, momentum, weight, *, max_time, 
     located = run.locate(start)
     E, B, potential = run.sample(located, start)
     start_energy = kinetic_energy(momentum, mass)
-    start_potential = np.where(located.free, potential, 0.0)
-    ids = np.flatnonzero(located.free)
+    flying = located.free
+    if launched is not None:
+        flying = flying & launched
+        run.status[~launched] = NOT_EMITTED
+    start_potential = np.where(flying, potential, 0.0)
+    ids = np.flatnonzero(flying)
     run.trajectories.start(ids, to_plane(run.frame, start[ids]))
     if len(ids) < len(start):   # never traced: end where they started
-        outside = np.flatnonzero(~located.free)
+        outside = np.flatnonzero(~flying)
         run.end_position[outside] = start[outside]
         run.end_momentum[outside] = momentum[outside]
     if ids.size:
@@ -454,9 +492,13 @@ def _boris(run, state, max_time, dt, max_steps) -> None:
         duration = np.full(len(ids), dt)
         blocked = np.flatnonzero(~located_new.free)
         stopped = np.zeros(len(ids), dtype=bool)
+        reached, reached_element = x_new, located_new.element   # end of each particle's first free move (run.book)
         if blocked.size:
             fraction, crossing, inside, element = run.cross(x[blocked], x_new[blocked], located.element[blocked])
             duration[blocked] = fraction * dt
+            if run.walk is not None:   # x_new is mirrored in place below
+                reached, reached_element = x_new.copy(), located_new.element.copy()
+                reached[blocked], reached_element[blocked] = inside, element
             wall, normal = run.wall_of(element, crossing)
             kind = run.interactions[wall]
             hit_u = u_new[blocked] + charge_mass * E[blocked] * ((fraction - 0.5) * dt)[:, None]
@@ -493,8 +535,10 @@ def _boris(run, state, max_time, dt, max_steps) -> None:
                 run.note_reflections(ids[rows], _norm(x_new[rows] - x[rows]))
             reflected = blocked[~stop]   # their clock runs on to the step end
             if reflected.size:
-                run.dwell.add(located_new.element[reflected], (1.0 - fraction[~stop]) * dt, run.weight[ids[reflected]])
-        run.dwell.add(located.element, duration, run.weight[ids])
+                after = located_new.element[reflected]
+                run.book(ids[reflected], element[~stop], (1.0 - fraction[~stop]) * dt, inside[~stop], x_new[reflected],
+                         after, whole=after)
+        run.book(ids, located.element, duration, x, reached, reached_element)
         time = (step + 1) * dt
         if stopped.any():
             keep = ~stopped
@@ -557,7 +601,8 @@ def _adaptive(run, state, max_time, initial_step, max_steps, tolerance, speed_sc
         ended = np.full(len(ids), -1, dtype=np.int8)
         if accept.any():
             rows = np.flatnonzero(accept)
-            run.dwell.add(located.element[rows], h[rows], run.weight[ids[rows]])
+            run.book(ids[rows], located.element[rows], h[rows], x[rows], point_x[rows], point_located.element[rows],
+                     velocity=kx[rows])
             x[rows], u[rows] = point_x[rows], point_u[rows]
             kx[rows], ku[rows] = stages_x[-1][rows], stages_u[-1][rows]
             located = located.replaced(rows, point_located.take(rows))
@@ -615,7 +660,7 @@ def _probe_walls(run, ids, rows, x, u, kx, ku, time, located, length) -> np.ndar
     free = probed.free
     if free.any():
         moved = rows[free]
-        run.dwell.add(located.element[moved], length, run.weight[ids[moved]])
+        run.book(ids[moved], located.element[moved], length, x[moved], end[free], probed.element[free])
         x[moved] = end[free]
         u[moved] = u[moved] + length * ku[moved]
         time[moved] += length
@@ -624,7 +669,7 @@ def _probe_walls(run, ids, rows, x, u, kx, ku, time, located, length) -> np.ndar
         return stopped
     blocked = rows[hit]
     fraction, crossing, inside, element = run.cross(x[blocked], end[hit], located.element[blocked])
-    run.dwell.add(located.element[blocked], fraction * length, run.weight[ids[blocked]])
+    run.book(ids[blocked], located.element[blocked], fraction * length, x[blocked], inside, element)
     wall, normal = run.wall_of(element, crossing)
     kind = run.interactions[wall]
     hit_u = u[blocked] + (fraction * length)[:, None] * ku[blocked]

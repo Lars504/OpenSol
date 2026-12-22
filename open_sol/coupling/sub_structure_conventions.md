@@ -74,6 +74,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
 - Two-way piezo (`definitions_piezo.py`): one CouplingGroup charge term -> `_CoupledResolve` -> field terms, in that
   order (no lag); a 'sum' charge contributor would leave the group (SlotSum routing) and break the order. `writes()`
   declares only the E slots (charge_density is on the source physics), so `_two_way_issues` checks that writer itself.
+- A loop through a physics that reads its source outside the couplings (`definitions_space_charge.py`): the returning
+  term names the field it closes the loop on in `also_reads`, else the stationary study sees no cycle and solves once; its
+  transform asks the source for the state of the latest solve (`traced`), as the read is lazy.
 
 ## Registered coupling types
 - Each `definitions*.py` `register` registers its types only when their partner types are registered (its docstring

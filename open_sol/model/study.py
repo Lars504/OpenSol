@@ -1280,6 +1280,9 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
             report('Solved')
             live.update()
             solver_warnings.check()
+        elif loop:   # a reader inside the loop (a space-charge beam) reports on its final state here
+            _read_sources(physics)
+            solver_warnings.check()
     except Cancelled:
         status = 'cancelled'
     fixed_point = None
