@@ -21,7 +21,8 @@ through the state the run starts from (magnet_start):
   induce the current sheets of that step's length.
 B_r that changes during the run (heat_T, a parameter) keeps the committed b, so its dB_r/dt induces E as well.
 Energy: the stored density of a magnet is (1/2) mu H^2 = int H d(B - s B_r); the rest of H . dB, -h . (c0 R - R_hist)
-with R = s L (_magnetising_work: what magnetises the magnet), counts as input, so the energy balance stays exact. A
+with R = s L (_magnetising_work: what magnetises the magnet), counts as input, so the energy balance stays exact.
+Beside Jiles-Atherton iron (2D, h_hysteresis) only 'ramped' runs: the static start knows no field history. A
 magnetized start books its stored energy as input: the work of an infinitely slow ramp without currents (h . b = 0 along
 it)."""
 import math
@@ -114,11 +115,14 @@ class NewtonExits:
         self.log = active_log() if self.nonlinear else None
         self.stream = None
         if self.log is not None:
+            hysteretic = solver._hysteresis is not None   # (its elements join the saturating ones in _saturable)
+            curves = solver._saturable is not None and not (hysteretic and len(solver._saturable.parts) == 1)
             task = ' and '.join(text for text, present in (('the E-J power law', solver._superconducting),
-                                                           ('the saturation curves', solver._saturable is not None))
-                                if present)
+                                                           ('the saturation curves', curves),
+                                                           ('the Jiles-Atherton hysteresis', hysteretic)) if present)
             self.stream = IterationStream(f'{solver.name}/newton', solver.name, f'solving one time step of {task}',
-                                          'Newton with an exact line search on the step functional',
+                                          'Newton with a line search on the residual along the update' if hysteretic
+                                          else 'Newton with an exact line search on the step functional',
                                           'largest edge change / largest |h|', tolerance=self.tolerance,
                                           solve_label='time step')
 
@@ -172,6 +176,7 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
 
     long_step = SUB_STEPS   # every step runs the sub-step loop, also without a circuit
     remanence_arrays = ()   # material arrays of B_r per axis (subclass)
+    _hysteresis = None      # h_hysteresis.HystereticMass, a part of _saturable (2D; its state survives a rebuild)
 
     def finalize(self) -> None:
         """Materials, regions, held edges, conductor constraints and the operator pattern now (bad inputs fail before
@@ -306,8 +311,9 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         return np.concatenate(parts) if parts else np.zeros(0)
 
     def _magnetic(self, values):
-        """(point H, h_saturation.CurvePoints, sum_q w_q W . B per element (p, k)) of the saturable elements at h (their
-        part of the flux functional b); None without them."""
+        """(point H, the law there (h_saturation.CurvePoints; beside hysteretic elements h_hysteresis.JoinedPoints: a
+        trial from the accepted state), sum_q w_q W . B per element (p, k)) of the saturable elements at h (their part
+        of the flux functional b); None without them."""
         mass = self._saturable
         if mass is None:
             return None
@@ -316,8 +322,8 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         return field, terms, mass.forces(terms.flux)
 
     def _saturable_step(self, magnetic):
-        """Of the converged _magnetic: (stored energy int H dB, b of the saturable elements (n_dofs), element-mean B);
-        None without them."""
+        """Of the converged _magnetic: (stored energy: int H dB, of hysteretic elements h_hysteresis' state function W,
+        b of the saturable elements (n_dofs), element-mean B); None without them."""
         if magnetic is None:
             return None
         field, terms, forces = magnetic
@@ -377,9 +383,13 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
             positions = np.flatnonzero(strength.any(axis=1))
             if positions.size:
                 if self._saturable is not None and np.isin(positions, self._saturable.positions).any():
-                    raise ValueError(f'{self._label()}: an element has a remanence beside saturation_polarization or a '
-                                     'bh_curve: a permanent magnet is linear here (B = mu0 mu_dc H + B_r); give it '
-                                     'mu_dc only')
+                    raise ValueError(f'{self._label()}: an element has a remanence beside saturation_polarization, a '
+                                     'bh_curve or ja_ms: a permanent magnet is linear here (B = mu0 mu_dc H + B_r); '
+                                     'give it mu_dc only')
+                if self._hysteresis is not None and self.magnet_ramp is None:
+                    raise ValueError(f"{self._label()}: magnet_start 'magnetized' beside hysteretic material (ja_ms): "
+                                     'its state depends on how the field of the magnets came about, which the static '
+                                     "start does not know; use magnet_start 'ramped'")
                 applied = np.zeros(self.values.size, dtype=bool)
                 applied[self._held[self._applied]] = True
                 if applied[self._element_dofs[positions]].any():

@@ -53,28 +53,43 @@ def saturating_elements(label, permeability, polarization, tables) -> tuple:
     return positions, index[positions]
 
 
-class SaturableMass:
-    """The saturable magnetic term over p window elements with k Whitney dofs each and q points: element dofs (p, k),
-    Whitney functions at the points (p, q, k, d) (edge signs included), point weights (p, q) (the element measure, x r
-    axisymmetric), per element the relative mu_dc (p,) and J_s (p,) of the J_s curve and the curve index (p,) (-1 the
-    J_s curve, k the BHCurve tables[k])."""
+class PointMass:
+    """Geometry of a nonlinear magnetic term over p window elements with k Whitney dofs each and q points: element dofs
+    (p, k), Whitney functions at the points (p, q, k, d) (edge signs included), point weights (p, q) (the element
+    measure, x r axisymmetric). A subclass adds the law (terms, a record whose `flux` is B at the points)."""
 
-    def __init__(self, positions, dofs, basis, weights, permeability, polarization, curve_index, tables, label):
+    def __init__(self, positions, dofs, basis, weights):
         self.positions = np.asarray(positions, dtype=np.int64)
         self.dofs = dofs
         self.basis = basis
         self.weights = weights
+        self._volumes = weights.sum(axis=1)
+
+    def field(self, values) -> np.ndarray:
+        """H at the points (p, q, d) of the edge circulations `values` (n_dofs,)."""
+        return np.einsum('pk,pqkd->pqd', values[self.dofs], self.basis)
+
+    def forces(self, point_values) -> np.ndarray:
+        """sum_q w_q W_k . v_q (p, k) of point vectors v (p, q, d)."""
+        return np.einsum('pq,pqkd,pqd->pk', self.weights, self.basis, point_values)
+
+    def mean_flux(self, terms) -> np.ndarray:
+        """Element means of B (p, d) (weighted by the point weights: axisymmetric r-weighted, as the P0 fields)."""
+        return np.einsum('pq,pqd->pd', self.weights, terms.flux) / self._volumes[:, None]
+
+
+class SaturableMass(PointMass):
+    """The saturable magnetic term (PointMass geometry): per element the relative mu_dc (p,) and J_s (p,) of the J_s
+    curve and the curve index (p,) (-1 the J_s curve, k the BHCurve tables[k])."""
+
+    def __init__(self, positions, dofs, basis, weights, permeability, polarization, curve_index, tables, label):
+        super().__init__(positions, dofs, basis, weights)
         self.label = label
         self._closed = np.flatnonzero(curve_index == -1)
         self._permeability = permeability[self._closed, None]
         self._polarization = polarization[self._closed, None] if self._closed.size else None
         self._tables = [(np.flatnonzero(curve_index == number), curve) for number, curve in enumerate(tables)]
         self._tables = [(rows, curve) for rows, curve in self._tables if rows.size]
-        self._volumes = weights.sum(axis=1)
-
-    def field(self, values) -> np.ndarray:
-        """H at the points (p, q, d) of the edge circulations `values` (n_dofs,)."""
-        return np.einsum('pk,pqkd->pqd', values[self.dofs], self.basis)
 
     def terms(self, field) -> CurvePoints:
         """The curve at the point fields (p, q, d) (finite for finite H: both curves grow at most like mu0 |H| at large
@@ -90,10 +105,6 @@ class SaturableMass:
         direction = field / np.where(magnitude > 0.0, magnitude, 1.0)[..., None]
         return CurvePoints(secant[..., None] * field, secant, differential, coenergy, direction)
 
-    def forces(self, point_values) -> np.ndarray:
-        """sum_q w_q W_k . v_q (p, k) of point vectors v (p, q, d)."""
-        return np.einsum('pq,pqkd,pqd->pk', self.weights, self.basis, point_values)
-
     def tangent(self, terms) -> np.ndarray:
         """sum_q w_q W_i . D W_j (p, k, k), D = mu I + (mu_d - mu) n n^T (unscaled: x c0 / dt by the caller)."""
         weighted = self.basis * (self.weights * terms.secant)[..., None, None]
@@ -105,10 +116,6 @@ class SaturableMass:
     def stored_energy(self, field, terms) -> float:
         """int H dB = sum_q w_q (H . B - W) [J per depth unit / J]."""
         return float(np.einsum('pq,pq->', self.weights, np.einsum('pqd,pqd->pq', field, terms.flux) - terms.coenergy))
-
-    def mean_flux(self, terms) -> np.ndarray:
-        """Element means of B (p, d) (weighted by the point weights: axisymmetric r-weighted, as the P0 fields)."""
-        return np.einsum('pq,pqd->pd', self.weights, terms.flux) / self._volumes[:, None]
 
     def line_terms(self, field, change, flux, alpha) -> tuple:
         """(sum w dH . (B(H + alpha dH) - B(H)), sum w dH . D(H + alpha dH) dH) along the point change dH (p, q, d) from

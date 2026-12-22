@@ -94,7 +94,8 @@ magnetic moment that of the unfolded window, a region's totals x 2 per plane it 
 magnetisation that of the joined region. A conductor lying against an even plane joins its image in parallel (the
 feature current is the joined conductor's, the drawn part carries current / 2 per plane, one voltage); one reaching an
 odd plane raises unless it is a ring cut by it (Rings, above). Not here: anisotropic saturation (J_s with differing
-mu_dc axes raises), hysteresis and the nonlinear magnet law (no ja_* / magnet_* properties), curved elements (raise).
+mu_dc axes raises), hysteresis (ja_ms > 0 is refused; h_hysteresis runs in 2D) and the nonlinear magnet law (no ja_* /
+magnet_* properties), curved elements (raise).
 The external field is held as n x H whatever the material on the face: a saturable element there is well defined (its B
 is B(H), not the B0 of the feature).
 
@@ -241,6 +242,8 @@ AXIS_PART = 1e-3                             # a given ring_axis along which the
 RING_NOISE = 1e-12                           # x sum |h| over a ring's section rim: its current's round-off
 PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 CONDUCTIVITY_NAMES = ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz')
+# consequence of an overridden ja_ms > 0 (= definition_h3d)
+NO_HYSTERESIS = 'the material is computed without hysteresis, by its mu_dc (or saturation curve) alone'
 ASSEMBLY_CHUNK = 50_000                      # window elements per mass / linear-curl block stack of the build
 LAYER_CHUNK = 10_000                         # infinite-element layer elements per rule-point stack of its mapped blocks
 # outer face kinds (set_insulation / set_perfect_magnetic_conductor / set_symmetry; the last call on a face wins)
@@ -963,6 +966,11 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                                  'model a stabiliser as its own domain (a normal conductor beside it)')
             superconducting[region.positions] = True
         self._mu = MU0 * mu
+        if ('ja_ms' in self.domain.materials.property_names()   # (allocated when another physics of the model reads it)
+                and (self._host_material('ja_ms') > 0.0).any()):
+            model_check_of(self.domain).refuse(
+                f'{self._label()}: a material sets ja_ms, but the 3D H formulation has no hysteresis model',
+                NO_HYSTERESIS)
         self._saturable = self._bind_saturable(mu)
         self._bind_infinite(mu, conducting.any(axis=1))
         conducting[self._hidden] = False   # the layer and beyond are air (_bind_infinite)

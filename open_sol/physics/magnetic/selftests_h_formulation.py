@@ -10,7 +10,8 @@ selftests_transient3d (the tied edge circulations and the cell count of the tota
 (the eddy loss of a row of plates) and a half-turn sector against its full model. A permeability changing at constant H
 (the loss of dB/dt). Linear permanent
 magnets: a closed stack of layers against its magnetic circuit (the static start, kept by the steps, and a ramp of the
-remanence beside copper). Infinite elements: the
+remanence beside copper). Jiles-Atherton iron in a cyclic uniform field against a fine integration of the scalar law.
+Infinite elements: the
 conducting permeable cylinder / sphere of selftests_infinite's transient case in a stepped field applied at infinity,
 at its DC limit against the closed forms, with the energy balance of the lifted field. Registered by definition_h
 (H_FORMULATION_SELFTEST_CASES)."""
@@ -546,6 +547,16 @@ _MAGNET_IRON, _MAGNET_IRON_MU, _MAGNET_IRON_POLARIZATION = 2, 1000.0, 1.5   # ro
 _MAGNET_SLOW = 100.0                               # step / (mu0 sigma height^2): eddy currents decay by >1e2 a step
 _MAGNET_STEPS, _MAGNET_RAMP_STEPS, _MAGNET_RAMP_RUN = 3, 4, 8   # steps of the rest runs; of the ramp, of the ramped run
 _MAGNET_TOLERANCE = 1e-6                           # relative: direct solves, what a ramp leaves of the eddy field
+# magnetic_h_hysteresis_loop: ja_ms, ja_a, ja_k [A/m], ja_c, ja_alpha (feedback alpha Ms / (3 a) = 0.53); H = H_m sin
+_LOOP_LAW = dict(ja_ms=1.6e6, ja_a=100.0, ja_k=100.0, ja_c=0.1, ja_alpha=1e-4)
+_LOOP_FIELD = 1000.0                               # A/m: H_m, 10 a and 10 k: the loop closes from the first peak on
+_LOOP_QUARTER, _LOOP_STEP = 3, 1e-4                # steps per quarter period, s (air eddy time ~ 1e-8 s)
+_LOOP_REFERENCE = 4000                             # midpoint increments of the reference per H_m
+_LOOP_FLUX_TOLERANCE = 1e-3                        # relative to max |B|: the law's increments (0.05 a, second order)
+_LOOP_ENERGY_TOLERANCE = 2e-3                      # relative to the loop area: the same, and what the loop leaves open
+_LOOP_REPEAT_TOLERANCE = 1e-7                      # a step repeated from its saved state (the Newton tolerance)
+_LOOP_TURN = (300, 5.0)                            # steps per turn, amplitude / a of the rotating field (laws alone)
+_LOOP_TURN_TOLERANCE = 2e-2                        # H of the B-driven law: its Euler sub-increments, chords of the turn
 
 
 def _scripted_run(mesh, properties, condition, flux, waveform, step, steps, changes=None, conductors=(), pmc=(),
@@ -816,6 +827,124 @@ def _check_magnets(_):
     return checks.result(field_A_per_m=fields)
 
 
+def _loop_reference(fields) -> tuple:
+    """(B [T], int H dB [J/m^3]) at the `fields` H [A/m] visited in turn from the demagnetised state: the scalar
+    Jiles-Atherton law dM / dH = X / (1 - alpha X) by fine explicit midpoint increments (no code of the solver)."""
+    ms, a, k, c, alpha = _LOOP_LAW.values()
+
+    def slopes(field, magnetisation, irreversible, sign):
+        x = (field + alpha * magnetisation) / a
+        if abs(x) < 1e-3:
+            value, slope = x / 3.0, 1.0 / 3.0
+        else:
+            value, slope = 1.0 / math.tanh(x) - 1.0 / x, 1.0 / x ** 2 - 1.0 / math.sinh(x) ** 2
+        pinned = max((ms * value - irreversible) * sign, 0.0) / k          # dMirr / dHe
+        mixed = (1.0 - c) * pinned + c * ms * slope / a
+        gain = 1.0 / (1.0 - alpha * mixed)                                 # dHe / dH
+        return mixed * gain, pinned * gain
+
+    field = magnetisation = irreversible = work = 0.0
+    fluxes, works = [], []
+    for target in fields:
+        count = max(int(math.ceil(abs(target - field) / _LOOP_FIELD * _LOOP_REFERENCE)), 1)
+        step = (target - field) / count
+        sign = 1.0 if step >= 0.0 else -1.0
+        for _ in range(count):
+            slope, pinned = slopes(field, magnetisation, irreversible, sign)
+            slope, pinned = slopes(field + 0.5 * step, magnetisation + 0.5 * step * slope,
+                                   irreversible + 0.5 * step * pinned, sign)
+            work += MU0 * (field + 0.5 * step) * step * (1.0 + slope)
+            field, magnetisation = field + step, magnetisation + step * slope
+            irreversible += step * pinned
+        field = target
+        fluxes.append(MU0 * (field + magnetisation))
+        works.append(work)
+    return fluxes, works
+
+
+def _turning_field_error() -> tuple:
+    """(max |H - H_inverse| / amplitude, smallest loss density of a step / the largest) of the vector law alone: a ramp
+    along x and one turn of H driven through h_hysteresis, its B fed to the B-driven vector_hysteresis."""
+    import numpy as np
+    from .h_hysteresis import DirectJilesAtherton
+    from .vector_hysteresis import VectorJilesAtherton
+    parameters = [np.array([value]) for value in _LOOP_LAW.values()]
+    direct = DirectJilesAtherton(*parameters, 2, 'direct')
+    inverse = VectorJilesAtherton(*parameters, 'inverse')
+    count, ratio = _LOOP_TURN
+    amplitude = ratio * _LOOP_LAW['ja_a']
+    ramp = [(value, 0.0) for value in np.linspace(0.0, 1.0, count // 6 + 1)[1:]]
+    turn = [(math.cos(angle), math.sin(angle)) for angle in np.linspace(0.0, 2.0 * math.pi, count + 1)[1:]]
+    error, losses = 0.0, []
+    for point in ramp + turn:
+        field = amplitude * np.array([point])
+        trial = direct.evaluate(field)
+        losses.append(float(direct.dissipated(trial)[0]))
+        direct.accept(trial.state)
+        inverted, _, state = inverse.evaluate(MU0 * (field + trial.magnetisation), tangent=False)
+        inverse.accept(state)
+        error = max(error, float(np.abs(inverted - field).max()) / amplitude)
+    return error, min(losses) / max(losses)
+
+
+def _check_hysteresis_loop(_):
+    """H held on every face of a hysteretic window, H_m sin from rest over a quarter and a whole period: B after every
+    step, the stored energy plus the hysteresis loss = int H dB, the loop area, the balance; a step repeated after
+    restore_solution; the vector law in a rotating field against the B-driven one."""
+    import numpy as np
+    from .selftests_periodic_symmetry import _grid, _raises, _triangle_mesh
+    from .waveforms import Waveform
+    mesh = _triangle_mesh(*_grid(0.0, 0.0, 2 * _DRIVE_CELL, 2 * _DRIVE_CELL, 2, 2))
+    ones = np.ones(mesh.n_elements, dtype=np.float32)
+    properties = {**_uniform_properties(ones, 0.0 * ones), **{name: value * ones for name, value in _LOOP_LAW.items()}}
+    period = 4 * _LOOP_QUARTER * _LOOP_STEP
+    drive = Waveform('expression', function=lambda time: math.sin(2.0 * math.pi * time / period),
+                     text='sin(2 pi t / period)')
+    steps = 5 * _LOOP_QUARTER
+    fluxes, works = _loop_reference([_LOOP_FIELD * math.sin(0.5 * math.pi * index / _LOOP_QUARTER)
+                                     for index in range(1, steps + 1)])
+    largest = max(abs(value) for value in fluxes)
+    area = works[-1] - works[_LOOP_QUARTER - 1]
+    side = 2 * _DRIVE_CELL
+    checks = SubChecks()
+    for name, direction, volume, options in (
+            ('planar_vector', (0.8, 0.6), side * side, dict(hysteresis_model='vector')),
+            ('axisymmetric_component', (0.0, 1.0), math.pi * side ** 3, dict(axisymmetric=True))):
+        flux = tuple(MU0 * _LOOP_FIELD * part for part in direction)
+        physics = _scripted_run(mesh, properties, None, flux, drive, _LOOP_STEP, 0, nonlinear_tolerance=1e-9, **options)
+        error, first = 0.0, 0.0
+        for index in range(steps):
+            if index == steps - 1:   # the last step twice: the rejected / restored attempt leaves no trace
+                saved = physics.solution_state()
+                physics.step(index * _LOOP_STEP, _LOOP_STEP)
+                once = [physics._element_values[part].copy() for part in ('B_x', 'B_y')]
+                physics.restore_solution(saved)
+            physics.step(index * _LOOP_STEP, _LOOP_STEP)
+            values = np.stack([physics._element_values[part] for part in ('B_x', 'B_y')])
+            error = max(error, float(np.abs(values - fluxes[index] * np.array(direction)[:, None]).max()) / largest)
+            if index == _LOOP_QUARTER - 1:
+                first = physics.scalars()['hysteresis_energy']
+        scalars = physics.scalars()
+        checks.add_error(f'{name}_B', error, _LOOP_FLUX_TOLERANCE)
+        checks.add_error(f'{name}_int_H_dB', abs(scalars['magnetic_energy'] + scalars['hysteresis_energy']
+                                                 - works[-1] * volume) / (area * volume), _LOOP_ENERGY_TOLERANCE)
+        checks.add_relative(f'{name}_loop_area', scalars['hysteresis_energy'] - first, area * volume,
+                            _LOOP_ENERGY_TOLERANCE)
+        checks.add_error(f'{name}_energy_balance', abs(scalars['energy_balance_error']) / (area * volume),
+                         _DRIVE_BALANCE)
+        checks.add_error(f'{name}_repeated_step', float(np.abs(values - np.stack(once)).max()) / largest,
+                         _LOOP_REPEAT_TOLERANCE)
+    error, smallest = _turning_field_error()
+    checks.add_error('rotating_field_against_the_B_driven_law', error, _LOOP_TURN_TOLERANCE)
+    checks.add_bound('rotating_field_loss_per_step', smallest, -1e-3, at_least=True)
+    for name, extra, fragment in (
+            ('curve_beside_hysteresis', {'saturation_polarization': ones}, 'saturates itself'),
+            ('folded_anhysteretic_curve', {'ja_alpha': 2e-4 * ones}, 'folds back')):
+        _raises(checks, name, lambda: _scripted_run(mesh, {**properties, **extra}, None, flux, drive, _LOOP_STEP, 0),
+                fragment)
+    return checks.result(loop_area_J_per_m3=area)
+
+
 H_FORMULATION_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_norris_round_wire',
@@ -973,4 +1102,22 @@ H_FORMULATION_SELFTEST_CASES = (
                      f'{_DRIVE_BALANCE:g} (the input: the work that magnetises the magnet). A magnet with '
                      'saturation_polarization is refused.'),
         specs=lambda: {}, check=_check_magnets),
+    SelfTestCase(
+        name='magnetic_h_hysteresis_loop',
+        label='Magnetic fields, H formulation: Jiles-Atherton hysteresis in a cyclic uniform field',
+        description=(f'CPU, scripted, 8 triangles of iron ({_LOOP_LAW}; no conductor) with H = {_LOOP_FIELD:g} A/m sin '
+                     f'held on every face, {_LOOP_QUARTER} steps per quarter period, a quarter and a whole period from '
+                     'rest. Runs: planar, hysteresis_model vector, H at an angle in the plane; axisymmetric, component '
+                     'model, H axial. After every step B of every element against a separate fine midpoint '
+                     f'integration of the scalar law (within {_LOOP_FLUX_TOLERANCE:g} of max |B|); at the end '
+                     'magnetic_energy + hysteresis_energy = int H dB of the whole path and the gain of '
+                     'hysteresis_energy from peak to peak = the loop area '
+                     f'(both within {_LOOP_ENERGY_TOLERANCE:g} of the loop area), |energy_balance_error| / loop area '
+                     f'<= {_DRIVE_BALANCE:g}; the last step repeated after restore_solution gives the same B (relative '
+                     f'{_LOOP_REPEAT_TOLERANCE:g}). The vector law alone in a rotating field ({_LOOP_TURN[0]} steps a '
+                     f'turn, {_LOOP_TURN[1]:g} ja_a): its B fed to the B-driven vector model of '
+                     f'magnetic_fields_transient returns H within {_LOOP_TURN_TOLERANCE:g} of the amplitude, and no '
+                     'step has a negative loss. ja_ms beside saturation_polarization and ja_alpha ja_ms / 3 >= ja_a '
+                     'raise.'),
+        specs=lambda: {}, check=_check_hysteresis_loop),
 )

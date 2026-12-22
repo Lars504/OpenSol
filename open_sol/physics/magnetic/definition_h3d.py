@@ -21,9 +21,11 @@ from ...model.definition_force import force_scalars_help, force_time_items, with
 from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_refusal_issues,
                                          enabled_feature_entities, face_conflicts,
                                          linear_solver_cudss, material_follows_state, mirror_feature_issues,
-                                         numpy_calls, plain_number, selected_material_data, validate_points_inside)
+                                         numpy_calls, plain_number, reports_model_checks, selected_material_data,
+                                         validate_points_inside)
 from ...model.geometry import resolve_geometry
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
+                             refusal_issue)
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
@@ -57,6 +59,10 @@ _FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor',
 _TIME_SCHEMES = ('backward_euler', 'bdf2')           # = h_formulation3d.H3_TIME_SCHEMES (that module imports cupy)
 _AIR_RESISTIVITY = 1.0                               # Ohm m, = h_formulation.DEFAULT_AIR_RESISTIVITY
 _CONDITIONING_LIMIT = 1e12   # rho_air dt / (mu0 dx_min^2): curl over mass scale of the tangent above which we warn
+_HYSTERESIS_TYPES = ('use magnetic_fields_h_transient (2D) or magnetic_fields_transient_3d, or remove the ja_* '
+                     'properties')
+# = h_formulation3d.NO_HYSTERESIS (that module imports cupy)
+_NO_HYSTERESIS = 'the material is computed without hysteresis, by its mu_dc (or saturation curve) alone'
 _RING_AXES = ('auto', 'x', 'y', 'z')                 # = h_formulation3d.RING_AXES
 _REGION_KEYS = ('loss', 'energy', 'cycle_loss', 'magnetization_x', 'magnetization_y', 'magnetization_z')
 # = h_formulation3d.H3_PROBE_COMPONENTS (the element fields)
@@ -263,12 +269,18 @@ def _validate_h3d(vctx, physics_spec, settings_values):
     feature on a face that is no mirror plane (magnetic_insulation: the build's overridable refusal), or between two
     mirror planes on one axis (errors); scipy; a cusolver_qr node; the host direct size limits; the air-resistivity
     conditioning (warning); the saturation and magnet material rules (definition_h.h_saturation_issues,
-    h_magnet_issues)."""
+    h_magnet_issues); ja_ms (hysteresis runs in the 2D type: an overridable refusal, as the build's)."""
     path = ('physics', physics_spec.name)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = face_conflicts(vctx, physics_spec, _FACE_FEATURES, path)
     issues.extend(h_saturation_issues(vctx, physics_spec, MAGNETIC_H3D_TYPE_NAME, _PERMEABILITY_NAMES))
     issues.extend(h_magnet_issues(vctx, physics_spec, MAGNETIC_H3D_TYPE_NAME, REMANENCE_3D_ARRAYS, settings_values))
+    if reports_model_checks(vctx, physics_spec, MAGNETIC_H3D_TYPE_NAME):
+        issues.extend(refusal_issue(vctx.spec, ('material', material.name),
+                                    f"material '{material.name}' sets ja_ms: {MAGNETIC_H3D_TYPE_NAME} has no "
+                                    f'hysteresis model; {_HYSTERESIS_TYPES}', _NO_HYSTERESIS)
+                      for material, properties, _ in selected_material_data(vctx.spec)
+                      if properties.get('ja_ms') not in (None, 0, 0.0))
     issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, choose_text=_CHOOSE_PARITY))
     mirrors = mirror_faces(vctx.spec, physics_spec.name)
     driven = _driven(vctx, physics_spec)

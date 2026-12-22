@@ -3,9 +3,9 @@ solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), currents
 (electric_currents_transient Joule loss averaged over the transfer window), magnetic_3d_heat_induction
 (magnetic_fields_ac_3d q_eddy + q_magnetic + its surface-term loss) and magnetic_transient_heat_loss
 (magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_transient_3d_heat_loss,
-magnetic_h_transient_heat_loss / magnetic_h_transient_3d_heat_loss (the E . J loss of the H-formulation types averaged
-over the transfer window), magnetic_heat_core_loss (q_core of the core_loss features of magnetic_fields_ac / _ac_3d /
-_transient / _transient_3d); transforms physics/magnetic/loss_couplings.py; discovered and registered by
+magnetic_h_transient_heat_loss / magnetic_h_transient_3d_heat_loss (the E . J loss of the H-formulation types, 2D
+plus the Jiles-Atherton hysteresis loss, averaged over the transfer window), magnetic_heat_core_loss
+(q_core of the core_loss features of magnetic_fields_ac / _ac_3d / _transient / _transient_3d); transforms physics/magnetic/loss_couplings.py; discovered and registered by
 definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue
@@ -248,7 +248,7 @@ _H_LOSS_TEXT = (
     'other element (air, iron, insulators). The air share is kept, so the heat is exactly the dissipation loss_energy '
     'counts (at a sound air_resistivity it is small: check q_loss there); an infinite-element layer and the elements '
     'beyond it give 0 (the exterior, not heat in the drawn region). Saturable materials (saturation_polarization, '
-    'bh_curve) have no hysteresis here and add no loss. ')
+    'bh_curve) have no hysteresis and add no loss. ')
 _H_WINDOW_TEXT = (
     ' Choose the every (here, or through the heat every) so a window spans whole periods of a periodic drive (AC loss '
     'per cycle) or the stretch of interest. Each transfer restarts the window: one such coupling per magnetic physics '
@@ -260,13 +260,14 @@ _H_WINDOW_TEXT = (
 MAGNETIC_H_TRANSIENT_HEAT_LOSS = CouplingType(
     H_LOSS_NAME, 'Conductor and superconductor loss (magnetic fields H formulation -> heat)', MAGNETIC_H_TYPE_NAME,
     HEAT_TYPE_NAME,
-    summary='Turns the resistive and superconductor losses of the H-formulation field, averaged over the time since '
-            'the previous transfer, into a heat source of the heat physics. It adds up with the other heating '
-            'couplings of that heat physics.',
+    summary='Turns the resistive, superconductor and hysteresis losses of the H-formulation field, averaged over the '
+            'time since the previous transfer, into a heat source of the heat physics. It adds up with the other '
+            'heating couplings of that heat physics.',
     description=_H_LOSS_TEXT + HEAT_SOURCE_SUM_TEXT + ' Its integral over the drawn window (planar times the thickness '
-                'setting, axisymmetric over the rings) is the gain of loss_energy over the window / its length / the '
-                'window mirror factor (loss_energy counts the mirror images, 2 per model mirror plane, and the '
-                'periodic copies; the heat source only the drawn part), less the share of an infinite-element layer. '
+                'setting, axisymmetric over the rings) is the gain of loss_energy + hysteresis_energy (the hysteresis '
+                'loss of materials with ja_ms, not in q_loss) over the window / its length / the window mirror '
+                'factor (the energies count the mirror images, 2 per model mirror plane, and the periodic copies; '
+                'the heat source only the drawn part), less the share of an infinite-element layer. '
                 'A DC transport current I through a conductor of resistance R per thickness gives I^2 R once the '
                 'field has settled.' + _H_WINDOW_TEXT,
     create=_create_h_loss,
