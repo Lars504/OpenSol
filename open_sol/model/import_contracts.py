@@ -275,6 +275,16 @@ CONTRACTS = (
     Contract('quantum_well_importers', 'open_sol.quantum_well is imported by no package module but selftests modules (a '
              'model seam feeding it would become its one caller here)', importers=('*',), never=tree('quantum_well'),
              skip=tree('quantum_well') + SELFTEST_MODULES),
+    Contract('laser_pure', 'open_sol.laser (laser rate equations and travelling waves on plain numbers) imports only '
+             'itself and core: a gain map of open_sol.quantum_well is handed to it as an object (its selftests module '
+             'makes one)', importers=tree('laser'), only=tree('laser', 'core'), skip=SELFTEST_MODULES),
+    Contract('laser_module_level', 'open_sol.laser imports only core.constants, core.model_check (standard library '
+             'only) and itself at module level (core.kernels, which imports the backend, and scipy inside functions)',
+             importers=tree('laser'), scope='module', only=('core.constants', 'core.model_check') + tree('laser'),
+             skip=SELFTEST_MODULES),
+    Contract('laser_importers', 'open_sol.laser is imported by no package module but selftests modules (a model of a '
+             'photonic link takes its OpticalWaveform as plain arrays)', importers=('*',), never=tree('laser'),
+             skip=tree('laser') + SELFTEST_MODULES),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',

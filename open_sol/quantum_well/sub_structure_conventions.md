@@ -11,6 +11,8 @@ and sources live in the module headers.
 - No Poisson equation, excitons, Coulomb enhancement, split-off band or loss: a laser model built on it adds its own
   Auger, defect recombination and carrier transport. What it takes from here: `gain_*`, `differential_*`, `log_fit`,
   `spontaneous_rate` / `radiative_coefficient`, `LinewidthEnhancement.alpha`, `confinement_factors`.
+- `open_sol.laser.diode_from_gain_map` is that model: it reads GainMap's fields, `peak` and `log_fit` without importing
+  this package, so renaming one is a change there too.
 
 ## Units and scales
 - SI, but band edges, photon energies and quasi-Fermi levels in eV and masses in m_0; `field` is V/m.

@@ -5,8 +5,8 @@ intermediates and complex Bessel functions of model.expressions (expressions_com
 the quantum package (quantum_*, run from quantum.selftests), of the circuit package (circuit_*, run from
 circuit.selftests and circuit.selftests_lle; sparameter_format and circuit_sparameter_network from
 circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run from thin_film.selftests), of
-the quantum wells (quantum_well_*, run from quantum_well.selftests) and of the electrical circuit engine of core
-(mna_*, run from core.selftests_circuit)."""
+the quantum wells (quantum_well_*, run from quantum_well.selftests), of the laser package (laser_*, run from
+laser.selftests) and of the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
 import copy
 import math
 
@@ -360,6 +360,17 @@ def _quantum_well_check(name):
         from ..quantum_well import selftests
         checks = SubChecks()
         getattr(selftests, name)(checks.add)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _laser_check(name):
+    """Case check running laser.selftests.<name> on a SubChecks (the checks live in laser, which imports no model)."""
+    def check(results_by_name):
+        from ..laser import selftests
+        checks = SubChecks()
+        getattr(selftests, name)(checks)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -879,6 +890,65 @@ ANALYTIC_SELFTEST_CASES = (
                     'confinement factor; refusals. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_quantum_well_check('check_quantum_well_gain'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='laser_lumped',
+        label='Laser rate equations: threshold, slope, chirp, relaxation oscillation',
+        description='CPU checks of laser.LumpedLaser (no model run): threshold current q V R(N_th) / eta_i with N_th = '
+                    'N_tr exp(g_th / g_0), light eta_i (h nu / q) alpha_m / (alpha_m + alpha_i) (I - I_th) and its '
+                    'split over unequal facets (1e-6); photon and carrier balance below, at and above threshold with '
+                    'spontaneous emission and compression (1e-9); static shift alpha_H epsilon S / (4 pi tau_p); a '
+                    '1e-4 current step against the exponential of the linearised matrix (3e-3) and its final '
+                    'frequency; resonance sqrt(v_g g_N S / tau_p) / 2 pi and damping v_g g_N S + dR/dN (1e-6), 3 dB '
+                    'bandwidth; tabulated gain; refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_laser_check('check_laser_lumped'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='laser_noise',
+        label='Laser rate equations: intensity noise and linewidth',
+        description='CPU checks of laser.LumpedLaser.small_signal and transient(noise=True) (no model run): integral '
+                    'of the relative intensity noise against the covariance of the linear system (2e-3), linewidth '
+                    'against the Schawlow-Townes-Henry formula (1e-3), mean, variance and (with numba) phase diffusion '
+                    'of one seeded Langevin run with loose statistical tolerances (400 ns with numba, 40 ns without). '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_laser_check('check_laser_noise'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='laser_waves_linear',
+        label='Travelling-wave laser: cavity and grating thresholds, gain bandwidth, stopband',
+        description='CPU checks of laser.TravellingWaveLaser with light too weak for the carriers (no model run): a '
+                    'pulse in a Fabry-Perot cavity at the gain (1 / 2 L) ln 1 / (R_1 R_2) + alpha_i leaves after 1, 3, '
+                    '5 passes with equal power and nothing between (threshold, mode spacing v_g / 2 L; 1e-8), turned '
+                    'by alpha_H / 2 x excess gain x 2 L; amplifier gain exp(Gamma g L) (1e-8) and half its logarithm '
+                    'at half the gain bandwidth (5e-3); Bragg reflection tanh^2(kappa L) (1e-3); a quarter-wave-'
+                    'shifted grating with kappa L = 2 neither grows nor decays at the gain of its characteristic '
+                    'equation (5e-3); refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_laser_check('check_laser_waves_linear'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='laser_waves_lasing',
+        label='Travelling-wave laser against rate equations, grating laser',
+        description='CPU checks of laser.TravellingWaveLaser above threshold (no model run): a cavity with facets of '
+                    '90 % against the rate equations, steady power (1e-2) and the response to a 5 % current step '
+                    '(0.1), photon balance (1e-9); a quarter-wave-shifted grating laser with spontaneous emission: '
+                    'slope efficiency (0.15), equal facet powers, frequency near the middle of the stopband; the numba '
+                    'and numpy time loops against each other. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_laser_check('check_laser_waves_lasing'),
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='laser_from_gain_map',
+        label='Laser from a layer stack: InGaAs / InP wells to a light-current curve',
+        description='CPU checks of laser.diode_from_gain_map on the gain map of a 7 nm In(0.53)Ga(0.47)As / InP well '
+                    '(no model run): ranges of threshold current, wavelength and spontaneous factor for the gain peak '
+                    'and for a fixed wavelength; the gain at threshold (1e-9); the spontaneous emission into one mode '
+                    'against Gamma v_g g n_sp with n_sp from the quasi-Fermi separation (2e-2); output at twice the '
+                    'threshold current (1e-2). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_laser_check('check_laser_from_gain_map'),
         max_wall_time=30.0),
     SelfTestCase(
         name='circuit_lle_steady',
