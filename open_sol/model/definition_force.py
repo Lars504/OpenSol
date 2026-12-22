@@ -1,9 +1,10 @@
 """Physics-neutral 'force_calculation' feature: the force and torque on a selected body from the Maxwell stress of the
 fields just outside it (core.maxwell_stress SurfaceFaces / surface_totals), unfolded over the model mirror planes the
 body reaches, joined with its sector copies when it reaches a rotational sector cut (core.body_totals), about a
-reference point. A type passes its stress-field reader (solver -> (flux, intensity): (D, E) or (B, H)) and texts to
-force_feature_type and wraps its scalar_outputs with with_force_scalars; the runtime ForceTotal reports
-<feature>_force_x .. _torque_z itself (model.solver_hooks.ScalarFeature, merged by the Session). Time-stepped types
+reference point. A type passes its stress-field reader (solver -> (flux, intensity): (D, E) or (B, H)), its reader of
+unmeshed thin gaps when it has any (stress_gaps) and texts to force_feature_type and wraps its scalar_outputs with
+with_force_scalars; the runtime ForceTotal reports <feature>_force_x .. _torque_z itself
+(model.solver_hooks.ScalarFeature, merged by the Session). Time-stepped types
 (force_feature_type(transient=True)) get a ForceSeries: a step recorder of the solver (add_step_recorder; record(solver)
 per accepted step, clear() on reset_records) taking one stress evaluation every every_n_steps-th step into a time
 series ('xy' result), its latest totals the scalars. A body inside a turning rotor (solver.rotor_frame(): the moving
@@ -108,9 +109,11 @@ def _solved(solver) -> bool:
 class ForceTotal:
     """Runtime object of a force_calculation feature (solver_hooks.ScalarFeature): the body's SurfaceFaces, the mirror
     planes it reaches, its sector copies (centre, axis, copies) or None, the reference point (3,), the reported
-    suffixes and the stress-field reader solver -> (flux, intensity)."""
+    suffixes, the stress-field reader solver -> (flux, intensity) and the thin-gap reader solver -> None or (mesh
+    faces, constants) (read at the first evaluation: a gap feature may be applied after this one)."""
 
-    def __init__(self, name, surface, stress_fields, planes, rotation, point, suffixes, axisymmetric, ring_angle):
+    def __init__(self, name, surface, stress_fields, planes, rotation, point, suffixes, axisymmetric, ring_angle,
+                 stress_gaps=None):
         self.name = name
         self.surface = surface
         self.stress_fields = stress_fields
@@ -120,7 +123,21 @@ class ForceTotal:
         self.suffixes = tuple(suffixes)
         self.axisymmetric = bool(axisymmetric)
         self.ring_angle = ring_angle
+        self.stress_gaps = stress_gaps
+        self._gap_solver = None   # id(solver) whose thin gaps the surface holds
         self._frame = None   # (id(solver), to_lab or None) of _to_lab
+
+    def _bind_gaps(self, solver) -> None:
+        """Hand the solver's unmeshed thin gaps to the surface, once per solver."""
+        if self.stress_gaps is None or self._gap_solver == id(solver):
+            return
+        try:
+            gaps = self.stress_gaps(solver)
+            if gaps is not None:
+                self.surface.set_gaps(*gaps)
+        except ValueError as exc:
+            raise ValueError(f"{FORCE_FEATURE} '{self.name}': {exc}") from exc
+        self._gap_solver = id(solver)
 
     def _to_lab(self, solver):
         """None (the stress items are in the lab frame) or the to_lab(force, moment) of the turning rotor every
@@ -133,7 +150,7 @@ class ForceTotal:
         to_lab = None
         if rotor is not None:
             mask, to_lab, rotor_name = rotor
-            inside = np.asarray(mask, dtype=bool).reshape(-1)[self.surface.items]
+            inside = np.asarray(mask, dtype=bool).reshape(-1)[self.surface.read_items]
             if not inside.all():
                 if inside.any():
                     raise ValueError(
@@ -150,6 +167,7 @@ class ForceTotal:
         if getattr(solver, 'mesh_displacement', None) is not None:
             raise ValueError(f"{FORCE_FEATURE} '{self.name}': the physics lives on a moving mesh; the body surface is "
                              'that of the reference mesh (use the moving_mesh electrostatic force instead)')
+        self._bind_gaps(solver)
         flux, intensity = self.stress_fields(solver)
         force, moment = surface_totals(self.surface, flux, intensity, self.axisymmetric, self.ring_angle)
         force, moment = unfold_totals(force, moment, self.planes)
@@ -174,8 +192,8 @@ class ForceSeries(ForceTotal):
     totals: the recorded row, or (a step the thinning skipped, or the initial state) evaluated on read, cached per
     (n_steps, time)."""
 
-    def __init__(self, *args, every=1, units=None):
-        super().__init__(*args)
+    def __init__(self, *args, every=1, units=None, stress_gaps=None):
+        super().__init__(*args, stress_gaps=stress_gaps)
         if int(every) < 1:
             raise ValueError(f"{FORCE_FEATURE} '{self.name}': {EVERY_PARAM} must be >= 1, got {every}")
         self.every = int(every)
@@ -263,7 +281,7 @@ def _window_elements(mesh) -> np.ndarray:
 
 
 def _apply(ctx, solver, feature_spec, values, selection, *, stress_fields, dims, transient=False,
-           whole_device=False):
+           whole_device=False, stress_gaps=None):
     """ForceTotal of the selected body (surface built once on the host); transient: a ForceSeries registered as the
     solver's step recorder (TypeError for a solver without add_step_recorder)."""
     label = f"{FORCE_FEATURE} '{feature_spec.name}'"
@@ -312,13 +330,13 @@ def _apply(ctx, solver, feature_spec, values, selection, *, stress_fields, dims,
     suffixes = declared_force_suffixes(run_dims, axisymmetric)
     args = (feature_spec.name, surface, stress_fields, planes, rotation, point, suffixes, axisymmetric, ring)
     if not transient:
-        return ForceTotal(*args)
+        return ForceTotal(*args, stress_gaps=stress_gaps)
     add = getattr(solver, 'add_step_recorder', None)
     if add is None:
         raise TypeError(f'{label}: solver {type(solver).__name__} has no add_step_recorder (a time-stepped force '
                         'series needs its per-step hook)')
     units = force_units(suffixes, run_dims == 2 and not axisymmetric and not whole_device)
-    return add(ForceSeries(*args, every=values[EVERY_PARAM], units=units))
+    return add(ForceSeries(*args, every=values[EVERY_PARAM], units=units, stress_gaps=stress_gaps))
 
 
 # ---- validation (CPU) ----
@@ -440,12 +458,13 @@ def _surface_faces(n_selected_cells, mesh) -> tuple:
 
 
 def _memory_estimate(values, n_selected_cells, mesh, context=None):
-    """Host surface arrays of the body (per face: stress item int64, area and centre vectors float64; at most the
-    faces of the selection's bounding box), built once from a fresh device body mask (build extra); with a context (a
+    """Host surface arrays of the body (per face: stress item, mesh face and body element int64, area and centre
+    vectors float64; at most the faces of the selection's bounding box), built once from a fresh device body mask
+    (build extra); with a context (a
     time-stepped type's ForceSeries) also the per-step rows (at most twice the rows: the growing buffer, the study
     duration / time_step / every_n_steps rows, _UNKNOWN_STEPS when either is no plain number)."""
     dims, faces = _surface_faces(n_selected_cells, mesh)
-    host_items = ((f'{FORCE_FEATURE} body surface (host)', (INT64_BYTES + 2 * dims * FLOAT64_BYTES) * faces),)
+    host_items = ((f'{FORCE_FEATURE} body surface (host)', (3 * INT64_BYTES + 2 * dims * FLOAT64_BYTES) * faces),)
     if context is not None:
         host_items += ((_RECORDS_ITEM, 2 * _ROW_COLUMNS * FLOAT64_BYTES * _recorded_steps(
             values, context.spec.study.settings.get('duration'), context.physics_spec.settings.get('time_step'),
@@ -508,7 +527,7 @@ _SERIES_TEXT = (" Time-stepped: the instantaneous force of each step's fields, r
 
 
 def force_feature_type(dims=None, *, grids, stress_fields, summary, description, validate=None, transient=False,
-                       whole_device=False) -> FeatureType:
+                       whole_device=False, stress_gaps=None) -> FeatureType:
     """The 'force_calculation' monitor FeatureType (domain selection = the body) of a type running in 2D (dims 2), 3D
     (3) or both (None): params reference_x / _y (/ _z), apply -> ForceTotal over stress_fields(solver) -> (flux,
     intensity) tuples of per-item arrays (the solver's field shape); validation: the shared rules, then
@@ -517,12 +536,14 @@ def force_feature_type(dims=None, *, grids, stress_fields, summary, description,
     force_scalars_help(dims). transient (a time-stepped type, its solver with add_step_recorder): also param
     every_n_steps, apply -> ForceSeries, result 'xy' (the time series), the per-step rows in the memory estimate; the
     type adds force_time_items to its time estimate. whole_device: planar 2D totals are the whole device's (the reader
-    scales by the thickness; series units N, N m)."""
+    scales by the thickness; series units N, N m). stress_gaps: solver -> None or (mesh faces, constants) of the
+    unmeshed thin gaps whose own stress acts on a body face lying on them (core.maxwell_stress set_gaps)."""
     params = _point_params(dims) + ((_EVERY,) if transient else ())
     return FeatureType(
         FORCE_FEATURE, 'Force and torque', 'monitor', 'domain', params=params, summary=summary,
         description=description + (_SERIES_TEXT if transient else ''),
-        apply=partial(_apply, stress_fields=stress_fields, dims=dims, transient=transient, whole_device=whole_device),
+        apply=partial(_apply, stress_fields=stress_fields, dims=dims, transient=transient, whole_device=whole_device,
+                      stress_gaps=stress_gaps),
         validate=partial(_validate, extra=validate), memory_estimate=_memory_estimate,
         memory_estimate_context=transient, result_kind='xy' if transient else None,
         result=_series_result if transient else None, grids=tuple(grids))

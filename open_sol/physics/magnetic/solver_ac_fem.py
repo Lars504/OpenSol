@@ -705,7 +705,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
     def _surface_layout(self):
         """_SurfaceLayout of the layers (None without any), built once after the features: the sheet split, its
         blocks, the excluded conductor elements and the dofs they alone touch; refuses sheets touching held or
-        excluded elements, gaps on sheet edges and one-sided terms on faces another condition holds."""
+        excluded elements, gaps on sheet edges or beside excluded elements and one-sided terms on faces another
+        condition holds."""
         if not self._layers:
             return None
         if self._surface is not None:
@@ -741,6 +742,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         for item in self._layers:
             if isinstance(item, ThinGap) and np.intersect1d(item.edges, sheet_edges).size:
                 raise ValueError(f"{self._label()}: thin gap '{item.name}' lies on a thin layer")
+            if isinstance(item, ThinGap) and excluded[mesh.edge_elements[item.edges]].any():
+                raise ValueError(f"{self._label()}: thin gap '{item.name}' lies beside elements left out of the solve "
+                                 '(an impedance-boundary conductor): a gap needs solved elements on both sides')
         split = split_sheet_dofs(dofs, sheet_edges, f"{self._label()} thin layer")
         n_dofs = dofs.n_dofs if split is None else split.n_dofs
         inactive = None

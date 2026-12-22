@@ -18,6 +18,7 @@ tetrahedron faces of the Nedelec A types (ThinGap3D). Host numpy, scipy inside f
 # - Thin gap of thickness d and mu_r: B_n continuous (A single-valued), the scalar potential jumps by H_n d, so its
 #   energy is d nu int B_n^2 dS: the term d nu int b(A) b(v) ds with b(A) = dA/ds (+ t_r A / r axisymmetric, B_n =
 #   (1 / r) d(r A)/ds). The drawn material runs through the gap line (its d / mu_side share is not removed).
+#   Forces: the parts are drawn touching, so a part's stress is the gap's own at its side (gap_stress_faces).
 # - 3D thin gap (Nedelec A, tetrahedra): the same term on interior faces, d nu int (n . curl A)(n . curl W) dS, on the
 #   face-local dofs only (fem.nedelec_faces3d.normal_curl_blocks: flat faces, exact, face data only); real
 #   symmetric, no loss; energy (1/4) Re a^H K a (harmonic, peak phasors) or (1/2) a^T K a (time domain).
@@ -165,6 +166,33 @@ def thin_gap_3d(name, mesh, faces, thickness, mu_r, degree) -> ThinGap3D:
     face_rows = face_set(mesh, faces, owners[:, 0])
     return ThinGap3D(name, face_rows, normal_curl_blocks(face_rows, degree, thickness / (MU0 * mu_r)), thickness,
                      mu_r)
+
+
+_GAP_LISTS = ('gaps', '_gaps', '_layers')   # where the solvers with add_thin_gap keep their gaps (first one found)
+
+
+def gap_stress_faces(solver) -> tuple | None:
+    """(mesh edges / faces (k,) int64, mu0 mu_r (k,)) of a solver's thin gaps for the Maxwell-stress forces
+    (core.maxwell_stress set_gaps: the drawn parts touch, the gap between them carries the stress); None without any
+    (or on a type without thin gaps). TypeError when a solver with add_thin_gap keeps its gaps elsewhere (never a
+    silent None), ValueError for two gaps of different mu_r on one face."""
+    if not hasattr(solver, 'add_thin_gap'):
+        return None
+    items = next((getattr(solver, name) for name in _GAP_LISTS if hasattr(solver, name)), None)
+    if items is None:
+        raise TypeError(f'{type(solver).__name__} has thin gaps but none of the lists {_GAP_LISTS}: the forces beside '
+                        'them cannot be evaluated')
+    gaps = [item for item in items if isinstance(item, (ThinGap, ThinGap3D))]
+    if not gaps:
+        return None
+    rows = [np.asarray(gap.faces.faces if isinstance(gap, ThinGap3D) else gap.edges, dtype=np.int64) for gap in gaps]
+    constants = np.concatenate([np.full(row.size, MU0 * gap.mu_r) for row, gap in zip(rows, gaps)])
+    faces, first, inverse = np.unique(np.concatenate(rows), return_index=True, return_inverse=True)
+    if not np.array_equal(constants[first][inverse], constants):
+        raise ValueError(f"thin gaps {', '.join(repr(gap.name) for gap in gaps)}: two of different "
+                         'relative_permeability share a face, so the stress on the parts beside it is not defined; '
+                         'use one gap there')
+    return faces, constants[first]
 
 
 @dataclass(frozen=True, eq=False)

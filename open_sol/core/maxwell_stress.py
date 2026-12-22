@@ -18,7 +18,11 @@ Rules:
   just outside it, F = sum T . S and M = sum r x (T . S) over the body's outer faces (S outward, r the face centre):
   exact for a body surrounded by vacuum whatever lies inside (held electrodes with E = D = 0, magnets, anisotropic
   material, whose densities carry a body torque the item-centre moments of body_totals miss). A face on the window
-  edge or beside an invalid item (PML, an infinite-element layer) takes the body item's own stress."""
+  edge or beside an invalid item (PML, an infinite-element layer) takes the body item's own stress.
+- Unmeshed thin gaps (set_gaps of StressFaces / SurfaceFaces: mesh faces carrying a gap of constant c between two
+  touching parts, G . n single-valued, F_t free to jump): what lies beside a part there is the gap, not the element
+  across it, so each part takes the stress of the gap at its own side (gap_side_fields: G_n the mean of the two
+  elements, F_n = G_n / c, F_t the part's own, continuous across its surface)."""
 import numpy as np
 
 from .backend import array_module_of, to_host
@@ -49,6 +53,33 @@ def face_weight(xp, d_a, d_b):
     """Weight of side a's traction on a face: 1 where a is more vacuum-like, 0 where b is, 1/2 on a tie."""
     scale = FACE_TIE * xp.maximum(xp.maximum(d_a, d_b), 1e-12)
     return xp.where(d_a < d_b - scale, 1.0, xp.where(d_b < d_a - scale, 0.0, 0.5))
+
+
+def gap_side_fields(own_flux, other_flux, own_intensity, area, constant) -> tuple:
+    """(flux, intensity) component lists inside an unmeshed thin gap of constant c (m,) (mu0 mu_r) at one part's
+    side of its faces (module rules), from the per-face components of the part's element (own_*) and of the element
+    across the gap; area: the d area-vector components (either orientation, > 0 long)."""
+    xp = array_module_of(own_intensity[0])
+    d = len(area)
+    length = xp.sqrt(sum(area[k] ** 2 for k in range(d)))
+    normal = [area[k] / length for k in range(d)]
+    flux_normal = 0.5 * sum((own_flux[k] + other_flux[k]) * normal[k] for k in range(d))
+    jump = flux_normal / constant - sum(own_intensity[k] * normal[k] for k in range(d))
+    intensity = [own_intensity[k] + normal[k] * jump for k in range(d)]
+    return [constant * component for component in intensity], intensity
+
+
+def _gap_arrays(faces, constants, count) -> tuple:
+    """(faces int64, constants float64) of set_gaps, checked: one positive finite constant per distinct mesh face."""
+    faces = np.asarray(faces, dtype=np.int64)
+    constants = np.asarray(constants, dtype=np.float64)
+    if faces.ndim != 1 or constants.shape != faces.shape:
+        raise ValueError(f'thin gaps: faces {faces.shape} and constants {constants.shape} must be equal 1D arrays')
+    if faces.size and (faces.min() < 0 or faces.max() >= count or np.unique(faces).size != faces.size):
+        raise ValueError('thin gaps: the faces must be distinct mesh faces')
+    if not (np.isfinite(constants).all() and (constants > 0.0).all()):
+        raise ValueError('thin gaps: the constants must be finite and > 0')
+    return faces, constants
 
 
 def _checked(flux, intensity, d, measure):
@@ -108,6 +139,27 @@ class StressFaces:
         self.a, self.b, self.S, self.volume = a, b, normal.T.copy(), np.asarray(volume, dtype=np.float64)
         self.centroids = np.ascontiguousarray(centroids.T, dtype=np.float64)
         self._device = {}
+        self._gaps = None            # (mesh faces, constants) of unmeshed thin gaps (set_gaps)
+        self._device_gaps = {}
+
+    def set_gaps(self, faces, constants) -> None:
+        """Unmeshed thin gaps on mesh faces (k,) of constants c (k,): mesh_force gives each side the gap's stress
+        (module rules). ValueError for a face without an element on both sides."""
+        faces, constants = _gap_arrays(faces, constants, self.a.size)
+        if (self.b[faces] < 0).any():
+            raise ValueError('thin gaps: a gap face lies on the mesh boundary')
+        self._gaps = (faces, constants) if faces.size else None
+        self._device_gaps = {}
+
+    def gaps_on(self, xp):
+        """(faces, constants, owners a, neighbours b, S (d, k)) of the thin gaps on xp (cached), None without any."""
+        if self._gaps is None:
+            return None
+        if xp not in self._device_gaps:
+            faces, constants = self._gaps
+            self._device_gaps[xp] = tuple(xp.asarray(value) for value in (faces, constants, self.a[faces],
+                                                                         self.b[faces], self.S[:, faces]))
+        return self._device_gaps[xp]
 
     def on(self, xp):
         """(a, b, S, volume, r) on the array module xp (cached)."""
@@ -124,13 +176,28 @@ class StressFaces:
         return volume, tuple(centroids[k] for k in range(centroids.shape[0]))
 
 
+def _gap_tractions(gaps, flux, intensity, d) -> tuple:
+    """(T . S into the owners a, T . S out of the neighbours b): d per-face lists each, of StressFaces.gaps_on (S
+    from a to b), each side with the gap's stress at its own surface."""
+    _, constants, a, b, S = gaps
+
+    def side(own, other):
+        G, F = gap_side_fields([flux[k][own] for k in range(d)], [flux[k][other] for k in range(d)],
+                               [intensity[k][own] for k in range(d)], S, constants)
+        fg = sum(time_product(F[k], G[k]) for k in range(d))
+        return [sum(time_product(F[i], G[j]) * S[j] for j in range(d)) - 0.5 * fg * S[i] for i in range(d)]
+    return side(a, b), side(b, a)
+
+
 def mesh_force(geometry, flux, intensity, d, *, vacuum, measure=None):
     """(d,) per-element force densities [N/m^3] of the face scheme on a triangle / tetrahedron mesh (StressFaces);
     flux / intensity: (B, H) or (D, E) per-element components, vacuum: MU0 / EPS0, measure: optional per-element
-    vacuum measure replacing vacuum_measure (module rules)."""
+    vacuum measure replacing vacuum_measure (module rules); faces of geometry.set_gaps: the gap's stress per side."""
     _checked(flux, intensity, d, measure)
     xp = array_module_of(flux[0])
     a, b, S, volume, r = geometry.on(xp)
+    gaps = geometry.gaps_on(xp)
+    gap_tractions = None if gaps is None else _gap_tractions(gaps, flux, intensity, d)
     interior = b >= 0
     b_safe = xp.where(interior, b, 0)
     if measure is None:
@@ -145,7 +212,10 @@ def mesh_force(geometry, flux, intensity, d, *, vacuum, measure=None):
             flow = sum(time_product(intensity[i][items], flux[j][items]) * S[j] for j in range(d))
             return flow - 0.5 * fg[items] * S[i]
         t = weight * traction(a) + (1.0 - weight) * xp.where(interior, traction(b_safe), 0.0)
-        total = _sum_by_index(xp, owners, xp.concatenate([t, -xp.where(interior, t, 0.0)]), n)
+        t_out = xp.where(interior, t, 0.0)
+        if gap_tractions is not None:
+            t[gaps[0]], t_out[gaps[0]] = gap_tractions[0][i], gap_tractions[1][i]
+        total = _sum_by_index(xp, owners, xp.concatenate([t, -t_out]), n)
         force.append(total / volume)
     if r is not None:
         force[0] = force[0] + 0.5 * fg / r
@@ -238,9 +308,11 @@ class SurfaceFaces:
     indices into the field arrays (size items each) of the item whose stress acts on each face, area (d, m) outward
     area vectors [m^2] (planar 2D per unit depth [m]; axisymmetric x r at the face, the ring angle dropped), points
     (d, m) face centres [m], touched: the outer faces (FACES_3D names) the body reaches, window (lo..., hi...) [m] of
-    the physical window (core.body_totals.reached_planes)."""
+    the physical window (core.body_totals.reached_planes); element meshes also faces (m,) the mesh face and owners (m,)
+    the body element of each row (set_gaps), None on a tensor grid. read_items: every item the stress reads, `items`
+    then the body elements beside the thin gaps."""
 
-    def __init__(self, items, area, points, size, touched, window):
+    def __init__(self, items, area, points, size, touched, window, faces=None, owners=None):
         self.items = np.ascontiguousarray(items, dtype=np.int64)
         self.area = np.ascontiguousarray(area, dtype=np.float64)
         self.points = np.ascontiguousarray(points, dtype=np.float64)
@@ -250,17 +322,37 @@ class SurfaceFaces:
         if self.area.shape != self.points.shape or self.area.shape[1:] != self.items.shape:
             raise ValueError(f'SurfaceFaces: items {self.items.shape}, area {self.area.shape} and points '
                              f'{self.points.shape} disagree')
+        self.faces = None if faces is None else np.ascontiguousarray(faces, dtype=np.int64)
+        self.owners = None if owners is None else np.ascontiguousarray(owners, dtype=np.int64)
+        if (self.faces is None) != (self.owners is None) or (
+                self.faces is not None and not self.faces.shape == self.owners.shape == self.items.shape):
+            raise ValueError('SurfaceFaces: faces and owners go together, one per item')
+        self.gap_rows = np.zeros(0, dtype=np.int64)   # rows lying on a thin gap, their constants c
+        self.gap_constants = np.zeros(0)
+        self.read_items = self.items
+        self._device = {}
+
+    def set_gaps(self, faces, constants) -> None:
+        """Unmeshed thin gaps on mesh faces (k,) of constants c (k,): the surface rows on them take the gap's stress
+        at the body's side (module rules); gap faces off this surface are ignored. ValueError on a tensor grid."""
+        if self.faces is None:
+            raise ValueError('thin gaps: the surface of a tensor grid has no mesh faces')
+        faces, constants = _gap_arrays(faces, constants, np.iinfo(np.int64).max)
+        _, self.gap_rows, found = np.intersect1d(self.faces, faces, assume_unique=True, return_indices=True)
+        self.gap_constants = constants[found]
+        self.read_items = np.concatenate([self.items, self.owners[self.gap_rows]])
         self._device = {}
 
     def items_on(self, xp):
-        """items on the array module xp (cached)."""
+        """read_items on the array module xp (cached)."""
         if xp not in self._device:
-            self._device[xp] = xp.asarray(self.items)
+            self._device[xp] = xp.asarray(self.read_items)
         return self._device[xp]
 
     @property
     def nbytes(self) -> int:
-        return int(self.items.nbytes + self.area.nbytes + self.points.nbytes)
+        arrays = (self.items, self.area, self.points, self.faces, self.owners)
+        return int(sum(array.nbytes for array in arrays if array is not None))
 
 
 def mesh_surface(mesh, body, valid=None, axisymmetric=False) -> SurfaceFaces:
@@ -312,7 +404,7 @@ def mesh_surface(mesh, body, valid=None, axisymmetric=False) -> SurfaceFaces:
         boundary = owners[indices, 0] if indices.size else indices
         if boundary.size and bool(body[boundary[boundary >= 0]].any()):
             touched.add(face)
-    return SurfaceFaces(items, normal.T, middle.T, n_items, touched, mesh.window)
+    return SurfaceFaces(items, normal.T, middle.T, n_items, touched, mesh.window, faces=chosen, owners=inner)
 
 
 def grid_surface(domain, body, axisymmetric=False) -> SurfaceFaces:
@@ -379,8 +471,9 @@ def grid_surface(domain, body, axisymmetric=False) -> SurfaceFaces:
 def surface_totals(surface, flux, intensity, axisymmetric=False, ring_angle=None) -> tuple:
     """(F, M) (3,) host float64 about the origin of the stress T = F G - 1/2 (F . G) I (time average of complex peak
     phasors) of flux / intensity (B, H or D, E: per-item arrays of surface.size items, any backend) over the surface
-    faces; 2D padded by core.body_totals.pad_totals_2d (planar per unit depth; axisymmetric the ring force F_z with
-    ring_angle required). One device-to-host copy of the surface items' values."""
+    faces (rows on a thin gap, surface.set_gaps: the gap's); 2D padded by core.body_totals.pad_totals_2d (planar per
+    unit depth; axisymmetric the ring force F_z with ring_angle required). One device-to-host copy of the surface
+    items' values."""
     d = surface.area.shape[0]
     if len(flux) < d or len(intensity) < d:
         raise ValueError(f'surface totals: {d} components needed, got {len(flux)} flux and {len(intensity)} intensity '
@@ -394,8 +487,13 @@ def surface_totals(surface, flux, intensity, axisymmetric=False, ring_angle=None
     items = surface.items_on(xp)
     values = np.asarray(to_host(xp.stack([xp.take(component.reshape(-1), items) for component in components])))
     values = values.astype(np.complex128 if np.iscomplexobj(values) else np.float64, copy=False)
-    G, F = values[:d], values[d:]
+    count = surface.items.size
+    G, F = values[:d, :count], values[d:, :count]
     S = surface.area
+    rows = surface.gap_rows
+    if rows.size:
+        G[:, rows], F[:, rows] = gap_side_fields(values[:d, count:], G[:, rows], values[d:, count:], S[:, rows],
+                                                 surface.gap_constants)
     fg = sum(time_product(F[k], G[k]) for k in range(d))
     traction = np.stack([sum(time_product(F[i], G[j]) * S[j] for j in range(d)) - 0.5 * fg * S[i]
                          for i in range(d)])

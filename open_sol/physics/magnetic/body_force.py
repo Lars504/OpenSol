@@ -21,6 +21,12 @@ def magnetic_force_fields(solver) -> tuple:
     return B, H
 
 
+def magnetic_stress_gaps(solver) -> tuple | None:
+    """(mesh faces, mu0 mu_r) of the solver's thin_gap features, None without any (thin_layers.gap_stress_faces)."""
+    from .thin_layers import gap_stress_faces
+    return gap_stress_faces(solver)
+
+
 def _periodic_study_refusal(vctx, physics_spec, feature_spec, values, path) -> list:
     """magnetic_fields_transient: no force series in the periodic steady-state study (no time steps to record)."""
     if vctx.spec.study.type != PERIODIC_STEADY_STATE_STUDY:
@@ -36,7 +42,10 @@ _DESCRIPTION = (
     'M = sum r x (T . S)): the total of the magnetisation force and the Lorentz force on its currents, exact for a body '
     'surrounded by air whatever lies inside. {extra}Tensor meshes take the stress of the free cell beside each body '
     'face (cell-centre fields: first order in the cell size), element meshes the element mean beside each body edge / '
-    "face; a face on the window edge or beside an infinite-element layer takes the body's own stress. Under model "
+    "face; a face on the window edge or beside an infinite-element layer takes the body's own stress. A face on a "
+    'thin_gap (where a type has it) takes the stress in the gap, B_n^2 / (2 mu0 mu_r) for a normal field, although '
+    'the parts are drawn touching. A face directly on other iron or a magnet, without a gap, reads the stress inside '
+    'that material, which is not the pull holding the two together: draw a thin_gap or mesh the gap. Under model '
     'mirror planes the body joins its images; a body on a rotational sector cut joins all copies (only the axial '
     'force and the torque about the axis remain); moments about the reference point. Scalars <feature>_force_* / '
     '_torque_* (scalar outputs); evaluated on read from the latest solution.')
@@ -64,12 +73,13 @@ def magnetic_force_feature(dims, grids, ac=False, transient=False, h_formulation
     if h_formulation and not transient:
         raise ValueError('magnetic_force_feature: the H formulation types are time-stepped (transient=True)')
     if transient:
-        return force_feature_type(dims, grids=grids, stress_fields=magnetic_force_fields, summary=_TRANSIENT_SUMMARY,
+        return force_feature_type(dims, grids=grids, stress_fields=magnetic_force_fields,
+                                  stress_gaps=magnetic_stress_gaps, summary=_TRANSIENT_SUMMARY,
                                   description=_DESCRIPTION.format(
                                       extra=_H_TRANSIENT_TEXT if h_formulation else _TRANSIENT_TEXT),
                                   validate=_periodic_study_refusal, transient=True)
     return force_feature_type(dims, grids=grids, stress_fields=magnetic_force_fields,
-                              summary=_AC_SUMMARY if ac else _STATIC_SUMMARY,
+                              stress_gaps=magnetic_stress_gaps, summary=_AC_SUMMARY if ac else _STATIC_SUMMARY,
                               description=_DESCRIPTION.format(extra=_AC_TEXT if ac else ''))
 
 

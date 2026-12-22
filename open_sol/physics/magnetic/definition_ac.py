@@ -244,7 +244,7 @@ _IMPEDANCE_DESCRIPTION = (
     '|H_t|^2 / (2 sigma delta) (a planar sheet in a uniform tangential field) and energy delta |H_t|^2 mu0 mu_r / 8; '
     'result table [feature, loss, energy] and scalar <feature>_loss (not in eddy_loss; magnetic_heat_induction puts it '
     'into the conductor elements along the outline, its skin, or on an outer face into the element beside it). The '
-    'conductor may not overlap fixed_potential regions, coils or a thin_layer.')
+    'conductor may not overlap fixed_potential regions, coils or a thin_layer, nor have a thin_gap on its outline.')
 _PROBE_DESCRIPTION = ('|A| (planar A_z, axisymmetric A_phi) [T m] of the cell containing the point, one sample per '
                       'solve plus one at the end of the run.')
 _SLOT_DOCS = ('A/m^2', 'J_z (axisymmetric J_phi; field J_coupled), a real amplitude at phase 0 added to the '

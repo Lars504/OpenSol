@@ -9,18 +9,20 @@ current (three magnetic_fields_transient runs of a flux-tight slot: the central 
 the stress force). The H formulation types (magnetic_fields_h_transient / _3d, their element means through
 host_stress_fields) run the gap stack with the field along the plates (the H types hold H_t, not B_n) at the DC limit of
 a field step: the tangential-field interface pull, the per-step series and (2D) the half model on a symmetry plane.
+Two touching iron blocks with an unmeshed thin_gap between them (magnet_thin_gap_force: every type that has the
+feature; magnetoelastic_thin_gap_pull: the force density of the magneto-elastic coupling) feel the gap's own stress.
 Specs built fresh; registered by definition_magnetostatics (BODY_FORCE_SELFTEST_CASES), definition_ac
 (BODY_FORCE_AC_SELFTEST_CASES), definition3d (BODY_FORCE_3D_SELFTEST_CASES), definition_ac3d
 (BODY_FORCE_AC3D_SELFTEST_CASES), definition_transient (BODY_FORCE_TRANSIENT_SELFTEST_CASES), definition_transient3d
-(BODY_FORCE_TRANSIENT3D_SELFTEST_CASES), definition_h (BODY_FORCE_H_SELFTEST_CASES) and definition_h3d
-(BODY_FORCE_H3D_SELFTEST_CASES)."""
+(BODY_FORCE_TRANSIENT3D_SELFTEST_CASES), definition_h (BODY_FORCE_H_SELFTEST_CASES), definition_h3d
+(BODY_FORCE_H3D_SELFTEST_CASES) and coupling/definitions_magnetoelastic (BODY_FORCE_COUPLING_SELFTEST_CASES)."""
 import math
 
 from ...core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, worst_result
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
+from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
+                           MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import _MAGNETIC, _RUN, MAGNETOSTATICS_TYPE_NAME
 from .selftests_3d import MAGNETOSTATICS_3D_TYPE_NAME, _box
 from .selftests_ac import MAGNETIC_AC_TYPE_NAME
@@ -707,6 +709,138 @@ def _check_virtual_work(results_by_name):
     return checks.result(expected_force_x=_vw_force(_VW_FACE), totals=totals)
 
 
+# magnet_thin_gap_force / magnetoelastic_thin_gap_pull: two iron blocks (mu_r, each a = _PLATE high) drawn touching, a
+# thin_gap (d, mu_r 1) on their common face, the held external field uniform and tilted 45 deg, B_n = B_t = B. A is
+# linear (the gap's weak term d nu int B_n (n . curl W) is a rim circulation, 0 on the free dofs), so B is uniform and
+# H = B / (mu0 mu_r) in both blocks, whatever d. The upper block (the body): its lower face takes the gap's stress, T_nn
+# = B^2 / (2 mu0) - mu0 H_t^2 / 2 with H_t = B / (mu0 mu_r) its own tangential H, and H_t B along the face; its upper
+# window face its own, T_nn = (B_n^2 - B_t^2) / (2 mu0 mu_r) = 0 and the same H_t B, which cancels (without H_t in the
+# gap force_x would be 2 / mu_r of the pull); the side faces cancel. So the pull toward the lower block is B^2 A / (2
+# mu0) (1 - 1 / mu_r^2) and every other total 0. (The stress of the element across the gap is the body's own, which
+# sums to 0.) AC: half of it at the peak phasor. The coupling: the same total spread over the block's elements, the
+# mean force density -pull / (A a); the solid is clamped on the window and only carries the slot.
+_THIN_GAP_THICKNESS = 1e-6         # m, d (drops out: the flux is held)
+_THIN_GAP_PULL = _FIELD ** 2 / (2.0 * MU0) * (1.0 - 1.0 / _PERMEABILITY ** 2)   # Pa toward the lower block
+_THIN_GAP_LAYERS_3D = (2, 2)       # cells along z of the lower and the upper block
+_THIN_GAP_RUNS = {'static': MAGNETOSTATICS_TYPE_NAME, 'ac': MAGNETIC_AC_TYPE_NAME, 'transient': _TRANSIENT_TYPE_NAME,
+                  'ac_3d': _AC_3D_TYPE_NAME, 'transient_3d': _TRANSIENT_3D_TYPE_NAME}
+_THIN_GAP_COUPLING_TOLERANCE = 1e-4   # float32 force density and its mean over the block
+
+
+def _thin_gap_type(type_name):
+    """(settings, extra external_field params, study) of a run: the AC types at _AC_FREQUENCY, the transient ones one
+    backward-Euler step of a constant field."""
+    settings = {}
+    if type_name in (MAGNETIC_AC_TYPE_NAME, _AC_3D_TYPE_NAME):
+        settings['frequency'] = _AC_FREQUENCY
+    if type_name in (_AC_3D_TYPE_NAME, _TRANSIENT_3D_TYPE_NAME):
+        settings.update({'discretization': 'linear', 'gauge_regularization': _A3D_GAUGE})
+    if type_name not in (_TRANSIENT_TYPE_NAME, _TRANSIENT_3D_TYPE_NAME):
+        return settings, {}, StudySpec(type=STATIONARY_STUDY)
+    settings.update({'time_step': _SERIES_STEP, 'time_scheme': 'backward_euler'})
+    return (settings, {'waveform': 'constant'},
+            StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _SERIES_STEP}))
+
+
+def _thin_gap_spec(type_name):
+    """The two touching blocks with the thin gap (2D: along y, 3D: along z), the force on the upper one."""
+    three_d = type_name in (_AC_3D_TYPE_NAME, _TRANSIENT_3D_TYPE_NAME)
+    settings, waveform, study = _thin_gap_type(type_name)
+    gap = {'thickness': _THIN_GAP_THICKNESS, 'relative_permeability': 1.0}
+    if three_d:
+        side = _SIDE_CELLS * _CELL_3D
+        edges = _stack_edges(_THIN_GAP_LAYERS_3D)
+        domain = DomainSpec(size_x=side, size_y=side, size_z=edges[2])
+        geometry = [_box('bottom', (0.0, 0.0, 0.0), (side, side, edges[1])),
+                    _box('top', (0.0, 0.0, edges[1]), (side, side, edges[2])),
+                    GeometrySpec('gap_sheet', 'sheet', {'normal': 'z', 'position': edges[1], 'shape': 'rectangle',
+                                                        'x0': 0.0, 'y0': 0.0, 'x1': side, 'y1': side})]
+        field = {'B_x': _FIELD, 'B_y': 0.0, 'B_z': _FIELD}
+        gap_feature = FeatureSpec('gap', 'thin_gap', [], {'sheet': 'gap_sheet', **gap})
+        reference = {'reference_x': 0.5 * side, 'reference_y': 0.5 * side, 'reference_z': 0.0}
+        mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CELL_3D, mesher='builtin')
+    else:
+        domain = DomainSpec(size_x=_WIDTH, size_y=2.0 * _PLATE)
+        geometry = [GeometrySpec('bottom', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _WIDTH, 'y1': _PLATE}),
+                    GeometrySpec('top', 'rectangle', {'x0': 0.0, 'y0': _PLATE, 'x1': _WIDTH, 'y1': 2.0 * _PLATE}),
+                    GeometrySpec('gap_line', 'line', {'x0': 0.0, 'y0': _PLATE, 'x1': _WIDTH, 'y1': _PLATE})]
+        field = {'B_x': _FIELD, 'B_y': _FIELD}
+        gap_feature = FeatureSpec('gap', 'thin_gap', ['gap_line'], gap)
+        reference = {'reference_x': 0.5 * _WIDTH, 'reference_y': 0.0}
+        mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)
+    return ModelSpec(
+        title=f'Self-test: pull across an unmeshed thin gap between touching iron blocks ({type_name})',
+        domain=domain, geometry=geometry,
+        materials=[MaterialSpec('iron', properties={'mu_dc': _PERMEABILITY}, selection=['bottom', 'top'])],
+        physics=[PhysicsSpec(_MAGNETIC, type_name, settings=settings,
+                             features=[FeatureSpec('applied', 'external_field', ['all'], {**field, **waveform}),
+                                       FeatureSpec('pull', 'force_calculation', ['top'], reference), gap_feature])],
+        meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study,
+        derived_values=_force_values('pull', _SUFFIXES_3D if three_d else _SUFFIXES_2D))
+
+
+def _check_thin_gap(results_by_name):
+    """Per run the normal force against -_THIN_GAP_PULL A (AC: half), the other forces against 0 (/ F) and the torques
+    against 0 (/ (F W))."""
+    checks = SubChecks()
+    for run, results in results_by_name.items():
+        three_d = run.endswith('_3d')
+        suffixes, normal = (_SUFFIXES_3D, 'force_z') if three_d else (_SUFFIXES_2D, 'force_y')
+        width = _SIDE_CELLS * _CELL_3D if three_d else _WIDTH
+        expected = -_THIN_GAP_PULL * (width ** 2 if three_d else width) * (0.5 if run.startswith('ac') else 1.0)
+        derived = results.summary()['derived']
+        for suffix in suffixes:
+            value = float(derived[f'pull_{suffix}'])
+            if suffix == normal:
+                checks.add_relative(f'{run}_{suffix}', value, expected, _TOLERANCE)
+            else:
+                scale = expected * (width if suffix.startswith('torque') else 1.0)
+                checks.add_error(f'{run}_{suffix}', abs(value / scale), _TOLERANCE, value=value)
+    return checks.result(pull_Pa=_THIN_GAP_PULL)
+
+
+def _thin_gap_coupling_spec():
+    """The magnetostatics blocks with magnetic_solid_maxwell_force into a clamped solid; the mean body force on the
+    upper block."""
+    spec = _thin_gap_spec(MAGNETOSTATICS_TYPE_NAME)
+    spec.title = 'Self-test: Maxwell force density across an unmeshed thin gap (magnetic_solid_maxwell_force)'
+    spec.materials[0].properties.update({'youngs_modulus': 2e11, 'poisson_ratio': 0.3})
+    spec.physics.append(PhysicsSpec('solid', 'solid_mechanics', settings={}, features=[
+        FeatureSpec('clamp', 'fixed', ['x_lo', 'x_hi', 'y_lo', 'y_hi'])]))
+    spec.couplings = [CouplingSpec('maxwell', 'magnetic_solid_maxwell_force', _MAGNETIC, 'solid')]
+    spec.derived_values = [DerivedValueSpec(f'mean_f_{axis}', f'solid_body_force_{axis}', ['top'], 'mean')
+                           for axis in 'xy']
+    return spec
+
+
+def _check_thin_gap_coupling(results_by_name):
+    """Mean force density over the upper block: -_THIN_GAP_PULL / a along y, 0 along x."""
+    values = _derived(results_by_name, ['mean_f_x', 'mean_f_y'])
+    expected = -_THIN_GAP_PULL / _PLATE
+    errors = {'mean_f_y': abs(values['mean_f_y'] / expected - 1.0), 'mean_f_x': abs(values['mean_f_x'] / expected)}
+    return worst_result(errors, _THIN_GAP_COUPLING_TOLERANCE, expected_mean_f_y=expected, **values)
+
+
+_THIN_GAP_TEXT = (f'Two iron blocks (mu_dc {_PERMEABILITY:g}) drawn touching with a thin_gap (d '
+                  f'{_THIN_GAP_THICKNESS * 1e6:g} um, relative_permeability 1) on their common face, in a held uniform '
+                  f'external field tilted 45 deg to it (normal and tangential component {_FIELD:g} T each; exact in '
+                  'every discretisation), host SuperLU. ')
+
+BODY_FORCE_COUPLING_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetoelastic_thin_gap_pull',
+        label='Magnetic force on a solid: pull across an unmeshed thin gap between touching iron blocks',
+        description=(_THIN_GAP_TEXT + f'magnetostatics on {_ELEMENT * 1e3:g} mm triangles drives a clamped '
+                     'solid_mechanics by magnetic_solid_maxwell_force. The face force on each block is that of the '
+                     'stress in the gap, so the mean force density over the upper block (height a) is -B^2 / (2 mu0 a) '
+                     '(1 - 1 / mu_r^2) toward the lower one, 0 along the gap (the iron stress across the gap would '
+                     'give 0). error = the largest deviation relative to it, tolerance '
+                     f'{_THIN_GAP_COUPLING_TOLERANCE:g} (float32 densities).'),
+        specs=lambda: {_RUN: _thin_gap_coupling_spec()},
+        check=_check_thin_gap_coupling),
+)
+
+
 _A3D_TEXT = (f'a {_SIDE_CELLS * _CELL_3D * 1e3:g} mm square column along z on Kuhn tetrahedra (builtin mesher, '
              f'{_CELL_3D * 1e3:g} mm cubes, degree 1, host SuperLU) of a {_STACK_CELLS_3D[0] * _CELL_3D * 1e3:g} mm '
              f'iron plate (mu_dc {_PERMEABILITY:g}), a {_STACK_CELLS_3D[1] * _CELL_3D * 1e3:g} mm air gap and the top '
@@ -773,4 +907,22 @@ BODY_FORCE_TRANSIENT3D_SELFTEST_CASES = (
                      f'gauge_regularization {_A3D_GAUGE:g}, ' + _SERIES_TEXT),
         specs=lambda: {_RUN: _a3d_gap_spec(True)},
         check=_check_series_3d),
+)
+
+BODY_FORCE_THIN_GAP_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnet_thin_gap_force',
+        label='Magnetic force: pull across an unmeshed thin gap between touching iron blocks',
+        description=(_THIN_GAP_TEXT + 'force_calculation on the upper block in every type with thin_gap: '
+                     'magnetostatics, magnetic_fields_ac and magnetic_fields_transient on '
+                     f'{_ELEMENT * 1e3:g} mm triangles, magnetic_fields_ac_3d and magnetic_fields_transient_3d on Kuhn '
+                     f'tetrahedra ({_CELL_3D * 1e3:g} mm cubes, degree 1; the gap on a sheet); no conductor, the '
+                     'transients one backward-Euler step of a constant field. Reference: the pull B^2 A / (2 mu0) (1 - '
+                     '1 / mu_r^2) toward the lower block from the stress in the gap (AC: half of it, the time average '
+                     'at the peak), every other force and torque 0: the shear H_t B of the gap face cancels the '
+                     "block's far face only with the block's own tangential H in the gap (2 / mu_r of the pull "
+                     'otherwise). The iron stress across the gap would give no force at all. Relative tolerance '
+                     f'{_TOLERANCE:g} (float32 stress fields).'),
+        specs=lambda: {run: _thin_gap_spec(type_name) for run, type_name in _THIN_GAP_RUNS.items()},
+        check=_check_thin_gap),
 )

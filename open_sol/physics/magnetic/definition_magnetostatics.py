@@ -259,7 +259,7 @@ _THIN_GAP_DESCRIPTION = (
     'the rest of the flux path; a gap end inside iron leaves the fringing of the real gap ends out. '
     'magnetic_fields_ac: the same term with the complex nu; magnetic_fields_transient: the same constant term (its '
     'energy joins magnetic_energy; the periodic_steady_state study adds it to every harmonic); not on a thin_layer '
-    'edge.')
+    'edge nor on the outline of an impedance_boundary conductor (a gap needs solved elements on both sides).')
 _PROBE_DESCRIPTION = ('A (planar A_z, axisymmetric A_phi) [T m] of the cell containing the point, one sample per '
                       're-solve plus one at the end (stationary: per fixed-point iteration, all at t = 0); triangle '
                       'mesh: at the mesh node of the point, once per solve.')
@@ -1252,7 +1252,7 @@ def _selftest_cases():
     """The magnetostatics SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests import SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
-    from .selftests_body_force import BODY_FORCE_SELFTEST_CASES
+    from .selftests_body_force import BODY_FORCE_SELFTEST_CASES, BODY_FORCE_THIN_GAP_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_inductance_matrix import INDUCTANCE_MATRIX_CASES
     from .selftests_infinite import INFINITE_2D_CASES
@@ -1263,7 +1263,8 @@ def _selftest_cases():
     from .selftests_thin_layers import THIN_GAP_CASES
     return (SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + INFINITE_2D_CASES
             + THIN_GAP_CASES + MAGNETOSTATICS_MAGNET_CASES + PERIODIC_SYMMETRY_SELFTEST_CASES
-            + BODY_FORCE_SELFTEST_CASES + LIBRARY_CURVE_CASES + INDUCTANCE_MATRIX_CASES)
+            + BODY_FORCE_SELFTEST_CASES + BODY_FORCE_THIN_GAP_SELFTEST_CASES + LIBRARY_CURVE_CASES
+            + INDUCTANCE_MATRIX_CASES)
 
 
 def register(registry):

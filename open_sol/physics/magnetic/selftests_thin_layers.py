@@ -285,10 +285,30 @@ def _impedance_solution(admittance):
             scale * (0.25 * port.real + 0.25 * _NU0 * abs(c1) ** 2 * span))
 
 
+def _gap_on_conductor_refused() -> bool:
+    """True when a magnetic_fields_ac build refuses a thin_gap on the outline of an impedance conductor (its excluded
+    elements carry no B, so the gap has a solved element on one side only); an 8-triangle mesh, no solve."""
+    from ...fem.domain import TriangleDomain
+    from .selftests_periodic_symmetry import _grid, _triangle_mesh
+    from .solver_ac_fem import MagneticACFEMPhysics
+    from .thin_layers import interface_edges
+    mesh = _triangle_mesh(*_grid(0.0, 0.0, _LENGTH, _LENGTH, 2, 2))
+    physics = MagneticACFEMPhysics(TriangleDomain(mesh, backend='cpu'), _SKIN_FREQUENCY)
+    conductor = mesh.centroids()[:, 0] > 0.5 * _LENGTH
+    physics.add_impedance_boundary('wall', conductor_mask=conductor, sigma=_COPPER)
+    physics.add_thin_gap('gap', interface_edges(mesh, physics.system.window_elements, conductor), 1e-6)
+    try:
+        physics.finalize()
+    except ValueError as exc:
+        return "thin gap 'gap' lies beside elements left out of the solve" in str(exc)
+    return False
+
+
 def _check_impedance(results_by_name):
     """Impedance run: probe, wall loss and energy against the Robin nu0 gamma closed form (exact in air), the wall
     loss against int |H_t|^2 / (2 sigma delta) of the measured B in the air; resolved run: probe, eddy_loss, energy
-    against the coth(gamma T) closed form; the wall loss against the resolved eddy_loss."""
+    against the coth(gamma T) closed form; the wall loss against the resolved eddy_loss; a thin_gap on the conductor's
+    outline is refused at the build."""
     depth = _skin_depth(_SKIN_FREQUENCY)
     gamma = (1.0 + 1.0j) / depth
     thickness = _LENGTH - _CONDUCTOR_X
@@ -309,6 +329,8 @@ def _check_impedance(results_by_name):
               'impedance_vs_resolved_loss': _relative(wall_loss, eddy)}
     tolerances = {name: _EXACT_TOLERANCE if name.startswith('impedance_') and 'resolved' not in name
                   else _RESOLVED_TOLERANCE for name in errors}
+    errors['gap_on_conductor_refused'] = 0.0 if _gap_on_conductor_refused() else math.inf
+    tolerances['gap_on_conductor_refused'] = 1.0
     return scaled_worst_result(errors, tolerances, wall_loss=wall_loss, eddy_loss=eddy, leontovich_loss=leontovich,
                                expected_impedance=list(expected_impedance), expected_resolved=list(expected_resolved))
 
@@ -1211,8 +1233,8 @@ THIN_LAYER_AC_CASES = (
                      f'|H_t|^2 / (2 sigma delta) of the measured air B, relative {_EXACT_TOLERANCE:g}; resolved: '
                      'probe, eddy_loss and energy against the coth(gamma T) closed form, and the wall loss against '
                      f'the resolved eddy_loss, relative {_RESOLVED_TOLERANCE:g} (P2 skin layer; finite thickness '
-                     '~1e-4). Totals x 4 (y mirror images). error = the largest error over its tolerance; tolerance '
-                     '1.'),
+                     '~1e-4). Totals x 4 (y mirror images). A thin_gap on the outline of an impedance conductor is '
+                     'refused at the build. error = the largest error over its tolerance; tolerance 1.'),
         specs=_impedance_specs, check=_check_impedance),
 )
 

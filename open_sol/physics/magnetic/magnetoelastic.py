@@ -7,7 +7,8 @@ Rules:
 - Force density: the face scheme of core.maxwell_stress with (F, G) = (H, B) and vacuum constant mu0 (stress tensor
   T_ij = H_i B_j - 1/2 delta_ij H . B, time-harmonic peak phasors time-averaged; face value from the more vacuum-like
   side, |B - mu0 H| / |B| smaller; axisymmetric hoop term), so the force summed over a body surrounded by vacuum is
-  exactly the vacuum Maxwell stress integrated over its outer faces.
+  exactly the vacuum Maxwell stress integrated over its outer faces. On a thin_gap (parts drawn touching) each side
+  gets the gap's own stress (StressFaces.set_gaps), so the pull across it loads both parts.
 - B and H come from the model.solver_hooks.MagneticStressSolver hook when the solver has it (2 in-plane / (r, z)
   components: magnetic_fields_ac on both meshes, magnetic_fields_transient; 3: magnetic_fields_ac_3d,
   magnetic_fields_transient_3d, magnetostatics_3d on tetrahedra), else from the solver's `fields` B_x .. / H_x ..
@@ -79,7 +80,12 @@ class MaxwellForceDensity:
             force = grid_force(magnetic.domain, B, H, self.dims, axisymmetric, vacuum=MU0)
         else:
             if self._geometry is None:
-                self._geometry = StressFaces(mesh, axisymmetric)
+                from .thin_layers import gap_stress_faces
+                geometry = StressFaces(mesh, axisymmetric)
+                gaps = gap_stress_faces(magnetic)
+                if gaps is not None:
+                    geometry.set_gaps(*gaps)
+                self._geometry = geometry
             force = mesh_force(self._geometry, B, H, self.dims, vacuum=MU0)
         xp = array_module_of(B[0])
         self.values = tuple(xp.asarray(component, dtype=DTYPE).reshape(B[0].shape) for component in force)
