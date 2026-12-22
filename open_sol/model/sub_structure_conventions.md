@@ -388,6 +388,9 @@ templates, describe. Current state, no changelog.
   apply is None; the solver takes `add_periodic_condition(PeriodicCondition)` / `set_infinite_elements(...)`.
   `periodic_conditions(ctx, physics_spec)` is the one build-time list of a physics' conditions (the force feature
   reads sector copies from it).
+- bem_exterior: `definition_bem_exterior` holds what the types share (name, max_boundary_dofs Param, one-open-boundary
+  and opposite-plane rules, memory / build-time items, solve sentence; same contract); the potential and the magnetic
+  module each build their own FeatureType (medium, face rules, texts) on it.
 - force_calculation (body force / torque totals, `definition_force`): a type passes its stress-field reader
   (solver -> (flux, intensity): electric (D, E), magnetic (B, H)), a `stress_gaps` reader when it has unmeshed thin
   gaps (bound at the first evaluation, after every feature was applied) and texts to `force_feature_type`, wraps its

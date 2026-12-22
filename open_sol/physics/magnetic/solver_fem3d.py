@@ -2,8 +2,17 @@
 by Lagrange P1 / P2 (fem.diffusion3d) with C = mu_dc per axis; the drive w = mu0 T + B_r / mu_dc enters as the gradient
 load int grad v . mu w (coil T as Nedelec-1 edge integrals, coils3d), symmetry (u = 0) / insulation faces, ideal-iron
 held elements, a uniform external field on the window faces' dofs, a corner anchor, a saturation loop on ln mu per
-element, Newton on the convex co-energy with nonlinear magnets (magnet_newton3d); energy, coil flux linkage and the
-coils' Lorentz force / torque (body_totals) by exact quadrature. State per element (D12), phi_m nodal."""
+element, Newton on the convex co-energy with nonlinear magnets (magnet_newton3d); open space beyond the window by an
+infinite-element layer or a FEM-BEM exterior; energy, coil flux linkage and the coils' Lorentz force / torque
+(body_totals) by exact quadrature. State per element (D12), phi_m nodal."""
+# BEM exterior (set_bem_exterior; fem.bem_coupling). The weak form is int mu grad u . grad v - int grad v . (mu mu0 T +
+# B_r) = -int_Gamma B_n v (B_n out of the window, continuous). Outside, air without coil field: B = -grad u, so B_n =
+# -du/dn = (S u) and the exterior coefficient in the units of u = mu0 phi_m is mu_r = 1: the block joins as it is, SPD.
+# Only the total B_n enters, so mu != 1, a remanence, a magnet law or saturating iron beside Gamma need nothing. The
+# one condition is on T: H_t = T_t - grad_s u / mu0 is continuous with a u single-valued on Gamma only if n x T = 0
+# there (T_n is free: a coil end flush with Gamma), i.e. every Nedelec-1 dof of T on the edges of Gamma is 0
+# (_check_exterior_coils). With v = u the discrete energies add up to W_window + W_exterior = I Lambda / 2, W_exterior =
+# u . D u / (2 mu0) (images included: the drawn part of the exterior, unfolded like the window's energy).
 import copy
 import math
 from dataclasses import dataclass
@@ -47,8 +56,10 @@ from .thin_layers import sheet_stiffness_3d
 
 RULE_DEGREE = 2          # exact for every product here: affine elements, P0 mu, linear B (P2 grad u, Nedelec-1 T)
 POST_CHUNK = 20_000      # elements per post-processing / load block (bounds the (m, q, 10, 3) P2 temporaries)
+EXTERIOR_COIL_TOLERANCE = 1e-9    # coil T on an exterior edge over the coil's largest edge value: above it refused
+EXTERIOR_FLUX_TOLERANCE = 1e-2   # |net| / sum of |nodal| flux into the exterior beside held iron: above it a warning
 COIL_FIELD_CACHE_BYTES = 256 * 2 ** 20   # total-T rule values kept across saturation iterations (host), at most
-_ANCHOR_TEXT = 'symmetry face, ideal iron region, external field or the corner anchor'
+_ANCHOR_TEXT = 'symmetry face, ideal iron region, external field, open exterior or the corner anchor'
 _PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 _AXES = 'xyz'
 _ELEMENT_FIELDS = ('B_x', 'B_y', 'B_z', 'B_abs', 'H_x', 'H_y', 'H_z', 'w_mag')
@@ -83,6 +94,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     name = 'magnetic'
     type_label = 'magnetostatics_3d'
     material_schema = MAGNETIC_3D_SCHEMA
+    bem_faces = frozenset()   # window faces of the BEM exterior (set_bem_exterior)
 
     def __init__(self, domain, order: int = 2, linear_solver=None, nonlinear_tolerance: float = 1e-6,
                  nonlinear_max_iterations: int = 100, nonlinear_relaxation: float = 0.5,
@@ -112,6 +124,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._applied = None            # float64 (3,) applied B [T] of set_external_field, None without one
         self._infinite = None           # fem.infinite_elements.InfiniteElementMap of an infinite-element layer
         self._background = None         # (active elements, load) of the applied field with infinite elements
+        self._exterior_setup = None     # (window faces, dof limit) of set_bem_exterior, None without one
+        self._incident = None           # (block, applied field, load, u_inc on its dofs) with a BEM exterior
+        self._exterior_flux_warned = False
         self._anchor_handle = None
         self._anchor_dof = None
         self._bh_curves = []            # (element mask, saturation.BHCurve), later wins
@@ -351,8 +366,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         """Uniform applied flux density [T]: u = -B . (r - c) on every dof of the window faces that are no model mirror
         plane (c on every symmetry plane, else the window corner: mirror_fields.reference_point; a mirror face keeps
         its own condition), re-imposed at each assembly so it wins dofs shared with face features and held elements.
-        With an infinite-element layer the field is applied at infinity instead (_external_constraint). After
-        set_mirror_faces; ValueError when the field does not fit a plane."""
+        With an infinite-element layer or a BEM exterior the field is applied at infinity instead (_external_constraint,
+        _incident_field). After set_mirror_faces; ValueError when the field does not fit a plane."""
         from .mirror_fields import check_external_field
         if self.periodic_faces:
             raise ValueError(f"{self.type_label} '{self.name}': a uniform external field holds the window faces, also "
@@ -368,13 +383,15 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._source_dirty = True
 
     def _external_constraint(self) -> tuple:
-        """(dof ids, values) the applied field holds: without infinite elements u = -B . (r - c) on the window faces
-        that are no model mirror plane (set_external_field); with them the faces the layer reaches at the far field
-        (reduced u = 0) and the symmetry (u = 0) faces at the background g (_background_lift); an insulation face of
-        the inner region must be parallel to the field (ValueError; faces only the layer or the held outside reach are
-        free)."""
+        """(dof ids, values) the applied field holds: u = -B . (r - c) on the window faces that are no model mirror
+        plane (set_external_field); with a BEM exterior none (_incident_field is a load); with infinite elements the
+        faces the layer reaches at the far field (reduced u = 0) and the symmetry (u = 0) faces at the background g
+        (_background_lift); an insulation face of the inner region must be parallel to the field (ValueError; faces only
+        the layer or the held outside reach are free)."""
         from .mirror_fields import reference_point
         system = self.system
+        if self._exterior_setup is not None:
+            return np.zeros(0, dtype=np.int64), np.zeros(0)
         if self._infinite is None:
             mirrors = dict(self.mirror_faces)
             held_faces = [face for face in FACES_3D if face not in mirrors]
@@ -410,6 +427,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         if self.system.periodic is not None:
             raise ValueError(f"{self.type_label} '{self.name}': infinite elements beside a periodic / sector condition "
                              'are not supported')
+        if self._exterior_setup is not None:
+            raise ValueError(f"{self.type_label} '{self.name}': infinite elements and a BEM exterior are two open "
+                             'boundaries; keep one')
         from ...fem.infinite_elements import infinite_element_map
         if self._infinite is not None:
             raise ValueError(f"{self.type_label} '{self.name}': one infinite-element layer per physics (select every "
@@ -481,6 +501,163 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             if np.any(coil.per_ampere[edges] != 0.0):
                 raise ValueError(f"{label}: coil '{coil.name}' has its field T in the infinite-element layer (the "
                                  'layer cuts through its winding or hole): keep coils inside the layer')
+
+    # --- BEM exterior (fem.bem_coupling; bem_exterior.py; header comment) ---
+    def set_bem_exterior(self, faces, max_boundary_dofs=None) -> None:
+        """Unbounded air beyond the window faces `faces`: the dense Steklov block of fem.bem_coupling (coefficient mu_r
+        = 1) on their dofs, built at the next assembly (refused above max_boundary_dofs dofs, None:
+        bem_coupling.MAX_BOUNDARY_DOFS, or the free host memory) and rebuilt when a plane changes kind. The other
+        window faces are infinite planes by images, one per axis at most: insulation (+1) or symmetry (-1). phi_m = 0
+        at infinity (no corner anchor; ideal-iron potentials count from there); an external field is applied at
+        infinity. No other condition on the faces (set_face_bc raises), no mirror plane, no coil T along them (checked
+        at assembly); not beside infinite elements or a periodic / sector condition; once per physics."""
+        from ...fem.bem_coupling import MAX_BOUNDARY_DOFS
+        label = f"{self.type_label} '{self.name}'"
+        if self._exterior_setup is not None:
+            raise ValueError(f'{label}: one BEM exterior per physics (select all of its faces in one feature)')
+        if self._infinite is not None:
+            raise ValueError(f'{label}: a BEM exterior and infinite elements are two open boundaries; keep one')
+        if self.periodic_faces:
+            raise ValueError(f'{label}: a BEM exterior beside a periodic / sector condition is not supported (it '
+                             'images the other window faces as infinite planes, which a periodic cell has not)')
+        requested = set(faces)
+        unknown = sorted(requested - set(FACES_3D))
+        faces = tuple(face for face in FACES_3D if face in requested)
+        if unknown or not faces:
+            raise ValueError(f"{label}: the BEM exterior needs window faces of {FACES_3D}, got "
+                             f"{', '.join(unknown) or 'none'}")
+        taken = [face for face in faces if face in self.mirror_faces or self.bcs[face].kind != 'neumann']
+        if taken:
+            raise ValueError(f"{label}: the BEM exterior faces {', '.join(taken)} are mirror planes or carry a "
+                             'symmetry condition (open space must lie beyond them)')
+        limit = MAX_BOUNDARY_DOFS if max_boundary_dofs is None else int(max_boundary_dofs)
+        if limit < 1:
+            raise ValueError(f'{label}: max_boundary_dofs must be >= 1, got {max_boundary_dofs!r}')
+        self._exterior_setup = (faces, limit)
+        self.bem_faces = frozenset(faces)
+        self.system.operator_dirty = True
+        self._source_dirty = True
+
+    def _exterior_mesh_faces(self) -> np.ndarray:
+        """Int64 mesh faces of the window on the BEM exterior faces."""
+        return np.concatenate([self.system.face_faces(face) for face in self._exterior_setup[0]])
+
+    def _update_exterior(self) -> None:
+        """The exterior block on system.exterior for the current planes (kept while they repeat)."""
+        from ...fem.bem_coupling import exterior_block, exterior_surface
+        label = f"{self.type_label} '{self.name}' BEM exterior"
+        faces, limit = self._exterior_setup
+        signs = {'neumann': 1.0, 'dirichlet': -1.0}   # insulation: phi_m even, symmetry (phi_m = 0): odd
+        planes = tuple((face, signs[self.bcs[face].kind]) for face in FACES_3D if face not in self.bem_faces)
+        system = self.system
+        if system.exterior is None or system.exterior.planes != planes:
+            surface = exterior_surface(system.mesh, system.order, {face: system.face_faces(face) for face in faces},
+                                       planes, label=label)
+            system.set_exterior_block(exterior_block(surface, 1.0, max_boundary_dofs=limit, label=label))
+
+    def _check_exterior_coils(self) -> None:
+        """ValueError unless every coil's T has no part along the BEM exterior faces (header comment)."""
+        if not self.coils:
+            return
+        edges = self.edge_map.face_dofs(self._exterior_mesh_faces())
+        for coil in self.coils:
+            if coil.terminal is not None and coil.terminal[0] in self.bem_faces:
+                raise ValueError(f"{self.type_label} '{self.name}': coil '{coil.name}' has its terminals on the BEM "
+                                 f'exterior face {coil.terminal[0]}: leave that face out of the exterior (an '
+                                 'insulating plane), or close the winding inside the model')
+            largest = np.abs(coil.per_ampere).max(initial=0.0)
+            if (np.abs(coil.per_ampere[edges]) > EXTERIOR_COIL_TOLERANCE * largest).any():
+                raise ValueError(f"{self.type_label} '{self.name}': coil '{coil.name}' has its field T along a BEM "
+                                 'exterior face (the side of its winding or its hole reaches the face), but outside T '
+                                 'is 0: move the face out, or keep the winding at least one element layer inside it')
+
+    def _incident_field(self) -> tuple:
+        """(load (n_dofs,), u_inc on the block's dofs) of the applied field at infinity on the BEM exterior: u_inc = -B
+        . (x - c), c on every symmetry plane (mirror_fields.reference_point), kept while the block and the field repeat;
+        ValueError when it does not fit the image planes."""
+        from ...fem.bem_coupling import incident_plane_problems
+        from .mirror_fields import reference_point
+        system = self.system
+        block, applied = system.exterior, self._applied
+        cached = self._incident
+        if cached is not None and cached[0] is block and cached[1] is applied:
+            return cached[2:]
+        window = tuple(float(value) for value in self.domain.mesh.window)
+        centre = reference_point({face: int(sign) for face, sign in block.planes},
+                                 tuple(zip(window[:3], window[3:])), window[:3])
+        offset = float(applied @ centre)
+        problems = incident_plane_problems(applied, offset, block.planes, window)
+        if problems:
+            raise ValueError(f"{self.type_label} '{self.name}': the external field does not fit the infinite planes "
+                             f"outside the BEM exterior (grounded = symmetry): {'; '.join(problems)}")
+        trace = offset - system.full.dof_points()[block.full_ids] @ applied
+        self._incident = (block, applied, system.exterior_incident_load(applied, offset), trace)
+        return self._incident[2:]
+
+    def _exterior_energy(self) -> float:
+        """int B^2 / (2 mu0) dV [J] of the open space beyond the drawn faces (with an applied field: of the field it
+        scatters); held ideal iron beside it: its net flux is checked (_check_exterior_flux)."""
+        block = self.system.exterior
+        values, load = self.system.values[block.full_ids], None
+        if self._applied is not None:
+            load, incident = self._incident_field()
+            values = values - incident
+        if self._held.any() and not self._exterior_flux_warned:
+            self._check_exterior_flux(block, load)
+        return 0.5 * block.coefficient * float(values @ (block.unit @ values)) / MU0
+
+    def _check_exterior_flux(self, block, load) -> None:
+        """A run warning (once) when ideal iron held at its potentials sends a net flux into the exterior (div B = 0
+        allows none; free elements conserve it by themselves), unless a symmetry plane may carry it."""
+        if any(sign < 0.0 for _, sign in block.planes):
+            return
+        flux = block.coefficient * (block.unit @ self.system.values[block.full_ids])
+        if load is not None:
+            flux -= load[block.full_ids]
+        net, scale = float(flux.sum()), float(np.abs(flux).sum())
+        if abs(net) > EXTERIOR_FLUX_TOLERANCE * scale:
+            self._exterior_flux_warned = True
+            self.runtime_warnings.append(
+                f"{self.type_label} '{self.name}': the ideal iron sends a net flux of {net:.4g} Wb through the open "
+                'exterior to infinity, which no real body does: its potentials count from phi_m = 0 at infinity. '
+                'Choose them so that the net flux vanishes, or draw the iron as a material of high mu_dc')
+
+    def exterior_stress_faces(self) -> tuple | None:
+        """(mesh faces, mu0) of the BEM exterior for the Maxwell-stress totals (SurfaceFaces.set_gaps): a body on an
+        exterior face takes the stress of the air outside, B_n and H_t continuous; None without an exterior. ValueError
+        with ideal iron on one (its elements read B = 0, the field outside is not stored)."""
+        if self._exterior_setup is None:
+            return None
+        faces = self._exterior_mesh_faces()
+        if self._held[self._face_owners(faces)].any():
+            raise ValueError('ideal iron lies on a BEM exterior face, where the field just outside it is not known: '
+                             'keep one element layer of air there')
+        return faces, np.full(faces.size, MU0)
+
+    def refuse_exterior_bodies(self) -> None:
+        """ValueError when anything but air lies on a BEM exterior face: the force DENSITY of the Maxwell force
+        couplings takes an element's own stress there, not the outside one."""
+        if self._exterior_setup is None:
+            return
+        owners = np.unique(self._face_owners(self._exterior_mesh_faces()))
+        if self._permeability is None:
+            self._read_permeability()
+        matter = self._held[owners] | (self._permeability[owners] != 1.0).any(axis=1)
+        remanence = self._remanence()
+        if remanence is not None:
+            matter |= (remanence[owners] != 0.0).any(axis=1)
+        if self._nonlinear is not None:
+            matter |= self._nonlinear_mask[owners]
+        if matter.any():
+            raise ValueError(f"{self.type_label} '{self.name}': a magnetic body lies on a BEM exterior face, where the "
+                             'Maxwell force coupling cannot read the stress outside it: keep one element layer of air '
+                             'there')
+
+    def _face_owners(self, faces) -> np.ndarray:
+        """Int64 window element of each window mesh face."""
+        pairs = self.domain.mesh.face_elements[faces].astype(np.int64)
+        first = (pairs[:, 0] >= 0) & self.system.window_elements[np.maximum(pairs[:, 0], 0)]
+        return np.where(first, pairs[:, 0], pairs[:, 1])
 
     def add_coil(self, name: str, mask, axis: str, turns: int, current: float, path=None) -> CoilRegionFEM3D:
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding elements (closed around a hole in every
@@ -585,10 +762,14 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                                           'sheet outside the coils')
 
     def set_face_bc(self, face, bc, keep_sequence=False) -> None:
-        """FEMDiffusionPhysicsBase3D.set_face_bc; a face of a periodic / sector condition takes no other condition."""
+        """FEMDiffusionPhysicsBase3D.set_face_bc; a face of a periodic / sector condition or of the BEM exterior takes
+        no other condition."""
         if face in self.periodic_faces:
             raise ValueError(f"{self.type_label} '{self.name}': {face} is a face of a periodic / sector condition; no "
                              'other face condition applies there')
+        if face in self.bem_faces:
+            raise ValueError(f"{self.type_label} '{self.name}': {face} is a face of the BEM exterior (open space "
+                             'beyond it); no other face condition applies there')
         super().set_face_bc(face, bc, keep_sequence=keep_sequence)
 
     def add_periodic_condition(self, condition) -> None:
@@ -600,6 +781,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         if self._infinite is not None:
             raise ValueError(f"{self.type_label} '{self.name}': a periodic / sector condition beside infinite elements "
                              'is not supported')
+        if self._exterior_setup is not None:
+            raise ValueError(f"{self.type_label} '{self.name}': a periodic / sector condition beside a BEM exterior is "
+                             'not supported')
         from ...fem.periodic_constraints import MATCH_TOLERANCE, lagrange_pairs
         faces = tuple(condition.faces)
         bad = [face for face in faces if face not in FACES_3D]
@@ -722,7 +906,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     def field_energy(self, totals=None) -> float:
         """Energy [J] = int sum_c B_c^2 / (2 mu0 mu_c) dV over the free elements (held excluded; with remanence the
         energy of B alone; saturating: the secant value; nonlinear magnets: int w dV of their law, w = int H . dB from
-        the remanent state), times window_mirror_factor (the images on the model mirror planes)."""
+        the remanent state) plus that of the open space (_layer_energy, _exterior_energy), times window_mirror_factor
+        (the images on the model mirror planes)."""
         return self.window_mirror_factor * self._energy
 
     def add_probe_at(self, point, component: str = 'B_abs') -> FieldProbe:
@@ -830,6 +1015,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         """What precedes the first assembly after a change: constraints, mu_dc, the magnets' law and the checks."""
         self._update_constraints()
         self._check_coil_terminals()
+        if self._exterior_setup is not None:
+            self._check_exterior_coils()
+            self._update_exterior()
         self._read_permeability()
         if self._magnet_stale:
             self._bind_magnets()
@@ -840,13 +1028,14 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
     def _update_constraints(self):
         """Re-impose the external field (wins shared dofs) and hold the window node nearest the window's lower corner
-        at u = 0 when nothing else anchors (no symmetry face, held element or applied field)."""
+        at u = 0 when nothing else anchors (no symmetry face, held element, applied field or BEM exterior)."""
         system = self.system
         if self._external is not None:
             self._external = self._external_constraint()   # face settings may follow the external field feature
             system.set_fixed_dofs(self._external_handle, *self._external)
         periodic = self.system.periodic
-        needed = ((self._external is None or not self._external[0].size) and not self._held.any()
+        needed = (self._exterior_setup is None   # phi_m = 0 at infinity
+                  and (self._external is None or not self._external[0].size) and not self._held.any()
                   and all(self.bcs[face].kind == 'neumann' for face in FACES_3D)   # empty: a field at infinity
                   and (periodic is None or not periodic.antiperiodic))   # antiperiodic ties fix the constant
         if self._anchor_handle is None and not needed:
@@ -1088,10 +1277,12 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
     def _drive_load(self, permeability, remanence):
         """int grad v . (mu0 mu T + B_r) dV over the active elements at mu = permeability (n_elements, 3) and B_r =
-        remanence (n_elements, 3) or None (None without a coil or remanence)."""
+        remanence (n_elements, 3) or None, plus the load of an applied field at infinity (None without any)."""
         background = None
-        if self._infinite is not None and self._applied is not None:
+        if self._applied is not None and self._infinite is not None:
             background = self._background_load()
+        elif self._applied is not None and self._exterior_setup is not None:
+            background = self._incident_field()[0]
         if not self.coils and remanence is None:
             return background
         system = self.system
@@ -1217,6 +1408,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             self._coil_linkages(chunk, flux, weights, coil_linkages, coil_forces)
         if self._infinite is not None:
             energy += self._layer_energy()
+        if self._exterior_setup is not None:
+            energy += self._exterior_energy()
         current_density = {name: self._values[name] for name in MAGNETIC_3D_CURRENT_NAMES if name in self._values}
         self._values = {**values, **current_density}
         for _, _, matrix in self._sheets:   # the sheets' energy mu_r d int |grad_s u|^2 dA / (2 mu0)

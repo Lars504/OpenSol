@@ -2,8 +2,8 @@
 or tetrahedron (3D) FEM model: the symmetric (Costabel) Steklov block on the trace dofs of selected window faces (the
 exterior's Dirichlet-to-Neumann map, dense), the window faces it does not cover taken as infinite planes by images,
 the plane check of an incident (applied uniform field) potential, its size guards and estimates; host numpy / scipy
-(fem.bem_laplace kernels). The potential FEM types add it to their operator
-(FEMDiffusionSystemCommon.set_exterior_block; physics/potential bem_exterior)."""
+(fem.bem_laplace kernels). The potential FEM types and magnetostatics_3d add it to their operator
+(FEMDiffusionSystemCommon.set_exterior_block; the bem_exterior features)."""
 # Formulation (n the unit normal out of the FEM domain Omega on Gamma, t = du/dn the exterior normal derivative, G the
 # Laplace kernel 1 / (4 pi r) in 3D, -ln r / (2 pi) in 2D, V / K / K' / W the single, double, adjoint double layer and
 # hypersingular operators): the exterior Calderon identities V t = (K - 1/2) u (+ u_inf in 2D) and

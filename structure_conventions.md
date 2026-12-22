@@ -665,7 +665,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
   cylindrical domains, 1D models, arrays, fab layouts, polygon booleans, layout imports, per-physics meshes / build / Session,
   triangle / tetrahedron / swept prism meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
-  Session reads, shared periodic / infinite-element / force_calculation features (feature scalars merged by the Session), display reduction, ring angle of derived values,
+  Session reads, shared periodic / infinite-element / bem_exterior / force_calculation features (feature scalars merged by the Session), display reduction, ring angle of derived values,
   validation, worker, progress stages, run_study, reused sweep builds,
   studies (incl. quantum noise and the quantum seam units), physics drives, snapshot solutions, solution feedback,
   parity sectors, mesh refinement levels, parameter estimation, run-time estimate rules, solve flow, solve methods,

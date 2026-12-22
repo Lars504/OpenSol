@@ -87,6 +87,9 @@ class MaxwellForceDensity:
                 gaps = gap_stress_faces(magnetic)
                 if gaps is not None:
                     geometry.set_gaps(*gaps)
+                refuse_bodies = getattr(magnetic, 'refuse_exterior_bodies', None)   # beside a BEM exterior
+                if refuse_bodies is not None:
+                    refuse_bodies()
                 self._geometry = geometry
             force = mesh_force(self._geometry, B, H, self.dims, vacuum=MU0)
         xp = array_module_of(B[0])

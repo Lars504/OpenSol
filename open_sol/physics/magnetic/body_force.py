@@ -4,6 +4,8 @@ for the Maxwell stress T = H B - 1/2 (H . B) I, and the FeatureTypes of magnetos
 magnetic_fields_ac, magnetic_fields_ac_3d and (per step, model.definition_force.ForceSeries) magnetic_fields_transient,
 magnetic_fields_transient_3d, magnetic_fields_h_transient and magnetic_fields_h_transient_3d (their element-mean H and
 B through host_stress_fields). The coils' Lorentz totals (<coil>_force_*) stay the solvers' own."""
+import numpy as np
+
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.definition_force import force_feature_type
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue
@@ -22,9 +24,14 @@ def magnetic_force_fields(solver) -> tuple:
 
 
 def magnetic_stress_gaps(solver) -> tuple | None:
-    """(mesh faces, mu0 mu_r) of the solver's thin_gap features, None without any (thin_layers.gap_stress_faces)."""
+    """(mesh faces, mu0 mu_r) of the solver's thin_gap features (thin_layers.gap_stress_faces) and (mesh faces, mu0) of
+    its BEM exterior (magnetostatics_3d exterior_stress_faces: the air just outside the window), None without any."""
     from .thin_layers import gap_stress_faces
-    return gap_stress_faces(solver)
+    exterior = getattr(solver, 'exterior_stress_faces', None)
+    parts = [part for part in (gap_stress_faces(solver), None if exterior is None else exterior()) if part is not None]
+    if not parts:
+        return None
+    return tuple(np.concatenate(arrays) for arrays in zip(*parts))
 
 
 def _periodic_study_refusal(vctx, physics_spec, feature_spec, values, path) -> list:
@@ -42,7 +49,8 @@ _DESCRIPTION = (
     'M = sum r x (T . S)): the total of the magnetisation force and the Lorentz force on its currents, exact for a body '
     'surrounded by air whatever lies inside. {extra}Tensor meshes take the stress of the free cell beside each body '
     'face (cell-centre fields: first order in the cell size), element meshes the element mean beside each body edge / '
-    "face; a face on the window edge or beside an infinite-element layer takes the body's own stress. A face on a "
+    "face; a face on the window edge or beside an infinite-element layer takes the body's own stress, one on a "
+    'bem_exterior face (magnetostatics_3d) that of the air just outside. A face on a '
     'thin_gap (where a type has it) takes the stress in the gap, B_n^2 / (2 mu0 mu_r) for a normal field, although '
     'the parts are drawn touching. A face directly on other iron or a magnet, without a gap, reads the stress inside '
     'that material, which is not the pull holding the two together: draw a thin_gap or mesh the gap. Under model '

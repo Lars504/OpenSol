@@ -200,22 +200,25 @@ CONTRACTS = (
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance / '
              'definition_diffusion_design / definition_quantum / definition_periodic / definition_infinite / '
-             'definition_force (imported by physics definitions) never import the model runtime, and '
-             'open_sol.materials only inside functions',
+             'definition_bem_exterior / definition_force (imported by physics definitions) never import the model '
+             'runtime, and open_sol.materials only inside functions',
              importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design',
                         'model.definition_quantum', 'model.definition_periodic', 'model.definition_infinite',
-                        'model.definition_force'),
+                        'model.definition_bem_exterior', 'model.definition_force'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance / '
-             'definition_periodic / definition_infinite / definition_force import open_sol.materials inside functions '
-             'only (materials imports physics.em)', scope='module',
+             'definition_periodic / definition_infinite / definition_bem_exterior / definition_force import '
+             'open_sol.materials inside functions only (materials imports physics.em)', scope='module',
              importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_quantum',
-                        'model.definition_periodic', 'model.definition_infinite', 'model.definition_force'),
+                        'model.definition_periodic', 'model.definition_infinite', 'model.definition_bem_exterior',
+                        'model.definition_force'),
              never=tree('materials')),
     Contract('shared_features_physics_neutral', 'model.definition_periodic / definition_infinite / '
-             'definition_force (the shared periodic_condition, infinite_elements and force_calculation features) '
-             'import no physics package: a type passes its texts, rules and field readers as hooks',
-             importers=('model.definition_periodic', 'model.definition_infinite', 'model.definition_force'),
+             'definition_bem_exterior / definition_force (the shared periodic_condition, infinite_elements, '
+             'bem_exterior and force_calculation features) import no physics package: a type passes its texts, rules '
+             'and field readers as hooks',
+             importers=('model.definition_periodic', 'model.definition_infinite', 'model.definition_bem_exterior',
+                        'model.definition_force'),
              never=tree('physics')),
     Contract('quantum_pure', 'open_sol.quantum (the Gaussian quantum numerics) imports only itself and core: never '
              'physics, model, api, gui or io', importers=tree('quantum'), only=tree('quantum', 'core'),

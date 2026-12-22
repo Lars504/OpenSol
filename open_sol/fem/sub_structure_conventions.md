@@ -714,7 +714,7 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - `surface_triangles.py` (moved from acoustics/surface3d, which re-exports it): flat sub-triangles of curved faces for
   every BEM; `surface_mesh.py` is unrelated.
 
-## FEM-BEM exterior (`bem_coupling.py`; runtime: physics/potential bem_exterior)
+## FEM-BEM exterior (`bem_coupling.py`; runtime: physics/potential and magnetostatics_3d bem_exterior)
 - Axisymmetric (r, z) (`exterior_surface(axisymmetric=True)`, ring panels): the 3D formulation on rings, W by Maue
   with the cosine kernel (a second Galerkin pass per set), the block divided by RING_ANGLE (per radian like the FEM's
   x r integrals; `ExteriorBlock.axisymmetric`, set_exterior_block refuses a mismatch). x_lo on the axis (`on_axis`)

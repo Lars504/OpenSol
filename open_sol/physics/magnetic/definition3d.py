@@ -49,6 +49,7 @@ from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC
 from .magnet_law import MAGNET_COERCIVITY
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
+from .bem_exterior import BEM_EXTERIOR_3D, enabled_exterior, exterior_build_time, exterior_solve_text
 from .body_force import MAGNETOSTATICS_3D_FORCE_FEATURE
 from .infinite_elements import INFINITE_ELEMENTS_3D
 from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
@@ -132,7 +133,8 @@ _INSULATION_DESCRIPTION = (
     'lines run along the face (Neumann on phi_m); the mirror plane of a field parallel to it, or a distant boundary, '
     'but never a model mirror plane itself (on another physics\' mirror plane the fields unfold with phi_m even). '
     'Does not anchor: without a symmetry face, external field or ideal iron the window corner cell is held at phi_m = '
-    '0 (it reads B = 0; tetrahedra: the window node nearest the lower corner).')
+    '0 (it reads B = 0; tetrahedra: the window node nearest the lower corner). Beside a bem_exterior the face is an '
+    'infinite insulating plane, imaged outside too.')
 _SYMMETRY_DESCRIPTION = (
     'phi_m = 0 (Dirichlet) on the selected outer faces, which become model mirror planes: no tangential H, field lines '
     'cross at right angles; the mirror plane of a field normal to it (midway between a magnet and its mirror image, '
@@ -156,11 +158,12 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'insulation: normal component 0); r is then measured from a reference point on every symmetry plane (else the '
     'window corner), so a 1/8 model in a uniform field is the full model cut. Two symmetry planes on one axis with a '
     'field normal to them are an error (phi_m cannot vanish on both). With an infinite_elements layer (tetrahedra) the '
-    'field is applied at infinity instead (see that feature).')
+    'field is applied at infinity instead (see that feature), as with a bem_exterior.')
 _IDEAL_IRON_DESCRIPTION = (
     'Ideal iron (mu -> infinity): phi_m held on the selected cells for the whole run, H = 0 inside, B normal to its '
     'surface; the cells leave the solve (B, H read 0). Two regions at different potentials drive flux between them '
-    'like yoke poles. The reverse of the 2D fixed vector potential (a flux excluder). Anchors the solve.')
+    'like yoke poles. The reverse of the 2D fixed vector potential (a flux excluder). Anchors the solve. With a '
+    'bem_exterior the potentials count from phi_m = 0 at infinity.')
 _COIL_DESCRIPTION = (
     'Stranded coil around the axis (param axis) on the selected winding objects, e.g. a circle prism minus a smaller '
     'one: every window slice normal to the axis through winding cells must close around a hole inside the window, '
@@ -191,7 +194,8 @@ _SCALARS_HELP = (
     'their image). energy [J]: field energy of the free cells, the sum over faces of B_n^2 / (2 mu0 mu_face) times '
     'the face volume (held cells and the external-field ring excluded, held-free faces count their free half cell; '
     'with remanence the energy of B alone; saturating: the secant value; tetrahedra: exact integrals of the element '
-    'fields, nonlinear magnets int H . dB from their remanent state); <coil>_flux_linkage [Wb] and '
+    'fields, nonlinear magnets int H . dB from their remanent state; with infinite_elements or a bem_exterior the '
+    'open space outside included); <coil>_flux_linkage [Wb] and '
     '<coil>_inductance [H] of every enabled coil, as its table result; '
     '<coil>_force_x / _y / _z [N] and <coil>_torque_x / _y / _z [N m]: the Lorentz force int J x B dV on the coil '
     'current (its own J, the total B; no magnetisation force) and its moment int r x (J x B) dV about the model origin '
@@ -209,7 +213,9 @@ _PHYSICS_DESCRIPTION = (
     'eddy currents. Linear solver pcg (Automatic: multigrid). A time-dependent study re-solves only when mu_dc, a '
     'saturation or a remanence changed. Fields are edge-extended into an EM PML shell. Tetrahedron mesh (3D '
     'Cartesian): phi_m elements (setting discretization) on affine tetrahedra, sparse direct solver (Automatic: cuDSS '
-    'on the gpu backend with nvmath-python, else host SuperLU; one factorisation per saturation iteration); B, H, '
+    'on the gpu backend with nvmath-python, else host SuperLU; one factorisation per saturation iteration); open '
+    'space without an air mesh by the feature bem_exterior (boundary elements on the outer faces), or with a drawn '
+    'layer by infinite_elements; B, H, '
     'w_mag, J and mu_eff are element means; field derived values are not available there yet (use probes and the coil '
     'table). Permanent magnets with magnet_coercivity (tetrahedra only; the tensor mesh refuses them) follow the '
     'nonlinear law with a knee and irreversible demagnetisation: Newton on the convex co-energy (one factorisation per '
@@ -262,7 +268,8 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
 def _validate_coil_path(vctx, physics_spec, feature_spec, values):
     """A computed current path needs tetrahedra (error on the tensor grid); a 'window_face' one the terminal rules
     (computed_coil_terminal_issues: an insulation side) and a side the external field leaves free (without infinite
-    elements it holds phi_m on every window side that is no model mirror plane: solver_fem3d._check_coil_terminals)."""
+    elements or a BEM exterior it holds phi_m on every window side that is no model mirror plane:
+    solver_fem3d._check_coil_terminals; terminals on an exterior face: bem_exterior's own check)."""
     path = feature_path(physics_spec, feature_spec)
     if values.get('path') == 'computed' and vctx.mesh is not None and vctx.mesh.kind == TENSOR_MESH:
         return [Issue('error', path,
@@ -275,11 +282,12 @@ def _validate_coil_path(vctx, physics_spec, feature_spec, values):
     side = values.get('terminal_face')
     if (values.get('path') == 'computed' and values.get('terminal') == 'window_face' and not issues
             and any(feature.enabled and feature.type == 'external_field' for feature in physics_spec.features)
-            and not has_infinite_elements(physics_spec) and side not in mirror_faces(vctx.spec, physics_spec.name)):
+            and not has_infinite_elements(physics_spec) and not enabled_exterior(physics_spec)
+            and side not in mirror_faces(vctx.spec, physics_spec.name)):
         issues.append(Issue('error', path, f"terminal 'window_face' on {side}, where the external_field holds the "
                                            'magnetic potential (on every window side that is no model mirror plane), '
                                            'but the coil field crosses that side: drop the external field or add an '
-                                           'infinite_elements layer'))
+                                           'infinite_elements layer or a bem_exterior on the other sides'))
     return issues
 
 
@@ -632,7 +640,9 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         post_item) + loop_items)
     estimate = combine((own, system))
     return with_solve_method(estimate, magnetostatics_solve_method(
-        estimate, settings_values, context, words=_WORDS_3D, unknowns=unknowns,
+        estimate, settings_values, context,
+        words=replace(_WORDS_3D, solution=_WORDS_3D.solution + exterior_solve_text(context.physics_spec)),
+        unknowns=unknowns,
         unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
         row_entries=row_entries, newton=magnets,
         loop=tuple(label for label, _ in loop_items), fields=(post_item[0],), fem_order=order, dimensions=3,
@@ -811,6 +821,7 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
     INFINITE_ELEMENTS_3D,
+    BEM_EXTERIOR_3D,
     inductance_matrix_feature((TETRAHEDRON_MESH,)),   # MagneticFEMPhysics3D.inductance_matrix
     periodic_feature_type(three_d=True),
     MAGNETOSTATICS_3D_FORCE_FEATURE,
@@ -844,6 +855,7 @@ MAGNETOSTATICS_3D = PhysicsType(
     validate=_validate_magnetostatics_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=exterior_build_time,
     scalar_outputs=with_force_scalars(_scalar_outputs_3d, 3),
     scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3),
     backends=('gpu', 'cpu'),   # MagneticPhysics3D on the Domain's xp; DiffusionSystem 3D runs on both (FEM: host)

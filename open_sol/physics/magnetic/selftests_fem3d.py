@@ -1,7 +1,8 @@
 """Self-tests of magnetostatics_3d on tetrahedron meshes (MagneticFEMPhysics3D; builtin Kuhn meshes on the cpu backend,
 no gmsh unless noted): the coil edge drive (CPU check), layered and saturating slabs against the continuous 1D
 solutions (exact for P1 / P2 on aligned elements), a permeable sphere on gmsh tetrahedra (skipped without gmsh), an
-empty box in a uniform field and the coil energy identity on cpu and gpu. Specs built fresh; registered by
+empty box in a uniform field and the coil energy identity on cpu and gpu, a cube magnet and an applied field under the
+BEM exterior. Specs built fresh; registered by
 definition3d."""
 import numpy as np
 
@@ -10,11 +11,11 @@ from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import last_value, max_relative_error, scaled_worst_result, worst_error
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
-from .selftests import _NONLINEAR_SETTINGS as _SATURATION_SETTINGS, _nonlinear_iterations
+from .selftests import _NONLINEAR_SETTINGS as _SATURATION_SETTINGS, _energy_value, _nonlinear_iterations
 from .selftests_3d import (_HELD_POTENTIAL, _SATURATING_CURVES, _SATURATING_MATERIALS, _SATURATING_POTENTIAL,
                            _SATURATING_RUNS, _SLAB_CELL, _SLAB_PERMEABILITY, _SLAB_RANGE, _UNIFORM_FIELD, BISECTIONS,
-                           MAGNETOSTATICS_3D_TYPE_NAME, _box, _inverse_curve, _report, _slab_errors, _slab_parts,
-                           _volume)
+                           MAGNETOSTATICS_3D_TYPE_NAME, _box, _derived, _inverse_curve, _report, _slab_errors,
+                           _slab_parts, _volume)
 
 _MAGNETIC = 'magnetic'
 _TOLERANCE = 1e-6   # exact FEM solutions, float32 sample storage
@@ -416,6 +417,51 @@ def _check_backends(results_by_name):
     return scaled_worst_result(errors, tolerances, gpu_runs=gpu_runs)
 
 
+# ---- magnet3d_fem_bem_exterior ----
+# A cube of edge 2 a, mu_dc 1, uniform remanence B_r along z, in open space. By the cubic symmetry its demagnetising
+# factor is exactly 1/3 at the centre and in the volume mean, so B = 2/3 B_r at the centre; and int B . H dV = 0 over
+# all space makes the energy int B^2 / (2 mu0) = B_r . int_cube B dV / (2 mu0) = B_r^2 (2 a)^3 / (3 mu0). Drawn: one
+# eighth, no air at all: the exterior lies on the magnet's own faces, x_lo and y_lo insulation planes, z_lo a symmetry
+# plane (all three as images; only z_lo is a model mirror plane, so the energy scalar is that of a quarter cube).
+_CUBE_CELL = 1e-4                                       # m, Kuhn cubes
+_CUBE_CELLS = 4                                         # a / cell: 384 quadratic tetrahedra
+_CUBE_REMANENCE = 1.2                                   # T
+_CUBE_PROBE = 1e-2 * _CUBE_CELL                         # m, off the centre (the window corner) along x, y and z
+# H varies as 0.24 (z / a)^2 B_r / mu0 about the centre: a P2 gradient there is off by ~0.5 % at a / 4; the energy
+# error is quadratic, set by the logarithmic field at the cube's edges (uncalibrated)
+_CUBE_TOLERANCE = 2e-2
+
+
+def _exterior_runs():
+    edge = _CUBE_CELLS * _CUBE_CELL
+    cube = _fem_spec(
+        '3D eighth of a cube magnet in open space (BEM exterior on its faces)', (edge,) * 3,
+        [FeatureSpec('walls', 'magnetic_insulation', ['x_lo', 'y_lo']), FeatureSpec('mirror', 'symmetry', ['z_lo']),
+         FeatureSpec('open', 'bem_exterior', []),
+         FeatureSpec('probe', 'probe', ['probe_point'], {'component': 'B_abs'})],
+        materials=[MaterialSpec('magnet', properties={'mu_dc': 1.0, 'remanence_z': _CUBE_REMANENCE},
+                                selection=['all'])],
+        geometry=[GeometrySpec('probe_point', 'point', dict.fromkeys(_AXES, _CUBE_PROBE))], cell=_CUBE_CELL)
+    cube.derived_values = [_energy_value()]
+    applied = _uniform_spec('linear')
+    applied.title = '3D empty box in a uniform field applied at infinity (BEM exterior)'
+    applied.physics[0].features.append(FeatureSpec('open', 'bem_exterior', []))
+    return {'cube': cube, 'applied': applied}
+
+
+def _check_exterior(results_by_name):
+    """The cube magnet's centre field and energy against the closed forms, and the applied field in the empty box
+    (exact on linear elements); error = the largest error over its tolerance."""
+    cube = results_by_name['cube']
+    flux_density = 2.0 / 3.0 * _CUBE_REMANENCE
+    energy = _CUBE_REMANENCE ** 2 * 2.0 * (_CUBE_CELLS * _CUBE_CELL) ** 3 / (3.0 * MU0)   # drawn eighth + z image
+    errors = {'cube_centre': abs(last_value(cube, _MAGNETIC, 'probe') - flux_density) / flux_density,
+              'cube_energy': abs(_derived(cube, 'W') - energy) / energy,
+              'applied': worst_error(_uniform_errors(results_by_name['applied']))}
+    return scaled_worst_result(errors, {'cube_centre': _CUBE_TOLERANCE, 'cube_energy': _CUBE_TOLERANCE,
+                                        'applied': _TOLERANCE}, expected_B=flux_density, expected_energy=energy)
+
+
 FEM_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnet3d_fem_coil_drive',
@@ -477,6 +523,19 @@ FEM_3D_SELFTEST_CASES = (
                      '1.3): B_abs probes at the centre and at z = a / 2 against B_in = 3 mu_r / (mu_r + 2) B_0. '
                      f'Tolerance {_SPHERE_TOLERANCE:g} (faceted sphere, far boundary ~(1/6)^3).'),
         specs=_sphere_runs, check=_check_sphere),
+    SelfTestCase(
+        name='magnet3d_fem_bem_exterior',
+        label='Magnetostatics 3D on tetrahedra: open space by boundary elements (cube magnet, applied field)',
+        description=(f'CPU, no air mesh. Cube magnet (mu_dc 1, remanence {_CUBE_REMANENCE:g} T along z): one eighth on '
+                     f'{_CUBE_CELLS} x {_CUBE_CELLS} x {_CUBE_CELLS} Kuhn cubes (quadratic), bem_exterior directly on '
+                     'its three outer faces, x_lo and y_lo insulation planes and z_lo a symmetry plane by images: '
+                     'B_abs at the centre against 2/3 of the remanence (demagnetising factor 1/3 by symmetry) and the '
+                     'energy scalar over all space against B_r^2 V / (3 mu0), both to '
+                     f'{_CUBE_TOLERANCE:g} (a coefficient, sign or image error moves them by tens of percent). '
+                     'Applied: the empty linear-element box of magnet3d_fem_cpu_gpu with its oblique external_field '
+                     f'applied at infinity through bem_exterior on all six faces: exact, {_TOLERANCE:g}. error = the '
+                     'largest error over its tolerance; tolerance 1.'),
+        specs=_exterior_runs, check=_check_exterior),
     SelfTestCase(
         name='magnet3d_fem_cpu_gpu',
         label='Magnetostatics 3D on tetrahedra: uniform field and coil energy identity, CPU vs GPU',

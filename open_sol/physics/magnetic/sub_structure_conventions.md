@@ -214,6 +214,19 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   by reference: coil currents are live values, so a restored snapshot must not read the current ones. A new B term
   joins `_chunk_flux`, and `_build_flux_sampler` too unless it is constant per element. Linear order without a coil
   returns the means (exact, no corner table).
+- BEM exterior (`bem_exterior.py` feature over `model.definition_bem_exterior`, `set_bem_exterior`; derivation in the
+  solver's header comment): the block of fem.bem_coupling at coefficient 1 (mu_r of air in the units of u = mu0
+  phi_m), built in `_prepare_assembly` and kept while the plane signs repeat (insulation / unset face +1, symmetry
+  -1). Only the total B_n meets Gamma, so any material may lie on it; the one condition is n x T = 0 there
+  (`_check_exterior_coils`: every Nedelec dof of a coil's T on an exterior edge; a new source field H_s needs the same
+  check). Default faces (none selected): the window faces without a magnetic_insulation / symmetry feature that are no
+  model mirror plane (`bem_exterior.exterior_faces`, from the spec: feature order does not matter).
+- It replaces the corner anchor (phi_m = 0 at infinity); external_field holds no face then: `_incident_field` is a load
+  in `_drive_load`, c on the symmetry planes. `_exterior_energy` joins the energy (the drawn part's exterior: the
+  images are in the block, `window_mirror_factor` unfolds it like the window), so W = Lambda I / 2 holds. An insulation
+  plane that no other physics makes a mirror plane is imaged but not unfolded: the totals are the drawn part's.
+- Ideal iron counts its potential from infinity; a net flux to infinity beside it gives one runtime warning
+  (EXTERIOR_FLUX_TOLERANCE, uncalibrated). Free elements conserve the flux by themselves.
 - Self-tests that read volumes: the sample lattice has 96 points along the longest side whatever the element count
   (`fem/domain3d.py`), so a slender box makes the reads cheap, a coarser mesh does not.
 - Lorentz force (both 3D layouts; totals and unfolding in `core.body_totals`, `lorentz3d` keeps rule_positions):
@@ -255,8 +268,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the stress in the gap at each part's own side (B_n of both elements, H_n = B_n / (mu0 mu_gap), the part's own H_t)
   through `thin_layers.gap_stress_faces(solver)`, which reads the solver's gap list (`_GAP_LISTS`; a solver with
   add_thin_gap keeping it elsewhere raises; two gaps of different mu_r on one face are refused, overridden by
-  model_check: their series mu_r). Self-tests: `magnet_thin_gap_force` (all five types with the feature),
-  `magnetoelastic_thin_gap_pull` (registered by coupling/definitions_magnetoelastic). A body directly on other iron
+  model_check: their series mu_r). A body on a BEM exterior face (magnetostatics_3d) takes the air's stress the same
+  way (`exterior_stress_faces`, constant mu0; any ideal iron on such a face refuses the feature); the force DENSITY of
+  the couplings has no such path (`refuse_exterior_bodies`). Self-tests: `magnet_thin_gap_force` (all five types with
+  the feature), `magnetoelastic_thin_gap_pull` (registered by coupling/definitions_magnetoelastic). A body directly on other iron
   without a gap reads that iron's stress: no pull, stated in the feature description.
 - H types (`magnetic_force_feature(..., h_formulation=True)`: own description): the element means of the Whitney H and
   B = mu H (saturating elements the point mean of B(H)) of the accepted step, recorded in `_accept` after
@@ -1974,6 +1989,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetic_ac_3d_displacement_slab layout stepped (BDF2, 100 steps per period, 5 periods: the ferrite's free modes ring
   down as exp(-sigma t / 2 eps)), its order-1 amplitude against that AC 3D run on the same mesh, the phase against the
   1D phasor.
+- `magnet3d_fem_bem_exterior` (`selftests_fem3d.py`): an eighth of a mu_dc 1 cube magnet with the BEM exterior on its
+  own faces (all three image planes, both signs): centre field 2/3 B_r and energy B_r^2 V / (3 mu0) by the cubic
+  symmetry (2e-2, uncalibrated); the applied field at infinity over an empty P1 box (patch test, 1e-6). A coil's
+  exterior energy identity and the force on a body at an exterior face have no case.
 - `selftests_core_loss.py` (registered by definition_ac, definition_ac3d and definition_transient3d) and
   `selftests_transient_motion.py` (definition_transient): air in a held external field gives an exactly uniform B, so
   the AC core-loss totals are checked against density x volume at round-off; the 3D transient twin holds B along a

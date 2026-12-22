@@ -611,6 +611,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   sigma_s) are copied to the solver's xp arrays for rendering. sigma_s lives on the conductor elements next to their panels (area mean), V / E on dielectric elements.
 
 ## BEM exterior (`definition_bem_exterior.py` feature, FEMPotentialMixin.set_bem_exterior; kernels `fem/bem_coupling.py`)
+- Parts shared with magnetostatics_3d (limit Param, common rules, estimates, solve sentence) live in
+  `model/definition_bem_exterior.py`; this folder's module adds the medium, the applied field and the plane rules.
 - electrostatics / electric_currents on triangles (planar or axisymmetric (r, z): ring panels) and tetrahedra: the
   selected window faces (none: all) open onto a homogeneous unbounded medium; the dense Steklov block is built in
   `_before_assembly` (`_update_exterior`), BEFORE the voltage-reference check (a 3D or axisymmetric exterior anchors:
@@ -627,7 +629,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Mutually exclusive with infinite_elements and periodic_condition (both orders raise); not on a moving mesh; every
   trace dof must be active (an insulator beside an exterior face raises at assembly).
 - Axisymmetric: x_lo on the axis (`_exterior_axis_face`) is neither an exterior face (set_bem_exterior raises,
-  validation errors, the default selection leaves it out: `_window_faces`) nor a plane (`_exterior_planes` skips it;
+  validation errors, the default selection leaves it out: `surface_faces`) nor a plane (`_exterior_planes` skips it;
   a tied electrode against the axis is no plane electrode); planes z = const only (x_hi outside the exterior is
   refused); the applied field is axial only (applied_field_y; its x component raises). The block and the incident
   load are per radian; `_exterior_scalars` multiplies by ring_angle like every flux.
