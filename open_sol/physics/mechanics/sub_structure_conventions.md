@@ -145,6 +145,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - The 2D static solve (`_solve_system`) is a private host SuperLU of G^T A G (counted as piezo_*, outside any role):
   A_solve is still assembled, the 'linear' solver never bound. The harmonic system is kept while mass and loss are the
   same objects (`PiezoSystem.harmonic_system`): callers cache them, a new object is a new reduction.
+- Pyroelectricity (plane strain and tetrahedra, static solves only): D = e S + eps E + p dT with the dT of the thermal
+  strain (every window element, void ones too). `solve_static(potential_load=)` returns A x minus that load, so
+  electrode charges stay -sum int grad N . D; whoever recomputes them must subtract it too. p is the constant-strain
+  coefficient: the secondary effect is solved. Modal and harmonic systems are linear about that state and omit it.
 
 ## Frequency response (`frequency_response.py`, `bvd.py`; study frequency_response, model/study_frequency_response.py)
 - In Hz (the EM frequency_domain study stays wavelength-based); convention, losses and the factor routes:

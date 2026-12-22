@@ -27,7 +27,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          merged_materials,
                                          mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
                                          optional_material_param, own_mirror_face_conflicts,
-                                         possible_material_names, reports_model_checks, static_permittivity_param,
+                                         possible_material_names, pyroelectric_params, reports_model_checks,
+                                         static_permittivity_param,
                                          validate_points_inside, validated_linear_precision)
 from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
@@ -50,6 +51,9 @@ from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, EXTERIOR
 from .piezoresistive import (GAUGE_FACTOR_ARRAY, OPTIONAL_PIEZORESISTIVE_SCHEMA, PI_ARRAYS, PIEZORESISTIVE_ARRAYS,
                              PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT,
                              piezoresistive_coupled)
+from .definition_pyroelectric import (PYROELECTRIC_SLOT_DOC, pyroelectric_feature, pyroelectric_issues,
+                                      pyroelectric_source_count, pyroelectric_static_items)
+from .pyroelectric import OPTIONAL_PYROELECTRIC_SCHEMA
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
 from .mhd import (EMF_COUPLING as MHD_EMF_COUPLING, FEM_ELEMENT_VALUES, MOTIONAL_DRIVE_ROWS, MOTIONAL_DRIVE_SLOT,
                   motional_fem_memory_items, motional_memory_items)
@@ -316,6 +320,7 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
                                  f'{_POCKELS_TENSOR_ROWS[name[-2]]}, for a crystal. Usually filled in by a crystal '
                                  'entry; empty means none.')
           for name in POCKELS_TENSOR_ARRAYS),
+        *pyroelectric_params(),
     ),
 }
 MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the harmonic type reuses these Param objects
@@ -997,6 +1002,7 @@ def _make_validate(kind):
         if KINDS[kind].with_ions:
             issues.extend(_nonlinear_precision_issues(vctx, physics_spec, settings_values, path))
             issues.extend(_driven_issues(vctx, physics_spec, path))
+            issues.extend(pyroelectric_issues(vctx, physics_spec))
         if vctx.spec.is_3d:
             issues.extend(_three_d_issues(vctx, physics_spec, settings_values, names, path))
         elif is_axisymmetric(settings_values):
@@ -1103,6 +1109,7 @@ def _seebeck_coupled(context) -> bool:
 
 
 _SEEBECK_LOAD_ITEM = 'Seebeck load per solve (temperature_gradient slot)'
+_PYROELECTRIC_LOAD_ITEM = 'pyroelectric load per solve (P = p dT)'
 
 
 _PIEZORESISTIVE_ITEM = 'Piezoresistive transfer and conductivity tensors (per solid solve)'
@@ -1212,6 +1219,8 @@ def _make_memory_estimate(kind):
                 parts.append(piezoresistive_memory(mesh))
             if kind == 'currents' and _motional_coupled(context):   # triangles / tetrahedra
                 parts.append(_motional_fem_memory(mesh, order))
+            if kind == 'electrostatics' and any(pyroelectric_source_count(context)):
+                parts.append(MemoryEstimate.from_items((), host_items=pyroelectric_static_items(mesh, order)))
             return _with_potential_method(combine(parts), kind, settings_values, context,
                                           follows_state, unknowns, _FEM_UNKNOWNS_TEXTS[order], entries,
                                           fem_order=order, swept=swept,
@@ -1482,6 +1491,12 @@ def _make_time_estimate(kind):
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _SEEBECK_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
                     per_step=rhs.per_step, counter=rhs.counter),))))
+            if kind == 'electrostatics' and any(pyroelectric_source_count(context)):   # int P . grad v per solve
+                rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
+                _, ops = gradient_load_estimates(mesh, element_order(settings_values), '')
+                linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
+                    _PYROELECTRIC_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
+                    per_step=rhs.per_step, counter=rhs.counter),))))
             if kind == 'currents' and _motional_coupled(context):
                 # the MHD load, J_z (triangles), J x B and checks beside every solve (host float64; one read of the
                 # flow speed)
@@ -1582,8 +1597,10 @@ _PHYSICS_DESCRIPTIONS = {
                     state_example='sigma_dc of heat_T', coefficient='sigma_dc',
                     cadence='sigma_dc(T) is rewritten right after each heat step: leave every at 1 so the currents '
                             're-solve before the Joule power goes to heat'),
-    'electrostatics': 'Quasi-static -div(eps0 eps_dc grad V) = rho_free + rho_ion, rho_free the charge_density '
-                      'features plus the coupled slot, rho_ion the electrolyte features, '
+    'electrostatics': 'Quasi-static -div(eps0 eps_dc grad V) = rho_free + rho_ion - div P, rho_free the charge_density '
+                      'features plus the coupled slot, rho_ion the electrolyte features, P = p (T - T_ref) the '
+                      'pyroelectric polarisation of materials with pyroelectric_x / _y / _z (triangle / tetrahedron '
+                      'meshes; T - T_ref of temperature_change features and heat_electric_pyroelectric), part of D, '
                       + _COMMON_DESCRIPTION.format(
                           insulated='zero normal D',
                           anchor='one voltage, terminal or electrolyte anywhere (every cell is a dielectric)',
@@ -1787,6 +1804,7 @@ def _potential_physics_type(kind):
             memory_estimate=_electrolyte_memory_estimate, grids=_BOTH_GRIDS),)
         features += (ELECTROSTATIC_FORCE_FEATURE,)   # force_calculation (forces.py); currents has no D
         features += (BREAKDOWN_FEATURE_TYPE,)   # breakdown_integral (breakdown.py): field lines of E
+        features += (pyroelectric_feature(),)   # temperature_change (definition_pyroelectric; element meshes)
     field_infos = tuple(names.renderer_class.field_infos.values())
     state_infos = tuple(info for info in field_infos   # computed on read, not in state()
                         if info.name not in ION_CONCENTRATION_FIELDS and info.name != DESIGN_DENSITY_INFO.name)
@@ -1811,9 +1829,10 @@ def _potential_physics_type(kind):
         mesh_periodic_axes=periodic_mesh_axes,   # periodic_condition: matched opposite window sides
         material_properties=_MATERIAL_PROPERTIES[kind],
         material_schema=spec.schema,
-        # electrostatics: the Pockels tensor (a material setting one); currents: S, allocated by heat_currents_seebeck,
-        # and pi_11 / pi_12 / pi_44 / gauge_factor, allocated by solid_currents_piezoresistive
-        optional_material_schema=dict(OPTIONAL_POCKELS_SCHEMA) if kind == 'electrostatics' else {
+        # electrostatics: the Pockels tensor and pyroelectric_x / _y / _z (a material setting one); currents: S,
+        # allocated by heat_currents_seebeck, and pi_11 / pi_12 / pi_44 / gauge_factor, by solid_currents_piezoresistive
+        optional_material_schema={**OPTIONAL_POCKELS_SCHEMA, **OPTIONAL_PYROELECTRIC_SCHEMA}
+        if kind == 'electrostatics' else {
             **OPTIONAL_SEEBECK_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA},
         state_fields=state_infos,
         # E_z, z flux, zz: 3D only (J_z also 2D with a motional drive, tensor or triangles, as the Lorentz force
@@ -1822,7 +1841,7 @@ def _potential_physics_type(kind):
             tuple(MHD_FIELD_INFOS_3D.values()) if kind == 'currents' else ()),
         source_slots={spec.slot: _SLOT_DOCS[kind],
                       **({**_SEEBECK_SLOT_DOC, **_PIEZORESISTIVE_SLOT_DOC, **_MOTIONAL_SLOT_DOC}
-                         if kind == 'currents' else {})},
+                         if kind == 'currents' else PYROELECTRIC_SLOT_DOC)},
         supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY),
         default_study={'type': STATIONARY_STUDY},
         uses_dispersion=False,

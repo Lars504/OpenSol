@@ -254,6 +254,28 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   static drive has no phasor); the transient's load, refusals, Peltier window and cadence: `solver_transient_fem.py`
   header "Thermoelectric ports". The transient Seebeck load is a stored rhs vector, not part of the factor.
 
+## Pyroelectric effect and electrostriction (`pyroelectric.py`, `definition_pyroelectric.py`, `electrostriction.py`)
+- P = p dT (material `pyroelectric_x / _y / _z`, model axes, allocated by their own properties) adds the load
+  +int P . grad v and D += P in electrostatics on element meshes and electric_currents_transient; dT = the
+  'temperature_rise' slot (coupling heat_electric_pyroelectric, host float64: float32 T cannot resolve mK) plus the
+  `temperature_change` features. The rows' reactions subtract the load, so held charges and terminal currents include P;
+  capacitance matrices are the operator's and omit it. The renderer / state field `P` stays the ferroelectric part.
+  Tensor meshes and electrostatics_bem do not read p; inside an infinite-element layer it raises.
+- In time (`PyroelectricDrive`) the start state is screened, a transferred dT is a ramp over the next interval (one
+  interval late, the charge exact), and dP/dt follows the step's own scheme (`polarisation_rate`), so a new time scheme
+  or history slot must carry the PolarisationPoint of each past step. BDF2 overshoots the first step after the slope of
+  P changes at a transfer (its history straddles the kink); the sum stays exact. The work of heating a polarised
+  medium counts in input_energy.
+- The mesh error indicator does not know P: like the Seebeck drive, a jump of p dT at an interface reads as an error.
+- Which coefficient: the electric physics solve no strain, so theirs is the coefficient of the actual mounting
+  (constant stress for a free crystal); piezoelectric solids take the constant-strain one (mechanics sub file). One
+  Param text says both (`definition_helpers.pyroelectric_params`, shared by registry rule).
+- Not built: electrocaloric heat (T p dE/dt), pyroelectricity in electric_currents_ac.
+- Electrostriction (coupling electrostatics_solid_electrostriction): solids balance the TOTAL stress, because the
+  electrostatic force couplings load their surface with the field-side Maxwell stress alone. Any new field-induced
+  stress of a dielectric solid must keep that convention (header of `electrostriction.py`); then a coefficient
+  measured on a free sample and the force couplings never count the electrode pull twice.
+
 ## Open boundaries (`open_boundaries.py`: infinite_elements, periodic_condition)
 - Both features run on triangles and tetrahedra for electric_currents, electrostatics, electric_currents_ac and
   electric_currents_transient; on tensor meshes periodic_condition never (polar `angle_wrap` covers sectors there)

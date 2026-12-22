@@ -54,6 +54,7 @@ MECHANICAL_PROPERTY_ARRAYS = {
     **{f'initial_stress_{pair}': (f'initial_stress_{pair}',) for pair in ('xx', 'yy', 'zz', 'yz', 'xz', 'xy')},
     'k': ('k_xx', 'k_yy', 'k_zz'), 'k_xx': ('k_xx',), 'k_yy': ('k_yy',), 'k_zz': ('k_zz',), 'cp': ('cp',),
     **{name: (name,) for name in VISCOELASTIC_PROPERTY_NAMES},
+    **{f'pyroelectric_{axis}': (f'pyroelectric_{axis}',) for axis in 'xyz'},
 }
 # Piezoelectric plane strain (2D, setting piezoelectric): the reduced in-plane e block (the elastic_waves names and
 # order), the out-of-plane column e_k3 (stress_zz only) and the clamped static permittivity (the electrostatics names),
@@ -80,6 +81,11 @@ OPTIONAL_PIEZO_SCHEMA_3D = {
     name: (default, PIEZO_TENSOR_ARRAYS_3D if name in PIEZO_TENSOR_ARRAYS_3D else _PERMITTIVITY_TRIGGERS_3D)
     for name, default in PIEZO_DEFAULTS_3D.items()}
 ELECTROMECHANICAL_ARRAYS_3D = frozenset(PIEZO_DEFAULTS_3D)
+# Pyroelectric coefficient at constant strain p^S [C/(m^2 K)] (electrostatics' arrays: potential/pyroelectric.py), read
+# with piezoelectric on in static solves: D = e S + eps E + p^S dT on every window element; each allocated by its own
+# property.
+PYROELECTRIC_ARRAYS = ('pyroelectric_x', 'pyroelectric_y', 'pyroelectric_z')
+OPTIONAL_PYROELECTRIC_SCHEMA = {name: (0.0, (name,)) for name in PYROELECTRIC_ARRAYS}
 # Anisotropic stiffness (2D solid_mechanics only; c11 / c12 / c22 / c66 / c16 / c26 are elastic_waves' arrays too) in
 # Voigt order 1 xx, 2 yy, 3 zz, 6 xy: optional arrays, any entry set allocates all but c16 / c26 (those: either of them);
 # NaN = unset = the isotropic value

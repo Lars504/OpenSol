@@ -10,7 +10,7 @@ from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, eigen_search, element_order,
                                          enabled_feature_entities, evaluates_to, material_follows_state,
                                          merged_materials, mirror_feature_issues, optional_material_param,
-                                         reports_model_checks, static_permittivity_param)
+                                         pyroelectric_params, reports_model_checks, static_permittivity_param)
 from ...model.expressions import ExpressionError, evaluate_scalar
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
@@ -19,7 +19,8 @@ from ...solvers.pcg import resolve_max_iterations
 from .material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, POISSON_RATIO_PARAM,
                               YOUNGS_MODULUS_PARAM)
 from .materials import (LOSS_ARRAYS, MECHANICAL_PROPERTY_ARRAYS, MODULUS_ARRAYS, PERMITTIVITY_TENSOR_ARRAYS_3D,
-                        PIEZO_TENSOR_ARRAYS_3D, PRESTRESS_ARRAYS_3D, STIFFNESS_ARRAYS, STIFFNESS_TENSOR_ARRAYS_3D)
+                        PIEZO_TENSOR_ARRAYS_3D, PRESTRESS_ARRAYS_3D, PYROELECTRIC_ARRAYS, STIFFNESS_ARRAYS,
+                        STIFFNESS_TENSOR_ARRAYS_3D)
 from .modal import DAMPED_TABLE_COLUMNS, GUIDED_TABLE_COLUMNS, MODAL_TABLE_COLUMNS, ModalTable, modal_table_result
 from .tangent_update import SLOW_RESIDUAL_RATIO, TANGENT_UPDATES
 from .viscoelastic import DISPLACEMENT, FORMULATIONS, MIXED
@@ -192,6 +193,7 @@ _PIEZO_3D_ONLY = {
                                  f"{'xyz'[int(name[-2]) - 1]} stresses the material. Used only when Piezoelectric is on; "
                                  'usually filled in by a crystal entry.')
     for name in PIEZO_TENSOR_ARRAYS_3D if name not in _PIEZO_2D_PARAMS}
+PYROELECTRIC_PROPERTIES = pyroelectric_params()   # electrostatics' Params: the constant-strain values here
 _PERMITTIVITY_3D_ONLY = {
     'eps_dc': static_permittivity_param(
         'eps_dc', 'Static relative permittivity', ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz'),
@@ -798,6 +800,45 @@ def piezo_material_issues(vctx, physics_spec, path, piezo_arrays, void_text) -> 
     if not piezo_materials:
         issues.append(Issue('warning', path, 'piezoelectric is on but no selected material sets a piezo_e* entry: the '
                                              'potential only adds a dielectric, nothing couples'))
+    return issues
+
+
+# = the electric physics types that read pyroelectric_* with their own temperature change (physics/potential)
+_PYROELECTRIC_READERS = ('electrostatics', 'electric_currents_transient')
+
+
+def pyroelectric_solid_issues(vctx, physics_spec, path, piezoelectric) -> list:
+    """Warnings per selected material with a non-zero pyroelectric coefficient the static solve does not use: with
+    piezoelectric off (unless an electric physics of the model reads it), without a temperature change of the solid,
+    only out of the plane in 2D; and when an electric physics with its own (constant-stress) meaning reads it too."""
+    readers = [physics.name for physics in vctx.spec.physics if physics.type in _PYROELECTRIC_READERS]
+    heated = (any(feature.enabled and feature.type == 'temperature_change' for feature in physics_spec.features)
+              or any(coupling.enabled and coupling.target == physics_spec.name for coupling in vctx.spec.couplings))
+    issues = []
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None or not material.selection:   # a failed merge is reported at the material
+            continue
+        names = [name for name in PYROELECTRIC_ARRAYS
+                 if evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0)]
+        if not names:
+            continue
+        what = f"material '{material.name}' sets {', '.join(names)}"
+        if not piezoelectric:
+            if not readers:
+                issues.append(Issue('warning', path, f'{what}, which only a solid with piezoelectric on reads: turn '
+                                                     'it on (with a ground electrode), or remove the coefficient'))
+        elif not vctx.spec.is_3d and names == [PYROELECTRIC_ARRAYS[2]]:
+            issues.append(Issue('warning', path, f'{what} only: a polarisation out of the plane has no effect in a 2D '
+                                                 'model'))
+        elif not heated:
+            issues.append(Issue('warning', path, f'{what}, but the solid has no temperature change (feature '
+                                                 'temperature_change or coupling heat_solid_thermal_strain): the '
+                                                 'coefficient has no effect'))
+        elif readers:
+            issues.append(Issue('warning', path, f"{what}, read by this piezoelectric solid as the constant-strain "
+                                                 f"coefficient and by {', '.join(readers)} as that of the actual "
+                                                 'mounting: one value fits both only where thermal expansion adds '
+                                                 'little to it'))
     return issues
 
 

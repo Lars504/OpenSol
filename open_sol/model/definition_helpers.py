@@ -1117,6 +1117,33 @@ def static_permittivity_param(name, label, expands_to, help_text='', tip=''):
                  field_dependent=True, state_dependent=True, expands_to=expands_to)
 
 
+_PYROELECTRIC_HELP = (
+    'Pyroelectric coefficient, component of P = p dT with dT = T - T_ref: the electric polarisation a temperature '
+    'change adds to D = eps0 eps_dc E + P. Components in the model axes (axisymmetric: x is r, y is z; a 2D model has '
+    'no effect of the out-of-plane one). dT comes from a heat physics (coupling heat_electric_pyroelectric; T_ref its '
+    'initial temperature) or a temperature_change feature; in a piezoelectric solid from the temperature change of its '
+    'thermal expansion. A coefficient depending on temperature is the mean (secant) value between T_ref and T. Which '
+    'measured value: electrostatics and electric_currents_transient solve no strain, so give the value of the actual '
+    'mounting: the constant-stress p^T (tables; primary plus secondary) for a free crystal, the constant-strain p^S '
+    '(primary) for a rigidly held one. A piezoelectric solid solves the strain: give the constant-strain p^S there, '
+    'its piezoelectric coefficients and thermal expansion add the secondary part by themselves (p^T = p^S + e : '
+    'alpha); with p^T that part would count twice. One material used by both kinds of physics cannot serve both '
+    'meanings unless the difference is negligible. Typical p^T along the polar axis: triglycine sulphate -2.7e-4, '
+    'lithium tantalate -1.8e-4, lithium niobate -8e-5, PZT about -3e-4, PVDF about -3e-5. The heat a changing field '
+    'releases (electrocaloric effect, T p dE/dt) is not modelled.')
+
+
+def pyroelectric_params() -> tuple:
+    """The material properties pyroelectric_x, _y, _z [C/(m^2 K)] (the same Params for every physics reading them:
+    electrostatics, electric_currents_transient, piezoelectric solids; registry rule)."""
+    return tuple(optional_material_param(
+        f'pyroelectric_{axis}', f'Pyroelectric coefficient along {axis}', 'C/(m^2 K)', (f'pyroelectric_{axis}',),
+        help_text=_PYROELECTRIC_HELP,
+        tip=f'Electric polarisation along {axis} that appears per degree of heating, in crystals such as lithium '
+            'tantalate or PZT. It makes a heated plate charge up (pyroelectric infrared detectors). The sign follows '
+            'the direction of the crystal\'s polar axis. Empty means none.') for axis in 'xyz')
+
+
 def uses_time(value) -> bool:
     """True for a resolved feature value that is an expression of time t (a time_dependent param; BuildContext
     follow_time re-sets it before every step)."""

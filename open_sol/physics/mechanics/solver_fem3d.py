@@ -31,6 +31,7 @@ from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, ResultNotSolved, quasi_static_step
 from ...fem.assembly import pattern_sum
+from ...fem.assembly3d import assemble_lagrange_gradient_load_3d
 from ...fem.dofs import bloch_prolongation
 from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elasticity import StressField
@@ -56,7 +57,8 @@ from .driven_terms3d import ElasticBoundaryTerm3D, ElasticTermInputs, scattering
 from .frequency_response import REACTION_WORK, FrequencyPoint, HarmonicSystem
 from .materials import (DENSITY_SCHEMA, ELECTROMECHANICAL_ARRAYS_3D, EXPANSION_ARRAYS, ISOTROPIC_PATTERN_3D,
                         LOSS_ARRAYS, MECHANICAL_SCHEMA, PERMITTIVITY_TENSOR_ARRAYS_3D, PIEZO_DEFAULTS_3D,
-                        PIEZO_TENSOR_ARRAYS_3D, PRESTRESS_ARRAYS_3D, PRESTRESS_NAMES, STIFFNESS_ARRAYS,
+                        PIEZO_TENSOR_ARRAYS_3D, PRESTRESS_ARRAYS_3D, PRESTRESS_NAMES, PYROELECTRIC_ARRAYS,
+                        STIFFNESS_ARRAYS,
                         STIFFNESS_TENSOR_ARRAYS_3D, VISCOELASTIC_ARRAYS)
 from .modal import ModalPencil, MultiShiftModes
 from .nonlinear_start import NonlinearStart
@@ -371,6 +373,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             self._loads_dirty = True
         if self.piezoelectric and ELECTROMECHANICAL_ARRAYS_3D & names:
             self.system.operator_dirty = True
+        if self.piezoelectric and set(PYROELECTRIC_ARRAYS) & names:
+            self._loads_dirty = True
         if PRESTRESS_NAMES & names:
             self._loads_dirty = True
         if {*LOSS_ARRAYS, *DENSITY_SCHEMA} & names:
@@ -1709,12 +1713,32 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         """The static coupled solve (piezo.PiezoSystem): u into the system unknown, phi, reactions and electrode values
         kept."""
         system = self.system
-        solution, product = self._piezo_system.solve_static(load, system.held_values, self._piezo_counters)
+        polarisation = self._pyroelectric_polarisation()
+        potential_load = None if polarisation is None else -assemble_lagrange_gradient_load_3d(
+            system.full, polarisation, elements=np.flatnonzero(polarisation.any(axis=1)))
+        solution, product = self._piezo_system.solve_static(load, system.held_values, self._piezo_counters,
+                                                            potential_load)
         n_vector = COMPONENTS * system.n_dofs
         system.accept_solution(solution[:n_vector], load)
         self._potential = solution[n_vector:]
         self._piezo_reaction = (product[:n_vector] - load).reshape(-1, COMPONENTS)
         self._electrode_values = self._piezo_system.electrode_values(solution, product)
+
+    def _pyroelectric_polarisation(self):
+        """Host (n_elements, 3) P = p^S dT [C/m^2] on the window elements (0 elsewhere; cached, read-only), None without
+        a pyroelectric array or where it is 0; ValueError on non-finite values."""
+        def compute():
+            materials = self.domain.materials
+            allocated = materials.property_names()
+            if not any(name in allocated for name in PYROELECTRIC_ARRAYS):
+                return None
+            rise = np.where(self._window_elements, self._temperature_change(), 0.0)
+            polarisation = np.stack([_host(getattr(materials, name)) * rise if name in allocated
+                                     else np.zeros(rise.size) for name in PYROELECTRIC_ARRAYS], axis=1)
+            if not np.isfinite(polarisation).all():
+                raise ValueError(f'{self._label()}: the pyroelectric polarisation p dT is not finite')
+            return polarisation if polarisation.any() else None
+        return self._host_input('pyroelectric', compute)
 
     def _expansion(self):
         """Host (n_elements, 3) alpha_xx / yy / zz [1/K] (cached, read-only)."""
@@ -2011,7 +2035,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
 
     def _electric_values(self, reference_points):
         """(window elements, {electric output: (m, q)}) at reference points of the window elements: phi, E = -grad phi
-        and D = eps0 eps E + e S (S of the solid elements)."""
+        and D = eps0 eps E + e S (S of the solid elements), + P = p^S dT for a static solution."""
         system = self.system
         full = system.full
         window = np.flatnonzero(self._window_elements)
@@ -2023,6 +2047,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             strains = self._point_values(reference_points)[1][np.searchsorted(np.flatnonzero(self._solid),
                                                                               window[solid_rows])]
             flux[solid_rows] += np.einsum('miJ,mqJ->mqi', self._piezo_tensor[window[solid_rows]], strains)
+        polarisation = self._pyroelectric_polarisation() if self._output_thermal else None
+        if polarisation is not None:
+            flux += polarisation[window][:, None, :]
         values = {'electric_potential': potential}
         for axis, letter in enumerate('xyz'):
             values[f'electric_field_{letter}'] = field[..., axis]

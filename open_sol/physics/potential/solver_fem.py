@@ -27,6 +27,8 @@ from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
 from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM2D
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
+from .pyroelectric import (PYROELECTRIC_ARRAYS, TEMPERATURE_RISE_SLOT, checked_polarisation, checked_rise,
+                           pyroelectric_vector)
 from .renderer import MHD_FIELD_INFOS, THREE_D_FIELD_INFOS
 from .shells import DCShellMixin
 from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT,
@@ -59,7 +61,7 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         self.spec = KINDS[kind]
         self.material_schema = dict(self.spec.schema)
         self.slot_names = ((self.spec.slot, SEEBECK_SLOT, RESISTIVITY_CHANGE_SLOT) if kind == 'currents'
-                           else (self.spec.slot,))
+                           else (self.spec.slot, TEMPERATURE_RISE_SLOT))
         # Seebeck (currents): the element-mean grad T of the SEEBECK_SLOT (float32 (d, n_elements) run backend, None
         # until a heat_currents_seebeck transfer) and the host float64 (n_elements, d) sigma S grad T of the last solve
         # (None: no Seebeck current), subtracted from sigma E in J and q_joule
@@ -69,6 +71,12 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         # RESISTIVITY_CHANGE_SLOT, float32 (6, n_elements) run backend, None until the first transfer; folded into the
         # operator tensor at each assembly (_coupled_tensor)
         self._resistivity_change = None
+        # pyroelectricity (electrostatics, pyroelectric.py): host float64 dT per element of the TEMPERATURE_RISE_SLOT
+        # and of the temperature_change features (None: none), and P = p dT (n_elements, d) of the last solve (None: 0),
+        # added to eps E in D
+        self._temperature_rise = None
+        self._applied_rise = None
+        self._pyroelectric_polarisation = None
         self.held_regions = []
         self._electrodes = ElectrodeTies(lambda: f"{self.spec.label} '{self.name}'")   # non-voltage drives
         self._source_dirty = True
@@ -115,6 +123,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
             self.system.operator_dirty = True
         if SEEBECK_ARRAY in names:   # S(T) of a stationary loop: a new Seebeck load
             self._source_dirty = True
+        if self.kind == 'electrostatics' and set(PYROELECTRIC_ARRAYS) & set(names):   # a new polarisation load
+            self._source_dirty = True
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the operator or a source changed (always at the first call); probes sample after a
@@ -140,6 +150,9 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
                     raise NotImplementedError(f"{self.spec.label} '{self.name}': a motional EMF (MHD) together with "
                                               'a Seebeck current is not supported')
                 extra = motional if extra is None else extra + motional
+        pyroelectric = self._pyroelectric_load()
+        if pyroelectric is not None:
+            extra = pyroelectric if extra is None else extra + pyroelectric
         incident = self._incident_load()
         if incident is not None:
             extra = incident if extra is None else extra + incident
@@ -169,6 +182,11 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
             return
         if name == RESISTIVITY_CHANGE_SLOT and RESISTIVITY_CHANGE_SLOT in self.slot_names:
             self._inject_resistivity_change(array)
+            return
+        if name == TEMPERATURE_RISE_SLOT and TEMPERATURE_RISE_SLOT in self.slot_names:
+            self._temperature_rise = checked_rise(array, self.domain.mesh.n_elements,
+                                                  f"{self.spec.label} '{self.name}'")
+            self._source_dirty = True
             return
         if name != self.spec.slot:
             raise ValueError(f"{self.spec.label} '{self.name}' accepts sources {', '.join(self.slot_names)}; got "
@@ -249,6 +267,40 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         for axis_index, axis in enumerate(self._axes):
             xp.multiply(seebeck, self.fields[f'flux_{axis}'], out=out[axis_index])
         return out
+
+    # --- pyroelectricity (pyroelectric.py) -------------------------------------
+    def add_temperature_change(self, mask, delta_T) -> None:
+        """Add dT = T - T_ref [K] (number or per-element array) on the masked elements: P = p dT of electrostatics
+        (added to a transferred temperature_rise)."""
+        if self.kind != 'electrostatics':
+            raise ValueError(f"{self.spec.label} '{self.name}': a temperature change (pyroelectric polarisation) needs "
+                             'electrostatics')
+        rise = np.zeros(self.domain.mesh.n_elements, dtype=np.float64)
+        inside = self.element_mask(mask)
+        values = np.asarray(to_host(delta_T), dtype=np.float64)
+        rise[inside] = values if values.ndim == 0 else values.reshape(-1)[inside]
+        rise = checked_rise(rise, rise.size, f"{self.spec.label} '{self.name}'")
+        self._applied_rise = rise if self._applied_rise is None else self._applied_rise + rise
+        self._source_dirty = True
+
+    def _pyroelectric_load(self):
+        """Full-numbering load +int P . grad v of the pyroelectric polarisation P = p dT (sets
+        _pyroelectric_polarisation); None without a temperature change or a pyroelectric array, or where P is 0
+        everywhere (checked_polarisation: raises on non-finite values and inside an infinite-element layer)."""
+        self._pyroelectric_polarisation = None
+        rises = [rise for rise in (self._temperature_rise, self._applied_rise) if rise is not None]
+        if not rises:
+            return None
+        label = f"{self.spec.label} '{self.name}'"
+        vector = pyroelectric_vector(self.domain.materials, len(self._axes), label, self.system.window_elements)
+        if vector is None:
+            return None
+        unmapped = None if self.infinite is None else self.infinite.layer | self.infinite.outside
+        polarisation = checked_polarisation(vector, sum(rises), label, unmapped)
+        if polarisation is None:
+            return None
+        self._pyroelectric_polarisation = polarisation
+        return self.system.gradient_load(polarisation)
 
     # --- potential API (the definition callbacks) -----------------------------
     @property
@@ -869,12 +921,12 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
                 + np.asarray(to_host(self.fields['source']), dtype=np.float64))
 
     def _publish_fields(self, integrals, gradient):
-        """V at the centroids, E = -grad V and flux = c E (element means), q_joule = the element dissipation density
-        (its integral = the stiffness energy, so V I balances exactly; + the current shells' loss in the elements beside
-        them: shells.DCShellMixin._shell_heat, and the contact layers' film loss half in each element beside a film
-        facet: _film_heat). With a motional drive (MHD): J = sigma (E + u x B), q_joule = |J|^2 /
-        sigma (triangles: + J_z^2 / sigma_zz), then the drive's force J x B and checks (mhd.MotionalCurrentsFEM3D /
-        _FEM2D.publish)."""
+        """V at the centroids, E = -grad V and flux = c E (+ P = p dT, pyroelectric; element means), q_joule = the
+        element dissipation density (its integral = the stiffness energy, so V I balances exactly; + the current shells'
+        loss in the elements beside them: shells.DCShellMixin._shell_heat, and the contact layers' film loss half in
+        each element beside a film facet: _film_heat). With a motional drive (MHD): J = sigma (E + u x B), q_joule =
+        |J|^2 / sigma (triangles: + J_z^2 / sigma_zz), then the drive's force J x B and checks
+        (mhd.MotionalCurrentsFEM3D / _FEM2D.publish)."""
         xp = self.xp
         fields = self.fields
         electric = -gradient
@@ -885,6 +937,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
         motional = None if self.motional is None else self.motional.flux   # J = sigma (E + u x B)
         if motional is not None:
             flux = flux + motional
+        if self._pyroelectric_polarisation is not None:   # D = eps0 eps E + p dT
+            flux = flux + self._pyroelectric_polarisation
         fields['V'][...] = xp.asarray(self.system.centroid_values(), dtype=DTYPE)
         for axis_index, axis in enumerate(self._axes):
             fields[f'E_{axis}'][...] = xp.asarray(electric[:, axis_index], dtype=DTYPE)

@@ -8,8 +8,10 @@ them."""
 # u_y,x), e the in-plane block [[e11, e12, e16], [e21, e22, e26]] [C/m^2] (T = c S - e^T E, D = e S + eps E, E = -grad
 # phi), eps = eps0 eps_dc (clamped). Stationarity: K_uu u + K_uphi phi = f (u rows) and K_phiu u - K_phiphi phi = -q (phi
 # rows = int grad N . D), so an electrode carries Q = -sum over its nodes of (A x)_phi [C/m] and a support the reaction
-# (A x)_u - f. Element integrals exact on a x b rectangles: int N_k,x N_l,x = s_kx s_lx (1 + delta_y) b / (6 a), int
-# N_k,y N_l,y = s_ky s_ly (1 + delta_x) a / (6 b), int N_k,x N_l,y = s_kx s_ly / 4 (as system.stiffness_stencil).
+# (A x)_u - f. Pyroelectric polarisation P = p^S dT (static solves): D = e S + eps E + P, so the phi rows gain the load
+# -int grad N . P and int grad N . D = A x - that load (the product solve_static returns). Element integrals exact on a
+# x b rectangles: int N_k,x N_l,x = s_kx s_lx (1 + delta_y) b / (6 a), int N_k,y N_l,y = s_ky s_ly (1 + delta_x) a / (6
+# b), int N_k,x N_l,y = s_kx s_ly / 4 (as system.stiffness_stencil).
 # Electrodes: 'voltage' holds phi on its nodes (the voltage in a static solve, 0 in a modal one: short circuit),
 # 'floating' ties them to one master phi carrying the net charge (static) or 0 (modal: open circuit). The column map G
 # (x = G x_r) does the tying and scales every phi by s = sqrt(max K_uu diagonal / max K_phiphi diagonal), so the reduced
@@ -121,6 +123,18 @@ def coupled_mass(density, dx_elements, dy_elements):
     return pattern.csr(stencil, scipy.sparse)
 
 
+def polarisation_load(polarisation_x, polarisation_y, dx_elements, dy_elements):
+    """(n_nodes,) float64 load of the 2D phi rows [C/m], -int grad N_k . P per m of depth, of a polarisation [C/m^2]
+    constant per window element (host (nx, ny) arrays)."""
+    half_x = 0.5 * np.asarray(dy_elements, dtype=np.float64)[None, :] * polarisation_x   # |int N_k,x| = b / 2
+    half_y = 0.5 * np.asarray(dx_elements, dtype=np.float64)[:, None] * polarisation_y   # |int N_k,y| = a / 2
+    n_x, n_y = half_x.shape
+    load = np.zeros((n_x + 1, n_y + 1))
+    for k_x, k_y in LOCAL_NODES:
+        load[k_x:k_x + n_x, k_y:k_y + n_y] -= _SLOPE_SIGN[k_x] * half_x + _SLOPE_SIGN[k_y] * half_y
+    return load.reshape(-1)
+
+
 def _electrode_map(electrodes, n_dofs, potential_dofs, scale, label, require_ground=True):
     """(G host CSR, held phi dofs, tied phi dofs, master dof per electrode (None for voltage ones; floating and
     resistive_load ones are tied)) over n_dofs coupled dofs, every potential dof scaled by s; ValueError for an empty
@@ -229,15 +243,19 @@ class PiezoSystem:
         return [(master, self.scale * float(electrode.charge))
                 for electrode, master in zip(self.electrodes, self.masters) if electrode.connection == 'floating']
 
-    def solve_static(self, load, held_values, counters):
+    def solve_static(self, load, held_values, counters, potential_load=None):
         """(x, A x) host float64 over every dof of the static problem: load and held displacements [m] over
-        displacement_dofs, voltage electrodes at their voltage, floating ones carrying their charge."""
+        displacement_dofs, voltage electrodes at their voltage, floating ones carrying their charge. potential_load:
+        the phi rows' load over potential_dofs (-int grad N . P of a polarisation P), taken out of the returned
+        product, whose phi rows then stay int grad N . D (electrode_values)."""
         if self.loads:
             raise ValueError(f"{self._label()}: electrode '{self.loads[0][0]}' has connection resistive_load, which "
                              'only the eigenfrequency and frequency_response studies solve (at DC the resistor grounds '
                              'it: use connection voltage, 0 V, for a static solve)')
         n_dofs = int(self.operator.shape[0])
         fixed, full_load = self._fixed_and_load(load, held_values)
+        if potential_load is not None:
+            full_load[self.potential_dofs] = potential_load
         rhs = self.column_map.T @ (full_load - self.operator @ fixed)
         for master, value in self._charge_terms():
             rhs[master] -= value
@@ -254,7 +272,10 @@ class PiezoSystem:
         reduced_solution[self._free_dofs] = self._factor.solve_host(rhs[self._free_dofs])
         solution = self.column_map @ reduced_solution + fixed
         counters['piezo_solves'] += 1
-        return solution, self.operator @ solution
+        product = self.operator @ solution
+        if potential_load is not None:
+            product[self.potential_dofs] -= potential_load
+        return solution, product
 
     def solve_harmonic(self, omega, mass, loss, load, held_values, counters, fields=True):
         """(x, A x) complex host over every dof of (A + j loss - omega^2 M) x = f at omega [rad/s] (frequency_response):

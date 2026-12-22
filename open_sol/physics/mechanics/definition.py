@@ -52,7 +52,8 @@ from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
-                                PIEZO_MATERIAL_PROPERTIES, PML_FACE_CONSEQUENCE, ROLLER_FEATURES,
+                                PIEZO_MATERIAL_PROPERTIES, PML_FACE_CONSEQUENCE, PYROELECTRIC_PROPERTIES,
+                                ROLLER_FEATURES,
                                 STIFFNESS_TENSOR_PROPERTIES, STRESS_STIFFENING_PARAM, SUPPORT_FEATURES,
                                 SYMMETRY_FEATURE, SYMMETRY_HELP,
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
@@ -62,6 +63,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
                                 model_mirror_issues, nonlinear_state_infos, outer_faces, piezo_material_issues,
+                                pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, solid_linear_solver, solid_study, stiffness_follows_state,
                                 support_holders, support_result, symmetry_issues, thermoelastic_damping_feature,
@@ -89,7 +91,8 @@ from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG
                      PRESSURE_FIELDS)
 from .generalized_plane_strain import BENDING_CHOICES, BENDING_TERMS
 from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL_LOSS_SCHEMA, OPTIONAL_PIEZO_SCHEMA,
-                        OPTIONAL_PRESTRESS_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA, OPTIONAL_TED_SCHEMA,
+                        OPTIONAL_PRESTRESS_SCHEMA, OPTIONAL_PYROELECTRIC_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA,
+                        OPTIONAL_TED_SCHEMA,
                         OPTIONAL_VISCOELASTIC_SCHEMA, PIEZO_ARRAYS, PIEZO_DEFAULTS, PRESTRESS_ARRAYS,
                         SHEAR_PHOTOELASTIC_SCHEMA, SOLVER_PRECISIONS, STIFFNESS_TENSOR_ARRAYS)
 from .piezo import ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS
@@ -213,8 +216,10 @@ _PIEZOELECTRIC_PARAM = Param(
          '(antiresonances f_a); k_eff^2 = (f_a^2 - f_r^2) / f_a^2 from two runs. frequency_response: electrode values '
          'as amplitudes (losses mechanical_loss_factor, dielectric_loss_tangent), the admittance feature fits Y(f). '
          'Outputs electric_potential, electric_field_x / _y; stress includes -e^T E (stress_zz with piezo_e13 / _e23). '
-         "A {'model': 'crystal'} entry sets c_ij, piezo_e*, eps_dc*. Not with axial_wavenumber or the optomechanics "
-         '/ quantum_noise studies.',
+         "A {'model': 'crystal'} entry sets c_ij, piezo_e*, eps_dc*. Pyroelectric effect (static solves): with the "
+         'material pyroelectric_x / _y the solved D is e S + eps E + p dT, dT the temperature change of the thermal '
+         'expansion; p is the constant-strain coefficient, the secondary effect (expansion through e) is solved, not '
+         'entered. Not with axial_wavenumber or the optomechanics / quantum_noise studies.',
     tip='Turns on the piezoelectric effect: the electric potential is solved together with the deformation, and '
         'electrodes apply voltages or measure charges.\n\nNeeds at least one Electrode with a fixed voltage (the '
         'ground). In an eigenfrequency study, fixed-voltage electrodes are shorted and floating ones open.')
@@ -785,12 +790,12 @@ def _piezo_issues(vctx, physics_spec, settings_values, path):
     voltage electrode; warnings for no material with piezo_e* and per piezo material without youngs_modulus."""
     electrodes = [feature for feature in physics_spec.features
                   if feature.enabled and feature.type in _ELECTRODE_FEATURES]
+    issues = pyroelectric_solid_issues(vctx, physics_spec, path, bool(settings_values.get('piezoelectric')))
     if not settings_values.get('piezoelectric'):
         if electrodes:
-            return [Issue('warning', path, f"electrode feature(s) {', '.join(feature.name for feature in electrodes)} "
-                                           'are ignored: the piezoelectric setting is off')]
-        return []
-    issues = []
+            issues.append(Issue('warning', path, f"electrode feature(s) {', '.join(item.name for item in electrodes)} "
+                                                 'are ignored: the piezoelectric setting is off'))
+        return issues
     if vctx.study_type in OPTOMECHANICAL_STUDIES:
         issues.append(Issue('error', path, f'piezoelectric: the {vctx.study_type} study is not modelled for a '
                                            'piezoelectric solid (its modes carry the potential); turn piezoelectric '
@@ -2665,10 +2670,11 @@ SOLID_MECHANICS = PhysicsType(
     features=_FEATURES,
     material_properties=(MATERIAL_PROPERTIES + (DENSITY_PARAM, PHOTOELASTIC_P44_PARAM) + PIEZO_MATERIAL_PROPERTIES
                          + STIFFNESS_TENSOR_PROPERTIES + LOSS_PROPERTIES + VISCOELASTIC_PROPERTIES
-                         + INITIAL_STRESS_PROPERTIES + TED_MATERIAL_PROPERTIES),
+                         + INITIAL_STRESS_PROPERTIES + TED_MATERIAL_PROPERTIES + PYROELECTRIC_PROPERTIES),
     material_schema={**MECHANICAL_SCHEMA, **DENSITY_SCHEMA, **SHEAR_PHOTOELASTIC_SCHEMA},
     optional_material_schema={**OPTIONAL_PIEZO_SCHEMA, **OPTIONAL_STIFFNESS_SCHEMA, **OPTIONAL_LOSS_SCHEMA,
-                              **OPTIONAL_VISCOELASTIC_SCHEMA, **OPTIONAL_PRESTRESS_SCHEMA, **OPTIONAL_TED_SCHEMA},
+                              **OPTIONAL_VISCOELASTIC_SCHEMA, **OPTIONAL_PRESTRESS_SCHEMA, **OPTIONAL_TED_SCHEMA,
+                              **OPTIONAL_PYROELECTRIC_SCHEMA},
     state_fields=_STATE_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,

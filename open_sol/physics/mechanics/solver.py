@@ -26,12 +26,13 @@ from .guided_modes import (GUIDED_COMPONENTS, check_antiplane_supports, guided_f
 from .brillouin_drive import BrillouinDrive, CellDriveInputs
 from .frequency_response import FrequencyPoint, HarmonicSystem
 from .materials import (DENSITY_SCHEMA, ELECTROMECHANICAL_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PERMITTIVITY_ARRAYS,
-                        PIEZO_ARRAYS, PIEZO_DEFAULTS, PIEZO_OUT_OF_PLANE_ARRAYS, SHEAR_PHOTOELASTIC_SCHEMA,
+                        PIEZO_ARRAYS, PIEZO_DEFAULTS, PIEZO_OUT_OF_PLANE_ARRAYS, PYROELECTRIC_ARRAYS,
+                        SHEAR_PHOTOELASTIC_SCHEMA,
                         STIFFNESS_TENSOR_ARRAYS, VISCOELASTIC_PROPERTY_NAMES)
 from .bloch2d import tensor_bloch_cell
 from .modal import ModalPencil, MultiShiftModes
 from .piezo import (DISPLACEMENT_COMPONENTS, ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS, Electrode, PiezoSystem,
-                    coupled_mass, coupled_operator, interleaved_layout, node_potential_dofs)
+                    coupled_mass, coupled_operator, interleaved_layout, node_potential_dofs, polarisation_load)
 from .renderer import SolidRenderer
 from .solver_common import SolidMechanicsBase
 from .stiffness import (check_plane_stiffness, element_stiffness, elastic_stress, operator_coefficients,
@@ -300,6 +301,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         super().materials_changed(names)
         if self.piezoelectric and ELECTROMECHANICAL_ARRAYS & set(names):
             self.system.operator_dirty = True
+            self._loads_dirty = True
+        if self.piezoelectric and set(PYROELECTRIC_ARRAYS) & set(names):
             self._loads_dirty = True
         if {*LOSS_ARRAYS, *DENSITY_SCHEMA} & set(names):
             self._drop_harmonic_operators()
@@ -1150,7 +1153,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         piezo_system = self._piezo_system
         solution, product = piezo_system.solve_static(to_host(system.load_full).astype(np.float64),
                                                       to_host(system.held_values).astype(np.float64),
-                                                      self._piezo_counters)
+                                                      self._piezo_counters, self._pyroelectric_load())
         nodes = solution.reshape(*system.node_shape, PIEZO_COMPONENTS)
         xp.copyto(system.unknown, xp.asarray(nodes[..., :DISPLACEMENT_COMPONENTS].reshape(-1), dtype=system.dtype))
         self._potential_nodes = xp.array(nodes[..., DISPLACEMENT_COMPONENTS], dtype=system.dtype)
@@ -1159,6 +1162,24 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
                                 - load)
         self._electrode_values = piezo_system.electrode_values(solution, product)
         system.direct_solves += 1
+
+    def _pyroelectric_load(self):
+        """piezo.polarisation_load of P = p^S dT (in-plane) on every window element, None without a pyroelectric array
+        or where P is 0; ValueError on non-finite values."""
+        system = self.system
+        materials = self.domain.materials
+        names = [name for name in PYROELECTRIC_ARRAYS[:DISPLACEMENT_COMPONENTS] if name in materials.property_names()]
+        if not names:
+            return None
+        rise = to_host(self._temperature_change()).astype(np.float64)
+        polarisation = {name: to_host(getattr(materials, name)[system.window]).astype(np.float64) * rise
+                        for name in names}
+        if not all(np.isfinite(values).all() for values in polarisation.values()):
+            raise ValueError(f'{system.label()}: the pyroelectric polarisation p dT is not finite')
+        if not any(values.any() for values in polarisation.values()):
+            return None
+        return polarisation_load(*(polarisation.get(name, np.zeros(rise.shape)) for name in PYROELECTRIC_ARRAYS[:2]),
+                                 to_host(system.dx_window), to_host(system.dy_window))
 
     def _solve_generalized(self):
         """Generalized plane strain eps_zz = e0 + e1 x + e2 y (the free terms of the bending setting) by superposition

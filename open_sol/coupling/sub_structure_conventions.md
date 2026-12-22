@@ -179,6 +179,15 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   Self-test `selftests_thermoelectric.py` (tetrahedra: open-circuit EMF and driven Peltier / cooling totals of a
   couple, exact on P1 with held junctions on mesh planes); triangles by the examples
   `multiphysics/analytic_thermocouple_emf` and `analytic_peltier_cooler(_transient)`; tensor meshes are refused.
+- Pyroelectric (`definitions_pyroelectric.py`; rules in `physics/potential/pyroelectric.py`): heat -> electrostatics /
+  electric_currents_transient 'temperature_rise', one value per element, same element mesh, initial transfer (heat's
+  start state is the screened state of the transient). It hands over host float64 `system.centroid_values()`, not
+  `temperature_rise()` (float32 T - T0). Self-tests `selftests_pyroelectric.py` (also the piezoelectric solids).
+- Electrostriction (`definitions_electrostriction.py`; law and stress convention in
+  `physics/potential/electrostriction.py`): a material writer of the solid's initial_stress_* like magnetostriction,
+  with array transfer values (relaxable). Every writer of initial_stress_* keeps the base values it read first, so two
+  on the same elements lose one contribution: a new one goes into `_INITIAL_STRESS_WRITERS` there. Real static or
+  time-stepped fields only; no ac source.
 - Piezoresistive (`definitions_piezoresistive.py`; law, transform and conductivity in
   `physics/potential/piezoresistive.py`): solid_currents_piezoresistive (solid_mechanics / _3d -> electric_currents
   'resistivity_change', one float32 (6, n_elements) Voigt slot: same-mesh, element meshes only, like the

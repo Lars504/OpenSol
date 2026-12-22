@@ -44,7 +44,8 @@ from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES_3D,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
-                                PIEZO_MATERIAL_PROPERTIES_3D, PML_FACE_CONSEQUENCE, ROLLER_FEATURES,
+                                PIEZO_MATERIAL_PROPERTIES_3D, PML_FACE_CONSEQUENCE,
+                                PYROELECTRIC_PROPERTIES, ROLLER_FEATURES,
                                 STIFFNESS_TENSOR_PROPERTIES_3D, STRESS_STIFFENING_PARAM,
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
                                 VISCOELASTIC_PROPERTIES, apply_body_force, apply_temperature_change, background_context,
@@ -53,6 +54,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 frequency_probe_feature, material_issues, materials_setting, mixed_formulation,
                                 modal_kept_count, modal_resonance_count, modal_study_issues, model_mirror_issues,
                                 nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
+                                pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, solid_linear_solver, solid_study, stiffness_follows_state,
                                 support_holders,
@@ -76,9 +78,10 @@ from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_visc
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D)
 from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL_LOSS_SCHEMA, OPTIONAL_PIEZO_SCHEMA_3D,
-                        OPTIONAL_PRESTRESS_SCHEMA_3D, OPTIONAL_STIFFNESS_SCHEMA_3D, OPTIONAL_TED_SCHEMA,
+                        OPTIONAL_PRESTRESS_SCHEMA_3D, OPTIONAL_PYROELECTRIC_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA_3D,
+                        OPTIONAL_TED_SCHEMA,
                         OPTIONAL_SHEAR_PHOTOELASTIC_SCHEMA, OPTIONAL_VISCOELASTIC_SCHEMA, PIEZO_DEFAULTS_3D,
-                        PIEZO_TENSOR_ARRAYS_3D, SOLVER_PRECISIONS, STIFFNESS_TENSOR_ARRAYS_3D)
+                        PIEZO_TENSOR_ARRAYS_3D, PYROELECTRIC_ARRAYS, SOLVER_PRECISIONS, STIFFNESS_TENSOR_ARRAYS_3D)
 from .modal import EXTRA_EIGENVALUES, LANCZOS_TOLERANCE_PER_CG, modal_table_result
 from .multigrid3d import (CHEBYSHEV_DEGREE, POWER_ITERATIONS, block_cycle_bytes, coarsest_host_bytes,
                           hierarchy_bytes,
@@ -181,7 +184,10 @@ _PIEZOELECTRIC_PARAM = Param(
          'f_a), k_eff^2 = (f_a^2 - f_r^2) / f_a^2 from two runs; each mode shows its potential and E / D; '
          'resistive_load damps the modes (kappa_e = 2 Im omega). frequency_response: eps (1 - j '
          'dielectric_loss_tangent), electrode values as phase-0 amplitudes, admittance Y = j omega Q / V in S. A '
-         "{'model': 'crystal', 'plane': 'full'} entry sets c_IJ, piezo_e*, eps_dc*.",
+         "{'model': 'crystal', 'plane': 'full'} entry sets c_IJ, piezo_e*, eps_dc*. Pyroelectric effect (static "
+         'solves): with the material pyroelectric_x / _y / _z the solved D is e S + eps E + p dT, dT the temperature '
+         'change of the thermal expansion; p is the constant-strain coefficient, the secondary effect (expansion '
+         'through e) is solved, not entered.',
     tip='Turns on the piezoelectric effect: the electric potential is solved together with the deformation, and '
         'electrodes apply voltages or measure charges. Tetrahedron meshes only.\n\nNeeds at least one Electrode with a '
         'fixed voltage (the ground). In an eigenfrequency study fixed-voltage electrodes are shorted and floating ones '
@@ -560,21 +566,21 @@ def _anisotropic_materials(vctx):
 
 def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
     """Electrodes without piezoelectric (warning); with it: errors on a rectangular-cell mesh, in the optomechanics
-    study and without a voltage
-    electrode (unless a periodic axis has bloch_k != 0: no constant potential then); warnings for no material with
-    piezo_e* and per piezo material without youngs_modulus / c11."""
+    study and without a voltage electrode (unless a periodic axis has bloch_k != 0: no constant potential then);
+    warnings for no material with piezo_e*, per piezo material without youngs_modulus / c11 and for unused pyroelectric
+    coefficients."""
     electrodes = [feature for feature in physics_spec.features
                   if feature.enabled and feature.type in _ELECTRODE_FEATURES]
+    issues = pyroelectric_solid_issues(vctx, physics_spec, path, bool(settings_values.get('piezoelectric')))
     if not settings_values.get('piezoelectric'):
         if electrodes:
-            return [Issue('warning', path, f"electrode feature(s) {', '.join(feature.name for feature in electrodes)} "
-                                           'are ignored: the piezoelectric setting is off')]
-        return []
+            issues.append(Issue('warning', path, f"electrode feature(s) {', '.join(item.name for item in electrodes)} "
+                                                 'are ignored: the piezoelectric setting is off'))
+        return issues
     if not tetrahedra:
         return [Issue('error', path, "piezoelectric needs a tetrahedron mesh (MeshSpec kind 'tetrahedra'): the "
                                      "rectangular-cell mesh's iterative solver cannot solve the indefinite coupled "
                                      'operator')]
-    issues = []
     if vctx.study_type in OPTOMECHANICAL_STUDIES:
         issues.append(Issue('error', path, f'piezoelectric: the {vctx.study_type} study is not modelled for a '
                                            'piezoelectric solid (its modes carry the potential); turn piezoelectric '
@@ -1770,6 +1776,10 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
              * (2 * INT32_BYTES + FLOAT64_BYTES)),
             (f'electric nodal outputs ({_TET_ELECTRIC_NODAL_OUTPUTS} x float64) and their element point values',
              _TET_ELECTRIC_NODAL_OUTPUTS * FLOAT64_BYTES * (scalar_dofs + local * elements))]
+        pyroelectric = sum(1 for name in PYROELECTRIC_ARRAYS if context.material_sets(name))
+        if pyroelectric:
+            piezo_items.append(('pyroelectric polarisation p dT (kept) and its load temporaries',
+                                (3 + pyroelectric + 3 * local) * FLOAT64_BYTES * elements))
         host_items.extend(piezo_items)
         parts['assembled'] += piezo_items[:2]
         parts['outputs'] += piezo_items[2:]
@@ -2574,11 +2584,11 @@ SOLID_MECHANICS_3D = PhysicsType(
     features=_FEATURES,
     material_properties=(MATERIAL_PROPERTIES + (DENSITY_PARAM, PHOTOELASTIC_P44_PARAM) + STIFFNESS_TENSOR_PROPERTIES_3D
                          + PIEZO_MATERIAL_PROPERTIES_3D + LOSS_PROPERTIES + VISCOELASTIC_PROPERTIES
-                         + INITIAL_STRESS_PROPERTIES_3D + TED_MATERIAL_PROPERTIES),
+                         + INITIAL_STRESS_PROPERTIES_3D + TED_MATERIAL_PROPERTIES + PYROELECTRIC_PROPERTIES),
     material_schema={**MECHANICAL_SCHEMA, **DENSITY_SCHEMA},
     optional_material_schema={**OPTIONAL_STIFFNESS_SCHEMA_3D, **OPTIONAL_PIEZO_SCHEMA_3D, **OPTIONAL_LOSS_SCHEMA,
                               **OPTIONAL_VISCOELASTIC_SCHEMA, **OPTIONAL_PRESTRESS_SCHEMA_3D, **OPTIONAL_TED_SCHEMA,
-                              **OPTIONAL_SHEAR_PHOTOELASTIC_SCHEMA},
+                              **OPTIONAL_SHEAR_PHOTOELASTIC_SCHEMA, **OPTIONAL_PYROELECTRIC_SCHEMA},
     state_fields=_STATE_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,

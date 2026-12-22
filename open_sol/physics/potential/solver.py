@@ -24,6 +24,7 @@ from .electrolyte import (ELECTROLYTE_MODELS, MAX_BOLTZMANN_EXPONENT, boltzmann_
 from .fields import PotentialFields2D
 from .mhd import MOTIONAL_DRIVE_SLOT, MotionalCurrents
 from .piezoresistive import PIEZORESISTIVE_ARRAYS
+from .pyroelectric import PYROELECTRIC_ARRAYS
 from .renderer import CurrentsRenderer, ElectrostaticsRenderer
 from .terminal_network import UnitSolve, mirror_drawn
 
@@ -87,6 +88,7 @@ POTENTIAL_PROPERTY_ARRAYS = {
     **{name: (name,) for name in POCKELS_TENSOR_ARRAYS},
     SEEBECK_ARRAY: (SEEBECK_ARRAY,),
     **{name: (name,) for name in PIEZORESISTIVE_ARRAYS},   # read by solid_currents_piezoresistive (piezoresistive.py)
+    **{name: (name,) for name in PYROELECTRIC_ARRAYS},   # P = p dT on element meshes (pyroelectric.py)
 }
 
 # Scalar output (E5) prefix per kind: <prefix><feature> = held_flux of a voltage / terminal region [A/m | C/m].
