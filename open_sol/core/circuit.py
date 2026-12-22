@@ -210,6 +210,7 @@ class FieldCircuit:
         self.last_kind = ''          # 'stationary' | 'harmonic' | 'transient'
         self._solution = None        # Solution / HarmonicResult of the last solve
         self._last_values = None     # its {element: (voltage, current)} (lazy)
+        self.period_means = None     # set_periodic_samples' period means (result_table)
         self._steps = 0              # committed steps since reset
         self._step_iterations = 0    # circuit Newton iterations of the pending step's solves
         self._step_solves = 0        # coupled solves of the pending step
@@ -455,7 +456,8 @@ class FieldCircuit:
                 'operating_start': self.operating_start,
                 'port_points': list(self._port_points), 'port_rate': self._port_rate, 'last_kind': self.last_kind,
                 'solution': self._solution,
-                'last_values': self._last_values if self.last_kind == 'periodic' else None}
+                'last_values': self._last_values if self.last_kind == 'periodic' else None,
+                'period_means': self.period_means}
 
     def restore(self, snapshot) -> None:
         """Back to a snapshot() of this circuit (no pending step; the response cache and counters stay)."""
@@ -469,6 +471,7 @@ class FieldCircuit:
         self.last_kind = snapshot['last_kind']
         self._solution = snapshot['solution']
         self._last_values = snapshot.get('last_values')   # kept for a periodic state (its solution is no one solve)
+        self.period_means = snapshot.get('period_means')
         self._step_iterations = self._step_solves = 0
 
     # --- events, breakpoints, local error -----------------------------------------
@@ -576,6 +579,27 @@ class FieldCircuit:
         self._solution = tuple(results)
         self._last_values = {element.name: (complex(voltages[-1, k]), complex(currents[-1, k]))
                              for k, element in enumerate(elements)}
+        self.period_means = None
+
+    def set_periodic_samples(self, times, voltages, currents, node_voltages, means) -> None:
+        """Publish a periodic steady state solved in time outside the circuit's own analyses (a netlist with devices or
+        switches: physics.magnetic.periodic_circuit): element voltages [V] and currents [A] [m, n_elements]
+        (netlist.elements order) and node voltages [m, n_nodes] at increasing times [m] from 0 to the period (both ends,
+        any spacing), into history / series() / result_table() as set_periodic does, and `means` {name: value} of period
+        means [W] that result_table() adds as they are (lists follow its rows). Replaces the history."""
+        times = np.asarray(times, dtype=np.float64)
+        elements = self.netlist.elements
+        shape = (times.size, len(elements))
+        if times.size < 2 or times[0] != 0.0 or np.any(np.diff(times) <= 0.0) or voltages.shape != shape \
+                or currents.shape != shape or node_voltages.shape != (times.size, len(self.netlist.nodes)):
+            raise ValueError(f'{self.label}: set_periodic_samples needs increasing times from 0 and matching samples')
+        self.history = [CircuitRecord(float(time), currents[i].copy(), node_voltages[i].copy(), 0, 0)
+                        for i, time in enumerate(times)]
+        self.last_kind = 'periodic'
+        self._solution = ()
+        self._last_values = {element.name: (complex(voltages[-1, k]), complex(currents[-1, k]))
+                             for k, element in enumerate(elements)}
+        self.period_means = dict(means)
 
     # --- results ------------------------------------------------------------------
     @property
@@ -592,7 +616,8 @@ class FieldCircuit:
         """'table' result of the last solve: one row per element [element, kind, voltage re / im, current re / im]
         (transient: real values, plus the committed steps' 'times', per element 'current_<name>', per node
         'voltage_<node>', 'newton_iterations' and 'coupled_solves' series; periodic (set_periodic): the values at the
-        period's end and the 'times', current_ and voltage_ series of one period)."""
+        period's end and the 'times', current_ and voltage_ series of one period, after set_periodic_samples also its
+        period means)."""
         last = self.last
         if last is None:
             raise RuntimeError(f'{self.label}: no circuit solve yet')
@@ -612,6 +637,8 @@ class FieldCircuit:
             if self.last_kind == 'transient':
                 result['newton_iterations'] = [record.newton_iterations for record in history]
                 result['coupled_solves'] = [record.solves for record in history]
+        if self.last_kind == 'periodic' and self.period_means is not None:
+            result.update(self.period_means)
         return result
 
     def series(self, quantity) -> tuple:

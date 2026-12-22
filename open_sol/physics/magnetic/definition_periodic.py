@@ -1,12 +1,12 @@
 """Model-layer rules of magnetic_fields_transient under the periodic_steady_state study (harmonic balance,
 periodic_fem.py): the refused features and the external circuit's netlist checks (validate) and the memory items of
-the per-order factors, Krylov basis, time samples, circuit Schur complements, surface blocks and nonlinear magnets'
-cycles (memory estimate).
-Imported by definition_transient.py; no solver imports (harmonic_balance, periodic_band and the netlist parser are plain
-numpy)."""
+the per-order factors, Krylov basis, time samples, circuit Schur complements or (diodes, switches, transistors) the
+circuit's period, surface blocks and nonlinear magnets' cycles (memory estimate).
+Imported by definition_transient.py; no solver imports (harmonic_balance, periodic_band, periodic_circuit and the
+netlist parser are plain numpy)."""
 import math
 
-from ...core.circuit_netlist import ELEMENT_KINDS, parse_netlist
+from ...core.circuit_netlist import parse_netlist
 from ...core.model_check import reported_elsewhere
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
 from ...model.definition_helpers import plain_number, selected_material_data
@@ -14,6 +14,7 @@ from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue, feature_path
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
 from .harmonic_balance import base_frequency, source_fundamental
 from .periodic_band import WOODBURY_COLUMNS, WOODBURY_LIMIT
+from .periodic_circuit import INTERVALS_PER_SAMPLE
 from .superconductor import SUPERCONDUCTOR_FEATURE
 
 _GMRES_VECTORS = 32       # harmonic_balance.GMRES_RESTART + 2 real vectors of the packed unknowns
@@ -22,6 +23,10 @@ _TANGENT_VALUES = 3       # float64 per saturating rule point and sample: the sy
 _HARMONIC_VECTORS = 12    # complex (orders, dofs) arrays: state, trial, residual, F, rates, loads, held, Jacobian terms
 _SURFACE_COPIES = 3       # complex per surface block entry and order: the blocks, the CSR S_k, its product's scatter
 _CIRCUIT_MATRICES = 2     # complex (n_c, n_c) per order: G + j omega_k C and the Schur complement's inverse
+_INTERVAL_MATRICES = 4    # float64 (2 n, 2 n) per interval of a circuit with devices: stage matrices (linear part, the
+                          # present one and its LAPACK copy), the devices' Jacobians at its two stages
+_INTERVAL_COLUMNS = 3     # (2 n, p (2 H + 1)) copies per interval of d currents / d emf (PeriodicCircuit.tangent)
+_INTERVAL_HARMONICS = 13  # values per interval and packed order: synthesis, projection and its Gauss points
 _SPECTRUM_COPIES = 6      # complex (2 H + 1, N, columns) arrays of PeriodicBand.cross: two-sided spectra, shifted forces
 _DISPERSIVE_COPIES = 3    # complex 3 x 3 per laminated / litz element and order: block D_k, CSR D_k, CSR D_k - D_0
 _MAGNET_HARMONICS = 8     # complex per nonlinear-magnet point and order: phasors and recoil tangent of two iterates,
@@ -37,11 +42,12 @@ def is_periodic_study(spec) -> bool:
 def periodic_issues(vctx, physics_spec, enabled) -> list:
     """Errors of features the harmonic balance refuses: a dynamic or a linear moving band, an expression waveform,
     Jiles-Atherton hysteresis (a material setting ja_ms), a superconductor feature; of an external circuit
-    (circuit_issues): nonlinear elements and sources without a periodic steady state. Periodic / sector conditions,
+    (circuit_issues): sources or switch gates without a periodic steady state. Periodic / sector conditions,
     thin layers, gaps and impedance boundaries, laminated cores and litz windings (exact per harmonic; their material
-    checks: definition_transient_homogenization), nonlinear magnets (magnet_coercivity: on their recoil lines), linear
-    external circuits and a moving band at a prescribed speed are solved (its speed's commensurability with the drives
-    is checked at the solve: periodic_band)."""
+    checks: definition_transient_homogenization), nonlinear magnets (magnet_coercivity: on their recoil lines), external
+    circuits (linear per harmonic, with diodes, switches or transistors in time: periodic_circuit) and a moving band at
+    a prescribed speed are solved (its speed's commensurability with the drives is checked at the solve:
+    periodic_band)."""
     issues = []
     for feature in enabled:
         path = feature_path(physics_spec, feature)
@@ -73,37 +79,37 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
 
 
 def circuit_issues(vctx, path, feature) -> list:
-    """Errors of an external circuit in the periodic steady state (its parse errors are its own validate's): D / S /
-    M / Q elements (the harmonic balance closes linear netlists only), sources without a periodic steady state (PWL,
-    damped SIN, PULSE with ncycles, PWM whose modulation never repeats: harmonic_balance.source_fundamental) and,
-    with the study's period set, source frequencies that are no whole multiple of 1 / period."""
+    """Errors of an external circuit in the periodic steady state (its parse errors are its own validate's): sources and
+    the waveforms of time-controlled switches without a periodic steady state (PWL, damped SIN, PULSE with ncycles, PWM
+    whose modulation never repeats: harmonic_balance.source_fundamental) or, with the study's period set, whose
+    frequency is no whole multiple of 1 / period; harmonics 'odd' beside D / S / M / Q elements. Tones of the other
+    drives are checked with them at the solve."""
     params = feature.params if isinstance(feature.params, dict) else {}
     try:
         netlist = parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'", reported_elsewhere())
     except (ValueError, TypeError):
         return []
     issues = []
-    nonlinear = netlist.nonlinear_elements
-    if nonlinear:
-        names = ', '.join(f'{element.name} ({ELEMENT_KINDS[element.kind]})' for element in nonlinear)
-        issues.append(Issue('error', path, f'{names}: the periodic steady-state study (harmonic balance) closes linear '
-                                           'netlists only (R L C K V I E F G H X; a diode, switch or transistor '
-                                           'would need its own frequency-time transform): run a time-dependent '
-                                           'study'))
+    settings = getattr(vctx.spec.study, 'settings', None) or {}
+    if netlist.nonlinear_elements and settings.get('harmonics') == 'odd':
+        names = ', '.join(element.name for element in netlist.nonlinear_elements)
+        issues.append(Issue('error', path, f"{names}: harmonics 'odd' beside diodes, switches or transistors: they "
+                                           'break the half-wave symmetry (dc and even orders of the current); set the '
+                                           "study's harmonics 'auto' or 'all'"))
     frequencies = []
     for element in netlist.elements:
-        if element.kind not in 'VI' or element.source is None:
+        if element.kind not in 'VIS' or element.source is None:
             continue
         try:
             frequencies.append(source_fundamental(element.source, element.name))
         except ValueError as exc:
             issues.append(Issue('error', path, str(exc)))
-    period = plain_number(((getattr(vctx.spec.study, 'settings', None) or {}).get('period', 0.0)), vctx.parameters)
+    period = plain_number(settings.get('period', 0.0), vctx.parameters)
     if period and period > 0.0 and any(frequency > 0.0 for frequency in frequencies):
         try:
             base_frequency(frequencies, period)
         except ValueError as exc:
-            issues.append(Issue('error', path, f'circuit sources: {exc}'))
+            issues.append(Issue('error', path, f'circuit sources and switch gates: {exc}'))
     return issues
 
 
@@ -124,18 +130,25 @@ def periodic_time_points(spec, parameters, orders) -> int:
     return points
 
 
-def periodic_circuit_size(context) -> int:
-    """MNA unknowns (nodes + branch currents) of the enabled external circuit's netlist (0 without one or when it does
-    not parse)."""
+def _periodic_netlist(context):
+    """The enabled external circuit's parsed netlist, None without one or when it does not parse."""
     for feature in context.physics_spec.features:
         if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE:
             params = feature.params if isinstance(feature.params, dict) else {}
             try:
-                return int(parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'",
-                                         reported_elsewhere()).n_unknowns)
+                return parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'", reported_elsewhere())
             except (ValueError, TypeError):
-                return 0
-    return 0
+                return None
+    return None
+
+
+def periodic_circuit_size(context) -> int:
+    """MNA unknowns (nodes, + one per diode with RS > 0, + branch currents) of the enabled external circuit (0 without
+    one)."""
+    netlist = _periodic_netlist(context)
+    if netlist is None:
+        return 0
+    return int(netlist.n_unknowns) + sum(element.kind == 'D' and element.model.RS > 0.0 for element in netlist.elements)
 
 
 def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=0, circuit_size=0,
@@ -143,8 +156,10 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
     """Host items of the harmonic balance: one factor per kept order (factor_items: the items of one complex
     factor), the GMRES basis over the packed real unknowns (field + circuit), the time samples of one residual and
     Jacobian, the saturating tangents per sample, the harmonic vectors; with an external circuit (ports: its coils,
-    circuit_size: its MNA unknowns) the port responses F_k^-1 C per order and its dense per-order matrices; with
-    surface terms (surface_entries: their edge-block entries) the per-order blocks and matrices (uncalibrated); with a
+    circuit_size: its MNA unknowns) the port responses F_k^-1 C per order and its dense per-order matrices, or with
+    diodes, switches or transistors the stage matrices, device Jacobians and sensitivities of its period's intervals
+    (periodic_circuit; events add a few intervals, not counted); with surface
+    terms (surface_entries: their edge-block entries) the per-order blocks and matrices (uncalibrated); with a
     moving band (band: (circle dofs, amplitude_count, harmonics, largest order shift, band elements)) its dense block in
     every order's factor, the Woodbury preconditioner (periodic_band: G per order, the dense I + C G up to
     WOODBURY_LIMIT, a column batch's shifted spectra) and its samples (amplitudes, the band-element fields); with
@@ -153,7 +168,9 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
     points) their tangents per sample and their cycle's harmonics and samples (periodic_fem._MagnetCycle)."""
     orders = periodic_orders(context.spec, context.parameters)
     samples = periodic_time_points(context.spec, context.parameters, orders)
-    size = dofs + circuit_size
+    netlist = _periodic_netlist(context)
+    with_devices = netlist is not None and bool(netlist.nonlinear_elements)
+    size = dofs + (ports if with_devices else circuit_size)
     packed = 2 * orders * size
     items = tuple((f'{label} x {orders} harmonic orders', int(orders * value)) for label, value in factor_items)
     items += (
@@ -163,7 +180,13 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
          int(2 * _TANGENT_VALUES * FLOAT64_BYTES * samples * saturating_points)),
         ('harmonic-balance harmonic vectors (host complex128)', int(_HARMONIC_VECTORS * COMPLEX128_BYTES * orders
                                                                     * size)))
-    if circuit_size:
+    if circuit_size and with_devices:
+        columns = 2 * orders * ports
+        items += (('harmonic-balance circuit period: stage matrices, sensitivities and port responses (host)',
+                   int(COMPLEX128_BYTES * orders * ports * dofs + FLOAT64_BYTES * INTERVALS_PER_SAMPLE * samples * (
+                       _INTERVAL_MATRICES * 4 * circuit_size ** 2 + 4 * circuit_size * (1 + circuit_size + 2 * ports)
+                       + _INTERVAL_COLUMNS * 2 * circuit_size * columns + _INTERVAL_HARMONICS * 2 * orders))),)
+    elif circuit_size:
         items += (('harmonic-balance circuit port responses and Schur complements (host complex128)',
                    int(COMPLEX128_BYTES * orders * (ports * dofs + _CIRCUIT_MATRICES * circuit_size ** 2))),)
     if surface_entries:

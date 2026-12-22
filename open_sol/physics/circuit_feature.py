@@ -277,8 +277,9 @@ def circuit_probe_feature(grids) -> FeatureType:
                      "no sample. Derived values read it with source '<physics>.<this feature>' and expression "
                      "'values' ('at' a time, 'mean' / 'max' / 'min' / 'integral' over a window: 'integral' / window "
                      'length is the time mean on uneven steps); analytic curves overlay it with variable t. In a '
-                     'periodic_steady_state study: one period synthesised from the harmonic solution at its '
-                     'frequency-time samples, t = 0 .. T (both ends).'),
+                     'periodic_steady_state study: one period, t = 0 .. T (both ends): synthesised from the harmonic '
+                     'solution at its frequency-time samples, with D / S / M / Q elements the circuit solution in '
+                     'time at its own (uneven) times.'),
         apply=_apply_circuit_probe, result=_circuit_probe_result, validate=_validate_circuit_probe,
         grids=tuple(grids))
 
@@ -338,9 +339,11 @@ def external_circuit_feature(device_feature_types, grids, *, analyses) -> Featur
                      "X1.R2 / X1.n3) and the 'newton_iterations' (circuit Newton iterations of the step) and "
                      "'coupled_solves' (field solves coupled to the circuit in the step) series; a circuit_probe "
                      "feature (transient physics) gives one of them as a 'timeseries' for derived values and "
-                     'analytic curves. In the periodic_steady_state study of magnetic_fields_transient (linear '
-                     'netlists only; harmonic balance with the field) the table holds the values at the end of the '
-                     'period and the series one period synthesised from the harmonics (t = 0 .. T). Netlists '
+                     'analytic curves. In the periodic_steady_state study of magnetic_fields_transient (harmonic '
+                     'balance with the field) the table holds the values at the end of the period and the series one '
+                     'period (t = 0 .. T); with D / S / M / Q elements also the period means [W] average_power per '
+                     'element row, source_power, resistor_loss, device_loss, field_power (the coils) and '
+                     'power_balance_error. Netlists '
                      'without field devices run in scripts through core.circuit_transient (operating_point, '
                      'ac_sweep, simulate_transient with backward Euler / BDF2 / TR-BDF2 and adaptive steps).'),
         apply=_apply_circuit, result=_circuit_result,

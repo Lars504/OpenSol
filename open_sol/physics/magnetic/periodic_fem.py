@@ -21,7 +21,8 @@ port p (a circuit-driven coil, load_p its load per ampere). Circuit rows (Circui
 (G + j omega_k C) x_k + S s_k - E V_k with s_k the sources' harmonics (harmonic_balance.source_spectrum: SIN / PULSE /
 PWM in their steady periodic state) and V_p,k = m_p (R_p I_p,k + depth j omega_k load_p . A_k) the coil's terminal
 voltage (m its mirror factor; a litz coil's R times its exact strand skin factor z(j omega_k) =
-sigma litz_strand_resistivity, 1 at dc). Laminated cores and litz windings (the transient's DispersiveRegions) are
+sigma litz_strand_resistivity, 1 at dc). A circuit with diodes, switches or transistors (D / S / M / Q) is
+solved in time instead (below). Laminated cores and litz windings (the transient's DispersiveRegions) are
 exact per order: their elements' blocks D_k = sum_c nu_c(omega_k) int Q_c^T Q_c dV with the frequency-domain laws the
 time-domain series approximate (transient_homogenization.exact_reluctivity: lamination_permeabilities,
 litz_proximity_permeability; dc their omega -> 0 limits), D_k in every order's Jacobian and factor and D_k - D_0 in the
@@ -54,19 +55,37 @@ each books for good what an unconverged cycle loses (its truncation error, its w
   lowest point is the static load line's, m is unique and the least demagnetised state consistent with the cycle. A
   switch-on whose transient overshoots the steady cycle loses more (step it in time).
 
+Circuits with diodes, switches or transistors (periodic_circuit.PeriodicCircuit; its header has the reasons and the
+discretisation): the unknowns of the circuit block are the p port emfs E_k = V_p,k - Z_inf,k I_k (Z_inf,k = R_inf + j k
+omega0 L_inf, from the ports' field impedance at the highest kept order, taken anew when a set-up of the factors moves
+it by more than CLOSURE_CHANGE); the circuit, solved over the period with its coils as the branches v = R_inf i + L_inf
+di/dt + e(t), gives the port currents I = Phi(E) and their dense real Jacobian Phi', and the circuit rows are
+V_k(A, I) - Z_inf,k I_k - E_k = 0 [V].
+- Preconditioner: with Z_k the port impedances of the per-order factors and y0 = F^-1 r_f, the condensed system
+  (1 - (Z - Z_inf) Phi') dE = j omega_k m depth C^T y0 - r_c, a dense real one of p (2 H + 1) unknowns; exact for a
+  linear field (beside a turning band the condensed Z_k leave its order coupling to GMRES). In a linear field Newton
+  thus only iterates the circuit's own nonlinearity in the smooth part E of the port voltages.
+- An iterate the circuit has no solution for halves the line-search step. Voltage-controlled switches keep their flip
+  times within a Newton solve; the solve repeats, from its solution, until they stay (SWITCH_ROUNDS).
+- 'odd' orders are refused (a device breaks the half-wave symmetry), 'auto' keeps every order.
+- Truncation: the field sees the port currents up to the highest kept order; a runtime warning names highest_order when
+  their rest or the power balance (sources - resistors - devices - coils) exceeds TRUNCATION_WARNING.
+
 Refused: Jiles-Atherton hysteresis (a path-dependent H(B): run the time-dependent study to its periodic steady state),
-superconductors, a dynamic moving band, nonlinear circuit elements (D / S / M / Q), expression waveforms, an external
+superconductors, a dynamic moving band, a circuit without a periodic drive (a self-oscillating one has no known
+period), expression waveforms, an external
 field beside infinite elements (its lift moves with time); a ramped start is ignored (a transient). Thin layers
 beside periodic ties stay refused by the solver's layout (_bind_surfaces), saturating laws in laminated cores / litz
 windings by its _bind_dispersive (as in the time-dependent study)."""
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ...core.circuit_mna import HarmonicResult
+from ...core.circuit_mna import SWITCH_ROUNDS, HarmonicResult
 from ...core.constants import DTYPE, MU0
 from ...core.iteration_log import IterationStream, active_log
+from ...core.model_check import model_check_of
 from ...fem.indicators import lagrange_at
 from ...fem.interface_layers import edge_trace_mass
 from ...fem.assembly import pattern_sum
@@ -76,9 +95,10 @@ from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .harmonic_balance import (AFT, RealPacking, at_time, base_frequency, gmres, kept_orders, mean_product,
                                period_minimum, source_fundamental, source_spectrum, spectrum_orders, time_points,
-                               waveform_spectrum)
+                               waveform_spectrum, whole_multiple)
 from .homogenization import litz_strand_resistivity
 from .periodic_band import WOODBURY_LIMIT, PeriodicBand, band_requirement, band_tone
+from .periodic_circuit import CircuitPeriod, PeriodicCircuit, PeriodicCircuitError, real_blocks
 from .solver_transient_fem import FIELD_ROUNDING, MIN_STEP, RESIDUAL_DECREASE, TRANSIENT_FIELD_NAMES
 from .thin_layers import (SurfaceBlocks, ThinGap, ThinLayer, backed_admittance, blocks_matrix, layer_admittances,
                           surface_admittance)
@@ -90,6 +110,9 @@ REFRESH_ITERATIONS = 10     # GMRES iterations of a Newton step above which the 
 GMRES_MAX_ITERATIONS = 400  # per Newton step (the step is still taken when it lowers the residual)
 FORCING_MAX = 0.1           # GMRES relative tolerance of a Newton step: min(FORCING_MAX, sqrt(relative residual)), not
 FORCING_FLOOR = 0.1         # below FORCING_FLOOR x newton_tolerance / relative residual (no over-solving)
+CLOSURE_CHANGE = 0.05       # relative move of the ports' impedance at the highest order that sets Z_inf anew (it only
+                            # shapes the orders the field does not carry: no need to follow it at every set-up)
+TRUNCATION_WARNING = 0.01   # rms share of a port current above the highest order / power balance error that warns
 MAX_CORE_CYCLES = 1000      # periods fed to a core-loss window longer than the period
 _BAND_FIELDS = ('B_x', 'B_y', 'H_x', 'H_y', 'B_abs')   # PeriodicBand.fields columns (B_abs: of the first two)
 
@@ -119,7 +142,9 @@ class _State:
     included), the internal-force harmonics F, the residual (n_orders, size), the norms of its field + border rows and
     of its circuit rows with the sizes of their terms (scale, circuit_scale), the saturating and nonlinear-magnet
     points' tangents per sample (n_time, c, q, 3: xx, xy, yy; None without such elements), the stored energy per depth
-    per sample (n_time,) and the magnets' cycle (None without nonlinear magnets)."""
+    per sample (n_time,) and the magnets' cycle (None without nonlinear magnets). Beside a circuit with devices its
+    period (None before the ports are closed) and the ports' linkage part j omega_k m depth load . A_k of V (n_orders,
+    p)."""
     unknowns: np.ndarray
     A: np.ndarray
     F: np.ndarray
@@ -131,6 +156,8 @@ class _State:
     tangents: np.ndarray
     energies: np.ndarray
     magnet: _MagnetCycle = None
+    period: CircuitPeriod = None
+    linkage: np.ndarray = None
 
     @property
     def relative(self) -> float:
@@ -174,7 +201,8 @@ class PeriodicSteadyState:
         self._bind_drives(float(period), highest_order, harmonics, int(time_points))
         self._bind_operators()
         self._factors = {}
-        self._schur = {}
+        self._schur = {}             # per order: _circuit_schur, or with circuit devices _port_responses
+        self._device_step = None     # (Phi', inverse of the condensed emf system) of the present Newton step
         self.counters = {'newton_iterations': 0, 'gmres_iterations': 0, 'line_search_steps': 0,
                          'preconditioner_refreshes': 0, 'aft_evaluations': 0}
         self.relative_residual = math.nan
@@ -209,13 +237,6 @@ class PeriodicSteadyState:
             if undriven:
                 raise ValueError(f"{label}: coil(s) {', '.join(undriven)} are driven by an external circuit, but the "
                                  'model has none')
-        else:
-            nonlinear = [element.name for element in circuit.netlist.nonlinear_elements]
-            if nonlinear:
-                raise ValueError(f"{label}: external circuit '{circuit.label}' has the nonlinear elements "
-                                 f"{', '.join(nonlinear)} (D / S / M / Q): the periodic steady-state study closes "
-                                 'linear netlists only (R L C K V I E F G H X; a diode or switch would need its own '
-                                 'frequency-time transform): run the time-dependent study')
         if not solver.elements.size:
             raise ValueError(f'{label}: no FEM element')
 
@@ -226,8 +247,14 @@ class PeriodicSteadyState:
         solver = self.solver
         label = solver._label()
         circuit = solver.circuit
+        with_devices = circuit is not None and bool(circuit.netlist.nonlinear_elements)
         sources = () if circuit is None else tuple(circuit.system.sources)
         source_labels = [f"external circuit '{circuit.label}' source {element.name}" for element in sources]
+        if with_devices and harmonics == 'odd':
+            names = ', '.join(element.name for element in circuit.netlist.nonlinear_elements)
+            raise ValueError(f"{label}: harmonics 'odd' beside the elements {names} of external circuit "
+                             f"'{circuit.label}': diodes, switches and transistors break the half-wave symmetry "
+                             "(dc and even orders of the current): use 'all' or 'auto'")
         drives = []   # (kind, object, spectrum)
         try:
             for coil in solver.coils:
@@ -240,7 +267,13 @@ class PeriodicSteadyState:
             if solver.external is not None:
                 drives.append(('external', solver.external, waveform_spectrum(solver.external.waveform)))
             frequencies = [frequency for *_, (_, tones) in drives for frequency, _ in tones]
-            frequencies += [source_fundamental(element.source, what) for element, what in zip(sources, source_labels)]
+            fundamentals = [source_fundamental(element.source, what) for element, what in zip(sources, source_labels)]
+            if with_devices:   # its sources and gate waveforms enter in time (PeriodicCircuit): no spectra
+                fundamentals += [source_fundamental(element.source, f"external circuit '{circuit.label}' switch "
+                                                                    f'{element.name}')
+                                 for element in circuit.system.switches if element.source is not None]
+                sources = ()
+            frequencies += fundamentals
             tone = 0.0 if solver.band is None else band_tone(solver.band)
             try:   # a turning band adds its lowest order x f_m (periodic_band module header)
                 self.base = base_frequency(frequencies + ([tone] if tone else []), period)
@@ -257,7 +290,10 @@ class PeriodicSteadyState:
         spectra = [(kind, item, spectrum_orders(spectrum, self.base)) for kind, item, spectrum in drives]
         drive_orders = {order for *_, orders in spectra for order in orders if order > 0}
         drive_orders |= {order for spectrum in source_spectra for order in spectrum if order > 0}
-        dc_needed = (any(0 in orders for *_, orders in spectra) or any(0 in spectrum for spectrum in source_spectra)
+        if with_devices:
+            drive_orders |= {whole_multiple(frequency, self.base) for frequency in fundamentals if frequency > 0.0}
+        dc_needed = (with_devices or any(0 in orders for *_, orders in spectra)
+                     or any(0 in spectrum for spectrum in source_spectra)
                      or solver._linear_remanence is not None or solver._magnet is not None)
         self.band = None if solver.band is None else PeriodicBand(solver, self.base, label)
         band_even = self.band is not None and self.band.odd_shift
@@ -311,7 +347,7 @@ class PeriodicSteadyState:
                                      f"Hz, which the kept orders {self.orders.tolist()} leave out (harmonics 'odd' "
                                      "beside a source with even harmonics or a dc part: use 'all' or 'auto')")
                 self.source_values[index[order], column] = value
-        self._bind_ports(circuit, label)
+        self._bind_ports(circuit, label, with_devices)
         # layout of the unknowns per order: [field (free dofs / tie roots) | conductor border | circuit]
         self.free = solver._free
         self.reduction = solver._reduction
@@ -333,13 +369,14 @@ class PeriodicSteadyState:
         if self.orders[0] == 0:
             self._check_dc(label)
 
-    def _bind_ports(self, circuit, label) -> None:
+    def _bind_ports(self, circuit, label, with_devices) -> None:
         """The circuit's field ports (X elements in CircuitSystem.port_names order) on the circuit-driven coils: their
         branch rows in x, loads per ampere (p, n_dofs), series m R and voltage factor m depth (V_p = series I_p +
-        factor d(load_p . A)/dt)."""
+        factor d(load_p . A)/dt). A circuit with devices: its PeriodicCircuit, the circuit block one emf per port."""
         solver = self.solver
         self.coil_impedance = self._coil_impedances()
         self.circuit = circuit
+        self.devices = None
         self.port_coils = []
         self.port_rows = np.zeros(0, dtype=np.intp)
         self.n_circuit = 0
@@ -357,6 +394,12 @@ class PeriodicSteadyState:
             self.port_coils = [coils[name] for name in names]
             self.port_rows = np.asarray(system.port_rows, dtype=np.intp)
             self.n_circuit = int(system.size)
+            if with_devices:
+                self.devices = PeriodicCircuit(circuit, self.base, self.orders, self.aft.n_time, label)
+                self.port_rows = np.arange(len(names))
+                self.n_circuit = len(names)
+                self.closure = None      # (n_orders, p, p) Z_inf,k once closed
+                self.port_impedances = np.zeros((self.orders.size, len(names), len(names)), dtype=np.complex128)
         self.port_loads = (np.stack([coil.load for coil in self.port_coils]) if self.port_coils
                            else np.zeros((0, solver.dofs.n_dofs)))
         self.port_series = (np.stack([coil.mirror_factor * self.coil_impedance[id(coil)] for coil in self.port_coils],
@@ -462,7 +505,7 @@ class PeriodicSteadyState:
                 if order == 0:
                     surface = surface.real.tocsr()
             self.surface_ops.append(surface)
-        if self.circuit is not None:
+        if self.circuit is not None and self.devices is None:
             system = self.circuit.system
             operators = [system.harmonic_operator(float(order) * self.omega) for order in self.orders]
             self.circuit_ops = np.stack([operator for operator, _ in operators])        # (n_orders, n_c, n_c)
@@ -584,8 +627,27 @@ class PeriodicSteadyState:
             if self.bordered else np.zeros((self.orders.size, 0), dtype=np.complex128)
 
     def _port_currents(self, unknowns) -> np.ndarray:
-        """(n_orders, n_ports) branch currents of the circuit's field ports."""
+        """(n_orders, n_ports) branch currents of the field ports of a linear circuit."""
         return unknowns[:, self.n_fb + self.port_rows]
+
+    def _state_currents(self, state) -> np.ndarray:
+        """(n_orders, n_ports) port currents of a state (with circuit devices: of its period, 0 before the closure)."""
+        if self.devices is None:
+            return self._port_currents(state.unknowns)
+        if state.period is None:
+            return np.zeros((self.orders.size, self.n_circuit), dtype=np.complex128)
+        return state.period.currents
+
+    def _linkage(self, A) -> np.ndarray:
+        """(n_orders, n_ports) j omega_k m depth load_p . A_k: the ports' voltage less their series drop."""
+        return self.port_voltage * self.slopes[:, None] * (A @ self.port_loads.T)
+
+    def _emf_rows(self, currents, linkage, emf) -> tuple:
+        """(V_k - Z_inf,k I_k - E_k (n_orders, n_ports), size of these terms) of a circuit with devices; a Jacobian
+        passes the changes."""
+        voltages = self.port_series * currents + linkage
+        closed = np.einsum('kpq,kq->kp', self.closure, currents)
+        return voltages - closed - emf, sum(float(np.linalg.norm(term)) for term in (voltages, closed, emf))
 
     def _circuit_rows(self, unknowns, A, sources=True) -> tuple:
         """(circuit rows (n_orders, n_c): (G + j omega_k C) x_k (+ S s_k) - E V_k, port voltages V (n_orders,
@@ -594,8 +656,7 @@ class PeriodicSteadyState:
         rows = np.einsum('kij,kj->ki', self.circuit_ops, x)
         if sources:
             rows += self.source_rows
-        voltages = (self.port_series * x[:, self.port_rows]
-                    + self.port_voltage * self.slopes[:, None] * (A @ self.port_loads.T))
+        voltages = self.port_series * x[:, self.port_rows] + self._linkage(A)
         rows[:, self.port_rows] -= voltages
         return rows, voltages
 
@@ -622,8 +683,12 @@ class PeriodicSteadyState:
         """Samples of A over one period, the transient solver's _constitutive at each (forces, the saturating and
         magnet points' tangents, energies; the magnets on the recoil lines of this waveform), the force harmonics and
         the residual. start: the nonlinear magnets on the lines of the committed caps instead, without a knee (the
-        first Newton step; its energies are not meaningful)."""
+        first Newton step; its energies are not meaningful). With circuit devices the circuit's period first
+        (PeriodicCircuitError without one; no currents before _close_ports)."""
         solver = self.solver
+        period = None
+        if self.devices is not None and self.closure is not None:
+            period = self.devices.solve(unknowns[:, self.n_fb:])
         A = self._full(unknowns)
         samples = self.aft.samples(A)
         n_time = self.aft.n_time
@@ -684,8 +749,8 @@ class PeriodicSteadyState:
         if dispersive is not None:
             rows += dispersive
             terms.append(dispersive)
-        if self.port_coils:
-            port_force = self._port_currents(unknowns) @ self.port_loads
+        if self.port_coils and (self.devices is None or period is not None):
+            port_force = (self._port_currents(unknowns) if period is None else period.currents) @ self.port_loads
             rows -= port_force
             terms.append(port_force)
         drives = self._drives(unknowns)
@@ -694,16 +759,46 @@ class PeriodicSteadyState:
         for b, conductor in enumerate(self.bordered):
             rows -= drives[:, b, None] * conductor.coupling[None, :]
             border[:, b] = conductor.conductance * drives[:, b] - rates @ conductor.coupling - currents[:, b]
-        circuit, voltages = self._circuit_rows(unknowns, A)
+        linkage, circuit_scale = None, 0.0
+        if self.devices is None:
+            circuit, voltages = self._circuit_rows(unknowns, A)
+        else:
+            linkage, circuit = self._linkage(A), np.zeros((self.orders.size, self.n_circuit), dtype=np.complex128)
+            if period is not None:
+                circuit, circuit_scale = self._emf_rows(period.currents, linkage, unknowns[:, self.n_fb:])
         residual = np.concatenate((self._restrict(rows[:, free]), border, circuit), axis=1)
         scale = sum(float(np.linalg.norm(term[:, free])) for term in terms) + float(np.linalg.norm(currents))
-        circuit_scale = 0.0
-        if self.n_circuit:
+        if self.n_circuit and self.devices is None:
             circuit_scale = (float(np.linalg.norm(self.source_rows)) + float(np.linalg.norm(voltages))
                              + float(np.linalg.norm(np.einsum('kij,kj->ki', self.circuit_ops,
                                                               unknowns[:, self.n_fb:]))))
         return _State(unknowns, A, F, residual, self._norm(residual[:, :self.n_fb]), scale,
-                      self._norm(residual[:, self.n_fb:]), circuit_scale, tangents, energies, magnet)
+                      self._norm(residual[:, self.n_fb:]), circuit_scale, tangents, energies, magnet, period, linkage)
+
+    def _close_ports(self, state) -> _State:
+        """The state with the circuit's ports closed on the present factors' impedance at the highest order: Z_inf set
+        (first time, or moved by more than CLOSURE_CHANGE), E = V - Z_inf I at the state's own port voltages and
+        currents, the circuit solved for it and its currents' loads exchanged in the residual (the field part, and so
+        the material evaluation, is unchanged)."""
+        impedance = self.port_impedances[-1]
+        closed = self.devices.closure
+        if closed is not None and np.linalg.norm(impedance - closed) <= CLOSURE_CHANGE * np.linalg.norm(closed):
+            return state
+        before = self._state_currents(state)
+        self.devices.close(impedance)
+        self.closure = self.devices.closure_impedances()
+        emf, _ = self._emf_rows(before, state.linkage, 0.0)
+        period = self.devices.settle(emf)
+        unknowns = state.unknowns.copy()
+        unknowns[:, self.n_fb:] = emf
+        residual = state.residual.copy()
+        residual[:, :self.n_field] += (before - period.currents) @ self.port_columns
+        residual[:, self.n_fb:], circuit_scale = self._emf_rows(period.currents, state.linkage, emf)
+        loads = self.port_loads[:, self.free]
+        scale = state.scale + float(np.linalg.norm(period.currents @ loads)) - float(np.linalg.norm(before @ loads))
+        return replace(state, unknowns=unknowns, residual=residual, norm=self._norm(residual[:, :self.n_fb]),
+                       scale=scale, circuit_norm=self._norm(residual[:, self.n_fb:]), circuit_scale=circuit_scale,
+                       period=period)
 
     def _recoil_tangent(self, along) -> tuple:
         """(1 / (mu0 + dL/dH) (r,) along the axis, dH/dB (m, q, 3: xx, xy, yy)) of the magnet points on their recoil
@@ -750,14 +845,37 @@ class PeriodicSteadyState:
             field = magnet.reluctivity * (magnet.share * change_low * self.magnet_weights)
             rows -= (self.magnet_force @ field.T).T
         if self.port_coils:
-            rows -= self._port_currents(change) @ self.port_loads
+            if self.devices is None:
+                port_change = self._port_currents(change)
+            else:
+                port_change = self._device_currents(change[:, self.n_fb:])
+            rows -= port_change @ self.port_loads
         drives = self._drives(change)
         border = np.empty((self.orders.size, len(self.bordered)), dtype=np.complex128)
         for b, conductor in enumerate(self.bordered):
             rows -= drives[:, b, None] * conductor.coupling[None, :]
             border[:, b] = conductor.conductance * drives[:, b] - (self.slopes[:, None] * dA) @ conductor.coupling
-        circuit, _ = self._circuit_rows(change, dA, sources=False)
+        if self.devices is None:
+            circuit, _ = self._circuit_rows(change, dA, sources=False)
+        else:
+            circuit, _ = self._emf_rows(port_change, self._linkage(dA), change[:, self.n_fb:])
         return np.concatenate((self._restrict(rows[:, free]), border, circuit), axis=1)
+
+    def _device_currents(self, emf_change) -> np.ndarray:
+        """dI = Phi' dE (n_orders, n_ports) of the circuit with devices at the state of _prepare_devices."""
+        packing = self.devices.packing
+        return packing.unpack(self._device_step[0] @ packing.pack(emf_change))
+
+    def _prepare_devices(self, state) -> None:
+        """Phi' of the state's period and the inverse of the condensed emf system 1 - (Z - Z_inf) Phi' (module header;
+        the preconditioner's only: a singular one is left to GMRES)."""
+        tangent = self.devices.tangent(state.period)
+        system = np.eye(tangent.shape[0]) - real_blocks(self.port_impedances - self.closure) @ tangent
+        try:
+            inverse = np.linalg.inv(system)
+        except np.linalg.LinAlgError:
+            inverse = np.eye(tangent.shape[0])
+        self._device_step = (tangent, inverse)
 
     def _reduced_block(self, operator):
         """CSR of the free dofs of a full-numbering operator, reduced by the ties (P^T K P)."""
@@ -816,31 +934,41 @@ class PeriodicSteadyState:
                 previous = None
             factor = host.factorize_host(matrix, real=dc, symmetric=True, previous=previous)
             self._factors[position] = factor
-            if self.n_circuit:
+            if self.devices is not None:
+                self._schur[position] = self._port_responses(position, factor)
+                self.port_impedances[position] = self._schur[position][2]
+            elif self.n_circuit:
                 self._schur[position] = self._circuit_schur(position, factor)
         if self.band is not None:   # Woodbury on the band amplitudes (PeriodicBand.prepare)
-            self.band.prepare(self._base_precondition, (self.orders.size, self.size))
+            self.band.prepare(self._base_precondition if self.devices is None else self._field_precondition,
+                              (self.orders.size, self.size))
         self.counters['preconditioner_refreshes'] += 1
 
-    def _circuit_schur(self, position, factor) -> tuple:
+    def _port_responses(self, position, factor) -> tuple:
         """(port responses X = F^-1 [C; 0] (n_fb, n_ports) or None at dc, port voltage factors m depth j omega_k
-        (n_ports,), inverse of T = G + j omega_k C - E (diag(m R) + diag(factors) C^T X) E^T) of one order: the circuit
-        rows with the field (its factor F) eliminated through the ports (C the restricted port loads). ValueError
-        when T is singular."""
-        order = int(self.orders[position])
-        operator = self.circuit_ops[position].copy()
-        rows = self.port_rows
-        n_ports = rows.size
+        (n_ports,), port impedances diag(m R) + diag(factors) C^T X (n_ports, n_ports)) of one order's factor F (C the
+        restricted port loads)."""
+        n_ports = self.port_rows.size
         responses = None
         scale = np.zeros(n_ports, dtype=np.complex128)
         impedance = np.diag(self.port_series[position]).astype(np.complex128)
-        if order != 0 and n_ports:
+        if int(self.orders[position]) != 0 and n_ports:
             padded = np.zeros((self.n_fb, n_ports), dtype=np.complex128)
             padded[:self.n_field] = self.port_columns.T
             responses = np.stack([np.asarray(factor.solve_host(padded[:, port])) for port in range(n_ports)], axis=1)
             scale = self.port_voltage * self.slopes[position]
             impedance = impedance + scale[:, None] * (self.port_columns @ responses[:self.n_field])
-        if n_ports:
+        return responses, scale, impedance
+
+    def _circuit_schur(self, position, factor) -> tuple:
+        """(port responses X, port voltage factors (_port_responses), inverse of T = G + j omega_k C - E Z E^T, Z
+        the port impedances) of one order of a linear circuit: the circuit rows with the field (its factor F) eliminated
+        through the ports. ValueError when T is singular."""
+        order = int(self.orders[position])
+        operator = self.circuit_ops[position].copy()
+        rows = self.port_rows
+        responses, scale, impedance = self._port_responses(position, factor)
+        if rows.size:
             operator[np.ix_(rows, rows)] -= impedance
         try:
             inverse = np.linalg.inv(operator)
@@ -859,12 +987,16 @@ class PeriodicSteadyState:
             release_factor(factor)
         self._factors = {}
         self._schur = {}
+        self._device_step = None
         if self.band is not None:
             self.band.release()
 
     def _precondition(self, residual) -> np.ndarray:
         """The preconditioner: _base_precondition, beside a turning band corrected by Woodbury on its amplitudes
-        (PeriodicBand.precondition: exact for the band's linear coupling)."""
+        (PeriodicBand.precondition: exact for the band's linear coupling), or with circuit devices
+        _device_precondition."""
+        if self.devices is not None:
+            return self._device_precondition(residual)
         if self.band is None:
             return self._base_precondition(residual)
         return self.band.precondition(self._base_precondition, residual)
@@ -903,6 +1035,53 @@ class PeriodicSteadyState:
             out[position, n_field:n_fb] = border
         return out
 
+    def _field_precondition(self, residual) -> np.ndarray:
+        """The field + border rows' block-diagonal solve per order at given port currents (the circuit rows 0)."""
+        out = np.zeros_like(residual)
+        for position in range(self.orders.size):
+            out[position, :self.n_fb] = self._field_solve(position, residual[position, :self.n_fb])
+        return out
+
+    def _field_solve(self, position, rows) -> np.ndarray:
+        """One order's factor on field + border rows (n_fb,); the dc real, its border rows G w = r substituted."""
+        factor = self._factors[position]
+        if self.orders[position] != 0:
+            return np.asarray(factor.solve_host(rows))
+        border = rows[self.n_field:].real / self.border_conductance
+        field = np.real(factor.solve_host(rows[:self.n_field].real + border @ self.border_columns))
+        return np.concatenate((field, border))
+
+    def _device_precondition(self, residual) -> np.ndarray:
+        """The preconditioner beside a circuit with devices (module header): the field at the port currents as they are,
+        the condensed emf system, the field's response to the change of the currents (stored per order; the dc, whose
+        ports see no field, solved once with it; beside a band a second corrected solve)."""
+        n_field, n_fb = self.n_field, self.n_fb
+        band = self.band
+        if band is None:
+            out = np.zeros_like(residual)
+            for position in range(1, self.orders.size):
+                out[position, :n_fb] = self._field_solve(position, residual[position, :n_fb])
+        else:
+            out = band.precondition(self._field_precondition, residual)
+        rhs = -residual[:, n_fb:]
+        for position in range(1, self.orders.size):
+            rhs[position] += self._schur[position][1] * (self.port_columns @ out[position, :n_field])
+        packing = self.devices.packing
+        emf = packing.unpack(self._device_step[1] @ packing.pack(rhs))
+        currents = self._device_currents(emf)
+        if band is None:
+            for position in range(1, self.orders.size):
+                out[position, :n_fb] += self._schur[position][0] @ currents[position]
+            loaded = residual[0, :n_fb].copy()
+            loaded[:n_field] += currents[0] @ self.port_columns
+            out[0, :n_fb] = self._field_solve(0, loaded)
+        else:
+            loaded = residual.copy()
+            loaded[:, :n_field] += currents @ self.port_columns
+            out = band.precondition(self._field_precondition, loaded)
+        out[:, n_fb:] = emf
+        return out
+
     # --- Newton-Krylov -----------------------------------------------------------------------------------------
     def _weighted(self, values, weight) -> np.ndarray:
         """Harmonics (n_orders, size) with the circuit rows x weight."""
@@ -913,6 +1092,14 @@ class PeriodicSteadyState:
         return out
 
     def solve(self) -> PeriodicOutcome:
+        """_solve; a circuit without a solution (PeriodicCircuitError) leaves no factor behind."""
+        try:
+            return self._solve()
+        except PeriodicCircuitError:
+            self._release()
+            raise
+
+    def _solve(self) -> PeriodicOutcome:
         """Newton on the harmonic residual from A = the held harmonics (the first step, on the factors of the rest
         tangent, solves the linearised problem, nonlinear magnets on the lines they start from), GMRES on the AFT
         Jacobian with the block-diagonal mean-tangent preconditioner (refactorised after the first step and whenever
@@ -921,7 +1108,8 @@ class PeriodicSteadyState:
         surface terms, loads, port loads, conductor currents) and the circuit residual likewise of its terms (hypot of
         both relative residuals), or at the rounding floor. Then the nonlinear magnets' caps are committed
         (_commit_magnets). The circuit rows [V] enter GMRES and the line search x the field / circuit scale ratio of
-        the step's start (State.weight)."""
+        the step's start (State.weight). With circuit devices (module header) every set-up of the factors may close the
+        ports anew, and convergence is only accepted once the voltage-controlled switches keep their flip times."""
         solver = self.solver
         log = active_log()
         newton_stream = IterationStream(
@@ -937,8 +1125,11 @@ class PeriodicSteadyState:
         start = self.magnets   # the first step beside nonlinear magnets (_evaluate)
         state = self._evaluate(np.zeros((self.orders.size, self.size), dtype=np.complex128), start)
         self._factorize(state)
+        if self.devices is not None:
+            state = self._close_ports(state)
         last_gmres = 0
         iteration = 0
+        switch_rounds = 0
         while True:
             if start and (iteration == 1 or state.relative <= self.tolerance or state.at_floor()):
                 start = False   # from here on the magnets' own law
@@ -947,7 +1138,19 @@ class PeriodicSteadyState:
             if log is not None:
                 log.add(newton_stream, iteration, relative)
             if relative <= self.tolerance or state.at_floor():
-                break
+                if self.devices is None or not self.devices.update_switches(state.period):
+                    break
+                switch_rounds += 1
+                if switch_rounds > SWITCH_ROUNDS:
+                    raise PeriodicCircuitError(
+                        f'{solver._label()}: the voltage-controlled switches of external circuit '
+                        f"'{self.circuit.label}' do not settle: "
+                        f'their flip times still move after {SWITCH_ROUNDS} rounds of the periodic '
+                        'solve (a circuit that oscillates by itself or at a subharmonic has no steady state of this '
+                        "period; else a switch on its own feedback needs hysteresis VH > 0): set the study's period "
+                        'to the common period or run the time-dependent study')
+                state = self._evaluate(state.unknowns, start)
+                continue
             if iteration >= self.max_iterations:
                 self._release()
                 raise RuntimeError(f'{solver._label()}: the harmonic-balance Newton loop did not converge in '
@@ -955,6 +1158,11 @@ class PeriodicSteadyState:
                                    f'{self.tolerance:g}); raise newton_max_iterations, highest_order or time_points')
             if self.curve and (iteration == 1 or last_gmres > REFRESH_ITERATIONS):
                 self._factorize(state)
+                if self.devices is not None:
+                    state = self._close_ports(state)
+                    relative = max(state.relative, 1e-300)
+            if self.devices is not None:
+                self._prepare_devices(state)
             iteration += 1
             self.counters['newton_iterations'] += 1
             forcing = max(min(FORCING_MAX, math.sqrt(relative)), FORCING_FLOOR * self.tolerance / relative, 1e-14)
@@ -975,11 +1183,14 @@ class PeriodicSteadyState:
             merit = state.merit(weight)
             floor = FIELD_ROUNDING * math.hypot(state.scale, weight * state.circuit_scale)
             step = 1.0
-            trial = self._evaluate(state.unknowns + change, start)
-            while trial.merit(weight) > (1.0 - RESIDUAL_DECREASE * step) * merit + floor and step > MIN_STEP:
+            trial, failure = self._trial(state.unknowns + change, start)
+            while (trial is None or trial.merit(weight) > (1.0 - RESIDUAL_DECREASE * step) * merit + floor) \
+                    and step > MIN_STEP:
                 step *= 0.5
                 self.counters['line_search_steps'] += 1
-                trial = self._evaluate(state.unknowns + step * change, start)
+                trial, failure = self._trial(state.unknowns + step * change, start)
+            if trial is None:
+                raise failure
             if trial.merit(weight) > merit + floor:
                 self._release()
                 raise RuntimeError(f'{solver._label()}: the harmonic-balance line search found no decrease down to '
@@ -994,6 +1205,13 @@ class PeriodicSteadyState:
         labels = tuple(f't = {self._sample_time(number):.6g} s ({number} / {self.n_samples} of the period)'
                        for number in range(1, self.n_samples + 1))
         return PeriodicOutcome(labels, self.summary())
+
+    def _trial(self, unknowns, start) -> tuple:
+        """(state, None) of a line-search point, or (None, the error) where the circuit's devices have no solution."""
+        try:
+            return self._evaluate(unknowns, start), None
+        except PeriodicCircuitError as error:
+            return None, error
 
     def _commit_magnets(self, cycle) -> None:
         """Accept the converged cycle's caps (every later _constitutive call of the results reads them) and keep the
@@ -1012,13 +1230,13 @@ class PeriodicSteadyState:
         """Harmonics of every result (coils with the circuit ports' currents, conductors, element fields, probes),
         period means (eddy and surface loss, input power, stored energy), the core-loss windows, the harmonic_analysis
         tables and the external circuit's period (FieldCircuit.set_periodic: its series and circuit_probe samples at
-        the AFT times)."""
+        the AFT times; with devices _publish_devices)."""
         solver = self.solver
         orders, slopes = self.orders, self.slopes
         A = state.A
         rates = slopes[:, None] * A
         self.A, self.rates = A, rates
-        port_currents = self._port_currents(state.unknowns)
+        port_currents = self._state_currents(state)
         for port, coil in enumerate(self.port_coils):
             self.coil_currents[id(coil)] = port_currents[:, port].copy()
         drives = self._drives(state.unknowns)
@@ -1088,13 +1306,36 @@ class PeriodicSteadyState:
         self.density = density
         self._core_losses()
         self._fill_harmonic_analysis()
-        if self.circuit is not None:
+        if self.devices is not None:
+            self._publish_devices(state)
+        elif self.circuit is not None:
             x = state.unknowns[:, self.n_fb:]
             empty = np.zeros(0, dtype=bool)
             self.circuit.set_periodic([HarmonicResult(float(order) * self.omega, x[position].copy(), empty, (),
                                                       self.source_values[position].copy())
                                        for position, order in enumerate(orders)], self.period, self.aft.n_time)
         self.results = {'iterations': iterations}
+
+    def _publish_devices(self, state) -> None:
+        """The circuit's period at its own stage times with the period-mean powers (PeriodicCircuit.publish) and the
+        truncation warnings (module header)."""
+        field_power = sum(coil.mirror_factor * mean_product(*self.coil_values[id(coil)][:2], self.orders)
+                          for coil in self.port_coils)
+        means = self.devices.publish(self.circuit, state.period, field_power)
+        self.circuit_means = means
+        self.circuit_tail = self.devices.truncation(state.period)
+        throughput = max(abs(means['source_power']), abs(means['resistor_loss']) + abs(means['device_loss'])
+                         + abs(means['field_power']))
+        label = f"{self.solver._label()}: external circuit '{self.circuit.label}'"
+        check = model_check_of(self.solver.domain)
+        if self.circuit_tail > TRUNCATION_WARNING:
+            check.warn(f'{label}: {100.0 * self.circuit_tail:.2g} % (rms) of a coil current lies above the highest '
+                       f'kept order {int(self.orders[-1])}', 'the field does not carry that ripple (losses, forces and '
+                       'voltages miss it); raise highest_order', key=(label, 'current truncation'))
+        if abs(means['power_balance_error']) > TRUNCATION_WARNING * throughput:
+            check.warn(f"{label}: the period's power balance is off by {means['power_balance_error']:.3g} W of "
+                       f'{throughput:.3g} W', 'the harmonics or the time samples do not resolve the switching; raise '
+                       'highest_order (or time_points)', key=(label, 'power balance'))
 
     def _publish_band(self, A) -> float:
         """The band's period at its own samples (PeriodicBand: no aliasing of the products): the torque waveform, its
@@ -1454,7 +1695,8 @@ class PeriodicSteadyState:
         return values
 
     def work_counters(self) -> dict:
-        return {f'periodic_{name}': value for name, value in self.counters.items()}
+        counters = self.counters if self.devices is None else {**self.counters, **self.devices.counters}
+        return {f'periodic_{name}': value for name, value in counters.items()}
 
     def _band_summary(self) -> str:
         band, periodic = self.solver.band, self.band
@@ -1467,6 +1709,18 @@ class PeriodicSteadyState:
         return (f"; moving band '{band.name}' {coupling}: mean torque {self.band_torque:.6g} N m, ripple "
                 f'{self.band_ripple:.3g} N m peak-to-peak over {periodic.aft.n_time} samples, mechanical power '
                 f'{self.mechanical_power:.6g} W')
+
+    def _device_summary(self) -> str:
+        if self.devices is None or self.results is None:
+            return ''
+        means, counters = self.circuit_means, self.devices.counters
+        return (f"; external circuit '{self.circuit.label}' solved in time on {self.devices.starts.size} intervals per "
+                f"period ({counters['circuit_newton_iterations']} period Newton iterations, "
+                f"{counters['circuit_marches']} marched periods, {counters['circuit_switch_rounds']} switch rounds), "
+                f"period means: sources {means['source_power']:.6g} W = resistors {means['resistor_loss']:.6g} W + "
+                f"devices {means['device_loss']:.6g} W + coils {means['field_power']:.6g} W + error "
+                f"{means['power_balance_error']:.2g} W; {100.0 * self.circuit_tail:.2g} % (rms) of the coil currents "
+                'above the highest order')
 
     def summary(self) -> str:
         counters = self.counters
@@ -1482,7 +1736,7 @@ class PeriodicSteadyState:
                 + (f', laminated core / litz proximity loss '
                    f'{self.solver.window_mirror_factor * self.homogenized_loss:.6g} W' if self.dispersive else '')
                 + (f", external circuit '{self.circuit.label}' ({self.n_circuit} unknowns per order)"
-                   if self.circuit is not None else '')
+                   if self.circuit is not None and self.devices is None else self._device_summary())
                 + (f', {self.n_field} tied unknowns' if self.reduction is not None else '')
                 + (f'; nonlinear magnets: the cycle demagnetises them by up to {100.0 * self.magnet_loss[0]:.3g} % of '
                    f'B_r (volume mean {100.0 * self.magnet_loss[1]:.3g} %)' if self.magnet_loss is not None else '')

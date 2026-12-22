@@ -54,7 +54,11 @@ breakpoints, and a step jumping over one reports an 'inside' event at the exact 
 
 Harmonic: small-signal (G + j omega C) x = -s_ac at a linearisation point (linear netlist: exact; with D / M / Q the
 last operating_point() unless `at` is given), AC phasors of the V / I sources, ports (Z, V0) complex; omega scalar or
-1-D (batched)."""
+1-D (batched).
+
+Time forms (time_form, source_waveforms, switch_conductance, device_samples, element_waveforms, ...): the parts of
+F + dQ/dt = 0 at many times at once, for callers that discretise a whole period themselves (the periodic steady state of
+a circuit with devices or switches: physics.magnetic.periodic_circuit). They read no transient state and change none."""
 import math
 from collections import namedtuple
 from dataclasses import dataclass
@@ -97,6 +101,14 @@ order: the step's error order (1 after a restart); restart: dt_previous None (ba
 SwitchEvent = namedtuple('SwitchEvent', 'time switches at')
 SwitchEvent.__doc__ = """A switching inside the pending step: estimated crossing time, the switch element names, and
 at = 'start' | 'inside' | 'end' (module header: what the caller does)."""
+TimeForm = namedtuple('TimeForm', 'conductance capacitance sources')
+TimeForm.__doc__ = """The constant matrices of F + dQ/dt = 0 (copies): conductance G0 [n, n], capacitance C0 [n, n] of
+the linear elements (switches and D / M / Q left out; a field port's branch row reads v(n+) - v(n-) alone), sources S
+[n, n_sources]: F gains S s(t), s the CircuitSystem.sources values."""
+DeviceSamples = namedtuple('DeviceSamples', 'current conductance charge capacitance junctions limited raw')
+DeviceSamples.__doc__ = """D / M / Q contributions at m iterates (CircuitSystem.device_samples): current and charge
+[m, n], their Jacobians conductance and capacitance [m, n, n] on the unknowns, the junctions per group (the next call's
+limit_from), the instances still limiting (names) and the DeviceEval per group ([m, k, ...])."""
 _Point = namedtuple('_Point', 'time x charges junctions')
 
 
@@ -1139,6 +1151,119 @@ class CircuitSystem:
         return HarmonicResult(omega_array[()] if omega_array.ndim == 0 else omega_array,
                               x[0] if omega_array.ndim == 0 else x, np.array(states, dtype=bool), device_linear,
                               kept)
+
+    # --- time forms ------------------------------------------------------------------------------------------
+    def time_form(self) -> TimeForm:
+        """TimeForm of the netlist (its docstring)."""
+        return TimeForm(self._G0.copy(), self._C0.copy(), self._S.copy())
+
+    def source_waveforms(self, times) -> np.ndarray:
+        """[m, n_sources] transient values of the independent sources at `times` [m] (left limits at ideal edges)."""
+        times = np.asarray(times, dtype=np.float64)
+        values = np.tile(self._source_constant, (times.size, 1))
+        for k in self._source_varying:
+            values[:, k] = self._sources[k].source.value(times)
+        return values
+
+    @property
+    def switches(self) -> tuple:
+        """The S Elements in switch_names order (.source of a time-controlled one, else .control)."""
+        return self._switches
+
+    @property
+    def controlled_switches(self) -> np.ndarray:
+        """Positions (in switches) of the voltage-controlled switches, the columns of control_voltages."""
+        return self._controlled.copy()
+
+    def switch_conductance(self, states) -> np.ndarray:
+        """[n, n] conductance matrix of the switches in `states` (bool, switches order)."""
+        return np.array(self._switch_matrix(states))
+
+    def timed_states(self, times) -> np.ndarray:
+        """[m, n_switches] states (bool) of the time-controlled switches at `times` [m]; voltage-controlled: False."""
+        times = np.asarray(times, dtype=np.float64)
+        states = np.zeros((times.size, len(self._switches)), dtype=bool)
+        for k in np.flatnonzero(self._timed):
+            states[:, k] = self._switches[k].source.value(times) > SWITCH_ON_LEVEL
+        return states
+
+    def control_voltages(self, x) -> np.ndarray:
+        """[..., n_controlled] control voltages of the voltage-controlled switches at x [..., n]."""
+        xe = self._extended(x)
+        return xe[..., self._control_nodes[:, 0]] - xe[..., self._control_nodes[:, 1]]
+
+    def device_samples(self, x, junctions=None) -> DeviceSamples:
+        """DeviceSamples of the D / M / Q at iterates x [m, n] (limit_from = junctions of the previous call, None:
+        unlimited), gmin across the junctions as in every solve; ValueError without such elements."""
+        if self.linear:
+            raise ValueError(f'{self.label}: device_samples needs D / M / Q elements')
+        x = np.asarray(x, dtype=np.float64)
+        count, n1 = x.shape[0], self.size + 1
+        xe = self._extended(x)
+        raw = [group.evaluate(xe[:, group.terminals], group.model, limit_from=previous, gmin=self.gmin)
+               for group, previous in zip(self._groups, self._no_junctions() if junctions is None else junctions)]
+        rows = (self._vec_index + n1 * np.arange(count)[:, None]).ravel()
+        entries = (self._mat_index + n1 * n1 * np.arange(count)[:, None]).ravel()
+
+        def scattered(name, index, shape):
+            values = np.concatenate([getattr(e, name).reshape(count, -1) for e in raw], axis=1)
+            total = np.bincount(index, values.ravel(), minlength=count * int(np.prod(shape)))
+            return total.reshape(count, *shape)
+
+        limited = [name for group, e in zip(self._groups, raw)
+                   for name, flag in zip(group.names, np.any(e.limited, axis=0)) if flag]
+        return DeviceSamples(scattered('current', rows, (n1,))[:, :-1],
+                             scattered('conductance', entries, (n1, n1))[:, :-1, :-1],
+                             scattered('charge', rows, (n1,))[:, :-1],
+                             scattered('capacitance', entries, (n1, n1))[:, :-1, :-1],
+                             tuple(e.junctions for e in raw), limited, raw)
+
+    def device_current_change(self, samples, dx) -> tuple:
+        """(largest |change| of a device terminal current for the updates dx [m, n] of DeviceSamples `samples`, largest
+        |terminal current| of them) [A]."""
+        dxe = self._extended(dx)
+        change = max(float(np.abs(e.conductance @ dxe[:, group.terminals][..., None]).max())
+                     for group, e in zip(self._groups, samples.raw))
+        return change, max(float(np.abs(e.current).max()) for e in samples.raw)
+
+    def element_charges(self, x) -> np.ndarray:
+        """[m, n_charges] element charges y (element_charge_names) at x [m, n]."""
+        x = np.asarray(x, dtype=np.float64)
+        parts = [x @ self._E.T]
+        if self._groups:
+            parts += [e.charge.reshape(x.shape[0], -1) for e in self.device_samples(x).raw]
+        return np.concatenate(parts, axis=1)
+
+    def element_waveforms(self, times, x, states, rates) -> tuple:
+        """(voltages, currents, powers) [m, n_elements] (netlist.elements order; element_values conventions) of a
+        transient solution x [m, n] at `times` with the switch states [m, n_switches] and the element charges' rates
+        dy/dt [m, n_charges]. powers [W] is what an element takes from the circuit: v i, for M / Q the sum over all
+        terminals (their gate / base drive included); the powers of one time sum to 0 (Tellegen)."""
+        x, rates = np.asarray(x, dtype=np.float64), np.asarray(rates, dtype=np.float64)
+        elements = self.netlist.elements
+        raw = self.device_samples(x).raw if self._groups else []
+        shape = (x.shape[0], len(elements))
+        voltages, currents = np.empty(shape), np.empty(shape)
+        for i, time in enumerate(times):
+            values = self.element_values(Solution('transient', float(time), x[i], np.zeros(0), rates[i],
+                                                  tuple(e.current[i] for e in raw), (), states[i], True, 0, 0.0))
+            voltages[i] = [values[element.name][0] for element in elements]
+            currents[i] = [values[element.name][1] for element in elements]
+        powers = voltages * currents
+        xe = self._extended(x)
+        for k, element in enumerate(elements):
+            if element.kind in 'MQ':
+                g, i = self._device_slot[element.name]
+                group = self._groups[g]
+                count = group.terminals.shape[1]
+                start = group.offset + i * count
+                powers[:, k] = np.sum(xe[:, group.terminals[i]] * (raw[g].current[:, i]
+                                                                  + rates[:, start:start + count]), axis=1)
+        return voltages, currents, powers
+
+    def unknown_label(self, index) -> str:
+        """An unknown's name with the elements at it (messages)."""
+        return self._unknown_label(int(index))
 
     # --- results ---------------------------------------------------------------------------------------------
     def port_currents(self, solution) -> np.ndarray:

@@ -953,9 +953,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   summed by `pattern_sum`, never chained `+`, or a value-dependent pattern replans cuDSS / MUMPS / PARDISO. Not a
   pencil: the mean tangent changes K itself, and S_k / D_k / the border differ per order.
 - The nonlinearity is the transient solver's own `_constitutive` at each AFT sample (no copy of the B-H laws): a law
-  added there works here if single-valued. Jiles-Atherton, superconductors, a dynamic moving band, nonlinear circuit
-  elements (D / S / M / Q) and expression waveforms are refused (solver and definition_periodic); ramps and circuit IC=
-  are ignored.
+  added there works here if single-valued. Jiles-Atherton, superconductors, a dynamic moving band and
+  expression waveforms are refused (solver and definition_periodic); ramps and circuit IC= are ignored.
 - Nonlinear magnets (magnet_coercivity): the cap of each rule point is a function of the iterate's own waveform (the
   recoil line through its lowest B_par over the period, or the committed cap where that is lower), so it is solved
   inside the Newton loop (periodic_fem module header: derivation, tangent, meaning). Do not turn it into passes at
@@ -980,7 +979,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   interior then outer): a change of that layout must follow there. The dc order needs a held window dof, the pin,
   antiperiodic ties or an insulation-backed outer sheet (sheets, gaps and impedance boundaries leave the constant
   free at dc). Thin layers beside periodic ties stay refused by `_bind_surfaces` (not by the periodic study).
-- External circuit (linear only): rows (G + j omega_k C) x + S s_k - E V with `CircuitSystem.harmonic_operator`,
+- External circuit without D / S / M / Q: rows (G + j omega_k C) x + S s_k - E V with `CircuitSystem.harmonic_operator`,
   V_p = m (R I + depth j omega_k load . A) (full A: held part included); the field rows get - I_p load_p. Sources:
   `harmonic_balance.source_spectrum` (SIN theta 0, PULSE ncycles 0, PWM; PWL refused; the AC token is ignored as in a
   transient run), truncated at highest_order; their fundamentals join `base_frequency`. Preconditioner per order:
@@ -988,6 +987,18 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   circuit first: no field term in a dc port voltage). GMRES and the line search weigh the circuit rows [V] by the
   state's field / circuit scale ratio; convergence is hypot of both relative residuals. The circuit's series /
   circuit_probe get one period synthesised at the AFT times (`FieldCircuit.set_periodic`, last_kind 'periodic').
+- External circuit with D / S / M / Q (`periodic_circuit.PeriodicCircuit`, `self.devices`): solved in time over the
+  period, never as harmonics of its node voltages (they jump: Gibbs ringing through an exponential law). The circuit
+  block of the unknowns is then the port emfs E_k = V_k - Z_inf,k I_k, not the MNA x: `_port_currents` and
+  `_circuit_schur` are the linear circuit's only, read currents through `_state_currents(state)`. Z_inf = R_inf + j k
+  omega0 L_inf (port impedance at the highest order) stands for the field above the kept orders; it changes only in
+  `_close_ports`, which rebuilds E and the residual with it. The per-order factors must be set up (port impedances)
+  before the first circuit solve. Flip times of voltage-controlled switches are frozen in a Newton solve
+  (`update_switches` after it rebuilds the time grid: a CircuitPeriod belongs to the grid it was solved on; evaluate
+  again). Every source and gate fundamental joins `base_frequency`; every order from the dc up is kept ('odd' refused).
+  Ideal edges are left-continuous nodes of the grid: read sources at `samples`, switch states inside the interval.
+  Its result table adds the period-mean powers (`publish`); powers in Z_inf above the kept orders show up as
+  power_balance_error (warning: raise highest_order).
 - Phasors: x(t) = X_0 + Re sum X_k e^{j k omega0 t} (peak, cosine), = the harmonic_analysis C_k (sine amplitude |X_k|,
   phase angle(j X_k)); a sine of phase phi is X = -j e^{j phi}. The Jacobian is only real-linear (A_k couples with
   conj A_m): GMRES runs on the real packing (dc: real part only).

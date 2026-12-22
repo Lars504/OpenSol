@@ -671,6 +671,11 @@ A new accepted sync joins this list.
   them). It publishes with `FieldCircuit.set_periodic(results, period, n_samples)`: history = one synthesised period
   (t = 0 .. period, both ends, iterations 0), last_kind 'periodic', `_last_values` at t = period (kept by snapshot:
   a periodic state has no single solve to recompute them from).
+- A caller that discretises a whole period in time with D / S / M / Q itself (physics.magnetic.periodic_circuit) takes
+  the time forms of `CircuitSystem` (`time_form`, `source_waveforms`, `timed_states`, `switch_conductance`,
+  `device_samples`, `element_charges`, `element_waveforms`): batched over times, no transient state read or changed; a
+  new element kind must be added there too. It publishes with `FieldCircuit.set_periodic_samples` (any increasing times
+  from 0 to the period; its `means` go into result_table() as they are).
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
   Every physics passes `analyses=` (core.circuit.ANALYSES it runs, or a callable of its resolved settings such as
   `frequency_analyses` of electric_currents_ac): a harmonic analysis refuses D / S / M / Q at validation, so a new

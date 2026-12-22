@@ -3,8 +3,8 @@
 magnetic_fields_ac on the same mesh (round-off), saturating (planar and axisymmetric) and two-tone against long BDF2
 runs of the time-dependent study (harmonic tables of the coil voltage, the loss per period); a linear coil in an
 external circuit on a periodic cell, a thin conducting sheet and a laminated core with a litz coil against
-magnetic_fields_ac per harmonic; a nonlinear magnet cycled past its knee against its load line. Specs built
-fresh; registered by definition_transient."""
+magnetic_fields_ac per harmonic; coils behind switches against the closed form and behind a diode against BDF2; a
+nonlinear magnet cycled past its knee against its load line. Specs built fresh; registered by definition_transient."""
 import cmath
 import math
 
@@ -346,6 +346,146 @@ def _check_circuit_sheet(results_by_name):
     return checks.result()
 
 
+# ---- magnetic_periodic_switched_circuit ----
+# Chopper: a dc source and two complementary switches (one on, one off: Thevenin R0 = RON || ROFF at every instant, the
+# source V0 ROFF / (RON + ROFF) or V0 RON / (RON + ROFF)) feed R + the coil in air (nothing conducts: a constant L,
+# read off the fundamental of the coil voltage), so I_k = V_k / (R + R0 + j k w L) with V_k of the square wave.
+# 'timed': PULSE gates; 'controlled': the thresholds of a sine at the same source
+_CHOPPER_ELEMENT = 0.2e-3                         # m (20 triangles)
+_CHOPPER_CASES = ('timed', 'controlled')
+_CHOPPER = (10.0, 2.0, 0.1, 1e3)                  # V0 [V], R, RON, ROFF [Ohm] (w L ~ 4 Ohm at _FREQUENCY)
+_CHOPPER_PULSE = (0.1, 0.3)                       # turn-on instant, on time / period
+_CHOPPER_CONTROL = (-40.0, 0.3)                   # phase [deg] of the unit sine, threshold [V]
+_CHOPPER_ORDERS = 5                               # orders compared
+_CHOPPER_SERIES = 4000                            # orders of the closed-form rms (|I_k|^2 ~ k^-4: rest ~ k^-3)
+# timed: nodes on the edges, e = 0 (the coil is exactly R_inf + j k w L_inf), exponentials of h (R + R0) / L = 0.013 per
+# interval (256 of them): error of the order-3 collocation (h R / L)^3 / 72 ~ 3e-8, of the quadratic Fourier integral
+# alike; controlled: flip times to EVENT_FRACTION (1e-3) of an interval = 2.5e-5 rad, ~ 3e-5 of the fundamental
+_CHOPPER_TOLERANCE = {'timed': 1e-6, 'controlled': 1e-4}
+_CHOPPER_POWER_TOLERANCE = 1e-4                   # power balance / source power (Radau quadrature of the products)
+_INDUCTANCE_TOLERANCE = 0.05                      # mu0 N^2 / height (x_1 + w / 3) x 4, one element per coil width
+# Diode: a sine source, a diode and R feed the coil in front of the linear slab (|Z_coil| ~ 2 kOhm: the current stops
+# before the period ends); the time-dependent study (BDF2, fixed steps) on the same mesh, 3 periods (coil current from 0
+# each period, the slab's slowest mode e^-5 per period)
+_RECTIFIER = (100.0, 1e3)                         # V [V], R [Ohm]
+_RECTIFIER_ELEMENT = 0.1e-3                       # m
+_RECTIFIER_PERIODS = 3.05
+# orders 0 to 3 of the current / the fundamental: BDF2 (3 w dt)^2 / 6 = 4e-4, the turn-off inside a step, the orders
+# above 15 (the slab as R_inf + L_inf)
+_RECTIFIER_TOLERANCE = 3e-3
+_FIELD_POWER_TOLERANCE = 1e-6                     # coil power against eddy_loss (each kept order's identity)
+_RECTIFIER_BALANCE = 3e-3                         # the coil's power above order 15 (in R_inf) / source power
+
+
+def _switched_netlist(case):
+    if case == 'diode':
+        voltage, resistance = _RECTIFIER
+        return '\n'.join(('.model rectifier D(IS=1e-14)', f'V1 a 0 SIN(0 {voltage:g} {_FREQUENCY:g})',
+                          'D1 a b rectifier', f'R1 b c {resistance:g}', f'X1 c 0 {_COIL}'))
+    voltage, resistance, on, off = _CHOPPER
+    lines = [f'V1 a 0 DC {voltage:g}', f'R1 b c {resistance:g}', f'X1 c 0 {_COIL}']
+    if case == 'timed':
+        period = 1.0 / _FREQUENCY
+        start, width = (share * period for share in _CHOPPER_PULSE)
+        lines += [f'.model bridge SW(RON={on:g} ROFF={off:g})'] + [
+            f'S{number} {nodes} bridge PULSE({levels} {start:g} 0 0 {width:g} {period:g})'
+            for number, nodes, levels in ((1, 'a b', '0 1'), (2, 'b 0', '1 0'))]
+    else:
+        phase, threshold = _CHOPPER_CONTROL
+        lines += [f'.model upper SW(RON={on:g} ROFF={off:g} VT={threshold:g})',
+                  f'.model lower SW(RON={on:g} ROFF={off:g} VT={-threshold:g})',
+                  f'V2 g 0 SIN(0 1 {_FREQUENCY:g} 0 0 {phase:g})', 'S1 a b g 0 upper', 'S2 b 0 0 g lower']
+    return '\n'.join(lines)
+
+
+def _switched_model(case, study='periodic', netlist=None, **settings):
+    """The coil in the external circuit of `case` ('timed' / 'controlled': air; 'diode': in front of the linear slab)
+    under the harmonic balance or ('transient') BDF2; netlist / settings replace the circuit and study settings."""
+    period = 1.0 / _FREQUENCY
+    diode = case == 'diode'
+    features = [FeatureSpec(_COIL, 'coil', ['winding'], {'drive': 'circuit', 'turns': _TURNS, 'direction': '+z'}),
+                *_faces(False, False),
+                FeatureSpec('loop', 'external_circuit', [], {'netlist': netlist or _switched_netlist(case)}),
+                FeatureSpec('harmonics', 'harmonic_analysis', [],
+                            {'period': period, 'n_harmonics': _CHOPPER_ORDERS, 'field': 'B_y'})]
+    if study == 'periodic':
+        study_spec = StudySpec(type=PERIODIC_STEADY_STATE_STUDY, settings={
+            'period': 0.0, 'highest_order': 15, 'harmonics': 'auto', 'n_samples': 1, 'newton_tolerance': _NEWTON,
+            'newton_max_iterations': 30, **settings})
+    else:
+        study_spec = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _RECTIFIER_PERIODS * period})
+    return ModelSpec(
+        title=f'Periodic steady state: coil behind {"a diode" if diode else f"{case} switches"} ({study})',
+        domain=DomainSpec(size_x=_WINDOW[0], size_y=_WINDOW[1]), geometry=_geometry(),
+        materials=[_iron(False)] if diode else [],
+        physics=[PhysicsSpec(_PHYSICS, TRANSIENT_TYPE_NAME, features=features, settings={
+            'time_step': period / _STEPS_PER_PERIOD, 'time_scheme': 'bdf2', 'thickness': 1.0})],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform',
+                         dx=_RECTIFIER_ELEMENT if diode else _CHOPPER_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study_spec,
+        derived_values=[_scalar_value(_EDDY_VALUE, 'eddy_loss')] if diode and study == 'periodic' else [])
+
+
+def _switched_specs():
+    return {**{case: _switched_model(case) for case in _CHOPPER_CASES}, 'diode': _switched_model('diode'),
+            'diode_transient': _switched_model('diode', 'transient')}
+
+
+def _check_switched(results_by_name):
+    """Chopper current harmonics, resistor loss and power balance against the closed form at the coil's own L; the
+    rectifier's harmonics against BDF2, its powers against each other; what validation refuses."""
+    from ...model.schema import get_registry
+    from ...model.validate import validate
+    checks = SubChecks()
+    omega = 2.0 * math.pi * _FREQUENCY
+    voltage, resistance, on, off = _CHOPPER
+    total = resistance + on * off / (on + off)
+    high, low = voltage * off / (on + off), voltage * on / (on + off)
+    phase, threshold = math.radians(_CHOPPER_CONTROL[0]), math.asin(_CHOPPER_CONTROL[1])
+    edges = {'timed': (2.0 * math.pi * _CHOPPER_PULSE[0], 2.0 * math.pi * sum(_CHOPPER_PULSE)),
+             'controlled': (threshold - phase, math.pi - threshold - phase)}   # on between these angles
+    analytic = 4.0 * MU0 * _TURNS ** 2 / _WINDOW[1] * (_COIL_X[0] + (_COIL_X[1] - _COIL_X[0]) / 3.0)
+    for case in _CHOPPER_CASES:
+        results, (start, stop) = results_by_name[case], edges[case]
+        currents = _phasors(results, f'{_COIL}_current')
+        inductance = (_phasors(results, f'{_COIL}_voltage')[1] / (1j * omega * currents[1])).real
+        checks.add_relative(f'{case}_inductance', inductance, analytic, _INDUCTANCE_TOLERANCE)
+
+        def current(order, _start=start, _stop=stop, _inductance=inductance):
+            edge = (cmath.exp(-1j * order * _start) - cmath.exp(-1j * order * _stop)) / (1j * order * math.pi)
+            return (high - low) * edge / (total + 1j * order * omega * _inductance)
+
+        mean = (low + (high - low) * (stop - start) / (2.0 * math.pi)) / total
+        for order in range(_CHOPPER_ORDERS + 1):
+            expected = current(order) if order else mean
+            checks.add_error(f'{case}_current_order_{order}', abs(currents[order] - expected) / abs(current(1)),
+                             _CHOPPER_TOLERANCE[case], measured=abs(currents[order]), expected=abs(expected))
+        square = mean ** 2 + 0.5 * sum(abs(current(order)) ** 2 for order in range(1, _CHOPPER_SERIES + 1))
+        table = results.result(_PHYSICS, 'loop')
+        checks.add_relative(f'{case}_resistor_loss', table['resistor_loss'], resistance * square,
+                            _CHOPPER_POWER_TOLERANCE)
+        checks.add_error(f'{case}_power_balance', abs(table['power_balance_error']) / table['source_power'],
+                         _CHOPPER_POWER_TOLERANCE, source=table['source_power'], devices=table['device_loss'])
+    measured, expected = (_phasors(results_by_name[name], f'{_COIL}_current') for name in ('diode', 'diode_transient'))
+    for order in range(4):
+        checks.add_error(f'diode_current_order_{order}', abs(measured[order] - expected[order]) / abs(expected[1]),
+                         _RECTIFIER_TOLERANCE, measured=abs(measured[order]), expected=abs(expected[order]))
+    table = results_by_name['diode'].result(_PHYSICS, 'loop')
+    checks.add_relative('diode_coil_power', table['field_power'], _derived(results_by_name['diode'], _EDDY_VALUE),
+                        _FIELD_POWER_TOLERANCE)
+    checks.add_error('diode_power_balance', abs(table['power_balance_error']) / table['source_power'],
+                     _RECTIFIER_BALANCE, source=table['source_power'], devices=table['device_loss'])
+    registry = get_registry()
+    pwl = _switched_netlist('diode').replace(f'SIN(0 {_RECTIFIER[0]:g} {_FREQUENCY:g})', 'PWL(0 0 1m 1)')
+    for name, spec, text in (
+            ('odd_orders', _switched_model('diode', harmonics='odd'), "harmonics 'odd'"),
+            ('stray_gate', _switched_model('timed', period=1.5 / _FREQUENCY), 'no whole multiples'),
+            ('source_without_period', _switched_model('diode', netlist=pwl), 'PWL waveform has no period')):
+        errors = [issue.message for issue in validate(spec, registry) if issue.level == 'error']
+        checks.add(f'{name}_refused', any(text in message for message in errors), errors=errors)
+    return checks.result()
+
+
 # ---- magnetic_periodic_homogenized_ac ----
 # The slab of _LAYOUT_TEXT as a laminated_core stack (normal x: B_y along the sheets) and the coil strip a litz winding
 # of copper strands, orders 1 and 3 of _HOMOGENIZED_FREQUENCY (the sheets well inside their skin regime, the strands
@@ -559,6 +699,26 @@ PERIODIC_SELFTEST_CASES = (
                        **{f'{case}_ac_{order}': _cell_model(case, order) for case in ('circuit', 'sheet')
                           for order in (1, 3)}},
         check=_check_circuit_sheet),
+    SelfTestCase(
+        name='magnetic_periodic_switched_circuit',
+        label='Periodic steady state: coils behind switches against the closed form, behind a diode against BDF2',
+        description=(f'periodic_steady_state (harmonic balance, orders 0 to 15 of {_FREQUENCY:g} Hz) of '
+                     'magnetic_fields_transient with an external circuit solved in time. Chopper: '
+                     f'{_CHOPPER[0]:g} V dc, two complementary switches ({_CHOPPER[2]:g} / {_CHOPPER[3]:g} Ohm), '
+                     f'{_CHOPPER[1]:g} Ohm and a coil in air ({_CHOPPER_ELEMENT * 1e3:g} mm triangles) of constant L '
+                     f'(read off its fundamental, within {_INDUCTANCE_TOLERANCE:g} of the current-sheet value): '
+                     f'current orders 0 to {_CHOPPER_ORDERS} against V_k / (R + j k w L) of the square wave within '
+                     f'{_CHOPPER_TOLERANCE["timed"]:g} of the fundamental with PULSE gates and '
+                     f'{_CHOPPER_TOLERANCE["controlled"]:g} with voltage-controlled switches on a sine; resistor loss '
+                     f'and power balance within {_CHOPPER_POWER_TOLERANCE:g}. Rectifier: a sine source, a diode and '
+                     f'{_RECTIFIER[1]:g} Ohm feed the coil in front of the linear slab of {_LAYOUT_TEXT}, here '
+                     f'{_RECTIFIER_ELEMENT * 1e3:g} mm triangles: current orders 0 to 3 within '
+                     f'{_RECTIFIER_TOLERANCE:g} of the fundamental of the time-dependent study (BDF2, '
+                     f'{_STEPS_PER_PERIOD} steps per period, third period), coil power = eddy_loss within '
+                     f'{_FIELD_POWER_TOLERANCE:g}, power balance within {_RECTIFIER_BALANCE:g} of the source power. '
+                     "Validation refuses harmonics 'odd', a gate that is no whole multiple of 1 / period and a PWL "
+                     'source.'),
+        specs=_switched_specs, check=_check_switched),
     SelfTestCase(
         name='magnetic_periodic_homogenized_ac',
         label='Periodic steady state: laminated core and litz coil against magnetic_fields_ac per harmonic',
