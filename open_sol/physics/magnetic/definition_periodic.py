@@ -8,8 +8,9 @@ import math
 
 from ...core.circuit_netlist import parse_netlist
 from ...core.model_check import reported_elsewhere
-from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
-from ...model.definition_helpers import plain_number, selected_material_data
+from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, INT32_BYTES, solver_item
+from ...fem.diffusion import cudss_back_end
+from ...model.definition_helpers import host_direct_back_end, plain_number, selected_material_data
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue, feature_path
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
 from .harmonic_balance import MIN_TIME_POINTS, OVERSAMPLING, base_frequency, source_fundamental
@@ -171,7 +172,7 @@ def periodic_circuit_size(context) -> int:
 
 def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=0, circuit_size=0,
                           surface_entries=0.0, band=None, homogenized_elements=0.0, magnet_points=0,
-                          hysteretic_elements=0.0) -> tuple:
+                          hysteretic_elements=0.0, exterior_dofs=0.0) -> tuple:
     """Host items of the harmonic balance: one factor per kept order (factor_items: the items of one complex
     factor), the GMRES basis over the packed real unknowns (field + circuit), the time samples of one residual and
     Jacobian, the saturating tangents per sample, the harmonic vectors; with an external circuit (ports: its coils,
@@ -185,7 +186,10 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
     laminated cores / litz windings (homogenized_elements: their elements) their per-order blocks, matrices and
     reluctivities (periodic_fem._bind_dispersive; uncalibrated); with nonlinear magnets (magnet_points: their rule
     points) their tangents per sample and their cycle's harmonics and samples (periodic_fem._MagnetCycle); with
-    Jiles-Atherton hysteresis (hysteretic_elements) the closed loops' samples (periodic_hysteresis.LoopCycle)."""
+    Jiles-Atherton hysteresis (hysteretic_elements) the closed loops' samples (periodic_hysteresis.LoopCycle); beside a
+    BEM exterior (exterior_dofs: its trace dofs n) its dense block in every order's factor, n^2 complex values (L + U;
+    a MUMPS / PARDISO LDL^T holds half) beyond the one real fill of the feature's own items (bem_exterior; cuDSS:
+    periodic_cudss_items)."""
     orders = periodic_orders(context.spec, context.parameters)
     samples = periodic_time_points(context.spec, context.parameters, orders, hysteretic_elements > 0)
     netlist = _periodic_netlist(context)
@@ -222,6 +226,10 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
     if hysteretic_elements:
         items += (('harmonic-balance hysteresis loops per sample (host float64)',
                    int(2 * _LOOP_VALUES * FLOAT64_BYTES * samples * hysteretic_elements)),)
+    if exterior_dofs and factor_items:
+        share = 1.0 if host_direct_back_end(context.solvers) is None else 0.5
+        items += (('harmonic-balance BEM exterior block in the per-order factors (host complex128, dense)',
+                   int(share * COMPLEX128_BYTES * orders * exterior_dofs ** 2)),)
     if band is not None:
         circle, amplitudes, harmonics, shift, band_elements = (float(value) for value in band)
         highest = orders - 1
@@ -237,3 +245,24 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
         items += (('harmonic-balance moving-band samples: amplitudes, band-element fields (host float64)',
                    int(FLOAT64_BYTES * band_samples * (amplitudes + 4 * band_elements))),)
     return items
+
+
+def periodic_cudss_items(context, groups, exterior_dofs=0.0, symmetric=True) -> dict:
+    """The from_items groups of one complex cuDSS factor (harmonic_direct.cudss_ldlt_estimate_items) for the harmonic
+    balance, which keeps every order's factor, operator copy and buffers on the device: run and external items x the
+    kept orders (transient peaks once: the orders solve in turn), plus the dense block of a BEM exterior (exterior_dofs:
+    its trace dofs) in each copy and factor (symmetric: lower triangles). Unchanged on another back end."""
+    if not groups['external_items']:
+        return groups
+    orders = periodic_orders(context.spec, context.parameters)
+    scaled = dict(groups)
+    for group in ('run_items', 'external_items'):
+        scaled[group] = [(label, int(orders * size)) for label, size in groups[group]]
+    if exterior_dofs:
+        entries = orders * exterior_dofs ** 2 * (0.5 if symmetric else 1.0)
+        value_bytes = COMPLEX128_BYTES // 2 if cudss_back_end(context.solvers) == 'cudss_mixed' else COMPLEX128_BYTES
+        scaled['run_items'].append((solver_item('linear', 'cuDSS CSR copies of the BEM exterior block (complex128)'),
+                                    int((COMPLEX128_BYTES + INT32_BYTES) * entries)))
+        scaled['external_items'].append((solver_item('linear', 'cuDSS factors: fill of the BEM exterior block'),
+                                         int(value_bytes * entries)))
+    return scaled

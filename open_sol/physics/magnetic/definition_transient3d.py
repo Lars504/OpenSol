@@ -22,8 +22,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BY
 from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
-from ...model.definition_force import (_boxes, _reached_faces, force_scalars_help, force_time_items,
-                                       with_force_scalars)
+from ...model.definition_force import _boxes, force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          conducts, element_order, enabled_feature_entities,
                                          evaluates_to, face_conflicts,
@@ -85,8 +84,8 @@ from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial
 from .definition_periodic import is_periodic_study
 from .definition_periodic3d import (kept_order_count, periodic_issues_3d, periodic_memory_items_3d, periodic_method_3d,
                                     periodic_time_estimate_3d)
-from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes,
-                       spec_window, validation_conditions)
+from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, cut_contact, domain_objects, periodic_feature_type,
+                       periodic_mesh_axes, spec_window, validation_conditions)
 from .displacement import DISPLACEMENT_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
                         PERMITTIVITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
@@ -460,20 +459,19 @@ def _line_issues(path, values) -> list:
 
 
 def _cut_issues(vctx, physics_spec, feature_spec, path, values) -> list:
-    """Error of a dynamic moving conductor whose objects reach (by their bounding boxes) a face of a periodic / sector
-    condition that does not repeat its motion (motion3d.refuse_unrepeated_motion at unit speed, as the build; literal
-    axis, centre, velocity and direction only)."""
-    conditions = validation_conditions(vctx, physics_spec)
+    """Error of a dynamic moving conductor whose objects reach (by their shapes: cut_contact; undecided: a warning) a
+    face of a periodic / sector condition that does not repeat its motion (motion3d.refuse_unrepeated_motion at unit
+    speed, as the build; literal axis, centre, velocity and direction only)."""
+    conditions, window = validation_conditions(vctx, physics_spec), spec_window(vctx)
     names = [f'{name}_{axis}' for name in ('velocity', 'direction', 'axis', 'centre') for axis in 'xyz']
-    if not conditions or not all(isinstance(values.get(name), (int, float)) for name in names):
+    if not conditions or window is None or not all(isinstance(values.get(name), (int, float)) for name in names):
         return []
     from .motion3d import moving_conductor, refuse_unrepeated_motion, translation_start   # lazy: the FEM modules
     velocity, direction, axis, centre = (tuple(float(values[name]) for name in names[start:start + 3])
                                          for start in range(0, 12, 3))
     entities = next((entities for feature, entities in enabled_feature_entities(vctx, physics_spec)
                      if feature.name == feature_spec.name), ())
-    boxes = ([('all', spec_window(vctx))] if 'all' in entities
-             else _boxes(vctx, [name for name in entities if name in vctx.shapes]))
+    boxes = [('all', window)] if 'all' in entities else _boxes(vctx, domain_objects(vctx, entities))
     try:
         if values['motion'] == 'translation':
             velocity, _ = translation_start(velocity, direction)
@@ -483,11 +481,18 @@ def _cut_issues(vctx, physics_spec, feature_spec, path, values) -> list:
         return []
     # (the velocity is affine in the position: the corners of a box decide for all of it)
     corners = np.array([(box[i], box[j], box[k]) for _, box in boxes for i in (0, 3) for j in (1, 4) for k in (2, 5)])
-    try:
-        refuse_unrepeated_motion(region, corners, [(condition, None, None) for condition in conditions],
-                                 _reached_faces(vctx, boxes), MAGNETIC_TRANSIENT_3D_TYPE_NAME)
-    except ValueError as exc:
-        return [Issue('error', path, f"dynamics 'dynamic': {exc}")]
+    if not corners.size:
+        return []
+    corners = np.clip(corners, window[:3], window[3:])   # the drawn part; open prism ends are +-inf
+    contacts = {face: cut_contact(vctx, entities, face, window) for condition in conditions for face in condition.faces}
+    for level, wanted, note in (('error', True, ''), ('warning', None, " (judged by the bounding box of a shape that "
+                                                      'may stay off the cut; the mesh decides at the build)')):
+        try:
+            refuse_unrepeated_motion(region, corners, [(condition, None, None) for condition in conditions],
+                                     {face for face, contact in contacts.items() if contact is wanted},
+                                     MAGNETIC_TRANSIENT_3D_TYPE_NAME)
+        except ValueError as exc:
+            return [Issue(level, path, f"dynamics 'dynamic': {exc}{note}")]
     return []
 
 

@@ -35,8 +35,8 @@ from ..core.model_check import model_check_of
 from .definition_helpers import (azimuthal_order_of, build_refusal_issues, is_axisymmetric, numpy_calls,
                                  plain_number)
 from .definition_infinite import INFINITE_ELEMENTS_FEATURE
-from .definition_periodic import (PERIODIC_FEATURE, enabled_periodic, periodic_condition, periodic_conditions,
-                                  periodic_faces)
+from .definition_periodic import (PERIODIC_FEATURE, cut_contact, enabled_periodic, periodic_condition,
+                                  periodic_conditions, periodic_faces)
 from .expressions import is_identifier
 from .geometry import bounding_box, expand_entities, z_extent
 from .schema import FeatureType, Issue, Param, feature_path, resolve_values
@@ -442,7 +442,7 @@ def _validate(vctx, physics_spec, feature_spec, values, extra=None):
             issues.append(Issue('error', path, f'the body reaches both mirror planes {axis}_lo and {axis}_hi (an '
                                                'endless row of images has no total); keep one of them a plain '
                                                'boundary or shrink the body'))
-    issues.extend(_periodic_issues(vctx, physics_spec, reached, path))
+    issues.extend(_periodic_issues(vctx, physics_spec, names, reached, path))
     for feature in physics_spec.features:
         if not (feature.enabled and feature.type == INFINITE_ELEMENTS_FEATURE):
             continue
@@ -459,9 +459,10 @@ def _validate(vctx, physics_spec, feature_spec, values, extra=None):
     return issues
 
 
-def _periodic_issues(vctx, physics_spec, reached, path) -> list:
+def _periodic_issues(vctx, physics_spec, names, reached, path) -> list:
     """A body reaching a translational periodic cut is refused (overridable when it reaches both, then the build
-    reports it); one reaching a rotational sector cut is told what survives."""
+    reports it); one reaching a rotational sector cut is told what survives. reached: the faces its boxes reach, each
+    cut among them then judged by the shapes (cut_contact, as the build by mesh faces); undecided ones: a warning."""
     cut_faces = set(periodic_faces(vctx, physics_spec)) & reached
     if not cut_faces:
         return []
@@ -477,8 +478,15 @@ def _periodic_issues(vctx, physics_spec, reached, path) -> list:
                                            window)
         except (ValueError, KeyError, TypeError):   # reported at the periodic feature
             continue
-        cut = sorted(set(condition.faces) & cut_faces)
+        contacts = {face: cut_contact(vctx, names, face, window) for face in sorted(set(condition.faces) & cut_faces)}
+        cut = [face for face, contact in contacts.items() if contact]
         if not cut:
+            undecided = [face for face, contact in contacts.items() if contact is None]
+            if undecided:
+                issues.append(Issue('warning', path, f"the body may reach the periodic / sector cut "
+                                                     f"{', '.join(undecided)} of '{feature.name}' (its shape does not "
+                                                     'decide it; the mesh does): the build then refuses it at a '
+                                                     'translation and joins it with its copies at a sector'))
             continue
         if condition.symmetry.kind == 'rotation':
             issues.append(Issue('info', path, f"the body reaches the sector cut {', '.join(cut)}: it is joined with "

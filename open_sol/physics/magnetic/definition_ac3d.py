@@ -1038,7 +1038,8 @@ _IMPEDANCE_DESCRIPTION = (
     'delta mu0 mu_r |H_t|^2 / 8; result table [feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss (not '
     'in eddy_loss; magnetic_3d_heat_induction puts it into the conductor element across each face, its skin, or on an '
     'outer face into the solved element beside it). The conductor may not overlap coils, solid conductors or the '
-    'opening of a coil (its drive field T).')
+    'opening of a coil (its drive field T); at a periodic_condition it must continue as its own image on the other '
+    'cut.')
 _THIN_LAYER_DESCRIPTION = (
     'A conducting / magnetic sheet (thickness d, conductivity sigma, relative_permeability mu_r), unmeshed, exact for '
     'any d / delta through the thickness. On selected outer faces one-sided with backing behind it: insulation (n x A '

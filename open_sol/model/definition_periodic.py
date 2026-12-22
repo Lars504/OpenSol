@@ -2,8 +2,9 @@
 its PeriodicCondition (source face, destination faces, sign, fem.periodic_constraints.SymmetryMap, copies of the window
 in the full model), the FeatureType factory with the type's texts and validation hooks, the shared validation, the
 create-time application (apply_periodic_conditions over periodic_conditions) and the mesh hook (periodic_mesh_axes: a translation asks the
-mesher for matching opposite sides). A solver takes the condition by add_periodic_condition(condition); a type's own
-module (physics/magnetic/periodic.py) supplies texts and rules. Imports like model.definition_helpers."""
+mesher for matching opposite sides) and the geometric contact of objects with a cut for a type's rules (cut_contact,
+image_mismatch: shapes, not bounding boxes). A solver takes the condition by add_periodic_condition(condition); a
+type's own module (physics/magnetic/periodic.py) supplies texts and rules. Imports like model.definition_helpers."""
 # Selection = the destination face(s), param source_face the source; u_dst = sign u_src for the type's potential u. A
 # translation maps a face onto the opposite one (shift = the window extent); a rotation by sector_angle (360 / angle
 # copies, an integer >= 2) counter-clockwise about +axis through the centre (default the window's lower corner) maps the
@@ -19,7 +20,8 @@ from ..core.constants import FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.mirror import mirror_faces
 from ..fem.periodic_constraints import TRANSFORMS, SymmetryMap
 from .expressions import evaluate_scalar
-from .geometry import expand_entities
+from .geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, UNION_KINDS, axis_parallel_faces, bounding_box,
+                       contains_points_3d, expand_entities, plane_axes, z_extent)
 from .schema import FeatureType, Issue, Param, feature_path, resolve_values
 
 PERIODIC_FEATURE = 'periodic_condition'
@@ -278,6 +280,137 @@ def validation_conditions(vctx, physics_spec) -> list:
         except (ValueError, KeyError, TypeError):
             continue
     return conditions
+
+
+# ---- contact of objects with a cut (validation; the build judges by the mesh faces / edges on the cut) ----
+_PLANE_RTOL = 1e-9        # x the longest window side: a shape this close to the cut plane reaches it
+_SAMPLES = {2: 1024, 3: 64}   # sample points per direction of the cut inside an object's box, by dimension
+_SAMPLE_SHIFT = 0.5 * (math.sqrt(5.0) - 1.0)   # position inside each sample interval: off the edges of drawn shapes
+
+
+def _cut_plane(face, window) -> tuple:
+    """(axis index, position [m], +1 / -1 direction into the window, tolerance [m]) of a window face."""
+    dimensions = len(window) // 2
+    axis, low = 'xyz'.index(face[0]), face.endswith('lo')
+    return (axis, window[axis if low else dimensions + axis], 1.0 if low else -1.0,
+            _PLANE_RTOL * max(window[dimensions:]))
+
+
+def _extents(name, shapes, dimensions) -> tuple:
+    """((lo, hi) per axis) of the object's bounding box."""
+    x0, y0, x1, y1 = bounding_box(name, shapes)
+    return ((x0, x1), (y0, y1)) if dimensions == 2 else ((x0, x1), (y0, y1), z_extent(name, shapes))
+
+
+def _cut_samples(name, shapes, face, window):
+    """Points (m, d) on the cut plane over the part of the object's box inside the window; None when that is empty."""
+    axis, position, _, tolerance = _cut_plane(face, window)
+    dimensions = len(window) // 2
+    fractions = (np.arange(_SAMPLES[dimensions]) + _SAMPLE_SHIFT) / _SAMPLES[dimensions]
+    lines = []
+    for index, (lo, hi) in enumerate(_extents(name, shapes, dimensions)):
+        lo, hi = max(lo, window[index]), min(hi, window[dimensions + index])
+        if index == axis:
+            lines.append(np.array([position]))
+        elif hi - lo <= tolerance:
+            return None
+        else:
+            lines.append(lo + (hi - lo) * fractions)
+    return np.stack([values.ravel() for values in np.meshgrid(*lines, indexing='ij')], axis=1)
+
+
+def _holds(name, shapes, points, face, window) -> np.ndarray:
+    """Bool per point (m, d) of the cut plane: the object holds it, taken just inside the window (2 tolerances: flush
+    faces and the half-open inclusion rules)."""
+    axis, position, inward, tolerance = _cut_plane(face, window)
+    coordinates = [points[:, index] for index in range(points.shape[1])] + [np.zeros(len(points))]
+    coordinates[axis] = np.full(len(points), position + 2.0 * inward * tolerance)
+    return np.asarray(contains_points_3d(name, shapes, *coordinates[:3]), dtype=bool)
+
+
+def _flat_edge(shape, face, window) -> bool:
+    """Whether an untapered polygon (prism) has an edge of its outline on the cut plane, inside the window."""
+    axis, position, _, tolerance = _cut_plane(face, window)
+    in_plane = plane_axes(shape.values.get('axis') or 'z')
+    if shape.kind not in POLYGON_KINDS or shape.values.get('sidewall_angle') or face[0] not in in_plane:
+        return False
+    vertices = np.asarray(shape.values['points'], dtype=np.float64)
+    column = in_plane.index(face[0])
+    other = 'xyz'.index(in_plane[1 - column])
+    along, on_plane = vertices[:, 1 - column], np.abs(vertices[:, column] - position) <= tolerance
+    ends = np.roll(along, -1)
+    lo = np.maximum(np.minimum(along, ends), window[other])
+    hi = np.minimum(np.maximum(along, ends), window[len(window) // 2 + other])
+    return bool((on_plane & np.roll(on_plane, -1) & (hi - lo > tolerance)).any())
+
+
+def object_contact(name, shapes, face, window):
+    """Whether a resolved domain object meets a window face over an area (2D: a length): True, False (clear of it,
+    beyond it, or touching along a line / in a point only, e.g. a cylinder tangent to the cut: no mesh face of the
+    object lies there), None when undecided (an imported CAD solid, whose box alone is known, or a sliver between the
+    sample points)."""
+    axis, position, inward, tolerance = _cut_plane(face, window)
+    reach = sorted(inward * (value - position) for value in _extents(name, shapes, len(window) // 2)[axis])
+    points = _cut_samples(name, shapes, face, window)
+    if points is None or reach[0] > tolerance or reach[1] <= tolerance:
+        return False
+    shape = shapes[name]
+    if shape.kind == CAD_KIND:   # never an input of a composite
+        return None
+    if shape.kind in UNION_KINDS:
+        found = {object_contact(item, shapes, face, window) for item in shape.values['inputs']}
+        return True if True in found else None if None in found else False
+    if GEOMETRY_KINDS[shape.kind].composite:   # intersection, difference: never beyond an input / the base
+        inputs = shape.values['inputs'] if shape.kind == 'intersection' else [shape.values['base']]
+        if any(object_contact(item, shapes, face, window) is False for item in inputs):
+            return False
+    elif reach[0] >= -tolerance:   # its box ends on the plane: a flat side or a tangent
+        if _flat_edge(shape, face, window):
+            return True
+        if not any(abs(value - position) <= tolerance
+                   for value in axis_parallel_faces(name, shapes).get(face[0], ())):
+            return False
+    return True if _holds(name, shapes, points, face, window).any() else None
+
+
+def domain_objects(vctx, entities) -> list:
+    """The resolved domain objects among entities (failed ones: reported by the geometry checks)."""
+    return [name for name in entities
+            if name in vctx.shapes and GEOMETRY_KINDS[vctx.shapes[name].kind].entity_kind == 'domain']
+
+
+def cut_contact(vctx, entities, face, window):
+    """object_contact of the union of the selected objects ('all': True)."""
+    if 'all' in entities:
+        return True
+    found = {object_contact(name, vctx.shapes, face, window) for name in domain_objects(vctx, entities)}
+    return True if True in found else None if None in found else False
+
+
+def image_mismatch(vctx, entities, condition, window):
+    """Whether the union of the selected objects fails to continue as its own image across the condition's cut: True
+    (a point of the cut lies in it on one side only), False (no such sample point), None when undecided (CAD)."""
+    shapes, symmetry = vctx.shapes, condition.symmetry
+    source, destination = condition.source_face, condition.destination_faces[0]
+    inverse = SymmetryMap(symmetry.kind, shift=tuple(-value for value in symmetry.shift), angle=-symmetry.angle,
+                          centre=symmetry.centre, axis=symmetry.axis)
+    contacts = {face: {name: object_contact(name, shapes, face, window) for name in domain_objects(vctx, entities)}
+                for face in condition.faces}
+    reaching = {face: [name for name, contact in found.items() if contact is not False]
+                for face, found in contacts.items()}
+    if any(shapes[name].kind == CAD_KIND for names in reaching.values() for name in names):
+        return None
+    for face, image_face, image in ((source, destination, symmetry), (destination, source, inverse)):
+        for name in reaching[face]:
+            points = _cut_samples(name, shapes, face, window)
+            images = image.points(points)
+            sides = [np.zeros(len(points), dtype=bool), np.zeros(len(points), dtype=bool)]
+            for side, at, where in ((0, points, face), (1, images, image_face)):
+                for other in reaching[where]:
+                    sides[side] |= _holds(other, shapes, at, where, window)
+            if (sides[0] != sides[1]).any():
+                return True
+    return False
 
 
 def periodic_faces(vctx, physics_spec) -> dict:

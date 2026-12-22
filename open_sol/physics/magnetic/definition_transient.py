@@ -48,7 +48,8 @@ from .definition_motion2d import (lu_factor_scale, lu_not_estimated, motion_term
 from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
                                  library_curve_note, magnet_material_issues, superconductor_feature,
                                  superconductor_scalar_names)
-from .definition_periodic import is_periodic_study, periodic_circuit_size, periodic_issues, periodic_memory_items
+from .definition_periodic import (is_periodic_study, periodic_circuit_size, periodic_cudss_items, periodic_issues,
+                                  periodic_memory_items)
 from .definition_transient_homogenization import (HOMOGENIZATION_SCALARS_HELP, LITZ_COIL_DESCRIPTION,
                                                   LITZ_COIL_PARAMS, homogenization_issues,
                                                   homogenization_memory_items, homogenization_scalar_names,
@@ -1036,10 +1037,13 @@ def _memory_estimate(settings_values, mesh, context):
                                              magnet_points=(points if context.material_sets(MAGNET_PARAMS[0].name)
                                                             else 0),
                                              hysteretic_elements=elements * painted_fraction(
-                                                 mesh, possible_material_names(context.spec, _sets_ja)))
+                                                 mesh, possible_material_names(context.spec, _sets_ja)),
+                                             exterior_dofs=exterior_trace_dofs(mesh, context))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES,
                                       value_bytes=COMPLEX128_BYTES if periodic_study else FLOAT64_BYTES,
                                       symmetric=not moving)
+    if periodic_study:   # every kept order's factor stays on the device
+        cudss = periodic_cudss_items(context, cudss, exterior_trace_dofs(mesh, context), symmetric=not moving)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
 

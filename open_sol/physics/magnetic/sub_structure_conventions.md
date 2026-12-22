@@ -414,6 +414,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   3D winding (T support) on any cut and an AC-3D conductor on a cut raise. Displays and derived values show the
   window only (no unfolding); no coil Lorentz totals in the static / AC solvers (the body force_calculation below
   joins sector copies itself).
+- What reaches a cut is judged by shape in validation (`model.definition_periodic.object_contact` / `cut_contact` /
+  `image_mismatch`, used by `periodic._condition_issues`, the force body and the dynamic moving conductor: True
+  error, None warning) and by mesh faces (2D edges) in
+  the build: a body tangent to the cut does not reach it, except a 3D coil, whose T may not touch a cut at a node. Do
+  not judge by `bounding_box` / `z_extent` alone (open prism ends are +-inf, difference boxes are not tight).
+- An impedance conductor of the Nedelec types must hold image faces on both cuts (`_check_excluded_periodic`, from
+  `_surface_parts`): its edges are held at 0 and held members fix their whole tie class, so a one-sided contact would
+  put a perfect conductor patch into the air of the other cut. Any other term that leaves elements out of the solve
+  needs the same check.
 - Rotations map window faces only: 90 deg about the lower corner (y_lo onto x_lo: square window, the two faces sampled
   alike; the triangle mesher has no rotational pairing, so a model needs matching sampling, else unmatched points
   raise: its refinement splits encroached window segments unpaired, so even a symmetric model is not guaranteed to
@@ -997,7 +1006,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   vs hundreds of BDF2 steps per period), a linear model decouples into exactly magnetic_fields_ac's system per order,
   and the per-order factors of the period-mean tangent (K(mean dH/dB) + j k omega0 M, the dc block real; bordered by
   the current-driven conductors with the transient's `_with_border(matrix, j k omega0)`) are kept across Newton steps
-  (refreshed after the first step and when a GMRES needed > REFRESH_ITERATIONS). Memory: one factor per kept order.
+  (refreshed after the first step and when a GMRES needed > REFRESH_ITERATIONS). Memory: one factor per kept order,
+  each with the dense trace block of a BEM exterior and, on cuDSS, all of them on the device (`periodic_memory_items`,
+  `periodic_cudss_items`).
   A refresh refactorises each order's factor in place (`previous=`; SuperLU's dropped first): its operator terms are
   summed by `pattern_sum`, never chained `+`, or a value-dependent pattern replans cuDSS / MUMPS / PARDISO. Not a
   pencil: the mean tangent changes K itself, and S_k / D_k / the border differ per order.

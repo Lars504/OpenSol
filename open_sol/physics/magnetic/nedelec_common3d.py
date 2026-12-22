@@ -836,8 +836,9 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         window minus the impedance conductors (the first call splits the dofs along the interior sheets on it:
         _split_sheets), per term its interior sheet (_interior_sheet_part) and its outer / conductor-surface faces
         with their tangential trace masses and heated elements. Refuses faces another condition or a mirror plane
-        took, conductors overlapping coils or solid conductors, a coil's drive field T inside a conductor and a term
-        without a face against the solved region."""
+        took, conductors overlapping coils or solid conductors or reaching one side of a periodic cut only
+        (_check_excluded_periodic), a coil's drive field T inside a conductor and a term without a face against the
+        solved region."""
         mesh = self.domain.mesh
         label = self._label()
         excluded = np.zeros(self.window.size, dtype=bool)
@@ -850,6 +851,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
             if (mask & excluded).any():
                 raise ValueError(f"{label}: '{name}' overlaps an impedance-boundary conductor, which is not solved")
         if excluded.any():
+            self._check_excluded_periodic(excluded)
             excluded_edges = np.unique(mesh.element_edges[excluded])
             for coil in self.coils:   # its load int T . curl W would need the conductor surface term
                 if np.any(coil.per_ampere[excluded_edges] != 0.0):
@@ -893,6 +895,34 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
                 raise ValueError(f"{label}: '{term.name}' has no face against the solved region")
             parts.append(term_parts)
         return solved, parts
+
+    def _check_excluded_periodic(self, excluded) -> None:
+        """The impedance conductors (excluded: their elements) must hold image faces on the two sides of every periodic
+        / sector cut (one object through the cell or several): against a solved image face the cut would carry no
+        surface impedance, and the edges held at 0 inside the conductor would tie their images in the air to 0. Faces,
+        not edges: a contact of one face can leave every edge shared."""
+        mesh = self.domain.mesh
+        for (condition, destination, source), (_, _, relative) in zip(self._periodic_conditions, self._periodic_pairs):
+            taken = []
+            for sides in ((condition.source_face,), condition.destination_faces):
+                faces = np.unique(np.concatenate([self._side_faces[face] for face in sides]))
+                inside = np.logical_or(*side_members(mesh.face_elements[faces], excluded))
+                taken.append(mesh.faces[faces[inside]].astype(np.int64))
+            if not any(len(rows) for rows in taken):
+                continue
+            ends = mesh.edges[destination].astype(np.int64)
+            forward = relative * float(condition.sign) > 0.0   # relative = sign x orientation of the image edge
+            image_of = np.full(mesh.n_points, -1, dtype=np.int64)
+            image_of[mesh.edges[source]] = np.where(forward[:, None], ends, ends[:, ::-1])
+            rows = np.concatenate([np.sort(image_of[taken[0]], axis=1), taken[1]])   # nodes ascending, as mesh.faces
+            single = int((np.unique(rows, axis=0, return_counts=True)[1] == 1).sum())
+            if single:
+                raise ValueError(
+                    f"{self._label()}: an impedance-boundary conductor touches the periodic condition "
+                    f"{condition.name!r} on one side only: {single} of its cut faces have no conductor at their image "
+                    f"({len(taken[0])} on {condition.source_face}, {len(taken[1])} on "
+                    f"{', '.join(condition.destination_faces)}). Draw its periodic image on the other cut too, or keep "
+                    'it off the cuts')
 
     def _split_sheets(self, solved) -> None:
         """Once, at the first build: the Nedelec dofs of every thin layer's interior faces doubled

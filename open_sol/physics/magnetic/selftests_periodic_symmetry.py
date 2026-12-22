@@ -520,10 +520,63 @@ def _check_quarter_3d(_):
     return checks.result(energy=full.field_energy(), elements=[sector_mesh.n_elements, full_mesh.n_elements])
 
 
+def _cut_contacts(checks, translation):
+    """Contact of drawn shapes with a cut (model.definition_periodic) on the unit window, x_lo tied to x_hi, and the
+    build's own check of impedance conductors (nedelec_common3d) on a unit Kuhn box of 2 x 2 x 2 cells; no solve."""
+    from types import SimpleNamespace
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import structured_box_mesh
+    from ...model.definition_periodic import image_mismatch, object_contact
+    from ...model.geometry import ResolvedShape
+    from .periodic import periodic_condition
+    from .solver_ac_fem3d import MagneticACFEMPhysics3D
+    plane, cube = (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+
+    def box(x0, x1, y0=0.2, y1=0.4):
+        return 'box', {'x0': x0, 'x1': x1, 'y0': y0, 'y1': y1, 'z0': 0.2, 'z1': 0.4}
+
+    def polygon(*points):
+        return 'polygon', {'points': list(points)}
+
+    drawn = {'left': box(0.0, 0.3), 'right': box(0.8, 1.0), 'shifted': box(0.8, 1.0, 0.3, 0.5), 'bar': box(0.0, 1.0),
+             'inside': box(0.1, 0.9), 'notch': box(0.0, 0.1),
+             'cylinder': ('cylinder_z', {'cx': 0.25, 'cy': 0.5, 'r': 0.25, 'z0': 0.2, 'z1': 0.4}),
+             'sphere': ('sphere', {'cx': 0.1, 'cy': 0.5, 'cz': 0.5, 'r': 0.25}),
+             'open_prism': ('rectangle', {'x0': 0.2, 'x1': 0.4, 'y0': 0.2, 'y1': 0.4, 'z0': None, 'z1': None}),
+             'cut_away': ('difference', {'base': 'left', 'subtract': ['notch']}),
+             'imported': ('cad_solid', dict(box(0.0, 0.3)[1])),
+             'disc': ('circle', {'cx': 0.25, 'cy': 0.5, 'r': 0.25}),
+             'diamond': polygon((0.0, 0.5), (0.3, 0.2), (0.6, 0.5), (0.3, 0.8)),
+             'blunt_diamond': polygon((0.0, 0.5), (0.3, 0.2), (0.6, 0.5), (0.3, 0.8), (0.0, 0.5005))}
+    shapes = {name: ResolvedShape(name, kind, values) for name, (kind, values) in drawn.items()}
+    for name, face, window, expected in (
+            ('left', 'x_lo', cube, True), ('left', 'x_hi', cube, False), ('inside', 'x_lo', cube, False),
+            ('cylinder', 'x_lo', cube, False), ('sphere', 'x_lo', cube, True), ('open_prism', 'z_lo', cube, True),
+            ('cut_away', 'x_lo', cube, None), ('imported', 'x_lo', cube, None), ('disc', 'x_lo', plane, False),
+            ('diamond', 'x_lo', plane, False), ('blunt_diamond', 'x_lo', plane, True)):
+        found = object_contact(name, shapes, face, window)
+        checks.add(f'contact_{name}_{face}', found is expected, found)
+    condition = periodic_condition('t', ['x_hi'], translation, cube)
+    for names, expected in ((('bar',), False), (('left', 'right'), False), (('inside', 'cylinder'), False),
+                            (('left',), True), (('right',), True), (('left', 'shifted'), True), (('imported',), None)):
+        found = image_mismatch(SimpleNamespace(shapes=shapes), names, condition, cube)
+        checks.add(f"image_{'_'.join(names)}", found is expected, found)
+
+    edges = np.linspace(0.0, 1.0, 3)
+    mesh = structured_box_mesh(edges, edges, edges)
+    x, y, z = mesh.centroids().T
+    bar = (y < 0.5) & (z < 0.5)
+    physics = MagneticACFEMPhysics3D(TetrahedronDomain(mesh, backend='cpu'), 50.0, discretization='linear')
+    physics.add_periodic_condition(condition)
+    physics._check_excluded_periodic(bar)   # raises when it takes the bar for one-sided
+    physics.add_impedance_boundary('wall', conductor_mask=bar & (x < 0.5))
+    _raises(checks, 'one_sided_impedance_refused', physics._surface_parts, 'one side only')
+
+
 def _check_rules(_):
     """PeriodicCondition of feature values (copies, sign, map) and its refusals; MirrorTotals copy factors (window and
     coils) and refusals (coil on an antiperiodic cut, closed winding on a cut, conditions after coils, mirror planes
-    after conditions, a rotation beside a mirror plane or another condition, a shared face)."""
+    after conditions, a rotation beside a mirror plane or another condition, a shared face); _cut_contacts."""
     from .mirror_totals import MirrorTotals
     from .periodic import periodic_condition
     square, wide = (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 2.0, 1.0)
@@ -589,6 +642,7 @@ def _check_rules(_):
     checks.add('mirror_times_cells', mirrored.window_mirror_factor == 4.0, mirrored.window_mirror_factor)
     _raises(checks, 'rotation_beside_mirror_refused', lambda: _RulesStub({'y_hi': 1})._register_periodic(quarter),
             'rotational sector')
+    _cut_contacts(checks, translation())
     late = _RulesStub()
     late.coils = ['drawn']
     _raises(checks, 'condition_after_coils_refused', lambda: late._register_periodic(rows), 'before the coils')
@@ -711,7 +765,10 @@ PERIODIC_SYMMETRY_SELFTEST_CASES = (
             'faces); MirrorTotals: window factors 4 / 3 / mirror x cells 4, coil factors 1 off the cuts and cells on '
             'a periodic cut; refused: a coil on an antiperiodic cut, a closed winding on a cut, a condition after '
             'coils, mirror planes after a condition, a rotation beside a mirror plane or another condition, a shared '
-            'face. error = number of failed sub-checks, tolerance 0.'),
+            'face. Contact of drawn shapes with a cut (tangent cylinder, disc and corner: none; flush, crossing and '
+            'open-ended: contact; imported or cut away: undecided), impedance conductors against their periodic image '
+            'in validation and, on a 2 x 2 x 2 cell Kuhn box, in the build of magnetic_fields_ac_3d. error = number '
+            'of failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_rules,
         max_wall_time=30.0),
