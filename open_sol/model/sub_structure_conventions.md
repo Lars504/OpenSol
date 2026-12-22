@@ -201,7 +201,8 @@ templates, describe. Current state, no changelog.
   Anything skipped or approximated goes into `Layout.notes` (shown by every front end), never silently.
   Finished designs (`plane_layout(designs=((physics, feature, layout), ...))`, layout = the `layout` entry of a
   design_region result; api `design=`, CLI `--design`): the outline runs past the cells and is cut to the drawn region
-  of the feature, which the material layers leave out, so design and guides meet without slivers.
+  of the feature, which the material layers leave out, so design and guides meet without slivers. A shape_region's
+  layout holds its polygon (`outline`) in place of the density image: the same cut, its corners unchanged.
 - Polygon booleans (`polygon_booleans`): loops are stitched and triangles matched on exact float equality, which
   holds because x positions on a slab line are snapped (`_snapped`); a new producer of trapezoids keeps the shared
   slab-line points (extrusion walls are subdivided at them: STL watertightness). Outer loops counter-clockwise, holes
@@ -638,6 +639,13 @@ templates, describe. Current state, no changelog.
   (`evaluate_finished`: nominal design, also in a robust run, so its J is not the robust J). With both lengths 0 the
   phase object is never made. A new design_region type gets it by having a planar `map.layout`; one with other settings
   names for beta / filter_radius needs its own case in `_length_issues`.
+- Shape parameters (`definition_shape`, feature shape_region of em_fdfd_ez / _hz and em_fdtd_3d): the table entries are
+  expressions of model parameters; `_ParameterFormulas` reads the raw ones (`feature_spec.params`, not the resolved
+  values) and differentiates them exactly, dependent parameters included. Only the outline follows a varied parameter;
+  geometry and mesh keep its start value (warning). No minimum length phase; robust runs move the edges by
+  robust_edge_shift. Another physics gets the feature with an `add_shape_region` that builds a region of
+  `core.shape_map` (tensor mesh in the plane; tetrahedra would need polygon-element areas) and a FeatureType with
+  `SHAPE_PARAMS`.
 - StudySpec.solved_physics ([] = the Protocol decides; only in a study with `StudyType.supports_solved_physics`): the
   physics the study solves itself; the others, also of a type listing the study, run as stationary background
   physics (allowed as coupling sources into the listed ones). Run side `study._selected_physics` into

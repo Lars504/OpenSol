@@ -459,7 +459,21 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         per column along z. ValueError for lossy, magnetic or dispersive design cells, cells of another region and with
         subpixel smoothing (its face values would hide the design)."""
         from ...core.design_density import TensorDesignRegion3D
-        from .design_index3d import check_design_cells
+        self._check_design_model()
+        return self._add_region(TensorDesignRegion3D(
+            self.domain, parts, self.permittivity_arrays, eps_min, eps_max, initial_density, filter_radius,
+            projection_beta, projection_eta, objective_unit=self.objective_unit, extruded=extruded))
+
+    def add_shape_region(self, parts, outline, eps_min, eps_max):
+        """Design region as add_design_region whose variables are the parameters of a core.shape_map.ShapeOutline in the
+        xy plane: every cell of a column gets eps_min + s (eps_max - eps_min), s = its area share inside the outline."""
+        from ...core.shape_map import ShapeRegion3D
+        self._check_design_model()
+        return self._add_region(ShapeRegion3D(self.domain, parts, self.permittivity_arrays, outline, eps_min, eps_max,
+                                              objective_unit=self.objective_unit))
+
+    def _check_design_model(self):
+        """ValueError for a model no design region can follow."""
         self._require_single('a design region')
         self._require_cartesian('a design region')
         if self.engine.park_arrays:
@@ -467,9 +481,10 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         if self.engine.subpixel_smoothing is not None:
             raise ValueError('a design region of em_fdtd_3d needs subpixel_smoothing off: the averaged face values '
                              'would not follow the design')
-        region = TensorDesignRegion3D(self.domain, parts, self.permittivity_arrays, eps_min, eps_max, initial_density,
-                                      filter_radius, projection_beta, projection_eta,
-                                      objective_unit=self.objective_unit, extruded=extruded)
+
+    def _add_region(self, region):
+        """Check, keep and write a new design region."""
+        from .design_index3d import check_design_cells
         check_design_cells(self.domain.materials, region)
         for _, window, mask in self.dispersive_regions:
             overlap = [slice(max(mine.start, cells.indices(count)[0]), min(mine.stop, cells.indices(count)[1]))

@@ -230,9 +230,9 @@ def _build_parser():
                                help='GDS layer number (and datatype) of a layer (repeatable; others numbered 1, 2, '
                                     '... in paint order)')
     export_parser.add_argument('--design', metavar='RUN_DIR',
-                               help='plane formats: also export the finished design of every design_region of this '
-                                    'saved optimization run as the layer PHYSICS.FEATURE (material layers leave its '
-                                    'region out)')
+                               help='plane formats: also export the finished design of every design_region and '
+                                    'shape_region of this saved optimization run as the layer PHYSICS.FEATURE '
+                                    '(material layers leave its region out)')
     export_parser.add_argument('--cell', default='TOP', help='GDS structure name (default TOP)')
     export_parser.add_argument('--set', action='append', default=[], metavar='NAME=EXPR', dest='overrides',
                                type=_override_pair,

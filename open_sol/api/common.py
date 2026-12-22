@@ -85,9 +85,10 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
     unit / 1000 otherwise); unfold adds the mirror image on mirror planes, clip cuts to the simulated window; GDS:
     layer_numbers {layer: number or (number, datatype)} (several layers may share one), database_unit [m], cell.
     design (plane formats): a Results or saved run directory of an optimization study of this model: every
-    design_region's finished shape (its solid part, the threshold crossing interpolated between the cells) becomes the
-    layer '<physics>.<feature>', and the material layers leave its region out. Returns {'files', 'layers': [{layer,
-    file, items, gds_layer (GDS)}], 'notes'}; ValueError for a model or option the format cannot take."""
+    design_region's finished shape (its solid part, the threshold crossing interpolated between the cells) and every
+    shape_region's final polygon becomes the layer '<physics>.<feature>', and the material layers leave its region out.
+    Returns {'files', 'layers': [{layer, file, items, gds_layer (GDS)}], 'notes'}; ValueError for a model or option the
+    format cannot take."""
     suffix = fab_format(path)
     model_spec = _as_spec(spec)
     apply_parameters(model_spec, parameters)
@@ -115,24 +116,25 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
 
 
 def _finished_designs(spec, design) -> list:
-    """[(physics, feature, layout)] (fab_layout.plane_layout designs) of the enabled design regions of spec, read from
-    design: a Results or a saved run directory (None: []). ValueError without a design region or for a free 3D one."""
+    """[(physics, feature, layout)] (fab_layout.plane_layout designs) of the enabled design and shape regions of spec,
+    read from design: a Results or a saved run directory (None: []). ValueError without one or for a free 3D design."""
     if design is None:
         return []
+    from ..core.design_density import DESIGN_FEATURE_TYPES
     from .results import Results   # results imports this module
     results = design if isinstance(design, Results) else Results.load(design)
     designs = []
     for physics in spec.physics:
         for feature in physics.features:
-            if not (feature.enabled and feature.type == 'design_region'):
+            if not (feature.enabled and feature.type in DESIGN_FEATURE_TYPES):
                 continue
             layout = results.result(physics.name, feature.name).get('layout')
-            if layout is None or 'density' not in layout:
+            if layout is None or ('density' not in layout and 'outline' not in layout):
                 raise ValueError(f"'{physics.name}.{feature.name}' has no planar design to draw: a 3D design needs "
                                  "extrude_axis 'z', and a saved run its results.npz (saved with arrays)")
             designs.append((physics.name, feature.name, layout))
     if not designs:
-        raise ValueError('the model has no enabled design_region: there is no design to export')
+        raise ValueError('the model has no enabled design_region or shape_region: there is no design to export')
     return designs
 
 

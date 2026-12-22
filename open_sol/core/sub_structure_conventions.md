@@ -595,6 +595,18 @@ A new accepted sync joins this list.
   so their density gradient has no meaning and `eta_gradient` is NaN; every other density vector maps as before.
 - `mma.MovingAsymptotes`: scale objective and constraints to O(1) (elastic cost 1000); gradients come from the
   caller, so it takes shape parameters as well as densities.
+- Shape designs (`shape_map`): `ShapeRegion` / `ShapeRegion3D` extend the density regions, their `map` is a `ShapeMap`
+  (outline parameters -> exact area share of each cell -> value). `region.density` then holds the parameters' positions
+  between their bounds (`n_variables` of them), `map.layout` is None and `region.has_outline` True: code that means
+  densities (filter, projection, lengths, clean-up) asks `has_outline` first. A new method the regions, the study or
+  `DesignIndex3D` call on `region.map` is needed on both map classes. Fabrication scenarios go through
+  `region.set_scenario` (densities: eta; outlines: `map.edge_offset`), never through `map.projection_eta`.
+- `shape_map` gradients are closed form over the pieces of the outline between grid lines (`vertex_gradient`), so shares
+  and derivatives must keep reading the same `_pieces`. J has a kink only where an axis-parallel edge lies on a grid
+  line (mean of both slopes there). The number of corners never changes, and an outline that is no simple polygon
+  raises: no quiet even-odd area. Self-tests shape_cell_shares, shape_outline_chain.
+- `DESIGN_FEATURE_TYPES` (design_density) lists the feature types with design variables: a test for "has a design" uses
+  it, a test for a density setting names design_region.
 - `fv_adjoint.coefficient_gradients` differentiates the face conductances through `face_lower_shares` (dg/dc_l = g
   s_l / c_l): every new c-dependent operator term (a diagonal in c, a new face formula, the azimuthal diagonal, 3D
   faces) needs its partial there, or the owner refuses the adjoint for it (`_design_refusal`, `_require_design_window`).

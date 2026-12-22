@@ -5,7 +5,8 @@ only; DesignRegion keeps the cropped run-backend mask and writes the material ar
 a per-element MaterialGrid (tetrahedra: the filter over element centroids, DesignMap.from_points, or one density per
 column of a z-extruded design, DesignMap.extruded); TensorDesignRegion3D the one on the cells of a Domain3D. A planar
 region also carries its core.design_layout.DesignLayout, which the length-scale constraint / check / clean-up
-(core.length_scale) and the fab export read."""
+(core.length_scale) and the fab export read. Regions whose variables are the parameters of an outline (core.shape_map)
+extend these classes."""
 import math
 
 import numpy as np
@@ -13,6 +14,8 @@ import numpy as np
 from .backend import to_host
 from .constants import DTYPE
 from .design_layout import DesignLayout
+
+DESIGN_FEATURE_TYPES = ('design_region', 'shape_region')   # features whose variables an optimization study changes
 
 
 def _filter_entries(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, radius, cell_volumes):
@@ -369,6 +372,8 @@ class DesignRegion:
     optimization study records; bound_names name the map bounds in the result (EM: eps_min, eps_max); cell_volumes a
     physical-window array of cell volumes (None: planar areas; an (r, z) physics passes its ring volumes)."""
 
+    has_outline = False   # True: the variables are outline parameters (core.shape_map), not densities
+
     def __init__(self, domain, mask, array_names, eps_min, eps_max, initial_density=0.5, filter_radius=0.0,
                  projection_beta=0.0, projection_eta=0.5, objective_unit='W/m', penalty=1.0,
                  bound_names=('eps_min', 'eps_max'), material_cost=0.0, cell_volumes=None):
@@ -464,6 +469,15 @@ class DesignRegion:
         if not 0.0 <= eta <= 1.0:
             raise ValueError(f'design region projection_eta must be in [0, 1], got {eta!r}')
         self.map.projection_eta = eta
+
+    def set_scenario(self, nominal_eta, sign, eta_shift, edge_shift):
+        """The fabrication scenario the next set_density writes: sign 1 eroded, -1 dilated, 0 nominal (densities: by the
+        projection threshold; edge_shift [m] moves the edges of an outline region instead)."""
+        self.set_projection_eta(nominal_eta + sign * eta_shift)
+
+    def record_sensitivity(self, eps_gradient):
+        """Keep the fabrication sensitivity of a nominal evaluation (dJ/d eps per design cell)."""
+        self.eta_sensitivity = self.eta_gradient(eps_gradient)
 
     def gather(self, cell_values):
         """Host float64 values of a full-grid run-backend array on the design cells (density order)."""

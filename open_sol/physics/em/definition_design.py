@@ -1,8 +1,12 @@
-"""Model definition of the FDFD 'design_region' feature (em_fdfd_ez / em_fdfd_hz): the density-parametrised permittivity
-an optimization study (model.study_optimization) varies; design_density.py holds the map and its chain rule."""
+"""Model definition of the FDFD 'design_region' and 'shape_region' features (em_fdfd_ez / em_fdfd_hz): the density- or
+outline-parametrised permittivity an optimization study (model.study_optimization) varies; core.design_density and
+core.shape_map hold the maps and their chain rules, model.definition_shape the params of the outline."""
 from ...model.definition_helpers import preview_selection_mask
+from ...model.definition_shape import (SHAPE_DESCRIPTION, SHAPE_PARAMS, SHAPE_REGION, SHAPE_SUMMARY, model_reach,
+                                       shape_outline, validate_shape)
 from ...model.schema import OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path
-from ...core.design_density import design_region_result
+from ...core.design_density import DESIGN_FEATURE_TYPES, design_region_result
+from ...core.shape_map import shape_region_result
 from .definition_common import object_result
 from .definition_feature_validation import _line_axes, _selected_shapes, preview_pixel
 from .memory_estimates import design_region_memory_estimate
@@ -73,20 +77,20 @@ def _line_in_mask(vctx, shape, mask, extent):
 
 
 def _earlier_design_regions(vctx, physics_spec, feature_spec):
-    """[(physics, feature)] of the enabled design_region features before this one in spec order (each overlapping
+    """[(physics, feature)] of the enabled design / shape regions before this one in spec order (each overlapping
     pair is reported once, at its later region)."""
     earlier = []
     for physics in vctx.spec.physics:
         for feature in physics.features:
             if physics.name == physics_spec.name and feature.name == feature_spec.name:
                 return earlier
-            if feature.enabled and feature.type == 'design_region':
+            if feature.enabled and feature.type in DESIGN_FEATURE_TYPES:
                 earlier.append((physics, feature))
     return earlier
 
 
 def _optimization_overlap_issues(vctx, physics_spec, feature_spec, path):
-    """Optimization study: errors for an earlier enabled design_region sharing preview pixels with this one, and
+    """Optimization study: errors for an earlier enabled design / shape region sharing preview pixels with this one, and
     warnings for source / port / objective lines of a physics of this type crossing it."""
     mask = preview_selection_mask(vctx, feature_spec.selection)
     if mask is None or not mask.any() or vctx.domain_size is None:
@@ -105,7 +109,7 @@ def _optimization_overlap_issues(vctx, physics_spec, feature_spec, path):
         else:
             consequence = (f'{physics.type} and {physics_spec.type} regions write different permittivity arrays '
                            '(eps_r vs eps_xx / eps_yy), so the cells get two independently optimised designs')
-        issues.append(Issue('error', path, f"shares cells with design_region '{feature.name}' of '{physics.name}': "
+        issues.append(Issue('error', path, f"shares cells with {feature.type} '{feature.name}' of '{physics.name}': "
                                            f'{consequence}; give them disjoint domains'))
     for physics in vctx.spec.physics:
         if physics.type != physics_spec.type:
@@ -145,6 +149,28 @@ def _apply_design_region(ctx, solver, feature_spec, values, selection):
                                     initial_density=values['initial_density'], filter_radius=values['filter_radius'],
                                     projection_beta=values['projection_beta'],
                                     projection_eta=values['projection_eta'])
+
+
+def _validate_shape_region(vctx, physics_spec, feature_spec, values):
+    issues = validate_shape(vctx, physics_spec, feature_spec, values)
+    if vctx.study_type == OPTIMIZATION_STUDY:
+        issues += _optimization_overlap_issues(vctx, physics_spec, feature_spec,
+                                               feature_path(physics_spec, feature_spec))
+    return issues
+
+
+def _apply_shape_region(ctx, solver, feature_spec, values, selection):
+    outline = shape_outline(ctx.spec.parameters, feature_spec.params, values,
+                            model_reach(ctx.domain.physical_extent()))
+    return solver.add_shape_region(ctx.domain_mask(selection.entities), outline, values['eps_min'], values['eps_max'])
+
+
+def shape_region_feature():
+    """FeatureType 'shape_region' of em_fdfd_ez / em_fdfd_hz."""
+    return FeatureType(SHAPE_REGION, 'Shape region', 'domain_condition', 'domain', params=SHAPE_PARAMS,
+                       result_kind='xy', description=SHAPE_DESCRIPTION, summary=SHAPE_SUMMARY,
+                       apply=_apply_shape_region, result=object_result(shape_region_result),
+                       validate=_validate_shape_region, memory_estimate=design_region_memory_estimate)
 
 
 def design_region_feature():

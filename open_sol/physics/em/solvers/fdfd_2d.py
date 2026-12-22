@@ -2025,8 +2025,21 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         region)."""
         self._require_cartesian('add_design_region')
         check_backend_array(mask, self._field_re.shape, self.xp.bool_, 'Design region mask', xp=self.xp)
-        region = DesignRegion(self.domain, mask, self.permittivity_arrays, eps_min, eps_max, initial_density,
-                              filter_radius, projection_beta, projection_eta, objective_unit=self.objective_unit)
+        return self._add_region(DesignRegion(
+            self.domain, mask, self.permittivity_arrays, eps_min, eps_max, initial_density, filter_radius,
+            projection_beta, projection_eta, objective_unit=self.objective_unit))
+
+    def add_shape_region(self, mask, outline, eps_min, eps_max):
+        """Design region whose variables are the parameters of a core.shape_map.ShapeOutline on the window cells of a
+        mask (as add_design_region): eps_min + s (eps_max - eps_min), s = the exact share of the cell inside it."""
+        from ....core.shape_map import ShapeRegion
+        self._require_cartesian('add_shape_region')
+        check_backend_array(mask, self._field_re.shape, self.xp.bool_, 'Shape region mask', xp=self.xp)
+        return self._add_region(ShapeRegion(self.domain, mask, self.permittivity_arrays, outline, eps_min, eps_max,
+                                            objective_unit=self.objective_unit))
+
+    def _add_region(self, region):
+        """Keep and write a new design region; ValueError when it shares cells with an earlier one."""
         if any(region.overlaps(other) for other in self.design_regions):
             raise ValueError('design regions of one physics must not share cells')
         self.design_regions.append(region)

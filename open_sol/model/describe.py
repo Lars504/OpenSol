@@ -1201,7 +1201,8 @@ _RESULTS_NOTES = (
         'that top-level derived, fields and results belong to, or null.',
         'Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, '
         'objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, '
-        'message; with a minimum width / gap length_scale: see that study} (optimization); noise_frequencies [Hz] '
+        'message; edge_sensitivities with a shape_region; with a minimum width / gap length_scale: see that study} '
+        '(optimization); noise_frequencies [Hz] '
         '(thermal_noise; quantum_noise: the analysis frequencies; empty unless completed); quantum {features '
         '[{feature, kind, physics}], optical [{physics, mode, ...}], mechanical [{physics, ...}], ...} (quantum_noise; '
         'its quantum stages add entries); n_modes (mode_analysis: mode snapshots); n_resonances '
@@ -1544,8 +1545,9 @@ _RESULTS_NOTES = (
         'symmetry features) the run\'s half is cut at the plane and joined with its mirror image (both faces of one '
         'axis: ValueError); clip: layers cut to the simulated window (STL of a 3D model: also 0 <= z <= size_z). '
         'design (plane formats): a Results or saved run directory of an optimization study of the model; the finished '
-        "solid part of every design_region becomes the layer '<physics>.<feature>' and the material layers leave its "
-        'region out (one GDS number for both joins them). '
+        "solid part of every design_region and the final polygon of every shape_region (cut to the region) becomes the "
+        "layer '<physics>.<feature>' and the material layers leave its region out (one GDS number for both joins "
+        "them). "
         'cad_solid objects are skipped with a note; notes also list empty layers, drawn shells and polygons that '
         'collapse on the GDS / Gerber grid. A drawn shell on a mirror plane gains a mirrored copy when it lies on the '
         "run's side, none when symmetric about the plane, ValueError when it crosses it otherwise. ValueError for a "

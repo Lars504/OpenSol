@@ -503,8 +503,11 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   spectra and says so.
 - The adjoint pulse carries envelope derivatives, one order per wavelength up to MAX_ORDERS, to give each wavelength its
   own port profile; its bandwidth is limited because a wide pulse charges the port statically and never decays.
-- Not built: flux and field objectives, worst case over wavelengths, shape parameters, Bloch phase, sectors, designs
-  beside perfect conductors, several em_fdtd_3d physics sharing one design.
+- shape_region (`core.shape_map.ShapeRegion3D`): one outline in the xy plane for every column, on the same ids, gradient
+  and refusals as design_region (`_cell_issues`, `_check_design_model`, `_add_region`). `definition_design3d.has_design`
+  counts both features; the one of definition_fem_design3d knows design_region only (no shapes on tetrahedra).
+- Not built: flux and field objectives, worst case over wavelengths, outlines in other planes or with slanted walls,
+  Bloch phase, sectors, designs beside perfect conductors, several em_fdtd_3d physics sharing one design.
 
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.

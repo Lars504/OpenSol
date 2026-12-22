@@ -57,7 +57,7 @@ _FIELD_LAUNCH_WEIGHT = 3
 _FEATURE_LAUNCHES = {'flux_plane': 5, 'flux_box': 30, 'far_field': 30, 'mode_monitor': 5, 'mode_source': 3,
                      'plane_wave_source': 10, 'dft_plane': 4, 'pec_domain': 0, 'gaussian_beam_source': 3,
                      'focused_beam_source': 3, 'sparameters': 3,   # sparameters: one port source at a time
-                     'design_region': 3, 'adjoint_objective': 3}   # design spectra, adjoint port source
+                     'design_region': 3, 'shape_region': 3, 'adjoint_objective': 3}   # design spectra, adjoint source
 _DEFAULT_FEATURE_LAUNCHES = 2
 _POLE_LAUNCHES = 2                     # per field set with poles: one drive + one correction kernel per pole (three
                                        # components each, kernels3d pole section; one pole assumed)
@@ -263,8 +263,8 @@ _TRACK_ABSORPTION = next(param for param in settings_params(_BC_HELP, 'unused', 
 def _parked_material_arrays(spec, registry, physics_spec, parameters) -> tuple:
     """MaterialGrid arrays em_fdtd_3d moves to the host after its finalize (FDTDEngine3D.park_arrays: the uint16 index
     and tables hold them; its field arrays are allocated only after): MATERIAL_ARRAYS under the shared rule
-    (definition_helpers.parkable_material_arrays over the em material properties); none with a design_region, which
-    rewrites them."""
+    (definition_helpers.parkable_material_arrays over the em material properties); none with a design / shape region,
+    which rewrites them."""
     if has_design(physics_spec):
         return ()
     return parkable_material_arrays(spec, registry, physics_spec, parameters,

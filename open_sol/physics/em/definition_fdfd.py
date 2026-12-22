@@ -49,7 +49,7 @@ from .definition_adjoint import adjoint_objective_feature
 from .definition_conducting_sheet import conducting_sheet_feature
 from .definition_bloch import (bloch_active_axes, fdfd_bloch_issues, fdfd_bloch_params, fdfd_domain_requirements,
                                is_fdfd_port_feature)
-from .definition_design import design_region_feature
+from .definition_design import design_region_feature, shape_region_feature
 from .definition_sparameters import sparameters_feature
 from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, resonance_filter_time_item,
                              resonance_table_result)
@@ -543,11 +543,11 @@ _COMMON_DESCRIPTION = (
     'continued from the previous), one snapshot each; eigenfrequency the source-free resonances nearest the '
     'wavelength setting, one snapshot each plus resonance_table; optomechanics likewise when a solid_mechanics '
     'optomechanical_coupling names it (else a stationary background; no coupling or material may read it); '
-    'optimization maximises the adjoint_objective sum over the design_region densities (L-BFGS-B); time_dependent '
-    '(beside a time-stepped physics such as elastic_waves, never em_fdtd_*) re-solves on the frozen state every k '
-    'steps (k = its every) when an input changed; monitors keep the last solve. Periodic faces take bloch_kx / '
-    'bloch_ky. On a triangles mesh: Lagrange finite elements (see discretization; materials and state fields per '
-    'element, the same output names on a display raster).'
+    'optimization maximises the adjoint_objective sum over the design_region densities and shape_region parameters '
+    '(L-BFGS-B); time_dependent (beside a time-stepped physics such as elastic_waves, never em_fdtd_*) re-solves on '
+    'the frozen state every k steps (k = its every) when an input changed; monitors keep the last solve. '
+    'Periodic faces take bloch_kx / bloch_ky. On a triangles mesh: Lagrange finite elements (see discretization; materials '
+    'and state fields per element, the same output names on a display raster).'
 )
 _MODULUS_OUTPUTS = ('e_abs / e_intensity / h_abs = |E|, |E|^2, |H| at the cell centres (in-plane face phasors averaged '
                     'there first): peak amplitudes, where em_fdtd_* give instantaneous values.')
@@ -950,6 +950,7 @@ def _fdfd_physics_type(polarization):
                     validate=partial(validate_far_field, time_domain=False)),
         adjoint_objective_feature(polarization),
         design_region_feature(),
+        shape_region_feature(),
         FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=(MIN_REGION_FRACTION_PARAM,),
                     min_entities=0, result_kind='table', description=_RESONANCE_TABLE_DESCRIPTION,
                     summary="Lists the resonances found by an 'Eigenfrequency' study: wavelength, frequency, quality "

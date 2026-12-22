@@ -1,13 +1,15 @@
 """The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* /
 em_eme / em_fdfd_nonlinear / em_fdfd_3d (tetrahedra) / em_fdtd_3d (pulses) physics and the steady diffusion physics
-(heat, electric_currents, electrostatics: core.fv_adjoint), maximising J = the sum of their adjoint_objective terms by
-scipy L-BFGS-B on the adjoint gradient; with a minimum width / gap a constrained phase (core.mma,
-core.length_scale) follows, then the check and clean-up of the finished design."""
+(heat, electric_currents, electrostatics: core.fv_adjoint), and shape optimisation of the shape_region features
+(outline parameters: core.shape_map) of em_fdfd_ez / em_fdfd_hz / em_fdtd_3d, maximising J = the sum of their
+adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient; with a minimum width / gap a constrained phase
+(core.mma, core.length_scale) follows, then the check and clean-up of the finished design."""
 import math
 import time
 
 import numpy as np
 
+from ..core.design_density import DESIGN_FEATURE_TYPES
 from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.length_scale import LengthScaleConstraint
 from ..core.mirror import unfold_faces
@@ -19,6 +21,7 @@ from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _Li
 
 STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
+_SHAPE_FEATURE = 'shape_region'            # = model.definition_shape (em_fdfd_ez / _hz, em_fdtd_3d)
 _OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / eme / model.definition_diffusion_design
 _PHYSICS_TEXT = ('em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / em_fdfd_3d (tetrahedra) / em_fdtd_3d / heat / '
                  'electric_currents / electrostatics')
@@ -35,6 +38,9 @@ _LENGTH_MOVE = 0.1            # largest density change per iteration (sharp proj
 _LENGTH_FEASIBLE = 0.05       # constraint value counted as satisfied (g <= 0 wanted; 1 = one more tolerated ridge)
 _LENGTH_QUIET_ITERATIONS = 3  # feasible iterations in a row with |change of J| below the tolerance that stop it
 _LENGTH_CELLS_ADVISED = 3     # cells per requested length below which the one-cell check resolution is warned about
+_SHAPE_LENGTHS_TEXT = ('minimum_width / minimum_gap do not apply to a shape_region: its bounds set the narrowest '
+                       'width and gap, and the clean-up would replace the polygon by cells. Set both to 0 and bound '
+                       'the parameters')
 
 
 def _objective_unit_text(solvers):
@@ -74,7 +80,7 @@ class _DesignProblem:
     setting and chains dJ/d eps of every physics reading a region's arrays back to that region's densities."""
 
     def __init__(self, session, solvers, max_iterations, recorder, live, emit, control, service, robust='none',
-                 eta_shift=0.0, robust_sharpness=20.0):
+                 eta_shift=0.0, robust_sharpness=20.0, edge_shift=0.0):
         self.runner = session.runner
         self.solvers = solvers
         # each FDFD physics' wavelength setting; a DesignAdjointSolver (em_fdfd_nonlinear) solves its own channels
@@ -102,14 +108,20 @@ class _DesignProblem:
         if robust not in ROBUST_CHOICES:
             raise ValueError(f"robust must be one of {', '.join(ROBUST_CHOICES)}, got {robust!r}")
         self.robust = robust
-        self.eta_shift = float(eta_shift)
+        self.eta_shift, self.edge_shift = float(eta_shift), float(edge_shift)
         self.robust_sharpness = float(robust_sharpness)
         self.nominal_etas = [region.map.projection_eta for region in self.regions]
         self.shift_signs = _ROBUST_SHIFT_SIGNS[robust]
         if robust != 'none':
-            if not self.eta_shift > 0.0:
-                raise ValueError(f'robust {robust!r} needs robust_eta_shift > 0, got {eta_shift!r}')
             for region, eta in zip(self.regions, self.nominal_etas):
+                if region.has_outline:
+                    if not self.edge_shift > 0.0:
+                        raise ValueError(f'robust {robust!r} needs robust_edge_shift > 0 for a shape_region, got '
+                                         f'{edge_shift!r}')
+                    region.map.outline.check_bounds((-self.edge_shift, self.edge_shift))
+                    continue
+                if not self.eta_shift > 0.0:
+                    raise ValueError(f'robust {robust!r} needs robust_eta_shift > 0, got {eta_shift!r}')
                 if region.map.projection_beta == 0.0:
                     raise ValueError(f'robust {robust!r} needs projection_beta > 0 on every design region: without '
                                      'a projection the eroded and dilated designs equal the nominal one')
@@ -135,7 +147,8 @@ class _DesignProblem:
 
     @property
     def n_cells(self):
-        """Design densities of every region (one per design cell, one per column of an extruded region)."""
+        """Design variables of every region (densities: one per design cell, one per column of an extruded region; the
+        parameters of a shape region)."""
         return int(self.offsets[-1])
 
     def region_slices(self):
@@ -158,7 +171,7 @@ class _DesignProblem:
             for sign in self.shift_signs:   # the nominal threshold last: the solvers end on the nominal design
                 for index, region in enumerate(self.regions):
                     if self.robust != 'none':
-                        region.set_projection_eta(self.nominal_etas[index] + sign * self.eta_shift)
+                        region.set_scenario(self.nominal_etas[index], sign, self.eta_shift, self.edge_shift)
                     region.set_density(densities[self.offsets[index]:self.offsets[index + 1]])
                 objective, eps_gradients = self._solve_written_design()
                 parts = []
@@ -171,11 +184,11 @@ class _DesignProblem:
                     parts.append(part)
                 objectives.append(objective)
                 gradients.append(np.concatenate(parts))
-        finally:   # a failed or cancelled scenario leaves no shifted threshold behind
+        finally:   # a failed or cancelled scenario leaves no shifted threshold or edge behind
             for region, eta in zip(self.regions, self.nominal_etas):
-                region.set_projection_eta(eta)
+                region.set_scenario(eta, 0.0, self.eta_shift, self.edge_shift)
         for region, eps_gradient in zip(self.regions, eps_gradients):   # the nominal scenario's dJ/d eps
-            region.eta_sensitivity = region.eta_gradient(eps_gradient)
+            region.record_sensitivity(eps_gradient)
         self.scenario_objectives = {_SCENARIO_NAMES[sign]: value for sign, value in zip(self.shift_signs, objectives)}
         objective, gradient = self._combined(objectives, gradients)
         self.n_evaluations += 1
@@ -309,7 +322,8 @@ def _design_solvers(runner):
                          'study does not support (it would overwrite the design permittivity or need its own '
                          'gradient): remove couplings and state-dependent material properties')
     if not any(solver.design_regions for solver in runner.physics.values()):
-        raise ValueError(f'no {_DESIGN_FEATURE} feature: add one to an {_PHYSICS_TEXT} physics')
+        raise ValueError(f'no {_DESIGN_FEATURE} feature: add one to an {_PHYSICS_TEXT} physics (or a {_SHAPE_FEATURE} '
+                         'to em_fdfd_ez / em_fdfd_hz / em_fdtd_3d)')
     return dict(runner.physics)
 
 
@@ -329,6 +343,8 @@ class _LengthScalePhase:
             raise ValueError('minimum_width / minimum_gap need a 2D or 3D model in cartesian coordinates')
         self.constraints = []
         for region in problem.regions:
+            if region.has_outline:
+                raise ValueError(_SHAPE_LENGTHS_TEXT)
             if region.map.layout is None:
                 raise ValueError("minimum_width / minimum_gap need a planar design: set the design_region's "
                                  "extrude_axis to 'z' (one density per column) in a 3D model")
@@ -473,18 +489,22 @@ def _run_optimization(session, values, emit, control, service):
     planned_iterations = max_iterations * stages + (values['length_scale_iterations'] if limits_length else 0)
     problem = _DesignProblem(session, solvers, planned_iterations, recorder, live, stage_emit, control, service,
                              robust=values['robust'], eta_shift=values['robust_eta_shift'],
-                             robust_sharpness=values['robust_sharpness'])
+                             robust_sharpness=values['robust_sharpness'], edge_shift=values['robust_edge_shift'])
     lengths = _LengthScalePhase(session, problem, values, emit) if limits_length else None
     pulsed = [solver for solver in solvers.values() if isinstance(solver, PulsedDesignSolver)]
     for solver in pulsed:
         solver.configure_design_pulses(values['auto_shutoff'], values['max_duration'], problem.pulse_checkpoint)
     final_betas = [region.map.projection_beta for region in problem.regions]
     stage_text = f' in each of {stages} beta-continuation stages' if stages > 1 else ''
-    robust_text = (f"; robust '{problem.robust}' over projection_eta -/+ {problem.eta_shift:g} (3 solves per "
-                   'evaluation)' if problem.robust != 'none' else '')
+    outlines = [region.has_outline for region in problem.regions]
+    shifts = ([] if all(outlines) else [f'projection_eta -/+ {problem.eta_shift:g}']) + (
+        [f'edges +/- {problem.edge_shift:g} m'] if any(outlines) else [])
+    robust_text = (f"; robust '{problem.robust}' over {' and '.join(shifts)} (3 solves per evaluation)"
+                   if problem.robust != 'none' else '')
     length_text = (f"; then up to {values['length_scale_iterations']} MMA iterations for minimum width "
                    f"{values['minimum_width']:g} m, gap {values['minimum_gap']:g} m" if limits_length else '')
-    emit(LogEvent('info', f'Optimization study: {problem.n_cells} design cells in {len(problem.regions)} design '
+    emit(LogEvent('info', f"Optimization study: {problem.n_cells} design "
+                          f"{'variables' if any(outlines) else 'cells'} in {len(problem.regions)} design "
                           f'region(s), L-BFGS-B up to {max_iterations} iterations{stage_text}{robust_text}'
                           f"{length_text}; "
                           f"physics {', '.join(solvers)}"))
@@ -540,6 +560,9 @@ def _run_optimization(session, values, emit, control, service):
     live.update(final=True)
     _log_solve_summaries(solvers, emit, ' (last evaluation)')
     length_summary = {} if lengths is None else {'length_scale': lengths.summary}
+    if any(outlines):
+        length_summary['edge_sensitivities'] = [region.edge_sensitivity if region.has_outline else math.nan
+                                                for region in problem.regions]
     return {'status': status, 'ticks': problem.iteration, 'tick_unit': 'iteration', 't_end': runner.t,
             'optimization': {'iterations': problem.iteration, 'evaluations': problem.n_evaluations,
                              'design_cells': problem.n_cells, 'objective_initial': initial_objective,
@@ -550,14 +573,16 @@ def _run_optimization(session, values, emit, control, service):
 
 
 def _validate_optimization(vctx, values):
-    """Errors without scipy, without an enabled design_region or adjoint_objective feature, and for enabled
+    """Errors without scipy, without an enabled design / shape region or adjoint_objective feature, and for enabled
     couplings."""
     issues = _scipy_issues(STUDY_NAME, 'L-BFGS-B')
     enabled_types = {feature.type for physics in vctx.spec.physics for feature in physics.features if feature.enabled}
-    for feature_type, role in ((_DESIGN_FEATURE, 'the cells it may change'), (_OBJECTIVE_FEATURE, 'what it maximises')):
-        if feature_type not in enabled_types:
-            issues.append(Issue('error', ('study',), f'the optimization study needs an enabled {feature_type} feature '
-                                                     f'on an {_PHYSICS_TEXT} physics ({role})'))
+    for feature_types, role in ((DESIGN_FEATURE_TYPES, 'the cells it may change'),
+                                ((_OBJECTIVE_FEATURE,), 'what it maximises')):
+        if enabled_types.isdisjoint(feature_types):
+            issues.append(Issue('error', ('study',), f"the optimization study needs an enabled "
+                                                     f"{' or '.join(feature_types)} feature on an {_PHYSICS_TEXT} "
+                                                     f'physics ({role})'))
     for coupling in vctx.spec.couplings:
         if coupling.enabled:
             issues.append(Issue('error', ('coupling', coupling.name), 'an optimization study runs its physics '
@@ -584,6 +609,8 @@ def _length_issues(vctx, values):
     longest = max(values['minimum_width'], values['minimum_gap'])
     for physics in vctx.spec.physics:
         for feature in physics.features:
+            if feature.enabled and feature.type == _SHAPE_FEATURE:
+                issues.append(Issue('error', feature_path(physics, feature), _SHAPE_LENGTHS_TEXT))
             if not (feature.enabled and feature.type == _DESIGN_FEATURE):
                 continue
             path = feature_path(physics, feature)
@@ -611,11 +638,16 @@ def _plain_number(value):
 
 def _robust_issues(vctx, values):
     """Errors for a robust run whose shift is not positive, a design_region without projection (the scenarios would
-    be equal) or a projection_eta the shift moves out of [0, 1]."""
-    shift = values['robust_eta_shift']
+    be equal) or a projection_eta the shift moves out of [0, 1]; for a shape_region an edge shift that is not
+    positive (the build checks the shifted outlines)."""
+    shift, issues = values['robust_eta_shift'], []
+    enabled_types = {feature.type for physics in vctx.spec.physics for feature in physics.features if feature.enabled}
+    for feature_type, name in ((_DESIGN_FEATURE, 'robust_eta_shift'), (_SHAPE_FEATURE, 'robust_edge_shift')):
+        if feature_type in enabled_types and not values[name] > 0.0:
+            issues.append(Issue('error', ('study',), f"robust '{values['robust']}' needs {name} > 0 for a "
+                                                     f'{feature_type}'))
     if not shift > 0.0:
-        return [Issue('error', ('study',), f"robust '{values['robust']}' needs robust_eta_shift > 0")]
-    issues = []
+        return issues
     for physics in vctx.spec.physics:
         for feature in physics.features:
             if not (feature.enabled and feature.type == _DESIGN_FEATURE):
@@ -633,9 +665,9 @@ def _robust_issues(vctx, values):
 
 
 def _default_stored_fields(spec):
-    """'<physics>.design_density' of every physics with an enabled design_region (snapshots keep the design)."""
+    """'<physics>.design_density' of every physics with an enabled design / shape region (snapshots keep the design)."""
     return [f'{physics.name}.design_density' for physics in spec.physics
-            if any(feature.enabled and feature.type == _DESIGN_FEATURE for feature in physics.features)]
+            if any(feature.enabled and feature.type in DESIGN_FEATURE_TYPES for feature in physics.features)]
 
 
 _OPTIMIZATION_PARAMS = (
@@ -666,7 +698,8 @@ _OPTIMIZATION_PARAMS = (
                "optimises the nominal design; 'mean' and 'worst' solve each evaluation three times, at "
                'projection_eta + robust_eta_shift (eroded), - shift (dilated) and the nominal eta, and maximise the '
                "mean or a smooth minimum (Kreisselmeier-Steinhauser, robust_sharpness) of the three J. Needs "
-               'projection_beta > 0 on every design_region and eta -/+ shift inside [0, 1]. Triples the cost per '
+               'projection_beta > 0 on every design_region and eta -/+ shift inside [0, 1]; a shape_region has its '
+               'edges moved by robust_edge_shift instead (inward = eroded). Triples the cost per '
                'evaluation; the solvers, snapshots and results end on the nominal design, while the recorded J '
                "(history, objective_initial / _final) is the robust one; summary optimization scenario_objectives "
                'gives the three J of the last evaluation.',
@@ -680,6 +713,13 @@ _OPTIMIZATION_PARAMS = (
                '(match the expected edge bias of the process).',
           tip='How much thinner and thicker the checked versions are: 0.1 moves edges by about a tenth to a fifth of '
               'the filter radius.'),
+    Param('robust_edge_shift', 'float', 1e-8, label='Edge shift of shapes', unit='m', min=0.0,
+          visible_if=(('robust', ('mean', 'worst')),),
+          help='shape_region only: distance by which every edge of the outline moves inward (eroded, an over-etch) and '
+               'outward (dilated) along its normal, corners mitred; the edge bias expected of the process, typically '
+               '5-20 nm. The shape must be wider than twice this everywhere within its bounds.',
+          tip='For shape regions: how far the edges of the thinner and thicker versions lie inside and outside the '
+              'drawn shape. Use the edge error of your fabrication.'),
     Param('robust_sharpness', 'float', 20.0, label='Worst-case sharpness', unit='1', min=0.0, min_exclusive=True,
           visible_if=(('robust', ('worst',)),),
           help="robust 'worst': p of the smooth minimum m - log(mean exp(-p (J_s - m) / N)) N / p, N = max |J_s| of "
@@ -730,17 +770,21 @@ _OPTIMIZATION_PARAMS = (
     LIVE_UPDATE_PARAM,
 )
 _DESCRIPTION = (
-    'Density-based topology optimisation over the design_region features: maximises J = the sum of weight * quantity '
-    'of every adjoint_objective of every physics (weight -1 minimises), each physics at its own wavelength setting '
+    'Density-based topology optimisation over the design_region features and shape optimisation over the parameters of '
+    'the shape_region features (em_fdfd_ez, em_fdfd_hz, em_fdtd_3d; both kinds may run together): maximises J = '
+    'the sum of weight * quantity of every adjoint_objective of every physics (weight -1 minimises), each physics at '
+    'its own wavelength setting '
     '(several physics of one polarisation at different wavelengths share the permittivity arrays: one design region '
     'serves a broadband objective). Densities rho in [0, 1] are filtered, projected and mapped to eps (see '
     'design_region). scipy L-BFGS-B with bounds [0, 1] minimises -J / |J0| (J0 = J of the initial design); each '
     'evaluation writes the densities, solves every physics (scipy_splu reuses the previous factor as a GMRES '
     'preconditioner while the design changes little) and takes dJ/d eps from one transposed solve (eps_sensitivity). '
-    'Stops at max_iterations, the tolerance or 5 x max_iterations evaluations, per continuation stage (iterations '
-    'count on across stages, objective_initial is J at the first stage beta). Snapshots: the initial design '
-    '(iteration 0) and every accepted iteration, labelled "iteration k: J = <value> W/m" (em_eme: no unit, a power '
-    'fraction), plus "final: J = ..." when the last evaluated state differs; default stored fields include '
+    'The variables of a shape_region are its parameters scaled to [0, 1] between their bounds; dJ/d eps is chained '
+    'through the area shares of the cells its outline crosses, and stages, projection and minimum lengths do not '
+    'apply. Stops at max_iterations, the tolerance or 5 x max_iterations evaluations, per continuation stage '
+    '(iterations count on across stages, objective_initial is J at the first stage beta). Snapshots: the initial '
+    'design (iteration 0) and every accepted iteration, labelled "iteration k: J = <value> W/m" (em_eme: no unit, a '
+    'power fraction), plus "final: J = ..." when the last evaluated state differs; default stored fields include '
     '"<physics>.design_density"; afterwards the physics hold the returned design. Each design_region result is J and '
     'its grayness versus iteration; summary optimization {iterations, evaluations, design_cells, objective_initial, '
     'objective_final, continuation_stages, message}; ticks = iterations. Physics: em_fdfd_ez / em_fdfd_hz / '
@@ -752,7 +796,8 @@ _DESCRIPTION = (
     'nominal one) and J is their mean or smooth minimum; summary optimization also gives robust, '
     'scenario_objectives {eroded, dilated, nominal} (or {nominal}) of the last evaluation and eta_sensitivities '
     '(dJ/d projection_eta of each design region at the nominal design, region order; also the design_region result '
-    'extra eta_sensitivity). minimum_width / minimum_gap > 0 add a constrained phase, a measurement of the finished '
+    'extra eta_sensitivity), with a shape_region also edge_sensitivities (dJ per metre of outward edge shift; nan for '
+    'density regions). minimum_width / minimum_gap > 0 add a constrained phase, a measurement of the finished '
     'design and its clean-up; summary optimization then gives length_scale {required_width, required_gap, iterations, '
     'constraint_initial, constraint_final (0 or less: satisfied), passed_before_cleanup, objective_before_cleanup, '
     'cleaned, nominal_before_cleanup (cleaned only), objective_after_cleanup, passed, minimum_width, minimum_gap (inf: '
@@ -796,12 +841,19 @@ def _length_scale_selftests():
     return LENGTH_SCALE_SELFTEST_CASES
 
 
+def _shape_design_selftests():
+    from .selftests_shape_design import SHAPE_DESIGN_SELFTEST_CASES
+    return SHAPE_DESIGN_SELFTEST_CASES
+
+
 def register(registry):
     """Register the 'optimization' StudyType (no background study)."""
     registry.register_selftests(_length_scale_selftests)
+    registry.register_selftests(_shape_design_selftests)
     registry.register_study(StudyType(
         STUDY_NAME, 'Optimization',
-        summary='Changes the material of the design regions cell by cell to maximise the optimisation objectives of a '
+        summary='Changes the material of the design regions cell by cell, or the outline of a shape through a few '
+                'parameters, to maximise the optimisation objectives of a '
                 'wave model (frequency domain, or 3D time domain), for example the power reaching an output '
                 'waveguide, or of a steady heat or electrical model, for example the temperature of a hot spot.',
         description=_DESCRIPTION, params=_OPTIMIZATION_PARAMS, run=_run_optimization,

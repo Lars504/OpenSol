@@ -1,18 +1,22 @@
-"""Model features 'design_region' and 'adjoint_objective' of em_fdtd_3d (3D inverse design in the time domain: the
-optimization study varies per-cell or, z-extruded, per-column densities; fdtd_adjoint3d gives J and its adjoint gradient
-at every design wavelength from one forward and one adjoint pulse per output port): params, apply, results, validation
-and estimates; definition.py appends FDTD_DESIGN_FEATURES. The tetrahedral twin is definition_fem_design3d."""
+"""Model features 'design_region', 'shape_region' and 'adjoint_objective' of em_fdtd_3d (3D inverse design in the time
+domain: the optimization study varies per-cell or, z-extruded, per-column densities or the parameters of an outline;
+fdtd_adjoint3d gives J and its adjoint gradient at every design wavelength from one forward and one adjoint pulse per
+output port): params, apply, results, validation and estimates; definition.py appends FDTD_DESIGN_FEATURES. The
+tetrahedral twin of the densities is definition_fem_design3d."""
 import math
 from dataclasses import replace
 
 import numpy as np
 
 from ...core.constants import C0
-from ...core.design_density import design_region_result
+from ...core.design_density import DESIGN_FEATURE_TYPES, design_region_result
 from ...core.domain import containing_cell
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      MemoryEstimate)
+from ...core.shape_map import shape_region_result
 from ...model.definition_helpers import optimization_evaluations, selected_material_data
+from ...model.definition_shape import (SHAPE_DESCRIPTION, SHAPE_PARAMS, SHAPE_REGION, SHAPE_SUMMARY, model_reach,
+                                       shape_outline, validate_shape)
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, FeatureType, Issue, Param, feature_path,
                              subpixel_smoothing_physics)
@@ -21,7 +25,7 @@ from ..em.definition_design import _PARAMS as _PLANAR_DESIGN_PARAMS
 from ..em.definition_sparameters import _feature_values
 from ..em.monitors import box_dft_batch_bytes
 from .boundaries3d import AXES
-from .definition_fem_design3d import ADJOINT_OBJECTIVE, DESIGN_REGION, EXTRUDE_AXES, has_design
+from .definition_fem_design3d import ADJOINT_OBJECTIVE, DESIGN_REGION, EXTRUDE_AXES
 from .definition_sources3d import _FLOAT32_FIELDS, face_types, nearest_window_edge, port_cell_counts, window_axes
 from .fdtd_adjoint3d import MAX_ORDERS, ModePowerObjective3D, mode_power_result
 from .mode_ports3d import MODE_DIRECTIONS
@@ -62,6 +66,11 @@ _DESIGN_DESCRIPTION = (
     "note. extrude_axis z: one density per column along z (extra n_variables) and the design's mask as extra layout.")
 _DESIGN_SUMMARY = ('Marks the cells whose material a 3D optimization study may change one by one, between two '
                    "permittivities, to improve the 'Optimization objective' features.")
+
+_SHAPE_3D_NOTE = (
+    ' em_fdtd_3d: the outline lies in the xy plane and every design cell of a column along z takes the same value (one '
+    'etched mask, vertical walls between the lowest and highest cell of the selected objects); refused design cells '
+    'and the distances from ports, conductors and periodic faces are those of design_region.')
 
 _OBJECTIVE_PARAMS = (
     Param('quantity', 'choice', 'mode_power', label='Quantity', choices=('mode_power',),
@@ -113,6 +122,11 @@ _OBJECTIVE_SUMMARY = 'Marks a goal for a 3D optimization: the power leaving thro
 # ---- readers ----
 def _enabled(physics_spec, feature_type) -> list:
     return [feature for feature in physics_spec.features if feature.enabled and feature.type == feature_type]
+
+
+def has_design(physics_spec) -> bool:
+    """True with an enabled design_region or shape_region on the physics."""
+    return any(feature.enabled and feature.type in DESIGN_FEATURE_TYPES for feature in physics_spec.features)
 
 
 def _objective_ports(context, physics_spec) -> tuple:
@@ -252,21 +266,48 @@ def _validate_design_region(vctx, physics_spec, feature_spec, values):
     if values['eps_min'] == values['eps_max']:
         issues.append(Issue('warning', path, f"eps_min equals eps_max ({values['eps_min']!r}): the density does not "
                                              'change the permittivity, so there is nothing to optimise'))
+    if vctx.study_type != OPTIMIZATION_STUDY:
+        issues.append(Issue('info', path, f'design_region keeps its initial_density design in a {vctx.study_type} '
+                                          f'study; only an {OPTIMIZATION_STUDY} study changes it'))
+    return issues + _cell_issues(vctx, physics_spec, feature_spec, path)
+
+
+def _cell_issues(vctx, physics_spec, feature_spec, path) -> list:
+    """What the cells of a design / shape region must fulfil: drawn objects, a plain material, off the ports (in an
+    optimization), no subpixel smoothing."""
     try:
         names = expand_entities(vctx.spec, feature_spec.selection)
     except (ValueError, KeyError, TypeError):   # reported by the selection checks
-        return issues
+        return []
     if 'all' in names:
-        return issues + [Issue('error', path, "design_region selects 'all': select the design objects")]
-    issues += _material_issues(vctx, path, names)
+        return [Issue('error', path, f"{feature_spec.type} selects 'all': select the design objects")]
+    issues = _material_issues(vctx, path, names)
     if vctx.study_type == OPTIMIZATION_STUDY:
         return issues + _placement_issues(vctx, physics_spec, feature_spec, path, names)
-    issues.append(Issue('info', path, f'design_region keeps its initial_density design in a {vctx.study_type} study; '
-                                      f'only an {OPTIMIZATION_STUDY} study changes it'))
     if physics_spec.name in subpixel_smoothing_physics(vctx.spec, vctx.registry)[0]:
-        issues.append(Issue('error', path, 'a design_region needs subpixel_smoothing off (solver defaults): the '
-                                           'averaged face permittivities would not follow the design'))
+        issues.append(Issue('error', path, f'a {feature_spec.type} needs subpixel_smoothing off (solver '
+                                           'defaults): the averaged face permittivities would not follow the design'))
     return issues
+
+
+def _validate_shape_region(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    return (validate_shape(vctx, physics_spec, feature_spec, values)
+            + _cell_issues(vctx, physics_spec, feature_spec, path))
+
+
+def _apply_shape_region(ctx, solver, feature_spec, values, selection):
+    if selection.is_all:   # refused by _validate_shape_region
+        raise ValueError(f"shape_region '{feature_spec.name}' selects 'all': select the design objects")
+    outline = shape_outline(ctx.spec.parameters, feature_spec.params, values,
+                            model_reach(ctx.domain.physical_extent()))
+    return solver.add_shape_region([ctx.object_box_mask(name) for name in selection.objects], outline,
+                                   values['eps_min'], values['eps_max'])
+
+
+def _shape_memory(values, n_selected_cells, mesh, context):
+    """As a z-extruded design_region without a filter."""
+    return _design_memory({'filter_radius': 0.0, 'extrude_axis': 'z'}, n_selected_cells, mesh, context)
 
 
 def _design_memory(values, n_selected_cells, mesh, context):
@@ -327,8 +368,9 @@ def _validate_objective(vctx, physics_spec, feature_spec, values):
                                            f"'{physics_spec.name}' (mode monitors: {', '.join(monitors) or 'none'})"))
         return issues
     if vctx.study_type == OPTIMIZATION_STUDY and not has_design(physics_spec):
-        issues.append(Issue('error', path, f"no enabled design_region on '{physics_spec.name}': the objective has no "
-                                           'design to change (add a design_region to this physics or disable it)'))
+        issues.append(Issue('error', path, f"no enabled design_region or shape_region on '{physics_spec.name}': the "
+                                           'objective has no design to change (add one to this physics or disable '
+                                           'it)'))
     if values['weight'] == 0.0:
         issues.append(Issue('info', path, 'weight 0: the objective is only recorded'))
     wavelengths = values['wavelengths']
@@ -400,15 +442,17 @@ def optimization_issues(vctx, physics_spec, settings_values, path) -> list:
     if vctx.study_type != OPTIMIZATION_STUDY or not vctx.spec.study.solves(physics_spec.name):
         return []
     issues = []
-    for feature_type in (DESIGN_REGION, ADJOINT_OBJECTIVE):
-        if not _enabled(physics_spec, feature_type):
-            issues.append(Issue('error', path, f'an optimization study needs an enabled {feature_type} on every '
-                                               'em_fdtd_3d physics it solves'))
+    for present, wanted in ((has_design(physics_spec), 'design_region or shape_region'),
+                            (_enabled(physics_spec, ADJOINT_OBJECTIVE), ADJOINT_OBJECTIVE)):
+        if not present:
+            issues.append(Issue('error', path, f'an optimization study needs an enabled {wanted} on every em_fdtd_3d '
+                                               'physics it solves'))
     for other in vctx.spec.physics:
         if other.name != physics_spec.name and has_design(other):
-            issues.append(Issue('error', path, f"physics '{other.name}' has a design_region too: em_fdtd_3d follows "
-                                               'the cells of its own regions only, so optimise one physics at a time '
-                                               '(a list of wavelengths in the objectives makes the design broadband)'))
+            issues.append(Issue('error', path, f"physics '{other.name}' has a design or shape region too: em_fdtd_3d "
+                                               'follows the cells of its own regions only, so optimise one physics '
+                                               'at a time (a list of wavelengths in the objectives makes the '
+                                               'design broadband)'))
     faces = face_types(physics_spec)
     if any(faces[f'{axis}_lo'] == 'periodic' and settings_values[f'bloch_k{axis}'] != 0.0 for axis in AXES):
         issues.append(Issue('error', path, 'the adjoint gradient needs Bloch k = 0 (the fields of +k and -k are not '
@@ -433,6 +477,10 @@ FDTD_DESIGN_FEATURES = (
                 apply=_apply_design_region, result=object_result(design_region_result),
                 validate=_validate_design_region, memory_estimate=_design_memory, memory_estimate_context=True,
                 precisions=_FLOAT32_FIELDS),
+    FeatureType(SHAPE_REGION, 'Shape region', 'domain_condition', 'domain', params=SHAPE_PARAMS, result_kind='xy',
+                description=SHAPE_DESCRIPTION + _SHAPE_3D_NOTE, summary=SHAPE_SUMMARY, apply=_apply_shape_region,
+                result=object_result(shape_region_result), validate=_validate_shape_region,
+                memory_estimate=_shape_memory, memory_estimate_context=True, precisions=_FLOAT32_FIELDS),
     FeatureType(ADJOINT_OBJECTIVE, 'Optimization objective', 'monitor', None, params=_OBJECTIVE_PARAMS,
                 result_kind='xy', description=_OBJECTIVE_DESCRIPTION, summary=_OBJECTIVE_SUMMARY,
                 apply=_apply_objective,

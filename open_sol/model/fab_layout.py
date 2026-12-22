@@ -5,11 +5,11 @@ triangle shells of a solid, for the fab file writers of io.fab_export (GDSII, DX
 Composites and the paint order are polygon booleans (model.polygon_booleans) of the outlines sampled within the
 chord tolerance; mirror planes unfold the run's half into the whole device. A finished density design (the layout entry
 of a design_region result) is a layer of its own: its outline at the threshold (core.design_layout), cut to the drawn
-region of the feature. Solids: a 2D model's region is extruded
-to a thickness; a 3D model is cut into z slices between the ends of its z-extruded objects (untapered z prisms, boxes,
-z cylinders), each slice's region extruded exactly, identical neighbouring slices joined. Spheres, tapered and x / y
-extruded prisms are closed shells as drawn (no paint order, no clipping): unions of them are their shells together, an
-intersection or difference of them is refused (a 3D boolean)."""
+region of the feature; a finished shape_region gives its polygon itself, cut likewise. Solids: a 2D model's region is
+extruded to a thickness; a 3D model is cut into z slices between the ends of its z-extruded objects (untapered z
+prisms, boxes, z cylinders), each slice's region extruded exactly, identical neighbouring slices joined. Spheres,
+tapered and x / y extruded prisms are closed shells as drawn (no paint order, no clipping): unions of them are their
+shells together, an intersection or difference of them is refused (a 3D boolean)."""
 import math
 from dataclasses import dataclass
 
@@ -109,7 +109,7 @@ def plane_layout(spec, parameters, layers='material', z=None, tolerance=DEFAULT_
     material's painted region, a later material winning where they overlap; the background material, selection
     'all' = the window, only with background) or 'object' (each top-level domain object as drawn). tolerance [m]:
     chord error of curved outlines; unfold: mirror planes add the mirror image of the run's half; clip: cut to the
-    simulated window; designs ((physics, feature, layout) ...): finished designs of design_region features (layout =
+    simulated window; designs ((physics, feature, layout) ...): finished designs of design / shape regions (layout =
     that entry of their result) as further layers '<physics>.<feature>', the solid part of the drawn region of the
     feature; material layers then leave that region out (what the design writes there replaces them). ValueError for a
     1D model, a missing / stray z, a bad option or a design that does not fit the model."""
@@ -229,7 +229,7 @@ def _layer_region(geo, own, higher, leaf_rings, window_present=True, unfold=True
 
 
 def _design_entities(geo, physics, feature) -> list:
-    """The domain objects ('all': the window) that design_region feature draws; ValueError without any."""
+    """The domain objects ('all': the window) of a design / shape region feature; ValueError without any."""
     if geo.spec.domain.coordinates != 'cartesian':
         raise ValueError('designs are exported from cartesian models only')
     entities = expand_entities(geo.spec, geo.spec.physics_by_name(physics).feature(feature).selection)
@@ -242,8 +242,8 @@ def _design_entities(geo, physics, feature) -> list:
 
 
 def _design_region(geo, name, design, entities, leaf_rings):
-    """Trapezoids of the solid part of a finished design (its layout entry) inside the drawn region of its feature,
-    finished like a material layer."""
+    """Trapezoids of the solid part of a finished design (its layout entry: a density image, or the outline of a shape
+    region) inside the drawn region of its feature, finished like a material layer."""
     x_edges, y_edges = (np.asarray(design[key], dtype=np.float64) for key in ('x_edges', 'y_edges'))
     cell = max(float(np.diff(x_edges).max()), float(np.diff(y_edges).max()))
     margin = _DESIGN_MARGIN_CELLS * cell
@@ -263,8 +263,11 @@ def _design_region(geo, name, design, entities, leaf_rings):
             raise ValueError(f"design '{name}' covers ({x_edges[0]:g}, {y_edges[0]:g}) to ({x_edges[-1]:g}, "
                              f'{y_edges[-1]:g}) m but its region in this model ({x0:g}, {y0:g}) to ({x1:g}, {y1:g}) '
                              'm: the design belongs to another geometry (export with the model of that run)')
-    outline_rings = [ring for ring in (as_ring(points) for points in design_outline(
-        x_edges, y_edges, design['density'], design['threshold'], margin=margin)) if len(ring) >= 3]
+    if 'outline' in design:
+        rings = [design['outline']]
+    else:
+        rings = design_outline(x_edges, y_edges, design['density'], design['threshold'], margin=margin)
+    outline_rings = [ring for ring in (as_ring(points) for points in rings) if len(ring) >= 3]
     if not outline_rings:
         return boolean([[]])
     region = boolean([outline_rings, loops(drawn)], mode='all')
