@@ -1,8 +1,11 @@
-"""Self-test of the winding capacitance (winding_capacitance.py, feature winding_capacitance of magnetic_fields_ac_3d)
-on builtin Kuhn tetrahedra: a two-layer square ring around a conducting square core, both as high as the window (no end
-effects), so that the part of the outside energy that depends on the reference potential is the plate capacitor of a
-square annulus. Specs built fresh; registered by definition_ac3d."""
+"""Self-tests of the winding capacitance (winding_capacitance.py, features winding_capacitance and
+winding_capacitance_matrix of magnetic_fields_ac_3d) on builtin Kuhn tetrahedra: a two-layer square ring around a
+conducting square core, both as high as the window (no end effects), so that the part of the outside energy that depends
+on the reference potential is the plate capacitor of a square annulus; and that ring around a one-layer ring in place of
+the core, around a smaller core. Specs built fresh; registered by definition_ac3d."""
 import math
+
+import numpy as np
 
 from ...core.constants import EPS0
 from ...model.schema import SelfTestCase
@@ -29,11 +32,15 @@ _PLATE_TOLERANCE = 4e-2
 _INSIDE_TOLERANCE = 1e-6    # closed form against a fine midpoint sum of the same flux tubes, exact flat-sided areas
 _IDENTITY_TOLERANCE = 1e-8  # one linear system twice, circuit and terminal algebra
 _HALF_TOLERANCE = 3e-2      # half vs full winding: other tetrahedra
+_SECOND_CORE_CELLS = 4      # core inside the one-layer ring (hole 6 cells wide, gap one cell)
+_SECOND_TURNS = 4
+_PAIR_NETLIST = 'V1 a 0 AC 1\nR1 a b 50\nX1 b 0 coil\nX2 c d secondary\nR2 c d 50'   # c, d: no ground of their own
 
 
-def _spec(surroundings, terminal='start', core_cells=_CORE_CELLS, height=1, half=False, circuit=False):
+def _spec(surroundings, terminal='start', core_cells=_CORE_CELLS, height=1, half=False, circuit=False, matrix=False):
     """The ring (core, gap 1, winding 1, air 1 cells) in a window `height` cells high; half: the upper half of a
-    winding of twice the height, symmetry on z_lo; circuit: driven through _NETLIST."""
+    winding of twice the height, symmetry on z_lo; circuit: driven through _NETLIST; matrix: with the capacitance matrix
+    of its two terminals."""
     side = core_cells + 6
 
     def block(name, margin):
@@ -51,6 +58,8 @@ def _spec(surroundings, terminal='start', core_cells=_CORE_CELLS, height=1, half
         features.append(FeatureSpec('middle', 'symmetry', ['z_lo']))
     if circuit:
         features.append(FeatureSpec('circuit', 'external_circuit', [], {'netlist': _NETLIST}))
+    if matrix:
+        features.append(FeatureSpec('matrix', 'winding_capacitance_matrix', [], {'surroundings': surroundings}))
     return _ac_spec(f'3D winding capacitance: two-layer ring, core {surroundings}', (side * _CELL, side * _CELL,
                                                                                     height * _CELL),
                     features, _CELL,
@@ -66,6 +75,46 @@ def _runs():
             'circuit': _spec('floating', circuit=True),
             'full': _spec('grounded', core_cells=_SMALL_CORE_CELLS, height=2),
             'half': _spec('grounded', core_cells=_SMALL_CORE_CELLS, half=True)}
+
+
+def _pair_spec(circuit):
+    """The two-layer ring 'coil' around the one-layer ring 'secondary' (from the core's outline inwards) around a
+    conducting core, one cell high, each gap and build one cell; the matrices of both coils with the core floating
+    ('floating', the one a circuit takes) and grounded; circuit: driven through _PAIR_NETLIST, else 1 A each and the
+    impedance matrix. The secondary's current enters at the end of its wire."""
+    side = _CORE_CELLS + 6
+
+    def block(name, margin):
+        return _box(name, (margin * _CELL, margin * _CELL, 0.0), ((side - margin) * _CELL, (side - margin) * _CELL,
+                                                                  _CELL))
+
+    drive = 'circuit' if circuit else 'current'
+    features = [
+        FeatureSpec('capacitor', 'winding_capacitance', [],
+                    {'coil': 'coil', 'layers': _LAYERS, 'surroundings': 'grounded', **_WIRE}),
+        FeatureSpec('second', 'winding_capacitance', [],
+                    {'coil': 'secondary', 'layers': 1, 'positive_terminal': 'end', **_WIRE}),
+        FeatureSpec('floating', 'winding_capacitance_matrix', [], {}),
+        FeatureSpec('grounded', 'winding_capacitance_matrix', [], {'surroundings': 'grounded', 'in_circuit': False}),
+        FeatureSpec('coil', 'coil', ['winding'], {'axis': 'z', 'turns': _LAYERS * _TURNS_PER_LAYER, 'drive': drive}),
+        FeatureSpec('secondary', 'coil', ['ring'], {'axis': 'z', 'turns': _SECOND_TURNS, 'drive': drive}),
+        FeatureSpec('ends', 'perfect_magnetic_conductor', ['z_lo', 'z_hi']),
+        FeatureSpec('circuit', 'external_circuit', [], {'netlist': _PAIR_NETLIST}) if circuit else
+        FeatureSpec('impedance', 'impedance_matrix', [], {})]
+    return _ac_spec(f"3D winding capacitance matrix: two rings, drive {drive}", (side * _CELL, side * _CELL, _CELL),
+                    features, _CELL,
+                    materials=[MaterialSpec('core', properties={'sigma_dc': _CORE_SIGMA}, selection=['core']),
+                               MaterialSpec('potting', properties={'eps_dc': _POTTING}, selection=['winding'])],
+                    geometry=[block('core', (side - _SECOND_CORE_CELLS) // 2), block('outer', 1), block('inner', 2),
+                              GeometrySpec('winding', 'difference', {'base': 'outer', 'subtract': ['inner']}),
+                              block('ring_outer', 3), block('ring_inner', 4),
+                              GeometrySpec('ring', 'difference', {'base': 'ring_outer', 'subtract': ['ring_inner']})],
+                    settings={'discretization': 'quadratic', 'frequency': _FREQUENCY})
+
+
+def _matrix_runs():
+    return {'pair': _pair_spec(False), 'transformer': _pair_spec(True),
+            'half': _spec('grounded', core_cells=_SMALL_CORE_CELLS, half=True, matrix=True)}
 
 
 def _facing(spacing_excess):
@@ -97,6 +146,11 @@ def _inside(core_cells, height):
     return turn + _facing(excess) * lengths[1] * per_layer / 3.0
 
 
+def _plate(core_cells):
+    """Capacitance [F] of the gap of one cell around a square of core_cells, one cell high."""
+    return EPS0 * _CELL * (4.0 * core_cells + 4.0 * (1.0 - 2.0 * math.log(2.0) / math.pi))
+
+
 def _check(results_by_name):
     """The inside part against the flux-tube sum; the outside energy as a function of the reference potential, D c^2 / 2
     about the free one, D the annulus' plate capacitance: the inner layer's mean voltage is 1 / 4 (start at 0) or - 3 /
@@ -107,7 +161,7 @@ def _check(results_by_name):
     coils = {run: item.result(_MAGNETIC, 'coil') for run, item in results_by_name.items()}
     outside = {run: float(result['outside_capacitance']) for run, result in results.items()}
     checks.add_relative('inside', results['start']['inside_capacitance'], _inside(_CORE_CELLS, 1), _INSIDE_TOLERANCE)
-    plate = EPS0 * _CELL * (4.0 * _CORE_CELLS + 4.0 * (1.0 - 2.0 * math.log(2.0) / math.pi))
+    plate = _plate(_CORE_CELLS)
     checks.add_relative('start_grounded', outside['start'] - outside['none'], plate / 16.0, _PLATE_TOLERANCE)
     checks.add_relative('end_grounded', outside['end'] - outside['none'], plate * 9.0 / 16.0, _PLATE_TOLERANCE)
     checks.add_relative('floating_core', outside['circuit'], outside['none'], _IDENTITY_TOLERANCE)
@@ -138,6 +192,67 @@ def _check(results_by_name):
                          self_resonance=float(results['none']['self_resonance']))
 
 
+def _pair_currents(matrix, impedance):
+    """(I_coil, I_secondary) of _PAIR_NETLIST from the Maxwell matrix [F] (coil start / end, secondary start / end) and
+    the impedance matrix [Ohm] of the two windings: Kirchhoff at b, c, d and the two windings' voltages; b = coil start
+    (its end at 0), c = secondary end, d = its start."""
+    admittance = 2j * math.pi * _FREQUENCY * matrix[[0, 3, 2]][:, [0, 3, 2]]
+    system = np.zeros((5, 5), dtype=np.complex128)   # v_b, v_c, v_d, I_coil, I_secondary
+    system[:3, :3] = admittance
+    system[0, 0] += 1.0 / _SERIES
+    system[1:3, 1:3] += np.array([[1.0, -1.0], [-1.0, 1.0]]) / _SERIES
+    system[:3, 3:] = [[1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]
+    system[3:, :3] = system[:3, 3:].T
+    system[3:, 3:] = -impedance
+    return np.linalg.solve(system, np.array([1.0 / _SERIES, 0.0, 0.0, 0.0, 0.0]))[3:]
+
+
+def _check_matrix(results_by_name):
+    """Symmetry, row sums and shielding; the gap capacitors; the share of each end of the two-layer coil (its inner
+    layer lies at 1 / 4 of the voltage on average); the self capacitances and the half model from the matrices; the
+    network in the circuit against Kirchhoff's laws written out."""
+    checks = SubChecks()
+    pair = results_by_name['pair']
+    results = {name: pair.result(_MAGNETIC, name) for name in ('floating', 'grounded', 'capacitor', 'second',
+                                                               'impedance')}
+    floating, grounded = (np.asarray(results[name]['capacitance_matrix'], dtype=np.float64)
+                          for name in ('floating', 'grounded'))
+    scale = float(np.abs(floating).max())
+    checks.add_error('symmetry', max(np.abs(matrix - matrix.T).max() for matrix in (floating, grounded)) / scale,
+                     _IDENTITY_TOLERANCE)
+    checks.add_error('floating_row_sums', np.abs(floating.sum(axis=1)).max() / scale, _IDENTITY_TOLERANCE)
+    plate = _plate(_CORE_CELLS)
+    checks.add_error('shielded_from_core', abs(float(results['grounded']['coil_ground'])) / plate, _IDENTITY_TOLERANCE)
+    checks.add_relative('coil_to_secondary', results['floating']['coil_secondary'], plate, _PLATE_TOLERANCE)
+    checks.add_relative('secondary_to_core', results['grounded']['secondary_ground'], _plate(_SECOND_CORE_CELLS),
+                        _PLATE_TOLERANCE)
+    checks.add_relative('coil_start_share', -floating[0, 2:].sum(), 0.75 * plate, _PLATE_TOLERANCE)
+    checks.add_relative('coil_end_share', -floating[1, 2:].sum(), 0.25 * plate, _PLATE_TOLERANCE)
+    ends = np.array([-1.0, 1.0])
+    alignment = -float(ends @ floating[:2, 2:] @ ends)
+    checks.add('same_ends_face', alignment > 0.0, alignment)   # both wound upwards in the facing layers
+    # the self capacitances: the other winding at 0 V, or free of charge at one potential
+    checks.add_relative('grounded_self', grounded[1, 1], results['capacitor']['capacitance'], _IDENTITY_TOLERANCE)
+    coupling, joined = float(floating[3, :2].sum()), float(floating[:2, :2].sum())
+    checks.add_relative('floating_self', floating[3, 3] - coupling ** 2 / joined, results['second']['capacitance'],
+                        _IDENTITY_TOLERANCE)
+    half = results_by_name['half']
+    checks.add_relative('half_self', np.asarray(half.result(_MAGNETIC, 'matrix')['capacitance_matrix'])[1][1],
+                        half.result(_MAGNETIC, 'capacitor')['capacitance'], _IDENTITY_TOLERANCE)
+    # the circuit
+    order = [list(results['impedance']['names']).index(name) for name in ('coil', 'secondary')]
+    impedance = (np.asarray(results['impedance']['resistance'], dtype=np.float64)
+                 + 2j * math.pi * _FREQUENCY * np.asarray(results['impedance']['inductance'], dtype=np.float64))
+    expected = _pair_currents(floating, impedance[np.ix_(order, order)])
+    transformer = results_by_name['transformer']
+    for name, wanted in zip(('coil', 'secondary'), expected):
+        value = complex_result(transformer.result(_MAGNETIC, name), 'current')
+        checks.add_error(f'circuit_{name}_current', abs(value - wanted) / abs(wanted), _IDENTITY_TOLERANCE)
+    capacitors = [row[0] for row in transformer.result(_MAGNETIC, 'circuit')['rows'] if str(row[0]).startswith('C_')]
+    checks.add('circuit_branches', len(capacitors) == 6, capacitors)   # every pair of terminals once
+    return checks.result(matrix=floating.tolist())
+
+
 WINDING_CAPACITANCE_CASES = (
     SelfTestCase(
         name='magnetic_ac_3d_winding_capacitance',
@@ -157,4 +272,21 @@ WINDING_CAPACITANCE_CASES = (
                      'and its upper half on a symmetry plane: outside part and self-resonance agree '
                      f'({_HALF_TOLERANCE:g}).'),
         specs=_runs, check=_check),
+    SelfTestCase(
+        name='magnetic_ac_3d_winding_capacitance_matrix',
+        label='Magnetic fields AC 3D: capacitance matrix of two windings',
+        description=(f'The two-layer square ring of magnetic_ac_3d_winding_capacitance around a one-layer ring of '
+                     f'{_SECOND_TURNS} turns ({_CORE_CELLS} cells wide) around a conducting core of '
+                     f'{_SECOND_CORE_CELLS} cells, every gap and build one {_CELL * 1e3:g} mm Kuhn cube, all one cell '
+                     'high, with a winding_capacitance_matrix whose core floats and one whose core is grounded. '
+                     f'Identities ({_IDENTITY_TOLERANCE:g}): symmetry, zero row sums when floating, no capacitance '
+                     'from the shielded outer winding to the core, the winding_capacitance results recovered with the '
+                     'other winding at 0 V or free of charge (also of the half winding on a symmetry plane). Closed '
+                     f'forms ({_PLATE_TOLERANCE:g}): winding to winding and inner winding to core are the plate '
+                     'capacitors eps0 h (4 a / g + 4 (1 - 2 ln 2 / pi)) of the square gaps, of which the start and the '
+                     'end of the two-layer winding take 3 / 4 and 1 / 4; ends at the same height couple more strongly '
+                     'than opposite ones. As a transformer behind 50 Ohm with an ungrounded 50 Ohm load in an '
+                     'external_circuit: both winding currents against Kirchhoff\'s laws written out with the two '
+                     f'matrices ({_IDENTITY_TOLERANCE:g}).'),
+        specs=_matrix_runs, check=_check_matrix),
 )

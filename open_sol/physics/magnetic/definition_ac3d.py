@@ -47,6 +47,7 @@ from .definition_magnetostatics import external_field_mirror_issues, mirror_plan
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_winding_capacitance import (WINDING_CAPACITANCE, WINDING_CAPACITANCE_FEATURE,
+                                             WINDING_CAPACITANCE_MATRIX, WINDING_CAPACITANCE_MATRIX_FEATURE,
                                              WINDING_CAPACITANCE_SCALARS_HELP, winding_capacitance_scalar_names)
 from .displacement import DISPLACEMENT_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA, OPTIONAL_CURIE_SCHEMA,
@@ -885,9 +886,9 @@ def _time_estimate(settings_values, mesh, context):
         ("moving conductors: the motion term's blocks (one curl and one vector basis per moving element, beside the "
          'assembly) and the force and power totals of every solve',)
         if moving_features(context.physics_spec) else ()) + (
-        ('winding capacitances: one real electrostatic factorisation each on the Lagrange nodes (two with a mirror '
-         'plane normal to the coil axis), at the first solve',)
-        if any(feature.enabled and feature.type == WINDING_CAPACITANCE_FEATURE
+        ('winding capacitances and their matrices: one real electrostatic factorisation each on the Lagrange nodes '
+         '(two with a mirror plane normal to the coil axis), at the first solve',)
+        if any(feature.enabled and feature.type in (WINDING_CAPACITANCE_FEATURE, WINDING_CAPACITANCE_MATRIX_FEATURE)
                for feature in context.physics_spec.features) else ()) + lu_not_estimated(context.physics_spec, context)
     nonlinear = nonlinear_time_estimate(settings_values, context, unknowns, _ROW_ENTRIES[order] * unknowns, 3, solves,
                                         kind)
@@ -898,7 +899,7 @@ def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current), then <coil>_<key> per enabled coil
     feature, <conductor>_<key> and
     <conductor>_loss per enabled solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss, the
-    winding capacitances' and the moving conductors' (moving_scalar_names_3d)."""
+    winding capacitances', their matrices' and the moving conductors' (moving_scalar_names_3d)."""
     names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values)]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
@@ -1037,7 +1038,8 @@ _PHYSICS_DESCRIPTION = (
     '2 (quadratic) or 1 on affine tetrahedra (setting discretization); in insulators A is fixed by a small '
     'regularisation (setting gauge_regularization). Setting displacement_current: sigma_dc + j omega eps0 eps_dc where '
     'sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused). The '
-    'capacitance between the turns of a coil: feature winding_capacitance (a capacitor across its terminals). B, J '
+    'capacitance between the turns of a coil: feature winding_capacitance (a capacitor across its terminals); between '
+    'several coils: winding_capacitance_matrix. B, J '
     '(conduction plus displacement current), q_eddy, q_magnetic and w_mag are element means. Iron loss of '
     'laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the B ellipse per rule point, '
     'field q_core). Outer faces default to magnetic insulation; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
@@ -1182,6 +1184,7 @@ _FEATURES = (
     core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
     impedance_matrix_feature(_GRIDS, False),
     WINDING_CAPACITANCE,
+    WINDING_CAPACITANCE_MATRIX,
     laminated_core_feature(_GRIDS, three_d=True),
     periodic_feature_type(three_d=True),
     INFINITE_ELEMENTS_AC_3D,

@@ -24,8 +24,9 @@ q_magnetic) and the skin factor on the coil's R_dc (skin loss in the coil's comp
 (add_moving_conductor, motion3d; prescribed velocity, Eulerian): J = sigma (E + v x B) there, the real term
 -C + streamline of motion3d joins the operator as one more frequency-independent part (_OperatorParts.motion); the
 operator is then not symmetric and its factor an LU. Winding capacitances (add_winding_capacitance,
-winding_capacitance.py): a capacitor across a coil's terminals from an electrostatic solve on the same tetrahedra; it
-changes the terminal quantities only (or joins the external circuit as an element), never the field operator."""
+winding_capacitance.py): a capacitor across a coil's terminals from an electrostatic solve on the same tetrahedra, or
+the capacitance matrix of several coils' terminals (add_winding_capacitance_matrix); they change the terminal
+quantities only (or join the external circuit as elements), never the field operator."""
 import math
 from dataclasses import dataclass, replace
 
@@ -70,9 +71,10 @@ from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, CONDUCTOR_CHUNK, FACE_K
                                POST_CHUNK, NedelecMagnetics3D, SurfaceTerm3D)
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
 from .thin_layers import backed_admittance, layer_admittances, surface_admittance, surface_loss_and_energy
-from .winding_capacitance import (CAPACITANCE_RESULT_KEYS, EQUIPOTENTIAL_RATIO, WindingCapacitance, WindingLayout,
-                                  inside_capacitance, medium_permittivity, outside_capacitance, place_capacitor,
-                                  terminal_values, winding_geometry)
+from .winding_capacitance import (CAPACITANCE_RESULT_KEYS, EQUIPOTENTIAL_RATIO, WindingCapacitance,
+                                  WindingCapacitanceMatrix, WindingLayout, checked_matrix, inside_capacitance,
+                                  medium_permittivity, outside_capacitance, outside_matrix, place_capacitor,
+                                  place_network, terminal_values, winding_geometry)
 
 DEFAULT_GAUGE = 1e-6       # alpha = gauge_regularization x nu0 / L^2 (L the window diagonal)
 CONDUCTOR_DRIVES = ('voltage', 'current', 'circuit')
@@ -367,6 +369,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._gap_matrix = None      # thin gaps: their face stiffness (real CSR, full map) of the last host build
         self._infinite_lift = None   # its applied-field lift g (n_dofs,) complex of that build, None without a field
         self.winding_capacitances = []   # winding_capacitance.WindingCapacitance (add_winding_capacitance)
+        self.winding_capacitance_matrices = []   # winding_capacitance.WindingCapacitanceMatrix
         self._capacitance_inputs = None  # (bool conducting elements, their largest sigma_dc, eps_dc) of them
         self._capacitance_stale = True
         self._equipotential_warned = False
@@ -559,7 +562,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         field's work rate on all of them, x window_mirror_factor; < 0 for a drag: Re(V I*) / 2 of the drives =
         eddy_loss + magnetic_loss + mechanical_power without surface terms) and per region motion3d.harmonic_scalars;
         per coil and solid conductor COIL_RESULT_KEYS (unfolded), per conductor <name>_loss; per winding_capacitance
-        CAPACITANCE_RESULT_KEYS; per core_loss region and
+        CAPACITANCE_RESULT_KEYS and per winding_capacitance_matrix its matrix_value_names; per core_loss region and
         per impedance_boundary / thin_layer <name>_loss (the surface energies and the thin gaps' (1/4) Re a^H K a join
         energy); {} before a solve."""
         if self._n_harmonic_solves == 0:
@@ -583,6 +586,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for item in self.winding_capacitances:
             result = self.winding_capacitance_results(item)
             values.update({f'{item.name}_{key}': result[key] for key in CAPACITANCE_RESULT_KEYS})
+        for item in self.winding_capacitance_matrices:
+            values.update({f'{item.name}_{key}': value for key, value in item.values().items()})
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         return values
 
@@ -682,8 +687,26 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             raise ValueError(f"winding capacitance '{name}': coil '{coil_name}' already has one")
         item = WindingCapacitance(name, coil_name, layout)
         self.winding_capacitances.append(item)
-        self._capacitance_stale = True
+        self._forget_capacitances()
         return item
+
+    def add_winding_capacitance_matrix(self, name: str, coil_names=(), surroundings: str = 'floating',
+                                       in_circuit: bool = True) -> WindingCapacitanceMatrix:
+        """Capacitance matrix between the terminals of the coils of those names (() = every coil with a winding
+        capacitance, which each needs: its layout), the other conductors floating or grounded. in_circuit: when an
+        external circuit drives them (all of them, else an error), the network of the matrix joins it in place of
+        their capacitors C_<coil>; one matrix per physics may. The features may be added in any order."""
+        item = WindingCapacitanceMatrix(name, tuple(coil_names), surroundings, bool(in_circuit))
+        item.check(f"winding capacitance matrix '{name}'")
+        self.winding_capacitance_matrices.append(item)
+        self._forget_capacitances()
+        return item
+
+    def _forget_capacitances(self) -> None:
+        """The next step solves every winding capacitance and matrix again."""
+        self._capacitance_inputs = None
+        self._capacitance_stale = True
+        self._source_dirty = True
 
     def add_lamination(self, name: str, mask, normal: str, stacking_factor: float,
                        thickness: float) -> LaminationRegion:
@@ -893,10 +916,49 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                  complex(coil['voltage_re'], coil['voltage_im']), coil['inductance'], self.omega)
         return {**values, 'inside_capacitance': item.inside, 'outside_capacitance': item.outside}
 
+    def winding_capacitance_matrix_results(self, item: WindingCapacitanceMatrix) -> dict:
+        """terminals (row / column names), capacitance_matrix [F] (host float64), asymmetry, in_circuit (its network
+        is part of the external circuit) and the matrix_value_names scalars [F] of a capacitance matrix."""
+        if item.matrix is None:
+            raise RuntimeError(f"{self._label()}: winding capacitance matrix '{item.name}' needs the build first")
+        return {'terminals': item.terminals, 'capacitance_matrix': item.matrix, 'asymmetry': item.asymmetry,
+                'in_circuit': item.networked, **item.values()}
+
+    def _bind_capacitance_matrices(self) -> frozenset:
+        """Resolve the windings of the capacitance matrices; the names of the coils whose capacitances the external
+        circuit takes from one of them (no C_<coil> of their own)."""
+        known = {item.coil_name: item for item in self.winding_capacitances}
+        drives = {coil.name: coil.drive for coil in self.coils}
+        placed = None
+        for item in self.winding_capacitance_matrices:
+            label = f"{self._label()}: winding capacitance matrix '{item.name}'"
+            names = item.coil_names or tuple(known)
+            missing = [name for name in names if name not in known]
+            if missing or not names:
+                raise ValueError(f"{label}: {', '.join(missing) or 'no coil'} without a winding_capacitance feature, "
+                                 'which describes the layers and the wire of a coil (add one per coil)')
+            item.windings = tuple(known[name] for name in names)
+            on_circuit = [name for name in names if drives.get(name) == 'circuit']
+            item.networked = item.in_circuit and bool(on_circuit)
+            if not item.networked:
+                continue
+            if len(on_circuit) < len(names):
+                raise ValueError(f"{label}: an external circuit drives {', '.join(on_circuit)} but not "
+                                 f"{', '.join(name for name in names if name not in on_circuit)}, whose terminals are "
+                                 'then no nodes of it: drive every coil of the matrix by the circuit, or set '
+                                 'in_circuit off (the matrix is only reported, each circuit-driven coil keeps the '
+                                 'capacitor of its winding_capacitance)')
+            if placed is not None:
+                raise ValueError(f"{label}: the external circuit already holds the network of '{placed.name}': set "
+                                 'in_circuit off in all but one')
+            placed = item
+        return frozenset() if placed is None else frozenset(winding.coil_name for winding in placed.windings)
+
     def _update_winding_capacitances(self) -> None:
-        """Solve the winding capacitances' electrostatics (winding_capacitance.py) when the conducting elements or
-        eps_dc changed (never for a new frequency), and put them into the external circuit of a circuit-driven coil."""
-        if not self.winding_capacitances or not self._capacitance_stale:
+        """Solve the winding capacitances' and matrices' electrostatics (winding_capacitance.py) when the conducting
+        elements or eps_dc changed (never for a new frequency), and put them into the external circuit of a
+        circuit-driven coil."""
+        if not (self.winding_capacitances or self.winding_capacitance_matrices) or not self._capacitance_stale:
             return
         self._capacitance_stale = False
         if self.periodic_faces:
@@ -923,6 +985,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._capacitance_inputs = (conducting, sigma, permittivity)
         mesh = self.domain.mesh
         region = self.window if self._infinite is None else self.window & self._infinite.inner
+        networked = self._bind_capacitance_matrices()
         for item in self.winding_capacitances:
             label = f"{self._label()}: winding capacitance '{item.name}'"
             coil = next((coil for coil in self.coils if coil.name == item.coil_name), None)
@@ -941,8 +1004,18 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             if not (math.isfinite(item.capacitance) and item.capacitance > 0.0):
                 raise ValueError(f'{label}: the electrostatic energy gives no positive capacitance (inside the winding '
                                  f'{item.inside:.6g} F, outside {item.outside:.6g} F)')
-            if coil.drive == 'circuit':
+            if coil.drive == 'circuit' and coil.name not in networked:
                 place_capacitor(self.circuit, item)
+        for item in self.winding_capacitance_matrices:
+            label = f"{self._label()}: winding capacitance matrix '{item.name}'"
+            others = conducting.copy()
+            for winding in item.windings:
+                others &= ~winding.coil.winding
+            outside = outside_matrix(mesh, self.order, region, item.windings, others, permittivity, item.grounded,
+                                     self.host_solver, label)
+            item.matrix, item.asymmetry = checked_matrix(outside, item.windings, item.grounded, label)
+            if item.networked:
+                place_network(self.circuit, item)
 
     def _warn_capacitance_limits(self) -> None:
         """Runtime warnings, once each: a solve above a coil's self-resonance (the voltage no longer falls uniformly

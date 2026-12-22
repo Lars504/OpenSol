@@ -1,7 +1,8 @@
-"""Winding capacitance of a 3D coil (feature winding_capacitance of magnetic_fields_ac_3d): the capacitance C = 2 W /
-V^2 the winding shows at its terminals, W the electric energy at the terminal voltage V, as a lumped capacitor across
-them. Quasi-static: the voltage falls uniformly along the wire from the start (0) to the end (V) of the winding, which
-holds below about the first self-resonance. Host numpy / scipy; the solver places C (solver_ac_fem3d).
+"""Winding capacitance of 3D coils (features winding_capacitance and winding_capacitance_matrix of
+magnetic_fields_ac_3d): the capacitance C = 2 W / V^2 a winding shows at its terminals, W the electric energy at the
+terminal voltage V, as a lumped capacitor across them, and the capacitance matrix between the terminals of several
+windings. Quasi-static: the voltage falls uniformly along the wire from the start (0) to the end (V) of the winding,
+which holds below about the first self-resonance. Host numpy / scipy; the solver places C (solver_ac_fem3d).
 
 Winding: a ring around the coil axis with flat ends, N turns in M layers of equal height, N / M turns each, spread
 evenly over the drawn build b and height h (winding_geometry: b = V / mean of the inner and outer lateral areas, exact
@@ -25,7 +26,18 @@ natural outer faces.
 Mirror planes: the drawn winding must reach every one. A plane through the axis (odd, n x A = 0) maps every turn onto
 itself: u even (natural), twice the energy. The plane normal to the axis (even, n x H = 0) is the middle of a winding of
 twice the drawn height and turns: the turn potential splits into an even and an odd part (natural / u = 0 on the
-plane), whose energies add."""
+plane), whose energies add.
+
+Matrix (outside_matrix, matrix feature): winding k carries u = v_start + (v_end - v_start) w, w its turn potential
+above, so the 2 n terminal potentials v fix the field and W = 1/2 v . C v; q = C v are the charges the terminals
+deliver. C_ij = int_boundary (shape i) D_n(shape j), shapes 1 - w (start) and w (end) on their own winding, 0 on the
+others: one factorisation, two right-hand sides per winding (with a middle plane one more factorisation for the odd
+part, which sees v_end - v_start only). The other conductors float (every row sum of C is 0) or are held at 0 (the row
+sum is the capacitance to ground). The inside part acts on v_end - v_start: [[1, -1], [-1, 1]] C_inside. The self
+capacitance above follows from C: another winding there is one equipotential, start and end joined (charge-free, or at
+0 V). Network (place_network): a capacitor -C_ij between every two terminals, the row sum to ground: the matrix
+exactly. Branches may be negative (two facing windings of capacitance C0 and linear potentials: C0 / 3 between
+corresponding ends, C0 / 6 crosswise, - C0 / 6 across each winding); the whole network stores W >= 0."""
 import math
 from dataclasses import dataclass, replace
 
@@ -40,6 +52,9 @@ CAPACITANCE_RESULT_KEYS = ('capacitance', 'self_resonance', 'terminal_current_re
 LAYER_ORDERS = ('alternating', 'same_side')
 SURROUNDINGS = ('floating', 'grounded')
 GROUNDED_TERMINALS = ('start', 'end', 'none')
+POSITIVE_TERMINALS = ('start', 'end')
+MATRIX_TOLERANCE = 1e-8     # asymmetry, row sum (floating) and negative eigenvalue of a matrix, of its largest entry
+_DIFFERENCE = np.array([[1.0, -1.0], [-1.0, 1.0]])   # (v_end - v_start)^2 as a form of (v_start, v_end)
 FIT_TOLERANCE = 0.05        # wire pitch below the insulated diameter accepted (then: touching wires)
 MAX_LATERAL_TILT = 0.5      # |n . axis| of a facet of the winding's side surface above this: no straight side
 EQUIPOTENTIAL_RATIO = 100.0   # |sigma + j omega eps| / (omega eps0) of a conductor below this: hardly an equipotential
@@ -53,7 +68,8 @@ class WindingLayout:
     (every layer starts at the same end), wire_diameter [m] (bare), insulation_thickness [m] (enamel, one side) and its
     permittivity, layer_insulation [m] (film between layers) and its permittivity; surroundings 'floating' / 'grounded'
     (conductors, cores, other windings) and, grounded, the winding terminal held at their potential ('none': a source
-    without a connection to ground, the winding carries no net charge)."""
+    without a connection to ground, the winding carries no net charge). positive_terminal 'start' / 'end': the end of
+    the wire a positive coil current enters, n+ of its X element (read by the matrix network only)."""
     layers: int
     layer_order: str
     wire_diameter: float
@@ -63,12 +79,14 @@ class WindingLayout:
     layer_insulation_permittivity: float = 1.0
     surroundings: str = 'floating'
     grounded_terminal: str = 'start'
+    positive_terminal: str = 'start'
 
     def check(self, label) -> None:
         """ValueError for an unknown choice or a value out of range."""
         for name, value, choices in (('layer_order', self.layer_order, LAYER_ORDERS),
                                      ('surroundings', self.surroundings, SURROUNDINGS),
-                                     ('grounded_terminal', self.grounded_terminal, GROUNDED_TERMINALS)):
+                                     ('grounded_terminal', self.grounded_terminal, GROUNDED_TERMINALS),
+                                     ('positive_terminal', self.positive_terminal, POSITIVE_TERMINALS)):
             if value not in choices:
                 raise ValueError(f'{label}: {name} must be one of {choices}, got {value!r}')
         if int(self.layers) != self.layers or self.layers < 1:
@@ -142,6 +160,63 @@ class WindingCapacitance:
     @property
     def capacitance(self) -> float:
         return self.inside + self.outside
+
+
+@dataclass(eq=False)
+class WindingCapacitanceMatrix:
+    """Runtime object of a winding_capacitance_matrix feature: the coils it names (() = every one with a
+    WindingCapacitance), surroundings 'floating' / 'grounded' of the other conductors, in_circuit (the network joins
+    the external circuit of circuit-driven coils). Bound at the build: windings, networked, matrix (2 n, 2 n) [F] in
+    the order of terminals, its relative asymmetry; elements: the capacitors in the circuit."""
+    name: str
+    coil_names: tuple
+    surroundings: str = 'floating'
+    in_circuit: bool = True
+    windings: tuple = ()
+    networked: bool = False
+    matrix: np.ndarray | None = None
+    asymmetry: float = math.nan
+    elements: tuple = ()
+
+    def check(self, label) -> None:
+        """ValueError for unknown surroundings or a coil named twice."""
+        if self.surroundings not in SURROUNDINGS:
+            raise ValueError(f'{label}: surroundings must be one of {SURROUNDINGS}, got {self.surroundings!r}')
+        if len(set(self.coil_names)) != len(self.coil_names):
+            raise ValueError(f"{label}: a coil is named twice in {', '.join(self.coil_names)}")
+
+    @property
+    def grounded(self) -> bool:
+        return self.surroundings == 'grounded'
+
+    @property
+    def terminals(self) -> tuple:
+        """Row / column names <coil>_start, <coil>_end per winding."""
+        return matrix_terminals([winding.coil_name for winding in self.windings])
+
+    def values(self) -> dict:
+        """The matrix_value_names numbers [F]."""
+        names = matrix_value_names([winding.coil_name for winding in self.windings], self.grounded)
+        joined = self.matrix.reshape(len(self.windings), 2, len(self.windings), 2).sum(axis=(1, 3))
+        pairs = np.triu_indices(self.matrix.shape[0])
+        between = np.triu_indices(len(self.windings), 1)
+        numbers = [*self.matrix[pairs], *-joined[between], *(joined.sum(axis=1) if self.grounded else ())]
+        return {name: float(number) for name, number in zip(names, numbers, strict=True)}
+
+
+def matrix_terminals(coil_names) -> tuple:
+    """<coil>_start, <coil>_end per coil."""
+    return tuple(f'{coil}_{end}' for coil in coil_names for end in ('start', 'end'))
+
+
+def matrix_value_names(coil_names, grounded) -> tuple:
+    """Scalar names of a capacitance matrix: <terminal>_<terminal> of its upper triangle (row by row, diagonal
+    included), <coil>_<coil> per pair of windings (the capacitance between them, the ends of each joined), grounded:
+    <coil>_ground (from the whole winding to ground, every winding at one voltage)."""
+    terminals = matrix_terminals(coil_names)
+    return (*(f'{first}_{second}' for i, first in enumerate(terminals) for second in terminals[i:]),
+            *(f'{first}_{second}' for i, first in enumerate(coil_names) for second in coil_names[i + 1:]),
+            *(f'{coil}_ground' for coil in coil_names if grounded))
 
 
 def winding_geometry(mesh, winding, axis_index, turns, mirror_faces, label) -> WindingGeometry:
@@ -305,95 +380,216 @@ def _connected_pieces(element_dofs) -> tuple:
     return dofs, pieces, count
 
 
+@dataclass(frozen=True, eq=False)
+class _Exterior:
+    """The insulators around windings as an electrostatic problem: the Lagrange dof map, the stiffness of the relative
+    permittivity (CSR), the dofs without a condition (free, bool), per winding the dofs of its surface in the
+    insulators, the conductors' dofs (metal_dofs) with the connected piece of each, their number and the pieces the
+    insulators touch, and the dofs on the mirror plane normal to the axis (empty without one)."""
+    dofs: object
+    stiffness: object
+    free: np.ndarray
+    winding_dofs: tuple
+    metal_dofs: np.ndarray
+    pieces: np.ndarray
+    n_pieces: int
+    used_pieces: np.ndarray
+    plane: np.ndarray
+
+    def unknowns(self, floating, odd) -> tuple:
+        """(reduced unknown per dof, -1 held; their number): the free dofs, then one per conductor piece when they
+        float; odd: u = 0 on the middle plane and on the pieces it cuts."""
+        free = self.free
+        loose = np.zeros(self.n_pieces, dtype=bool)
+        if floating:
+            loose[self.used_pieces] = True
+        if odd:
+            free = free.copy()
+            free[self.plane] = False
+            loose[self.pieces[np.isin(self.metal_dofs, self.plane)]] = False
+        free = np.flatnonzero(free)
+        unknown = np.full(self.dofs.n_dofs, -1, dtype=np.int64)
+        unknown[free] = np.arange(free.size)
+        size = free.size
+        if loose.any():
+            number = np.full(self.n_pieces, -1, dtype=np.int64)
+            number[loose] = size + np.arange(int(loose.sum()))
+            unknown[self.metal_dofs] = number[self.pieces]
+            size += int(loose.sum())
+        return unknown, size
+
+
+def _exterior(mesh, order, region, windings, conductors, permittivity, middle, label):
+    """_Exterior of the elements `region` without the windings (host bool elements each) and the conductors, None
+    without an insulator. ValueError where a winding touches a conductor or another winding."""
+    from ...fem.assembly3d import assemble_lagrange_stiffness_3d
+    from ...fem.dofs3d import lagrange_dofs_3d
+    from ...fem.mesh3d import window_faces
+    dofs = lagrange_dofs_3d(mesh, order)
+    insulators = region & ~conductors
+    for winding in windings:
+        insulators &= ~winding
+    if not insulators.any():
+        return None
+    touched = np.zeros(dofs.n_dofs, dtype=bool)
+    touched[dofs.element_dofs[insulators].ravel()] = True
+    metal_dofs, pieces, n_pieces = _connected_pieces(dofs.element_dofs[conductors])
+    taken = metal_dofs
+    free = touched.copy()
+    free[metal_dofs] = False
+    surfaces = []
+    for winding in windings:
+        winding_dofs = np.unique(dofs.element_dofs[winding])
+        shared = np.intersect1d(winding_dofs, taken)
+        if shared.size:
+            raise ValueError(f'{label}: the winding touches a conductor, a conducting core (sigma_dc > 0) or another '
+                             f'winding ({shared.size} shared mesh points): its turns would be shorted. Draw the '
+                             'insulation between them (the bobbin, an air gap)')
+        taken = np.concatenate([taken, winding_dofs])
+        free[winding_dofs] = False
+        surfaces.append(winding_dofs[touched[winding_dofs]])
+    stiffness = assemble_lagrange_stiffness_3d(dofs, 1.0 if permittivity is None else permittivity, insulators)
+    plane = dofs.face_dofs(window_faces(mesh, middle)) if middle else np.zeros(0, dtype=np.int64)
+    return _Exterior(dofs, stiffness, free, tuple(surfaces), metal_dofs, pieces, n_pieces,
+                     np.unique(pieces[touched[metal_dofs]]), plane)
+
+
+def _turn_shares(points, layout, geometry) -> tuple:
+    """(winding_potential at points (n, 3) of the drawn winding, that at their images in the mirror plane normal to the
+    axis or None without one)."""
+    heights = geometry.heights(points)
+    depths = np.zeros(points.shape[0]) if layout.layers == 1 else geometry.depths(points)
+    drive = winding_potential(depths, heights, layout.layers, layout.layer_order)
+    if not geometry.middle:
+        return drive, None
+    return drive, winding_potential(depths, 1.0 - heights, layout.layers, layout.layer_order)
+
+
 def outside_capacitance(mesh, order, region, winding, conductors, permittivity, layout, geometry, host_solver,
                         label) -> float:
     """C [F] of the energy outside the unfolded winding (module header) on the elements `region`; winding, conductors:
     host bool elements, permittivity: eps_dc (n, 3) or None (vacuum); one real factorisation (host_solver, released),
     two with a mirror plane normal to the axis (one per parity). ValueError where the winding touches a conductor."""
-    from ...fem.assembly3d import assemble_lagrange_stiffness_3d
-    from ...fem.dofs3d import lagrange_dofs_3d
-    from ...fem.mesh3d import window_faces
-    dofs = lagrange_dofs_3d(mesh, order)
-    insulators = region & ~winding & ~conductors
-    if not insulators.any():
+    exterior = _exterior(mesh, order, region, (winding,), conductors, permittivity, geometry.middle, label)
+    if exterior is None:
         return 0.0
-    touched = np.zeros(dofs.n_dofs, dtype=bool)
-    touched[dofs.element_dofs[insulators].ravel()] = True
-    winding_dofs = np.unique(dofs.element_dofs[winding])
-    metal_dofs, pieces, n_pieces = _connected_pieces(dofs.element_dofs[conductors])
-    shared = np.intersect1d(winding_dofs, metal_dofs)
-    if shared.size:
-        raise ValueError(f'{label}: the winding touches a conductor, a conducting core (sigma_dc > 0) or another '
-                         f'winding ({shared.size} shared mesh points): its turns would be shorted. Draw the insulation '
-                         'between them (the bobbin, an air gap)')
-    winding_dofs = winding_dofs[touched[winding_dofs]]
-    points = dofs.dof_points()[winding_dofs]
-    heights = geometry.heights(points)
-    depths = np.zeros(points.shape[0]) if layout.layers == 1 else geometry.depths(points)
-    drive = winding_potential(depths, heights, layout.layers, layout.layer_order)
+    winding_dofs = exterior.winding_dofs[0]
+    drive, image = _turn_shares(exterior.dofs.dof_points()[winding_dofs], layout, geometry)
     held_metal = layout.surroundings == 'grounded'
-    if held_metal and layout.grounded_terminal == 'end':
-        reference = 1.0
-    else:
-        reference = 0.0
-    if geometry.middle:
-        image = winding_potential(depths, 1.0 - heights, layout.layers, layout.layer_order)
-        parities = ((0.5 * (drive + image) - reference, False), (0.5 * (drive - image), True))
-    else:
+    reference = 1.0 if held_metal and layout.grounded_terminal == 'end' else 0.0
+    if image is None:
         parities = ((drive - reference, False),)
-    stiffness = assemble_lagrange_stiffness_3d(dofs, 1.0 if permittivity is None else permittivity, insulators)
-    free = touched.copy()
-    free[winding_dofs] = False
-    free[metal_dofs] = False
-    used_pieces = np.unique(pieces[touched[metal_dofs]])
+    else:
+        parities = ((0.5 * (drive + image) - reference, False), (0.5 * (drive - image), True))
     energy = 0.0
     for values, odd in parities:
-        unknown = np.full(dofs.n_dofs, -1, dtype=np.int64)   # reduced unknown of a dof, -1 held
-        open_dofs = free
-        floating = np.zeros(n_pieces, dtype=bool)
-        if not held_metal:
-            floating[used_pieces] = True
-        if odd:   # u = 0 on the middle plane, and on the pieces it cuts
-            plane = dofs.face_dofs(window_faces(mesh, geometry.middle))
-            open_dofs = free.copy()
-            open_dofs[plane] = False
-            floating[pieces[np.isin(metal_dofs, plane)]] = False
-        open_dofs = np.flatnonzero(open_dofs)
-        unknown[open_dofs] = np.arange(open_dofs.size)
-        size = open_dofs.size
-        if floating.any():
-            number = np.full(n_pieces, -1, dtype=np.int64)
-            number[floating] = size + np.arange(int(floating.sum()))
-            unknown[metal_dofs] = number[pieces]
-            size += int(floating.sum())
-        if held_metal and layout.grounded_terminal == 'none' and used_pieces.size and not odd:
+        unknown, size = exterior.unknowns(not held_metal, odd)
+        if held_metal and layout.grounded_terminal == 'none' and exterior.used_pieces.size and not odd:
             unknown[winding_dofs] = size   # the winding's common potential: no net charge on it
             size += 1
-        energy += _twice_energy(stiffness, winding_dofs, values, unknown, size, host_solver)
+        held = np.zeros(unknown.size)
+        held[winding_dofs] = values
+        potential = _potentials(exterior.stiffness, held, unknown, size, host_solver)
+        energy += float(potential @ (exterior.stiffness @ potential))
     return EPS0 * geometry.copies * energy
 
 
-def _twice_energy(stiffness, winding_dofs, values, unknown, size, host_solver) -> float:
-    """u . K u of the solution with u = values on winding_dofs (plus their shared unknown, if any), 0 on the other dofs
-    without an unknown and one value per unknown (size of them; dofs may share one)."""
+def outside_matrix(mesh, order, region, windings, conductors, permittivity, grounded, host_solver, label):
+    """The outside part [F] (2 n, 2 n) of the capacitance matrix of the bound WindingCapacitances (module header; start,
+    end per winding, unfolded) on the elements `region`; the conductors (host bool elements, no winding of these)
+    floating or grounded. Its entries are terminal charges int D_n shape_i: symmetric only as far as the solve is
+    exact (checked_matrix). One real factorisation (released), two with a mirror plane normal to the axes."""
+    planes = {(item.geometry.middle, item.geometry.copies) for item in windings}
+    if len(planes) != 1:   # winding_geometry holds every plane to one parity, so the axes agree where a middle exists
+        raise NotImplementedError(f'{label}: the windings do not share the mirror plane normal to their axes; draw the '
+                                  'full model')
+    (middle, copies), = planes
+    exterior = _exterior(mesh, order, region, [item.coil.winding for item in windings], conductors, permittivity,
+                         middle, label)
+    count = len(windings)
+    if exterior is None:
+        return np.zeros((2 * count, 2 * count))
+    points = exterior.dofs.dof_points()
+    shares = [_turn_shares(points[own], item.layout, item.geometry)
+              for own, item in zip(exterior.winding_dofs, windings)]
+    even = np.zeros((exterior.dofs.n_dofs, 2 * count))
+    for k, (own, (drive, image)) in enumerate(zip(exterior.winding_dofs, shares)):
+        end = drive if image is None else 0.5 * (drive + image)
+        even[own, 2 * k], even[own, 2 * k + 1] = 1.0 - end, end
+    matrix = _charges(exterior, even, not grounded, False, host_solver)
+    if middle:   # the odd part of u is (v_end - v_start) (w - image) / 2: one column per winding
+        odd = np.zeros((exterior.dofs.n_dofs, count))
+        for k, (own, (drive, image)) in enumerate(zip(exterior.winding_dofs, shares)):
+            odd[own, k] = 0.5 * (drive - image)
+        matrix = matrix + np.kron(_charges(exterior, odd, not grounded, True, host_solver), _DIFFERENCE)
+    return EPS0 * copies * matrix
+
+
+def _charges(exterior, held, floating, odd, host_solver) -> np.ndarray:
+    """held^T K u (k, k), u the solutions with the columns of held (n_dofs, k) on the windings."""
+    unknown, size = exterior.unknowns(floating, odd)
+    potentials = _potentials(exterior.stiffness, held, unknown, size, host_solver)
+    return held.T @ (exterior.stiffness @ potentials)
+
+
+def _potentials(stiffness, held, unknown, size, host_solver) -> np.ndarray:
+    """Solutions u of K u = 0 at the unknowns, u = held (n,) or (n, k) (0 off the windings) plus one value per unknown
+    (size of them; dofs may share one, a held dof may add one)."""
     import scipy.sparse
-    potential = np.zeros(unknown.size)
-    potential[winding_dofs] = values
-    if size:
-        rows = np.flatnonzero(unknown >= 0)
-        prolong = scipy.sparse.csr_matrix((np.ones(rows.size), (rows, unknown[rows])), shape=(unknown.size, size))
-        reduced = (prolong.T @ (stiffness @ prolong)).tocsr()
-        reduced.sort_indices()
-        load = -(prolong.T @ (stiffness @ potential))
-        factor = host_solver.factorize_host(reduced, real=True, symmetric=True, positive_definite=True)
-        try:
-            solution = np.real(factor.solve_host(load))
-        finally:
-            release = getattr(factor, 'release', None)
-            if release is not None:
-                release()
-        potential = potential + prolong @ solution
-    return float(potential @ (stiffness @ potential))
+    if not size:
+        return held
+    rows = np.flatnonzero(unknown >= 0)
+    prolong = scipy.sparse.csr_matrix((np.ones(rows.size), (rows, unknown[rows])), shape=(unknown.size, size))
+    reduced = (prolong.T @ (stiffness @ prolong)).tocsr()
+    reduced.sort_indices()
+    load = -(prolong.T @ (stiffness @ held))
+    factor = host_solver.factorize_host(reduced, real=True, symmetric=True, positive_definite=True)
+    try:
+        solution = np.real(factor.solve_host(load) if load.ndim == 1 else factor.solve_host_block(load))
+    finally:
+        release = getattr(factor, 'release', None)
+        if release is not None:
+            release()
+    return held + prolong @ solution
+
+
+def checked_matrix(outside, windings, grounded, label) -> tuple:
+    """(outside + the inside parts of the windings [F] (2 n, 2 n), its asymmetry relative to the largest diagonal
+    entry). Nothing is symmetrised: ValueError when the asymmetry, a row sum with nothing grounded or a negative
+    eigenvalue exceeds MATRIX_TOLERANCE (the electrostatic solve is not accurate) or no capacitance is found."""
+    matrix = outside + np.kron(np.diag([item.inside for item in windings]), _DIFFERENCE)
+    scale = float(np.diag(matrix).max())
+    if not (np.isfinite(matrix).all() and scale > 0.0):
+        raise ValueError(f'{label}: the electrostatic energy gives no positive capacitance (largest diagonal entry '
+                         f'{scale:.6g} F)')
+    asymmetry = float(np.abs(matrix - matrix.T).max()) / scale
+    faults = {'asymmetry': asymmetry,
+              'negative energy': -float(np.linalg.eigvalsh(0.5 * (matrix + matrix.T))[0]) / scale}
+    if not grounded:
+        faults['net charge at equal potentials'] = float(np.abs(matrix.sum(axis=1)).max()) / scale
+    wrong = [f'{what} {size:.3g}' for what, size in faults.items() if size > MATRIX_TOLERANCE]
+    if wrong:
+        raise ValueError(f"{label}: the capacitance matrix is not that of an electrostatic field ({', '.join(wrong)} "
+                         f'of its largest entry, at most {MATRIX_TOLERANCE:g}): the electrostatic solve is inaccurate; '
+                         'check the mesh quality and the eps_dc contrast, or choose another back end of the linear '
+                         'solver')
+    return matrix, asymmetry
+
+
+def _put_elements(circuit, old, new, needed_for) -> None:
+    """Replace the elements `old` (by identity) of an external circuit (core.circuit.FieldCircuit) by `new`; ValueError
+    when a new name is taken (needed_for: the message's purpose)."""
+    from ...core.circuit_mna import CircuitSystem
+    elements = tuple(element for element in circuit.netlist.elements if all(element is not own for own in old))
+    taken = {element.name.upper() for element in elements}
+    for element in new:
+        if element.name.upper() in taken:
+            raise ValueError(f'{circuit.label}: the element name {element.name} is needed for {needed_for}: rename the '
+                             "netlist's")
+        taken.add(element.name.upper())
+    circuit.netlist = replace(circuit.netlist, elements=(*elements, *new))
+    circuit.system = CircuitSystem(circuit.netlist, circuit.label)
+    circuit.reset()
 
 
 def place_capacitor(circuit, item) -> None:
@@ -401,18 +597,47 @@ def place_capacitor(circuit, item) -> None:
     core.circuit.FieldCircuit): an element C_<coil> on the nodes of the coil's X element, a row of the circuit's table;
     called again it replaces the value. The coil's own port keeps the winding current. ValueError when the netlist
     already has an element of that name."""
-    from ...core.circuit_mna import CircuitSystem
     from ...core.circuit_netlist import Element
-    name = f'C_{item.coil_name}'
-    elements = tuple(element for element in circuit.netlist.elements if element is not item.element)
-    if any(element.name.upper() == name.upper() for element in elements):
-        raise ValueError(f"{circuit.label}: the element name {name} is needed for the winding capacitance of coil "
-                         f"'{item.coil_name}' (winding_capacitance '{item.name}'): rename the netlist's")
     device = next(element for element in circuit.netlist.devices if element.device == item.coil_name)
-    item.element = Element(name, 'C', device.nodes, value=item.capacitance)
-    circuit.netlist = replace(circuit.netlist, elements=(*elements, item.element))
-    circuit.system = CircuitSystem(circuit.netlist, circuit.label)
-    circuit.reset()
+    element = Element(f'C_{item.coil_name}', 'C', device.nodes, value=item.capacitance)
+    _put_elements(circuit, () if item.element is None else (item.element,), (element,),
+                  f"the winding capacitance of coil '{item.coil_name}' (winding_capacitance '{item.name}')")
+    item.element = element
+
+
+def place_network(circuit, item) -> None:
+    """Put a WindingCapacitanceMatrix into the external circuit of its circuit-driven coils: the capacitor C_<coil>
+    across each, C_<coil>_<end>_<coil>_<end> = -C_ij between the ends of two windings and, grounded, C_<coil>_<end>_0 =
+    the row sum to the ground node (module header: together the matrix, whatever the sign of a branch; the elements are
+    built here, as the netlist grammar refuses a negative capacitor). Left out: branches between one node and itself,
+    row sums within the solve's error (a shielded winding). Called again it replaces them. ValueError as
+    place_capacitor."""
+    from ...core.circuit_netlist import Element
+    devices = {element.device: element.nodes for element in circuit.netlist.devices}
+    terminals = item.terminals
+    nodes = []
+    for winding in item.windings:
+        plus, minus = devices[winding.coil_name]
+        nodes += [plus, minus] if winding.layout.positive_terminal == 'start' else [minus, plus]
+    branches = []
+    for i in range(len(nodes)):
+        for j in range(i + 1, len(nodes)):
+            if i // 2 == j // 2:
+                coil = item.windings[i // 2].coil_name
+                branches.append((f'C_{coil}', devices[coil], -item.matrix[i, j]))
+            else:
+                branches.append((f'C_{terminals[i]}_{terminals[j]}', (nodes[i], nodes[j]), -item.matrix[i, j]))
+    if item.grounded:
+        least = MATRIX_TOLERANCE * float(np.diag(item.matrix).max())
+        branches += [(f'C_{terminal}_0', (node, -1), total)
+                     for terminal, node, total in zip(terminals, nodes, item.matrix.sum(axis=1)) if abs(total) > least]
+    elements = tuple(Element(name, 'C', pair, value=float(value)) for name, pair, value in branches
+                     if pair[0] != pair[1] and value != 0.0)
+    alone = tuple(winding.element for winding in item.windings if winding.element is not None)
+    _put_elements(circuit, (*item.elements, *alone), elements, f"the winding_capacitance_matrix '{item.name}'")
+    item.elements = elements
+    for winding in item.windings:   # never both: a capacitor placed before the matrix was added
+        winding.element = None
 
 
 def terminal_values(capacitance, winding_current, voltage, inductance, omega) -> dict:

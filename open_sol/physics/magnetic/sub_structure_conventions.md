@@ -1753,6 +1753,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   part (0 there), two solves whose energies add, x 2.
 - Solved in finalize and again only when the conducting elements or eps_dc change (`_capacitance_inputs`), never for a
   new frequency. Validity ends about the self-resonance (runtime warning above it).
+- `winding_capacitance_matrix` (2 unknowns per winding: the potentials of start and end) reads layers and wire of the
+  coils' winding_capacitance features and shares their geometry, refusals and `_exterior`; the self capacitance features
+  keep their own solve and meaning (others one equipotential). Entries are terminal charges held^T K u, not energies:
+  their asymmetry and row sums are the check of the solve (`checked_matrix` raises, never symmetrise).
+- In an external circuit exactly one of the two holds a coil's capacitance: `_bind_capacitance_matrices` names the coils
+  whose C_<coil> comes from the matrix network (`place_network`), the others get `place_capacitor`. Network branches may
+  be negative (the linear potentials: -C0 / 6 across each of two facing windings); they are built as `Element`s because
+  the netlist grammar refuses them, so a core.circuit check on element values must not reject them. For the same reason
+  the matrix has no SPICE export (`lumped_subckt` refuses negative branches).
+- Start / end name the wire's ends (geometry), n+ / n- the current: only `WindingLayout.positive_terminal` links them.
 
 ## Nonlinear magnets, initial JA magnetisation, superconductors (magnet_law.py, superconductor.py)
 - Shared vocabulary in `definition_magnets.py` (one Param object per name for magnetostatics, both transient types;
@@ -2139,7 +2149,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   1D phasor.
 - `selftests_winding_capacitance.py` (definition_ac3d): a ring as high as the window around a core, so the outside
   energy against the reference potential is the 2D square-gap capacitor exactly (differences of runs cancel the
-  parts without a closed form); the inside part against an independent flux-tube sum; half vs full winding.
+  parts without a closed form); the inside part against an independent flux-tube sum; half vs full winding. The matrix
+  case puts a one-layer ring in place of the core: winding to winding is that square-gap capacitor, the self
+  capacitances follow from the matrix to round-off, the network against Kirchhoff's laws written out.
 - `magnet_fem_bem_exterior` (`selftests_fem.py`): half a square wire with a net current on a symmetry plane (L from
   the square's self GMD to 1 m: checks the net-current load, rho and the outside energy; coil matrix and W = L I^2 / 2
   to round-off), a quarter bar magnet filling its window (both plane signs: mean B = B_r / 2, energy of all space) and
