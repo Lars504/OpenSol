@@ -243,8 +243,8 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
                 if symmetry.kind == 'rotation' and symmetry.axis != AXES.index(core.normal):
                     check.refuse(
                         f"{label}: laminated_core '{core.name}' has its normal '{core.normal}' across the rotation "
-                        f"axis '{AXES[symmetry.axis]}' of sector condition {condition.name!r} (the copies would turn the "
-                        'sheets): only a normal along the axis repeats',
+                        f"axis '{AXES[symmetry.axis]}' of sector condition {condition.name!r} (the copies would turn "
+                        'the sheets): only a normal along the axis repeats',
                         'each copy of the sector has its sheets turned with it: right for a core built of such turned '
                         'stacks, wrong for one straight stack through the whole machine')
         for coil in self.coils:
