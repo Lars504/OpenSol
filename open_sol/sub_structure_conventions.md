@@ -5,11 +5,13 @@ state, no changelog.
 
 - `api/__init__.py` is a facade: it re-exports the public names (`__all__`, EXAMPLES_DIR, SELFTEST_REPORT_FILES) of
   common (shared helpers, template / load / save, scene_figure), check_report, run_pipeline, results, pages
-  (ResultsPages: export_html and its page builders, a base class of Results) and selftest_runner. No submodule shares
+  (ResultsPages: export_html and its page builders, a base class of Results), layout_cells (layout_cell_model,
+  simulate_cell) and selftest_runner. No submodule shares
   a name with a facade function (`api.run` / `api.check` / `api.selftest` stay the functions). Dependencies run one
-  way: common <- check_report; common <- pages <- results <- run_pipeline <- selftest_runner. A name used outside the
-  package is public in its submodule (`common.apply_parameters` / `cells_text`, `selftest_runner.variant_specs` /
-  `case_record` / `set_outcome` / `set_error` / `CHECK_KEYS`), imported from there, never added to the facade. Code
+  way: common <- check_report; common <- pages <- results <- run_pipeline <- selftest_runner / layout_cells. A name used
+  outside the package is public in its submodule (`common.apply_parameters` / `cells_text`,
+  `selftest_runner.variant_specs` / `case_record` / `set_outcome` / `set_error` / `CHECK_KEYS`), imported from there,
+  never added to the facade. Code
   patching an internal (vram_profile: `_selftest_run`, `_registered_case`) patches the submodule whose globals look
   it up; patching the facade attribute changes nothing.
 - `api.run` blocks and makes the calling thread the GPU thread: never mix it with a GUI BackendWorker in one process.

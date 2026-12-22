@@ -23,7 +23,7 @@ open_sol/
 ├── __init__.py      # public scripting API; imports without cupy (core.backend stand-ins; nothing allocates at import)
 ├── api/             # headless (no Qt) entry points: describe, template / load / save, check, scene_figure, run,
 │                    # selftest, Results, RunError, run_app / app_page (__init__ re-exports them from app, check_report,
-│                    # run_pipeline, results, pages (export_html), selftest_runner and common)
+│                    # run_pipeline, results, pages (export_html), selftest_runner, layout_cells and common)
 ├── __main__.py      # CLI over api: describe | template | check | run | app | show | selftest | mesh-study | profile;
 │                    # exit 0 ok / 1 model, run, selftest or doc-check failure / 2 usage
 ├── api_reference.md # describe() text for agents ('## Contents' of line ranges: read it in offset / limit slices);
@@ -89,8 +89,8 @@ exception is an edit there, not here. The ones that shape everyday code:
   `cupyx_sparse as cpsp` / `cupyx_ndimage as cpndi`; a real `import cupy` only inside a GPU-only function), so
   open_sol imports without cupy. scipy only inside functions (use it on the host where cupyx falls short: no `eigs`,
   no shift-invert, `spsolve` refactorises per call). PySide6 / pyqtgraph only in gui (state both GUIs share goes to
-  app_state, Qt-free); nvmath only inside functions; python-mumps / pydiso only inside functions of
-  `solvers.host_direct`.
+  app_state, Qt-free); nvmath, klayout, kfactory and gdsfactory only inside functions; python-mumps / pydiso
+  only inside functions of `solvers.host_direct`.
 - Layers: core imports nothing outside core but its listed exceptions; fem never imports model, physics or coupling;
   solvers runtimes import only solvers and core. `physics/<pkg>` never imports the model runtime (meshing, builder,
   study, session, validate, ...): shared study rules go to core or `model.definition_helpers`; `open_sol.materials`
@@ -677,7 +677,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   curves (B-H tables), permanent magnets (no remanence, magnet_coercivity opt-out).
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest
   examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
-  cylindrical domains, 1D models, arrays, fab layouts, polygon booleans, layout imports, per-physics meshes / build / Session,
+  cylindrical domains, 1D models, arrays, fab layouts, polygon booleans, layout imports, layout cells,
+  per-physics meshes / build / Session,
   triangle / tetrahedron / swept prism meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
   Session reads, shared periodic / infinite-element / bem_exterior / force_calculation features (feature scalars merged by the Session), display reduction, ring angle of derived values,
   validation, worker, progress stages, run_study, reused sweep builds,

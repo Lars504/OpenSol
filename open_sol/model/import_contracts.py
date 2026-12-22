@@ -162,6 +162,9 @@ CONTRACTS = (
              importers=('solvers.roles', 'solvers.__init__'), only=('solvers.roles',)),
     Contract('nvmath_inside_functions', 'nvmath-python (optional, cuDSS) is imported inside functions only, so open_sol '
              'imports without it', importers=('*',), scope='module', external_never=('nvmath',)),
+    Contract('layout_programs_inside_functions', 'klayout, kfactory and gdsfactory (optional, layout cells) are '
+             'imported inside functions only, so open_sol imports without them', importers=('*',), scope='module',
+             external_never=('klayout', 'kfactory', 'gdsfactory')),
     Contract('fem_below_model', 'fem never imports model, physics, coupling or the front ends', importers=tree('fem'),
              never=tree('model', 'physics', 'coupling', 'gui', 'app_state', 'web', 'io', 'viz', 'mesh_study', 'api')
              + ('simulation',),

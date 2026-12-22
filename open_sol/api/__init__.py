@@ -1,5 +1,6 @@
 """Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results,
-export_layout / import_layout (fab files), read_process_stack / write_process_stack.
+export_layout / import_layout (fab files), read_process_stack / write_process_stack, layout_cell_model / simulate_cell
+(the S matrix of a KLayout / gdsfactory cell).
 run and live Results use the GPU on the calling thread: never mix them with a GUI BackendWorker in one process.
 This facade re-exports the public names of the submodules (app, common, check_report, run_pipeline, results, pages,
 selftest_runner); code patching one of their internals patches the submodule that looks it up."""
@@ -11,6 +12,7 @@ from .app import app_page, run_app
 from .check_report import check, profile_machine
 from .common import (API_REFERENCE_PATH, API_TEMPLATES_PATH, export_layout, import_layout, load,
                      read_process_stack, save, scene_figure, template, write_process_stack)
+from .layout_cells import layout_cell_model, simulate_cell
 from .results import Results
 from .run_pipeline import ProgressPrinter, RunError, export_session_html, run, save_session_run
 from .selftest_runner import (BUILTIN_SELFTESTS, EXAMPLES_DIR, SELFTEST_REPORT_FILES,  # noqa: F401 (public, not in __all__)
@@ -18,7 +20,8 @@ from .selftest_runner import (BUILTIN_SELFTESTS, EXAMPLES_DIR, SELFTEST_REPORT_F
 
 __all__ = ['API_REFERENCE_PATH', 'API_TEMPLATES_PATH', 'BUILTIN_SELFTESTS', 'describe', 'template', 'template_entries', 'load', 'save', 'check', 'run',
            'save_session_run', 'export_session_html', 'scene_figure', 'export_layout', 'import_layout', 'read_process_stack',
-           'write_process_stack', 'selftest', 'selftest_examples', 'profile_machine', 'Results', 'RunError',
+           'write_process_stack', 'layout_cell_model', 'simulate_cell',
+           'selftest', 'selftest_examples', 'profile_machine', 'Results', 'RunError',
            'ProgressPrinter', 'run_app', 'app_page',
            # run() progress events (open_sol.model.study dataclasses)
            'LogEvent', 'SweepStep', 'SweepValueDone', 'Built', 'BuildFailed', 'StudyStarted', 'Progress',

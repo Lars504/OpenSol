@@ -1602,6 +1602,29 @@ _RESULTS_NOTES = (
         "with spaces in quotes; null = a film over the window, 'not 3/0' = a film opened by 3/0. Entries are painted "
         'in list order, a later one wins: films before what is buried in them. In memory: '
         'model.process_stack.process_stack_model(layout, stack, base=None, offset=None, margin=None).',
+        "layout_cell_model(cell, stack, ports=None, port_type='optical', port_layer=None, top_cell=None, "
+        '**options) -> CellModel: the em_fdtd_3d port_sweep model of a layout cell with a mode port at every '
+        'layout port (CPU, nothing run). cell: a gdsfactory Component, a kfactory cell, a klayout.db Cell or '
+        'Layout (in memory; needs klayout), or a fab file path. ports: None = the ports of the cell of kind '
+        'port_type; port names = those, the guides of the others running out absorbed; or a table [{name, '
+        'position (x, y) [m], direction [deg] pointing out of the device: 0 / 90 / 180 / 270, width [m], '
+        "layer 'L/D'}] for a cell without ports. port_layer: the layer the port guides are drawn on when the "
+        'ports sit on another. stack: a ProcessStack, dict or stack file. options: wavelength (shortest, '
+        'longest) or one [m], n_wavelengths, modes (per port, a number or {port: number}), margin [m] (one '
+        'number, (x, y) or (x, y, z)), window_layers (the layers the window is fitted around), mesh (None: '
+        'automatic, points_per_wavelength; a number: uniform cells [m]; a MeshSpec), port_distance and '
+        'port_margin [m], subpixel_smoothing, auto_shutoff, max_duration, pml_cells, unlisted, backend, '
+        'title. CellModel: spec (check(spec) gives memory and time estimates), ports, layers, notes, origin, '
+        'sparameters(results of run(spec)). The guides are drawn on straight from every port through the '
+        'window edge. ValueError for a port not on a drawn shape, an oblique port, a shape in front of a '
+        'port, a layer the stack lacks.',
+        'simulate_cell(cell, stack=None, out_dir=None, backend=None, progress=None, max_wall_time=None, '
+        '**options) -> core.sparameters.SParameters: layout_cell_model (or a CellModel given as cell) run, '
+        'one 3D FDTD pulse per port and mode: s (f, n, n) complex over frequency [Hz], ports named as in the '
+        'layout, power-normalised, phases referred to the port positions of the layout in exp(+j omega t) (a '
+        'guide of length L: S21 = exp(-j beta L)). model.layout_cell.port_pairs(sp, conjugate=False) gives '
+        '{(port out, port in): complex array} for circuit scripts; conjugate=True for tools in exp(-i omega '
+        't). core.sparameters.write_sparameters(path, sp) writes Touchstone.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
         'parameters=None, backend=None, snapshots=True) -> Results: '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '

@@ -223,6 +223,15 @@ templates, describe. Current state, no changelog.
   in the file share the exact float. Tilted walls are tapered prisms only where the end section of every prism equals
   the region's true offset (`polygon_offset.check_taper`); elsewhere refused in favour of `steps`. A hole is the
   subtracted polygon with the opposite angle, which STL export refuses (a 3D boolean of tapers): `steps` exports.
+- Layout cells (`layout_cell.cell_model`: in-memory Layout + LayoutPorts + ProcessStack -> CellModel; cells of layout
+  programs through io.layout_tools, run by api.simulate_cell): builds on `process_stack_model(base=)`, never a second
+  stack builder. The sections of the used layers at a port line are drawn on past the window edge by more than bias and
+  wall tilt move them; `process_stack_model`'s OUTSIDE_NOTE is dropped for that reason. The model's own `s_matrix`
+  result refers to the monitor planes (hence export False); only `CellModel.sparameters(results)` refers to the layout
+  ports, by S_ij exp(+j beta_i d_i) exp(+j beta_j d_j) with the monitors' discrete beta and d from the planes the run
+  reports (it reads the text of `port_sweep3d.PortSweep3D.planes`). A mode's sign is fixed along the global axes (its
+  largest transverse E is positive), not along the port: placing the S matrix of a cell turned in a circuit can flip
+  the sign of single ports (never |S|).
 - Offsetting a region (bias, wall tilt) goes through `polygon_offset.offset_region` (merges and vanishing details
   handled), never `geometry._inward_mitres` on single loops, which only knows one polygon.
 - Rasterisation precision: `material_preview` and the validate coverage warnings use float64 centres on the CPU,

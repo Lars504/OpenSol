@@ -44,6 +44,10 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
 - Process stack files (`stack_io.write_stack` / `read_stack`, a pair; format: `model.process_stack` header, its only
   description): to_dict leaves entries at their default out, unknown and repeated keys are errors, and a stack is
   checked on both ways, so a written file always reads back. A new key is a field of ProcessStack / StackLayer.
+- Layout cells in memory (`layout_tools.read_cell`: klayout.db Cell / Layout, kfactory, gdsfactory -> the same Layout
+  and `LayoutPort`s): only `klayout.db.Region` is imported (inside a function); everything else is used by the
+  attributes the objects offer. Ports are read through kfactory's d... values, micrometres for a database-unit and a
+  micrometre port alike. The path of a file goes through `read_layout`.
 - Fab imports (`fab_import.read_layout` -> a model.fab_layout Layout, metres): each reader returns per layer one
   region (`_region`: exact booleans, so overlaps and holes are resolved at read time) and appends a note for anything
   it skips; what it cannot read correctly (aperture macros, several GDS top cells without `cell` (top cells in `GDS_META_CELLS`, e.g. KLayout's `$$$CONTEXT_INFO$$$`, or

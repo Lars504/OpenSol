@@ -26,6 +26,8 @@ for scripts: a laser waveform or continuous-wave source, phase, Mach-Zehnder and
 from a simulation, any S-parameter block, a photodetector with its noise, then eye diagram and bit error rate (two or
 four levels; estimated and counted). `phase_section_verilog_a`, `ring_modulator_verilog_a`, `photodiode_verilog_a` and
 `coupler_verilog_a` write the parts as Verilog-A modules for a circuit simulator.
+Layout cells: `api.simulate_cell` takes a gdsfactory, kfactory or KLayout cell from memory with a process stack, puts a
+mode port at every layout port of a 3D FDTD model and returns the complete S matrix, referred to the layout ports.
 Electrical circuits: an `external_circuit` feature couples a SPICE-like netlist (R L C K V I E F G H, diodes,
 switches, MOSFETs, BJTs, JFETs with `.model` cards, ideal transmission lines, `.param`, `.subckt`, `IC=`, DC / AC /
 SIN / PWL / PULSE / PWM sources) to the coils and terminals of the magnetic and electric-current physics: AC phasors,
@@ -120,6 +122,7 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
 |---|---|
 | Build, check and run models without Python state; agents | CLI `python -m open_sol describe / check / run / show / selftest` |
 | The same from Python, results as arrays | `open_sol.api`: `template`, `load` / `save`, `check`, `run` -> `Results` (parameter sweeps: `examples/multiphysics/tfln_ring_thermo_optic.py`) |
+| S-parameters of a KLayout / gdsfactory cell | `open_sol.api`: `simulate_cell` (`layout_cell_model`: its model) |
 | Custom loops over a built model (solver steps the studies do not offer) | `open_sol.build(spec)` -> Session (`physics`, `runner.couplings`, `field`, `derived_values`) |
 | EM scripts without a model file, direct solver access | `open_sol.Simulation` (quickstart 3) |
 | Interactive editing and plots | `python -m open_sol.web` (browser; `python -m open_sol.gui`: the Qt GUI being retired) |
