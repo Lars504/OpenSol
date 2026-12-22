@@ -227,7 +227,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   `fem_field(component)`.
 - MeshSpec.sweep_axis 'z' (swept prism layers, model sub file) is neither the Kuhn split nor gmsh 3D: code branching
   on `sizing.mesher` checks `sizing.sweep_axis` first, and code reading the swept footprint `sizing.polar_segments`
-  (a structured polar footprint: the only model mesh a 3D sliding_interface accepts).
+  (a structured polar footprint: the only model mesh a 3D sliding_interface with coupling 'matching' accepts).
 
 ### 1D models (model sub file "1D models")
 - `DomainSpec.size_y` None = 1D (`ModelSpec.dimensions` 1; a type runs there only with 1 in

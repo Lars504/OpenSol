@@ -17,6 +17,16 @@ each whole sector the rotor has turned multiplies by that sign: the position pat
 and rotor side) are the base classes, the same at every position: a copy on a cut joins its stator edge's class; the
 faces of the cuts (degree 2: 2 x 2 ties too) are never surface faces, so no tie chains through a row with two entries.
 
+Coupling 'interpolated' (degree 1 only): any triangulation of a cylinder r = const about the axis, no repeating pattern.
+`segments` is then just the number of rotor positions per turn (free of the mesh; the step lock, the dynamic rotor's
+search, the caches and the circuit keep to them as above). The copies' rows are x_copy = C(theta) x_edge, the line
+integrals of the stator's tangential trace along the turned rotor edges on the unrolled cylinder (fem.cylinder_trace:
+exact, so gradients map to gradients and every face's flux is kept; its header has the accuracy), composed with the
+sector classes (interpolated_reduction). Where nodes meet nodes C is the matching tie. The tie reaction R (P^T R = 0)
+and its work are those of the matching ties, whatever P. Torque: the derivative of the discrete energy with the angle,
+T = -(dC/dtheta x_edge) . R_copy (tie_torque), the rate of the work the energy balance books; the surface stress is not
+used: tangential H is noisy in the two element layers at a non-matching surface.
+
 Frames: the rotor is the drawn mesh in its own frame (Lagrangian). Its eddy currents are J = -sigma dA'/dt of its own
 dofs (no v x B term), its magnets and windings move with it, its element fields, probes and Lorentz density are shown
 at the drawn position in rotor axes (scalar totals of rotor bodies are turned to the lab). E' = E + v x B = -dA'/dt +
@@ -81,6 +91,8 @@ WRAP_FRACTION = 1e-6           # x pitch: an image node this far beyond a sector
 SHARE_TOLERANCE = 1e-6         # x pitch: angle misfit of the torque interpolated between two positions (motion_between)
 STRESS_DEGREE = 3              # face rule of the degree-2 torque: lever x B B, each factor linear on a face
 MOTIONS = ('prescribed', 'dynamic')
+COUPLINGS = ('matching', 'interpolated')
+RADIUS_TOLERANCE = 1e-4        # x the radius: nodes of an interpolated surface this near one cylinder
 OFF_LOCK_CONSEQUENCE = (   # of an overridden step lock (SlidingInterface3D.locked)
     "the field's rotor stands at the mesh position nearest its angle, up to half a segment off, and moves in uneven "
     'jumps: the torque, induced voltages and mechanical power ripple from step to step (currents fed by a voltage or a '
@@ -97,12 +109,13 @@ class SlidingInterface3D:
     angular segments per full turn of the sliding surface), speed [rpm] (right-handed about +axis; dynamic: the initial
     speed), initial_angle [deg] (a multiple of the pitch), cache_factors (a linear model keeps one factor per distinct
     position), motion 'prescribed' / 'dynamic' (mechanics: the moving_band.RigidRotor of the equation of motion, whole
-    machine; max_iterations: trial positions per step). bind() fixes the surface, the dof split and the position
-    pattern, bind_torque() the stress elements. State of the latest accepted step: whole (the field's mesh position,
-    pitches from the drawn one), theta [rad] (mechanical angle; step-locked: whole x pitch), omega [rad/s]; torque
-    [N m], power [W] (the field's work rate on the rotor) and work [J] (cumulative) of the drawn window; the step series
-    times / angles [deg] / speeds [rpm] / torques [N m, drawn window] / contacts [N m, whole machine: the reaction of
-    the end stop, 0 without]."""
+    machine; max_iterations: trial positions per step), coupling 'matching' (the surface mesh repeats every pitch) /
+    'interpolated' (any mesh of a cylinder; segments: rotor positions per turn). bind() fixes the surface, the dof split
+    and the position pattern, bind_torque() the stress elements. State of the latest accepted step: whole (the field's
+    mesh position, pitches from the drawn one), theta [rad] (mechanical angle; step-locked: whole x pitch), omega
+    [rad/s]; torque [N m], power [W] (the field's work rate on the rotor) and work [J] (cumulative) of the drawn window;
+    the step series times / angles [deg] / speeds [rpm] / torques [N m, drawn window] / contacts [N m, whole machine:
+    the reaction of the end stop, 0 without]."""
     name: str
     mask: np.ndarray
     axis_index: int
@@ -114,6 +127,7 @@ class SlidingInterface3D:
     motion: str = 'prescribed'
     mechanics: RigidRotor = None    # the equation of motion (dynamic), None for a prescribed speed
     max_iterations: int = 20
+    coupling: str = 'matching'
     period: int = 0                 # positions before the tie pattern repeats (bind)
     copies: np.ndarray = None       # int64 rotor-side copy dofs, copy j of dof origins[j]
     origins: np.ndarray = None      # int64 stator-side surface dofs (degree 1: the edges; 2: two per edge, per face)
@@ -128,6 +142,8 @@ class SlidingInterface3D:
     theta: float = 0.0
     omega: float = 0.0
     _pairs: dict = field(default_factory=dict)   # slot -> (destination, source, sign, second terms)
+    _trace: object = None                        # fem.cylinder_trace.CylinderTrace (interpolated)
+    _derivatives: dict = field(default_factory=dict)   # slot -> dC/dtheta [1/rad] (interpolated)
 
     def __post_init__(self):
         if self.motion not in MOTIONS:
@@ -135,6 +151,9 @@ class SlidingInterface3D:
         if self.dynamic and (self.mechanics is None or int(self.max_iterations) < 1):
             raise ValueError(f"sliding interface '{self.name}': dynamic motion needs its RigidRotor and "
                              'max_iterations >= 1')
+        if self.coupling not in COUPLINGS:
+            raise ValueError(f"sliding interface '{self.name}': coupling must be one of {COUPLINGS}, got "
+                             f'{self.coupling!r}')
         self.times, self.angles, self.speeds, self.torques, self.contacts = [], [], [], [], []
         self.reset()
 
@@ -143,8 +162,12 @@ class SlidingInterface3D:
         return self.motion == 'dynamic'
 
     @property
+    def interpolated(self) -> bool:
+        return self.coupling == 'interpolated'
+
+    @property
     def pitch(self) -> float:
-        """Angle of one segment [rad]."""
+        """Angle of one segment [rad] (interpolated: between neighbouring rotor positions)."""
         return 2.0 * math.pi / self.segments
 
     def position(self, time) -> float:
@@ -256,8 +279,12 @@ class SlidingInterface3D:
         two per face): the faces between solved rotor and stator elements, refusing a rotor beside unsolved
         elements, rotor and stator touching off the surface, a surface node on the axis; sector: (angle [rad], sign)
         of a periodic sector about the axis (sector_of) or None. Checks the structure (the copies' images under one
-        pitch land on surface edges within tolerance [m]). label: the physics label."""
+        pitch land on surface edges within tolerance [m]; interpolated: the surface is one mantle of a cylinder,
+        _bind_trace). label: the physics label."""
         own = f"{label}: sliding interface '{self.name}'"
+        if self.interpolated and order != 1:
+            raise ValueError(f"{own}: coupling 'interpolated' has linear edge elements only: set discretization "
+                             "'linear', or mesh the surface in equal segments and use coupling 'matching'")
         rotor = np.asarray(self.mask, dtype=bool) & solved
         if not rotor.any():
             raise ValueError(f'{own} selects no solved window element (the rotor)')
@@ -299,10 +326,11 @@ class SlidingInterface3D:
         self._points = mesh.points
         self._n_points = np.int64(mesh.n_points)
         self._nodes = nodes
+        self._surface_faces = mesh.faces[faces].astype(np.int64)   # (k, 3) ascending
         self._edge_nodes = mesh.edges[edges].astype(np.int64)
         self._edge_keys = self._edge_nodes[:, 0] * self._n_points + self._edge_nodes[:, 1]   # ascending
         if order == 2:
-            self._face_nodes = mesh.faces[faces].astype(np.int64)   # (k, 3) ascending
+            self._face_nodes = self._surface_faces
             face_keys = self._face_keys(self._face_nodes)
             self._face_order = np.argsort(face_keys)
             self._sorted_face_keys = face_keys[self._face_order]
@@ -310,8 +338,11 @@ class SlidingInterface3D:
         from scipy.spatial import cKDTree   # scipy only inside functions
         self._tree = cKDTree(mesh.points[nodes])
         self._bind_sector(mesh.points[nodes], sector, own)
-        self._pairs = {}
-        self.pairs(1 % self.period, label)   # the structure check (one pitch; with a sector the wrap too)
+        self._pairs, self._derivatives = {}, {}
+        if self.interpolated:
+            self._bind_trace(own)
+        else:
+            self.pairs(1 % self.period, label)   # the structure check (one pitch; with a sector the wrap too)
         # torque geometry: per face the lever from the axis point and the area vector out of the rotor
         corners = mesh.points[mesh.faces[faces]]
         area = 0.5 * np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
@@ -394,6 +425,29 @@ class SlidingInterface3D:
         relative = np.mod(self._angles(self._points[self._edge_nodes]) - self._start, 2.0 * math.pi)
         self._end_cut = (np.abs(relative - self._sector) <= WRAP_FRACTION * self.pitch).all(axis=1)
 
+    def _bind_trace(self, own) -> None:
+        """The unrolled surface of coupling 'interpolated'; ValueError when its nodes lie on no common cylinder about
+        the axis or its faces do not cover the mantle (of the sector) once."""
+        from ...fem.cylinder_trace import CylinderTrace
+        offset = self._points[self._nodes] - self.centre
+        heights = offset[:, self.axis_index].copy()
+        offset[:, self.axis_index] = 0.0
+        radii = np.linalg.norm(offset, axis=1)
+        radius = float(np.median(radii))
+        deviation = float(np.abs(radii - radius).max())
+        if deviation > max(RADIUS_TOLERANCE * radius, self._tolerance):
+            raise ValueError(f'{own}: the nodes of the sliding surface lie up to {deviation:.3g} m off a cylinder of '
+                             f'radius {radius:.6g} m about the axis (tolerance {RADIUS_TOLERANCE:g} x the radius): the '
+                             "rotor's outer (or inner) boundary must be a cylinder the mesh follows, through to both "
+                             'end planes, without end caps (a gmsh or swept mesh, not builtin cubes); check axis and '
+                             'centre')
+        start = 0.0 if self._sector is None else self._start
+        period = 2.0 * math.pi if self._sector is None else self._sector
+        self._trace = CylinderTrace(
+            self._angles(self._points[self._nodes]) - start, heights, np.searchsorted(self._nodes, self._edge_nodes),
+            np.searchsorted(self._nodes, self._surface_faces), period, self._sign,
+            (self._tolerance / radius, self._tolerance), own)
+
     def _turned(self, points, angle) -> np.ndarray:
         if angle == 0.0:
             return points.copy()
@@ -421,8 +475,9 @@ class SlidingInterface3D:
                              f'{float(distance.max()):.3g} m from the nearest surface node (tolerance '
                              f'{self._tolerance:.3g} m). Mesh both sides of the surface with one face pattern per '
                              "segment (a model mesh with sweep_axis 'z' and polar_segments, the rotor a z cylinder "
-                             'at one of its ring radii; scripts: fem.prism_layers.polar_prism_mesh), or check axis, '
-                             'centre and segments')
+                             'at one of its ring radii; scripts: fem.prism_layers.polar_prism_mesh), check axis, '
+                             "centre and segments, or use coupling 'interpolated' (any mesh of a cylinder, linear "
+                             'elements)')
         return self._nodes[nearest].reshape(nodes.shape), sign
 
     def pairs(self, slot, label) -> tuple:
@@ -460,6 +515,25 @@ class SlidingInterface3D:
         kept = self._pairs[slot] = (self.copies, np.concatenate([sources, (base + own).ravel()]),
                                     np.concatenate([signs, (sign * own_sign).ravel()]), second)
         return kept
+
+    def tie_reduction(self, slot, base, held) -> tuple:
+        """(free dofs, MasterSlaveReduction) of coupling 'interpolated' at position `slot`: the copies' rows C on the
+        base periodic classes, held the dofs held at 0 (fem.cylinder_trace.interpolated_reduction)."""
+        from ...fem.cylinder_trace import interpolated_reduction
+        matrix = self._trace.interpolation(int(slot) * self.pitch)
+        return interpolated_reduction(base, held, self.copies, self.origins, matrix, self._trace.label)
+
+    def tie_torque(self, slot, values, reaction) -> float:
+        """Torque [N m] about +axis on the drawn rotor of coupling 'interpolated' at position `slot`: -(dC/dtheta
+        A_edge) . R of the dof values (n_dofs,) and the reaction R = K A - loads on the copies' rows (the rotor side
+        alone), the derivative of the discrete energy at the solution (at fixed currents or flux linkages alike).
+        dC/dtheta is kept per position with cache_factors, else for the latest one."""
+        derivative = self._derivatives.get(slot)
+        if derivative is None:
+            if not self.cache_factors:
+                self._derivatives.clear()
+            derivative = self._derivatives[slot] = self._trace.derivative(int(slot) * self.pitch)
+        return -float((derivative @ values[self.origins]) @ reaction)
 
     def _misfit(self, slot, label, entities) -> str:
         return (f"{label}: sliding interface '{self.name}': turned by {int(slot) % self._sector_cells} segments the "

@@ -1352,9 +1352,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     responses; a keyed one would hand back those of another speed.
 - Sliding interface (`sliding3d.py`, `definition_sliding3d.py`, `add_sliding_interface`): a rotor of any shape turns
   rigidly (prescribed speed, or motion 'dynamic' below); the mesh faces between rotor and stator (solved elements) are
-  the sliding surface. Matching ties, not mortar: the surface must repeat under one pitch 2 pi / N (both sides meshed
-  with N equal segments: `fem.prism_layers.polar_prism_mesh`, in a model `MeshSpec.polar_segments`; checked at the
-  build) and the rotor is step-locked
+  the sliding surface. Coupling 'matching' (default; 'interpolated' below): the surface must repeat under one pitch
+  2 pi / N (both sides meshed with N equal segments: `fem.prism_layers.polar_prism_mesh`, in a model
+  `MeshSpec.polar_segments`; checked at the build) and the rotor is step-locked
   (theta / pitch an integer at every step end: speed x time_step a multiple of 60 / N rpm s, initial_angle a multiple of
   the pitch, the study's steps whole time_steps; else an overridable refusal at add / the step: `locked` then takes
   the nearest position, theta stays the true angle, never derive one from the other). Gotchas:
@@ -1368,6 +1368,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     map by the 2 x 2 matrix of its node permutation (`fem.periodic_constraints.nedelec_face_ties`), whose rows with
     two entries are the `second` terms of `attached`. On a polar mesh the node order changes only where the turn
     crosses the angular numbering's wrap. The torque integrates the linear B on the surface faces (STRESS_DEGREE).
+  - Coupling 'interpolated' (`SlidingInterface3D.interpolated`; linear elements only: refused in validation, at add and
+    in `bind`): any conforming mesh whose surface nodes lie on one cylinder about the axis; no end caps (a rotor closed
+    inside the window is refused). `segments` = rotor positions per turn, free of the mesh, so step lock, position
+    search, caches, circuit rules and restore are the same code. The copies' rows are the line integrals C(theta) of the
+    stator trace (`fem.cylinder_trace.CylinderTrace`; its header: why gradients map to gradients, the accuracy), P is an
+    `InterpolatedReduction` built by `tie_reduction` on `_slide_base` instead of `attached` (never read its `column` /
+    `sign` as +-1). Never replace the exact cuts by a quadrature: C would stop mapping gradients to gradients.
+  - Its torque is `tie_torque` (dC/dtheta and the reaction on the copies), through `_slide_torque`, the one place that
+    picks the torque of either coupling: it is the angle derivative of the discrete energy, so torque x speed and the
+    booked tie work agree to O(step^2) per step. `torque_at` (stress) stays callable there but reads the noisy
+    layers; element-stress features (magnetic_stress_fields) on surfaces inside those two layers do too.
   - Sector: `_slide_base` = `_tie_classes` on the split map (cut ties of both sides, with the cut faces' second terms
     at degree 2), each position attached on top. Surface dofs on the cuts are edges (+-1 classes); cut faces are never
     surface faces, so the two sets of 2 x 2 ties cannot chain (`attached` raises if they did).
@@ -1381,8 +1392,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     air (sigma 0, linear mu_r 1, no remanence / winding / conductor / moving region; refused otherwise).
   - Mechanical work = the tie reaction R on the surface dofs (rows of K_linear + M_alpha, minus the loads there),
     trapezoid -dA . (R_n + R_n+1) / 2 (exact energy change of a lossless static step); the right-point -dA . R_n+1
-    is what closes the step equation, so their difference goes to numerical_dissipation. `<name>_torque` is the
-    Maxwell stress on the surface faces (the mean of both sides' element B), `<name>_power` the trapezoid
+    is what closes the step equation, so their difference goes to numerical_dissipation. `<name>_torque` is
+    (coupling 'matching') the Maxwell stress on the surface faces (the mean of both sides' element B), `<name>_power`
+    the trapezoid
     work / dt: they agree only to the discretisation error.
   - Coils: a drive field T reaching the other side is moved off it by a discrete gradient (`drive_off_side`: T - G
     psi, psi 0 on nodes of natural outer faces): same current and load; refused when T is not curl-free there, psi is
@@ -1435,7 +1447,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     mirror planes not normal to the axis (a plane containing the axis would mirror the spin), a periodic sector about
     another axis or a translation across the axis, infinite elements touching the rotor, rotor and stator sharing nodes
     off the surface.
-  - Model meshes: only swept tetrahedra with `MeshSpec.polar_segments` (model sub file "Swept prism layers") yield
+  - Model meshes (coupling 'matching'; 'interpolated' takes every mesh but builtin cubes, a sector about the axis stays
+    scripts only there too): only swept tetrahedra with `MeshSpec.polar_segments` (model sub file "Swept prism layers")
+    yield
     the N-segment surface; builtin Kuhn cubes are not invariant under a quarter turn (their diagonals), the free swept
     footprint splits prisms by node-index keys and gmsh gives no equal segments. Validate (`_mesh_issues`) refuses
     every other mesh, an axis other than z, centre_x / _y off the window centre and segments not dividing N; whether

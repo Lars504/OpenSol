@@ -438,6 +438,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   but a tie that ends on a two-term row raises (one second term per row holds no chain). `restricted` refuses second
   terms. Code
   reading `column` / `sign` directly misses them (use restrict, restrict_absolute, prolong, prolongation).
+  Rows with any number of weighted entries: `cylinder_trace.InterpolatedReduction` (a sliding surface without a
+  repeating mesh), built on the classes by `interpolated_reduction`, not by `attached`.
 - `prism_layers.polar_prism_mesh` (= `polar_footprint` + `arrow_prism_mesh`) splits prisms by per-prism keys from
   edge arrows (inner -> outer, angle k -> k + 1, box node -> box corner), not by global node order: the global min-key
   rule cannot be invariant under an angular shift on a closed ring (the wrap). The triangles carry their vertices in

@@ -1,6 +1,7 @@
 """The 'sliding_interface' feature of magnetic_fields_transient_3d (solver: add_sliding_interface, sliding3d): a rotor
 turning at a prescribed speed or by its equation of motion (with end stops and a return spring:
-definition_band_travel), tied to the stator per mesh position across a structured sliding surface. Params
+definition_band_travel), tied to the stator per rotor position across a sliding surface (coupling 'matching': meshed in
+equal segments; 'interpolated': any mesh of a cylinder). Params
 (rotor_motion_params: the 3D rotors' equation of motion, also the dynamic moving_conductor's, with mover_motion_params
 those of its translation), apply, 'xy' result, validation and the estimate figures (definition_transient3d adds them).
 Imports no cupy at module level."""
@@ -12,7 +13,7 @@ from ...core.circuit import FieldCircuit
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
-from ...model.definition_helpers import build_refusal_issues, enabled_feature_entities, study_duration
+from ...model.definition_helpers import build_refusal_issues, element_order, enabled_feature_entities, study_duration
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from ..circuit_feature import ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE
 from .band_travel import positions_between
@@ -96,15 +97,27 @@ def mover_motion_params(visible_if) -> tuple:
 _DESCRIPTION = (
     'Rotor of any shape (the selected objects, with an air layer around them) turning rigidly about the axis through '
     'the centre at a prescribed speed, joined to the stator across the mesh faces between them (the sliding surface). '
-    'Both sides of the surface must be meshed with `segments` equal angular segments (its face pattern repeats under '
+    "Coupling 'matching': "
+    'both sides of the surface must be meshed with `segments` equal angular segments (its face pattern repeats under '
     "a turn by 360 / segments deg): the physics' mesh is 'tetrahedra' with sweep_axis 'z' and polar_segments a "
     'multiple of segments (validation refuses other meshes), the axis z through the window centre and the rotor a z '
     'cylinder centred there whose radius is a ring of that mesh (the build checks the surface); the rotor is '
     'step-locked: it turns a whole '
-    'number of segments per time step (speed x time_step a multiple of 60 / segments rpm s, initial_angle a multiple '
-    'of 360 / segments deg; every step a whole time_step); otherwise refused, or with the solver setting model_check '
+    'number of segments per time step (either coupling: speed x time_step a multiple of 60 / segments rpm s, '
+    'initial_angle a multiple of 360 / segments deg; every step a whole time_step); otherwise refused, or with the '
+    'solver setting model_check '
     "'warning' the field takes the mesh position nearest the angle at each step end (torque and induced voltage then "
-    "ripple with that rounding). At each position the rotor-side surface edges are tied to "
+    "ripple with that rounding). Coupling 'interpolated' (linear elements only): any conforming tetrahedra whose "
+    'sliding surface is a cylinder about the axis (gmsh, free swept triangles, meshes loaded by a script; free, graded '
+    'or skewed patterns, any slots and magnets inside), running to end planes normal to the axis without end caps; '
+    '`segments` is then just the number of rotor positions per turn, independent of the mesh (e.g. the time steps per '
+    'turn). The rotor-side edges take the line integrals of the stator-side tangential vector potential along them, '
+    'evaluated exactly on the unrolled cylinder: gradients stay gradients (no spurious fields), the flux through every '
+    'surface face is kept, and where nodes meet nodes it is the matching tie. Tangential H is then continuous only on '
+    'average per face: read no local fields in the two element layers at the surface, whose size sets a torque ripple '
+    '(keep them fine and even, two or more layers in the air gap). The torque is the derivative of the discrete energy '
+    'with the angle (from the tie reaction), consistent with the energy balance. '
+    "Coupling 'matching': at each position the rotor-side surface edges are tied to "
     'the stator edges they lie on (a permutation of the edge dofs with orientation signs; quadratic elements: also the '
     'surface faces, by a 2 x 2 map of their two dofs; in a periodic / antiperiodic sector about the same axis, linear '
     'or quadratic: wrapped with its sign): the rotor stiffness is assembled once, a linear model keeps '
@@ -115,7 +128,8 @@ _DESCRIPTION = (
     'element '
     'fields, probes and Lorentz density are shown at the drawn position in rotor axes (Lorentz totals of rotor bodies '
     'are turned to the lab). Every element touching the sliding surface must be air (sigma 0, mu_r 1). Results: angle '
-    '[deg], speed [rpm], torque [N m] about +axis (Maxwell stress on the surface faces, the mean of both sides) and '
+    '[deg], speed [rpm], torque [N m] about +axis (matching: Maxwell stress on the surface faces, the mean of both '
+    'sides; interpolated: see above) and '
     'power [W] (the field\'s work rate on the rotor from the tie reaction, about torque x speed; it is the '
     'mechanical_power / _energy share of the energy balance); back-EMF in the coil voltages. Coils: a stator coil '
     'whose hole holds the rotor and rotor coils are supported (their drive field is moved off the other side by a '
@@ -170,7 +184,7 @@ def _apply_sliding(ctx, solver, feature_spec, values, selection):
     return solver.add_sliding_interface(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'],
                                         tuple(values[f'centre_{axis}'] for axis in 'xyz'), values['segments'],
                                         values['speed'], values['initial_angle'], bool(values['cache_factors']),
-                                        **motion)
+                                        coupling=values['coupling'], **motion)
 
 
 def _sliding_result(session, solver, sliding, feature_spec, options):
@@ -204,7 +218,7 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
     (_circuit_issues), a prescribed rotor that is not step-locked (literal values) or an initial angle off the mesh
     positions (both overridable), a dynamic rotor's load_torque, end stops and return spring (travel_issues; a warning
     for a stop off the mesh positions), mirror planes containing the axis, a moving_conductor sharing an object with
-    the rotor."""
+    the rotor, coupling 'interpolated' on quadratic elements."""
     path = feature_path(physics_spec, feature_spec)
     settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
     issues = []
@@ -219,6 +233,10 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
     if dynamic:
         issues.extend(load_torque_issues(vctx, path, values))
         issues.extend(travel_issues(path, feature_spec, values, False))
+    if values.get('coupling') == 'interpolated' and element_order(settings) != 1:
+        issues.append(Issue('error', path, "coupling 'interpolated' has linear edge elements only: set discretization "
+                                           "'linear', or mesh the surface in equal segments (polar_segments) for "
+                                           "coupling 'matching'"))
     segments, speed, angle = (_number(values.get(name)) for name in ('segments', 'speed', 'initial_angle'))
     time_step = _number(settings.get('time_step', 1e-4))
     issues.extend(_circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step))
@@ -312,9 +330,16 @@ def _mesh_issues(vctx, path, values, segments, axis) -> list:
     """Errors when the physics' mesh cannot hold a segment-periodic sliding surface: only swept tetrahedra with
     polar_segments N (model.swept_meshing) repeat under a turn (builtin Kuhn cubes flip their diagonals, gmsh and the
     free swept footprint have no equal segments), and then the axis must be its z axis through the window centre and
-    the segments divide N. Whether the rotor's boundary lies on a ring stays the build's check (sliding3d)."""
+    the segments divide N. Whether the rotor's boundary lies on a ring stays the build's check (sliding3d). Coupling
+    'interpolated' takes every mesh that follows a cylinder: only builtin cubes are refused here."""
     sizing = getattr(vctx.mesh, 'sizing', None)
     if sizing is None:   # no estimate (its own error) or no element mesh
+        return []
+    if values.get('coupling') == 'interpolated':
+        if sizing.mesher == 'builtin' and not sizing.sweep_axis:
+            return [Issue('error', path, 'builtin tetrahedra are cut cubes, whose staircase is no cylinder to slide '
+                                         "on: use mesher 'gmsh' or sweep_axis 'z' and draw the rotor as a cylinder "
+                                         'about the axis, through the window')]
         return []
     mesh_segments = int(getattr(sizing, 'polar_segments', 0) or 0)
     if not mesh_segments:
@@ -322,7 +347,7 @@ def _mesh_issues(vctx, path, values, segments, axis) -> list:
                                      "'tetrahedra' mesh with sweep_axis 'z' and polar_segments builds (builtin cubes, "
                                      'gmsh and free swept triangles do not): set polar_segments on this physics\' mesh '
                                      '(a multiple of segments) and draw the rotor as a z cylinder centred on the '
-                                     'window')]
+                                     "window, or set coupling 'interpolated' (linear elements)")]
     issues = []
     if axis != 'z':
         issues.append(Issue('error', path, f"axis '{axis}': the polar mesh turns about z (polar_segments); use axis "
@@ -392,11 +417,26 @@ SLIDING_FEATURE_TYPE = FeatureType(
             *(Param(f'centre_{axis}', 'float', 0.0, label=f'Axis point {axis}', unit='m',
                     help='A point on the rotation axis.', tip=f'{axis} of a point on the rotation axis.')
               for axis in 'xyz'),
+            Param('coupling', 'choice', 'matching', label='Coupling', choices=('matching', 'interpolated'),
+                  choice_labels=(('matching', 'Matching mesh (equal segments)'),
+                                 ('interpolated', 'Interpolated (any mesh of a cylinder)')),
+                  help="'matching': the sliding surface is meshed in `segments` equal angular segments "
+                       "(polar_segments), edges are tied one to one, linear or quadratic elements; 'interpolated': any "
+                       'mesh whose surface is a cylinder about the axis (gmsh, free swept, loaded; graded or skewed), '
+                       "the rotor's edges take the line integrals of the stator's tangential A (exact, gradients to "
+                       'gradients), linear elements only.',
+                  tip='How the turning part is joined to the fixed one.\n\nMatching needs an air gap meshed in equal '
+                      'segments and is the more accurate. Interpolated works with any mesh that follows the round '
+                      'surface between them; keep the elements there fine and even.'),
             Param('segments', 'int', 24, label='Segments', unit='1', min=3,
                   help='Equal angular segments per full turn the sliding surface is meshed with (its face pattern '
                        'repeats under a turn by 360 / segments deg); the rotor stands on these positions only. Must '
-                       "divide the mesh's polar_segments.",
-                  tip='How many equal angular segments the air-gap mesh has around the full circle.'),
+                       "divide the mesh's polar_segments. Coupling 'interpolated': the rotor positions per turn, free "
+                       'of the mesh (prescribed: 60 / (speed x time_step) or a multiple; dynamic: the resolution of '
+                       'the angle the field sees). With cache_factors every visited position keeps a factor.',
+                  tip='How many equal angular segments the air-gap mesh has around the full circle.\n\nWith the '
+                      'interpolated coupling: how many positions the rotor can take per turn; choose it freely, for '
+                      'example as the number of time steps per turn.'),
             Param('motion', 'choice', 'prescribed', label='Motion', choices=('prescribed', 'dynamic'),
                   choice_labels=(('prescribed', 'Prescribed speed'), ('dynamic', 'Equation of motion (inertia, load)')),
                   help="'prescribed': theta = initial_angle + speed t (step-locked); 'dynamic': J d omega/dt = T_em - "

@@ -39,6 +39,14 @@ rotor position).
   and the other half a resistor of the netlist, so currents, torques and angles are equal by construction. A constant
   driving load of one pitch of speed gain per step, which the first trial position (at the committed speed) does not
   hold, makes the loop reject a coupled solve in the steps; the run from a restored state ends alike.
+- Coupling 'interpolated' alone (no solve): on an irregular, skewed surface at positions off every node the rows C take
+  dz and dphi to themselves, the interpolant of z dphi to the same flux through every face and random gradients to
+  curl-free values; on the polar surface at a mesh position C is the matching tie; P^T K P of its reduction against
+  the sparse triple product.
+- Coupling 'interpolated' solved: the PM rotor in the stator ring on a slab whose nodes are shifted at random along
+  their rings, quarter pitches per step: torque against the closed form and against the tie work of the balance; at a
+  mesh position of the polar slab the field of the matching coupling; off it the antiperiodic half model against the
+  full one.
 - drive_off_side alone (a drive field moved off the rotor: zero there, every face circulation kept; refused when not
   curl-free there) and the refusals (not step-locked, a surface not meshed with the given segments, a conductor at the
   surface).
@@ -108,6 +116,15 @@ _CIRCUIT_TOLERANCE = 1e-6                                 # one linear system cl
 # beside a dynamic rotor: k_e I ~ 0.01 N m turns this inertia by ~0.1 pitches in a step, the load by one
 _CIRCUIT_INERTIA, _CIRCUIT_STEPS = 4e-7, 3                # kg m^2; mesh positions 1, 3, 6 without the coil's torque
 _CIRCUIT_LOAD = 2.0 * math.pi / _MACHINE_SEGMENTS * _CIRCUIT_INERTIA / _STEP ** 2   # N m
+
+# coupling 'interpolated'
+_FREE_SEGMENTS = 4 * _SEGMENTS                            # rotor positions per turn: three of four off the polar mesh
+_FREE_SPEED = 60.0 / (_FREE_SEGMENTS * _STEP)             # rpm: one position per step
+_NODE_SHIFT = 0.2                                         # x the pitch of the polar cells, at random, either way
+_TIE_SEGMENTS, _TIE_CHECKED = 97, (1, 50, 96)             # a prime number of positions: no node meets a node
+_TRACE_TOLERANCE = 1e-8                                   # exact integrals; clipping slack 1e-12, dropped weights 1e-10
+_WORK_RATE_TOLERANCE = 0.05                               # x amplitude: torque kinks where nodes cross edges
+_HALF_TORQUE_TOLERANCE = 1e-6                             # one discrete problem; the angle derivative's difference
 
 
 def _mesh(half=False):
@@ -362,6 +379,130 @@ def _check_sector_ties(_):
         error, second = tie_error(constraints, values)
         checks.add_error(f'ties_at_{position}', error, _TIE_TOLERANCE, second_terms=second)
     return checks.result(dofs=int(physics.dofs.n_dofs))
+
+
+def _irregular(mesh, columns):
+    """The z-extruded polar mesh with its nodes shifted at random along their rings (columns random numbers, repeated
+    over the nodes: one layer's count shifts whole columns, the node count skews the surface), the centre and the outer
+    ring kept."""
+    from ...fem.mesh3d import build_tetrahedron_mesh
+    radius, phi = _polar(mesh.points)
+    pitch = 2.0 * math.pi / np.unique(np.round(phi[np.abs(radius - _SLIDING) < 1e-9], 9)).size
+    shift = np.resize(np.random.default_rng(11).uniform(-1.0, 1.0, columns), mesh.n_points) * _NODE_SHIFT * pitch
+    phi = phi + np.where(radius > 0.99 * _OUTER, 0.0, shift)
+    points = np.column_stack([radius * np.cos(phi), radius * np.sin(phi), mesh.points[:, 2]])
+    return build_tetrahedron_mesh(points, mesh.tets, window=mesh.window)
+
+
+def _check_interpolated_ties(_):
+    """The rows C of coupling 'interpolated' and its reduction, no solve."""
+    import scipy.sparse
+    from ...fem.prism_layers import polar_prism_mesh
+    regular = polar_prism_mesh(_QUADRATIC_RADII, _QUADRATIC_SEGMENTS, (0.0, 0.4 * _HEIGHT, _HEIGHT))
+
+    def bound(mesh, segments, coupling='interpolated'):
+        physics = _physics(mesh, _properties(mesh, ring=False), segments=segments,
+                           speed=60.0 / (segments * _STEP), coupling=coupling)
+        physics._bind_sliding()
+        return physics
+
+    mesh = _irregular(regular, regular.n_points)
+    physics = bound(mesh, _TIE_SEGMENTS)
+    sliding, checks = physics._sliding, SubChecks()
+    trace = sliding._trace
+    angles, heights = trace._edge_angles, trace._edge_heights
+    turn, rise = angles[:, 1] - angles[:, 0], heights[:, 1] - heights[:, 0]
+    swept = 0.5 * (heights[:, 0] + heights[:, 1]) * turn   # line integrals of z dphi
+    edge_nodes = np.searchsorted(sliding._nodes, sliding._edge_nodes)
+    potential = np.random.default_rng(5).standard_normal(sliding._nodes.size)
+    gradient = potential[edge_nodes[:, 1]] - potential[edge_nodes[:, 0]]
+
+    def circulation(values):
+        first, across, second = values[trace._face_edges].T
+        return first + second - across
+
+    worst = {'dz': 0.0, 'dphi': 0.0, 'face_flux': 0.0, 'gradient': 0.0}
+    for position in _TIE_CHECKED:
+        matrix = trace.interpolation(position * sliding.pitch)
+        errors = {'dz': np.abs(matrix @ rise - rise).max() / np.abs(rise).max(),
+                  'dphi': np.abs(matrix @ turn - turn).max() / np.abs(turn).max(),
+                  'face_flux': np.abs(circulation(matrix @ swept) - circulation(swept)).max() / np.abs(swept).max(),
+                  'gradient': np.abs(circulation(matrix @ gradient)).max() / np.abs(gradient).max()}
+        worst = {name: max(value, float(errors[name])) for name, value in worst.items()}
+    for name, error in worst.items():
+        checks.add_error(name, error, _TRACE_TOLERANCE)
+    checks.add_bound('entries_per_row', matrix.nnz / sliding.edges.size, 2.0, at_least=True)   # (a real interpolation)
+    # the reduction's own scatter against the sparse product, on a random symmetric matrix
+    free, reduction = sliding.tie_reduction(_TIE_CHECKED[1], physics._slide_base, np.zeros(0, dtype=np.int64))
+    random = scipy.sparse.random(free.size, free.size, density=4.0 / free.size, random_state=3, format='csr')
+    random = (random + random.T).tocsr()
+    prolongation = reduction.prolongation
+    product = prolongation.T @ random @ prolongation
+    checks.add_error('reduced_matrix', abs(reduction.reduce(random) - product).max() / abs(product).max(), 1e-12)
+    reduced = np.random.default_rng(6).standard_normal(reduction.n_reduced)
+    checks.add_error('prolong', float(np.abs(reduction.prolong(reduced) - prolongation @ reduced).max()), 1e-12)
+    # at a mesh position of the polar surface: the matching tie
+    matching = bound(regular, _QUADRATIC_SEGMENTS, 'matching')._sliding
+    _, sources, signs, _ = matching.pairs(5, 'sliding self-test')
+    count = matching.edges.size
+    tie = scipy.sparse.csr_matrix((signs, (np.arange(count), np.searchsorted(matching.edges, sources))),
+                                  shape=(count, count))
+    free_tie = bound(regular, _QUADRATIC_SEGMENTS)._sliding._trace.interpolation(5 * matching.pitch)
+    checks.add_error('matching_tie', float(abs(free_tie - tie).max()), _TRACE_TOLERANCE)
+    checks.add_raises('refuses_quadratic', lambda: _physics(
+        regular, _properties(regular, ring=False), discretization='quadratic', coupling='interpolated'))
+    dented = _dented(regular)
+    checks.add_raises('refuses_no_cylinder', lambda: bound(dented, _TIE_SEGMENTS))
+    return checks.result(edges=int(sliding.edges.size), entries=int(matrix.nnz))
+
+
+def _dented(mesh):
+    """The mesh with one node of the sliding surface 2 % of the radius inside it."""
+    from ...fem.mesh3d import build_tetrahedron_mesh
+    points = mesh.points.copy()
+    node = int(np.flatnonzero(np.abs(_polar(points)[0] - _SLIDING) < 1e-9)[0])
+    points[node, :2] *= 0.98
+    return build_tetrahedron_mesh(points, mesh.tets, window=mesh.window)
+
+
+def _check_interpolated(_):
+    """Case C with coupling 'interpolated'."""
+    mesh = _mesh()
+    checks = SubChecks()
+    start = 0.25 * math.pi
+    bore = _RING_REMANENCE * (_RING[1] ** 2 - _RING[0] ** 2) / (2.0 * _OUTER ** 2)
+    amplitude = math.pi * _MAGNET ** 2 * _HEIGHT * _REMANENCE / MU0 * bore   # T = -amplitude sin theta
+    pitch = 2.0 * math.pi / _FREE_SEGMENTS
+    free = {'segments': _FREE_SEGMENTS, 'speed': _FREE_SPEED, 'initial_angle': 45.0, 'coupling': 'interpolated'}
+    irregular = _irregular(mesh, mesh.n_points // 2)
+    physics = _physics(irregular, _properties(irregular, ring=True), **free)
+    records = _run(physics, steps=3)
+    torques = [scalars['rotor_torque'] for _, scalars in records]
+    work = [scalars['mechanical_energy'] for _, scalars in records]
+    checks.add_error('torque', max(abs(torque + amplitude * math.sin(start + step * pitch)) / amplitude
+                                   for step, torque in enumerate(torques, start=1)), _TORQUE_TOLERANCE)
+    checks.add_error('torque_is_work_rate', max(
+        abs((work[step] - work[step - 1]) / pitch - 0.5 * (torques[step] + torques[step - 1])) / amplitude
+        for step in (1, 2)), _WORK_RATE_TOLERANCE)
+    last = records[-1][1]
+    checks.add_error('balance', abs(last['energy_balance_error']) / abs(last['energy']), _BALANCE_TOLERANCE)
+    stress = physics._sliding.torque_at(physics.values)   # (recorded only: the noise of the surface layers)
+    # a mesh position of the polar slab: the matching coupling's field
+    properties = _properties(mesh, ring=True)
+    [(matching, _)] = _run(_physics(mesh, properties, initial_angle=45.0), steps=1)
+    [(tied, _)] = _run(_physics(mesh, properties, initial_angle=45.0, coupling='interpolated'), steps=1)
+    scale = float(np.abs(matching).max())
+    checks.add_error('matching_field', float(np.abs(tied - matching).max()) / scale, _UNSPLIT_TOLERANCE)
+    # off the mesh positions: the half model against the full one
+    [(full_flux, full)] = _run(_physics(mesh, properties, **free), steps=1)
+    half_mesh = _mesh(half=True)
+    [(half_flux, half)] = _run(_physics(half_mesh, _properties(half_mesh, ring=True), half=True, gauge_window=mesh,
+                                        **free), steps=1)
+    image = _match(half_mesh.centroids(), mesh.centroids())
+    checks.add_error('half_model_field', float(np.abs(half_flux - full_flux[image]).max()) / scale, _UNSPLIT_TOLERANCE)
+    checks.add_relative('half_model_energy', half['energy'], full['energy'], _UNSPLIT_TOLERANCE)
+    checks.add_relative('half_model_torque', half['rotor_torque'], full['rotor_torque'], _HALF_TORQUE_TOLERANCE)
+    return checks.result(torque_amplitude=amplitude, torques=torques, stress_torque=stress)
 
 
 def _check_drive_and_refusals(_):
@@ -839,6 +980,30 @@ TRANSIENT_3D_SLIDING_CASES = (
             f'({_BALANCE_TOLERANCE:g}), the same end after a restored state; adaptive steps refused. Linear '
             'elements, backward Euler.'),
         specs=lambda: {}, check=_check_circuit_dynamic, max_wall_time=180.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_interpolated_ties',
+        label='Magnetic fields transient 3D: interpolated coupling of a sliding surface without a repeating mesh',
+        description=(
+            f'CPU, scripted, no solve: a two-layer polar slab of {_QUADRATIC_SEGMENTS} cells with every node shifted '
+            f'at random along its ring (up to {_NODE_SHIFT:g} cells), the rotor at positions '
+            + ', '.join(str(value) for value in _TIE_CHECKED) + f' of {_TIE_SEGMENTS}: the rotor-side line integrals '
+            'of dz and dphi are the fixed side\'s, those of the interpolated z dphi keep the flux through every face, '
+            f'those of a random gradient have no circulation ({_TRACE_TOLERANCE:g}); P^T K P and P y of the reduction '
+            'against sparse products; on the regular slab at a mesh position the matching tie. Refused: quadratic '
+            'elements, a surface with a node off the cylinder.'),
+        specs=lambda: {}, check=_check_interpolated_ties, max_wall_time=30.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_interpolated',
+        label='Magnetic fields transient 3D: torque of a PM rotor across a non-matching sliding surface',
+        description=(
+            f'CPU, scripted: the torque case with coupling interpolated and {_FREE_SEGMENTS} positions per turn, on '
+            f'the slab with its node columns shifted at random (up to {_NODE_SHIFT:g} cells), three quarter-cell '
+            f'steps: the torque from the tie reaction against the closed form ({_TORQUE_TOLERANCE:g} of its '
+            f'amplitude) and against the mechanical work of the energy balance per angle ({_WORK_RATE_TOLERANCE:g}), '
+            f'the balance ({_BALANCE_TOLERANCE:g}). On the regular slab one step at a mesh position gives the field of '
+            f'the matching coupling ({_UNSPLIT_TOLERANCE:g} of max |B|), one step off it the same field, energy and '
+            f'torque for a 180 deg antiperiodic half model and the full one. Tolerances uncalibrated. {_NOTE}'),
+        specs=lambda: {}, check=_check_interpolated, max_wall_time=120.0),
     SelfTestCase(
         name='magnetic_transient_3d_sliding_rules',
         label='Magnetic fields transient 3D: sliding-interface coil drive field and refusals',

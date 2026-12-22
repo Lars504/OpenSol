@@ -1899,7 +1899,8 @@ MESH_PARAMS = (
           tip='Above 0: instead of free triangles the x-y plane gets a structured polar grid of this many equal '
               'angular cells around the vertical line through the middle of the domain, with a ring at every '
               'circle or z cylinder drawn around that line, and an outer ring out to the domain sides. Its '
-              'pattern repeats when turned by one cell, which a sliding interface (a turning rotor) needs.\n\n'
+              'pattern repeats when turned by one cell, which a sliding interface (a turning rotor) with matching '
+              'coupling needs.\n\n'
               "Rings are spaced at most 'Cell size' apart (smaller inside refined objects); the layers along z "
               'are made as usual. Other objects get a staircase of the polar cells. 0: free triangles.',
           help="Swept tetrahedra (sweep_axis 'z') only; 0 = the free footprint of mesher. N >= 3: the footprint is a "
