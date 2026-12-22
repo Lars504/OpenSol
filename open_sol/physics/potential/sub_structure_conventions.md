@@ -64,6 +64,21 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
     carries V and `seed` relinearises there.
   - A new term that rescales elements or the operator (infinite elements) must reach the ion term too: infinite
     elements refuse nonlinear ions, a BEM exterior is a linear block and composes.
+- Electrode reactions (`electrode_reactions.py`: `ReactionKinetics`, `ElectrodeNewton`, `ElectrodeReactionMixin`; law,
+  signs and method in its header; feature `definition_electrode_reactions.py`; electric_currents on triangles and
+  tetrahedra, host only):
+  - i > 0 flows from the electrode into the electrolyte, eta = V_m - V - E_eq. The surface term is `extra_operator`
+    plus a load through `_linear_solve(law_load)`; one user of `extra_operator` per system, so no field law beside it.
+  - The faces / outline carry a Robin marker (h = 1e-200): it only makes the regions count as anchored. A reader of the
+    system's conditions that needs the real flux must go through `_linearised_reactions` (the error indicator does).
+    The marker anchors galvanostatic electrodes too: `ElectrodeNewton._check_solvable` / `_check_response` refuse a
+    missing reference, not the system.
+  - Selected objects are the metal: `prepare` zeroes their elements in the operator tensor before every assembly, so
+    `_tensor` is not sigma_dc there; V = V_m is written into them after the solve.
+  - Each point of a facet has its own linearisation state, not the values of a nodal V. All reported currents are the
+    linearised ones of the last round (balance to round-off); i(eta) of the published V differs by the tolerance
+    squared.
+  - The activation loss is a scalar, not in q_joule. `model.conservation` counts the electrode currents as terminals.
 - Tensor meshes hand `DiffusionSystem.assemble` float32 coefficients (`PotentialPhysics._coefficients`: MaterialGrid
   views, eps0-scaled float32 temporaries for electrostatics), never solve-dtype copies: assemble makes its own, and
   the caller's references live through the factorisation / multigrid setup (the estimate books the scaled windows).
@@ -799,6 +814,10 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated).
   Breakdown (`selftests_breakdown.py`): plates (tensor; also under a cw voltage, and with a dielectric barrier on
   tensor and P2), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
+- Electrode reactions (`selftests_electrode_reactions.py`): a straight cell against its scalar equation (every kinetics,
+  limit, film, given current under a mirror plane), a rod in an annulus, a plate edge (balance and power identities).
+  Not covered: the refusals, sweeps that reuse the build, a moving mesh, sigma_dc(T), a reaction beside a voltage face,
+  a source, a contact layer or a BEM exterior, the line-search half of the iteration, adaptive refinement.
 - Field laws (`selftests_field_law.py`): two layers in series (closed form) for J ~ E^3, E^11, E^31 and eps(E); the
   study loop on rectangular cells must not call the damped J ~ E^21 stack converged; an electrode corner in a pure
   power law, whose current scales with 2^n when the voltage doubles on any mesh (the check for laws in 2D fields). Not

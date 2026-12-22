@@ -23,6 +23,7 @@ from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, c
                              contact_layer_notes, contact_layer_warnings, film_element_power,
                              film_facet_power, film_flux, film_heat_density, film_jump, film_quadratic,
                              film_trace_terms, make_contact_layer)
+from .electrode_reactions import ElectrodeReactionMixin
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS
 from .electrolyte_fem import ElectrolyteMixin
@@ -38,7 +39,7 @@ from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PR
 from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
-class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
+class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, ElectrodeReactionMixin):
     """Potential physics over a FEMDiffusionPhysicsBase[3D] (FEMPotentialPhysics, FEMPotentialPhysics3D): kind, fields,
     steps, sources, held regions and their reactions, tied (floating / charge / current) electrodes; a subclass gives
     _axes, _operator_arrays (after _init_potential), _held_dofs(region), _electrode_dofs(region), the open-boundary
@@ -48,7 +49,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
     per open_boundaries.py; contact layers (add_contact_layer: fem interface layers, contact_layers.py) and their
     _film_map(); current shells (add_current_shell: fem.diffusion add_shell, shells.DCShellMixin); coefficients that
     depend on |E| (add_field_law: solved here by field_law_newton.FieldLawNewton, no coupling loop); electrolytes
-    (ElectrolyteMixin); a subclass gives _operator_tensor() (which sets the ionic loss: _set_ionic_loss)."""
+    (ElectrolyteMixin); electrode reactions (ElectrodeReactionMixin); a subclass gives _operator_tensor()
+    (which sets the ionic loss: _set_ionic_loss)."""
 
     name = 'currents'
     _probe_field = 'V'
@@ -138,12 +140,14 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
                           self._record_probes)
 
     def _re_solve(self):
-        """Assembly when dirty, one solve (field laws, nonlinear electrolytes: their Newton solve) and the published
-        fields."""
+        """Assembly when dirty, one solve (field laws, nonlinear electrolytes, electrode reactions: their Newton
+        solve) and the published fields."""
         if self.field_law_newton is not None:
             self.field_law_newton.solve()
         elif self.electrolyte_newton is not None:
             self.electrolyte_newton.solve()
+        elif self.electrode_newton is not None:
+            self.electrode_newton.solve()
         else:
             if self.system.operator_dirty:
                 self.rebuild_operator()
@@ -153,7 +157,7 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
 
     def _linear_solve(self, law_load=None) -> None:
         """One solve on the current assembly with every drive (+ law_load, full numbering: the linearisation of the
-        field laws or of the nonlinear electrolytes)."""
+        field laws, the nonlinear electrolytes or the electrode reactions)."""
         if self._exterior_setup is not None:   # value-only changes skip the assembly: the planes' values here
             self._exterior_planes()
         extra = self._electrodes.load(self.system, self._ring_scale()) if self._electrodes else None
@@ -183,6 +187,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
         eliminate the held dofs, reduce the tied electrodes, factorise."""
         self._tensor = (self._operator_tensor() if self.field_law_newton is None
                         else self.field_law_newton.start_tensor())
+        if self.electrode_newton is not None:   # solid electrodes leave the conduction; facets, points, weights
+            self.electrode_newton.prepare(self._tensor)
         self._assemble(self._tensor)
         self._source_dirty = True
 
@@ -190,11 +196,15 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
     def add_field_law(self, law) -> None:
         """Solve the coefficient (sigma_dc / eps_dc) of law.elements from the law c(|E|) (field_law.FieldLaw) inside
         this physics; its elements disjoint from the other laws'. Not with a motional EMF, Seebeck current,
-        piezoresistive change or infinite elements (raises at the next solve), nor a terminal matrix or a nonlinear
-        electrolyte."""
+        piezoresistive change or infinite elements (raises at the next solve), nor a terminal matrix, a nonlinear
+        electrolyte or an electrode reaction."""
         if self.electrolyte_newton is not None:
             raise NotImplementedError(f"{self.spec.label} '{self.name}': a material whose coefficient depends on the "
                                       'field beside a nonlinear electrolyte is not supported (two nested nonlinear '
+                                      'solves)')
+        if self.electrode_newton is not None:
+            raise NotImplementedError(f"{self.spec.label} '{self.name}': a material whose coefficient depends on the "
+                                      'field beside an electrode reaction is not supported (two nested nonlinear '
                                       'solves)')
         if self.field_law_newton is None:
             from .field_law_newton import FieldLawNewton
@@ -217,8 +227,10 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
 
     @property
     def _newton(self):
-        """The nonlinear solve of this physics (field laws or nonlinear electrolytes, never both), None without."""
-        return self.field_law_newton if self.field_law_newton is not None else self.electrolyte_newton
+        """The nonlinear solve of this physics (field laws, nonlinear electrolytes or electrode reactions, never two),
+        None without."""
+        return next((newton for newton in (self.field_law_newton, self.electrolyte_newton, self.electrode_newton)
+                     if newton is not None), None)
 
     @property
     def last_converged(self) -> bool:
@@ -238,8 +250,7 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
         return super().n_unconverged + (0 if newton is None else newton.n_unconverged)
 
     def work_counters(self) -> dict:
-        """The counters of the field laws' or electrolytes' Newton solve ({} without): the linear role reports its
-        own."""
+        """The counters of the Newton solve (_newton; {} without): the linear role reports its own."""
         return {} if self._newton is None else self._newton.work_counters()
 
     def _linear_operator_only(self, what) -> None:
@@ -247,6 +258,10 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
             names = ', '.join(law.name for law in self.field_law_newton.laws.laws)
             raise ValueError(f"{self.spec.label} '{self.name}': a {what} needs materials that do not depend on the "
                              f'field ({names} does): flux and voltage are not proportional')
+        if self.electrode_newton is not None:
+            names = ', '.join(reaction.name for reaction in self.electrode_newton.reactions)
+            raise ValueError(f"{self.spec.label} '{self.name}': a {what} needs electrodes without a reaction ({names} "
+                             'has one): current and voltage are not proportional')
 
     def solve_coupled_source(self, time: float) -> None:
         self.step(float(time), math.inf)
@@ -858,12 +873,13 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
     def _held_scalars(self) -> dict:
         """current_<feature> or charge_<feature> [flux_unit] of every kept region, voltage_<feature> [V] of every
         non-voltage drive (DRIVE_VOLTAGE_PREFIX), the contact layers' film scalars (_film_scalars), the current
-        shells' loss / energy (_shell_scalars)."""
+        shells' loss / energy (_shell_scalars), the electrode reactions' scalars (_electrode_scalars)."""
         prefix = HELD_SCALAR_PREFIXES[self.kind]
         scalars = {f'{prefix}{region.name}': self.held_flux(region) for region in self.held_regions}
         scalars.update({f'{DRIVE_VOLTAGE_PREFIX}{region.name}': self.voltage(region) for region in self.drive_regions})
         scalars.update(self._film_scalars())
         scalars.update(self._shell_scalars())
+        scalars.update(self._electrode_scalars())
         scalars.update(self._exterior_scalars())
         return scalars
 
@@ -968,7 +984,10 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
         return self._tensor
 
     def warm_start_fields(self) -> dict:
-        return {'values': self.system.values.copy(), 'source': np.array(to_host(self.fields['source']))}
+        fields = {'values': self.system.values.copy(), 'source': np.array(to_host(self.fields['source']))}
+        if self.electrode_newton is not None:
+            fields.update(self.electrode_newton.warm_state())
+        return fields
 
     def seed_warm_start(self, fields) -> tuple:
         self.system.values[...] = fields['values']
@@ -978,6 +997,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
             self.field_law_newton.warm = True
         if self.electrolyte_newton is not None:
             self.electrolyte_newton.seed()
+        if self.electrode_newton is not None:
+            self.electrode_newton.seed(fields)
         self._values_changed()
         return ('V', self.spec.source_field)
 
@@ -991,6 +1012,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
             state['mean_potential'] = self._mean_potential.copy()
         if self.motional is not None:   # the Lorentz force fields (and J_z on triangles: renderer)
             state['motional'] = host_copies(self.motional.solution_arrays())
+        if self.electrode_newton is not None:
+            state['electrodes'] = self.electrode_newton.solution_state()
         if materials or self.field_law_newton is not None:
             state['materials'] = host_copies(self._rendered_materials())
         return state
@@ -1004,6 +1027,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
             self._mean_potential = state['mean_potential'].copy()   # replaced per solve, never written in place
         if 'motional' in state:
             write_host_copies(self.motional.solution_arrays(), state['motional'])
+        if 'electrodes' in state:
+            self.electrode_newton.restore_solution(state['electrodes'])
         if 'materials' in state:
             write_host_copies(self._rendered_materials(), state['materials'])
 
@@ -1036,7 +1061,7 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
             flux = flux + motional
         if self._pyroelectric_polarisation is not None:   # D = eps0 eps E + p dT
             flux = flux + self._pyroelectric_polarisation
-        fields['V'][...] = xp.asarray(self.system.centroid_values(), dtype=DTYPE)
+        self._values_changed()
         for axis_index, axis in enumerate(self._axes):
             fields[f'E_{axis}'][...] = xp.asarray(electric[:, axis_index], dtype=DTYPE)
             fields[f'flux_{axis}'][...] = xp.asarray(flux[:, axis_index], dtype=DTYPE)
@@ -1079,6 +1104,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin):
 
     def _values_changed(self):
         self.fields['V'][...] = self.xp.asarray(self.system.centroid_values(), dtype=DTYPE)
+        if self.electrode_newton is not None:
+            self.electrode_newton.write_bodies(self.fields['V'], self.xp)
 
 
 @dataclass(eq=False)
@@ -1331,7 +1358,8 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         source = self._source()
         if self.electrolyte_newton is not None:
             self.electrolyte_newton.add_charge_density(source, self.system.element_integrals()['measure'])
-        return diffusion_indicator(self.system, self._tensor, source)
+        with self._linearised_reactions():   # an electrode's current density as the Robin flux of its edges
+            return diffusion_indicator(self.system, self._tensor, source)
 
     # --- internals ------------------------------------------------------------
     def _publish(self):

@@ -1,6 +1,6 @@
-"""Physical constants (C0, EPS0, MU0, ETA0, PLANCK, HBAR, K_B, ELEMENTARY_CHARGE, N_A, STEFAN_BOLTZMANN, ELECTRON_MASS,
-PROTON_MASS, ATOMIC_MASS_UNIT), the float32 DTYPE, the domain face names FACES / FACES_3D with their GUI labels, the
-mesh kinds, sheet kinds and the setting names core reads."""
+"""Physical constants (C0, EPS0, MU0, ETA0, PLANCK, HBAR, K_B, ELEMENTARY_CHARGE, N_A, FARADAY, GAS_CONSTANT,
+STEFAN_BOLTZMANN, ELECTRON_MASS, PROTON_MASS, ATOMIC_MASS_UNIT), the float32 DTYPE, the domain face names FACES /
+FACES_3D with their GUI labels, the mesh kinds, sheet kinds and the setting names core reads."""
 import numpy as np
 
 DTYPE = np.float32
@@ -13,6 +13,8 @@ HBAR = 1.054571817e-34   # reduced Planck constant [J s]
 K_B = 1.380649e-23       # Boltzmann constant [J/K]
 ELEMENTARY_CHARGE = 1.602176634e-19   # elementary charge [C] (also 1 eV in J)
 N_A = 6.02214076e23      # Avogadro constant [1/mol]
+FARADAY = ELEMENTARY_CHARGE * N_A     # Faraday constant [C/mol]
+GAS_CONSTANT = K_B * N_A              # molar gas constant [J/(mol K)]
 STEFAN_BOLTZMANN = 5.670374419e-8   # Stefan-Boltzmann constant [W/(m^2 K^4)]
 ELECTRON_MASS = 9.1093837015e-31      # electron rest mass [kg] (CODATA 2018)
 PROTON_MASS = 1.67262192369e-27       # proton rest mass [kg]

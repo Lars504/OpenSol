@@ -59,9 +59,9 @@ _GAIN_FEATURES = frozenset({'gain_medium'})   # feature types that make an EM ph
 # enabled feature is one of these (a floating / charge / current-driven voltage or terminal is a held region too: its
 # flux is in the sum; the terminal matrices only read the solve)
 _POTENTIAL_TYPES = frozenset({'electric_currents', 'electrostatics'})
-_NON_INJECTING_POTENTIAL_FEATURES = frozenset({'voltage', 'terminal', 'potential_probe', 'symmetry',
-                                               'capacitance_matrix', 'conductance_matrix'})
-_POTENTIAL_TERMINAL_FEATURES = frozenset({'voltage', 'terminal'})
+_NON_INJECTING_POTENTIAL_FEATURES = frozenset({'voltage', 'terminal', 'electrode_reaction', 'potential_probe',
+                                               'symmetry', 'capacitance_matrix', 'conductance_matrix'})
+_POTENTIAL_TERMINAL_FEATURES = frozenset({'voltage', 'terminal', 'electrode_reaction'})
 _CONTACT_FEATURES = frozenset({'ohmic_contact'})   # drift_diffusion: gates carry no steady current
 _TERMINAL_COLUMNS = ('current', 'charge')
 _CARRIER_COLUMNS = ('electron_current', 'hole_current')   # drift_diffusion contact parts of 'current'
@@ -388,7 +388,8 @@ def _terminal_record(spec, physics_spec, features):
             return {'check': check, 'skipped': 'a coupling writes into this physics'}
     voltages = {_float_cell(features[name].get('voltage')) if isinstance(features.get(name), dict) else None
                 for name in terminal_names}
-    if physics_spec.type in _POTENTIAL_TYPES and len(voltages) == 1 and None not in voltages:
+    reactions = any(feature.enabled and feature.type == 'electrode_reaction' for feature in physics_spec.features)
+    if physics_spec.type in _POTENTIAL_TYPES and len(voltages) == 1 and None not in voltages and not reactions:
         # no injection and one potential: no current flows, and the roundoff currents would judge as a residual ~1
         return {'check': check, 'skipped': 'every terminal holds the same voltage: no current to balance'}
     currents, gross_parts = [], []

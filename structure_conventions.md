@@ -615,7 +615,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   adjoint), em_fdtd_3d on tetrahedra (decision), sources / monitors / definition.
 - `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid, contact
   layers), thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
-- `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), terminal networks, DC terminal matrices,
+- `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes, electrode reactions), terminal networks,
+  DC terminal matrices,
   forces, breakdown integral (field lines, start points, stops), open boundaries (infinite elements, periodic
   conditions), element meshes, electrostatics_bem (boundary-element capacitance extraction, dense or H-matrix / ACA
   methods), self-tests and open

@@ -67,6 +67,11 @@ from .definition_bem_exterior import (bem_exterior_feature, enabled_exterior, ex
 from .definition_ferroelectric import ferroelectric_refusal
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
+from .definition_electrode_reactions import (ELECTRODE_REACTION_FEATURE, REACTION_SETTINGS,
+                                             SCALARS_HELP as REACTION_SCALARS_HELP,
+                                             electrode_reaction_feature, enabled_reactions, reaction_anchors,
+                                             reaction_method_words, reaction_repeat, reaction_scalar_names,
+                                             reaction_time_gap)
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 with_shell_build_time)
 from .definition_terminals import (DRIVE_PARAM, MATRIX_FEATURES, anchors, apply_drive_region, design_refusal,
@@ -173,7 +178,7 @@ _NONLINEAR_SETTINGS = (   # damped Newton of nonlinear electrolytes (core.damped
               'iteration does not settle.'),
 )
 _SETTINGS = {
-    'currents': (_GEOMETRY_PARAMS['currents'], AZIMUTHAL_ORDER_PARAM, DISCRETIZATION_PARAM),
+    'currents': (_GEOMETRY_PARAMS['currents'], AZIMUTHAL_ORDER_PARAM, DISCRETIZATION_PARAM, *REACTION_SETTINGS),
     'electrostatics': (_GEOMETRY_PARAMS['electrostatics'], AZIMUTHAL_ORDER_PARAM, DISCRETIZATION_PARAM,
                        *_NONLINEAR_SETTINGS),
 }
@@ -831,7 +836,8 @@ def _make_held_result(kind):
 def _make_scalar_outputs(kind):
     """scalar_outputs: <prefix><feature> per enabled voltage / terminal (+ voltage_<feature> with a non-voltage
     drive), ionic_strength_ / debye_length_<feature> per enabled electrolyte (PotentialPhysics.scalars) and the film
-    / shell scalars per enabled contact_layer (definition_contact_layers) and current_shell (definition_shells),
+    / shell scalars per enabled contact_layer (definition_contact_layers) and current_shell (definition_shells), the
+    electrode_reaction scalars (definition_electrode_reactions),
     exterior_current / exterior_charge with an enabled bem_exterior or infinite_elements (FEMPotentialMixin); invalid,
     repeated or field-named results are skipped (validation reports bad feature names at the feature)."""
     prefixes_by_type = {feature_type: (HELD_SCALAR_PREFIXES[kind],) for feature_type in _ANCHOR_FEATURES}
@@ -850,7 +856,9 @@ def _make_scalar_outputs(kind):
                 name = f'{prefix}{feature.name}'
                 if name not in names and name not in field_names:
                     names.append(name)
-        for name in (*contact_layer_scalar_names(physics_spec, kind), *current_shell_scalar_names(physics_spec, kind)):
+        reactions = reaction_scalar_names(physics_spec) if kind == 'currents' else ()
+        for name in (*contact_layer_scalar_names(physics_spec, kind), *current_shell_scalar_names(physics_spec, kind),
+                     *reactions):
             if name not in names and name not in field_names:
                 names.append(name)
         if (enabled_exterior(physics_spec) or has_infinite_elements(physics_spec)) and (
@@ -891,14 +899,16 @@ _SCALAR_OUTPUTS_HELP = {
 # ---- validation helpers (CPU only) ----
 def _has_anchor(vctx, physics_spec, settings_values=None):
     """True when an enabled voltage or terminal feature with drive voltage (definition_terminals.anchors: a floating /
-    charge / current-driven one does not fix the level), an enabled electrolyte with ions or infinite elements exist,
+    charge / current-driven one does not fix the level), an electrode_reaction with drive voltage, an enabled
+    electrolyte with ions or infinite elements exist,
     an antiperiodic phi wrap / periodic_condition fixes the level (no constant mode), or a 3D or axisymmetric
     (settings_values) bem_exterior (ground at infinity; planar 2D holds the net flux instead)."""
     if antiperiodic_wrap(vctx) or has_infinite_elements(physics_spec) or antiperiodic_cut(vctx, physics_spec):
         return True
     if (vctx.spec.is_3d or is_axisymmetric(settings_values)) and enabled_exterior(physics_spec):
         return True
-    return any(anchors(feature) or _electrolyte_anchors(vctx, feature) for feature in physics_spec.features)
+    return any(anchors(feature) or reaction_anchors(feature) or _electrolyte_anchors(vctx, feature)
+               for feature in physics_spec.features)
 
 
 def _double_pockels_issues(spec, material_name, properties, parameters, path) -> list:
@@ -1065,9 +1075,9 @@ def _make_validate(kind):
         # an order m != 0 anchors by its m^2 / r^2 term
         if not _has_anchor(vctx, physics_spec, settings_values) and not order:
             alternatives = 'a Voltage boundary condition, a Terminal or an Electrolyte' if KINDS[kind].with_ions \
-                else 'a Voltage boundary condition or a Terminal'
+                else 'a Voltage boundary condition, a Terminal or an Electrode reaction'
             floating = ('; floating / charge / current-driven electrodes do not fix the level, they need such a '
-                        'voltage reference' if drive_features(physics_spec) else '')
+                        'voltage reference' if drive_features(physics_spec) or enabled_reactions(physics_spec) else '')
             issues.append(Issue('error', path,
                                 f'a potential solve needs an anchor: add {alternatives} with drive voltage (a pure '
                                 f'Neumann problem is singular whatever the sources){floating}'))
@@ -1200,6 +1210,8 @@ def _make_create(kind):
                                           axisymmetric=is_axisymmetric(values), linear_solver=linear_solver,
                                           **nonlinear)
             physics.set_mirror_faces(mirror_faces(ctx.spec))
+            if kind == 'currents':
+                physics.set_reaction_iteration(values['reaction_tolerance'], values['reaction_max_iterations'])
             apply_periodic_conditions(ctx, physics_spec, physics)   # ties before the face / electrode features
             apply_contact_layers(ctx, physics_spec, physics, kind)   # dofs split before anything reads them
             return physics
@@ -1207,6 +1219,8 @@ def _make_create(kind):
             physics = FEMPotentialPhysics3D(ctx.domain, kind, order=element_order(values), linear_solver=linear_solver,
                                             **nonlinear)
             physics.set_mirror_faces(mirror_faces(ctx.spec))
+            if kind == 'currents':
+                physics.set_reaction_iteration(values['reaction_tolerance'], values['reaction_max_iterations'])
             apply_periodic_conditions(ctx, physics_spec, physics)   # ties before the face / electrode features
             apply_contact_layers(ctx, physics_spec, physics, kind)   # dofs split before anything reads them
             return physics
@@ -1499,6 +1513,10 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                         symbols=words.symbols + ((r'\rho_{\text{ion}}', 'charge of the electrolyte ions, which follow '
                                                                         'the potential'),) + ion_symbols,
                         **_ION_LOSS['nonlinear' if nonlinear else 'linear'])
+    reactions = kind == 'currents' and bool(enabled_reactions(context.physics_spec))
+    if reactions:
+        equation, symbols = reaction_method_words(words)
+        words = replace(words, equation=equation, symbols=symbols)
     if driven_waveforms:
         solve_text = (f'One solve per driving waveform ({driven_waveforms}) and one for the fixed voltages and '
                       'sources give the basis fields; they are solved again only when the matrix changes.')
@@ -1537,6 +1555,8 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                                 (r'\alpha', f"fraction applied, {float(settings_values['nonlinear_relaxation']):g} "
                                             f'({damping})')) + scale_symbol,
                        diagram='newton'))
+    elif reactions:
+        repeat = reaction_repeat(context.physics_spec, settings_values)
     elif any(law.solved for _, law in field_laws(context.spec, context.registry, context.physics_spec.name)):
         repeat = ('Repeat until the field-dependent material settles (Newton iteration)',
                   'A material value depends on the strength of the electric field: each round replaces it by its '
@@ -1557,7 +1577,7 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
         unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=refactorizes or swept,
         repeat=repeat, probes=te.diffusion_probe_count(context.physics_spec), solve_text=solve_text,
         fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2)
-    if method is not None and nonlinear:   # the Newton rounds: named once, at the step that repeats
+    if method is not None and (nonlinear or reactions):   # the Newton rounds: named once, at the step that repeats
         method = replace(method, steps=method.steps[:-1] + (replace(method.steps[-1], terms=('damped_newton',)),))
     return estimate if method is None else replace(estimate, methods=(method,))
 
@@ -1569,12 +1589,13 @@ def _has_nonlinear_electrolyte(physics_spec) -> bool:
 
 
 def _operator_changes(context, spec) -> bool:
-    """Whether the run re-assembles the operator: a nonlinear electrolyte (Newton), a coefficient of the kind that
-    follows a state field (a piezo / coupling source leaves the build's factor) or a piezoresistive coupling (each
-    transfer re-assembles and re-factorises)."""
+    """Whether the run re-assembles the operator: a nonlinear electrolyte or an electrode reaction (Newton), a
+    coefficient of the kind that follows a state field (a piezo / coupling source leaves the build's factor) or a
+    piezoresistive coupling (each transfer re-assembles and re-factorises)."""
     return (_has_nonlinear_electrolyte(context.physics_spec)
             or material_follows_state(context, _coefficient_properties(spec))
-            or (spec is KINDS['currents'] and piezoresistive_coupled(context)))
+            or (spec is KINDS['currents'] and (piezoresistive_coupled(context)
+                                               or bool(enabled_reactions(context.physics_spec)))))
 
 
 def _coefficient_properties(spec) -> tuple:
@@ -1595,8 +1616,9 @@ def _active_fraction(context, mesh, kind) -> float:
 
 
 # where V is held, for the Jacobi-PCG condition estimate: voltages, terminals and the electrolyte's Debye screening
-# (a mass term, counted as held)
-_HELD_POTENTIAL = te.HeldValues(feature_types=frozenset({'voltage', 'terminal', _ELECTROLYTE_FEATURE}))
+# (a mass term, counted as held), electrode reactions (a surface mass term, likewise)
+_HELD_POTENTIAL = te.HeldValues(feature_types=frozenset({'voltage', 'terminal', _ELECTROLYTE_FEATURE,
+                                                         ELECTRODE_REACTION_FEATURE}))
 
 
 def _make_time_estimate(kind):
@@ -1680,6 +1702,8 @@ def _make_time_estimate(kind):
         if any(law.solved for _, law in field_laws(context.spec, context.registry, context.physics_spec.name)):
             missing.append('field-dependent material Newton iterations (one assembly, factorisation and solve each; '
                            'priced as one)')
+        if kind == 'currents' and enabled_reactions(context.physics_spec):
+            missing.append(reaction_time_gap(context.physics_spec))
         return te.combine((linear, te.TimeEstimate(not_estimated=tuple(missing)))) if missing else linear
     return estimate
 
@@ -1810,6 +1834,8 @@ def _design_refusal(feature):
         return 'a driven waveform solves a superposition of bases'
     if feature.type == _ELECTROLYTE_FEATURE and feature.params.get('model', 'linear') == 'nonlinear':
         return 'a nonlinear electrolyte makes the solve nonlinear'
+    if feature.type == ELECTRODE_REACTION_FEATURE:
+        return 'the kinetics of an electrode reaction make the solve nonlinear'
     return design_refusal(feature)   # non-voltage drives, terminal matrices
 
 
@@ -1933,6 +1959,8 @@ def _potential_physics_type(kind):
         features += (ELECTROSTATIC_FORCE_FEATURE,)   # force_calculation (forces.py); currents has no D
         features += (BREAKDOWN_FEATURE_TYPE,)   # breakdown_integral (breakdown.py): field lines of E
         features += (pyroelectric_feature(),)   # temperature_change (definition_pyroelectric; element meshes)
+    else:   # Butler-Volmer, Tafel, linear kinetics (definition_electrode_reactions; element meshes)
+        features += (electrode_reaction_feature(),)
     field_infos = tuple(names.renderer_class.field_infos.values())
     state_infos = tuple(info for info in field_infos   # computed on read, not in state()
                         if info.name not in ION_CONCENTRATION_FIELDS and info.name != DESIGN_DENSITY_INFO.name) + (
@@ -1988,7 +2016,7 @@ def _potential_physics_type(kind):
         scalar_outputs=with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind))),
         scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
         scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind] + FILM_SCALARS_HELP[kind] + SHELL_SCALARS_HELP[kind] + (
-            force_scalars_help(None) + BREAKDOWN_SCALARS_HELP if spec.with_ions else ''),
+            force_scalars_help(None) + BREAKDOWN_SCALARS_HELP if spec.with_ions else REACTION_SCALARS_HELP),
     )
 
 
@@ -2005,6 +2033,7 @@ def _selftest_cases():
     from .selftests_contact_layers import CONTACT_LAYER_SELFTEST_CASES
     from .selftests_boundary_currents import BOUNDARY_CURRENT_DC_SELFTEST_CASES
     from .selftests_coordinates import COORDINATE_SELFTEST_CASES
+    from .selftests_electrode_reactions import ELECTRODE_REACTION_SELFTEST_CASES
     from .selftests_electrolyte import ELECTROLYTE_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_field_law import FIELD_LAW_SELFTEST_CASES
@@ -2020,7 +2049,7 @@ def _selftest_cases():
             + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES
             + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES
             + CURRENT_SHELL_SELFTEST_CASES + FIELD_LAW_SELFTEST_CASES + BEM_EXTERIOR_SELFTEST_CASES
-            + BOUNDARY_CURRENT_DC_SELFTEST_CASES)
+            + BOUNDARY_CURRENT_DC_SELFTEST_CASES + ELECTRODE_REACTION_SELFTEST_CASES)
 
 
 def register(registry):
