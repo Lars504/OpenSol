@@ -5,8 +5,8 @@ solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), currents
 (magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_transient_3d_heat_loss,
 magnetic_h_transient_heat_loss / magnetic_h_transient_3d_heat_loss (the E . J loss of the H-formulation types, 2D
 plus the Jiles-Atherton hysteresis loss, averaged over the transfer window), magnetic_heat_core_loss
-(q_core of the core_loss features of magnetic_fields_ac / _ac_3d / _transient / _transient_3d); transforms physics/magnetic/loss_couplings.py; discovered and registered by
-definitions.register."""
+(q_core of the core_loss features of magnetic_fields_ac / _ac_3d / _transient / _transient_3d); transforms
+physics/magnetic/loss_couplings.py; discovered and registered by definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue
 from ..physics.magnetic.loss_couplings import StateLossHeatSource, TransientLossHeatSource
