@@ -33,7 +33,8 @@ Ideal edges: tr = 0 or tf = 0 (PULSE, PWM) is an ideal jump (SPICE instead takes
 jump is left-continuous: the value at the jump time is the level before it, the new level holds for t > jump. So a
 step landing on a breakpoint sees the old level at its end and the next step the new one; a stepper restarts (backward
 Euler) after every breakpoint. Times within rounding (16 eps of the times involved) of a jump or a period boundary
-count as that time, and breakpoints() returns corners within rounding of t0 or of each other once."""
+count as that time. breakpoints() applies that rounding to both ends of its window, so consecutive windows (t0, t1],
+(t1, t2] hold every corner exactly once, also one a rounding error off their common end."""
 import math
 import re
 from dataclasses import dataclass
@@ -259,17 +260,32 @@ class SourceSpec:
             return duty
         return duty + 0.5 * index * np.sin(2.0 * math.pi * modulation / frequency * k + math.radians(phase))
 
+    @property
+    def period(self) -> float:
+        """Repetition period [s] of a PULSE / PWM waveform (of a finished pulse train too); 0 for the others. A corner
+        is followed by the next one within a period, unless the waveform stays flat."""
+        if self.pulse is not None:
+            return self.pulse[6]
+        return 0.0 if self.pwm is None else 1.0 / self.pwm[2]
+
+    def time_tolerance(self, t) -> float:
+        """Rounding [s] within which a corner counts as lying at t: a function of t alone, so that two windows
+        meeting at t agree on which of them holds the corner."""
+        delay = self.pulse[2] if self.pulse is not None else 0.0 if self.pwm is None else self.pwm[4]
+        return _ROUNDING * (2.0 * abs(t) + delay + self.period)
+
     def breakpoints(self, t0, t1) -> np.ndarray:
         """Sorted corner times in (t0, t1] (float64, maybe empty) where the value or its slope jumps: PWL points,
         PULSE / PWM edge starts and ends (one point per ideal edge), the SIN delay; none for a constant source.
-        Corners within rounding of t0 or of each other count once, so a stepper sitting on a corner never gets it
-        again. ValueError for t1 < t0, a non-finite bound or a window over _MAX_PERIODS carrier periods."""
+        Both ends are taken within rounding (time_tolerance): a corner at t0 is left out, one at t1 belongs to the
+        window (its own time is returned, maybe a rounding error past t1), so windows that meet share no corner and
+        lose none; corners within rounding of each other count once. ValueError for t1 < t0, a non-finite bound or
+        a window over _MAX_PERIODS carrier periods."""
         t0, t1 = float(t0), float(t1)
         if not (math.isfinite(t0) and math.isfinite(t1) and t1 >= t0):
             raise ValueError(f'breakpoints need finite t0 <= t1, got ({t0}, {t1})')
         if self.is_constant:
             return np.zeros(0)
-        scale = 0.0
         if self.sin is not None:
             corners = np.array([self.sin[3]])
         elif self.pwl is not None:
@@ -279,7 +295,6 @@ class SourceSpec:
             offsets = np.array([0.0, rise, rise + width, rise + width + fall])
             periods = _period_indices(t0, t1, delay, period, cycles)
             corners = (delay + periods[:, None] * period + offsets).ravel()
-            scale = delay + period
         else:
             _, _, frequency, _, delay, rise, fall, _, _, _ = self.pwm
             period = 1.0 / frequency
@@ -289,11 +304,10 @@ class SourceSpec:
             offsets = np.stack([rise_mid - 0.5 * rise, rise_mid + 0.5 * rise, fall_mid - 0.5 * fall,
                                 fall_mid + 0.5 * fall], axis=1)
             corners = (delay + periods[:, None] * period + offsets).ravel()
-            scale = delay + period
-        tol = _ROUNDING * (abs(t0) + abs(t1) + scale)
-        corners = np.sort(corners[(corners > t0 + tol) & (corners <= t1)])
+        low, high = self.time_tolerance(t0), self.time_tolerance(t1)
+        corners = np.sort(corners[(corners > t0 + low) & (corners <= t1 + high)])
         if corners.size > 1:
-            corners = corners[np.concatenate(([True], np.diff(corners) > tol))]
+            corners = corners[np.concatenate(([True], np.diff(corners) > max(low, high)))]
         return corners
 
 

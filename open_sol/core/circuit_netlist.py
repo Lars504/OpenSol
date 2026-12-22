@@ -10,7 +10,8 @@ meg g t, trailing unit letters ignored) or parameter references (below).
     R<name> n+ n- value
     L<name> n+ n- value [IC=i0]   initial current (from n+ through L to n-) of a transient run; default 0
     C<name> n+ n- value [IC=v0]   initial voltage v(n+) - v(n-) of a transient run; default 0
-    K<name> L<a> L<b> k           mutual inductance M = k sqrt(La Lb), 0 < |k| <= 1 (dots at each inductor's n+)
+    K<name> L<a> L<b> k           mutual inductance M = k sqrt(La Lb), 0 < |k| <= 1 (dots at each inductor's n+); the
+                                  K of three or more coupled inductors must form a passive set (_check_passive)
     V<name> n+ n- [DC v] [AC mag [phase_deg]] [SIN(...) | PWL(...) | PULSE(...) | PWM(...)]   (core.circuit_sources)
     I<name> n+ n- (as V; the current flows from n+ through the source to n-)
     E<name> n+ n- nc+ nc- gain    v(n+) - v(n-) = gain (v(nc+) - v(nc-))
@@ -58,6 +59,8 @@ import math
 import re
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from .circuit_devices import DEVICE_TERMINALS, MODEL_TYPES, make_model
 from .circuit_sources import SourceSpec, parse_source, parse_value
 
@@ -72,6 +75,7 @@ CARDS = ('.param', '.model', '.subckt', '.ends', '.end')
 RESERVED_NAMES = frozenset(('DC', 'AC', 'SIN', 'PWL', 'PULSE', 'PWM', 'IC', 'PARAMS'))
 SWITCH_ON_LEVEL = 0.5      # a time-controlled switch is on while its waveform exceeds this
 MAX_SUBCKT_DEPTH = 32      # subcircuit instances nested deeper raise (a guard; recursion raises on its own)
+_PASSIVE_ROUNDING = 1e-12  # smallest eigenvalue of a coupling matrix taken as 0 (perfect coupling, |k| = 1), x its size
 
 _EQUALS = re.compile(r'\s*=\s*')
 _IDENTIFIER = re.compile(r'[A-Za-z_]\w*')
@@ -509,6 +513,33 @@ class _Flattener:
         name, model = self.model_of(where, full, kind, tokens[-1])
         return Element(full, kind, nodes, model=model, model_name=name)
 
+    def _check_passive(self) -> None:
+        """ValueError unless the coupled inductors store energy >= 0 for every set of currents: the matrix of their
+        coupling factors (1 on the diagonal, k_ij of the K lines, 0 for a pair without one) is positive semidefinite.
+        |k| <= 1 per pair is enough for two inductors only."""
+        rows = {}
+        for coupling in self.couplings:
+            for inductor in coupling.controller:
+                rows.setdefault(inductor.upper(), (len(rows), inductor))
+        if len(rows) < 3:
+            return
+        matrix = np.eye(len(rows))
+        pairs = []
+        for coupling in self.couplings:
+            a, b = (rows[inductor.upper()][0] for inductor in coupling.controller)
+            matrix[a, b] = matrix[b, a] = coupling.value
+            pairs.append((a, b))
+        eigenvalues, vectors = np.linalg.eigh(matrix)
+        if eigenvalues[0] >= -_PASSIVE_ROUNDING * len(rows):
+            return
+        involved = np.abs(vectors[:, 0]) > 1e-6   # the currents of the negative energy
+        lines = [coupling for coupling, (a, b) in zip(self.couplings, pairs) if involved[a] and involved[b]]
+        raise ValueError(f'{self.lines[lines[0].name.upper()]}: {", ".join(line.name for line in lines)} couple the '
+                         f'inductors {", ".join(name for row, name in rows.values() if involved[row])} into a set '
+                         f'that is not passive (smallest eigenvalue {eigenvalues[0]:.4g} of the matrix of coupling '
+                         'factors, < 0): it would release energy and its currents would grow without limit; check the '
+                         'signs (dots) and sizes of k, and give a K line to every pair of a tightly coupled set')
+
     def netlist(self) -> Netlist:
         """The flat Netlist after the cross-reference checks (F / H controllers, K inductors, devices)."""
         label = self.label
@@ -531,6 +562,7 @@ class _Flattener:
             if frozenset((first, second)) in coupled:
                 raise ValueError(f'{where}: {coupling.name} couples a pair of inductors coupled before')
             coupled.add(frozenset((first, second)))
+        self._check_passive()
         devices = [element.device for element in self.elements if element.kind == 'X']
         if len(set(devices)) != len(devices):
             raise ValueError(f'{label}: a feature is named by more than one X element')
@@ -542,8 +574,9 @@ class _Flattener:
 
 def parse_netlist(text, label='netlist') -> Netlist:
     """Flat Netlist of the text (module header grammar); ValueError naming the line on any error (also a K naming no
-    inductor, an F / H naming no branch element, a pair coupled twice, an unknown model or one of another device, a
-    pin-count mismatch, a recursive subcircuit, an unknown card). Every .subckt is checked, instantiated or not."""
+    inductor, an F / H naming no branch element, a pair coupled twice, a non-passive set of couplings, an unknown
+    model or one of another device, a pin-count mismatch, a recursive subcircuit, an unknown card). Every .subckt is
+    checked, instantiated or not."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f'{label}: the netlist is empty')
     lines = _logical_lines(text, label)

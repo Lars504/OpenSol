@@ -871,8 +871,9 @@ ANALYTIC_SELFTEST_CASES = (
                     'X1.mid and the operating point of the hand-written flat netlist (1e-9); .param numbers, chains '
                     'and {name} / bare names inside PULSE / PWM; refusals of unknown / out-of-bounds model '
                     'parameters, an unknown model type, a missing / wrong-device / duplicate model, .model inside a '
-                    '.subckt, an unknown parameter, an undeclared override, a pin-count mismatch and an unknown card. '
-                    'error = number of failed sub-checks, tolerance 0.',
+                    '.subckt, an unknown parameter, an undeclared override, a pin-count mismatch, an unknown card and '
+                    'three coupled inductors with K = 0.9, 0.9, -0.9 (eigenvalue -0.8: not passive; three times 0.9 '
+                    'or 1 is accepted). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_netlist'),
         max_wall_time=10.0),
@@ -964,5 +965,20 @@ ANALYTIC_SELFTEST_CASES = (
                     'bad names. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_field_port'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='mna_step_end_edges',
+        label='Electrical circuits: ideal edges on the step ends of the sub-step loop',
+        description='CPU checks of core.circuit_mna.CircuitSystem.breakpoints and core.sub_steps.SubStepLoop (no model '
+                    'run, ~200 steps): a PWM source, a time-controlled switch and one with 10 us ramps (crossing 0.5 '
+                    'mid-ramp), 2 edges per period at T / 4 and 3 T / 4: 192 windows of T / 12 meeting at accumulated '
+                    'times hold each edge exactly once; fixed BDF2 steps of T / 12 of an R-L (1 mH, 10 ohm fake field '
+                    'port) over 4 periods restart at each of the 8 edges and stay within 1.5 % of the piecewise '
+                    'exponential current, for the switch (1 mohm / 10 ohm) and for the 0 / 1 V source with the step '
+                    'ends on the edges and 1e-10 (relative) past and before them, with at most 4 distinct c0 / dt '
+                    '(operator factorisations). '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_step_end_edges'),
         max_wall_time=10.0),
 )

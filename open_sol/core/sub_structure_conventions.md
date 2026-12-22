@@ -230,7 +230,10 @@ A new accepted sync joins this list.
   the result never depends on the vacuum measure or on what lies inside (held electrodes, magnets, anisotropic
   material whose density carries a body torque), and the moment is the true surface integral r x (T . S). Densities
   (`mesh_force` / `grid_force` + `body_totals`) stay for couplings that need f per item. Built once on the host per
-  body (static selection); each evaluation gathers the surface items' values only (one device-to-host copy). A body
+  body (static selection); each evaluation gathers the surface items' values only (one device-to-host copy).
+  Unmeshed thin gaps (touching parts, the flux single-valued, the tangential intensity free to jump) are handed to
+  both schemes by `set_gaps(mesh faces, constants)` (`StressFaces`, `SurfaceFaces`): each side takes the gap's own
+  stress (`gap_side_fields`), never the element across the gap; per-item reads go through `read_items`. A body
   on a rotational sector cut joins its copies by `sector_totals` (after `unfold_totals`, before `moment_about`).
 
 ## Field lines (`field_lines`, host numpy)
@@ -595,10 +598,12 @@ A new accepted sync joins this list.
   mark_restart. min_step raises only for a proposal shrunk by rejections / Newton failures, not for a landing or
   BDF2-ratio-capped step.
 - `sub_steps.SubStepLoop` is the one sub-step loop of the implicit field solvers (electric_currents_transient, the 2D /
-  3D A and H magnetic transients; `FieldNotConverged`, `landing_dt`, MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES live there):
+  3D A and H magnetic transients; `FieldNotConverged`, MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES live there):
   a solver supplies hooks (`_attempt`, `_discard`, `_accept`, `_sub_step_*`), never a copy of the loop, and a change
   of the attempt order goes into the loop for all of them. `start_controller` builds every adaptive controller on the
-  dt ladder (time_step / 2^k), which the solvers' c0 / dt factor caches rely on.
+  dt ladder (time_step / 2^k), which the solvers' c0 / dt factor caches rely on. A step to t_end with a corner within
+  rounding of it keeps its length to t_end and only evaluates its drives on the corner: never move the step end by a
+  rounding error (every such dt is a new factorisation). `time` of an attempt may so differ from start + dt by rounding.
 
 ## External circuits (`circuit`, `circuit_netlist`, `circuit_mna`, `circuit_transient`)
 - Parser and MNA are separate: `circuit_netlist` (numpy only, imports circuit_sources and circuit_devices) turns text
@@ -702,8 +707,10 @@ A new accepted sync joins this list.
   re-exports them): it imports nothing of the package, so netlist / device / MNA modules import from it, never the
   reverse. SourceSpec checks itself on construction (not only in the parser). Ideal PULSE / PWM edges (tr / tf = 0)
   are left-continuous jumps: a step that lands on a breakpoint must evaluate the source at its end time (old level)
-  and the stepper restart after it; breakpoints() already drops corners within rounding of t0, so call it from the
-  current time, never from a time nudged past a corner.
+  and the stepper restart after it. breakpoints(t0, t1) takes both ends within rounding (`time_tolerance`, a function of
+  the end alone), and `circuit_mna._level_crossings` (timed switches) uses the same rule: windows that meet hold every
+  corner once, so call it from the current time, never from a time nudged past a corner. A new corner source must keep
+  that partition: a corner lost at a window end is a missing restart (BDF2 across a kink), not an error message.
 
 - Engine self-tests: `selftests_circuit` (cases mna_* registered in model.selftests_analytic;
   tolerances listed at its top): a change of device / netlist / source / stepping behaviour updates its checks.

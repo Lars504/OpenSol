@@ -1,16 +1,19 @@
 """Sub-step loop of the implicit transient field solvers with an optional external circuit (core.circuit FieldCircuit):
 SubStepLoop (a mixin: `_run_sub_steps(controller, t_end)` over the solver's hooks), start_controller (the StepController
-of a new run of sub-steps, from the circuit's committed time), landing_dt, FieldNotConverged and the attempt limits.
+of a new run of sub-steps, from the circuit's committed time), FieldNotConverged and the attempt limits.
 One loop for electric_currents_transient, magnetic_fields_transient (2D, 3D) and magnetic_fields_h_transient (2D, 3D);
 the circuit-only reference loop is core.circuit_transient.simulate_transient.
 
 Per attempt: dt = StepController.propose(t_end, breakpoints) (the solver's _sub_step_breakpoints, plus an interpolated
-switching time being retaken to); with a circuit its stage coefficients for (dt, previous) and its stage time; the
+switching time being retaken to); with a circuit its stage coefficients for (dt, previous) at the step's end; the
 solver's _attempt (no committed state changes); a field / circuit Newton failure (FieldNotConverged,
 CircuitNotConverged) retakes shorter (newton_failed); a circuit switching event 'inside' the step retakes it to land on
 the event, one at its 'start' flips the switches first (restart); adaptive steps are judged on _sub_step_error except
 the unjudged ones (_sub_step_unjudged: the first from rest); switches flipped at the commit restart, and with
 RESTART_AFTER_FIRST an unjudged adaptive step too (its history point is a rest state the sources need not hold).
+The callers accumulate their step ends (t + dt), so a corner meant to lie on one may be a rounding error off it: a
+corner within the landing tolerance of t_end, on either side, counts as t_end and restarts. The step keeps its length to
+t_end (dt, and with it c0 / dt and the kept factors, recurs) and only evaluates its drives on the corner (_end_landing).
 Adaptive controllers run on the dt ladder max_step / 2^k (StepController ladder) so the solvers' c0 / dt operator caches
 recur. Host floats only."""
 import numpy as np
@@ -27,14 +30,16 @@ class FieldNotConverged(RuntimeError):
     sub-increments): the sub-step is retaken shorter."""
 
 
-def landing_dt(start, t_new) -> float:
-    """dt with start + dt == t_new in floating point when one exists (a step landing on an ideal source edge must
-    evaluate the drive exactly there, its old level; the circuit's stage time is its committed time + dt)."""
-    dt = t_new - start
-    reached = start + dt
-    if reached != t_new:
-        dt += t_new - reached
-    return dt
+def _end_landing(breakpoints, start, t_end, tolerance) -> tuple:
+    """(evaluation time of a step that ends at t_end, breakpoints) of the sub-steps to t_end: breakpoints within
+    `tolerance` of t_end become t_end itself, and the step evaluates its drives on the first of them when that lies
+    before t_end. Just past an ideal edge t_end would read the new level at the end of a step that belongs to the old
+    one; just before the edge the old level holds at t_end, and the next step's propose passes the corner."""
+    points = np.asarray(breakpoints, dtype=np.float64).ravel()
+    near = (points >= t_end - tolerance) & (points > start + tolerance)
+    if not near.any():
+        return t_end, points
+    return min(t_end, float(points[near].min())), np.append(points[~near], t_end)
 
 
 def controller_at(controller, t) -> bool:
@@ -69,7 +74,8 @@ class SubStepLoop:
     RESTART_AFTER_FIRST = True   # an unjudged adaptive step is followed by a restart
 
     def _sub_step_breakpoints(self, start, t_end):
-        """Times in (start, t_end] the steps land on (restart after each): the circuit's."""
+        """Times in (start, t_end] the steps land on (restart after each): the circuit's. The loop passes a t_end
+        that includes its landing tolerance."""
         return () if self.circuit is None else self.circuit.breakpoints(start, t_end)
 
     def _sub_step_previous(self, controller):
@@ -101,29 +107,32 @@ class SubStepLoop:
         event_times = []
         attempts = retakes = 0
         last_failure = ''
-        while t_end - controller.t > LAND_FRACTION * max(abs(controller.t), controller.min_step):
+        tolerance = LAND_FRACTION * max(abs(controller.t), abs(t_end), controller.min_step)
+        while t_end - controller.t > tolerance:
             start = controller.t
             attempts += 1
             if attempts > MAX_STEP_ATTEMPTS:
                 raise RuntimeError(f'{label}: {MAX_STEP_ATTEMPTS} sub-step attempts at t = {start:.9g} s of the step '
                                    f'to {t_end:.9g} s ({controller.counters()})')
-            upcoming = self._sub_step_breakpoints(start, t_end)
+            end_time, upcoming = _end_landing(self._sub_step_breakpoints(start, t_end + tolerance), start, t_end,
+                                              tolerance)
             if event_times:
-                upcoming = np.concatenate((np.asarray(upcoming, dtype=np.float64).ravel(), event_times))
+                upcoming = np.concatenate((upcoming, event_times))
             try:
                 controller.propose(t_end, upcoming)
             except RuntimeError as exc:
                 hint = f'; last failure: {last_failure}' if last_failure else ''
                 raise RuntimeError(f'{label}: the step to t = {t_end:.9g} s stopped at t = {start:.9g} s: '
                                    f'{exc}{hint}') from None
-            t_new = controller.pending_step[1]
-            dt = landing_dt(start, t_new)
+            dt, t_new = controller.pending_step
+            if t_new == t_end:
+                t_new = end_time
             previous = self._sub_step_previous(controller)
             order = 1 if previous is None else controller.order
             coefficients = None
             if circuit is not None:
-                coefficients = circuit.stage_coefficients(scheme, dt, previous, 0, start=start)
-                t_new = coefficients.time
+                # at t_new, not the committed time + dt: an ideal edge there must read its old level (bitwise)
+                coefficients = circuit.stage_coefficients(scheme, dt, previous, 0, start=start)._replace(time=t_new)
             unjudged = self._sub_step_unjudged()
             token = self._sub_step_begin()
             try:

@@ -161,25 +161,24 @@ class _DeviceEval:
 
 
 def _level_crossings(source, t0, t1, level=SWITCH_ON_LEVEL) -> np.ndarray:
-    """Sorted times in (t0, t1] where a PULSE / PWM waveform crosses `level` (state value > level flips): at an ideal
-    jump the jump time, on a linear edge the interpolated time (exact: the waveform is linear between its corners;
-    the right limit at a corner a is 2 v(mid) - v(b))."""
-    corners = source.breakpoints(t0, t1)
-    points = np.concatenate(([float(t0)], corners))
-    if points[-1] < t1:
-        points = np.append(points, float(t1))
-    if points.size < 2:
+    """Sorted times in (t0, t1] (both ends within rounding, as SourceSpec.breakpoints) where a PULSE / PWM waveform
+    crosses `level` (state value > level flips): at an ideal jump the jump time, on a linear edge the interpolated
+    time (exact: the waveform is linear between its corners; the right limit at a corner a is 2 v(mid) - v(b), b the
+    next corner). The corners are taken two periods beyond both ends, so a crossing depends on the waveform alone:
+    one at t1 itself, an ideal jump included, belongs to this window and never to the next."""
+    margin = 2.0 * source.period
+    a = source.breakpoints(t0 - margin, t1 + margin)
+    if not a.size:
         return np.zeros(0)
-    a, b = points[:-1], points[1:]
-    left = source.value(a)
-    end = source.value(b)
+    b = np.append(a[1:], a[-1] + source.period)   # after the last corner of a pulse train: flat
+    left, end = source.value(a), source.value(b)
     right = 2.0 * source.value(0.5 * (a + b)) - end
     above_left, above_right, above_end = left > level, right > level, end > level
-    jump = (above_left != above_right) & (a > t0)
+    jump = above_left != above_right
     ramp = above_right != above_end
-    denominator = np.where(ramp, end - right, 1.0)
-    inside = a + (level - right) / denominator * (b - a)
-    return np.sort(np.concatenate((a[jump], inside[ramp])))
+    inside = a + (level - right) / np.where(ramp, end - right, 1.0) * (b - a)
+    times = np.sort(np.concatenate((a[jump], inside[ramp])))
+    return times[(times > t0 + source.time_tolerance(t0)) & (times <= t1 + source.time_tolerance(t1))]
 
 
 def _real(values, what, label) -> np.ndarray:
@@ -829,8 +828,9 @@ class CircuitSystem:
             if len(history) < 2:
                 raise RuntimeError(f'{self.label}: a BDF2 step needs a previous committed step (pass dt_previous '
                                    'None after a start / restart)')
-            spacing = history[0].time - history[1].time
-            if abs(spacing - coefficients.dt_previous) > 1e-9 * max(spacing, coefficients.dt_previous):
+            spacing = history[0].time - history[1].time   # (a step evaluated on a corner a rounding off its end)
+            if abs(spacing - coefficients.dt_previous) > 1e-9 * max(spacing, coefficients.dt_previous,
+                                                                    abs(history[0].time)):
                 raise RuntimeError(f'{self.label}: dt_previous {coefficients.dt_previous:.9g} s does not match the '
                                    f'last committed step {spacing:.9g} s')
             h_y = h_y + coefficients.w_previous * history[1].charges
@@ -1027,7 +1027,8 @@ class CircuitSystem:
 
     def breakpoints(self, t0, t1) -> np.ndarray:
         """Sorted times in (t0, t1] a stepper lands on: corners of the V / I source waveforms and level crossings of
-        the time-controlled switches (corners within rounding counted once)."""
+        the time-controlled switches (corners within rounding counted once; one within rounding of t1 belongs to this
+        window, not to the next: SourceSpec.breakpoints)."""
         parts = [self._sources[k].source.breakpoints(t0, t1) for k in self._source_varying]
         parts += [_level_crossings(self._switches[k].source, t0, t1) for k in np.flatnonzero(self._timed)]
         if not parts:
