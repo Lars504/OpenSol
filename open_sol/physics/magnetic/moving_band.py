@@ -25,7 +25,8 @@ drawn sector (E / p_s); torque_of is the whole machine's (all p_s sectors).
 Motion 'prescribed' turns the rotor at a fixed speed; 'dynamic' integrates J d omega/dt = T_em - T_load(t, omega,
 theta) - b omega, d theta/dt = omega by backward Euler inside each field step
 (MagneticTransientFEMPhysics._solve_motion: speed_after per trial angle; J, b and T_load of the whole machine, as the
-torque). Only that rotor-stator part is
+torque); with travel stops or a return spring band_travel.BandTravel integrates the motion instead (impacts located
+inside the step, _solve_motion: travel_after). Only that rotor-stator part is
 recomputed per angle: pattern, blocks and the field basis at the fixed points are bound once. It acts through the
 2 N (+ 1 mean) Fourier amplitudes of each circle, so a linear model solves every angle on one factor and a small dense
 system (CondensedBand). The periodic steady state (periodic_band.PeriodicBand) uses the angle-mean block (mean_matrix),
@@ -242,12 +243,14 @@ class MovingBand:
     coarser circle (arc)), bound to the circle dofs by bind() (after set_sector in a sector model); the operator
     block per angle (cached for the last angle), torque and band fields from nodal A. Dynamic motion: rotor inertia
     [kg m^2] > 0, viscous damping [N m s/rad] >= 0, load(t, omega, theta) -> load torque [N m] (opposing positive
-    rotation when > 0), the angle loop's tolerance [rad] and iteration limit, all of the whole machine. State: theta
+    rotation when > 0), the angle loop's tolerance [rad] and iteration limit, all of the whole machine; travel: None or
+    the keyword arguments of _set_travel (stops and return spring, dynamic motion only). State: theta
     [rad] and speed [rad/s] of the last accepted step, the mechanical bookkeeping [J] (whole machine). The series
-    (times, torques, angles, speeds) and scalars() are in the reported units (N m, deg, rpm)."""
+    (times, torques, angles, speeds; with travel contacts) and scalars() are in the reported units (N m, deg, rpm)."""
 
     linear = False                       # LinearMovingBand: a mover sliding along a strip
     series_names = ('torque', 'angle')   # names of the reported torque and angle (scalars, results, harmonic signals)
+    contact_name = 'contact_torque'      # the reported reaction of a travel stop (scalars, result series)
     motion_name = 'rotor angle'
     edges_name = 'circle'                # what the band's two edges are (messages)
     cut_help = 'both periodic faces must cut the band annulus through the centre'
@@ -255,7 +258,7 @@ class MovingBand:
 
     def __init__(self, name, centre, r_inner, r_outer, speed_rpm=0.0, initial_angle=0.0, harmonics=0,
                  motion='prescribed', inertia=None, damping=0.0, load=None, angle_tolerance=1e-10,
-                 max_iterations=20):
+                 max_iterations=20, travel=None):
         centre = tuple(float(value) for value in centre)
         r_inner, r_outer = float(r_inner), float(r_outer)
         if not (len(centre) == 2 and all(math.isfinite(value) for value in centre)):
@@ -269,6 +272,8 @@ class MovingBand:
         self._ratio = r_outer / r_inner
         self._set_motion(name, 2.0 * math.pi * float(speed_rpm) / 60.0, math.radians(float(initial_angle)), harmonics,
                          motion, inertia, damping, load, angle_tolerance, max_iterations)
+        if travel is not None:
+            self._set_travel(f"moving band '{name}'", math.radians(1.0), float(initial_angle), 'deg', 1.0, **travel)
 
     def _set_motion(self, name, omega, theta0, harmonics, motion, inertia, damping, load, angle_tolerance,
                     max_iterations) -> None:
@@ -295,13 +300,34 @@ class MovingBand:
         self.angle_tolerance = float(angle_tolerance)
         self.max_iterations = int(max_iterations)
         self.motion_iterations = 0   # field solves of the angle loops (work counter)
+        self.travel = None           # band_travel.BandTravel: stops and return spring (_set_travel)
         self._cached_cross = self._cached_matrix = None   # (theta, block) of the last angle
         # sector model (set_sector): copies p_s of the drawn sector, tie sign s, the sector's start angle and width
         # [rad] about the centre (None: the full turn); sector_ends ((start dof, end dof) of the rotor and the stator
         # arc, bind) for the solver's tie check
         self.copies, self.sign, self.sector = 1, 1.0, None
         self.sector_ends = ()
-        self.times, self.torques, self.angles, self.speeds = [], [], [], []
+        self.times, self.torques, self.angles, self.speeds, self.contacts = [], [], [], [], []
+        self.clear()
+
+    def _set_travel(self, label, scale, start, unit, force_scale, lower_stop=None, upper_stop=None, restitution=0.0,
+                    spring_stiffness=0.0, spring_preload=0.0) -> None:
+        """Stops at the angles lower_stop / upper_stop [deg] (a linear band: positions [m]; None: no stop) with the
+        coefficient of restitution (0: no bounce .. 1), and a return spring of torque -(spring_preload [N m] +
+        spring_stiffness [N m/rad] theta) ([N], [N/m]; theta from the meshed position, > 0 pushes towards negative
+        angles), of the whole machine. scale: rad per position unit; force_scale: torque in the band's coordinates per
+        reported one; start: the initial position [unit]."""
+        from .band_travel import BandTravel, travel_problems   # lazy: band_travel imports implicit_speed from here
+        if not self.dynamic:
+            raise ValueError(f"{label}: stops and a return spring act on motion 'dynamic' only")
+        problems = travel_problems(start, lower_stop, upper_stop, restitution, spring_stiffness, spring_preload, unit)
+        if problems:
+            raise ValueError(f'{label}: ' + '; '.join(problems))
+        self.travel = BandTravel(label, self.inertia, self.damping, self.load_torque, self.angle_tolerance,
+                                 -math.inf if lower_stop is None else scale * float(lower_stop),
+                                 math.inf if upper_stop is None else scale * float(upper_stop), restitution,
+                                 force_scale ** 2 * float(spring_stiffness), force_scale * float(spring_preload))
+        self.theta0 = self.travel.clip(self.theta0)   # a start on a stop: bitwise there
         self.clear()
 
     @property
@@ -364,10 +390,23 @@ class MovingBand:
         return implicit_speed(self.inertia, self.damping, self.load_torque, self.speed, self.theta, time, dt, torque,
                               f"moving band '{self.name}'")
 
-    def commit(self, time, dt, theta, speed, torque) -> None:
+    def travel_after(self, time, dt, torque):
+        """band_travel.TravelStep of the step to `time` from the accepted state under the electromagnetic torque [N m]
+        (a band with stops or a return spring; no state changes)."""
+        return self.travel.advance(time, dt, self.theta, self.speed, torque)
+
+    def commit(self, time, dt, theta, speed, torque, travel=None) -> None:
         """Accept a step ending at `time`: state, mechanical bookkeeping (dynamic: friction b omega^2 dt and load
-        T_load omega dt, right-point as the backward-Euler step) and the series."""
-        if self.dynamic:
+        T_load omega dt, right-point as the backward-Euler step; travel: the accepted TravelStep, its own end state and
+        sums) and the series."""
+        if travel is not None:
+            theta, speed = travel.theta, travel.speed   # theta: the field's within the tolerance, on a stop exact
+            self.friction_energy += travel.friction
+            self.load_energy += travel.load
+            self.impact_loss += travel.impact_loss
+            self.impacts += travel.impacts
+            self.contact_torque = travel.contact
+        elif self.dynamic:
             self.friction_energy += self.damping * speed * speed * dt
             self.load_energy += self.load_torque(time, speed, theta) * speed * dt
         self.theta, self.speed = float(theta), float(speed)
@@ -378,10 +417,22 @@ class MovingBand:
         """(1/2) J omega^2 [J] (0 for prescribed motion: no inertia)."""
         return 0.0 if not self.dynamic else 0.5 * self.inertia * self.speed ** 2
 
+    @property
+    def motion_dissipation(self) -> float:
+        """Rest [J] of the mechanical balance of a band with stops or a spring: mechanical_work - (kinetic - initial
+        kinetic) - (spring - initial spring) - friction - load - impact_loss. The field books its work at the flux of
+        the step start, the motion uses the torque of the step end: their difference, first order in the time step,
+        and the integration error of the motion (band_travel)."""
+        spring = self.travel.spring_energy
+        return (self.mechanical_work - self.kinetic_energy + 0.5 * self.inertia * self.omega ** 2
+                - spring(self.theta) + spring(self.theta0) - self.friction_energy - self.load_energy
+                - self.impact_loss)
+
     def state(self) -> dict:
         return {'torque': self.torque, 'theta': self.theta, 'speed': self.speed,
                 'mechanical_work': self.mechanical_work, 'friction_energy': self.friction_energy,
-                'load_energy': self.load_energy}
+                'load_energy': self.load_energy, 'impact_loss': self.impact_loss, 'impacts': self.impacts,
+                'contact_torque': self.contact_torque}
 
     def restore(self, state) -> None:
         for key, value in state.items():
@@ -396,16 +447,25 @@ class MovingBand:
         """Torque on the rotor [N m] of the last accepted step, whole machine."""
         return self.torque
 
+    @property
+    def reported_contact(self) -> float:
+        """Torque [N m] of a travel stop on the rotor at the end of the last accepted step (0 off the stops)."""
+        return self.contact_torque
+
     def scalars(self) -> dict:
         """{quantity: value} of the last accepted step, whole machine: torque [N m], angle [deg], speed [rpm],
         mechanical_work [J], mechanical_power [W] (torque x speed), dynamic also kinetic_energy, friction_energy,
-        load_energy [J]."""
+        load_energy [J], with travel spring_energy, impact_loss, motion_dissipation [J], impacts and contact_name."""
         torque_name, angle_name = self.series_names
         values = {torque_name: self.reported_torque, angle_name: self.angles[-1], 'speed': self.speeds[-1],
                   'mechanical_work': self.mechanical_work, 'mechanical_power': self.torque * self.speed}
         if self.dynamic:
             values.update(kinetic_energy=self.kinetic_energy, friction_energy=self.friction_energy,
                           load_energy=self.load_energy)
+        if self.travel is not None:
+            values.update({'spring_energy': self.travel.spring_energy(self.theta), 'impact_loss': self.impact_loss,
+                           'motion_dissipation': self.motion_dissipation, 'impacts': float(self.impacts),
+                           self.contact_name: self.reported_contact})
         return values
 
     def to_lab(self, force, moment) -> tuple:
@@ -706,6 +766,8 @@ class MovingBand:
         self.angles.append(math.degrees(theta))
         self.torques.append(float(torque))
         self.speeds.append(self.speed * 60.0 / (2.0 * math.pi))
+        if self.travel is not None:
+            self.contacts.append(self.reported_contact)
 
     def clear(self) -> None:
         """Back to rest at t = 0: the initial angle and speed, zero bookkeeping, empty series."""
@@ -715,10 +777,12 @@ class MovingBand:
         # of the whole machine (the solver adds whole_copies x the drawn window's)
         self.friction_energy = 0.0
         self.load_energy = 0.0
+        self.impact_loss, self.impacts, self.contact_torque = 0.0, 0, 0.0   # of the travel stops
         self.times.clear()
         self.torques.clear()
         self.angles.clear()
         self.speeds.clear()
+        self.contacts.clear()
 
 
 class LinearMovingBand(MovingBand):
@@ -728,12 +792,14 @@ class LinearMovingBand(MovingBand):
     mover and stator, `cells` drawn periods in the whole machine. The mover slides by X = initial_position [m] + speed
     [m/s] t, or (motion 'dynamic') m dv/dt = F_em - load(t, v, x) - damping v from that position and speed: mass [kg]
     > 0, damping [N s/m] >= 0, load [N] (> 0 opposes motion along +direction), position_tolerance [m] and iteration
-    limit of the position loop, all of the whole machine. Everything inherited works in the phase theta = k X: r_inner
-    = 0 and r_outer = height bound the first coordinate of polar() (the distance from the mover's edge), theta, speed
-    and torque are k X, k v and F / k. The series and scalars() report N, m and m/s."""
+    limit of the position loop, all of the whole machine; travel: _set_travel's stops [m], spring [N/m], preload [N].
+    Everything inherited works in the phase theta = k X: r_inner = 0 and r_outer = height bound the first coordinate of
+    polar() (the distance from the mover's edge), theta, speed and torque are k X, k v and F / k. The series and
+    scalars() report N, m and m/s."""
 
     linear = True
     series_names = ('force', 'position')
+    contact_name = 'contact_force'
     motion_name = 'mover position'
     edges_name = 'line'
     cut_help = 'both lines of the strip must be mesh lines from one side face to the other'
@@ -741,7 +807,7 @@ class LinearMovingBand(MovingBand):
 
     def __init__(self, name, direction, lower, height, mover_side, start, length, sign=1.0, cells=1, speed=0.0,
                  initial_position=0.0, harmonics=0, motion='prescribed', mass=None, damping=0.0, load=None,
-                 position_tolerance=1e-12, max_iterations=20):
+                 position_tolerance=1e-12, max_iterations=20, travel=None):
         label = f"linear moving band '{name}'"
         lower, height, start, length = float(lower), float(height), float(start), float(length)
         if direction not in DIRECTIONS or mover_side not in MOVER_SIDES:
@@ -777,6 +843,8 @@ class LinearMovingBand(MovingBand):
                          None if mass is None else float(mass) / k ** 2, float(damping) / k ** 2, None,
                          k * float(position_tolerance), max_iterations)
         self.copies, self.sign, self.sector = copies, float(sign), (0.0, 2.0 * math.pi / copies)
+        if travel is not None:
+            self._set_travel(label, k, float(initial_position), 'm', 1.0 / k, **travel)
 
     @property
     def whole_copies(self) -> int:
@@ -798,6 +866,11 @@ class LinearMovingBand(MovingBand):
     def reported_torque(self) -> float:
         """Force on the mover along +direction [N] of the last accepted step, whole machine."""
         return self.wavenumber * self.torque
+
+    @property
+    def reported_contact(self) -> float:
+        """Force [N] of a travel stop on the mover along +direction at the end of the last accepted step."""
+        return self.wavenumber * self.contact_torque
 
     def load_torque(self, time, omega, theta) -> float:
         """load(t, v, x) / k [N m] at the phase speed omega and phase theta; a non-finite load raises."""
@@ -855,6 +928,8 @@ class LinearMovingBand(MovingBand):
         self.angles.append(float(theta) / self.wavenumber)
         self.torques.append(self.wavenumber * float(torque))
         self.speeds.append(self.speed / self.wavenumber)
+        if self.travel is not None:
+            self.contacts.append(self.reported_contact)
 
 
 class CylindricalMovingBand(LinearMovingBand):

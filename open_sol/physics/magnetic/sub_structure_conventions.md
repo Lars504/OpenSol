@@ -837,12 +837,21 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   energy stays the square (u2 - u1)^2 every shared path assumes (a constant A is no null vector here, A = d / r is), so
   read u only through the band. `to_lab` returns its arguments: ring totals sit in the 3D z slot, not in the 2D y one.
   No pin is ever needed (the axis is held). Only a gap of constant radii over the whole period: a plunger face closing
-  on an end stop is outside this element.
+  on a fixed one along the axis is outside this element (both would lie on the mover's side).
 - Dynamic band (motion 'dynamic'): backward Euler J (w - w_n) / dt = T_em - T_load(t, w, theta) - b w, theta =
   theta_n + dt w, coupled by `_solve_motion`: a secant on r(theta) = theta_n + dt w(T_em(theta)) - theta, each iterate
   the torque of the field at that angle, first a fixed-point step from theta_n + dt w_n. Do not replace it by the plain fixed point: it
   diverges once dt^2 k / J > 1 or dt c / J > 1. The accepted speed is (theta_n+1 - theta_n) / dt; non-convergence
   raises. `MovingBand.speed_after` solves the scalar speed equation. The band state is in solution_state.
+- End stops and return spring of a dynamic band (`band_travel.py`; `band.travel` a stateless `BandTravel` or None;
+  Params / texts of both bands in `definition_band_travel.py`): then `_solve_motion` takes theta(T_em) from
+  `travel_after` (SDIRK2 flights between impacts inside the step) in place of `speed_after`, and its secant is kept in
+  a `PositionBracket`; without them the path is untouched. The accepted `TravelStep` travels in `_Step.travel` to
+  `band.commit`, the only place that changes state (its speed is NOT (theta_n+1 - theta_n) / dt; theta on a stop is the
+  stop's value bitwise: contact is derived from (theta, speed), there is no contact flag). Everything BandTravel holds
+  is in the band's coordinates (phase, F / k). theta(T_em) must stay continuous within angle_tolerance: that sets the
+  rest rule of small rebounds. `has_travel` (raw spec values) decides alike for the solver keywords and the scalar
+  names. The 3D rotors (RigidRotor) have neither.
 - Energy bookkeeping (`_finish_step`, scalars input_energy / magnetic_energy / hysteresis_energy / eddy_energy /
   numerical_dissipation / energy_balance_error, band _mechanical_work): exact up to the solve residual for either
   scheme, because dA . R(A_n+1) = 0 on the free rows. Input = coil, applied-face, conductor (dt v I) and held external
@@ -2188,7 +2197,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   orientations of the gap field and both k are pinned. `magnetic_transient_cylindrical_band` (no run): the gap element
   alone on two rows of nodes (matrix, energy and field against each other, both mover sides and periodicities, A = r for
   the mean term's scale: the first two share its rows and cannot see it), then the same coil sections as rings by the
-  scripted model with `axisymmetric=True` against their Fourier-Bessel series.
+  scripted model with `axisymmetric=True` against their Fourier-Bessel series. `magnetic_transient_band_travel` (no
+  run): `BandTravel` alone under given forces (`travel_after` + `commit`, no bind), then three field steps on a stop.
 - `selftests_mirror3d.py` (registered by definition_ac3d and definition_transient3d) compares half against full
   models of the 3D A types: tolerance 2e-3, because builtin Kuhn-cube tetrahedra are not mirror-symmetric (the half
   mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and

@@ -10,7 +10,8 @@ waveform of a synchronous coil current), and with a three-phase belt winding the
 currents, dq against Maxwell torque, ripple, efficiency, k_e / k_t). The linear band: two coil sides on either side of
 a straight gap against the Fourier series of their field and force, prescribed and dynamic; the same two sections as
 rings about the axis on either side of a cylindrical gap against their Fourier-Bessel series, and that gap's block,
-energy and field against each other. Specs built fresh; registered by definition_transient."""
+energy and field against each other. End stops and return spring: the motion alone under given forces in closed
+form, and the linear band driven onto a stop and off it. Specs built fresh; registered by definition_transient."""
 import math
 
 import numpy as np
@@ -909,6 +910,175 @@ def _check_cylindrical_band(_):
     return checks.result(positions=positions.tolist(), forces=forces.tolist())
 
 
+# ---- magnetic_transient_band_travel: end stops and return spring of a linear mover, the force given per step (no
+# field) but in the last part. Rebounds: pressed by F from rest over d, impact after t1 = sqrt(2 m d / F), the n-th
+# rebound rises e^2n d and lasts 2 e^n t1, rest after t1 (1 + e) / (1 - e). Spring: x = x_e + (x_0 - x_e) cos(w_s t),
+# x_e = (F - P) / k.
+_TR_MASS, _TR_TRAVEL = 0.02, 1e-3             # kg, m
+_TR_PRESS, _TR_RESTITUTION = 4.0, 0.6         # N: rest after 4 t1
+_TR_IMPACTS = 21                              # 0.36^21 d is the first rebound below the 1e-12 m tolerance
+_TR_STIFFNESS, _TR_PRELOAD = 4e3, 2.0         # N/m, N: w_s = 447 rad/s, 6 N on the upper stop
+_TR_PULL, _TR_RAMP = 10.0, 4500.0             # N, N/s: the pull ends _TR_HOLD steps after the start
+_TR_STEP, _TR_HOLD, _TR_STEPS = 2e-4, 20, 70  # s
+_TR_TURN, _TR_TURNS = 0.7, 27                 # rad of the free oscillation per step, steps (3 periods)
+_TR_EXACT_TOLERANCE = 1e-8        # constant forces: parabolas to round-off and 1e-14 m per impact
+_TR_SPRING_TOLERANCE = 2e-3       # of the travel: period error 0.04 (w_s dt)^2 = 3.2e-4 over 1 rad
+_TR_OSCILLATION_TOLERANCE = 1e-2  # of the amplitude: 4.0e-4 of 18.9 rad
+_TR_DAMPING_TOLERANCE = 2e-2      # of the method's own energy loss
+_TR_ENERGY_TOLERANCE = 1e-4       # of the impact loss: 4.7e-7 per step of the oscillator's energy
+_TR_BIAS, _TR_RELEASE = 20.0, 24.0   # N: the run with a field, pressed on its stop, then pulled off (field ~0.4 N)
+
+
+def _travel_band(start=0.0, speed=0.0, **travel):
+    from .moving_band import LinearMovingBand
+    return LinearMovingBand('band', 'x', 0.0, 1e-3, 'below', 0.0, 0.05, speed=speed, initial_position=start,
+                            motion='dynamic', mass=_TR_MASS, travel=travel)
+
+
+def _fly(band, force, time_step, steps, first=0) -> None:
+    """`steps` accepted steps under force(t) [N] (rotor: [N m]) of the step end, its work booked as T dx."""
+    for step in range(first, first + steps):
+        time = (step + 1) * time_step
+        torque = force(time) / (band.wavenumber if band.linear else 1.0)
+        motion = band.travel_after(time, time_step, torque)
+        band.mechanical_work += torque * (motion.theta - band.theta)
+        band.commit(time, time_step, motion.theta, motion.speed, torque, motion)
+
+
+def _rebound_position(time) -> float:
+    acceleration = _TR_PRESS / _TR_MASS
+    half = math.sqrt(2.0 * _TR_TRAVEL / acceleration)   # t1, then half of each rebound
+    if time <= half:
+        return 0.5 * acceleration * time ** 2
+    time -= half
+    for _ in range(2 * _TR_IMPACTS):
+        half *= _TR_RESTITUTION
+        if time <= 2.0 * half:
+            return _TR_TRAVEL - 0.5 * acceleration * time * (2.0 * half - time)
+        time -= 2.0 * half
+    return _TR_TRAVEL
+
+
+def _check_travel_mechanics(checks) -> None:
+    """The parts without a field."""
+    from .moving_band import MovingBand
+    band = _travel_band(upper_stop=_TR_TRAVEL, restitution=_TR_RESTITUTION)
+    first = math.sqrt(2.0 * _TR_TRAVEL * _TR_MASS / _TR_PRESS)
+    _fly(band, lambda time: _TR_PRESS, 0.23 * first, 20)
+    exact = np.array([_rebound_position(time) for time in band.times])
+    work = _TR_PRESS * _TR_TRAVEL
+    checks.add_error('rebound_positions', float(np.abs(np.array(band.angles) - exact).max()) / _TR_TRAVEL,
+                     _TR_EXACT_TOLERANCE)
+    checks.add('rebound_no_overshoot', max(band.angles) <= _TR_TRAVEL * (1.0 + 1e-14), max(band.angles))
+    checks.add('rebound_impacts', band.impacts == _TR_IMPACTS, band.impacts)
+    checks.add_relative('rebound_loss', band.impact_loss, work, _TR_EXACT_TOLERANCE)
+    checks.add_error('rebound_energy', abs(band.motion_dissipation) / work, _TR_EXACT_TOLERANCE)
+    checks.add_relative('rebound_contact', band.contacts[-1], -_TR_PRESS, _TR_EXACT_TOLERANCE)
+
+    band = _travel_band(speed=5.0, lower_stop=-_TR_TRAVEL, upper_stop=_TR_TRAVEL, restitution=1.0)
+    _fly(band, lambda time: 0.0, 7.3e-4, 40)   # nearly two impacts per step
+    phase = np.mod(5.0 * np.array(band.times) + _TR_TRAVEL, 4.0 * _TR_TRAVEL)
+    exact = _TR_TRAVEL - np.abs(phase - 2.0 * _TR_TRAVEL)
+    checks.add_error('elastic_positions', float(np.abs(np.array(band.angles) - exact).max()) / _TR_TRAVEL,
+                     _TR_EXACT_TOLERANCE)
+    checks.add_relative('elastic_kinetic_energy', band.kinetic_energy, 0.5 * _TR_MASS * 25.0, _TR_EXACT_TOLERANCE)
+
+    rate = math.sqrt(_TR_STIFFNESS / _TR_MASS)
+    spring = {'spring_stiffness': _TR_STIFFNESS, 'spring_preload': _TR_PRELOAD}
+    band = _travel_band(lower_stop=0.0, upper_stop=_TR_TRAVEL, **spring)
+
+    def pull(time):
+        return min(_TR_PULL, max(0.0, _TR_PULL - _TR_RAMP * (time - _TR_HOLD * _TR_STEP)))
+    _fly(band, pull, _TR_STEP, _TR_HOLD)
+    centre = (_TR_PULL - _TR_PRELOAD) / _TR_STIFFNESS
+    exact = np.array([_TR_TRAVEL if rate * time > math.acos(1.0 - _TR_TRAVEL / centre)
+                      else centre * (1.0 - math.cos(rate * time)) for time in band.times])
+    checks.add_error('pull_in_positions', float(np.abs(np.array(band.angles) - exact).max()) / _TR_TRAVEL,
+                     _TR_SPRING_TOLERANCE)
+    stored = _TR_PRELOAD * _TR_TRAVEL + 0.5 * _TR_STIFFNESS * _TR_TRAVEL ** 2
+    loss = _TR_PULL * _TR_TRAVEL - stored
+    checks.add_relative('pull_in_loss', band.impact_loss, loss, _TR_ENERGY_TOLERANCE)
+    checks.add_relative('pull_in_spring_energy', band.scalars()['spring_energy'], stored, _TR_EXACT_TOLERANCE)
+    saved = band.state()
+    _fly(band, pull, _TR_STEP, _TR_STEPS - _TR_HOLD, _TR_HOLD)
+    contacts, positions = np.array(band.contacts), np.array(band.angles)
+    release = stored / _TR_TRAVEL + 0.5 * _TR_STIFFNESS * _TR_TRAVEL   # P + k d: 6 N
+    held = np.array([pull(time) for time in band.times[_TR_HOLD:_TR_HOLD + 4]])   # the pull passes 6 N in the fifth
+    checks.add_error('holding_force', float(np.abs(contacts[_TR_HOLD:_TR_HOLD + 4] + held - release).max()) / release,
+                     _TR_EXACT_TOLERANCE)
+    checks.add('release_step', bool(contacts[_TR_HOLD + 4] == 0.0 and positions[_TR_HOLD + 4] < positions[_TR_HOLD]),
+               positions[_TR_HOLD + 4])
+    checks.add('returned', bool(positions[-1] == 0.0 and band.impacts == 2), positions[-1])
+    checks.add_relative('return_contact', contacts[-1], _TR_PRELOAD, _TR_EXACT_TOLERANCE)
+    checks.add_error('return_energy', abs(band.motion_dissipation) / band.impact_loss, _TR_ENERGY_TOLERANCE)
+    end = band.state()
+    band.restore(saved)
+    _fly(band, pull, _TR_STEP, _TR_STEPS - _TR_HOLD, _TR_HOLD)
+    checks.add('restored', band.state() == end)
+
+    band = _travel_band(start=_TR_TRAVEL, **spring)
+    _fly(band, lambda time: 0.0, _TR_TURN / rate, _TR_TURNS)
+    amplitude = _TR_TRAVEL + _TR_PRELOAD / _TR_STIFFNESS
+    exact = amplitude * np.cos(rate * np.array(band.times)) - _TR_PRELOAD / _TR_STIFFNESS
+    checks.add_error('oscillation', float(np.abs(np.array(band.angles) - exact).max()) / amplitude,
+                     _TR_OSCILLATION_TOLERANCE)
+    flights = _TR_TURN * _TR_TURNS / 0.1   # band_travel._SPRING_PHASE rad each
+    expected = flights * (1.0 - math.sqrt(0.5)) ** 4 * 0.1 ** 4 * 0.5 * _TR_STIFFNESS * amplitude ** 2
+    checks.add_relative('oscillation_loss', band.motion_dissipation, expected, _TR_DAMPING_TOLERANCE)
+
+    rotor = MovingBand('rotor', (0.0, 0.0), 0.01, 0.011, motion='dynamic', inertia=1e-5, travel={'upper_stop': 10.0})
+    _fly(rotor, lambda time: 0.2, 1e-3, 10)
+    values = rotor.scalars()
+    checks.add_relative('rotor_angle', values['angle'], 10.0, _TR_EXACT_TOLERANCE)
+    checks.add_relative('rotor_contact', values['contact_torque'], -0.2, _TR_EXACT_TOLERANCE)
+
+    for name, travel in (('order', {'lower_stop': 1e-3, 'upper_stop': 0.0}), ('start', {'lower_stop': 1e-4}),
+                         ('restitution', {'upper_stop': 1e-3, 'restitution': 1.2})):
+        checks.add_raises(f'refused_{name}', lambda travel=travel: _travel_band(**travel))
+    checks.add_raises('refused_prescribed', lambda: MovingBand('rotor', (0.0, 0.0), 0.01, 0.011,
+                                                               travel={'upper_stop': 10.0}))
+
+
+def _check_band_travel(_):
+    """No run. The mechanics alone (_check_travel_mechanics), the model layer's validation and scalar names, then the
+    coil pair of the linear band with a field: a preload drives the mover onto its stop in the first step, a load pulls
+    it off in the third."""
+    from .definition_band_travel import travel_issues, travel_scalar_names
+    checks = SubChecks()
+    _check_travel_mechanics(checks)
+
+    params = {'motion': 'dynamic', 'initial_position': 0.0, 'lower_stop': 1e-3, 'upper_stop': 2e-3, 'restitution': 0.0,
+              'spring_stiffness': 0.0, 'spring_preload': 0.0}
+    feature = FeatureSpec('band', 'linear_moving_band', [], params)
+    checks.add('validation_start_outside', [issue.level for issue in travel_issues('', feature, params, True)]
+               == ['error'])
+    checks.add('validation_sound', not travel_issues('', feature, {**params, 'initial_position': 1e-3}, True))
+
+    stop = _LB_START + 0.4e-3
+    physics = _linear_band_physics(
+        'x', 'below', False, cells=_LB_CELLS, speed=_LB_DYNAMIC_SPEED, motion='dynamic', mass=_LB_MASS,
+        load=lambda time, v, x: _TR_RELEASE if time > 2.1 * _LB_STEP else 0.0,
+        travel={'upper_stop': stop, 'spring_preload': -_TR_BIAS})
+    band = physics.band
+    for step in range(3):
+        physics.step(step * _LB_STEP, _LB_STEP)
+        if step == 1:
+            checks.add('field_solves_on_stop', band.motion_iterations == 2, band.motion_iterations)
+    forces, positions, contacts = (np.array(series) for series in (band.torques, band.angles, band.contacts))
+    checks.add_error('field_stop_position', float(np.abs(positions[:2] - stop).max()), 1e-15)
+    checks.add_error('field_contact', float(np.abs(contacts[:2] + forces[:2] + _TR_BIAS).max()) / _TR_BIAS,
+                     _TR_EXACT_TOLERANCE)
+    checks.add_relative('field_impact_loss', band.impact_loss, 0.5 * _LB_MASS * _LB_DYNAMIC_SPEED ** 2
+                        + (forces[0] + _TR_BIAS) * (stop - _LB_START), _TR_EXACT_TOLERANCE)
+    released = 0.5 * (forces[2] + _TR_BIAS - _TR_RELEASE) / _LB_MASS * _LB_STEP ** 2
+    checks.add_error('field_released', abs(positions[2] - stop - released) / abs(released), _TR_EXACT_TOLERANCE)
+    values = physics.scalars()
+    checks.add('scalar_names', all(f'band_{name}' in values for name in travel_scalar_names(feature, True)))
+    checks.add_error('field_energy_balance', abs(values['energy_balance_error'])
+                     / max(abs(values['input_energy']), abs(values['magnetic_energy'])), _ENERGY_TOLERANCE)
+    return checks.result(positions=positions.tolist(), forces=forces.tolist(), contacts=contacts.tolist())
+
+
 # ---- magnetic_transient_core_loss ----
 _CL_SIZE = (4e-3, 4e-3)            # m: H_x applied on y_lo / y_hi, perfect magnetic conductor on x_lo / x_hi
 _CL_MU = 1000.0                    # mu_dc of the sample (no sigma: each step static)
@@ -1059,6 +1229,19 @@ TRANSIENT_MOTION_SELFTEST_CASES = (
                      f'force against -dE_band / dz at frozen flux ({_LB_SLOPE_TOLERANCE:g}), m dv/dt = F - F_load - b '
                      f'v per step ({_LB_MOTION_TOLERANCE:g}), the energy balance; a direction x raises.'),
         specs=lambda: {}, check=_check_cylindrical_band),
+    SelfTestCase(
+        name='magnetic_transient_band_travel',
+        label='Magnetic fields transient: end stops and return spring of a moving band',
+        description=(f'No run, CPU. The motion alone (no field, force given; {_TR_MASS:g} kg, {_TR_TRAVEL * 1e3:g} mm '
+                     f'travel) in closed form: pressed on a stop with restitution {_TR_RESTITUTION:g} the parabolas of '
+                     f'{_TR_IMPACTS} rebounds, their loss F d and rest; an elastic mover between two stops (triangle '
+                     f'wave) ({_TR_EXACT_TOLERANCE:g}); pull-in against a spring ({_TR_SPRING_TOLERANCE:g} of the '
+                     f'travel), holding force, release step, return and energy balance ({_TR_ENERGY_TOLERANCE:g}), '
+                     f'restored state; the free oscillation ({_TR_OSCILLATION_TOLERANCE:g}) and its algorithmic '
+                     f'damping ({_TR_DAMPING_TOLERANCE:g}); a rotor on an angular stop; refusals. With a field: the '
+                     'coil pair of magnetic_transient_linear_band pressed onto a stop (one field solve per step), '
+                     'its reaction and impact loss, pulled off by a load, the energy balance.'),
+        specs=lambda: {}, check=_check_band_travel),
     SelfTestCase(
         name='magnetic_transient_core_loss',
         label='Magnetic fields transient: core loss of a sample in a sine field',

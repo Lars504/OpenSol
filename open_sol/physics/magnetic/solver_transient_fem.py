@@ -117,6 +117,7 @@ from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, RECYCLE_RTOL, SparseDirectSolver
+from .band_travel import PositionBracket
 from .circuit import RecycledFactor, newton_reuse_tolerance, stranded_resistance
 from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
 from .displacement import (absolute_permittivity, acceleration, displacement_load, electric_energy,
@@ -190,7 +191,7 @@ def _rest_energies() -> dict:
 # _discard), the impedance branch histories of the surface terms (TransientSurfaces.step_load; None without) and the
 # rate history w_n R_n + w_previous R_n-1 of the displacement current (displacement.rate_history; None without)
 _Step = namedtuple('_Step', 'time dt start history scale values border evaluation theta speed load currents surface '
-                   'rates')
+                   'rates travel', defaults=(None,))   # travel: the band's TravelStep (stops or a return spring)
 _CachedOperator = namedtuple('_CachedOperator', 'fem_operator matrix_free factor revision')   # a kept c0 / dt operator
 
 
@@ -849,11 +850,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         _voltage / _flux_linkage (the unfolded terminal values), per solid conductor <conductor>_current / _voltage
         (terminal), a moving band's <band>_torque [N m], _angle [deg], _speed [rpm], _mechanical_work [J],
         _mechanical_power [W] (torque x speed of the latest step) (dynamic
-        also _kinetic_energy, _friction_energy, _load_energy [J]), a linear band's _force [N], _position [m] and
-        _speed [m/s] in place of the first three; with moving conductors mechanical_power [W] (int v .
-        (J x B) dV over them at the latest step: the field's work rate on them, a term of the balance through its time
-        sum mechanical_energy [J]) and per region motion2d.region_scalars (_power, _loss, force / torque, _axis_torque,
-        _work); per core_loss <feature>_loss [W], a
+        also _kinetic_energy, _friction_energy, _load_energy [J], with stops or a return spring _spring_energy,
+        _impact_loss, _motion_dissipation [J], _impacts and _contact_torque [N m] / _contact_force [N]), a linear
+        band's _force [N], _position [m] and _speed [m/s] in place of the first three; with moving conductors
+        mechanical_power [W] (int v . (J x B) dV over them at the latest step: the field's work rate on them, a term
+        of the balance through its time sum mechanical_energy [J]) and per region motion2d.region_scalars (_power,
+        _loss, force / torque, _axis_torque, _work); per core_loss <feature>_loss [W], a
         harmonic_analysis's <feature>_steady / _steady_time / _change, per thin layer / impedance boundary
         <feature>_loss [W] of the latest step and with them surface_loss_energy [J] (their cumulative loss, a term of
         the balance), with displacement_current electric_energy [J] (the stored (1/2) int eps |dA/dt|^2 dV, a term of
@@ -1434,12 +1436,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         """The rotating machine's air gap: window elements whose centroid lies between r_inner and r_outer about
         centre (an air annulus whose two circles are mesh lines: draw circle objects of those radii) leave the FEM and
         couple rotor (inside) and stator (outside) analytically; the rotor turns at speed_rpm from initial_angle
-        [deg], or (motion='dynamic', inertia, damping, load, angle_tolerance, max_iterations: MovingBand) by its
-        equation of motion from that speed and angle. One band per physics (several bands: refused), before the first
-        step; planar only, never beside a model mirror plane. After a rotational periodic condition the band is one
-        sector of it (centre = the rotation centre, the annulus cut by the two periodic faces only; harmonics per
-        sector; torque, inertia, damping and load of the whole machine); a translation condition is refused
-        (add_linear_moving_band)."""
+        [deg], or (motion='dynamic', inertia, damping, load, angle_tolerance, max_iterations, travel: MovingBand) by its
+        equation of motion from that speed and angle (travel: end stops and a return spring). One band per physics
+        (several bands: refused), before the first step; planar only, never beside a model mirror plane. After a
+        rotational periodic condition the band is one sector of it (centre = the rotation centre, the annulus cut by the
+        two periodic faces only; harmonics per sector; torque, inertia, damping and load of the whole machine); a
+        translation condition is refused (add_linear_moving_band)."""
         self._check_new_band()
         if self.axisymmetric:
             raise ValueError(f"{self._label()}: moving band '{name}' needs planar geometry (a rotor turning about z "
@@ -1460,12 +1462,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         motion `direction` ('x' / 'y'), air whose two edges are mesh lines over the whole window, leaves the FEM and
         couples the mover (mover_side 'below': at the lower coordinates, 'above') and the stator analytically. The mover
         slides at `speed` [m/s] from initial_position [m] off its meshed place, or (motion='dynamic', mass, damping,
-        load, position_tolerance, max_iterations: moving_band.LinearMovingBand) by its equation of motion. Needs the
-        translation of one periodic / antiperiodic condition along the direction, added before (its cells: the copies
-        that force, mass, damping, load and work count); one band per physics, before the first step, never beside a
-        model mirror plane nor in the periodic steady state. Axisymmetric: the cylindrical gap lower < r < lower +
-        height, direction 'y' (the axis) only, mover_side 'below' = inside, totals of whole rings
-        (moving_band.CylindricalMovingBand)."""
+        load, position_tolerance, max_iterations, travel (end stops, return spring): moving_band.LinearMovingBand) by
+        its equation of motion. Needs the translation of one periodic / antiperiodic condition along
+        the direction, added before (its cells: the copies that force, mass, damping, load and work count); one band per
+        physics, before the first step, never beside a model mirror plane nor in the periodic steady state.
+        Axisymmetric: the cylindrical gap lower < r < lower + height, direction 'y' (the axis) only, mover_side 'below'
+        = inside, totals of whole rings (moving_band.CylindricalMovingBand)."""
         label = f"{self._label()}: linear moving band '{name}'"
         self._check_new_band()
         if self.axisymmetric and direction != 'y':
@@ -3203,9 +3205,10 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             self._trial_lift = self.external.factor(time) * self._lift_unit
         try:
             if band is not None and band.dynamic:
-                values, border, evaluation, theta = self._solve_motion(time, dt, scale, history, load, guess)
-                speed = (theta - band.theta) / dt
+                values, border, evaluation, theta, travel = self._solve_motion(time, dt, scale, history, load, guess)
+                speed = (theta - band.theta) / dt if travel is None else travel.speed
             else:
+                travel = None
                 theta = None if band is None else band.angle(time)
                 speed = None if band is None else band.omega
                 values, border, evaluation = self._solve_field(time, dt, scale, history, load, theta, guess)
@@ -3213,7 +3216,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             self._release_step(currents)
             raise
         return _Step(time, dt, start, history, scale, values, border, evaluation, theta, speed, load, currents,
-                     surface, rates)
+                     surface, rates, travel)
 
     def _accept(self, step) -> tuple:
         """Accept an _attempt: commit the hysteresis trial, the circuit (returns its switches flipped at the step end,
@@ -3223,7 +3226,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         flipped = () if self.circuit is None else self.circuit.commit()
         self._set_conductors(step.values, step.history, step.time, step.dt, step.scale, step.border)
         self._finish_step(step.values, step.start, step.history, step.evaluation, step.time, step.dt, step.scale,
-                          step.theta, step.speed, step.load, step.surface, step.rates)
+                          step.theta, step.speed, step.load, step.surface, step.rates, step.travel)
         self._trial_lift = None   # committed by _finish_step
         self._displacement_load = None
         self._commit_magnets(step.evaluation)
@@ -3463,19 +3466,27 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                                 'time_step or raise nonlinear_max_iterations')
 
     def _solve_motion(self, time, dt, scale, history, load, guess) -> tuple:
-        """(A, border, _Evaluation, theta_n+1) of a dynamic rotor's step: the field (implicit in A, every electrical
-        time constant included) and backward-Euler mechanics J (omega - omega_n) / dt = T_em(A, theta) - T_load - b
-        omega, theta = theta_n + dt omega, coupled by a secant iteration on the scalar angle residual r(theta) =
-        theta_n + dt omega(T_em(theta)) - theta (first a fixed-point step from the predictor theta_n + dt omega_n).
-        Each iterate solves the field at its angle, so the accepted state is consistent (field at theta_n+1, speed =
-        (theta_n+1 - theta_n) / dt) to the angle tolerance. Why the secant: the plain fixed point contracts only while
+        """(A, border, _Evaluation, theta_n+1, None) of a dynamic rotor's step: the field (implicit in A, every
+        electrical time constant included) and backward-Euler mechanics J (omega - omega_n) / dt = T_em(A,
+        theta) - T_load - b omega, theta = theta_n + dt omega, coupled by a secant iteration on the scalar angle
+        residual r(theta) = theta_n + dt omega(T_em(theta)) - theta (first a fixed-point step from the predictor theta_n
+        + dt omega_n). Each iterate solves the field at its angle, so the accepted state is consistent (field at
+        theta_n+1, speed = (theta_n+1 - theta_n) / dt) to the angle tolerance. Why the secant: the plain fixed point
+        contracts only while
         dt^2 |dT/dtheta| < J_eff (a stiff magnetic spring, or eddy-current damping c with dt c / J > 1, diverges); the
         secant converges superlinearly on the smooth scalar r without the field Jacobian's extra solves. A linear
         model takes its torque from the condensed band when it has one (no circuit: the right-hand side holds for every
-        angle) and forms the field of the accepted angle only. Non-convergence raises FieldNotConverged."""
+        angle) and forms the field of the accepted angle only. Non-convergence raises FieldNotConverged. With stops or a
+        return spring theta(T_em) is band_travel's motion of the step (its TravelStep the last entry): the predictor is
+        cut to the stops and the secant kept in the bracket they give (PositionBracket); a mover held by a stop, or
+        landing on it without bounce, takes one solve."""
         band = self.band
         theta_n = band.theta
         theta = theta_n + dt * band.speed
+        travel = None
+        if band.travel is not None:
+            theta = band.travel.clip(theta)
+            bracket = PositionBracket(band.travel)
         values = guess
         previous = None
         linear_load = None if self._nonlinear else self._linear_load(time, dt, scale, history, load, guess)
@@ -3492,25 +3503,29 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                 else:
                     solution = self._operator_solution(linear_load, time, dt)
                     torque = band.torque_of(self._nodal_values(solution, guess), theta, self.depth)
-            residual = theta_n + dt * band.speed_after(time, dt, torque) - theta
+            if band.travel is None:
+                residual = theta_n + dt * band.speed_after(time, dt, torque) - theta
+            else:
+                travel = band.travel_after(time, dt, torque)
+                residual = travel.theta - theta
             if abs(residual) <= band.angle_tolerance:
                 if linear_load is not None:
                     if solution is None:
                         solution = self._operator_solution(linear_load, time, dt)
                     values, border, evaluation = self._linear_state(solution, guess)
-                return values, border, evaluation, theta
+                return values, border, evaluation, theta, travel
             slope = 0.0
             if previous is not None and theta != previous[0]:
                 slope = (residual - previous[1]) / (theta - previous[0])
             proposal = theta - residual / slope if slope else theta + residual   # secant, else a fixed-point step
             previous = (theta, residual)
-            theta = proposal
+            theta = proposal if travel is None else bracket.next(theta, residual, proposal)
         raise FieldNotConverged(f"{self._label()}: the {band.motion_name} of moving band '{band.name}' at t = "
                                 f'{time:.6g} s did not converge in {band.max_iterations} field solves (last residual '
                                 f'{band.residual_text(residual)}); use a smaller time_step or a larger tolerance')
 
     def _finish_step(self, values, start, history, evaluation, time, dt, scale, theta, speed, load, surface=None,
-                     rates=None):
+                     rates=None, travel=None):
         """Energies, coil values, element fields, B-H loops, rotor, core-loss and harmonic windows of an accepted
         step. Bookkeeping per depth (x depth into _energies; scalars x the window mirror factor), exact for either
         scheme up to the solve residual: dA . R(A_n+1) vanishes on the free rows, so input = sum I dA . load (coils) +
@@ -3721,7 +3736,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             q_core[elements[core_positions]] = self._core_time.total_density
             fields['q_core'] = q_core
         if self.band is not None:
-            self.band.commit(time, dt, theta, speed, self.band.torque_of(values, theta, self.depth))
+            self.band.commit(time, dt, theta, speed, self.band.torque_of(values, theta, self.depth), travel)
             inside = self._band_elements
             flux_x, flux_y = self.band.flux(values, theta)   # at the band centroids (_bind_band)
             for name, value in (('B_x', flux_x), ('B_y', flux_y), ('B_abs', np.hypot(flux_x, flux_y)),

@@ -32,6 +32,8 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, TIME_TOLERANCE_SETTIN
                                validate_circuit_drive)
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import EPS_DC_TIP, MAGNETIC_AC_MATERIAL_PROPERTIES, displacement_limit_issues
+from .definition_band_travel import (LINEAR_TRAVEL_LIMITS, TRAVEL_DESCRIPTION, TRAVEL_SCALARS_HELP, add_travel_result,
+                                     travel_issues, travel_keywords, travel_params, travel_scalar_names)
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item
@@ -490,7 +492,8 @@ def _apply_moving_band(ctx, solver, feature_spec, values, selection):
     if values['motion'] == 'dynamic':
         motion.update(inertia=values['inertia'], damping=values['damping'],
                       load=load_torque_function(ctx.parameters, values['load_torque']),
-                      angle_tolerance=values['angle_tolerance'], max_iterations=values['motion_max_iterations'])
+                      angle_tolerance=values['angle_tolerance'], max_iterations=values['motion_max_iterations'],
+                      **travel_keywords(feature_spec, values))
     return solver.add_moving_band(feature_spec.name, (values['centre_x'], values['centre_y']), values['inner_radius'],
                                   values['outer_radius'], values['speed'], values['initial_angle'],
                                   values['harmonics'], **motion)
@@ -502,7 +505,7 @@ def _apply_linear_moving_band(ctx, solver, feature_spec, values, selection):
         motion.update(mass=values['mass'], damping=values['damping'],
                       load=load_torque_function(ctx.parameters, values['load_force'], _LOAD_FORCE_NAMES),
                       position_tolerance=values['position_tolerance'],
-                      max_iterations=values['motion_max_iterations'])
+                      max_iterations=values['motion_max_iterations'], **travel_keywords(feature_spec, values))
     return solver.add_linear_moving_band(feature_spec.name, values['direction'], values['gap_position'],
                                          values['gap_height'], values['mover_side'], values['speed'],
                                          values['initial_position'], values['harmonics'], **motion)
@@ -510,15 +513,16 @@ def _apply_linear_moving_band(ctx, solver, feature_spec, values, selection):
 
 def _band_result(session, solver, band, feature_spec, options):
     """'xy': x = step times [s], series torque [N m] on the rotor about +z, the rotor angle [deg] and speed [rpm] (a
-    linear band: force [N] on the mover along +direction, its position [m] and speed [m/s]); the mechanical
-    bookkeeping [J] of the latest step."""
+    linear band: force [N] on the mover along +direction, its position [m] and speed [m/s]), with end stops the stop's
+    reaction; the mechanical bookkeeping [J] of the latest step."""
     load_name, place_name = band.series_names
     load_unit, place_unit, speed_unit = ('N', 'm', 'm/s') if band.linear else ('N m', 'deg', 'rpm')
-    return {'kind': 'xy', 'x': list(band.times), 'x_label': 't', 'x_unit': 's', 'y_label': load_name,
-            'series': {load_name: list(band.torques), place_name: list(band.angles), 'speed': list(band.speeds)},
-            'series_units': {load_name: load_unit, place_name: place_unit, 'speed': speed_unit},
-            'mechanical_work': band.mechanical_work, 'kinetic_energy': band.kinetic_energy,
-            'friction_energy': band.friction_energy, 'load_energy': band.load_energy}
+    result = {'kind': 'xy', 'x': list(band.times), 'x_label': 't', 'x_unit': 's', 'y_label': load_name,
+              'series': {load_name: list(band.torques), place_name: list(band.angles), 'speed': list(band.speeds)},
+              'series_units': {load_name: load_unit, place_name: place_unit, 'speed': speed_unit},
+              'mechanical_work': band.mechanical_work, 'kinetic_energy': band.kinetic_energy,
+              'friction_energy': band.friction_energy, 'load_energy': band.load_energy}
+    return add_travel_result(result, band)
 
 
 def _validate_band(vctx, physics_spec, feature_spec, values):
@@ -528,6 +532,7 @@ def _validate_band(vctx, physics_spec, feature_spec, values):
     issues = []
     if values.get('motion') == 'dynamic':
         issues.extend(load_torque_issues(vctx, feature_path(physics_spec, feature_spec), values))
+        issues.extend(travel_issues(feature_path(physics_spec, feature_spec), feature_spec, values, False))
     inner, outer = values.get('inner_radius'), values.get('outer_radius')
     if isinstance(inner, float) and isinstance(outer, float) and not inner < outer:
         issues.append(Issue('error', feature_path(physics_spec, feature_spec),
@@ -559,6 +564,7 @@ def _validate_linear_band(vctx, physics_spec, feature_spec, values):
                                               "the axis only, set direction 'y'")]
     if values.get('motion') == 'dynamic':
         issues.extend(load_torque_issues(vctx, path, values, 'load_force', _LOAD_FORCE_NAMES))
+        issues.extend(travel_issues(path, feature_spec, values, True))
     axis = 0 if values.get('direction') == 'x' else 1
     along = 'xy'[axis]
     ties = [feature.name for feature in physics_spec.features if feature.enabled and feature.type == PERIODIC_FEATURE]
@@ -1388,8 +1394,8 @@ def _scalar_outputs(settings_values, physics_spec):
     """hysteresis_energy, eddy_energy, eddy_loss, the energy bookkeeping (electric_energy with displacement_current),
     then <coil>_current / _voltage / _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled
     solid_conductor, <band>_torque / _angle / _speed / _mechanical_work / _mechanical_power (+ _kinetic_energy /
-    _friction_energy / _load_energy of a dynamic rotor) of an enabled moving band (linear_moving_band: _force /
-    _position for _torque / _angle), <feature>_steady / _steady_time /
+    _friction_energy / _load_energy of a dynamic rotor, travel_scalar_names with end stops or a spring) of an enabled
+    moving band (linear_moving_band: _force / _position for _torque / _angle), <feature>_steady / _steady_time /
     _change of a harmonic_analysis, <feature>_loss per core_loss, then the outputs of each enabled machine_outputs
     (definition_machine.machine_scalar_names)."""
     names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
@@ -1405,6 +1411,8 @@ def _scalar_outputs(settings_values, physics_spec):
                                                              'mechanical_power'))
             if feature.params.get('motion') == 'dynamic':
                 names.extend(f'{feature.name}_{key}' for key in ('kinetic_energy', 'friction_energy', 'load_energy'))
+                names.extend(f'{feature.name}_{key}' for key in travel_scalar_names(
+                    feature, feature.type == 'linear_moving_band'))
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
     return tuple(names + moving_scalar_names(physics_spec, is_axisymmetric(settings_values), work=True)
@@ -1518,8 +1526,8 @@ _SCALARS_HELP = (
     '<band>_kinetic_energy, _friction_energy (b omega^2), _load_energy (T_load omega) [J] (all of the '
     'whole machine: in a sector model every sector\'s); a linear_moving_band\'s <band>_force [N] on the mover along '
     '+direction, <band>_position [m], <band>_speed [m/s] and the same energies and power (force x speed), of the '
-    'drawn length x the cells of its periodic condition; a harmonic_analysis\'s <feature>_steady '
-    '(1 / 0), _steady_time [s], _change. Energy bookkeeping (cumulative, '
+    'drawn length x the cells of its periodic condition; ' + TRAVEL_SCALARS_HELP + '; a harmonic_analysis\'s '
+    '<feature>_steady (1 / 0), _steady_time [s], _change. Energy bookkeeping (cumulative, '
     'J): input_energy = sum of I dlambda over the coils (their R I^2 excluded), the applied-field work, the work of an '
     'external field\'s held potential and V I dt of the solid conductors; magnetic_energy = stored energy of the '
     'linear and saturating elements (exact int H dB of their curves) and the band; numerical_dissipation = the '
@@ -1610,8 +1618,7 @@ _LINEAR_BAND_DESCRIPTION = (
     'z, across the gap A_phi in modified Bessel functions I1, K1 and the mean term c r + d / r (uniform B_z); force '
     'along z, mass, damping and load are those of whole rings (thickness unused; radial forces cancel). The gap has to '
     'run along the whole period at one radius: a short plunger is drawn with air (or its guide) above and below, long '
-    'enough that its images one period away do not act; a flat-faced plunger closing on an end stop (a gap that '
-    'shrinks along the axis) is not covered. Mover-side '
+    'enough that its images one period away do not act. Mover-side '
     'fields, probes, B-H loops and coils are in the mover frame (the displayed mover does not slide); the strip shows '
     'the analytic field in the stator frame. Eddy currents, magnets and hysteresis of the mover are correct in its own '
     'frame (no motional term); total forces are the same in both frames, moments are given for the displaced mover. '
@@ -1837,6 +1844,7 @@ _FEATURES = (
                               visible_if=_DYNAMIC,
                               help='A step whose angle loop has not converged by then stops the run (error).',
                               tip='Most field solves per step for the rotor angle before the run stops.'),
+                        *travel_params(False),
                         Param('initial_angle', 'float', 0.0, label='Initial angle', unit='deg',
                               help='Rotor angle at t = 0 relative to the meshed position.',
                               tip='Starting angle of the rotor.'),
@@ -1849,7 +1857,7 @@ _FEATURES = (
                               tip='Number of air-gap harmonics; 0 picks the most the mesh resolves.')),
                 summary='Turns a rotor inside an air gap at a set speed, or lets the magnetic torque drive it '
                         'against its inertia and load, and reports torque, angle and speed.',
-                description=_BAND_DESCRIPTION, apply=_apply_moving_band, result=_band_result,
+                description=_BAND_DESCRIPTION + TRAVEL_DESCRIPTION, apply=_apply_moving_band, result=_band_result,
                 validate=_validate_band, grids=_GRIDS),
     FeatureType('linear_moving_band', 'Moving band (linear motor)', 'domain_condition', None, result_kind='xy',
                 params=(Param('direction', 'choice', 'x', label='Direction of motion', choices=('x', 'y'),
@@ -1913,6 +1921,7 @@ _FEATURES = (
                               visible_if=_DYNAMIC,
                               help='A step whose position loop has not converged by then stops the run (error).',
                               tip='Most field solves per step for the mover position before the run stops.'),
+                        *travel_params(True),
                         Param('harmonics', 'int', 0, label='Harmonics', unit='1', min=0,
                               help='Fourier harmonics of the gap field that the symmetry allows (periodic n = 1, 2, '
                                    '.. of the period; antiperiodic n = 1, 3, .. of two pole pitches); 0 = half the '
@@ -1921,7 +1930,8 @@ _FEATURES = (
                 summary='Slides the moving part of a linear motor, flat or tubular, along a straight air gap at a set '
                         'speed, or lets the magnetic force drive it against its mass and load, and reports force, '
                         'position and speed.',
-                description=_LINEAR_BAND_DESCRIPTION, apply=_apply_linear_moving_band, result=_band_result,
+                description=_LINEAR_BAND_DESCRIPTION + TRAVEL_DESCRIPTION + LINEAR_TRAVEL_LIMITS,
+                apply=_apply_linear_moving_band, result=_band_result,
                 validate=_validate_linear_band, grids=_GRIDS),
     moving_conductor_feature_2d(True),
     external_circuit_feature(('coil',), _GRIDS, analyses=('transient',)),
