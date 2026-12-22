@@ -7,10 +7,12 @@ from dataclasses import replace
 import numpy as np
 
 from ..core.iteration_log import IterationStream, record as iteration_record
+from ..core.model_check import ModelCheck
 from .analytic import split_key
 from .estimation import curve_model, fit_statistics, resolve_estimation, weighted_residuals
 from .expressions import evaluate_parameters
 from .meshing import element_meshes_kept
+from .schema import model_check_level
 from .study import (LogEvent, Progress, StudyFailed, _build_and_run, _clamped_fraction, _collect_baseline,
                     _emit_study_failed, _fail_sweep_setup, _parity_sectors_requested, _record_failure, release_session,
                     run_clock, summed_runs)
@@ -71,6 +73,7 @@ class _Estimation:
         self.points = {}          # z tuple -> such a record of every finite-cost evaluation
         self.history = {'evaluation': [], 'cost': [], 'parameters': {name: [] for name in resolved.names}}
         self.wall_start = run_clock()   # Progress clock: pauses excluded
+        self.model_check = ModelCheck(model_check_level(spec), lambda text: emit(LogEvent('warning', text)))
 
     # ---- driver ----
     def run(self):
@@ -205,7 +208,7 @@ class _Estimation:
                 return fetched[key]
             curve_models = [curve_model(self.session.spec, curve.source, fetch, self.session.parameters)
                             for curve in self.resolved.curves]
-        return weighted_residuals(self.resolved, summary['derived'], curve_models)
+        return weighted_residuals(self.resolved, summary['derived'], curve_models, self.model_check)
 
     def _run_point(self, values, key, point_emit):
         """Build and run the study at parameter values (study._build_and_run; parity sectors: _run_sectors), closing

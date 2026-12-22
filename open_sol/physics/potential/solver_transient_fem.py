@@ -130,9 +130,10 @@ from ...core.damped_iteration import DampingSettings
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.iteration_log import IterationStream, active_log
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES
+from ...core.model_check import STRICT, model_check_of, reported_elsewhere
 from ...core.monitors import FieldProbe
-from ...core.solver_base import PhysicsSolver
-from ...core.sub_steps import FieldNotConverged, SubStepLoop, controller_at, start_controller
+from ...core.solver_base import SUB_STEPS, PhysicsSolver
+from ...core.sub_steps import FieldNotConverged, SubStepLoop, check_step_control, controller_at, start_controller
 from ...core.time_stepping import (BDF_SCHEMES, StepController, bdf_coefficients, bdf_local_error,
                                    error_norm)
 from ...fem.assembly import assemble_load, element_gradient_integrals, pattern_sum, scatter_local
@@ -145,7 +146,6 @@ from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.sparse_direct import SparseDirectSolver
 from ..circuit_feature import MAX_TIME_TOLERANCE
 from ..magnetic.circuit import RecycledFactor, newton_reuse_tolerance
-from ..magnetic.h_common import check_step_control
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
 from .shells import ShellHost
 from .dispersion_transient import PoleState, pole_memory_items, transient_poles
@@ -162,7 +162,7 @@ from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANS
 from .solver_ac_fem import (ORDERS, POST_CHUNK, DispersionHost, ElementRuleCache, MirrorHost, OpenBoundaryHost,
                             add_periodic_pairs, boundary_dofs, claim_boundary, finalize_checks, held_reduction,
                             host_material, locate_window_point, prepare_window, propagated_held, rule_cache_bytes,
-                            tie_constraints, window_materials)
+                            tie_constraints, validated_check, window_materials)
 
 TIME_SCHEMES = BDF_SCHEMES       # ('backward_euler', 'bdf2')
 RENDERER_NAME = 'currents_transient'
@@ -196,13 +196,13 @@ _Seebeck = namedtuple('_Seebeck', 'seebeck flux load')
 
 
 
-def as_source(waveform, label) -> SourceSpec | None:
+def as_source(waveform, label, model_check=STRICT) -> SourceSpec | None:
     """None, a core.circuit_sources.SourceSpec, or SPICE source text ('PULSE(0 1 0 1u 1u 1m 2m)', 'SIN(0 1 50)', a
-    bare number = DC) parsed by parse_source."""
+    bare number = DC) parsed by parse_source (model_check: its undersampled PWM)."""
     if waveform is None or isinstance(waveform, SourceSpec):
         return waveform
     if isinstance(waveform, str):
-        return parse_source(waveform.split(), label)
+        return parse_source(waveform.split(), label, model_check)
     raise TypeError(f'{label}: a waveform is a SourceSpec or SPICE source text, got {type(waveform).__name__}')
 
 
@@ -333,6 +333,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, OpenBoundaryHost, Co
     name = 'currents_transient'
     type_label = 'electric_currents_transient'
     material_schema = dict(CURRENTS_AC_SCHEMA)
+    long_step = SUB_STEPS   # step() always runs the sub-step loop, with and without a circuit
 
     def __init__(self, domain, time_step: float, discretization: str = 'quadratic', axisymmetric: bool = False,
                  thickness: float = 1.0, time_scheme: str = 'backward_euler', adaptive_time_step: bool = False,
@@ -796,7 +797,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, OpenBoundaryHost, Co
             raise ValueError(f"terminal '{name}': drive must be one of {TRANSIENT_TERMINAL_DRIVES}, got {drive!r}")
         if not math.isfinite(value):
             raise ValueError(f"terminal '{name}': value must be finite, got {value}")
-        source = as_source(waveform, f"{self._label()} terminal '{name}'") if drive in ('voltage', 'current') else None
+        source = (as_source(waveform, f"{self._label()} terminal '{name}'", validated_check(self.domain))
+                  if drive in ('voltage', 'current') else None)
         self._refuse_film_entities(name, entities)
         dofs = claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
         terminal = TransientTerminal(name, dofs, drive, float(value) if drive in ('voltage', 'current') else 0.0,
@@ -835,7 +837,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, OpenBoundaryHost, Co
         else:
             load = assemble_load(self.dofs, density, axisymmetric=self.axisymmetric, elements=mask)
         source = VolumeSource(name, np.asarray(load, dtype=np.float64), float(value),
-                              as_source(waveform, f"{self._label()} current source '{name}'"),
+                              as_source(waveform, f"{self._label()} current source '{name}'",
+                                        validated_check(self.domain)),
                               self.scale * self._element_mirror_factor(mask) * float(np.sum(load)), mask)
         self.sources.append(source)
         return source
@@ -1017,6 +1020,10 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, OpenBoundaryHost, Co
 
     def _host_material(self, name):
         return host_material(self.domain, name)
+
+    def _dispersion_check(self):
+        """No override of an active medium in the time domain: transient_poles refuses it itself."""
+        return reported_elsewhere()
 
     def _coefficients(self) -> tuple:
         """(sigma of G, eps0 eps_inf, static sigma_dc) (n_elements, d) per axis, checked on the window (0 off it), the
@@ -1204,7 +1211,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, OpenBoundaryHost, Co
                 elements = np.flatnonzero(mask)
                 term = FerroelectricTerm(self.dofs, self.dimensions, self.axisymmetric, elements,
                                          ferro_term_params(materials, elements), f'{self._label()} ferroelectric',
-                                         model=self.ferroelectric_model)
+                                         model=self.ferroelectric_model, model_check=model_check_of(self.domain))
         if self._started and self._host is not None:
             old = self._host.ferro
             if (old is None) != (term is None) or (term is not None and not term.same_layout(old)):

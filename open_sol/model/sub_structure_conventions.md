@@ -307,12 +307,13 @@ templates, describe. Current state, no changelog.
   `schema.model_check_level`; validation reports one with `schema.refusal_issue`, the builder hangs one `ModelCheck` per
   build on every mesh's domain (solvers and features: `model_check_of(domain).refuse`). A second evaluation of a model
   already judged (estimates, the build after its validation) passes `reported_elsewhere()`, never STRICT: it would undo
-  the override.
+  the override. A function without a build or domain takes `model_check=SCRIPT_STRICT`. A refusal that validation and build both judge: `definition_helpers.build_refusal_issues` (the error;
+  nothing once overridden, so the build's warning is the only one).
 - Soft range of a Param (`soft_min` / `soft_max` inside `min` / `max`, the default inside, `soft_consequence`): the one
   way to refuse a computable value by default. `check_value` / `resolve_values` judge the hard limits only; validation
   judges numbers and parameter expressions (`_check_soft_range`), the builder what validation cannot (x, y, state and t
   expressions, values followed by a reused sweep build): its `_check_range` calls that pass `model_check`, once per
-  text. A constant is not judged at the build again, so it is reported once. GUI: `FormContext.problem` / `readback`.
+  text. A constant is not judged at the build again, so it is reported once. GUI: `FormContext.problem` / `readback` / `soft_mark`.
 - No refusal on estimated element counts: a memory or solver-size refusal is an error only on built element meshes
   (`meshing.awaits_built_mesh`); before, validate reports it as a warning with `Issue.awaits_mesh`, so the GUIs let
   Compute through. A type's validate callback just returns its size error: `_Validator._awaiting_mesh` asks it again on
@@ -398,7 +399,8 @@ templates, describe. Current state, no changelog.
   the force names raise), so planar 2D declares force_x / _y, torque_z only and ForceTotal reports the same
   (declared_force_suffixes of the model's dimensions). Mirror planes, sector copies and the
   infinite-element layer are resolved at apply (build errors where geometry decides; validation repeats them on
-  bounding boxes / shared objects).
+  bounding boxes / shared objects). A body crossing both cuts of a translation is an overridable refusal: the cut faces
+  leave the surface (`_leave_out_cut`), the force is one period's, the torque NaN (`ForceTotal.per_period`).
 - Time-stepped force types (`force_feature_type(transient=True)`: magnetic_fields_transient / _3d,
   magnetic_fields_h_transient / _3d, electric_currents_transient): the runtime is a `ForceSeries`, registered at apply through the solver's
   `add_step_recorder` (a new time-stepped type needs that hook: record(solver) after each step whose fields are

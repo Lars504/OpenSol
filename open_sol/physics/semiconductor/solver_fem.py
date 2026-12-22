@@ -7,6 +7,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import DTYPE, TRIANGLE_MESH
+from ...core.model_check import model_check_of
 from ...fem.diffusion import ring_dof_locations
 from ...fem.dofs import lagrange_dofs
 from ...fem.mesher import MERGE_TOLERANCE
@@ -74,6 +75,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
                                          max_bias_step=max_bias_step, axisymmetric=self.axisymmetric,
                                          linear_solver=self.linear_solver)
         self.system.iteration_physics = lambda: self.name
+        self.system.model_check = model_check_of(domain)
         self.full, self.element_map = self._dof_maps(mesh)   # nodal (P1) fields; per-element fields and slots
         self.nodal = {name: np.zeros(mesh.n_points) for name in NODAL_FIELDS}
         self._ring = None

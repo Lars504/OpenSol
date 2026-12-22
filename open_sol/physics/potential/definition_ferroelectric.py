@@ -3,11 +3,13 @@ ferroelectric_vector.py): its material Params (ferro_ps, ferro_a, ferro_k, ferro
 ferroelectric_model, the material validation, the refusal on the other electric types and the estimate counts
 (hysteretic elements, Newton work). Imports no definition module and no cupy (the
 electrostatics / currents, AC and transient definitions import it)."""
+from ...core.model_check import ERROR
 from ...fem.diffusion import painted_fraction
 from ...model.definition_helpers import evaluates_to, merged_materials, plain_number, spec_merged_materials
-from ...model.schema import Issue, Param
+from ...model.schema import Issue, Param, model_check_level, refusal_issue
 from .fields_ac import DISPERSION_PROPERTY_NAMES
-from .fields_transient import FERRO_MODELS, FERRO_PARAMETERS, MAX_FERRO_FEEDBACK, ferro_parameter_problems
+from .fields_transient import (FERRO_MODELS, FERRO_PARAMETERS, MAX_FERRO_FEEDBACK, ferro_feedback_refusal,
+                               ferro_parameter_problems)
 
 FERRO_TYPE_NAME = 'electric_currents_transient'   # = definition_transient.CURRENTS_TRANSIENT_TYPE_NAME (not imported)
 # per material point and sub-increment of the model (ferroelectric._integrate_host): float64 passes (Langevin, slopes,
@@ -24,7 +26,8 @@ _HELP = ('Ferroelectric hysteresis (electric_currents_transient only): an electr
          "the physics setting ferroelectric_model 'vector', the isotropic vector model, with D = "
          'eps0 eps_dc E + P, eps_dc then the background (lattice) permittivity. An element is hysteretic where ferro_ps '
          '> 0; it needs ferro_a, ferro_k > 0 in the same material, ferro_c and ferro_alpha default to 0, and ferro_alpha '
-         'ferro_ps (2 (1 - ferro_c) / ferro_k + ferro_c / (3 ferro_a)) < ' + f'{MAX_FERRO_FEEDBACK:g}' + '. Each '
+         'ferro_ps (2 (1 - ferro_c) / ferro_k + ferro_c / (3 ferro_a)) < ' + f'{MAX_FERRO_FEEDBACK:g}' + " (up "
+         "to 1 with model_check 'warning'). Each "
          'time step is then nonlinear (Newton; a tangent is re-solved by CG on the factor of an earlier one when that '
          'converges, else factorised). Not with dielectric dispersion '
          '(relaxation_*, debye_poles, lorentz_poles, drude_tau) in the same material, not inside infinite elements; '
@@ -107,8 +110,11 @@ def ferroelectric_issues(vctx) -> list:
         numbers = [plain_number(properties.get(name), vctx.parameters) if properties.get(name) is not None else 0.0
                    for name in FERRO_PARAMETERS]
         if all(value is not None for value in numbers):
-            issues.extend(Issue('error', path, f'ferroelectric hysteresis needs {problem}')
-                          for problem in ferro_parameter_problems(*numbers))
+            problems = ferro_parameter_problems(*numbers)
+            issues.extend(Issue('error', path, f'ferroelectric hysteresis needs {problem}') for problem in problems)
+            refusal = None if problems else ferro_feedback_refusal(*numbers)
+            if refusal is not None and model_check_level(vctx.spec) == ERROR:   # overridden: the solver's model reports
+                issues.append(refusal_issue(vctx.spec, path, *refusal))
         else:
             issues.append(Issue('warning', path, 'a ferro_* parameter depends on a field or the time: the run stops '
                                                  'if it changes after the start (the committed polarisation does not '

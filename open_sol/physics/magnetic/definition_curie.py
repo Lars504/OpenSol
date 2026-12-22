@@ -65,8 +65,8 @@ CURIE_PARAMS = (
               'it follows the Curie law.'),
 )
 # PhysicsType.ignored_material_properties of the magnetic types heat_magnetic_curie cannot target (H formulation,
-# magnetostrictive_vibration): validation refuses a user-set curie_temperature > 0 unless another present type reads
-# it (then a warning), and warns for a library entry's (curie_temperature 0 silences it)
+# magnetostrictive_vibration): validation warns about a curie_temperature > 0, a user's or a library entry's
+# (curie_temperature 0 silences it)
 IGNORED_CURIE = {CURIE_TEMPERATURE: (
     'this type has no Curie law (heat_magnetic_curie cannot target it), so its magnetic values stay those at the '
     'reference temperature whatever the heat physics computes; the law runs in magnetostatics, magnetic_fields_ac, '

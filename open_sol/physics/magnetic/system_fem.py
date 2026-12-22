@@ -442,9 +442,10 @@ class MagneticFEMSystem:
 
     def _check_layer_materials(self) -> None:
         """The layer is air: nu = 1 / mu0 on both axes, no remanence, no saturating curve (ValueError otherwise;
-        check_vacuum_layer: a warning up to NEAR_VACUUM)."""
+        check_vacuum_layer: a warning up to NEAR_VACUUM, beyond it overridable without an external field)."""
         layer = self.infinite.layer & self.window_elements
-        check_vacuum_layer(1.0 / (MU0 * self.reluctivity[layer]), self.label(), self._model_check())
+        check_vacuum_layer(1.0 / (MU0 * self.reluctivity[layer]), self.label(), self._model_check(),
+                           self.external_field is not None)
         if self.remanence is not None and self.remanence[layer].any():
             raise ValueError(f'{self.label()}: a remanence reaches the infinite-element layer: keep magnets inside it')
         if (self.curve_index[layer] >= 0).any():

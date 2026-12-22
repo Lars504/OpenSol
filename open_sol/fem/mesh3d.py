@@ -62,6 +62,7 @@ class TetrahedronMesh:
     # float64 (n_edges, 3) [m] mid-edge geometry nodes of second-order (P2 isoparametric) elements (fem.curved3d:
     # chord midpoints except on curved surfaces); None: straight (affine) elements, the fast paths
     edge_midpoints: np.ndarray | None = None
+    thin_elements: int = 0   # nearly folded curved elements (fem.curved3d.refuse_thin_elements judges them)
 
     @property
     def n_points(self) -> int:

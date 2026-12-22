@@ -19,6 +19,7 @@ from ...core.backend import array_module_of, to_host
 
 from ...core.constants import C0, EPS0, ETA0, MU0
 from ...core.mesh import has_uniform_spacing
+from ...core.model_check import STRICT, model_check_of
 from .focused_beam import (FOCUS_TOLERANCE, NORMAL_RANGE, beam_rows, discrete_waves, interface_power, line_medium)
 from .harmonic import face_current_rhs
 from .operators import axis_difference_weights, csr_row_entries, operator_reach_rows
@@ -278,12 +279,18 @@ class SheetCurrentPhasor:
         rhs[line] += array_module_of(rhs).asarray((-1j * system.omega * MU0) * sheet_current)
 
 
+GRADED_OBLIQUE_CONSEQUENCE = ('the incident wave takes the smallest y cell for its tilt. It does not solve the wider '
+                              'rows exactly, so incident light leaks into the scattered field (relative amplitude of '
+                              'the order (ky dy)^2 of the widest y cell)')
+
+
 class PlaneWavePhasor:
     """+x plane wave on the total-field cell box [x0, x1) x [y0, y1) (uniform or graded grids, box edges in one uniform
     medium, that of outline cell (x0 - 1, y0)): incident E_z (ez) or in-plane |E| (hz, H_z = sqrt(eps / mu) |E| /
     eta0) = amplitude e^{j phase} [V/m] at the centre of column x0 and y = 0 (grid lo edge); cell_widths = host
     (dx_cells, dy_cells) of the operator (yee_grid.grid_cell_widths); full_period_y = every y cell of a periodic y axis
-    (no y edges); bloch_ky [rad/m] != 0 tilts it to the oblique wave e^{-j (k_x x + ky y)} (uniform y cells only).
+    (no y edges); bloch_ky [rad/m] != 0 tilts it to the oblique wave e^{-j (k_x x + ky y)} (exact on uniform y cells,
+    model_check decides on graded ones).
     open_faces: y sides opening onto an even mirror plane (no outline there; the pinned ghost row and the zero
     plane-face weight already leave them uncorrected)."""
     amplitude_params = ('amplitude', 'phase')   # as PointCurrentPhasor
@@ -305,7 +312,7 @@ class PlaneWavePhasor:
     # from row i up to x1 (the closed form avoids the march's growth of round-off in a lossy background).
 
     def __init__(self, x0, x1, y0, y1, amplitude, phase, polarization, cell_widths, full_period_y=False,
-                 bloch_ky=0.0, open_faces=()):
+                 bloch_ky=0.0, open_faces=(), model_check=STRICT):
         self.open_faces = frozenset(open_faces)
         x0, x1, y0, y1 = int(x0), int(x1), int(y0), int(y1)
         y_lo_ok = y0 == 0 if full_period_y else y0 >= 1
@@ -322,16 +329,18 @@ class PlaneWavePhasor:
         self.bloch_ky = float(bloch_ky)
         if not math.isfinite(self.bloch_ky):
             raise ValueError(f"PlaneWavePhasor bloch_ky must be finite [rad/m], got {bloch_ky!r}")
+        self.row_spacing = float(dy_cells[0])   # lambda_y of an oblique wave (uniform y then)
         if self.bloch_ky != 0.0 and not has_uniform_spacing(dy_cells):
-            raise ValueError(f"Plane wave: an oblique TFSF wave (Bloch ky = {self.bloch_ky:.6g} rad/m) needs uniform y "
-                             f"cells (got {dy_cells.min():.4g} .. {dy_cells.max():.4g} m): e^(-j ky y) is no Bloch wave "
-                             f"of a graded periodic y line; refine along x only, or set bloch_ky = 0")
+            model_check.refuse(
+                f'Plane wave: an oblique TFSF wave (Bloch ky = {self.bloch_ky:.6g} rad/m) needs uniform y cells (got '
+                f'{dy_cells.min():.4g} .. {dy_cells.max():.4g} m): e^(-j ky y) is no Bloch wave of a graded periodic y '
+                'line; refine along x only, or set bloch_ky = 0', GRADED_OBLIQUE_CONSEQUENCE)
+            self.row_spacing = float(dy_cells.min())   # nearest to the continuum's lambda_y = ky^2
         self.x0, self.x1, self.y0, self.y1 = x0, x1, y0, y1
         self.full_period_y = bool(full_period_y)
         self.polarization = polarization
         self._line_widths = dx_cells[x0 - 1:x1 + 1].copy()   # columns x0 - 1 .. x1 (the ones u_inc is read on)
         self._uniform_line = has_uniform_spacing(self._line_widths)
-        self.row_spacing = float(dy_cells[0])   # lambda_y of an oblique wave (uniform y then)
         self._row_centres = np.cumsum(dy_cells) - 0.5 * dy_cells   # from the grid lo edge, as sources.bloch_line_phase
         self._line_weights = None   # (omega, w_e, w_h) of columns x0 - 1 .. x1 (axis_difference_weights)
         self._outline_rows = None   # ((nx, ny, periodic, xp), xp int64 rows the correction can reach) of add_to_rhs
@@ -504,15 +513,19 @@ class FocusedBeamSource:
         return first, second
 
 
+_LEAKY_BEAM = ('where the model differs from it the beam is no solution, so light leaks upstream and both the power '
+               'entering the model and the focus are approximate')
+
+
 class FocusedBeamPhasor(FocusedBeamSource):
     """One-sided focused beam on a line (focused_beam.py: a Gaussian spectrum of the discrete plane waves of the line
     medium, all in phase at `focus` = drawing-frame (x, y) [m]): `power` [W/m] in the unfolded structure toward its
     direction, incident out-of-plane field (ez E_z, hz H_z) at the focus = |u| e^{j phase}; `line` = its
     focused_beam.FocusedBeamLine (TFSF rows: the line cells, total field, and their upstream neighbours). The incident
     rows are computed per solved omega and line medium (read from the assembled operator on the rows line_cell +-
-    NORMAL_RANGE: one uniform medium, no PEC, conducting sheet, eps_xy or gyration there, ValueError otherwise) and kept
-    on the run backend and written by one_sided_tfsf_rhs (as the mode source: line-sized, from the stored operator
-    entries). Attributes the Brillouin drive
+    NORMAL_RANGE: one uniform medium, no conducting sheet, eps_xy, gyration or conformal cut cells there, an overridable
+    refusal otherwise; no PEC) and kept on the run backend and written by one_sided_tfsf_rhs (as the mode source:
+    line-sized, from the stored operator entries). Attributes the Brillouin drive
     (physics/mechanics/brillouin_drive) reads: name, incident_power, wavelength; axis / position / span are the line
     glyph (as the mode source)."""
 
@@ -571,8 +584,10 @@ class FocusedBeamPhasor(FocusedBeamSource):
         return moved
 
     def _medium(self, physics, system):
-        """LineMedium of the assembled operator on the rows the beam reads (uniform values; ValueError otherwise)."""
+        """LineMedium of the assembled operator on the rows the beam reads: its uniform values; a refusal of the
+        domain's model_check otherwise (then the values at the middle of the line), ValueError for PEC there."""
         line = self.line
+        check = model_check_of(physics.domain)
         c = line.line_cell
         rows = slice(c - NORMAL_RANGE, c + NORMAL_RANGE + 1)
         inner_rows = slice(c - NORMAL_RANGE, c + NORMAL_RANGE)     # the hi faces between those rows
@@ -588,40 +603,51 @@ class FocusedBeamPhasor(FocusedBeamSource):
         blocks = {'face weight across the line': hi_normal[cells(span, inner_rows)],
                   'face weight along the line': hi_along[cells(inner_span, rows)],
                   'eps_r' if system.polarization == 'ez' else 'mu_r': cell_material[cells(span, rows)]}
-        if system.face_fractions is not None:   # hz conformal PEC: the operator scales weights and mass by them
+        fractions = []   # hz conformal PEC: the operator scales weights and mass by them
+        if system.face_fractions is not None:
             fraction_x, fraction_y = system.face_fractions
             normal_fraction, along_fraction = ((fraction_y, fraction_x) if line.normal == 'y'
                                                else (fraction_x, fraction_y))
-            blocks['free face fraction across the line'] = normal_fraction[cells(span, inner_rows)]
-            blocks['free face fraction along the line'] = along_fraction[cells(inner_span, rows)]
+            fractions += [normal_fraction[cells(span, inner_rows)], along_fraction[cells(inner_span, rows)]]
         if system.cell_area_fractions is not None:
-            blocks['free cell area (conformal PEC)'] = system.cell_area_fractions[cells(span, rows)]
+            fractions.append(system.cell_area_fractions[cells(span, rows)])
         where = (f'on the cells {line.axis} [{line.span[0]}, {line.span[1]}) x {line.normal} [{rows.start}, '
                  f'{rows.stop}) around the line')
         if physics.pec_cells is not None and bool(physics.xp.any(physics.pec_cells[cells(span, rows)])):
             raise ValueError(f'{self.label}: PEC cells {where}; keep the line in one dielectric medium')
         for name, values in (('eps_xy', system.cell_eps_xy), ('gyration_z', system.cell_gyration)):
             if values is not None and bool(physics.xp.any(values[cells(span, rows)] != 0.0)):
-                raise ValueError(f'{self.label}: a non-zero {name} {where}: the beam is a sum of plane waves of a '
-                                 'diagonal medium; keep the line in an isotropic, unrotated medium')
+                check.refuse(f'{self.label}: a non-zero {name} {where}: the beam is a sum of plane waves of a diagonal '
+                             'medium; keep the line in an isotropic, unrotated medium',
+                             f'the launched beam leaves {name} out, so light leaks upstream and the power entering the '
+                             f'model is approximate (relative error of the order of {name} / eps)',
+                             key=(self.name, 'beam medium', name))
         for sheet in getattr(physics, 'conducting_sheets', ()):
             if _slices_overlap(sheet.line, cells(span, rows), line.shape):
-                raise ValueError(f'{self.label}: a conducting sheet crosses the cells {where}; move the line off it')
+                check.refuse(f'{self.label}: a conducting sheet crosses the cells {where}; move the line off it',
+                             f'the launched beam leaves the sheet out: {_LEAKY_BEAM}',
+                             key=(self.name, 'beam medium', 'sheet'))
+                break
+        if any(bool(physics.xp.any(fraction != 1.0)) for fraction in fractions):
+            check.refuse(f'{self.label}: conformal PEC cut cells {where}; keep the line away from the metal',
+                         f'the launched beam takes the cut cells as whole ones: {_LEAKY_BEAM}',
+                         key=(self.name, 'beam medium', 'cut cells'))
         values = {}
         for name, block in blocks.items():
-            host = np.asarray(to_host(block), dtype=np.complex128).ravel()
-            reference = host[0]
+            host = np.asarray(to_host(block), dtype=np.complex128)
+            reference = host.flat[0]
             spread, uniform = uniform_value(host, reference)
             if not uniform:
-                raise ValueError(f'{self.label}: the line medium is not uniform {where} ({name} varies by '
-                                 f'{spread:.3g} around {complex(reference):.6g}): the launch is exact only in one '
-                                 'homogeneous medium there (interfaces, poles of another material, subpixel smoothing '
-                                 'of a nearby interface, wall rows); move the line into a uniform region')
+                message = (f'{self.label}: the line medium is not uniform {where} ({name} varies by {spread:.3g} '
+                           f'around {complex(reference):.6g}): the launch is exact only in one homogeneous medium '
+                           'there (interfaces, poles of another material, subpixel smoothing of a nearby interface, '
+                           'wall rows); move the line into a uniform region')
+                reference = host[tuple(size // 2 for size in host.shape)]
+                if reference == 0.0 or not np.all(np.isfinite(host)):
+                    raise ValueError(message)
+                check.refuse(message, f'the line launches the beam of the medium at its middle: {_LEAKY_BEAM}',
+                             key=(self.name, 'beam medium', 'varies'))
             values[name] = complex(reference)
-        for name in [name for name in values if name.startswith('free ')]:   # conformal fractions: whole cells only
-            if values[name] != 1.0:
-                raise ValueError(f'{self.label}: conformal PEC cut cells {where} ({name} {values[name].real:.3g}); '
-                                 'keep the line away from the metal')
         weights = list(values.values())   # across, along, cell material (insertion order)
         return line_medium(system.polarization, system.omega, weights[0], weights[1], weights[2])
 

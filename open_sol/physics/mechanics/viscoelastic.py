@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.model_check import STRICT
 from .materials import (BULK_BRANCH_ARRAYS, LOSS_ARRAYS, MODULUS_ARRAYS, SHEAR_BRANCH_ARRAYS, VISCOELASTIC_ARRAYS,
                         VISCOELASTIC_BRANCHES, lame_coefficients)
 
@@ -26,6 +27,10 @@ FORMULATIONS = (DISPLACEMENT, MIXED)   # setting formulation (definition_common.
 # part); beyond it a ValueError (spatially varying moduli: make them piecewise constant per region)
 MAX_GROUPS = 32
 _PARTS = ('shear', 'bulk')
+LIQUID_CONSEQUENCE = ('the liquid is solved as a solid without shear stiffness: the displacement form then has '
+                      'spurious circulation motions that only inertia (and a viscosity) resists, so near their '
+                      'resonances the displacement field and its energies are wrong (the pressure far from them is '
+                      'usable)')
 # columns of a parameter row: G0, K0, eta, mu_s, mu_b, then (modulus, time) per shear branch and per bulk branch
 _SHEAR_BRANCH_COLUMNS = slice(5, 5 + 2 * VISCOELASTIC_BRANCHES)
 _BULK_BRANCH_COLUMNS = slice(5 + 2 * VISCOELASTIC_BRANCHES, 5 + 4 * VISCOELASTIC_BRANCHES)
@@ -169,12 +174,13 @@ def element_moduli(materials, window, youngs_modulus, poisson_ratio, label, requ
                          branches['shear'], branches['bulk'], youngs_route, moduli_route)
 
 
-def member_mask(moduli, window, formulation, label, solid):
+def member_mask(moduli, window, formulation, label, solid, model_check=STRICT):
     """Bool (n,) of the elements the formulation solves (`solid`: the relaxed ElementStiffness c11 > 0 of the window,
     which covers the c_ij elements). displacement: `solid` (a viscosity-only cell is void); ValueError for a
-    shear_modulus without bulk_modulus, no shear stiffness (bulk_modulus only, shear_modulus 0) and branches / a bulk
-    viscosity on a cell without a relaxed modulus. mixed: every window element whose G*(omega) is not identically 0
-    (liquids included); ValueError for c_ij elements (isotropic only) and bulk-only cells."""
+    shear_modulus without bulk_modulus and branches / a bulk viscosity on a cell without a relaxed modulus, no shear
+    stiffness (bulk_modulus only, shear_modulus 0) by model_check.refuse. mixed: every window element whose
+    G*(omega) is not identically 0 (liquids included); ValueError for c_ij elements (isotropic only) and bulk-only
+    cells."""
     if formulation not in FORMULATIONS:
         raise ValueError(f"formulation must be one of {', '.join(FORMULATIONS)}, got {formulation!r}")
     window = np.asarray(window, dtype=bool)
@@ -189,9 +195,11 @@ def member_mask(moduli, window, formulation, label, solid):
         _refuse(window & moduli.moduli_route & ~np.isfinite(moduli.bulk), label,
                 'set shear_modulus without bulk_modulus: the displacement formulation needs a finite bulk modulus '
                 '(formulation mixed takes an unset one as incompressible)')
-        _refuse(window & moduli.moduli_route & ~(moduli.shear > 0.0), label,
-                'have no shear stiffness (bulk_modulus only or shear_modulus 0): such a liquid cell needs formulation '
-                'mixed (frequency_response)')
+        count = int(np.count_nonzero(window & moduli.moduli_route & ~(moduli.shear > 0.0)))
+        if count:
+            model_check.refuse(f'{label()}: {count} element(s) have no shear stiffness (bulk_modulus only or '
+                               'shear_modulus 0): such a liquid cell needs formulation mixed (frequency_response)',
+                               LIQUID_CONSEQUENCE, key=(label(), 'liquid'))
         _refuse(window & ~solid & (shear_branches | bulk_parts), label,
                 'set relaxation branches or bulk_viscosity without a relaxed modulus: the displacement formulation '
                 'needs youngs_modulus or shear_modulus with bulk_modulus there')

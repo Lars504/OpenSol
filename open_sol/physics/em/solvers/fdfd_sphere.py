@@ -10,7 +10,7 @@ import numpy as np
 
 from ....core.backend import check_backend_array, host_copy, to_host
 from ....core.constants import C0, DTYPE
-from ....core.model_check import model_check_of
+from ....core.model_check import STRICT, model_check_of, reported_elsewhere
 from ....core.solver_base import PhysicsSolver
 from ....core.wavelengths import wavelength_label
 from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
@@ -261,6 +261,7 @@ class LevitatedBead:
         self.information_patterns = 0   # work counter bead_information_patterns
         self._warned = set()
         self._records = {}   # omega -> optical_trap.LevitatedRecord
+        self.model_check = STRICT   # the domain's from the first record on (the result's quantum numbers)
 
     def trap(self, physics) -> SphereOpticalTrap:
         """The SphereOpticalTrap this bead sits in; ValueError when it is not on the physics (or ambiguous)."""
@@ -284,6 +285,7 @@ class LevitatedBead:
                                 self.density, self.detection_direction, self.detection_na, self.detection_scheme,
                                 self.gas_pressure, self.gas_temperature, self.gas_molecular_mass, self.accommodation)
         self.information_patterns += 1
+        self.model_check = model_check_of(physics.domain)
         self._records[float(physics.solved_omega)] = record
         self._warn(physics, record)
 
@@ -643,10 +645,14 @@ class SpherePhysics(PhysicsSolver):
         single, responses = None, 0
         for source in self.sources:
             source.begin()
-        if self.outer_face == 'radiation' and any(name == 'plane_wave' for name, _ in classes):
-            report_exterior_loss(materials, omega, float(self.grid.edges[-1]), model_check_of(self.domain))
+        plane_wave = self.outer_face == 'radiation' and any(name == 'plane_wave' for name, _ in classes)
+        model_check = model_check_of(self.domain)
+        if plane_wave:
+            report_exterior_loss(materials, omega, float(self.grid.edges[-1]), model_check)
+            model_check = reported_elsewhere()
         for family, order in self.terms:
-            system = assemble_sphere(self.grid, materials, family, order, omega, self.inner_face, self.outer_face)
+            system = assemble_sphere(self.grid, materials, family, order, omega, self.inner_face, self.outer_face,
+                                     model_check=model_check)
             work = []
             for class_name, members in classes:
                 if class_name == 'plane_wave':
@@ -713,7 +719,8 @@ class SpherePhysics(PhysicsSolver):
         totals = {'n_unknowns': 0, 'eigen_seconds': 0.0, 'refine_seconds': 0.0, 'operator_applications': 0,
                   'refine_iterations': 0, 'candidates_dropped': 0}
         for family, order in self.terms:
-            system = assemble_sphere(self.grid, materials, family, order, omega, self.inner_face, self.outer_face)
+            system = assemble_sphere(self.grid, materials, family, order, omega, self.inner_face, self.outer_face,
+                                     model_check=model_check_of(self.domain))
             candidates, info = solve_term_resonances(system, n_resonances, self.eigen_solver)
             for key in totals:
                 totals[key] = max(totals[key], info[key]) if key == 'n_unknowns' else totals[key] + info[key]
@@ -914,7 +921,8 @@ def sphere_levitated_bead_result(bead) -> dict:
         quantum = levitated({'trap_frequency': record.omega, 'mass': record.mass,
                              'recoil_heating': record.recoil_heating, 'detection_efficiency': record.collected},
                             {'damping': record.gas_damping, 'temperature': bead.gas_temperature},
-                            {'detector_efficiency': bead.detector_efficiency}, dampings)
+                            {'detector_efficiency': bead.detector_efficiency}, dampings,
+                            model_check=bead.model_check)
         trap_frequency, gas_damping = rad_to_hz(record.omega), float(rad_to_hz(record.gas_damping))
         optimal_damping = rad_to_hz(quantum['optimal_damping'])
         # the closed-loop optimum of cold damping (exact, any Gamma_fb): above the trap frequency it is overdamped

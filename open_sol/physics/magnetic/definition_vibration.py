@@ -37,7 +37,8 @@ _MECHANICAL_HOLDS = ('fixed', 'roller', 'symmetry')
 _SETTINGS = (
     geometry_param('plane strain solid, A_z of currents along z, totals per depth `thickness`',
                    'u = (u_r, u_z) with the hoop strain u_r / r, A_phi of currents circling the axis, whole rings '
-                   '(2 pi r weights); cubic magnetostriction refused',
+                   '(2 pi r weights); cubic magnetostriction refused unless '
+                   'model_check is overridden',
                    'the solid is in plane strain and currents flow out of the drawing.',
                    'Currents circle the axis.',
                    axis_text='u_r = 0 and A_phi = 0 held there; a face feature on x_lo is a validation error'),
@@ -65,7 +66,8 @@ _SETTINGS = (
                'x their state, or the diagonally scaled residual <= this x its first value.',
           tip='Relative accuracy of the static bias solve.'),
     Param('nonlinear_max_iterations', 'int', 30, label='Bias iterations', unit='1', min=1,
-          help='Most Newton iterations of the bias solve (ValueError when not converged).',
+          help='Most Newton iterations of the bias solve (not converged: refused; with '
+               "solver_defaults.model_check 'warning' the last iterate is the bias).",
           tip='Most iterations of the bias solve.'),
     Param('blocked_impedance', 'bool', True, label='Blocked impedance',
           help='Also solve each frequency with u held at 0 (one more factorisation): impedance_blocked and '
@@ -94,8 +96,9 @@ _MATERIAL_PROPERTIES = (
                                       'required). 0 / unset: a linear non-magnetostrictive material.',
                             tip=f'Strain along the magnetisation at saturation. {_LAMBDA_TIP}'),
     optional_material_param('lambda_100', 'Magnetostriction lambda_100', '1', ('lambda_100',),
-                            help_text='Cubic magnetostriction along <100> (crystal axes = model axes; planar only); '
-                                      'with lambda_111, instead of magnetostriction.',
+                            help_text='Cubic magnetostriction along <100> (crystal axes = model axes; axisymmetric: '
+                                      'refused, overridden they follow r, z, phi); with lambda_111, instead of '
+                                      'magnetostriction.',
                             tip='Cubic crystal magnetostriction along a cube edge.'),
     optional_material_param('lambda_111', 'Magnetostriction lambda_111', '1', ('lambda_111',),
                             help_text='Cubic magnetostriction along <111> (with lambda_100).',

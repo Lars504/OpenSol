@@ -22,7 +22,8 @@ import numpy as np
 from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, FACES
 from ...core.harmonic_probe import HarmonicProbeRecord
-from ...core.solver_base import PhysicsSolver
+from ...core.model_check import model_check_of
+from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver
 from ...fem.harmonic_resonances import solve_damped_resonances, solve_harmonic_resonances, solve_system_resonances
 from ...fem.resonance_search import solve_resonances_at_targets, solve_resonances_in_band
 from ...fem.reduced_outputs import field_policy, wants_fields
@@ -134,6 +135,9 @@ class MembraneBase(PhysicsSolver):
         self._owns_eigen_solver = eigen_solver is None
         self.eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
         self.prepare(domain)
+
+    long_step = ONE_LONG_STEP   # implicit generalised-alpha / Newmark, a factor per step size
+    damping_check = None        # ModelCheck of a negative loss_factor / Rayleigh damping (None: the domain's)
 
     def _label(self):
         return f"membrane '{self.name}'"
@@ -307,15 +311,16 @@ class MembraneBase(PhysicsSolver):
         if (density < 0.0).any():
             raise ValueError(f'{self._label()}: areal_density must be >= 0 in every element (min {density.min():.4g} '
                              'kg/m^2)')
-        if (loss < 0.0).any():
-            raise ValueError(f'{self._label()}: loss_factor must be >= 0 in every element (min {loss.min():.4g})')
+        damping_check = self.damping_check or model_check_of(self.domain)
+        for name, values, unit in ((LOSS_ARRAY, loss, ''), (ALPHA_ARRAY, alpha, ' 1/s'), (BETA_ARRAY, beta, ' s')):
+            if (values < 0.0).any():
+                damping_check.refuse(f'{self._label()}: {name} must be >= 0 in every element (min {values.min():.4g}'
+                                     f'{unit})', 'negative damping feeds energy into the film: resonances grow '
+                                     '(negative Q) and a time-domain run grows exponentially',
+                                     key=(self.name, name, 'negative'))
         if (bending < 0.0).any():
             raise ValueError(f'{self._label()}: bending_stiffness must be >= 0 in every element (min '
                              f'{bending.min():.4g} N m)')
-        for name, values, unit in ((ALPHA_ARRAY, alpha, '1/s'), (BETA_ARRAY, beta, 's')):
-            if (values < 0.0).any():
-                raise ValueError(f'{self._label()}: {name} must be >= 0 in every element (min {values.min():.4g} '
-                                 f'{unit})')
         if ((poisson <= -1.0) | (poisson > 0.5)).any():
             raise ValueError(f'{self._label()}: plate_poisson_ratio must lie in (-1, 0.5] in every element')
         hole = ((density <= 0.0) & (tension['tension_xx'] == 0.0) & (tension['tension_yy'] == 0.0)
@@ -646,7 +651,7 @@ class MembraneBase(PhysicsSolver):
         self.energy_monitors.append(monitor)
         return monitor
 
-    def add_time_port(self, port):
+    def add_time_port(self, port, model_check=None):
         """A transient.TimeDomainPort (triangles; on a face with an absorbing ring) -> the port."""
         raise ValueError(f'{self._label()}: time-domain ports need a triangle mesh')
 
@@ -701,7 +706,7 @@ class MembraneBase(PhysicsSolver):
         stepper = MembraneStepper(self._label(), self.dynamics, pencil.part('stiffness'),
                                   pencil.part('damping') if pencil.has_damping else None, pencil.part('mass'),
                                   load_columns, functions, outputs, system.linear_solver, self.xp, energy_every=every,
-                                  stretching=self.stretching(system))
+                                  stretching=self.stretching(system), model_check=model_check_of(self.domain))
         stepper.start(t, displacement, velocity, self.dynamics.initial_state)
         self.stepper = stepper
         self._sync_shown()

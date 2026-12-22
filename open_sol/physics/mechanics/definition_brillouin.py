@@ -27,10 +27,11 @@ from ...model.definition_helpers import (ORDER_SPLIT_READERS, azimuthal_order_of
 from ...model.geometry import (domain_object_boxes, domain_size, expand_entities, preview_pixel_centers,
                                resolve_geometry)
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, coupling_writes, feature_path,
-                             resolve_values)
+                             refusal_issue, resolve_values)
 from .brillouin import (_CHUNK_VALUES, ANTI_STOKES_SERIES, AZIMUTHAL_PARTS, DB_SERIES, DETECTIONS, FIT_EXTRAS,
                         IMAGE_TOLERANCE, MAX_REFERENCE_CELLS, MIN_PADDING, PSD_SERIES, REFERENCE_SERIES, REFERENCES,
-                        SCAN_COLUMNS, STOKES_SERIES, X_LABEL, Y_LABEL, homogeneous_padding, scan_positions)
+                        SCAN_COLUMNS, SEVERAL_MATERIALS_CONSEQUENCE, STOKES_SERIES, UNEVEN_CONSEQUENCE,
+                        WAVELENGTH_CONSEQUENCE, X_LABEL, Y_LABEL, homogeneous_padding, scan_positions)
 from .brillouin_drive import LINE_BIN, BrillouinDrive
 from .definition_common import ROLLER_FEATURES, held_faces, plain_value
 from .definition_optomechanics import _PHOTOELASTIC_NAMES, _crystal_regions, crystal_photoelastic_tensor
@@ -52,6 +53,8 @@ _SOLID_SIZE_DIVISOR = {2: 12.0, 1: 24.0}   # warning: solid element size h > lam
 #                                            (rectangular Q1 cells: the linear divisor)
 _LINEWIDTHS = 3.0                # info: no study frequency within this many estimated linewidths of f_B
 _TOLERANCE = 1e-9                # relative (domain size) slack of the geometric checks
+_SUMMED_CONSEQUENCE = ('the drive takes the summed field of every source, while the power it is normalised with is '
+                       'that of the named beam alone, so the absolute spectrum is off; a scan moves only that beam')
 _WAVELENGTH_RTOL = 1e-9          # collection physics: same vacuum wavelength
 _PREVIEW_CELLS = 200             # vctx.material_map raster of the drive-region material checks
 
@@ -244,7 +247,7 @@ def _apply(ctx, solver, feature_spec, values, selection):
                            values['incident_source'], values['collection_source'], values['detection'],
                            values['temperature'], values['photoelastic'], values['moving_boundary'],
                            values['axial_length'], _positions(values), values['reference'], values['fit_peak'],
-                           mask, float(2 ** len(mirror_faces(ctx.spec))), crystals)
+                           mask, float(2 ** len(mirror_faces(ctx.spec))), crystals, ctx.domain)
     solver.add_physics_drive(drive)
     return drive
 
@@ -677,10 +680,10 @@ def _beam_choice_issues(vctx, path, optical, optical_type, source_name, what) ->
     beams, others = _sources(vctx, optical, optical_type)
     issues = []
     if others:
-        issues.append(Issue('error', path, f"'{optical.name}' has other enabled sources "
-                                           f"({', '.join(feature.name for feature in others)}): its solution sums "
-                                           'every source, so the Brillouin drive needs its focused_beam alone; '
-                                           'disable them'))
+        issues.append(refusal_issue(
+            vctx.spec, path, f"'{optical.name}' has other enabled sources "
+                             f"({', '.join(feature.name for feature in others)}): its solution sums every source, so "
+                             'the Brillouin drive needs its focused_beam alone; disable them', _SUMMED_CONSEQUENCE))
     names = [feature.name for feature in beams]
     if not beams:
         issues.append(Issue('error', path, f"'{optical.name}' has no enabled {FOCUSED_BEAM_FEATURE} feature: add "
@@ -689,8 +692,10 @@ def _beam_choice_issues(vctx, path, optical, optical_type, source_name, what) ->
         issues.append(Issue('error', path, f"{what} '{source_name}' is no enabled {FOCUSED_BEAM_FEATURE} of "
                                            f"'{optical.name}' (enabled: {', '.join(names)})"))
     elif len(beams) > 1:
-        issues.append(Issue('error', path, f"'{optical.name}' has {len(beams)} enabled focused beams "
-                                           f"({', '.join(names)}): its solution sums them; keep one enabled"))
+        text = f"'{optical.name}' has {len(beams)} enabled focused beams ({', '.join(names)}): its solution sums them"
+        issues.append(refusal_issue(vctx.spec, path, f'{text}; keep one enabled', _SUMMED_CONSEQUENCE) if source_name
+                      else Issue('error', path, f'{text}; keep one enabled (or name the one whose power counts in '
+                                                f'{what})'))
     return issues
 
 
@@ -716,15 +721,18 @@ def _collection_issues(vctx, path, values, optical, optical_settings) -> list:
     wavelength, other = optical_settings.get('wavelength'), collection_settings.get('wavelength')
     if (isinstance(wavelength, (int, float)) and isinstance(other, (int, float))
             and abs(wavelength - other) > _WAVELENGTH_RTOL * abs(wavelength)):
-        issues.append(Issue('error', path, f"collection physics '{name}' solves wavelength {other:.6g} m, the "
-                                           f"optical physics '{optical.name}' {wavelength:.6g} m: the scattered "
-                                           'channel is at the incident wavelength (set both equal)'))
+        issues.append(refusal_issue(
+            vctx.spec, path, f"collection physics '{name}' solves wavelength {other:.6g} m, the optical physics "
+                             f"'{optical.name}' {wavelength:.6g} m: the scattered channel is at the incident "
+                             'wavelength (set both equal)', WAVELENGTH_CONSEQUENCE))
     differing = [key for key in sorted(optical_settings) if key.startswith('bc_')
                  and optical_settings.get(key) != collection_settings.get(key)]
     if differing:
-        issues.append(Issue('error', path, f"collection physics '{name}' differs from '{optical.name}' in "
-                                           f"{', '.join(differing)}: the reciprocal field needs the same "
-                                           'boundaries (mirror planes, absorbing faces)'))
+        issues.append(refusal_issue(
+            vctx.spec, path, f"collection physics '{name}' differs from '{optical.name}' in {', '.join(differing)}: "
+                             'the reciprocal field needs the same boundaries (mirror planes, absorbing faces)',
+            'the collection field is taken as solved with its own boundaries, so it is not the reciprocal field of the '
+            'illuminated structure: the collected power is off wherever those boundaries reflect or carry light'))
     issues.extend(_beam_choice_issues(vctx, path, collection, collection_type, values['collection_source'],
                                       'collection_source'))
     return issues
@@ -899,11 +907,13 @@ def _region_issues(vctx, feature, path, values, optical, bor, tensor=False) -> l
                          f"the downstream edge of the optical cell that holds the line (line at {axis} = "
                          f'{line.position:.6g} m), before which drive samples read the scattered-field side of the '
                          'line (its interface face, interpolation stencils across it)')
-                issues.append(Issue('error', path, f"the drive selection reaches {axis} = {reach:.6g} m, upstream "
-                                                   f"of {axis} = {bound:.6g} m of the focused_beam '{line.feature}' "
-                                                   f"(line '{line.line}') of '{physics.name}': {where}; start the "
-                                                   f'selection {side} {axis} = {bound:.6g} m (one optical cell past '
-                                                   'the line is always enough)'))
+                issues.append(refusal_issue(
+                    vctx.spec, path, f'the drive selection reaches {axis} = {reach:.6g} m, upstream of {axis} = '
+                                     f"{bound:.6g} m of the focused_beam '{line.feature}' (line '{line.line}') of "
+                                     f"'{physics.name}': {where}; start the selection {side} {axis} = {bound:.6g} m "
+                                     '(one optical cell past the line is always enough)',
+                    'upstream of the line only the scattered field drives the solid (the illumination is missing '
+                    'there), so that part of the drive and its spectrum are too weak'))
     if not tensor:
         issues.extend(_window_issues(vctx, path, optical, box, bor, slack))
     return issues
@@ -1042,8 +1052,10 @@ def _homogeneous_issues(vctx, feature, path, optical, indices, data, settings_va
                                            "mirror it: use reference 'local' or model the whole width"))
     if len(indices) != 1 or indices[0] == 0:
         names = [vctx.spec.materials[index - 1].name if index > 0 else '(no material)' for index in indices]
-        issues.append(Issue('error', path, f"reference 'homogeneous' needs one uniform material over the drive "
-                                           f"selection, found {', '.join(names)}: use reference 'local'"))
+        text = (f"reference 'homogeneous' needs one uniform material over the drive selection, found "
+                f"{', '.join(names)}: use reference 'local'")
+        issues.append(refusal_issue(vctx.spec, path, text, SEVERAL_MATERIALS_CONSEQUENCE)
+                      if 0 not in indices else Issue('error', path, text))   # 0: cells without a reference law
     anisotropic = [name for name, properties, tensor in data if tensor is not None or (
         properties is not None and any(properties.get(key) is not None for key in STIFFNESS_TENSOR_ARRAYS))]
     if anisotropic:
@@ -1057,11 +1069,12 @@ def _homogeneous_issues(vctx, feature, path, optical, indices, data, settings_va
                   (('x', mesh.x_edges, (box[0], box[2])), ('y', mesh.y_edges, (box[1], box[3])))}
         uneven = [axis for axis, values in widths.items() if not has_uniform_spacing(values)]
         if uneven:
-            issues.append(Issue('error', path, f"reference 'homogeneous' samples the drive stress on uniform optical "
-                                               f"cells, but the cells of '{optical.name}' vary along "
-                                               f"{' and '.join(uneven)} over the drive selection: make the mesh "
-                                               "uniform there or use reference 'local'"))
-        elif len(data) == 1:   # the zero padding its periodic images need (BrillouinDrive.result raises the same)
+            issues.append(refusal_issue(
+                vctx.spec, path, "reference 'homogeneous' samples the drive stress on uniform optical cells, but the "
+                                 f"cells of '{optical.name}' vary along {' and '.join(uneven)} over the drive "
+                                 "selection: make the mesh uniform there or use reference 'local'",
+                UNEVEN_CONSEQUENCE))
+        if len(data) == 1:   # the zero padding its periodic images need (BrillouinDrive.result raises the same)
             drive_box = (widths['x'].size, float(widths['x'].mean()), widths['y'].size, float(widths['y'].mean()))
             try:
                 _reference_padding(data[0][1], vctx.parameters, _validation_frequencies(vctx) or (), drive_box)

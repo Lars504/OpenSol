@@ -3,16 +3,18 @@ pressure against the Navier series of the Reissner-Mindlin plate (hard support: 
 thick), a clamped square plate against the Kirchhoff coefficient 0.00126532 q a^4 / D, the support force balance, the
 first frequencies of a thin simply supported plate against the Kirchhoff modes, its free vibration (period, Newmark
 energy conservation, Rayleigh decay), the dynamic amplification 2 of a step load and its buckling under a uniaxial
-and a shear prestress. MITC3 is first order in the moments: the tolerances are first estimates for a = 1 m on 16 x 16
-cells."""
+and a shear prestress; the time integrator with a negative Rayleigh coefficient. MITC3 is first order in the
+moments: the tolerances are first estimates for a = 1 m on 16 x 16 cells."""
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
+from ...core.model_check import ModelCheck
 from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              SelfTestCase)
-from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
+from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, no_runs, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 
 _PHYSICS = 'plate'
@@ -28,6 +30,8 @@ _NAVIER_TOLERANCE = 2e-2
 _CLAMPED_COEFFICIENT = 0.00126532   # w_centre D / (q a^4), clamped square Kirchhoff plate
 _CLAMPED_TOLERANCE = 3e-2
 _BALANCE_TOLERANCE = 1e-9
+_NEGATIVE_DAMPING_STEPS = 50
+_NEGATIVE_DAMPING_TOLERANCE = 1e-11   # round-off of 50 steps, amplitude ~ 2
 _MODE_TOLERANCE = 3e-2
 
 
@@ -316,6 +320,34 @@ def _check_buckling(results_by_name):
     return scaled_worst_result(errors, tolerances, load_factors=details)
 
 
+def _check_negative_damping(_results) -> dict:
+    """One oscillator (M = 1, K = 4) with a lone negative Rayleigh coefficient: refused by default; overridden, Newmark
+    from a consistent start is the Cayley map (I - dt A / 2)^-1 (I + dt A / 2) of the state (u, v)."""
+    import scipy.sparse
+
+    from .plate_shell_dynamics import LinearDynamics
+    checks, reports = SubChecks(), []
+    stiffness, mass, dt = 4.0, 1.0, 0.1
+    for name, alpha, beta in (('alpha', -0.3, 0.0), ('beta', 0.0, -0.02)):
+        checks.add_raises(f'{name} refused by default',
+                          lambda alpha=alpha, beta=beta: LinearDynamics('test', 'newmark', 1.0, alpha, beta))
+        domain = SimpleNamespace(model_check=ModelCheck('warning', report=reports.append))
+        dynamics = LinearDynamics('test', 'newmark', 1.0, alpha, beta, domain=domain)
+        dynamics.bind(*(scipy.sparse.csr_matrix([[value]]) for value in (stiffness, mass)), [0])
+        half = 0.5 * dt * np.array([[0.0, 1.0], [-stiffness / mass, -(alpha * mass + beta * stiffness) / mass]])
+        step = np.linalg.solve(np.eye(2) - half, np.eye(2) + half)
+        load, state = np.zeros(1), np.array([1.0, 0.0])
+        u, v = np.ones(1), np.zeros(1)
+        a = dynamics.initial_acceleration(u, v, load)
+        for _ in range(_NEGATIVE_DAMPING_STEPS):
+            u, v, a = dynamics.step(u, v, a, load, load, dt)
+            state = step @ state
+        checks.add_error(f'{name} overridden', np.abs(np.array([u[0], v[0]]) - state).max(),
+                         _NEGATIVE_DAMPING_TOLERANCE)
+    checks.add('each override reported once', len(reports) == 2, value=len(reports))
+    return checks.result()
+
+
 PLATE_CASES = (
     SelfTestCase(
         name='plate_square_static',
@@ -358,4 +390,12 @@ PLATE_CASES = (
                      f"D / a^2 with k = 4 under N_xx ({_BUCKLING_TOLERANCE['uniaxial']:g}) and k = 9.34 under N_xy "
                      f"({_BUCKLING_TOLERANCE['shear']:g}). measured = error in tolerance units, tolerance 1."),
         specs=_buckling_specs, check=_check_buckling),
+    SelfTestCase(
+        name='structural_negative_rayleigh',
+        label='Plate / shell dynamics: a lone negative Rayleigh coefficient',
+        description=('CPU check of plate_shell_dynamics.LinearDynamics on one oscillator with only rayleigh_alpha or '
+                     'only rayleigh_beta set, negative: refused by default, and with model_check warning 50 Newmark '
+                     'steps equal the Cayley map of the damped oscillator (the growing damping is used, not dropped; '
+                     f'{_NEGATIVE_DAMPING_TOLERANCE:g}). error = number of failed sub-checks, tolerance 0.'),
+        specs=no_runs, check=_check_negative_damping, max_wall_time=30.0),
 )

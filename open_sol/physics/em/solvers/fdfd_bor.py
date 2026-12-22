@@ -655,21 +655,22 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
     # --- focused beams and their drive contract (brillouin_scattering: physics/mechanics) ---
 
     def add_focused_beam(self, axis, position, span, power, numerical_aperture, focus, fill_factor=1.0,
-                         direction='positive', phase=0.0, name=''):
+                         direction='positive', phase=0.0, name='', model_check=None):
         """One-sided focused beam (bor_focused_beam.BORFocusedBeam: the x-polarised Debye beam, the azimuthal order 1
         standing wave) from a horizontal line (axis 'x' = along r at z = position [m]; span = (start, end) along r [m],
         starting on the axis): `power` [W] of the linearly polarised beam toward +z ('positive') or -z (ring weight:
         bor_focused_beam header "Power"), numerical_aperture < n of the line medium,
         fill_factor = pupil Gaussian waist / pupil radius, focus = (z,) the drawing-frame z [m] of the focus on the
         axis, phase [deg] of E_x at the focus; name keys drive_sources ('' = 'focused_beam_<k>'). ValueError for a
-        vertical line, one not starting on the axis, non-uniform cells along / across it, a pec / pmc z face or a
-        repeated name (bor_focused_beam.bor_focused_beam_line)."""
+        vertical line, one not starting on the axis, a pec / pmc z face or a repeated name; model_check (None: the
+        domain's) decides on non-uniform cells along / across it (bor_focused_beam.bor_focused_beam_line)."""
         name = self._drive_source_name(name)
         focus = tuple(float(value) for value in focus)
         if len(focus) != 1:
             raise ValueError(f"Focused beam '{name}': focus must be (z,) [m], the focus on the axis, got {focus!r}")
         label = f"Focused beam '{name}'"
-        line = bor_focused_beam_line(self.domain, self.boundary_config, axis, position, span, direction, label)
+        line = bor_focused_beam_line(self.domain, self.boundary_config, axis, position, span, direction, label,
+                                     model_check)
         return self._add_source(BORFocusedBeam(line, power, numerical_aperture, focus[0], fill_factor, phase,
                                                self.polarization, name))
 

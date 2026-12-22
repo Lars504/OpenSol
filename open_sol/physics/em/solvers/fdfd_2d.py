@@ -13,6 +13,7 @@ from ....core.backend import check_backend_array, host_copy, to_host, write_host
 from ....core.constants import C0, DTYPE, EPS0, FACES, MU0
 from ....core.error_indicators import energy_interpolation_indicator
 from ....core.gpu_memory import format_bytes
+from ....core.model_check import model_check_of
 from ....core.solver_base import PhysicsSolver
 from ..adjoint import (OBJECTIVE_QUANTITIES, EpsSensitivity, FluxObjective, ModePowerObjective, eps_sensitivity,
                        is_objective)
@@ -1705,11 +1706,11 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         return self._add_source(SheetCurrentPhasor(axis, sheet, amplitude, phase, self.polarization, line_phase,
                                                    label=label))
 
-    def add_tfsf(self, x0, y0, x1, y1, amplitude=1.0, phase=0.0):
+    def add_tfsf(self, x0, y0, x1, y1, amplitude=1.0, phase=0.0, model_check=None):
         """+x plane wave of incident peak `amplitude` [V/m] (E_z on ez; in-plane |E| on hz, H_z = n |E| / eta0) inside
         the box (uniform or graded grids; box edges in one uniform background medium, else finalize warns; on a periodic
         y axis the box may span every y cell), scattered field outside it; a Bloch ky != 0 makes it the oblique wave at
-        ky (uniform y cells only: ValueError otherwise)."""
+        ky (model_check, None: the domain's, decides on graded y cells)."""
         self._require_cartesian('add_tfsf')
         d = self.domain
         bc = self.boundary_config
@@ -1724,7 +1725,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
                                                 grid_cell_widths(d.grid), full_period_y=full_period_y,
                                                 bloch_ky=bc.bloch_ky if bc.bloch_y else 0.0,
                                                 open_faces=tfsf_open_faces(bc, box_window_faces(d, cells),
-                                                                           self.polarization)))
+                                                                           self.polarization),
+                                                model_check=model_check_of(d) if model_check is None else model_check))
 
     def add_mode_source(self, axis, position, span, power=1.0, mode_number=1, direction='positive', phase=0.0):
         """One-sided source of slab mode `mode_number` carrying `power` [W/m] toward +normal ('positive') or -normal on
@@ -1740,19 +1742,20 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
     # --- focused beams and their drive contract (brillouin_scattering: physics/mechanics) ---
 
     def add_focused_beam(self, axis, position, span, power, waist, focus, numerical_aperture=None,
-                         direction='positive', phase=0.0, name=''):
+                         direction='positive', phase=0.0, name='', model_check=None):
         """One-sided focused beam (fdfd_sources.FocusedBeamPhasor, focused_beam.py) from a line (axis 'x' = along x at
         y = position; span = (start, end) along it [m]): `power` [W/m] in the unfolded structure toward +normal
         ('positive') or -normal, waist [m] = 1/e field radius at the focus, focus = drawing-frame (x, y) [m],
         numerical_aperture caps the angular spectrum (None: propagating waves only), phase [deg] of the incident
         out-of-plane field at the focus; name keys drive_sources ('' = 'focused_beam_<k>'). NotImplementedError on a
-        polar grid; ValueError for a periodic axis, non-uniform cells along or across the line, a mirror face normal to
-        the beam axis, a focus off the mirror plane the line ends on, or a repeated name."""
+        polar grid; ValueError for a periodic axis, a mirror face normal to the beam axis, a focus off the mirror plane
+        the line ends on, or a repeated name; model_check (None: the domain's) decides on non-uniform cells along or
+        across the line."""
         self._require_cartesian('add_focused_beam')
         name = self._drive_source_name(name)
         label = f"Focused beam '{name}'"
         line = focused_beam_line(self.domain, self.boundary_config, self.polarization, axis, position, span,
-                                 direction, label)
+                                 direction, label, model_check)
         return self._add_source(FocusedBeamPhasor(line, power, waist, focus, numerical_aperture, phase,
                                                   self.polarization, name))
 

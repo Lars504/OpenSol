@@ -790,7 +790,8 @@ _NONLINEAR_COUPLING_DESCRIPTION = (
     "note says what is missing). Extras: rates (the same numbers in rad/s, W, 1/W, with mode numbers, physics names "
     "and kappa sources: what the parametric source reads), notes, process, length, cells. The eigen solves of both "
     'physics skip the E2 polish while fields are kept (converged vectors). Tensor grids; refused: polar grids, Bloch '
-    'phases, mirror faces, conformal PEC, Kerr on anisotropic cells (eps_xx != eps_yy, eps_xy, gyration).')
+    'phases, mirror faces, conformal PEC, Kerr on anisotropic cells (eps_xx != eps_yy, eps_xy, gyration: with '
+    "model_check 'warning' the isotropic tensor of their mean permittivity).")
 _NONLINEAR_COUPLING_SUMMARY = (
     'Computes how strongly the selected nonlinear material couples resonances, per photon: the second-order coupling '
     'between a resonance and one at twice its frequency (with the pump power at which a parametric oscillator starts '

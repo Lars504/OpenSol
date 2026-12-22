@@ -71,6 +71,9 @@ _PIEZO_ROWS = {'electric_field_x': ('piezo_e11', 'piezo_e12', 'piezo_e16'),
 ACOUSTIC_PROPERTY_ARRAYS = {name: (name,) for name in (*ACOUSTIC_SCHEMA, *MONOCLINIC_ARRAYS, *PIEZO_ARRAYS,
                                                         *PHOTOELASTIC_TENSOR_ARRAYS)}
 _COEFFICIENT_MATERIALS = frozenset(ACOUSTIC_SCHEMA) - {'gruneisen', 'photoelastic_p11', 'photoelastic_p12'}
+# largest poisson_ratio of a cell whose stiffness comes from youngs_modulus: lambda = E nu / ((1 + nu)(1 - 2 nu)) is
+# infinite at 0.5 and negative above
+MAX_POISSON_RATIO = 0.499
 # the coefficients kernel's material inputs, in its argument order (a parked one: the host rebuild reads them all)
 COEFFICIENT_INPUTS = ('rho', 'sound_speed', 'shear_speed', 'youngs_modulus', 'poisson_ratio', 'c11', 'c12', 'c22',
                       'c66', 'acoustic_damping')
@@ -850,18 +853,22 @@ class AcousticPhysics(PhysicsSolver):
 
     def _choose_storage(self):
         """_set_storage from the material values (one host sync: build time; parked inputs: numpy on host copies): va
-        arrays when a cell has acoustic_damping != 0, a separate c22 when a cell sets c11 or c22 (not NaN)."""
+        arrays when a cell has acoustic_damping != 0, a separate c22 when a cell sets c11 or c22 (not NaN). ValueError
+        for a cell with density whose youngs_modulus stiffness has poisson_ratio outside (-1, MAX_POISSON_RATIO]."""
         materials = self.materials
-        names = ('acoustic_damping', 'c11', 'c22')
-        if materials.parked.isdisjoint(names):
-            xp = self.xp
-            lossy, separate_c22 = (bool(value) for value in to_host(xp.stack((
-                xp.any(materials.acoustic_damping != 0),
-                xp.any(~xp.isnan(materials.c11)) | xp.any(~xp.isnan(materials.c22))))))
-        else:
-            damping, c11, c22 = (to_host(getattr(materials, name)) for name in names)
-            lossy = bool(np.any(damping != 0))
-            separate_c22 = bool(np.any(~np.isnan(c11)) or np.any(~np.isnan(c22)))
+        names = ('acoustic_damping', 'c11', 'c12', 'c22', 'rho', 'sound_speed', 'youngs_modulus', 'poisson_ratio')
+        on_device = materials.parked.isdisjoint(names)
+        xp = self.xp if on_device else np
+        damping, c11, c12, c22, rho, speed, youngs, poisson = (
+            getattr(materials, name) if on_device else to_host(getattr(materials, name)) for name in names)
+        from_youngs = ((rho > 0) & ~(speed > 0) & (youngs > 0) & (xp.isnan(c11) | xp.isnan(c12) | xp.isnan(c22)))
+        flags = xp.stack((xp.any(damping != 0), xp.any(~xp.isnan(c11)) | xp.any(~xp.isnan(c22)),
+                          xp.any(from_youngs & ~((poisson > -1) & (poisson <= DTYPE(MAX_POISSON_RATIO))))))
+        lossy, separate_c22, bad_poisson = (bool(value) for value in to_host(flags))
+        if bad_poisson:
+            raise ValueError('elastic_waves: a cell whose stiffness comes from youngs_modulus has poisson_ratio '
+                             f'outside (-1, {MAX_POISSON_RATIO:g}]: lambda = E nu / ((1 + nu) (1 - 2 nu)) is infinite '
+                             'or negative there (no stable time step); lower it, or set sound_speed (and shear_speed)')
         self._set_storage(lossy, separate_c22)
 
     def _set_storage(self, lossy, separate_c22) -> bool:

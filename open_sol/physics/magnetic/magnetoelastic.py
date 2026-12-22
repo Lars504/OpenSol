@@ -21,12 +21,14 @@ Rules:
 - Villari: effective field H_sigma,i = 3 lambda_s sigma'_ii M_i / (mu0 Ms^2) (sigma' the deviatoric stress), the
   derivative of the same magneto-elastic energy, so chi_ii = chi0_ii / (1 - 3 chi0_ii lambda_s sigma'_ii mu0 / J_s^2)
   per axis of the diagonal permeability (shear stress has no diagonal image and is not represented); chi0 = the
-  material's mu_dc - 1 (read once at the first write). A denominator below VILLARI_MIN_DENOMINATOR raises."""
+  material's mu_dc - 1 (read once at the first write). A denominator below VILLARI_MIN_DENOMINATOR is refused
+  (core.model_check; overridden down to 0: mu grows without bound), at or below 0 (mu infinite or negative) always."""
 import numpy as np
 
 from ...core.backend import array_module_of, to_host
 from ...core.constants import DTYPE, MU0
 from ...core.maxwell_stress import StressFaces, grid_force, mesh_force
+from ...core.model_check import model_check_of
 from ...model.solver_hooks import MagneticStressSolver
 from .materials import SATURATION_ARRAY
 
@@ -280,9 +282,15 @@ class VillariPermeability(_MaterialWriter):
             chi0 = base[prop] - 1.0
             denominator = 1.0 - chi0 * self.factor * (sigma[axis] - mean)
             worst = float(denominator.min()) if denominator.size else 1.0
-            if worst < VILLARI_MIN_DENOMINATOR:
-                raise ValueError(f"coupling '{self.name}': the stress drives the linearised permeability model past its "
-                                 f'range (1 - 3 chi0 lambda_s sigma\' mu0 / J_s^2 = {worst:.3g} along {_AXES[axis]}); '
-                                 'the material would saturate')
+            if not worst >= VILLARI_MIN_DENOMINATOR:
+                message = (f"coupling '{self.name}': the stress drives the linearised permeability model past its "
+                           f"range (1 - 3 chi0 lambda_s sigma' mu0 / J_s^2 = {worst:.3g} along {_AXES[axis]}); the "
+                           'material would saturate')
+                if not worst > 0.0:
+                    raise ValueError(f'{message} (at or below 0 the model has no permeability)')
+                model_check_of(physics_by_name[self.target].domain).refuse(
+                    message, 'the linearised law gives a very large mu_dc there, which a real material does not reach: '
+                             'the field and flux in and around those elements are too large',
+                    key=f"coupling '{self.name}': permeability range along {_AXES[axis]}")
             value[prop] = 1.0 + chi0 / denominator
         return value

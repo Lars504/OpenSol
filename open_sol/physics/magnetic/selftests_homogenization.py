@@ -88,14 +88,15 @@ def _check_formulas(results_by_name):
     direct = (argument / a) * jve(0, argument) / (2.0 * math.pi * a * _COPPER * jve(1, argument))
     errors['impedance_branch'] = abs(h.strand_internal_impedance(_strand_omega(below), _COPPER, a) / direct - 1.0)
     tolerances = {name: _BRANCH_TOLERANCE if name.endswith('branch') else _FORMULA_TOLERANCE for name in errors}
-    # a litz winding is computed as vacuum: mu_dc just off 1 gives the same reluctivities, bit for bit
+    # a litz winding is computed as vacuum: mu_dc just off 1 gives the same reluctivities, bit for bit; overridden, a
+    # magnetic one too, and a non-uniform sigma_dc those of its mean
     reports, winding = [], np.array([True, True])
 
-    def litz_reluctivity(mu_r):
+    def litz_reluctivity(mu_r, check=None, sigma=(_COPPER, _COPPER)):
         nu = np.full(2, 1.0 / (MU0 * mu_r))
         coils = [('litz', winding, a, _FORMULA_FILL)]
-        return h.homogenized_reluctivities(nu, nu, np.full(2, _COPPER), _strand_omega(1.0), (), coils, 'self-test',
-                                           ModelCheck(report=reports.append))[0]
+        return h.homogenized_reluctivities(nu, nu, np.array(sigma), _strand_omega(1.0), (), coils, 'self-test',
+                                           check or ModelCheck(report=reports.append))[0]
     vacuum, warned_before = litz_reluctivity(1.0), len(reports)
     errors['litz_near_vacuum'] = float(np.abs(litz_reluctivity(_NEAR_VACUUM_PERMEABILITY) / vacuum - 1.0).max())
     errors['litz_near_vacuum_warnings'] = float(abs(len(reports) - 1) + warned_before)
@@ -105,7 +106,15 @@ def _check_formulas(results_by_name):
         errors['litz_magnetic_refused'] = 0.0
     else:
         errors['litz_magnetic_refused'] = 1.0
-    tolerances.update(litz_near_vacuum=1e-14, litz_near_vacuum_warnings=0.5, litz_magnetic_refused=0.5)
+    overridden = []
+    for name, arguments in (('litz_magnetic_overridden', {'mu_r': 1.01}),
+                            ('litz_mean_conductivity', {'mu_r': 1.0, 'sigma': (0.5 * _COPPER, 1.5 * _COPPER)})):
+        nu = litz_reluctivity(check=ModelCheck('warning', overridden.append), **arguments)
+        errors[name] = float(np.abs(nu / vacuum - 1.0).max())
+        tolerances[name] = 1e-14
+    errors['litz_override_warnings'] = float(abs(len(overridden) - 2))
+    tolerances.update(litz_near_vacuum=1e-14, litz_near_vacuum_warnings=0.5, litz_magnetic_refused=0.5,
+                      litz_override_warnings=0.5)
     return scaled_worst_result(errors, tolerances)
 
 
@@ -354,7 +363,8 @@ HOMOGENIZATION_SELFTEST_CASES = (
                      f'relative {_FORMULA_TOLERANCE:g}; the series branches just below their threshold and the tanh = '
                      f'1 limit just beyond it against the direct Bessel / tanh forms, relative {_BRANCH_TOLERANCE:g}; '
                      f'a litz winding of mu_dc {_NEAR_VACUUM_PERMEABILITY:g} takes the reluctivities of mu_dc 1 '
-                     '(1e-14) with one warning, mu_dc 1.01 is refused. '
+                     '(1e-14) with one warning; mu_dc 1.01 is refused, overridden (model_check) it takes them too, '
+                     'and sigma_dc 0.5 / 1.5 x copper those of its mean (1e-14), one warning each. '
                      'error = the largest error over its tolerance; '
                      'tolerance 1.'),
         specs=lambda: {}, check=_check_formulas),

@@ -7,18 +7,19 @@ from ...core.constants import C0, ETA0
 from ...core.domain import containing_cell
 from ...core.memory_estimate import FLOAT32_BYTES, MemoryEstimate
 from ...core.mirror import MIRROR_SIGNS
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_issue
 from ...solvers.sparse_direct import scipy_available
 from ..em.definition_common import object_result, source_time_kwargs
-from .boundaries3d import AXES
+from .boundaries3d import AXES, judged_check
 from .definition_sources3d import _FLOAT32_FIELDS, domain_sizes, face_types, plane_cells, window_axes
-from .gaussian_beam3d import (HOST_BYTES_PER_POINT, MAX_RAY_ANGLE_DEG, RIM_WARN_LEVEL,
+from .gaussian_beam3d import (HOST_BYTES_PER_POINT, MAX_RAY_ANGLE_DEG, MIRROR_BEAM_CONSEQUENCE,
+                              PERIODIC_BEAM_CONSEQUENCE, RAY_ANGLE_CONSEQUENCE, RIM_WARN_LEVEL,
                               beam_frame, beam_profile, beam_source_result_3d, estimated_rim_level, mirror_issue,
                               paraxial_issue, ray_angle_issue)
 from .mode_ports3d import port_axes
 from .tfsf3d import PLANE_WAVE_DIRECTIONS
 
-_MAX_TILT_DEG = 85.0          # tilt_angle param maximum (the ray-angle check refuses tilt + spread >= 80 deg anyway)
+_MAX_TILT_DEG = 85.0          # tilt_angle param maximum (the ray-angle check refuses tilt + spread >= 80 deg)
 _FOCUSED_RIM_SAMPLES = 65     # coarser validation estimate of the focused beam (Debye quadrature per point)
 _FOCUSED_GRID_SAMPLES = 21
 
@@ -28,7 +29,7 @@ _LEADING_PARAMS = (
           choice_labels=tuple((name, f'Toward {name}') for name in PLANE_WAVE_DIRECTIONS),
           tip='Main direction in which the beam leaves its source plane. The plane is perpendicular to this axis.',
           help='Normal of the source plane and the side the beam leaves it toward (tilt_angle 0: the beam axis); '
-               'no axis may be periodic (the period images would be an array of beams).'),
+               'periodic axes are refused unless overridden (model_check): the period images are an array of beams.'),
     Param('position', 'float', 0.0, label='Source plane position', unit='m',
           tip='Coordinate of the source plane along the direction axis, from the lower domain edge. The beam exists '
               'only downstream of it.',
@@ -55,7 +56,8 @@ _LEADING_PARAMS = (
               'is typical for a grating coupler.',
           help='theta between the beam axis k and the plane normal (gaussian_beam3d header); the beam axis passes '
                f'through the focus. tilt + the angular spread (gaussian 2 atan(2 / (k w0)), focused asin(NA / n)) '
-               f'must stay below {MAX_RAY_ANGLE_DEG:g} deg (error). The one-sided launch is exact for any tilt, but '
+               f'must stay below {MAX_RAY_ANGLE_DEG:g} deg (error unless overridden: model_check). The '
+               'one-sided launch is exact for any tilt, but '
                'the Yee grid disperses oblique waves more: resolve lambda / n with >= 20 cells for tilts > 30 deg.'),
     Param('tilt_azimuth', 'float', 0.0, label='Tilt azimuth', unit='deg',
           tip='Direction in the source plane toward which the beam tilts, from the first transverse axis toward the '
@@ -120,12 +122,13 @@ _COMMON_TEXT = ('Injected as a one-sided total-field / scattered-field plane acr
                 'E and H surface currents at the Yee positions of the cell layer containing position, on graded '
                 'meshes too): total field from that layer downstream, nothing upstream at the source wavelength. The '
                 'focus (waist centre) and the tilted axis are free; the profile is evaluated once before the first '
-                'step in the medium where its axis crosses the plane (isotropic, lossless: errors / warnings), scaled '
+                'step in the medium where its axis crosses the plane (metal: an error; anisotropic: an error unless '
+                'overridden, then eps along the polarisation; lossy: a warning), scaled '
                 'to power by the discrete flux it carries, and should fit the window: field on the window rim above '
                 f'{RIM_WARN_LEVEL:g} of its peak on the plane warns (the cut beam carries the full power, but its edge '
-                'diffracts; validation checks a vacuum estimate). Periodic axes are refused; a transverse mirror face '
-                'needs the beam axis '
-                'in its plane with E along its normal (antisymmetric) or in it (symmetric). Result table (one row): '
+                'diffracts; validation checks a vacuum estimate). Refused unless overridden (model_check): periodic '
+                'axes (an array of beams), and a transverse mirror face without the beam axis '
+                'in its plane and E along its normal (antisymmetric) or in it (symmetric). Result table (one row): '
                 'plane_index, plane_impedance [Ohm], wavelength_in_medium [m], rayleigh_range [m] (NaN focused), '
                 'spread_angle [deg], rim_level, focus_field [V/m] (peak |E| at the focus of the homogeneous beam at '
                 'the source amplitude); extras wavelength, power, profile.')
@@ -163,7 +166,10 @@ def _beam_kwargs(values, profile, sizes):
 def _apply_beam(profile):
     def apply(ctx, solver, feature_spec, values, selection):
         domain = solver.domain
+        # an NA >= 1 has no beam in vacuum: validation skips its ray angle, so the build reports for itself
+        judged = profile == 'gaussian' or values['numerical_aperture'] < 1.0
         return solver.add_beam_source(values['direction'], values['position'],
+                                      model_check=judged_check(domain) if judged else None,
                                       **_beam_kwargs(values, profile, (domain.size_x, domain.size_y, domain.size_z)))
     return apply
 
@@ -203,10 +209,10 @@ def _beam_issues(vctx, physics_spec, feature_spec, values, profile):
     faces = face_types(physics_spec)
     periodic = [axis for axis in AXES if faces[f'{axis}_lo'] == 'periodic']
     if periodic:
-        issues.append(Issue('error', path, f"axis {', '.join(periodic)} is periodic: a beam source needs open faces "
-                                           'across and along it (the period images would make an array of beams); '
-                                           'make them cpml (a grating coupler is simulated with a finite grating)'))
-        return issues
+        issues.append(refusal_issue(vctx.spec, path, f"axis {', '.join(periodic)} is periodic: a beam source needs "
+                                    'open faces across and along it (the period images would make an array of beams); '
+                                    'make them cpml (a grating coupler is simulated with a finite grating)',
+                                    PERIODIC_BEAM_CONSEQUENCE))
     sizes = domain_sizes(vctx)
     if sizes is None:
         return issues
@@ -242,8 +248,7 @@ def _beam_issues(vctx, physics_spec, feature_spec, values, profile):
             problem = mirror_issue(frame, face, mirror_sign, bounds[0 if side == 'lo' else 1],
                                    _window_cell_width(sizes, axes, transverse, side))
             if problem is not None:
-                issues.append(Issue('error', path, f'the beam {problem}'))
-                return issues
+                issues.append(refusal_issue(vctx.spec, path, f'the beam {problem}', MIRROR_BEAM_CONSEQUENCE))
             open_sides.add(f'{local}_{side}')
     omega = 2.0 * math.pi * float(C0) / float(values['wavelength'])
     try:
@@ -255,10 +260,12 @@ def _beam_issues(vctx, physics_spec, feature_spec, values, profile):
                                           'plane medium of index above it (the build refuses it otherwise); the '
                                           'vacuum truncation estimate is skipped'))
         return issues
-    for check, level in ((ray_angle_issue(beam, frame, axis, sign), 'error'), (paraxial_issue(beam), 'warning')):
-        if check is not None:
-            issues.append(Issue(level, path, f'in vacuum at the plane, {check}' if level == 'warning'
-                                else f'the beam: {check}'))
+    oblique = ray_angle_issue(beam, frame, axis, sign)
+    if oblique is not None:
+        issues.append(refusal_issue(vctx.spec, path, f'the beam: {oblique}', RAY_ANGLE_CONSEQUENCE))
+    paraxial = paraxial_issue(beam)
+    if paraxial is not None:
+        issues.append(Issue('warning', path, f'in vacuum at the plane, {paraxial}'))
     if profile == 'focused' and not scipy_available():
         return issues
     plane = float(values['position'])

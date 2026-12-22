@@ -48,10 +48,39 @@ matrix of one frequency)."""
 # (self for terms whose state is only the prepared omega; a new instance for terms tracking state across frequencies,
 # as wave ports' modes); default ValueError. Beam envelope (fem_envelope3d header): monitors read the envelope
 # coefficients; only those declaring envelope_safe (a phase-free output) run under it.
+# Refusals of terms, monitors and solves that could still be computed go through fem.model_check (core.model_check).
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 import numpy as np
+
+
+SMALL_LOSS = 1e-3   # |Im| / Re of a port / exterior medium up to which its loss only warns (the real parts are used)
+
+
+def surface_medium(eps, inverse_mu, areas, rtol) -> tuple:
+    """(eps_r, mu_r, problem) of the medium behind surface faces (complex eps (k, 3), 1 / mu (k,) of the owner
+    elements, areas (k,)): the one covering the largest area, the mean of an anisotropic eps; problem = '' when every
+    face has it within rtol and it is isotropic, else a text saying what differs."""
+    eps = np.asarray(eps, dtype=np.complex128).reshape(-1, 3)
+    table = np.column_stack([eps, np.asarray(inverse_mu, dtype=np.complex128)])
+    areas = np.asarray(areas, dtype=np.float64)
+
+    def matches(row):
+        return np.all(np.abs(table - row) <= rtol * np.abs(row), axis=1)
+    row = table[0]
+    if not matches(row).all():
+        rows, group = np.unique(table, axis=0, return_inverse=True)
+        row = rows[int(np.argmax(np.bincount(np.ravel(group), weights=areas)))]
+    share = float(np.sum(areas[matches(row)]) / np.sum(areas))
+    value = complex(np.mean(row[:3]))
+    anisotropic = float(np.max(np.abs(row[:3] - value))) > rtol * abs(value)
+    if not anisotropic:
+        value = complex(row[0])
+    problems = [f'the materials differ, eps_r {value:.6g} covers {share:.0%} of the area'] if share < 1.0 else []
+    if anisotropic:
+        problems.append(f'eps_r is anisotropic ({", ".join(f"{part:.6g}" for part in row[:3])})')
+    return value, complex(1.0 / row[3]), '; '.join(problems)
 
 
 class DrivenBoundaryTerm3D(ABC):

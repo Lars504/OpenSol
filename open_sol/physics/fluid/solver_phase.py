@@ -10,10 +10,10 @@ from ...core.backend import array_module_of, host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, FACES
 from .lattice import FACE_PERIODIC, FACE_PRESSURE, STORE_BOUNDARY
 from .lattice_phase import N_PHASE_PARAMS, phase_step_kernel
-from .phase_field import (MAX_MOBILITY, MIN_INTERFACE_WIDTH, N_PHASE_DERIVATIVES, phase_advance_2d,
-                          phase_derivatives_2d, phase_extend_2d)
-from .solver import (_AXIS_FACES, GRAPH_STEPS, MIN_TAU_OFFSET, TAU_OFFSET_WARNING, FluidPhysics, steady_march_steps,
-                     to_physical)
+from .phase_field import (MAX_MOBILITY, N_PHASE_DERIVATIVES, THINNEST_INTERFACE, check_interface_width,
+                          phase_advance_2d, phase_derivatives_2d, phase_extend_2d)
+from .solver import (_AXIS_FACES, GRAPH_STEPS, MIN_TAU_OFFSET, TAU_OFFSET_WARNING, FluidPhysics, refuse_relaxation,
+                     steady_march_steps, to_physical)
 
 MULTIPHASE_MODELS = ('none', 'phase_field')
 PHASE_RANGE_SLACK = 1e-6      # initial phase values outside [-slack, 1 + slack] are an error
@@ -44,8 +44,8 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         gravity = (float(gravity_x), float(gravity_y))
         bad = [text for text, good in (
             (f'surface_tension = {surface_tension} (>= 0)', surface_tension >= 0.0),
-            (f'interface_width = {interface_width} cells (>= {MIN_INTERFACE_WIDTH:g})',
-             interface_width >= MIN_INTERFACE_WIDTH),
+            (f'interface_width = {interface_width} cells (>= {THINNEST_INTERFACE:g})',
+             THINNEST_INTERFACE <= interface_width < math.inf),
             (f'phase_mobility = {phase_mobility} (in (0, {MAX_MOBILITY:.4g}]: the explicit diffusion limit)',
              0.0 < phase_mobility <= MAX_MOBILITY),
             (f'contact_angle = {contact_angle} deg (in (0, 180))', 0.0 < contact_angle < 180.0),
@@ -55,6 +55,7 @@ class TwoPhaseFluidPhysics(FluidPhysics):
             if not good]
         if bad:
             raise ValueError(f"multiphase 'phase_field' needs {', '.join(bad)}")
+        check_interface_width(domain, interface_width)
         self.multiphase = 'phase_field'
         self.surface_tension = float(surface_tension)
         self.interface_width = float(interface_width)
@@ -185,11 +186,8 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         offsets = tuple(3.0 * nu * dt / self.dx ** 2 for nu in self._phase_viscosities)
         smallest = min(offsets)
         if smallest < MIN_TAU_OFFSET:
-            raise ValueError(f"laminar flow '{self.name}': time step {dt:.4g} s gives a lattice relaxation time tau = "
-                             f'0.5 + {smallest:.3g} in the less viscous fluid (needs > 0.5 + {MIN_TAU_OFFSET:g}); a '
-                             'shorter step than the fluids can take, or kinematic viscosities that differ too much '
-                             'between the two fluids')
-        if smallest < TAU_OFFSET_WARNING:
+            refuse_relaxation(self, f"laminar flow '{self.name}'", dt, smallest)
+        elif smallest < TAU_OFFSET_WARNING:
             self.runtime_warnings.append(f'lattice relaxation time 0.5 + {smallest:.3g} in the less viscous fluid: '
                                          'close to the stability limit (raise relaxation_time)')
         sigma = self.surface_tension * dt * dt / (self._fluid_density * self.dx ** 3)

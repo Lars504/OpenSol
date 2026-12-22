@@ -54,8 +54,9 @@ circulation I_c d_theta / 2 pi, so with every face held every outer loop circles
 no net current; axisymmetric: a coaxial current loop through the centroid, circulations by Gauss quadrature of the
 elliptic-integral loop field). perfect_magnetic_conductor faces hold H_t = 0, magnetic_insulation faces are natural
 (E = 0: B_n stays 0). A nonzero transport current needs every outer face that is no model mirror plane (and not the
-axis) at the default (ValueError at the build); with every face held the applied profile must close (its circulation
-0).
+axis) at the default (refused at the build; core.model_check overrides it for magnetic_insulation: a wall that carries
+the return current, exact when every face is one, else INSULATED_RETURN); with every face held the applied profile must
+close (its circulation 0; overridden, that net current flows through the window).
 
 Periodic / sector conditions (add_periodic_condition, physics/magnetic/periodic.py): the cut faces are not held; every
 destination edge circulation = sign x the orientation of its image edge x the source circulation (H(T x) = sign R
@@ -80,7 +81,8 @@ mu0 det F F^-1 F^-T (axisymmetric x r' / r, the weights holding r) and, the 2D c
 det F), its curl weight is int dA / det F (axisymmetric int r' / det F dA) in place of w_K: the layer joins the linear
 element blocks (one operator, the kept factor and its reuse unchanged). The tangential edges of its outer surface and
 every edge of the elements beyond it (corners of a ring inscribed in the window) are held at 0. The layer is air
-(rho_air, mu0); no conductor, superconductor, saturable material or probe in it or beyond it, no periodic condition.
+(rho_air, mu0); no conductor, superconductor, saturable material or probe in it or beyond it, no periodic condition
+(sigma_dc or a saturable material there: air too when core.model_check is overridden).
 Transport currents beside it hold no line-field profile (the layer carries their field): planar ones must sum to zero
 at every step unless an odd mirror plane images each with the opposite current (a 2D net current has a log-divergent
 inductance; ValueError per step, _check_net_current); axisymmetric ring currents (a dipole far field) are free. Their
@@ -151,7 +153,7 @@ from ...core.constants import DTYPE, MU0, TRIANGLE_MESH
 from ...core.mirror import touch_factor
 from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
-from ...core.sub_steps import FieldNotConverged
+from ...core.sub_steps import FieldNotConverged, check_time_tolerance
 from ...core.time_stepping import BDF_SCHEMES, bdf_coefficients
 from ...fem.assembly import blocks_csr, scatter_local
 from ...fem.diffusion import window_face_edges
@@ -161,8 +163,7 @@ from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
-from .h_common import (CONVERGED, RETRY, HTransientBase, NewtonExits, check_conducting, check_time_tolerance,
-                       row_labels)
+from .h_common import CONVERGED, RETRY, HTransientBase, NewtonExits, check_conducting, row_labels
 from .h_saturation import SaturableMass, saturating_elements
 from .materials import MAGNETIC_AC_SCHEMA, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
@@ -179,6 +180,10 @@ ALPHA_MAX = 64.0                             # longest line-search step / Newton
 LINE_SEARCH_TOLERANCE = 1e-2                 # |dPhi/dalpha| / |dPhi/dalpha(0)| that ends the line search
 LINE_SEARCH_ITERATIONS = 60
 CONDUCTOR_DRIVES = ('current', 'circuit')
+INSULATED_RETURN = (   # consequence of an overridden transport current beside insulated outer faces (2D and 3D)
+    'the insulated faces act as perfect conductors that carry return current (their B . n stays 0), while the other '
+    'outer faces still hold the free-space field of the currents, without the effect of the insulated ones: the net '
+    'currents are right, the field near the faces, the inductance and the voltage are approximate')
 CLOSURE_TOLERANCE = 1e-9                     # circulation of a closed held profile / its sum of |values|
 FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 RING_GAUSS_POINTS = 6                        # Gauss-Legendre points per held edge of the axisymmetric loop field
@@ -702,7 +707,8 @@ class MagneticHTransientFEMPhysics(HTransientBase):
                              f'({mesh.n_elements})')
         mapping = infinite_element_map(mesh.points, mesh.triangles, self.window, layer & self.window, kind, center,
                                        pole_distance=float(pole_distance), axisymmetric=self.axisymmetric,
-                                       label=f'{label} infinite elements')
+                                       label=f'{label} infinite elements',
+                                       model_check=model_check_of(self.domain))
         self._infinite = mapping
         self._layer_positions = np.flatnonzero(mapping.layer[self.elements])
         self._beyond_positions = np.flatnonzero(mapping.outside[self.elements])
@@ -863,6 +869,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         if not (np.all(np.isfinite(sigma)) and np.all(sigma >= 0.0)):
             raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0')
         self._bind_infinite(mu_xx, mu_yy, sigma)
+        sigma[self._hidden_positions] = 0.0   # the layer and beyond are air (_bind_infinite)
         self._mu = MU0 * np.stack([mu_xx, mu_yy], axis=1)                 # (m, 2)
         self._mass_blocks = MU0 * (mu_xx[:, None, None] * self._mass_x + mu_yy[:, None, None] * self._mass_y)
         if self._infinite is not None:   # the mapped air of the layer; nothing beyond it (held at the far field)
@@ -870,9 +877,6 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             self._mass_blocks[self._beyond_positions] = 0.0
         self._saturable = self._bind_saturable(mu_xx, mu_yy)
         if self._saturable is not None:   # their magnetic term is the quadrature one: M holds the linear elements only
-            if self._infinite is not None and np.isin(self._saturable.positions, self._layer_positions).any():
-                raise ValueError(f'{self._label()}: the infinite-element layer overlaps a saturating material: the '
-                                 'layer is linear air; keep it inside')
             self._mass_blocks[self._saturable.positions] = 0.0
         self._mass = blocks_csr(self.dofs, self._rows, self._mass_blocks).tocsr()
         superconducting = np.zeros(self.elements.size, dtype=bool)
@@ -908,9 +912,9 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             self._noticed_revision = None
 
     def _bind_infinite(self, mu_xx, mu_yy, sigma) -> None:
-        """Refuses (ValueError) anything but air in the infinite-element layer (mu_dc 1; up to NEAR_VACUUM off it a
-        warning, taken as 1; saturating elements: refused in _build) and in it or beyond it (sigma_dc, a
-        superconductor, a conductor, a bh_curve material, a probe: no element field there); sets _net_zero: planar
+        """Refuses anything but air in the infinite-element layer (materials.check_vacuum_layer: taken as mu_dc 1;
+        saturating elements: _bind_saturable) and in it or beyond it (sigma_dc, taken as 0 when core.model_check is
+        overridden; ValueError for a superconductor, a conductor, a probe: no element field there); _net_zero: planar
         transport currents beside the layer must sum to zero (a 2D net current's field decays as 1 / r, its inductance
         diverges logarithmically; checked per accepted step in _accept) unless an odd mirror plane gives each its
         opposite image; axisymmetric ring currents have a dipole far field (no condition)."""
@@ -922,13 +926,15 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         check_vacuum_layer((mu_xx[layer], mu_yy[layer]), self._label(), model_check_of(self.domain))
         hidden = self._hidden_positions
         if (sigma[hidden] != 0.0).any():
-            raise ValueError(f'{label} or the elements beyond it have sigma_dc != 0: it represents empty space (only '
-                             'the air resistivity there); keep conductors inside it')
+            model_check_of(self.domain).refuse(
+                f'{label} or the elements beyond it have sigma_dc != 0: it represents empty space (only the air '
+                'resistivity there); keep conductors inside it',
+                'the layer and what lies beyond it are taken as air: their eddy currents, the losses of these and '
+                'their shielding of the field are missing')
         beyond = np.zeros(self.window.size, dtype=bool)
         beyond[self.elements[hidden]] = True
         claims = [(f"superconductor '{region.name}'", region.mask) for region in self.superconductors]
         claims += [(f"conductor '{conductor.name}'", conductor.mask) for conductor in self.conductors]
-        claims += [('a bh_curve material', mask) for mask, _ in self._bh_curves]
         for what, mask in claims:
             if (mask & beyond).any():
                 raise ValueError(f'{label} or the elements beyond it overlap {what}: the layer is air; keep it inside')
@@ -958,12 +964,21 @@ class MagneticHTransientFEMPhysics(HTransientBase):
     def _bind_saturable(self, mu_xx, mu_yy):
         """SaturableMass of the saturating window elements (J_s > 0 with mu_dc > 1, isotropic; bh_curve masks), None
         without one: the Whitney functions at the points of the rule exact for the (r-weighted) Whitney mass (planar
-        degree 2, axisymmetric degree 3: r is linear), weights 2 |K| w_q (x r_q axisymmetric)."""
+        degree 2, axisymmetric degree 3: r is linear), weights 2 |K| w_q (x r_q axisymmetric). Those in the
+        infinite-element layer (a bh_curve: or beyond it) are refused, overridden they stay the layer's linear air."""
         polarization = (self._host_material(SATURATION_ARRAY)
                         if SATURATION_ARRAY in self.domain.materials.property_names() else None)
         tables = [(mask[self.elements], curve) for mask, curve in self._bh_curves]
         positions, curve_index = saturating_elements(self._label(), np.stack([mu_xx, mu_yy], axis=1), polarization,
                                                      tables)
+        hidden = np.isin(positions, self._hidden_positions)
+        if hidden.any():
+            if np.isin(positions, self._layer_positions).any() or (curve_index[hidden] >= 0).any():
+                model_check_of(self.domain).refuse(
+                    f'{self._label()}: a saturating material or bh_curve reaches the infinite-element layer or the '
+                    'elements beyond it: the layer is linear air; keep it inside', 'the part in the layer or beyond it '
+                    'is taken as air: the field it would draw outside the modelled region is missing')
+            positions, curve_index = positions[~hidden], curve_index[~hidden]
         if positions.size == 0:
             return None
         rule = triangle_rule(3 if self.axisymmetric else 2)
@@ -1057,10 +1072,13 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         if self._closed and self.external is not None:
             closure = float(self._orientation @ self._external_profile)
             if abs(closure) > CLOSURE_TOLERANCE * max(float(np.abs(self._external_profile).sum()), 1e-300):
-                raise ValueError(f"{self._label()}: external_field '{self.external.name}' with the perfect magnetic "
-                                 'conductor / symmetry faces leaves a circulation of '
-                                 f'{closure * MU0:.6g} T m around the window (a net current through it): use '
-                                 'magnetic_insulation on a face, or a field the held faces close')
+                model_check_of(self.domain).refuse(
+                    f"{self._label()}: external_field '{self.external.name}' with the perfect magnetic conductor / "
+                    f'symmetry faces leaves a circulation of {closure * MU0:.6g} T m around the window (a net current '
+                    'through it): use magnetic_insulation on a face, or a field the held faces close',
+                    f'a net current of {abs(closure):.6g} A x the waveform flows through the window: '
+                    'in the conducting parts without a conductor feature, else in the air at air_resistivity; its '
+                    'field and loss are part of the result')
         self._bind_infinite_external(natural, zero)
 
     def _far_field_dofs(self, natural) -> np.ndarray:
@@ -1217,10 +1235,14 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         driven = [conductor.name for conductor in self.conductors if conductor.driven]
         mirrored = self._mirror_even | self._mirror_odd
         layer = self._infinite is not None   # the layer carries the conductors' field to infinity: no held profile
-        if driven and not layer and ((self._insulated | self._pmc) & ~mirrored)[self._outer_dofs].any():
-            raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current: every outer face "
-                             'that is no mirror plane must hold the applied field (no magnetic_insulation or '
-                             'perfect_magnetic_conductor), so the window edge circles the net current')
+        if driven and not layer:
+            text = (f"{self._label()}: conductor '{driven[0]}' carries a transport current: every outer face that is "
+                    'no mirror plane must hold the applied field (no magnetic_insulation or '
+                    'perfect_magnetic_conductor), so the window edge circles the net current')
+            if (self._pmc & ~mirrored)[self._outer_dofs].any():
+                raise ValueError(text)
+            if (self._insulated & ~mirrored)[self._outer_dofs].any():
+                model_check_of(self.domain).refuse(text, INSULATED_RETURN)
         if driven and self.periodic_faces:
             raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current beside the "
                              f"periodic cut(s) {', '.join(sorted(self.periodic_faces))}: the window edge holds the "

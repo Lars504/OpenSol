@@ -36,7 +36,7 @@ local and homogeneous reference spectra and the result dict."""
 # S_aa = w^T S_uu w* = (2 k_B T / Omega)(-Im(w^H u)) (fdt_psd) x mirror_factor / L_axial [1/Hz]: the classical power
 # fraction per Hz scattered into the collected channel in ONE sideband (Stokes omega - Omega, anti-Stokes omega +
 # Omega, classically equal); the one-sided Levin spectrum of both sidebands is 2 x psd. A single oscillator k (1 + j
-# eta): -Im chi = k eta / |K|^2. Readouts with -Im(w^H u) < -ACTIVE_TOLERANCE |w^H u| raise (an active operator).
+# eta): -Im chi = k eta / |K|^2. Readouts with -Im(w^H u) < -ACTIVE_TOLERANCE |w^H u| are refused (an active operator).
 # Sum rule: 2 int_0^inf psd df = k_B T w^H K0^-1 w (static compliance, loss independent; a constant loss factor has a
 # log-divergent 1 / Omega tail at low f, so finite bands carry a small eta ln share); an isotropic liquid with a
 # dilation drive c: (k_B T / K_S) int |c|^2 dV (Landau-Placzek). Quantum sidebands (sideband_factors): with s = hbar
@@ -86,6 +86,7 @@ import numpy as np
 
 from ...core.constants import EPS0, HBAR, K_B
 from ...core.metric import ring_angle
+from ...core.model_check import STRICT
 from .optomechanics import inverse_permittivity_changes, shear_photoelastic_coefficient
 
 DETECTIONS = ('co_polarized', 'cross_polarized')   # brillouin_scattering setting detection (cross: em_fdfd_bor only)
@@ -99,7 +100,15 @@ VOIGT_PAIRS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))   # Voigt I = xx,
 PLANAR_ROWS = (0, 1, 5)
 _NORMAL_ROWS = (0, 1, 2, 5)    # rr, zz, phiphi, rz: cos(m phi) parts of the even solid
 _SHEAR_ROWS = (3, 4)           # z-phi, r-phi: sin(m phi) parts (constant: the m = 0 torsion)
-ACTIVE_TOLERANCE = 1e-9    # fdt_psd: -Im(w^H u) below -this x |w^H u| raises (non-passive); above, negatives read 0
+# what the overridden refusals of the drive compute (brillouin_drive at the bind, definition_brillouin's validation)
+WAVELENGTH_CONSEQUENCE = ('the drive multiplies the two fields as solved, each with the wavevectors of its own '
+                          'wavelength, and scales with the illumination frequency')
+SEVERAL_MATERIALS_CONSEQUENCE = ('the reference curve takes the sound speed, loss and density of the material with the '
+                                 'most drive cells for the whole region: only this comparison curve is affected, not '
+                                 'the simulated spectrum')
+UNEVEN_CONSEQUENCE = ('the reference curve places the drive cells at their mean spacing, which distorts its '
+                      'wavevectors: only this comparison curve is affected, not the simulated spectrum')
+ACTIVE_TOLERANCE = 1e-9    # fdt_psd: -Im(w^H u) below -this x |w^H u| is refused (non-passive); negatives read 0
 # result names (brillouin_result): series per position (suffix _<k> with several positions), fit extras
 PSD_SERIES = 'psd'
 STOKES_SERIES = 'psd_stokes'
@@ -560,10 +569,10 @@ def _temperature(temperature) -> float:
     return temperature
 
 
-def fdt_psd(omega, readouts, temperature, scale) -> np.ndarray:
+def fdt_psd(omega, readouts, temperature, scale, label='fdt_psd', model_check=STRICT) -> np.ndarray:
     """psd = (2 k_B T / Omega)(-Im readouts) x scale [1/Hz per sideband] of readouts w^H u (complex, leading axis
-    along omega [rad/s] > 0; header); ValueError on an active readout (-Im < -ACTIVE_TOLERANCE |w^H u|), values just
-    below 0 within it read 0."""
+    along omega [rad/s] > 0; header); model_check.refuse on an active readout (-Im < -ACTIVE_TOLERANCE |w^H u|);
+    values below 0 read 0."""
     temperature = _temperature(temperature)
     readouts = np.asarray(readouts, dtype=np.complex128)
     omega = np.asarray(omega, dtype=np.float64)
@@ -574,10 +583,14 @@ def fdt_psd(omega, readouts, temperature, scale) -> np.ndarray:
     active = dissipation < -ACTIVE_TOLERANCE * np.abs(readouts)
     if active.any():
         first = np.unravel_index(int(np.argmax(active)), active.shape)
-        raise ValueError(f'fdt_psd: -Im(w^H u) = {float(dissipation[first]):.6g} < 0 at Omega = '
-                         f'{float(np.broadcast_to(omega, readouts.shape)[first]):.6g} rad/s (readout '
-                         f'{complex(readouts[first])}): the solid operator is active (Im K < 0 for exp(+j Omega t)); '
-                         'check the loss factor / viscosity signs')
+        model_check.refuse(f'{label}: -Im(w^H u) = {float(dissipation[first]):.6g} < 0 at Omega = '
+                           f'{float(np.broadcast_to(omega, readouts.shape)[first]):.6g} rad/s (readout '
+                           f'{complex(readouts[first])}): the solid operator is active (Im K < 0 for '
+                           'exp(+j Omega t)); check the loss factor / viscosity signs and that c_ij is positive '
+                           'definite',
+                           'a negative thermal power is written as 0, so the spectrum has gaps there; an active medium '
+                           'has no thermal equilibrium, so the other values are only a formal evaluation (reported at '
+                           'the first frequency)', key=(label, 'active readout'))
     return 2.0 * K_B * temperature / omega * np.maximum(dissipation, 0.0) * scale
 
 

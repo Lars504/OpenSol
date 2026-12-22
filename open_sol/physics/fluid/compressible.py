@@ -18,9 +18,10 @@ from ...core.backend import array_module_of, cp, host_copy, to_host, write_host_
 from ...core.box_values import BoxValues
 from ...core.constants import DTYPE, FACES, FACES_3D
 from ...core.kernels import twin
+from ...core.model_check import ERROR, model_check_of
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
-from ...core.solver_base import PhysicsSolver
+from ...core.solver_base import SUB_STEPS, PhysicsSolver
 
 # MaterialGrid arrays: cells with heat_capacity_ratio > 1 and gas_constant > 0 are gas, the rest solid walls (slip,
 # adiabatic; no-slip with a viscosity); 'viscosity' is shared with the lattice-Boltzmann physics (dynamic, Pa s)
@@ -31,7 +32,15 @@ PROBE_QUANTITIES = {'density': 'kg/m^3', 'pressure': 'Pa', 'temperature': 'K', '
                     'u_z': 'm/s', 'u_abs': 'm/s', 'mach': '1'}
 OUTPUT_FIELDS = ('density', 'u_x', 'u_y', 'u_z', 'u_abs', 'pressure', 'temperature', 'mach')
 DEFAULT_CFL = 0.4
-MAX_CFL = 0.9              # SSP-RK2 + MUSCL-HLLC: stable up to ~1 per axis sum; margin for the per-step dt estimate
+# SSP-RK2 + MUSCL-HLLC is stable up to a CFL number of ~1 per axis sum (CFL_LIMIT: no solver takes more); MAX_CFL keeps
+# a margin for the per-step dt estimate: above it a run is refused (model_check)
+MAX_CFL, CFL_LIMIT = 0.9, 1.0
+CFL_CONSEQUENCE = (
+    'the step has no margin for wave speeds that grow within it: shocks and expansions may oscillate or blow up (the '
+    'run stops at a density or pressure <= 0 or NaN), and with a viscosity the viscous limit is loosened as much')
+PERIODIC_GRAVITY_CONSEQUENCE = (
+    'no hydrostatic pressure builds up along that axis: gravity acts as a uniform body force that accelerates the gas '
+    'without end (up to the drag of the walls beside it), as in an endless channel')
 SUBSTEP_SLACK = 0.05       # a runner step up to this fraction over the current CFL step is not split (the runner dt is
                            # the initial state's CFL step: any growth of the wave speed would double the steps);
                            # MAX_CFL (1 + SUBSTEP_SLACK) stays below 1
@@ -173,16 +182,20 @@ class CompressibleFlow(PhysicsSolver):
     and heat conduction k = mu c_p / prandtl; 0 = Euler. Transient only (time-dependent study): the runner step is the
     CFL step of the initial state, each step sub-cycles at the current CFL step. gravity (g_x, g_y, g_z) [m/s^2]: the
     body force rho g in momentum and its work in energy, well-balanced for hydrostatic (isothermal) equilibria;
-    periodic faces normal to a gravity component are refused, inflow / outflow / pressure faces normal to it hold no
-    hydrostatic ghost (not balanced there)."""
+    periodic faces normal to a gravity component are refused (model_check), inflow / outflow / pressure faces normal to
+    it hold no hydrostatic ghost (not balanced there)."""
 
     name = 'gas'
     type_label = 'compressible flow'
+    long_step = SUB_STEPS   # step() splits dt at the current CFL step
 
     def __init__(self, domain, cfl: float = DEFAULT_CFL, prandtl: float = 0.71, gravity_x: float = 0.0,
                  gravity_y: float = 0.0, gravity_z: float = 0.0):
-        if not 0.0 < cfl <= MAX_CFL:
-            raise ValueError(f'cfl must lie in (0, {MAX_CFL:g}], got {cfl}')
+        if not 0.0 < cfl <= CFL_LIMIT:
+            raise ValueError(f'cfl must lie in (0, {CFL_LIMIT:g}], got {cfl}')
+        check = model_check_of(domain)
+        if cfl > MAX_CFL and check.level == ERROR:   # overridden: the setting's soft range reports it at validation
+            check.refuse(f'{self.type_label}: cfl = {cfl:g} should be <= {MAX_CFL:g}', CFL_CONSEQUENCE)
         if not prandtl > 0.0:
             raise ValueError(f'prandtl must be > 0, got {prandtl}')
         gravity = tuple(float(value) for value in (gravity_x, gravity_y, gravity_z))
@@ -470,9 +483,10 @@ class CompressibleFlow(PhysicsSolver):
                 raise ValueError(f"{self.type_label} '{self.name}': periodic {_AXIS_NAMES[axis]} needs both {lo} and "
                                  f'{hi} periodic, got {self.faces[lo][0]} / {self.faces[hi][0]}')
             if self.faces[lo][0] == 'periodic' and self.gravity[axis] != 0.0:
-                raise ValueError(f"{self.type_label} '{self.name}': periodic {_AXIS_NAMES[axis]} with gravity_"
-                                 f'{_AXIS_NAMES[axis]} = {self.gravity[axis]:g} m/s^2: the hydrostatic pressure is not '
-                                 'periodic (close those faces with walls)')
+                model_check_of(self.domain).refuse(
+                    f"{self.type_label} '{self.name}': periodic {_AXIS_NAMES[axis]} with gravity_{_AXIS_NAMES[axis]} = "
+                    f'{self.gravity[axis]:g} m/s^2: the hydrostatic pressure is not periodic (close those faces with '
+                    'walls)', PERIODIC_GRAVITY_CONSEQUENCE)
         # a one-cell periodic axis: both faces see the same state pair, so its sweep adds exactly 0 (skipped)
         self._trivial_axes = tuple(self.window_shape[axis] == 1 and self.faces[self._axis_faces(axis)[0]][0] ==
                                    'periodic' for axis in range(self.ndim))

@@ -39,15 +39,19 @@ frequency with fold points and stability, and a fixed-step time-domain integrato
 # waveguide_port feature (a guide section's S21 per (port:mode) channel) -> line_from_s21; resonator rows ->
 # CircuitNetwork mode frequencies / kappa_i / Kerr (resonators header), couplers' kappa_e from resonators.fit_resonance.
 import math
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 
 import numpy as np
+
+from ..core.model_check import SCRIPT_STRICT, reported_elsewhere
 
 PORT = 'port'
 BUS = 'bus'
 PARITIES = ('even', 'odd')
 VARIED = ('power', 'frequency')
 _CONDITION_LIMIT = 1e12   # cond(1 - T C_ii) above this: an undamped loop of direct paths and lines at omega
+_GAIN_CONSEQUENCE = ('the line amplifies by a fixed factor, without saturation or noise; in a loop whose gain exceeds '
+                     'its loss the steady states are not stable and a run in time grows without limit')
 _FD_STEP = 1e-6           # frequency continuation with delay lines: central difference step / |lambda_1 - lambda_0|
 
 
@@ -69,20 +73,24 @@ def _positive(name, value) -> float:
 @dataclass(frozen=True)
 class DelayLine:
     """A two-way guide section: phase phi [rad] at omega_ref [rad/s], group delay tau [s], power transmission T in (0,
-    1], group delay dispersion gdd = beta2 L [s^2]."""
+    1] (a gain, T > 1, goes to model_check.refuse: core.model_check), group delay dispersion gdd = beta2 L [s^2]."""
     phase: float
     delay: float
     reference: float
     transmission: float = 1.0
     dispersion: float = 0.0
+    model_check: InitVar[object] = SCRIPT_STRICT
 
-    def __post_init__(self):
+    def __post_init__(self, model_check):
         for name in ('phase', 'reference', 'dispersion'):
             _finite(name, getattr(self, name))
         if not (math.isfinite(self.delay) and self.delay >= 0.0):
             raise ValueError(f'DelayLine: delay must be finite and >= 0, got {self.delay!r}')
         if not 0.0 < self.transmission <= 1.0:
-            raise ValueError(f'DelayLine: transmission must be in (0, 1] (a passive line), got {self.transmission!r}')
+            text = f'DelayLine: transmission must be in (0, 1] (a passive line), got {self.transmission!r}'
+            if not (math.isfinite(self.transmission) and self.transmission > 0.0):
+                raise ValueError(text)
+            model_check.refuse(text, _GAIN_CONSEQUENCE)
 
     def transfer(self, omega):
         """t(omega) = sqrt(T) exp(-j (phi + tau (omega - omega_ref) + gdd (omega - omega_ref)^2 / 2))."""
@@ -91,24 +99,27 @@ class DelayLine:
                                                                                      + 0.5 * self.dispersion * offset)))
 
 
-def guide_line(length, group_velocity, phase_velocity, reference, attenuation=0.0, beta2=0.0) -> DelayLine:
+def guide_line(length, group_velocity, phase_velocity, reference, attenuation=0.0, beta2=0.0,
+               model_check=SCRIPT_STRICT) -> DelayLine:
     """DelayLine of a guide of length L [m]: phi = omega_ref L / v_p, tau = L / v_g, T = exp(-alpha L) (alpha [1/m]
-    power attenuation, e.g. omega / (Q v_g) of a mode's temporal Q), gdd = beta2 L (beta2 [s^2/m] = d^2k/domega^2)."""
+    power attenuation, e.g. omega / (Q v_g) of a mode's temporal Q; a gain, < 0, goes to model_check.refuse), gdd =
+    beta2 L (beta2 [s^2/m] = d^2k/domega^2)."""
     length = _positive('length', length)
     reference = _positive('reference', reference)
     attenuation = _finite('attenuation', attenuation)
     if attenuation < 0.0:
-        raise ValueError(f'guide_line: attenuation must be >= 0 (a passive guide), got {attenuation!r}')
+        model_check.refuse(f'guide_line: attenuation must be >= 0 (a passive guide), got {attenuation!r}',
+                           _GAIN_CONSEQUENCE)
     return DelayLine(reference * length / _positive('phase_velocity', phase_velocity),
                      length / _positive('group_velocity', group_velocity), reference, math.exp(-attenuation * length),
-                     _finite('beta2', beta2) * length)
+                     _finite('beta2', beta2) * length, reported_elsewhere())
 
 
-def line_from_s21(omega, s21, dispersion=False) -> DelayLine:
+def line_from_s21(omega, s21, dispersion=False, model_check=SCRIPT_STRICT) -> DelayLine:
     """DelayLine of a guide section's transmission S21 (n,) at omega (n,) [rad/s] ascending: phase -arg S21 unwrapped
     (samples closer than pi / tau), fitted by least squares as phi + tau (omega - omega_ref) [+ gdd (omega -
-    omega_ref)^2 / 2 with dispersion] about omega_ref = the mean frequency; T = mean |S21|^2. ValueError for a gain
-    (|S21| > 1) or a negative group delay."""
+    omega_ref)^2 / 2 with dispersion] about omega_ref = the mean frequency; T = mean |S21|^2 (a gain, above
+    1, goes to model_check.refuse). ValueError for a negative group delay."""
     w = np.asarray(omega, dtype=np.float64).reshape(-1)
     s = np.asarray(s21, dtype=np.complex128).reshape(-1)
     if w.size != s.size or w.size < (3 if dispersion else 2) or np.any(np.diff(w) <= 0.0):
@@ -126,12 +137,15 @@ def line_from_s21(omega, s21, dispersion=False) -> DelayLine:
     coefficients[1:] /= scale ** np.arange(1, len(columns))
     transmission = float(np.mean(np.abs(s) ** 2))
     if transmission > 1.0 + 1e-9:
-        raise ValueError(f'line_from_s21: mean |S21|^2 = {transmission:.6g} > 1 (gain): not a passive line')
+        model_check.refuse(f'line_from_s21: mean |S21|^2 = {transmission:.6g} > 1 (gain): not a passive line',
+                           _GAIN_CONSEQUENCE)
+    elif transmission > 1.0:   # round-off
+        transmission = 1.0
     if coefficients[1] < 0.0:
         raise ValueError(f'line_from_s21: negative group delay {coefficients[1]:.4g} s: the phase must fall with '
                          'frequency (exp(+j omega t)); check the convention of the S data or the unwrapping')
-    return DelayLine(float(coefficients[0]), float(coefficients[1]), reference, min(transmission, 1.0),
-                     float(coefficients[2]) if dispersion else 0.0)
+    return DelayLine(float(coefficients[0]), float(coefficients[1]), reference, transmission,
+                     float(coefficients[2]) if dispersion else 0.0, reported_elsewhere())
 
 
 # ---- the network ----

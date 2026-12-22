@@ -12,8 +12,10 @@ band / sliding interface) is evaluated in the rotor frame and turned to the lab.
 model.definition_helpers."""
 # Rules (validation errors, build errors where geometry decides): 1D models and polar / spherical grids have no body
 # surface here; 'all' is no body; azimuthal orders m != 0 are refused (the stress of cos(m phi) fields has no ring
-# total of this form); two mirror planes normal to one axis (an endless row of images), a translational periodic cut
-# (the body continues into the next cell) and an infinite-element layer under the body are refused. A body reaching a
+# total of this form); two mirror planes normal to one axis (an endless row of images) and an infinite-element layer
+# under the body are refused. A body reaching a translational periodic cut continues into the next cell: refused; one
+# reaching both cuts may be overridden (core.model_check): the force of one period (the tractions on the two cuts
+# cancel, so those faces are left out), no torque (NaN: it depends on where the cell is cut). A body reaching a
 # rotational sector cut joins all copies: only the axial force and the torque about the sector axis survive.
 import math
 from functools import partial
@@ -29,7 +31,9 @@ from ..core.maxwell_stress import grid_surface, mesh_surface, surface_totals
 from ..core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT64_BYTES, MemoryEstimate
 from ..core.metric import ring_angle as metric_ring_angle
 from ..core.mirror import mirror_faces
-from .definition_helpers import azimuthal_order_of, is_axisymmetric, numpy_calls, plain_number
+from ..core.model_check import model_check_of
+from .definition_helpers import (azimuthal_order_of, build_refusal_issues, is_axisymmetric, numpy_calls,
+                                 plain_number)
 from .definition_infinite import INFINITE_ELEMENTS_FEATURE
 from .definition_periodic import (PERIODIC_FEATURE, enabled_periodic, periodic_condition, periodic_conditions,
                                   periodic_faces)
@@ -39,6 +43,9 @@ from .schema import FeatureType, Issue, Param, feature_path, resolve_values
 
 FORCE_FEATURE = 'force_calculation'
 EVERY_PARAM = 'every_n_steps'
+_CUT_AREA_RTOL = 1e-6   # largest relative difference of a body's areas on the two faces of a periodic translation
+_PERIOD_CONSEQUENCE = ('the force is that of one period of the endless body (one cell, not times cells); the torque '
+                       'depends on where the cell is cut and is reported as NaN')
 _REACH_RTOL = 1e-9   # x the longest window side: a bounding box this close to a window face reaches it
 _ROW_COLUMNS = 7     # ForceSeries rows: t, F (3), M (3) about the reference point
 _UNKNOWN_STEPS = 100000   # steps booked when the study duration or time_step is no plain number
@@ -92,7 +99,8 @@ def force_scalars_help(dims, unit_note='') -> str:
               '<feature>_force_x / _y [N/m] and <feature>_torque_z [N] per unit depth only)')
     return (f' Per enabled force_calculation: {planar}; axisymmetric <feature>_force_z [N] (the whole ring) only. '
             'Force and torque about the reference point of the body (its images over the mirror planes it reaches '
-            f'included; a body on a rotational sector cut joins all copies).{unit_note}')
+            'included; a body on a rotational sector cut joins all copies; one crossing a periodic translation, '
+            f"allowed with model_check 'warning', gives the force of one period and a torque NaN).{unit_note}")
 
 
 # ---- runtime ----
@@ -110,10 +118,11 @@ class ForceTotal:
     """Runtime object of a force_calculation feature (solver_hooks.ScalarFeature): the body's SurfaceFaces, the mirror
     planes it reaches, its sector copies (centre, axis, copies) or None, the reference point (3,), the reported
     suffixes, the stress-field reader solver -> (flux, intensity) and the thin-gap reader solver -> None or (mesh
-    faces, constants) (read at the first evaluation: a gap feature may be applied after this one)."""
+    faces, constants) (read at the first evaluation: a gap feature may be applied after this one). per_period: the
+    body crosses a periodic translation (surface without its cut faces): the torque is NaN."""
 
     def __init__(self, name, surface, stress_fields, planes, rotation, point, suffixes, axisymmetric, ring_angle,
-                 stress_gaps=None):
+                 stress_gaps=None, per_period=False):
         self.name = name
         self.surface = surface
         self.stress_fields = stress_fields
@@ -124,6 +133,7 @@ class ForceTotal:
         self.axisymmetric = bool(axisymmetric)
         self.ring_angle = ring_angle
         self.stress_gaps = stress_gaps
+        self.per_period = bool(per_period)
         self._gap_solver = None   # id(solver) whose thin gaps the surface holds
         self._frame = None   # (id(solver), to_lab or None) of _to_lab
 
@@ -165,8 +175,12 @@ class ForceTotal:
     def totals(self, solver) -> tuple:
         """(F, M) (3,) host float64 of the latest solve: the whole body, M about the reference point."""
         if getattr(solver, 'mesh_displacement', None) is not None:
-            raise ValueError(f"{FORCE_FEATURE} '{self.name}': the physics lives on a moving mesh; the body surface is "
-                             'that of the reference mesh (use the moving_mesh electrostatic force instead)')
+            model_check_of(getattr(solver, 'domain', None)).refuse(
+                f"{FORCE_FEATURE} '{self.name}': the physics lives on a moving mesh; the body surface is that of the "
+                'reference mesh (use the moving_mesh electrostatic force instead)',
+                'the stress of the moved fields is summed over the surface areas, normals and points of the undeformed '
+                'body: good for a small motion, wrong for a large one',
+                key=(self.name, 'force on a moving mesh'))
         self._bind_gaps(solver)
         flux, intensity = self.stress_fields(solver)
         force, moment = surface_totals(self.surface, flux, intensity, self.axisymmetric, self.ring_angle)
@@ -176,6 +190,8 @@ class ForceTotal:
         to_lab = self._to_lab(solver)
         if to_lab is not None:   # about the origin: before moment_about
             force, moment = to_lab(force, moment)
+        if self.per_period:
+            return force, np.full(3, np.nan)
         return force, moment_about(force, moment, self.point)
 
     def feature_scalars(self, solver) -> dict:
@@ -192,8 +208,8 @@ class ForceSeries(ForceTotal):
     totals: the recorded row, or (a step the thinning skipped, or the initial state) evaluated on read, cached per
     (n_steps, time)."""
 
-    def __init__(self, *args, every=1, units=None, stress_gaps=None):
-        super().__init__(*args, stress_gaps=stress_gaps)
+    def __init__(self, *args, every=1, units=None, stress_gaps=None, per_period=False):
+        super().__init__(*args, stress_gaps=stress_gaps, per_period=per_period)
         if int(every) < 1:
             raise ValueError(f"{FORCE_FEATURE} '{self.name}': {EVERY_PARAM} must be >= 1, got {every}")
         self.every = int(every)
@@ -280,6 +296,26 @@ def _window_elements(mesh) -> np.ndarray:
     return np.asarray(mesh.pml_faces == 0, dtype=bool)
 
 
+def _translation_text(cut, name) -> str:
+    return (f"the body reaches the periodic cut {', '.join(cut)} of the translation '{name}' and continues into the "
+            'next cell (no total of one body); keep it inside the cell')
+
+
+def _leave_out_cut(surface, mesh, condition, label) -> None:
+    """Zero the area vectors of the body's faces on both cuts of a translation: the stress is the same on both, so
+    their tractions cancel in the force of one period. ValueError when the body's areas there differ (what enters one
+    cut does not leave the other)."""
+    tags = mesh.edge_tags if mesh.points.shape[1] == 2 else mesh.face_tags
+    rows = [np.isin(surface.faces, np.asarray(tags[face], dtype=np.int64)) for face in condition.faces]
+    first, second = (float(np.linalg.norm(surface.area[:, on_face], axis=0).sum()) for on_face in rows)
+    if abs(first - second) > _CUT_AREA_RTOL * max(first, second):
+        raise ValueError(f"{label}: the body meets the two faces of the translation '{condition.name}' with different "
+                         f'areas ({first:.6g} and {second:.6g}): it does not continue into the next cell, so it has '
+                         'no force per period; keep it inside the cell')
+    for on_face in rows:
+        surface.area[:, on_face] = 0.0
+
+
 def _apply(ctx, solver, feature_spec, values, selection, *, stress_fields, dims, transient=False,
            whole_device=False, stress_gaps=None):
     """ForceTotal of the selected body (surface built once on the host); transient: a ForceSeries registered as the
@@ -309,15 +345,20 @@ def _apply(ctx, solver, feature_spec, values, selection, *, stress_fields, dims,
         planes = reached_planes(mirror_faces(ctx.spec), surface.touched, surface.window, axisymmetric)
     except ValueError as exc:
         raise ValueError(f'{label}: {exc}') from exc
-    rotation = None
+    rotation, per_period = None, False
     if ctx.domain.grid_kind != TENSOR_MESH:
         for condition in periodic_conditions(ctx, physics_spec):
             cut = sorted(set(condition.faces) & surface.touched)
             if not cut:
                 continue
             if condition.symmetry.kind != 'rotation':
-                raise ValueError(f"{label}: the body reaches the periodic cut {', '.join(cut)} of the translation "
-                                 f"'{condition.name}' and continues into the next cell; keep it inside the cell")
+                text = f'{label}: {_translation_text(cut, condition.name)}'
+                if len(cut) < len(condition.faces):
+                    raise ValueError(text)
+                _leave_out_cut(surface, mesh, condition, label)
+                model_check_of(ctx.domain).refuse(text, _PERIOD_CONSEQUENCE)
+                per_period = True
+                continue
             centre = np.zeros(3)
             centre[:len(condition.symmetry.centre)] = condition.symmetry.centre
             axis = np.zeros(3)
@@ -330,13 +371,14 @@ def _apply(ctx, solver, feature_spec, values, selection, *, stress_fields, dims,
     suffixes = declared_force_suffixes(run_dims, axisymmetric)
     args = (feature_spec.name, surface, stress_fields, planes, rotation, point, suffixes, axisymmetric, ring)
     if not transient:
-        return ForceTotal(*args, stress_gaps=stress_gaps)
+        return ForceTotal(*args, stress_gaps=stress_gaps, per_period=per_period)
     add = getattr(solver, 'add_step_recorder', None)
     if add is None:
         raise TypeError(f'{label}: solver {type(solver).__name__} has no add_step_recorder (a time-stepped force '
                         'series needs its per-step hook)')
     units = force_units(suffixes, run_dims == 2 and not axisymmetric and not whole_device)
-    return add(ForceSeries(*args, every=values[EVERY_PARAM], units=units, stress_gaps=stress_gaps))
+    return add(ForceSeries(*args, every=values[EVERY_PARAM], units=units, stress_gaps=stress_gaps,
+                           per_period=per_period))
 
 
 # ---- validation (CPU) ----
@@ -418,8 +460,8 @@ def _validate(vctx, physics_spec, feature_spec, values, extra=None):
 
 
 def _periodic_issues(vctx, physics_spec, reached, path) -> list:
-    """A body reaching a translational periodic cut is refused; one reaching a rotational sector cut is told what
-    survives."""
+    """A body reaching a translational periodic cut is refused (overridable when it reaches both, then the build
+    reports it); one reaching a rotational sector cut is told what survives."""
     cut_faces = set(periodic_faces(vctx, physics_spec)) & reached
     if not cut_faces:
         return []
@@ -443,9 +485,11 @@ def _periodic_issues(vctx, physics_spec, reached, path) -> list:
                                               f'its {condition.copies - 1} copies, so only the force along the '
                                               'rotation axis and the torque about it remain (x copies)'))
         else:
-            issues.append(Issue('error', path, f"the body reaches the periodic cut {', '.join(cut)} of "
-                                               f"'{feature.name}' and continues into the next cell (no total of one "
-                                               'body); keep it inside the cell'))
+            text = _translation_text(cut, feature.name)
+            if len(cut) < len(condition.faces):
+                issues.append(Issue('error', path, text))
+            else:
+                issues.extend(build_refusal_issues(vctx.spec, path, text))
     return issues
 
 

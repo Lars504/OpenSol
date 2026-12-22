@@ -6,10 +6,12 @@ import numpy as np
 from ...core.backend import to_host
 
 from ...core.constants import C0, DTYPE, ETA0
+from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from .fields import Fields2D_Ez, Fields2D_Hz
-from .materials import (DrudePole, LorentzPole, _pole_label, _pole_step_term, material_solution_state,
-                        register_em_arrays, restore_material_solution, tfsf_outline_warnings)
+from .materials import (DIVERGENCE_CHECK_STEPS, DrudePole, LorentzPole, _pole_label, _pole_step_term,
+                        material_solution_state, register_em_arrays, restore_material_solution, stop_if_diverged,
+                        tfsf_outline_warnings)
 from .boundaries import BCType, BoundaryConfig, BoundaryManager, CPMLSided, solver_boundary_config
 from .sources import (
     GaussianPulse, ContinuousWave, RickerWavelet,
@@ -61,6 +63,10 @@ PARKABLE_ARRAYS = {'ez': frozenset({'eps_r', 'sigma_e', 'mu_r', 'sigma_m'}),
                    'hz': frozenset({'eps_xx', 'eps_yy', 'sigma_e', 'mu_r', 'sigma_m'})}
 # explicit_kernels stepper precision -> field dtype of the 2D engines (half_storage: em_fdtd_3d and others only)
 _FIELD_DTYPES = {'single': np.dtype(np.float32), 'double': np.dtype(np.float64)}
+_COURANT_CONSEQUENCE = ('steps with this time step all the same. The limit is sufficient, not necessary: a few cells '
+                        'below it can stay stable, but the fields can also grow without bound; the run stops once they '
+                        f'are non-finite (looked at every {DIVERGENCE_CHECK_STEPS} steps), and fields that grow after '
+                        'the sources ended are wrong before that')
 
 
 class EMPhysics(PhysicsSolver):
@@ -71,6 +77,7 @@ class EMPhysics(PhysicsSolver):
     # a Drude pole).
 
     name = "em"
+    watch_divergence = False    # look for non-finite fields while stepping (an overridden stability check, finalize)
     subpixel_smoothing = None   # SubpixelSmoothing of the model-wide switch (set_subpixel_smoothing); mode ports read it
 
     def __init__(self, domain, polarization: str = 'ez', boundary_config=None, precision: str = 'single',
@@ -180,6 +187,16 @@ class EMPhysics(PhysicsSolver):
         if self._calibration_dirty:
             self._calibrate_sources()
         self.engine.advance(self.sources, self.monitors)
+        if self.watch_divergence:
+            self._stop_if_diverged(1)
+
+    def _stop_if_diverged(self, n_steps):
+        """RuntimeError for non-finite E_z / H_z, looked at when the last n_steps crossed a multiple of
+        DIVERGENCE_CHECK_STEPS (one reduction and host sync)."""
+        n_step = self.engine.n_step
+        if n_step // DIVERGENCE_CHECK_STEPS != (n_step - n_steps) // DIVERGENCE_CHECK_STEPS:
+            field = getattr(self.engine.fields, self.polarization)
+            stop_if_diverged(field.sum(), f"em_{self.polarization} '{self.name}'", n_step)
 
     def advance_ticks(self, n_ticks, t, dt, stop_time):
         """MultiphysicsRunner hand-off (stride 1, no coupling: nothing writes a slot between ticks): the runner's tick
@@ -195,6 +212,8 @@ class EMPhysics(PhysicsSolver):
             if self._calibration_dirty:
                 self._calibrate_sources()
             self.engine.advance_steps(n_run, self.sources, self.monitors)
+            if self.watch_divergence:
+                self._stop_if_diverged(n_run)
         return n_run, t
 
     def dt_limit(self) -> float:
@@ -218,6 +237,9 @@ class EMPhysics(PhysicsSolver):
         self.engine.finalize()
         if self.engine.nonlinear is not None:   # n0^2 at the pump includes the poles' chi
             self.engine.nonlinear.set_dispersive_regions(self.dispersive_regions)
+        # a phase below eps 1 is overridden at validation; its later mixes are not checked
+        self.watch_divergence = any(medium.optics.phase_permittivity(phase).real < 1.0
+                                    for medium in self.phase_change_media for phase in (False, True))
         self._check_courant_stability()
         self._calibrate_sources()
         for port in (*self.sources, *self.monitors):
@@ -272,9 +294,10 @@ class EMPhysics(PhysicsSolver):
             restore_material_solution(self, state['materials'])
 
     def _check_courant_stability(self):
-        """ValueError when eps * mu_r < (C0 dt)^2 (1/dx_i^2 + 1/dy_j^2) + mu_r * pole term in any cell, PML included
-        (one host sync); eps = eps_r (ez) or min(eps_xx, eps_yy) (hz), pole term from _pole_stability_term; a parked
-        array is a scalar when uniform, else a device copy (fdtd_2d_base.material_values)."""
+        """Overridable refusal (watch_divergence from then on; ValueError for eps * mu_r <= 0) of eps * mu_r < (C0 dt)^2
+        (1/dx_i^2 + 1/dy_j^2) + mu_r * pole term in any cell, PML included (one host sync); eps = eps_r (ez) or
+        min(eps_xx, eps_yy) (hz), pole term from _pole_stability_term; a parked array is a scalar when uniform, else a
+        device copy (fdtd_2d_base.material_values)."""
         dt = float(self.engine.dt)
         dx_cells, dy_cells = self.domain.cell_widths()
         light_step_squared = (C0 * dt) ** 2
@@ -314,14 +337,21 @@ class EMPhysics(PhysicsSolver):
                          f'pole update adds mu_r (omega_p dt)^2 / 4 per Drude pole)')
         # Both terms scale with dt^2 (Lorentz about), so the factor scales with sqrt(worst_ratio); rounded down.
         stable_factor = math.floor(float(self.domain.grid.courant) * math.sqrt(max(worst_ratio, 0.0)) * 1e3) / 1e3
-        raise ValueError(f'{permittivity_label} * mu_r = {eps_mu:.4g} at ({x_centers[ix]:.4g}, '
-                         f'{y_centers[iy]:.4g}) m is below (C0 dt)^2 (1/dx^2 + 1/dy^2) = {required:.4g}{pole_text} '
-                         f'there, so the time step is unstable; lower courant_factor to <= {stable_factor:.3f}, or '
-                         f'raise {" / ".join(self.permittivity_arrays)} / mu_r')
+        place = f'{permittivity_label} * mu_r = {eps_mu:.4g} at ({x_centers[ix]:.4g}, {y_centers[iy]:.4g}) m'
+        if not worst_ratio > 0.0:
+            raise ValueError(f'{place} is not positive: the FDTD fields grow without bound at any time step; describe '
+                             'a metal by a Drude pole or as PEC')
+        model_check_of(self.domain).refuse(
+            f'{place} is below (C0 dt)^2 (1/dx^2 + 1/dy^2) = {required:.4g}{pole_text} there, so the time step can be '
+            f'unstable; lower courant_factor to <= {stable_factor:.3f}, or raise '
+            f'{" / ".join(self.permittivity_arrays)} / mu_r', _COURANT_CONSEQUENCE, key=(self.name, 'courant'))
+        self.watch_divergence = True
+        self._check_smoothed_courant(light_requirement, pole_term)
 
     def _check_smoothed_courant(self, light_requirement, pole_term):
-        """ValueError when a subpixel-averaged eps fails the check of _check_courant_stability at its interface location
-        (SubpixelSmoothing.courant_ratios: a Kottke mean below a pole cell's eps_inf with the face-mean pole weight)."""
+        """Overridable refusal of a subpixel-averaged eps that fails the check of _check_courant_stability at its
+        interface location (SubpixelSmoothing.courant_ratios: a Kottke mean below a pole cell's eps_inf with the
+        face-mean pole weight)."""
         smoothing = self.subpixel_smoothing
         if smoothing is None:
             return
@@ -333,11 +363,13 @@ class EMPhysics(PhysicsSolver):
             ix, iy = divmod(location, int(self.domain.grid.ny))
             x_centers, y_centers = self.domain.cell_centers()
             stable_factor = math.floor(float(self.domain.grid.courant) * math.sqrt(max(worst_ratio, 0.0)) * 1e3) / 1e3
-            raise ValueError(f'subpixel smoothing: the averaged eps * mu_r at the {kind} interface location of cell '
-                             f'({x_centers[ix]:.4g}, {y_centers[iy]:.4g}) m is {worst_ratio:.4g} x (C0 dt)^2 (1/dx^2 '
-                             f'+ 1/dy^2) + mu_r * pole term there (an interface mean below a pole region\'s eps_inf), '
-                             f'so the time step is unstable; lower courant_factor to <= {stable_factor:.3f} or switch '
-                             f'subpixel smoothing off')
+            model_check_of(self.domain).refuse(
+                f'subpixel smoothing: the averaged eps * mu_r at the {kind} interface location of cell '
+                f'({x_centers[ix]:.4g}, {y_centers[iy]:.4g}) m is {worst_ratio:.4g} x (C0 dt)^2 (1/dx^2 + 1/dy^2) + '
+                f"mu_r * pole term there (an interface mean below a pole region's eps_inf), so the time step can be "
+                f'unstable; lower courant_factor to <= {stable_factor:.3f} or switch subpixel smoothing off',
+                _COURANT_CONSEQUENCE, key=(self.name, 'smoothed courant', kind))
+            self.watch_divergence = True
 
     def _in_plane_minimum_permittivity(self):
         """hz Courant check: min(eps_xx, eps_yy) per cell on the device, from the host when both are parked (a DTYPE

@@ -1,5 +1,6 @@
 """Refractive-index formulas of the library materials: IndexFormula (n^2 as a function of the vacuum wavelength with
-its source and validity range; ValueError outside it), the Sellmeier form and the Afromowitz AlGaAs model."""
+its source and validity range; refused outside it unless model_check overrides it), the Sellmeier form and the
+Afromowitz AlGaAs model."""
 # Wavelengths are SI [m] at the API (index, permittivity) and micrometres inside the formulas, as the sources give
 # them. Every formula is real (transparent range): a table built from one has k = 0. A material's optical dict holds
 # permittivity(REFERENCE_WAVELENGTH) of its formulas, rounded to PERMITTIVITY_DIGITS decimals (the self-test
@@ -8,6 +9,7 @@ import math
 from dataclasses import dataclass
 from typing import Callable
 
+from ..core.model_check import SCRIPT_STRICT
 from ._base import NkTable
 
 REFERENCE_WAVELENGTH = 1.55e-6   # [m]: the wavelength of the plain library optical dicts
@@ -33,23 +35,28 @@ class IndexFormula:
             raise ValueError(f'IndexFormula range must be 0 < min < max, got {self.wavelength_min_um} - '
                              f'{self.wavelength_max_um} um')
 
-    def index(self, wavelength):
-        """Real refractive index at the vacuum wavelength [m]; ValueError outside the validity range (or where the
-        formula gives n^2 <= 0)."""
+    def index(self, wavelength, model_check=SCRIPT_STRICT):
+        """Real refractive index at the vacuum wavelength [m]; outside the validity range model_check.refuse
+        (core.model_check: the formula evaluated there when overridden); ValueError where it gives n^2 <= 0 or no
+        value."""
         micrometres = float(wavelength) * 1e6
         if not (self.wavelength_min_um * (1.0 - _RANGE_SLACK) <= micrometres
                 <= self.wavelength_max_um * (1.0 + _RANGE_SLACK)):
-            raise ValueError(f'wavelength {micrometres:.6g} um is outside the {self.wavelength_min_um:g}-'
-                             f'{self.wavelength_max_um:g} um validity range of {self.reference}')
+            model_check.refuse(f'wavelength {micrometres:.6g} um is outside the {self.wavelength_min_um:g}-'
+                               f'{self.wavelength_max_um:g} um validity range of {self.reference}',
+                               'the formula is evaluated there although nothing backs it: absorption bands beyond the '
+                               'range are missing, so the index can be far off')
+        if not micrometres > 0.0:
+            raise ValueError(f'wavelength must be > 0, got {micrometres:.6g} um')
         value = float(self.n_squared(micrometres))
         if not (math.isfinite(value) and value > 0.0):
             raise ValueError(f'{self.reference} gives n^2 = {value!r} at {micrometres:.6g} um')
         return math.sqrt(value)
 
-    def permittivity(self, wavelength=REFERENCE_WAVELENGTH):
-        """Relative permittivity n^2 at the vacuum wavelength [m], rounded to PERMITTIVITY_DIGITS decimals (the
-        value a library optical dict holds)."""
-        return round(self.index(wavelength) ** 2, PERMITTIVITY_DIGITS)
+    def permittivity(self, wavelength=REFERENCE_WAVELENGTH, model_check=SCRIPT_STRICT):
+        """Relative permittivity n^2 at the vacuum wavelength [m] (model_check: index), rounded to PERMITTIVITY_DIGITS
+        decimals (the value a library optical dict holds)."""
+        return round(self.index(wavelength, model_check) ** 2, PERMITTIVITY_DIGITS)
 
     def nk_table(self):
         """NkTable of n (k = 0) over the whole validity range, TABLE_ROWS_PER_DECADE geometric rows per decade (both
@@ -87,13 +94,18 @@ def afromowitz_gap(aluminium_fraction):
     return 1.424 + 1.266 * x + 0.26 * x * x
 
 
-def afromowitz_algaas(aluminium_fraction):
+def afromowitz_algaas(aluminium_fraction, model_check=SCRIPT_STRICT):
     """IndexFormula of Al(x)Ga(1-x)As at room temperature (Afromowitz 1974) for 0 <= x <= AFROMOWITZ_MAX_ALUMINIUM,
-    used between AFROMOWITZ_LOW_ENERGY and the direct gap minus AFROMOWITZ_GAP_MARGIN; ValueError for another x."""
+    used between AFROMOWITZ_LOW_ENERGY and the direct gap minus AFROMOWITZ_GAP_MARGIN; a larger x up to 1 goes to
+    model_check.refuse (core.model_check), any other x raises ValueError."""
     x = float(aluminium_fraction)
-    if not 0.0 <= x <= AFROMOWITZ_MAX_ALUMINIUM:
-        raise ValueError(f'the Afromowitz AlGaAs model holds for direct-gap alloys 0 <= x <= '
-                         f'{AFROMOWITZ_MAX_ALUMINIUM}, got x = {x!r}')
+    text = (f'the Afromowitz AlGaAs model holds for direct-gap alloys 0 <= x <= {AFROMOWITZ_MAX_ALUMINIUM}, got '
+            f'x = {x!r}')
+    if not 0.0 <= x <= 1.0:
+        raise ValueError(text)
+    if x > AFROMOWITZ_MAX_ALUMINIUM:
+        model_check.refuse(text, 'the formula is evaluated with the direct gap of an alloy whose lowest gap is '
+                                 'indirect: absorption at the indirect gap is missing and the index is less accurate')
     oscillator = 3.65 + 0.871 * x + 0.179 * x * x     # E0 [eV]
     dispersion = 36.1 - 2.45 * x                      # Ed [eV]
     gap = afromowitz_gap(x)
@@ -102,6 +114,9 @@ def afromowitz_algaas(aluminium_fraction):
     def n_squared(wavelength):
         energy = PHOTON_ENERGY_UM_EV / wavelength
         square = energy * energy
+        if not square < gap ** 2:
+            raise ValueError(f'the Afromowitz model has no value at the photon energy {energy:.4g} eV: it lies at or '
+                             f'above the direct gap {gap:.4g} eV')
         logarithm = math.log((2.0 * oscillator ** 2 - gap ** 2 - square) / (gap ** 2 - square))
         return (1.0 + dispersion / oscillator + dispersion * square / oscillator ** 3
                 + eta / math.pi * square * square * logarithm)

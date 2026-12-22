@@ -10,6 +10,7 @@ from ...core.circuit_export import REFERENCE_PIN
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces
+from ...core.model_check import model_check_of
 from ...fem.bem_hmatrix import (ACA_BATCH_VALUES, CG_MAX_ITERATIONS, CG_TOLERANCE_FACTOR, ETA, LEAF_SIZE,
                                  aca_rank_model, near_leaf_count, values_per_panel)
 from ...fem.bem_laplace import CHUNK_VALUES, FAR_FACTOR, NEAR_FACTOR, RING_RULE_POINTS, RULE_POINTS, TOUCH_FACTOR
@@ -232,7 +233,8 @@ def _matrix_result(session, solver, marker, feature_spec, options):
     comment = (f'{feature_spec.name}: Maxwell capacitance matrix of the conductors of electrostatics_bem '
                f"'{solver.name}'; pin {REFERENCE_PIN} = the reference ({reference})"
                + ('; planar 2D: per metre of depth, written for 1 m' if per_length else ''))
-    result.update(node_subckt_export(feature_spec.name, names, capacitance=maxwell, per_length=per_length,
+    result.update(node_subckt_export(feature_spec.name, names, model_check=model_check_of(solver.domain),
+                                     capacitance=maxwell, per_length=per_length,
                                      length=1.0 if per_length else None, comment=comment))
     return result
 

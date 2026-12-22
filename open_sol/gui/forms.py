@@ -488,7 +488,8 @@ class TableEdit(CommitTextEdit):
         if rows is not None:
             problem = self._ctx.problem(self._param, rows, frozenset())
             if problem is None:
-                info = f"{len(rows)} row{'' if len(rows) == 1 else 's'}"
+                count = f"{len(rows)} row{'' if len(rows) == 1 else 's'}"
+                info = f'{count} {self._ctx.soft_mark(self._param, rows)}'.rstrip()
         _show_problem(self, self._help, problem, info)
 
     def _text_from_value(self, value):
@@ -634,7 +635,8 @@ class _ListEditor(_ParamLineEdit):
 
     def _describe(self, value):
         noun = 'point' if self._param.kind == 'points' else 'value'
-        return f"{len(value)} {noun}{'' if len(value) == 1 else 's'}"
+        count = f"{len(value)} {noun}{'' if len(value) == 1 else 's'}"
+        return f'{count} {self._ctx.soft_mark(self._param, value)}'.rstrip()
 
 
 class StoredCutsEdit(_ParamLineEdit):

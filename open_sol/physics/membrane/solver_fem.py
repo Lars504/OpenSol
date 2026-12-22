@@ -22,6 +22,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import DTYPE, FACES, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord
+from ...core.model_check import model_check_of
 from ...fem.assembly import _to_csr
 from ...fem.diffusion import window_face_edges
 from ...fem.dofs import bloch_masters, bloch_prolongation, lagrange_dofs
@@ -37,6 +38,8 @@ from .ports import (PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord, folded_mo
                     port_edges, unfolded_modes)
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, shown_label
 from .solver_common import RESONANCE_LABEL, MembraneBase, complex_amplitude, pencil_shift_solver
+from .squeeze_film import BLOCH_FILM_CONSEQUENCE
+from .transient import PLATE_PORT_CONSEQUENCE
 
 _CENTROID = np.array([[1.0 / 3.0, 1.0 / 3.0]])
 _CLAMPED = HarmonicCondition('dirichlet', 0.0)
@@ -614,10 +617,11 @@ class MembraneFEMPhysics(MembraneBase):
         solve_at, _ = self._shift_solver(system)
         self.eigen_solve = solve_at(self.target_frequency, n_resonances)
         self.selected_resonance = None
+        self._evaluate_squeeze_films(self.eigen_solve)
         return self.eigen_solve
 
     def _multi_shift_solve(self, reference, search):
-        """MembraneBase._multi_shift_solve (search targets / band) with squeeze films (not in a Bloch cell); refused
+        """MembraneBase._multi_shift_solve (search targets / band) with squeeze films; refused
         with ports (their resonances are refined one target at a time: port_resonances.py)."""
         self._eigen_preflight()
         if self._ports:
@@ -660,13 +664,15 @@ class MembraneFEMPhysics(MembraneBase):
         return counters
 
     def _eigen_preflight(self) -> None:
-        """Refuse ports and squeeze films in a Bloch cell; reset the film rows."""
+        """Refuse ports and (through model_check) squeeze films in a Bloch cell; reset the film rows."""
         if self._ports and self.bloch_wavenumbers:
             raise ValueError(f'{self._label()}: ports are not available in a Bloch cell (periodic axes)')
         for film in self.squeeze_films:
             film.rows = None
-        if self.bloch_wavenumbers and self.squeeze_films:
-            raise ValueError(f'{self._label()}: squeeze_film_damping is not available in a Bloch cell (periodic axes)')
+            if self.bloch_wavenumbers:
+                (film.model_check or model_check_of(self.domain)).refuse(
+                    f"{self._label()}: squeeze film '{film.name}' in a Bloch cell (periodic axes) has no periodic "
+                    'pressure condition', BLOCH_FILM_CONSEQUENCE)
 
     def _shift_solver(self, system):
         """MembraneBase._shift_solver, or on a Bloch cell that of _bloch_shift_solver."""
@@ -890,16 +896,18 @@ class MembraneFEMPhysics(MembraneBase):
             values = np.full(rows.size, float(value))
         return rows, values
 
-    def add_time_port(self, port):
-        """A transient.TimeDomainPort on a PML face (its ring the absorbing layer of the drive) -> the port."""
+    def add_time_port(self, port, model_check=None):
+        """A transient.TimeDomainPort on a PML face (its ring the absorbing layer of the drive) -> the port; on a plate
+        through model_check (None: the domain's)."""
         if port.face not in self.pml_faces:
             raise ValueError(f"{self._label()}: time-domain port '{port.name}' needs pml_{port.face} on (the ring "
                              'absorbs the outgoing waves behind the drive line)')
         if any(other.face == port.face for other in self.time_ports):
             raise ValueError(f'{self._label()}: one time-domain port per face ({port.face} has one already)')
         if self.bending:
-            raise ValueError(f"{self._label()}: time-domain port '{port.name}': film guides only (the plate line-force "
-                             'drive also launches evanescent waves)')
+            (model_check or model_check_of(self.domain)).refuse(
+                f"{self._label()}: time-domain port '{port.name}': film guides only (the plate line-force drive also "
+                'launches evanescent waves)', PLATE_PORT_CONSEQUENCE)
         self.time_ports.append(port)
         self._discard_system()
         return port

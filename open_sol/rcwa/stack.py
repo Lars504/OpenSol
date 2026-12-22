@@ -12,14 +12,14 @@ Speed: per wavelength each distinct layer's convolution matrices are built once 
 are solved in batches (stacked numpy eig / solve, batch size from `BATCH_BYTES`); a Layer object appended several
 times (`Stack.append`) is eigensolved once per batch; uniform layers and the half spaces need no eigensolve."""
 import math
-import warnings
 from dataclasses import dataclass
 
 import numpy as np
 
 from ..core.constants import ETA0
+from ..core.model_check import SCRIPT_STRICT
 from . import fourier, smatrix
-from .media import as_medium, internal_permittivity
+from .media import LAYER_GAIN, SUBSTRATE_GAIN, as_medium, internal_permittivity
 from .results import RCWAResult, jones_vector
 from .shapes import Bar, bar_fraction, shape_fraction
 
@@ -29,7 +29,7 @@ DEFAULT_RESOLUTION_1D = 1024      # raster cells of a shape-built 1D layer
 DEFAULT_RESOLUTION_2D = (256, 256)
 DEFAULT_SUPERSAMPLE = 8           # sub-points per cell and axis for circles, polygons and rotated rectangles
 _LOSSLESS_TOLERANCE = 1e-12       # |Im eps| / Re eps of the superstrate: round-off
-SMALL_SUPERSTRATE_LOSS = 1e-3     # -Im eps / Re eps up to which its real part is used with a warning; above: error
+SMALL_SUPERSTRATE_LOSS = 1e-3     # -Im eps / Re eps up to which its real part is used with a warning; above: refused
 _NORMAL_ORDER = 1e-12             # |k_par| / k0 below which an order's s vector is the incident one
 
 
@@ -152,11 +152,12 @@ class Stack:
 
     # ---- solving ----
     def solve(self, wavelengths, theta_deg=0.0, phi_deg=0.0, harmonics=21, truncation='circular',
-              factorization='li') -> RCWAResult:
+              factorization='li', model_check=SCRIPT_STRICT) -> RCWAResult:
         """Diffraction of a plane wave from the superstrate for every wavelength [m] x angle pair (theta_deg, phi_deg
         broadcast together; theta in [0, 90) from the normal, phi from x); both s and p inputs. harmonics: a count
         (`fourier.make_harmonics`: circular or rectangular truncation) or the maximum orders (M,) / (Mx, My);
-        factorization 'li' (default) or 'laurent'."""
+        factorization 'li' (default) or 'laurent'. model_check (core.model_check; ModelCheck('warning') overrides)
+        decides on gain media and on a superstrate absorbing more than SMALL_SUPERSTRATE_LOSS."""
         wavelengths = _wavelengths(wavelengths)
         theta, phi = _angles(theta_deg, phi_deg)
         harm = fourier.make_harmonics(self.dimensions, self.periods, harmonics, truncation)
@@ -169,10 +170,10 @@ class Stack:
         kz_r_all, kz_t_all = np.empty((nw, na, nh), dtype=np.complex128), np.empty((nw, na, nh), dtype=np.complex128)
         incident_flux = np.empty((nw, na, 2))
         eps_superstrate, eps_substrate = np.empty(nw), np.empty(nw, dtype=np.complex128)
-        self._report_superstrate_loss(wavelengths)
+        self._report_superstrate_loss(wavelengths, model_check)
         batch = max(1, int(BATCH_BYTES // (_MATRICES_PER_ANGLE * 16 * (2 * nh) ** 2)))
         for iw, wavelength in enumerate(wavelengths):
-            media = self._media(wavelength, harm, factorization)
+            media = self._media(wavelength, harm, factorization, model_check)
             eps_superstrate[iw] = media.eps_superstrate
             eps_substrate[iw] = np.conj(media.eps_substrate)
             k0 = 2.0 * math.pi / wavelength
@@ -199,12 +200,14 @@ class Stack:
             thickness=self.thickness)
 
     def fields(self, wavelength, x, y, z, polarization='p', theta_deg=0.0, phi_deg=0.0, harmonics=21,
-               truncation='circular', factorization='li') -> dict:
+               truncation='circular', factorization='li', model_check=SCRIPT_STRICT) -> dict:
         """E [V/m] and H [A/m] of a unit incident field (Jones `polarization`: 's', 'p' or (a_s, a_p)) at points x, y,
         z [m] (broadcast together): {'Ex', 'Ey', 'Ez', 'Hx', 'Hy', 'Hz'} complex arrays of the broadcast shape
         (package convention). The superstrate holds incident + reflected waves; a point on an interface belongs to
-        the medium below it. Cost: one Fourier sum per point and harmonic (x-z cuts group points by z)."""
-        solution = self.point_solution(wavelength, theta_deg, phi_deg, harmonics, truncation, factorization)
+        the medium below it. Cost: one Fourier sum per point and harmonic (x-z cuts group points by z). model_check:
+        `solve`."""
+        solution = self.point_solution(wavelength, theta_deg, phi_deg, harmonics, truncation, factorization,
+                                       model_check)
         x, y, z = np.broadcast_arrays(*(np.asarray(value, dtype=np.float64) for value in (x, y, z)))
         if not (np.all(np.isfinite(x)) and np.all(np.isfinite(y)) and np.all(np.isfinite(z))):
             raise ValueError('field points must be finite')
@@ -228,7 +231,7 @@ class Stack:
         return {name: values[i].reshape(x.shape) for i, name in enumerate(('Ex', 'Ey', 'Ez', 'Hx', 'Hy', 'Hz'))}
 
     def point_solution(self, wavelength, theta_deg=0.0, phi_deg=0.0, harmonics=21, truncation='circular',
-                       factorization='li'):
+                       factorization='li', model_check=SCRIPT_STRICT):
         """PointSolution of one wavelength [m] and angle with every region's modes and amplitudes (for fields)."""
         if np.ndim(wavelength) != 0 or np.ndim(theta_deg) != 0 or np.ndim(phi_deg) != 0:
             raise ValueError('point_solution / fields take one wavelength and one incidence angle')
@@ -237,36 +240,41 @@ class Stack:
         harm = fourier.make_harmonics(self.dimensions, self.periods, harmonics, truncation)
         if factorization not in fourier.FACTORIZATIONS:
             raise ValueError(f'factorization must be one of {fourier.FACTORIZATIONS}, got {factorization!r}')
-        self._report_superstrate_loss((wavelength,))
-        media = self._media(wavelength, harm, factorization)
+        self._report_superstrate_loss((wavelength,), model_check)
+        media = self._media(wavelength, harm, factorization, model_check)
         return _solve_batch(self, media, harm, wavelength, theta, phi, keep_regions=True)
 
     def _superstrate_eps(self, wavelength):
-        """(real eps, loss tangent -Im / Re) of the superstrate; ValueError for eps <= 0, gain or a loss tangent above
-        SMALL_SUPERSTRATE_LOSS (the incident power is undefined there)."""
+        """(real eps, loss tangent -Im / Re) of the superstrate; ValueError for eps <= 0 (no incident wave)."""
         eps = complex(self.superstrate.permittivity(wavelength))
-        loss = -eps.imag / eps.real if eps.real > 0.0 else math.nan
-        if not -_LOSSLESS_TOLERANCE <= loss <= SMALL_SUPERSTRATE_LOSS:
-            raise ValueError(f"superstrate '{self.superstrate.name}' must be lossless with eps > 0 (the incident wave "
-                             f'is defined there; a loss tangent up to {SMALL_SUPERSTRATE_LOSS:g} runs with a warning), '
-                             f'got {eps:g} at {wavelength:g} m')
-        return eps.real, loss
+        if not eps.real > 0.0:
+            raise ValueError(f"superstrate '{self.superstrate.name}' needs Re eps > 0 (no incident wave propagates in "
+                             f'it), got {eps:g} at {wavelength:g} m')
+        return eps.real, -eps.imag / eps.real
 
-    def _report_superstrate_loss(self, wavelengths):
-        """One RuntimeWarning per call for a slightly absorbing superstrate at any of the wavelengths [m]."""
-        loss = max(self._superstrate_eps(wavelength)[1] for wavelength in wavelengths)
-        if loss > _LOSSLESS_TOLERANCE:
-            warnings.warn(f"superstrate '{self.superstrate.name}' absorbs slightly (loss tangent up to {loss:.3g}): "
-                          'the real part of its permittivity is used, so amplitudes and efficiencies are those of a '
-                          'lossless superstrate (amplitude errors of the order of the loss tangent), without the '
-                          'absorption along the way to the stack', RuntimeWarning, stacklevel=3)
+    def _report_superstrate_loss(self, wavelengths, model_check):
+        """Once per call: model_check.warn for a slightly absorbing superstrate at any of the wavelengths [m], refuse
+        for gain or a loss tangent above SMALL_SUPERSTRATE_LOSS (the incident power is undefined there)."""
+        losses = [self._superstrate_eps(wavelength)[1] for wavelength in wavelengths]
+        loss = max(losses, key=abs)
+        lossless = ('the real part of its permittivity is used, so amplitudes and efficiencies are those of a lossless '
+                    'superstrate (amplitude errors of the order of the loss tangent), without the absorption or gain '
+                    'along the way to the stack')
+        if max(losses) > SMALL_SUPERSTRATE_LOSS or min(losses) < -_LOSSLESS_TOLERANCE:
+            model_check.refuse(f"superstrate '{self.superstrate.name}' must be lossless (the incident power is defined "
+                               f'there; a loss tangent up to {SMALL_SUPERSTRATE_LOSS:g} runs with a warning), got a '
+                               f'loss tangent -Im eps / Re eps of {loss:.3g} (negative: gain)', lossless)
+        elif loss > _LOSSLESS_TOLERANCE:
+            model_check.warn(f"superstrate '{self.superstrate.name}' absorbs slightly (loss tangent up to {loss:.3g})",
+                             lossless)
 
-    def _media(self, wavelength, harm, factorization):
+    def _media(self, wavelength, harm, factorization, model_check):
         """Per-wavelength media: superstrate eps (real), substrate eps and per distinct layer ('uniform', eps) or
         ('patterned', Convolution), all in the solver convention."""
         eps_sup, _ = self._superstrate_eps(wavelength)
         eps_sub = complex(internal_permittivity(self.substrate.permittivity(wavelength),
-                                                f"substrate '{self.substrate.name}'"))
+                                                f"substrate '{self.substrate.name}'", model_check, SUBSTRATE_GAIN,
+                                                key=(id(self), 'substrate gain')))
         layers = {}
         for number, layer in enumerate(self.layers, start=1):
             if id(layer) in layers:
@@ -275,9 +283,9 @@ class Stack:
             what = f'layer {number}'
             if raster is None:
                 layers[id(layer)] = ('uniform', complex(internal_permittivity(
-                    layer.background.permittivity(wavelength), what)))
+                    layer.background.permittivity(wavelength), what, model_check, LAYER_GAIN, key=(id(self), what))))
                 continue
-            raster = internal_permittivity(raster, what)
+            raster = internal_permittivity(raster, what, model_check, LAYER_GAIN, key=(id(self), what))
             if np.all(raster == raster.flat[0]):
                 layers[id(layer)] = ('uniform', complex(raster.flat[0]))
             else:
@@ -348,7 +356,7 @@ def _solve_batch(stack, media, harm, wavelength, theta, phi, keep_regions):
     ky = (ky0[:, None] + harm.n[None, :] * (wavelength / stack.periods[1]) if stack.dimensions == 2
           else np.repeat(ky0[:, None], nh, axis=1))
     sup = smatrix.uniform_modes(kx, ky, media.eps_superstrate, 'superstrate')
-    sub = smatrix.uniform_modes(kx, ky, media.eps_substrate, 'substrate')
+    sub = smatrix.uniform_modes(kx, ky, media.eps_substrate, 'substrate', outgoing=True)
     planar = stack.dimensions == 1 and not np.any(ky)
     cache, layer_modes = {}, []
     for number, layer in enumerate(stack.layers, start=1):

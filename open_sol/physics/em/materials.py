@@ -7,7 +7,7 @@ import numpy as np
 from ...core.backend import host_copy, write_host_into
 
 from ...core.constants import DTYPE, EPS0
-from ...core.model_check import reported_elsewhere
+from ...core.model_check import STRICT
 
 
 # Gyration vector of a magneto-optic material (eps_ij += j e_ijk g_k, model axes; model.schema GYRATION_PROPERTY_NAMES):
@@ -27,24 +27,35 @@ EM_MATERIAL_SCHEMAS = {
 
 
 # loss tangent -Im / Re of an outer (incidence, exterior, surrounding) medium: up to the first it is round-off, up to
-# the second a formula for a lossless medium takes the real part with a warning, above it refuses
+# the second a formula for a lossless medium takes the real part with a warning, above it refuses (core.model_check)
 LOSSLESS_TANGENT = 1e-9
 SMALL_LOSS_TANGENT = 1e-3
+DIVERGENCE_CHECK_STEPS = 500   # FDTD steps between two stop_if_diverged calls past an overridden time-step check
 
 
-def outer_medium_value(name, value, what, effect='', model_check=None) -> float:
-    """Real part of eps or mu (`name`) of the outer medium of a formula for a lossless one; model_check.warn(what is
-    approximated, effect: what it does to the result) once per `what` and `name` for a loss tangent in
-    (LOSSLESS_TANGENT, SMALL_LOSS_TANGENT] (None: reported by another call); ValueError for a larger loss, gain or a
-    real part <= 0."""
+def stop_if_diverged(value, label, n_step) -> None:
+    """RuntimeError when `value` (a sum or energy of the fields, one host sync) is not finite."""
+    if not math.isfinite(float(value)):
+        raise RuntimeError(f"{label}: the fields became non-finite by step {n_step}: the time step is unstable for "
+                           "these materials (model_check 'warning' let the run start); lower courant_factor or raise "
+                           'the permittivity')
+
+
+def outer_medium_value(name, value, what, effect='', model_check=STRICT) -> float:
+    """Real part of eps or mu (`name`) of the outer medium of a formula for a lossless one. Loss above LOSSLESS_TANGENT
+    is reported once per `what` and `name` with `effect` (what it does to the result): model_check.warn up to
+    SMALL_LOSS_TANGENT, above it model_check.refuse. ValueError for gain or a real part <= 0."""
     value = complex(value)
     loss = -value.imag / value.real if value.real > 0.0 else math.nan
-    if not -LOSSLESS_TANGENT <= loss <= SMALL_LOSS_TANGENT:
-        raise ValueError(f'{what} must be lossless with positive {name} (a loss tangent up to {SMALL_LOSS_TANGENT:g} '
-                         f'runs with a warning), got {name} = {value:.6g}')
-    if loss > LOSSLESS_TANGENT:
-        check = reported_elsewhere() if model_check is None else model_check
-        check.warn(f'{what} absorbs slightly ({name} = {value:.6g}, loss tangent {loss:.3g}); the formula for a '
+    if not loss >= -LOSSLESS_TANGENT:
+        raise ValueError(f'{what} must be lossless with positive {name}, got {name} = {value:.6g}')
+    if loss > SMALL_LOSS_TANGENT:
+        model_check.refuse(f'{what} must be lossless (a loss tangent up to {SMALL_LOSS_TANGENT:g} runs with a '
+                           f'warning), got {name} = {value:.6g}, loss tangent {loss:.3g}',
+                     f'the formula for a lossless medium takes the real part; {effect}. At this loss the result can be '
+                     'far off', key=('outer medium', what, name))
+    elif loss > LOSSLESS_TANGENT:
+        model_check.warn(f'{what} absorbs slightly ({name} = {value:.6g}, loss tangent {loss:.3g}); the formula for a '
                    'lossless medium takes the real part', effect, key=('outer medium', what, name))
     return value.real
 

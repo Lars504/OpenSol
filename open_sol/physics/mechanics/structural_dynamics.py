@@ -29,8 +29,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.renderer import FieldInfo
+from ...core.solver_base import ONE_LONG_STEP
 from ...model.schema import TIME_DEPENDENT_STUDY
 from .materials import DENSITY_SCHEMA, LOSS_ARRAYS, STIFFNESS_ARRAYS, VISCOELASTIC_ARRAYS
+from .plate_shell_dynamics import checked_rayleigh
 from .viscoelastic import DISPLACEMENT, group_indices, parameter_groups
 
 QUASI_STATIC = 'quasi_static'
@@ -82,15 +84,16 @@ class DynamicsSettings:
             raise ValueError(f'time_step must be finite and > 0 [s], got {self.time_step!r}')
         if not 0.0 <= float(self.rho_infinity) <= 1.0:
             raise ValueError(f'rho_infinity must lie in [0, 1], got {self.rho_infinity!r}')
-        if not (float(self.rayleigh_alpha) >= 0.0 and float(self.rayleigh_beta) >= 0.0):
-            raise ValueError(f'Rayleigh coefficients must be >= 0, got {self.rayleigh_alpha!r}, {self.rayleigh_beta!r}')
+        if not (math.isfinite(float(self.rayleigh_alpha)) and math.isfinite(float(self.rayleigh_beta))):
+            raise ValueError(f'Rayleigh coefficients must be finite, got {self.rayleigh_alpha!r}, '
+                             f'{self.rayleigh_beta!r}')   # negative ones: DynamicSolid._reset_dynamics (model_check)
         if self.initial_state not in INITIAL_STATES:
             raise ValueError(f"initial_state must be one of {', '.join(INITIAL_STATES)}, got {self.initial_state!r}")
 
     @property
     def damped(self) -> bool:
-        """Rayleigh damping set (alpha_M or beta_K > 0)."""
-        return self.rayleigh_alpha > 0.0 or self.rayleigh_beta > 0.0
+        """Rayleigh damping set (alpha_M or beta_K nonzero)."""
+        return self.rayleigh_alpha != 0.0 or self.rayleigh_beta != 0.0
 
 
 @dataclass(frozen=True, eq=False)
@@ -314,6 +317,7 @@ class DynamicSolid:
     (True: stepped), _dynamics_materials_changed(names) in materials_changed and _reset_dynamic_state() in
     reset_records."""
 
+    long_step = ONE_LONG_STEP
     dynamics = None        # DynamicsSettings of a dynamic run, None = quasi-static
     _integrator = None     # LinearDynamics once started
     _dynamic_fields = DYNAMIC_FIELDS_2D
@@ -337,7 +341,10 @@ class DynamicSolid:
                                  f"{', '.join(refused)}")
 
     def _reset_dynamics(self) -> None:
-        """prepare: drop the time followers, the initial values and the integrator (a new system)."""
+        """prepare: drop the time followers, the initial values and the integrator (a new system); negative Rayleigh
+        coefficients are refused here, where the domain's model_check is known."""
+        if self.dynamics is not None:
+            checked_rayleigh(self.domain, self._label(), self.dynamics.rayleigh_alpha, self.dynamics.rayleigh_beta)
         self._time_followers = []
         system = self.system
         n_full, components = system.held.shape

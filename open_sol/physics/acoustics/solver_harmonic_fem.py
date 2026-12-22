@@ -30,6 +30,7 @@ import numpy as np
 from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
+from ...core.model_check import model_check_of
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
 from ...fem.assembly import (_edge_quadrature, assemble_edge_load, assemble_edge_mass, assemble_edge_stiffness,
@@ -234,8 +235,8 @@ class AcousticBoundary:
     def __post_init__(self):
         if self.kind not in BOUNDARY_KINDS:
             raise ValueError(f"boundary kind must be one of {', '.join(BOUNDARY_KINDS)}, got {self.kind!r}")
-        if self.impedance is not None and not float(self.impedance) > 0.0:
-            raise ValueError(f'impedance must be > 0 Pa s/m, got {self.impedance!r}')
+        if self.impedance is not None and not abs(float(self.impedance)) > 0.0:
+            raise ValueError(f'impedance must not be 0 Pa s/m or NaN, got {self.impedance!r}')
 
 
 @dataclass(frozen=True, eq=False)
@@ -458,9 +459,14 @@ class AcousticHarmonicBase(PhysicsSolver):
             planes[face] = int(sign)
         self.mirror_planes = planes
 
-    def add_boundary(self, target, kind, value=0.0, power=0, impedance=None) -> None:
+    def add_boundary(self, target, kind, value=0.0, power=0, impedance=None, model_check=None) -> None:
         """Boundary condition on an outer face (name) or mesh entities (module header kinds; entities on a mirror
-        plane are dropped)."""
+        plane are dropped); impedance < 0 through model_check (None: the domain's)."""
+        if impedance is not None and float(impedance) < 0.0:
+            (model_check or model_check_of(self.domain)).refuse(
+                f'{self._label()}: impedance {float(impedance):.6g} Pa s/m is an active wall (> 0: passive)',
+                'it feeds sound power into the fluid; where the gain outweighs the losses the steady state solved for '
+                'is not the one a real system settles in')
         if isinstance(target, str):
             if target not in self.faces:
                 raise ValueError(f"{self._label()}: unknown face {target!r}; expected one of {', '.join(self.faces)}")

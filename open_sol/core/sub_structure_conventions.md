@@ -598,7 +598,8 @@ A new accepted sync joins this list.
   mark_restart. min_step raises only for a proposal shrunk by rejections / Newton failures, not for a landing or
   BDF2-ratio-capped step.
 - `sub_steps.SubStepLoop` is the one sub-step loop of the implicit field solvers (electric_currents_transient, the 2D /
-  3D A and H magnetic transients; `FieldNotConverged`, MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES live there):
+  3D A and H magnetic transients; `FieldNotConverged`, MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES and the step-setting checks
+  `check_time_tolerance` / `check_step_control` live there):
   a solver supplies hooks (`_attempt`, `_discard`, `_accept`, `_sub_step_*`), never a copy of the loop (one that runs it
   without a circuit too sets `long_step = SUB_STEPS`), and a change
   of the attempt order goes into the loop for all of them. `start_controller` builds every adaptive controller on the
@@ -619,7 +620,9 @@ A new accepted sync joins this list.
   (written locally), at the top level they may name flattened elements ('X1.L1'). An X line is a subckt instance when
   its last plain token names a .subckt (so a subckt shadows a field feature of the same name), else a field device.
   Every .subckt is flattened once even when unused (errors in a dead subckt still raise).
-- `parse_netlist(model_check=)`: the policy of the non-passive K refusal (`model_check`). Only the feature's validation
+- `parse_netlist(model_check=)`: the policy of its overridable refusals (negative R / L / C, non-passive K set, PWM
+  fmod >= freq / 2: `SourceSpec.check_sampling`). A negative element's value reaches the engines as it is, but a K line
+  on a negative L stays an error (M = k sqrt(La Lb)): code reading `element.value` must not assume > 0. Only the feature's validation
   passes the model's; every other parse of a model's netlist passes `reported_elsewhere()`. Scripts: a
   `ModelCheck('warning')`.
 - S has two forms on one Element: voltage-controlled (`control` = node pair, `source` None) or time-controlled
@@ -725,6 +728,8 @@ A new accepted sync joins this list.
   parser: it writes `.subckt <name> <pins>` / `.ends <name>`, H elements naming 0 V V sense sources and K naming the
   L of the same subckt (circuit_netlist resolves those inside the instance). 'node'
   subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
+  Non-passive matrices are written (negative elements, |K| > 1) once its `model_check=` is overridden: pass
+  `model_check_of(solver.domain)`.
   `rename_subckt` swaps only the `.subckt` / `.ends` name of such text (the run-directory clash rule of
   model.definition_helpers.run_export) and raises on any other layout.
 

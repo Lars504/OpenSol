@@ -96,5 +96,8 @@ Coupling: coupling/definitions_membrane.py (solid_membrane_tension -> the couple
 
 ## Self-tests
 - Case notes: the comment above each case in selftests*.py (time domain, damping, Duffing: selftests_transient.py).
-- Not built: time-domain ports on plate guides, a nonlinear static start (static_equilibrium with stretching), the
-  error indicator on plates.
+- Not built: plate modes in time-domain ports, a nonlinear static start (static_equilibrium with stretching), periodic
+  vents of a squeeze film in a Bloch cell (these three refuse and run as a film port, the linear start and a film
+  ending at the cell edge when model_check overrides), the error indicator on plates.
+- Negative loss_factor / rayleigh_alpha / rayleigh_beta: the material params' soft range judges plain values and
+  expressions, so the model's solver gets `damping_check = reported_elsewhere()`; scripts use the domain's check.

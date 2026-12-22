@@ -12,6 +12,7 @@ from ..core.constants import (AXISYMMETRIC, AZIMUTHAL_ORDER_SETTING, FACES_3D, G
                               TETRAHEDRON_MESH, TRIANGLE_MESH)
 from ..core.fv_diffusion import BCSide
 from ..core.mirror import AXIS_UNFOLD_TYPES, MIRROR_SIGNS, mirror_faces
+from ..core.model_check import ERROR
 from ..core.monitors import probe_result
 from ..fem.squeeze_film import SLIP_MODELS, VEIJOLA_KNUDSEN_LIMIT
 from ..solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_DOUBLE_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS
@@ -22,7 +23,8 @@ from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, Expression, Expres
 from .geometry import (bounding_box, domain_object_rasterizer, domain_size_z, expand_entities, perimeter_weights,
                        point_z, preview_pixel_centers)
 from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, Issue,
-                     Param, feature_path, known_physics, resolve_values, solver_backend, state_field_names)
+                     Param, feature_path, known_physics, model_check_level, refusal_issue, resolve_values,
+                     solver_backend, state_field_names)
 
 
 def evaluates_to(value, parameters, predicate):
@@ -209,20 +211,26 @@ def mirror_feature_issues(vctx, physics_spec, feature_spec, settings_params, axi
         for face in walled_faces:
             value = other_values.get(f'bc_{face}')
             if value not in ('pec', 'pmc'):
-                issues.append(Issue('error', path, f"{face} is a model mirror plane through this {feature_spec.type} "
-                                                   f"face, but '{other.name}' ({other.type}) sets bc_{face} = "
-                                                   f"{value!r}, which is no mirror of its fields: set it to pec or "
-                                                   'pmc (the wall of the mirror parity) or remove the face from this '
-                                                   'feature'))
+                issues.append(refusal_issue(
+                    vctx.spec, path, f"{face} is a model mirror plane through this {feature_spec.type} face, but "
+                                     f"'{other.name}' ({other.type}) sets bc_{face} = {value!r}, which is no mirror "
+                                     'of its fields: set it to pec or pmc (the wall of the mirror parity) or remove '
+                                     'the face from this feature', _unmirrored_consequence(other.name)))
         for face in mirrored_faces:
             value = other_values.get(f'bc_{face}')
             if value not in MIRROR_SIGNS:
-                issues.append(Issue('error', path, f"{face} is a model mirror plane through this {feature_spec.type} "
-                                                   f"face, but '{other.name}' sets bc_{face} = {value!r}: its fields "
-                                                   'would unfold (and its integrals reaching the face double) as a '
-                                                   f'mirror it does not solve. Set its bc_{face} to symmetric or '
-                                                   'antisymmetric, or remove the face from this feature'))
+                issues.append(refusal_issue(
+                    vctx.spec, path, f"{face} is a model mirror plane through this {feature_spec.type} face, but "
+                                     f"'{other.name}' sets bc_{face} = {value!r}: its fields would unfold (and its "
+                                     'integrals reaching the face double) as a mirror it does not solve. Set its '
+                                     f'bc_{face} to symmetric or antisymmetric, or remove the face from this feature',
+                    _unmirrored_consequence(other.name)))
     return issues
+
+
+def _unmirrored_consequence(name) -> str:
+    return (f"'{name}' is solved with the condition it sets, but its unfolded fields and its totals reaching the face "
+            '(x 2) count a mirror image it does not have, and so do the sources it hands to other physics')
 
 
 def _boxes_intersect(first_box, second_box):
@@ -1094,6 +1102,21 @@ def optional_material_param(name, label, unit, expands_to, minimum=None, help_te
                  field_dependent=True, state_dependent=True, expands_to=expands_to)
 
 
+# Every reader solves an elliptic or implicit system that is well posed for any eps_dc > 0 (transient steps too: the
+# capacitance / displacement mass stays positive definite), so only the physics is in question below 1
+STATIC_PERMITTIVITY_CONSEQUENCE = (
+    'the value is used as given and the solves stay stable, but no passive medium has a static permittivity below that '
+    'of vacuum: fields, charges and forces are those of an artificial medium')
+
+
+def static_permittivity_param(name, label, expands_to, help_text='', tip=''):
+    """The material property eps_dc or a diagonal component of it (the same bounds in every physics: registry rule):
+    > 0, below 1 refused unless overridden (core.model_check)."""
+    return Param(name, 'float', None, label=label, unit='1', min=0.0, min_exclusive=True, soft_min=1.0,
+                 soft_consequence=STATIC_PERMITTIVITY_CONSEQUENCE, help=help_text, tip=tip, optional=True,
+                 field_dependent=True, state_dependent=True, expands_to=expands_to)
+
+
 def uses_time(value) -> bool:
     """True for a resolved feature value that is an expression of time t (a time_dependent param; BuildContext
     follow_time re-sets it before every step)."""
@@ -1343,6 +1366,12 @@ def reports_model_checks(vctx, physics_spec, type_name):
     """True when physics_spec is the first physics of type_name: it reports the model-wide material checks."""
     same_type = [physics for physics in vctx.spec.physics if physics.type == type_name]
     return not same_type or same_type[0].name == physics_spec.name
+
+
+def build_refusal_issues(spec, path, message) -> list:
+    """[the error] of a refusal (core.model_check) that the build judges too; [] once solver_defaults.model_check
+    overrides it: the build then reports it once, with what the run computes instead (summary()['warnings'])."""
+    return [refusal_issue(spec, path, message, '')] if model_check_level(spec) == ERROR else []
 
 
 def conducts(properties, parameters, prefix):
@@ -1617,7 +1646,7 @@ def azimuthal_order_of(settings_values):
 
 def azimuthal_order_issues(vctx, physics_spec, path, settings_values):
     """Rules of an azimuthal_order m != 0 (symmetry 2.14): geometry axisymmetric on a Cartesian domain (errors), one m
-    shared by every physics with the setting (error; an info for a pair that reads one physics through
+    shared by every physics with the setting (a refusal; an info for a pair that reads one physics through
     ORDER_SPLIT_READERS features and shares no coupling), a warning naming the coupled partners."""
     order = azimuthal_order_of(settings_values)
     if not order:
@@ -1648,11 +1677,13 @@ def azimuthal_order_issues(vctx, physics_spec, path, settings_values):
                                               'fields of one of them (one reading both, or no field on their shared '
                                               'mesh, is refused: its ring angle would be ambiguous)'))
             continue
-        issues.append(Issue('error', path, f"azimuthal_order {order} differs from that of '{other.name}' "
-                                           f'({other_order}): field derived values weight the rings of a model by one '
-                                           'angle (pi at m != 0, 2 pi at m = 0); only two physics that each read the '
-                                           f"same optical physics through {' / '.join(sorted(ORDER_SPLIT_READERS))} "
-                                           'and share no coupling may differ'))
+        issues.append(refusal_issue(
+            vctx.spec, path, f"azimuthal_order {order} differs from that of '{other.name}' ({other_order}): field "
+                             'derived values weight the rings of a model by one angle (pi at m != 0, 2 pi at m = 0); '
+                             'only two physics that each read the same optical physics through '
+                             f"{' / '.join(sorted(ORDER_SPLIT_READERS))} and share no coupling may differ",
+            'every physics solves its own order and couplings hand amplitudes over as they are, without their angular '
+            'patterns, so coupled results are unreliable; a derived value reading fields of both is still an error'))
     if partners:
         issues.append(Issue('warning', path, f"azimuthal_order {order}: the coupling(s) to "
                                              f"{', '.join(repr(name) for name in partners)} exchange order-{order} "

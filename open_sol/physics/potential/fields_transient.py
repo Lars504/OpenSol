@@ -33,8 +33,9 @@ EXTERIOR_CURRENT_SCALAR = 'exterior_current'   # infinite elements: the current 
 # c [1], alpha [m/F], optional (allocated together when a material sets one; ferro_ps > 0 marks a hysteretic element)
 FERRO_PARAMETERS = ('ferro_ps', 'ferro_a', 'ferro_k', 'ferro_c', 'ferro_alpha')
 OPTIONAL_FERRO_SCHEMA = {name: (0.0, FERRO_PARAMETERS) for name in FERRO_PARAMETERS}
-# bound of alpha Ps (2 (1 - c) / k + c / (3 a)) >= alpha dP/dEe: keeps 1 - alpha dP/dEe >= 0.1 (dP/dE finite, >= 0);
-# for the vector model the same bound holds on the largest eigenvalue of the tensor dP/dEe (ferro_parameter_problems)
+# bound of the feedback alpha Ps (2 (1 - c) / k + c / (3 a)) >= alpha dP/dEe: keeps 1 - alpha dP/dEe >= 0.1; for the
+# vector model the same bound holds on the largest eigenvalue of the tensor dP/dEe (ferro_parameter_problems). From here
+# up to 1 (dP/dE still finite and >= 0) the model runs only with model_check 'warning' (ferro_feedback_refusal)
 MAX_FERRO_FEEDBACK = 0.9
 # setting ferroelectric_model: 'component' (a scalar Jiles-Atherton per axis, ferroelectric.ElectricJilesAtherton) or
 # 'vector' (isotropic, ferroelectric_vector.VectorElectricJilesAtherton); the first is the default
@@ -53,12 +54,13 @@ TRANSIENT_TOTALS = ('joule_loss', 'dielectric_loss', 'electric_energy', 'kinetic
 def ferro_parameter_problems(ps, a, k, c, alpha) -> list:
     """The violated rules (texts) of ferroelectric Jiles-Atherton parameters (floats or arrays, all values checked):
     finite values, ferro_ps, ferro_a, ferro_k > 0, 0 <= ferro_c < 1, ferro_alpha >= 0, ferro_alpha ferro_ps / 3 <
-    ferro_a (the anhysteretic curve does not fold back) and the feedback bound alpha Ps (2 (1 - c) / k + c / (3 a)) <
-    MAX_FERRO_FEEDBACK (dP / dE stays finite and >= 0). Shared by the solver's models and the validation. The same rules
-    serve the vector model (FERRO_MODELS): the anhysteretic Jacobian Ps / a [L'(x) e e^T + L(x) / x (I - e e^T)] has
-    eigenvalues <= Ps / (3 a) (L' and L(x) / x <= 1 / 3), and the irreversible tensor (Pan - Pirr)(Pan - Pirr)^T / (k
-    |Pan - Pirr|) the one eigenvalue |Pan - Pirr| / k <= 2 Ps / k (Pirr moves toward Pan in steps closing < 1 of the
-    gap, so |Pirr| <= Ps as |Pan| <= Ps), so alpha times the largest eigenvalue of dP / dEe obeys the scalar bound."""
+    ferro_a (the anhysteretic curve does not fold back) and the feedback alpha Ps (2 (1 - c) / k + c / (3 a)) < 1
+    (dP / dE stays finite and >= 0; ferro_feedback_refusal judges the range below). Shared by the solver's models and
+    the validation. The same rules serve the vector model (FERRO_MODELS): the anhysteretic Jacobian Ps / a [L'(x) e e^T
+    + L(x) / x (I - e e^T)] has eigenvalues <= Ps / (3 a) (L' and L(x) / x <= 1 / 3), and the irreversible tensor (Pan -
+    Pirr)(Pan - Pirr)^T / (k |Pan - Pirr|) the one eigenvalue |Pan - Pirr| / k <= 2 Ps / k (Pirr moves toward Pan in
+    steps closing < 1 of the gap, so |Pirr| <= Ps as |Pan| <= Ps), so alpha times the largest eigenvalue of dP / dEe
+    obeys the scalar bound."""
     ps, a, k, c, alpha = (np.asarray(value, dtype=np.float64) for value in (ps, a, k, c, alpha))
     if not np.all(np.isfinite(ps + a + k + c + alpha)):
         return ['finite ferro_ps, ferro_a, ferro_k, ferro_c and ferro_alpha']
@@ -69,12 +71,32 @@ def ferro_parameter_problems(ps, a, k, c, alpha) -> list:
         return problems
     if np.any(alpha * ps / 3.0 >= a):
         problems.append('ferro_alpha ferro_ps / 3 < ferro_a (else the anhysteretic curve folds back)')
-    feedback = alpha * ps * (2.0 * (1.0 - c) / k + c / (3.0 * a))
-    if np.any(feedback >= MAX_FERRO_FEEDBACK):
-        problems.append(f'ferro_alpha ferro_ps (2 (1 - ferro_c) / ferro_k + ferro_c / (3 ferro_a)) < '
-                        f'{MAX_FERRO_FEEDBACK:g} (got {float(np.max(feedback)):.3g}: the mean-field feedback would make '
-                        'the polarisation jump)')
+    feedback = ferro_feedback(ps, a, k, c, alpha)
+    if np.any(feedback >= 1.0):
+        problems.append(f'{_FEEDBACK_TEXT} < {MAX_FERRO_FEEDBACK:g} (got {float(np.max(feedback)):.3g}: from 1 on the '
+                        'mean-field feedback can make the polarisation jump and dP / dE change sign)')
     return problems
+
+
+_FEEDBACK_TEXT = 'ferro_alpha ferro_ps (2 (1 - ferro_c) / ferro_k + ferro_c / (3 ferro_a))'
+
+
+def ferro_feedback(ps, a, k, c, alpha):
+    """The largest mean-field feedback alpha dP / dEe of ferroelectric Jiles-Atherton parameters (floats or arrays)."""
+    return alpha * ps * (2.0 * (1.0 - c) / k + c / (3.0 * a))
+
+
+def ferro_feedback_refusal(ps, a, k, c, alpha) -> tuple | None:
+    """(message, consequence) of the overridable refusal (core.model_check) of valid parameters
+    (ferro_parameter_problems) whose feedback reaches MAX_FERRO_FEEDBACK, or None."""
+    largest = float(np.max(ferro_feedback(ps, a, k, c, alpha), initial=0.0))
+    if largest < MAX_FERRO_FEEDBACK:
+        return None
+    return (f'ferroelectric hysteresis needs {_FEEDBACK_TEXT} < {MAX_FERRO_FEEDBACK:g} (got {largest:.3g}: the '
+            'mean-field feedback makes the polarisation nearly jump)',
+            'the polarisation rises almost as a jump at the coercive field (dP / dE up to '
+            f'{1.0 / (1.0 - largest):.3g} x its slope without the coupling), so the loop there depends strongly on '
+            'ferro_alpha and the time step, and the Newton steps may fail to converge')
 
 
 def transient_field_names(dimensions) -> tuple:

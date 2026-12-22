@@ -450,7 +450,8 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         mesh = self.domain.mesh
         layer = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
         mapping = infinite_element_map(mesh.points, mesh.tets, self.window, layer, kind, center, axis=axis,
-                                       pole_distance=float(pole_distance), label=f'{self._label()} infinite elements')
+                                       pole_distance=float(pole_distance), label=f'{self._label()} infinite elements',
+                                       model_check=model_check_of(self.domain))
         # faces of the layer towards the outside elements or no element (never the inner region), of those the ones
         # on the outer surface. Window faces count only on the sides a cartesian layer stretches: a face on a mirror
         # plane (or another unstretched side) whose corners each touch some outer face (a frame corner) is no part of
@@ -526,14 +527,17 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
 
     def _check_infinite_layer(self, permeability, sigma) -> None:
         """ValueError unless the infinite-element layer is source-free air: mu_dc = 1 on every axis (check_vacuum_layer:
-        a warning up to NEAR_VACUUM), no sigma_dc, coil (winding or its field T), solid conductor there or beyond it,
+        a warning up to NEAR_VACUUM, beyond it overridable without an external field), no sigma_dc (final: the eddy
+        mass is assembled unmapped), coil (winding or its field T), solid conductor there or beyond it,
         no applied-field face on it and only magnetic insulation on its outer surface (held at the far field).
         permeability, sigma: (n_elements, 3)."""
         mapping = self._infinite
         label = self._label()
         layer = mapping.layer & self.window
         beyond = (mapping.layer | mapping.outside) & self.window
-        check_vacuum_layer(permeability[layer], label, model_check_of(self.domain))
+        # AC keeps one applied field in _external, the transient type its waveforms in external_fields
+        applied_field = getattr(self, '_external', None) is not None or bool(getattr(self, 'external_fields', ()))
+        check_vacuum_layer(permeability[layer], label, model_check_of(self.domain), applied_field)
         if (sigma[beyond] != 0.0).any():
             raise ValueError(f'{label}: sigma_dc is non-zero in the infinite-element layer or beyond it: the layer is '
                              'non-conducting air (keep conductors inside it)')

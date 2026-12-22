@@ -33,6 +33,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..core.model_check import ERROR, STRICT, reported_elsewhere
 from ..fem.curved3d import curved_mesh, solid_surfaces
 from ..fem.gmsh3d import CadImport, Solid, SizedRegion, mesh_solids_with_gmsh
 from ..fem.mesh3d import interface_faces, structured_box_mesh
@@ -41,7 +42,7 @@ from .geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRISM_KINDS, SHE
                        _polygon_crosses_itself, _taper_tan, composite_inputs, contains_points_3d, domain_entities,
                        domain_size, domain_size_z, plane_axes, primitive_names, resolve_geometry, rounded_corners,
                        sheet_plane)
-from .schema import get_registry
+from .schema import get_registry, model_check_level
 
 SOLID_OVERHANG = 0.1   # x the longest box side: how far an open prism end reaches beyond the box
 _SLIVER = 1e-9         # x a rounded rectangle's longer side: narrower cross boxes / closer corner centres are dropped
@@ -105,7 +106,8 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
                                                                              built.cad_volumes)))
         if sizing.geometry_order == 2:   # module header: curved P2 geometry on the spheres / cylinder mantles
             curving = time.perf_counter()
-            built = curved_mesh(built, solid_surfaces(solids))
+            built = curved_mesh(built, solid_surfaces(solids),   # overridden: make_domain reports it for every build
+                                STRICT if model_check_level(spec) == ERROR else reported_elsewhere())
             timings['curved_geometry'] = time.perf_counter() - curving
     else:
         raw = structured_box_mesh(*sizing_axis_edges(sizing, sizes), window=window)   # meshing.builtin_axis_edges

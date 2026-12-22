@@ -12,7 +12,7 @@ from ..core.mirror import mirror_faces
 from ..fem.infinite_elements import INFINITE_ELEMENT_KINDS
 from .definition_helpers import is_axisymmetric
 from .geometry import domain_size, domain_size_z, expand_entities
-from .schema import FeatureType, Issue, Param, feature_path
+from .schema import FeatureType, Issue, Param, feature_path, refusal_issue
 
 INFINITE_ELEMENTS_FEATURE = 'infinite_elements'
 RADIAL_MIRROR_REASON = 'a radial layer cut by a mirror plane is centred on it'   # default end of the centring error
@@ -192,7 +192,8 @@ def _tensor_issues(vctx, physics_spec, kind, path):
 
 
 def _mirror_centre_issues(vctx, physics_spec, values, path, kind, mirror_reason, centred_on_mirrors):
-    """A radial layer (any layer with centred_on_mirrors) cut by a model mirror plane is centred on it."""
+    """A radial layer (any layer with centred_on_mirrors) cut by a model mirror plane is centred on it: a refusal
+    (model_check); an error with centred_on_mirrors, whose applied potential has the same centre as origin."""
     try:
         size = (*domain_size(vctx.spec, vctx.parameters), domain_size_z(vctx.spec, vctx.parameters) or 0.0)
     except ValueError:   # reported by the domain checks
@@ -207,9 +208,12 @@ def _mirror_centre_issues(vctx, physics_spec, values, path, kind, mirror_reason,
         edge = window[axis] if face.endswith('lo') else window[3 + axis]
         centre = values.get(f'center_{face[0]}', 0.0)
         if abs(centre - edge) > 1e-9 * max(abs(edge), 1e-30):
-            issues.append(Issue('error', path, f'{face} is a model mirror plane at {face[0]} = {edge:g} m, but the '
-                                               f'{kind} layer is centred at center_{face[0]} = {centre:g} m: '
-                                               f'{mirror_reason}'))
+            text = (f'{face} is a model mirror plane at {face[0]} = {edge:g} m, but the {kind} layer is centred at '
+                    f'center_{face[0]} = {centre:g} m: {mirror_reason}')
+            issues.append(Issue('error', path, text) if every_kind else refusal_issue(
+                vctx.spec, path, text,
+                'the exterior is stretched about the given centre, so the mirrored half of the model sees another '
+                'exterior than one closed shell: the far field bends at the mirror plane and is less accurate'))
     return issues
 
 

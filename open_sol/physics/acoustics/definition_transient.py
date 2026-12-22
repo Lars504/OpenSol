@@ -7,6 +7,7 @@ from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, host_real_lu_bytes, solver_item
+from ...core.model_check import reported_elsewhere
 from ...core.monitors import probe_result
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
@@ -20,7 +21,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .definition import ELASTIC_WAVES
 from .definition_coupling import FEATURE as COUPLING_FEATURE
 from .definition_coupling import SOLID_PHYSICS_PARAMS as _COUPLING_SOLID_PARAMS
-from .definition_coupling import coupled, coupled_size, validate_coupling
+from .definition_coupling import coupled, coupled_size, validate_coupling, validate_impedance
 from .signals import SIGNAL_KINDS, Signal
 from .solver_harmonic_fem import ACOUSTIC_HARMONIC_SCHEMA
 from .solver_transient_fem import FIELD_INFOS, MOTION_QUANTITIES, SCHEMES, STATE_NAMES
@@ -134,9 +135,12 @@ def _signal_band(values) -> float:
 
 _PRESSURE_PARAMS = _signal_params('held pressure', 'Pa', 1.0)
 _IMPEDANCE_PARAMS = (
-    Param('impedance', 'float', None, label='Acoustic impedance', unit='Pa s/m', min=0.0, min_exclusive=True,
-          optional=True,
-          help='Specific impedance Z = p / v_n (v_n out of the fluid), real; empty = rho c of the adjacent fluid '
+    Param('impedance', 'float', None, label='Acoustic impedance', unit='Pa s/m', soft_min=0.0,
+          soft_consequence='a wall of negative impedance feeds sound power into the fluid: the energy balance books it '
+                           'as negative dissipation, and without enough losses elsewhere the pressure grows '
+                           'exponentially in time', optional=True,
+          help='Specific impedance Z = p / v_n (v_n out of the fluid), real, not 0 (a sound-soft wall; < 0, an active '
+               'wall, needs model_check); empty = rho c of the adjacent fluid '
                'element: the first-order absorber, exact at normal incidence, reflecting more at grazing angles.',
           tip='Pressure over the normal velocity at the boundary; empty absorbs a wave arriving straight on.'),
 )
@@ -188,7 +192,7 @@ def _make_boundary_apply(kind):
         if kind == 'pressure':
             options['signal'] = _signal(values)
         elif kind == 'impedance':
-            options['impedance'] = values['impedance']
+            options.update(impedance=values['impedance'], model_check=reported_elsewhere())   # the param's soft range
         elif kind == 'motion':
             options['signal'], options['quantity'] = _signal(values), values['quantity']
         for face in selection.outer_faces:
@@ -231,6 +235,7 @@ def _apply_structure_coupling(ctx, solver, feature_spec, values, selection):
         from .structure_coupling_transient import TransientStructureCoupling as coupling_class
     coupling = coupling_class(feature_spec.name, values['solid_physics'], to_host(ctx.domain_mask(selection.entities)),
                               ctx.sim.physics, signal=_signal(values) if values['solid_drive'] else None)
+    coupling.model_check = reported_elsewhere()   # validate_coupling judged it
     solver.add_structure_coupling(coupling)
     return coupling
 
@@ -531,7 +536,7 @@ _FEATURES = (
                 description='p = s(t) held (Newmark: the held dofs follow the Newmark kinematics from the exact '
                             'initial rate and acceleration of s); the later held value wins shared nodes.'),
     FeatureType('impedance', 'Impedance', 'boundary_condition', 'boundary', params=_IMPEDANCE_PARAMS,
-                apply=_make_boundary_apply('impedance'), grids=_GRIDS,
+                apply=_make_boundary_apply('impedance'), validate=validate_impedance, grids=_GRIDS,
                 summary='A boundary that absorbs sound, given by its acoustic impedance; empty absorbs a wave '
                         'arriving straight on completely.',
                 description='n_out . grad p / rho = -p_t / Z: the damping matrix C = int phi phi / Z ds (Newmark: '

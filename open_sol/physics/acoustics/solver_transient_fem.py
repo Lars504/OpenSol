@@ -35,9 +35,10 @@ import numpy as np
 
 from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, TRIANGLE_MESH
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo
-from ...core.solver_base import PhysicsSolver
+from ...core.solver_base import SUB_STEPS, PhysicsSolver
 from ...fem.assembly import assemble_edge_load, assemble_edge_mass, assemble_mass, assemble_stiffness
 from ...fem.diffusion import window_face_edges
 from ...fem.dofs import lagrange_dofs
@@ -100,8 +101,8 @@ class TransientBoundary:
             raise ValueError(f'a {self.kind} boundary needs a time signal')
         if self.kind == 'motion' and self.quantity not in MOTION_QUANTITIES:
             raise ValueError(f"motion quantity must be one of {', '.join(MOTION_QUANTITIES)}, got {self.quantity!r}")
-        if self.impedance is not None and not float(self.impedance) > 0.0:
-            raise ValueError(f'impedance must be > 0 Pa s/m, got {self.impedance!r}')
+        if self.impedance is not None and not abs(float(self.impedance)) > 0.0:
+            raise ValueError(f'impedance must not be 0 Pa s/m or NaN, got {self.impedance!r}')
 
 
 @dataclass(frozen=True, eq=False)
@@ -122,6 +123,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
 
     name = 'pressure_acoustics_transient'
     type_label = 'pressure_acoustics_transient'
+    long_step = SUB_STEPS
     material_schema = dict(ACOUSTIC_HARMONIC_SCHEMA)
     coordinate_grids = ('cartesian',)
     conformal_locator = None
@@ -298,8 +300,15 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         return counters
 
     # --- definition API -----------------------------------------------------
-    def add_boundary(self, target, kind, signal=None, quantity='velocity', impedance=None) -> None:
-        """Boundary condition on an outer face (name) or mesh edges (TRANSIENT_BOUNDARY_KINDS)."""
+    def add_boundary(self, target, kind, signal=None, quantity='velocity', impedance=None,
+                     model_check=None) -> None:
+        """Boundary condition on an outer face (name) or mesh edges (TRANSIENT_BOUNDARY_KINDS); impedance < 0 through
+        model_check (None: the domain's)."""
+        if impedance is not None and float(impedance) < 0.0:
+            (model_check or model_check_of(self.domain)).refuse(
+                f'{self._label()}: impedance {float(impedance):.6g} Pa s/m is an active wall (> 0: passive)',
+                'it feeds sound power into the fluid: without enough losses elsewhere the pressure grows exponentially '
+                'in time')
         if isinstance(target, str):
             if target not in self.faces:
                 raise ValueError(f"{self._label()}: unknown face {target!r}; expected one of {', '.join(self.faces)}")

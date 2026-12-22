@@ -18,6 +18,7 @@ import numpy as np
 
 from ...core.constants import MU0
 from ...core.kernels import host_twin
+from ...core.model_check import STRICT
 
 JA_PARAMETERS = ('ja_ms', 'ja_a', 'ja_k', 'ja_c', 'ja_alpha')   # material arrays: Ms [A/m], a [A/m], k [A/m], c, alpha
 MAX_SUBSTEP_FRACTION = 2e-3     # largest |dB| per Euler sub-increment / (mu0 Ms)
@@ -119,9 +120,9 @@ class JAState:
 class JilesAtherton:
     """Component-wise inverse Jiles-Atherton model of n elements (parameters (n,) arrays, checked) from the
     demagnetised state (B = H = M = 0); components: field components per element (2: the 2D in-plane field, 3: the 3D
-    field)."""
+    field). check: the core.model_check.ModelCheck of the overridable parameter rule."""
 
-    def __init__(self, ms, a, k, c, alpha, label='Jiles-Atherton', components=2):
+    def __init__(self, ms, a, k, c, alpha, label='Jiles-Atherton', components=2, check=STRICT):
         ms, a, k, c, alpha = (np.asarray(value, dtype=np.float64).reshape(-1) for value in (ms, a, k, c, alpha))
         if not (ms.shape == a.shape == k.shape == c.shape == alpha.shape):
             raise ValueError(f'{label}: the parameter arrays differ in length')
@@ -130,10 +131,13 @@ class JilesAtherton:
         for valid, rule in checks:
             if not (np.all(np.isfinite(ms + a + k + c + alpha)) and valid.all()):
                 raise ValueError(f'{label}: needs finite {rule} in every hysteretic element')
-        # stability of the explicit model: the initial differential susceptibility Ms / (3 a) must exceed alpha's
-        # feedback (a - alpha Ms / 3 > 0), else dM / dHe diverges at the origin
+        # single-valued anhysteretic M(H): its initial slope Ms / (3 a) times alpha's feedback below 1. Beyond it the
+        # B-driven increments stay bounded (dM / dB = X / (1 + mu0 (1 - alpha) X), alpha < 1), so overridden it runs
         if np.any(alpha * ms / 3.0 >= a):
-            raise ValueError(f'{label}: needs ja_alpha ja_ms / 3 < ja_a (else the anhysteretic curve folds back)')
+            check.refuse(f'{label}: needs ja_alpha ja_ms / 3 < ja_a (else the anhysteretic curve folds back)',
+                         'the model is integrated along B through the fold: H can fall while B rises, so the loop '
+                         'shape and its loss are doubtful and the Newton iterations of a solve may fail',
+                         key=f'{label}: anhysteretic curve folds back')
         if components not in (2, 3):
             raise ValueError(f'{label}: components must be 2 or 3, got {components!r}')
         self.label = label

@@ -7,6 +7,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.constants import C0, EPS0, FACE_LABELS, FACES, MU0, TENSOR_MESH, TRIANGLE_MESH
+from ...core.model_check import reported_elsewhere
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
 from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, merged_materials,
@@ -1287,9 +1288,14 @@ def apply_gaussian_beam(ctx, solver, feature_spec, values, selection):
                                     span=span, **source_time_kwargs(values))
 
 
-def apply_tfsf(ctx, solver, feature_spec, values, selection):
+def apply_tfsf(ctx, solver, feature_spec, values, selection, **options):
     x0, y0, x1, y1 = ctx.rect(single_object(selection, feature_spec, 'rectangle'))
-    return solver.add_tfsf(x0, y0, x1, y1, amplitude=values['amplitude'], **source_time_kwargs(values))
+    return solver.add_tfsf(x0, y0, x1, y1, amplitude=values['amplitude'], **source_time_kwargs(values), **options)
+
+
+def apply_harmonic_tfsf(ctx, solver, feature_spec, values, selection):
+    """apply_tfsf of an FDFD type (validation judged the y cells of an oblique wave on the same mesh)."""
+    return apply_tfsf(ctx, solver, feature_spec, values, selection, model_check=reported_elsewhere())
 
 
 def apply_pec(ctx, solver, feature_spec, values, selection):
@@ -1368,11 +1374,12 @@ def focused_beam_power_param(unit, definition_text, tip):
 def apply_focused_beam(ctx, solver, feature_spec, values, selection):
     """solver.add_focused_beam(axis along the line, position across it, (start, end) along it, focus=(the focus_*
     values in x, y, z order), name=feature name, every other value by its Param name) of an FDFD focused_beam (no
-    'waveform' Param: phase only)."""
+    'waveform' Param: phase only); validation judged the cells of the line on the same mesh."""
     axis, position, span = mode_line(ctx, selection, feature_spec)
     beam = {name: value for name, value in values.items() if name not in _FOCUS_PARAMS}
     focus = tuple(float(values[name]) for name in _FOCUS_PARAMS if name in values)
-    return solver.add_focused_beam(axis, position, span, focus=focus, name=feature_spec.name, **beam)
+    return solver.add_focused_beam(axis, position, span, focus=focus, name=feature_spec.name,
+                                   model_check=reported_elsewhere(), **beam)
 
 
 # ---- results ----

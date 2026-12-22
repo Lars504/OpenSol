@@ -302,6 +302,10 @@ def check_circuit_netlist(add):
     reports = []
     netlist = parse_netlist(_COUPLED_NETLIST.format(-0.9, 0.9), 'k', ModelCheck('warning', reports.append))
     add('couplings_not_passive_overridden', len(netlist.couplings) == 3 and len(reports) == 1, reports)
+    divider = parse_netlist('V1 a 0 1\nR1 a b 1k\nR2 b 0 -500\n', 'divider', ModelCheck('warning', reports.append))
+    voltage = operating_point(divider)['node_voltages']['b']   # -500 / (1000 - 500)
+    add('negative_resistor_overridden', abs(voltage + 1.0) <= _EXACT_RTOL and len(reports) == 2, voltage,
+        tolerance=_EXACT_RTOL)
     for label, factors in (('same_sign', (0.9, 0.9)), ('perfect', (1.0, 1.0))):   # eigenvalues >= 0.1 and >= 0
         couplings = parse_netlist(_COUPLED_NETLIST.format(*factors), label).couplings
         add(f'accepts_couplings_{label}', len(couplings) == 3, len(couplings))

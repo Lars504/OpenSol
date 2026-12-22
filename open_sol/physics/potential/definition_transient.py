@@ -19,6 +19,7 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                      MemoryEstimate, combine, host_lu_bytes)
 from ...core.mirror import mirror_faces
+from ...core.model_check import ModelCheck, reported_elsewhere
 from ...core.time_stepping import BDF_SCHEMES
 from ...fem.diffusion import FEM_FILL_FACTOR, gradient_load_estimates, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
@@ -31,8 +32,8 @@ from ...model.definition_force import (EVERY_PARAM, FORCE_FEATURE, force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
 from ...model.expressions import ExpressionError, referenced_names
-from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values,
-                             state_field_names)
+from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
+                             model_check_level, resolve_values, state_field_names)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
 from ...solvers.roles import SolverRole
@@ -354,7 +355,6 @@ def _circuit_ic_issues(physics_spec) -> list:
     (which it would ignore) are errors (core.circuit_transient's rule for 'operating_point'); a netlist that does not
     parse is the feature's own issue."""
     from ...core.circuit import ic_elements, parse_netlist
-    from ...core.model_check import reported_elsewhere
     issues = []
     for feature in _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
         try:
@@ -433,15 +433,19 @@ def _settings_of(vctx, physics_spec):
 
 
 def _waveform_issues(vctx, physics_spec, feature_spec, values):
-    """The waveform text parses as a SPICE source (error otherwise; the steppers land on every PULSE / PWM corner)."""
+    """The waveform text parses as a SPICE source (error otherwise; the steppers land on every PULSE / PWM corner); an
+    undersampled PWM is refused unless overridden (core.circuit_sources)."""
     text = _waveform(values)
     if text is None or (feature_spec.type == 'terminal' and values.get('drive') not in _DRIVEN):
         return []
+    path, issues = feature_path(physics_spec, feature_spec), []
     try:
-        parse_source(text.split(), f"waveform of '{feature_spec.name}'")
+        parse_source(text.split(), f"waveform of '{feature_spec.name}'",
+                     ModelCheck(model_check_level(vctx.spec),
+                                lambda message: issues.append(Issue('warning', path, message))))
     except ValueError as exc:
-        return [Issue('error', feature_path(physics_spec, feature_spec), str(exc))]
-    return []
+        return [Issue('error', path, str(exc))]
+    return issues
 
 
 def _validate_terminal(vctx, physics_spec, feature_spec, values):
@@ -490,7 +494,6 @@ def _sources(physics_spec) -> list:
     """SourceSpecs of the enabled features' waveforms and of the external circuit's sources and time-controlled
     switches (raw params; text that does not parse is left out: validation reports it)."""
     from ...core.circuit_netlist import parse_netlist
-    from ...core.model_check import reported_elsewhere
     sources = []
     for feature in physics_spec.features:
         if not feature.enabled:
@@ -501,7 +504,7 @@ def _sources(physics_spec) -> list:
                                                        params.get('drive', 'voltage') in _DRIVEN):
                 text = _waveform(params)
                 if text is not None:
-                    sources.append(parse_source(text.split(), feature.name))
+                    sources.append(parse_source(text.split(), feature.name, reported_elsewhere()))
             elif feature.type == EXTERNAL_CIRCUIT_FEATURE:
                 netlist = parse_netlist(params.get('netlist'), feature.name, reported_elsewhere())
                 sources.extend(element.source for element in netlist.elements

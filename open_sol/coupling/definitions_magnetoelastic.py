@@ -230,10 +230,11 @@ SOLID_MAGNETIC_STRESS_PERMEABILITY = CouplingType(
                 f'of {MAGNETOSTRICTION_COUPLING_NAME}, so chi_ii = chi0_ii / (1 - 3 chi0_ii lambda_s sigma\'_ii mu0 / '
                 'J_s^2) per axis of the diagonal mu_dc (chi0 = the material\'s mu_dc - 1, read once; positive '
                 'lambda_s: tension raises the permeability along it). Shear stress has no image in the diagonal '
-                'permeability and is not represented (exact for stress along the axes). Fails loudly when the '
-                'denominator drops below 0.05 (the material would saturate) and for saturating or hysteretic '
-                'material under entities (saturation_polarization, ja_*; a bh_curve table is not detected: keep it '
-                'out). Both physics on one triangle / tetrahedron mesh. Rewrites mu_dc after each solid solve; with '
+                'permeability and is not represented (exact for stress along the axes). Refused where the '
+                "denominator drops below 0.05 (the material would saturate; model_check 'warning' runs it down to 0, "
+                'with a mu_dc far too large) and raises for saturating or hysteretic material under entities '
+                '(saturation_polarization, ja_*; a bh_curve table is not detected: keep it out). Both physics on one '
+                'triangle / tetrahedron mesh. Rewrites mu_dc after each solid solve; with '
                 f'{MAGNETOSTRICTION_COUPLING_NAME} the pair is a loop-back the stationary study iterates.',
     create=_create_villari,
     validate=_validate_villari,

@@ -225,6 +225,7 @@ def _check_torque(_):
 
 def _check_drive_and_refusals(_):
     """drive_off_side on the polar mesh and the refusals of add_sliding_interface / the build."""
+    from ...core.model_check import reported_elsewhere
     from .sliding3d import drive_off_side
     mesh = _mesh()
     rotor = _polar(mesh.centroids())[0] < _SLIDING
@@ -259,6 +260,10 @@ def _check_drive_and_refusals(_):
     checks.add_raises('refuses_rotor_current', lambda: drive_off_side(mesh, looped, rotor, natural, 'self-test'))
     properties = _properties(mesh, ring=False)
     checks.add_raises('refuses_not_step_locked', lambda: _physics(mesh, properties, speed=0.5 * _SPEED))
+    sliding = _physics(mesh, properties)._sliding
+    sliding.speed = 0.6 * _SPEED   # 0, 0.6, 1.2, 1.8, 2.4 segments: overridden, the nearest position
+    positions = [sliding.locked(index * _STEP, 'self-test', reported_elsewhere()) for index in range(5)]
+    checks.add('overridden_nearest_position', positions == [0, 1, 1, 2, 2], float(positions[-1]))
     checks.add_raises('refuses_other_segments',
                       lambda: _physics(mesh, properties, segments=12, speed=60.0 / (12 * _STEP)).finalize())
     radius = _polar(mesh.centroids())[0]
@@ -454,7 +459,8 @@ TRANSIENT_3D_SLIDING_CASES = (
         description=(
             'CPU, scripted: drive_off_side moves a drive field T (curl-free on the rotor) off the rotor: zero on '
             'every rotor edge, every face circulation (the current) kept to 1e-10, unchanged on the natural outer '
-            'faces; refused with a circulation inside the rotor. Refusals: a rotor not step-locked, a surface not '
+            'faces; refused with a circulation inside the rotor. Refusals: a rotor not step-locked '
+            '(overridden: the nearest mesh position), a surface not '
             f'meshed with the given segments, a conductor touching the surface. {_NOTE}'),
         specs=lambda: {}, check=_check_drive_and_refusals, max_wall_time=60.0),
 )

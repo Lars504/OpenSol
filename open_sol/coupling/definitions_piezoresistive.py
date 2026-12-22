@@ -11,7 +11,8 @@ stress); electric_currents_transient re-assembles and refactorises its operators
 solid: when it re-solves; refused in Drude conductors)."""
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ..core.mirror import mirror_faces
-from ..model.definition_helpers import is_axisymmetric, mesh_kind_of, merged_materials, plain_number
+from ..model.definition_helpers import (build_refusal_issues, is_axisymmetric, merged_materials, mesh_kind_of,
+                                        plain_number)
 from ..model.schema import OPTIMIZATION_STUDY, CouplingType, Issue, Param
 from ..physics.potential.piezoresistive import (GAUGE_FACTOR_ARRAY, ISOTROPIC_PI_TOLERANCE, PI_ARRAYS,
                                                 PIEZORESISTIVE_ARRAYS, PIEZORESISTIVE_COUPLING,
@@ -74,8 +75,9 @@ def _endpoint_issues(vctx, coupling_spec, path):
 
 
 def _material_issues(vctx, path, axisymmetric):
-    """Per merged material: error for both laws set (plain numbers), error for an anisotropic pi on an axisymmetric
-    pair; one warning when no material sets a coefficient (the coupling then changes nothing)."""
+    """Per merged material: error for both laws set (plain numbers), refusal (model_check; overridden the transform
+    reports it) for an anisotropic pi on an axisymmetric pair; one warning when no material sets a coefficient (the
+    coupling then changes nothing)."""
     issues, any_set = [], False
     parameters = vctx.parameters
     for material, properties, _ in merged_materials(vctx):
@@ -95,9 +97,10 @@ def _material_issues(vctx, path, axisymmetric):
         if axisymmetric and crystal and None not in pis:
             pi_11, pi_12, pi_44 = pis
             if abs(pi_44 - (pi_11 - pi_12)) > ISOTROPIC_PI_TOLERANCE * max(abs(pi_11), abs(pi_12), abs(pi_44)):
-                issues.append(Issue('error', path, f"material '{material.name}' sets a cubic piezoresistive tensor "
-                                                   '(pi_44 != pi_11 - pi_12), which is not axisymmetric: use a planar '
-                                                   'or 3D model, or the isotropic gauge_factor'))
+                issues.extend(build_refusal_issues(
+                    vctx.spec, path, f"material '{material.name}' sets a cubic piezoresistive tensor (pi_44 != pi_11 - "
+                                     'pi_12), which is not axisymmetric: use a planar or 3D model, or the isotropic '
+                                     'gauge_factor'))
     if not any_set:
         issues.append(Issue('warning', path, 'no material sets pi_11 / pi_12 / pi_44 or gauge_factor: the coupling '
                                              'changes nothing (e.g. library silicon_p_doped)'))
@@ -151,11 +154,13 @@ PIEZORESISTIVE_TYPE = CouplingType(
                 'isotropic where a coefficient is set) and re-factorises. A uniformly stressed bar with the current '
                 'along x gives R / R0 = 1 + Delta_xx exactly (the terminal current at fixed voltage). One-way (the '
                 'currents load nothing back), small strain: the currents solve on the undeformed mesh. Both physics on '
-                'one triangle / tetrahedron mesh (not tensor meshes, not across meshes), planar, axisymmetric (only '
-                'the isotropic laws: gauge_factor or pi_44 = pi_11 - pi_12) or 3D; planar 2D takes the in-plane block '
-                'of the 3 x 3 inverse (E_z = 0). The solid\'s stress_* / strain_* outputs (2D: no anti-plane shear; '
-                'geometric_nonlinearity: second Piola-Kirchhoff stress, Green-Lagrange strain). Raises for a material '
-                'with both laws, |Delta| >= 0.5 and a non-isotropic sigma_dc under a coefficient. Not in '
+                'one triangle / tetrahedron mesh (not tensor meshes, not across meshes), planar, axisymmetric (the '
+                'isotropic laws, gauge_factor or pi_44 = pi_11 - pi_12; a cubic one is refused unless model_check is '
+                "'warning': its axes then follow r, z and phi) or 3D; planar 2D takes the in-plane "
+                'block of the 3 x 3 inverse (E_z = 0). The solid\'s stress_* / strain_* outputs (2D: no anti-plane '
+                'shear; geometric_nonlinearity: second Piola-Kirchhoff stress, Green-Lagrange strain). Raises for a '
+                'material with both laws and a non-isotropic sigma_dc under a coefficient; |Delta| >= 0.5 is refused unless '
+                "model_check is 'warning'. Not in "
                 'optimization studies. Targets electric_currents, electric_currents_ac (the static strain of the '
                 'stationary solid sets the small-signal conductivity: the tensor joins the admittivity, Drude '
                 'carriers scale it by their sigma(omega) / sigma_dc) and electric_currents_transient (each transfer '

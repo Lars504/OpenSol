@@ -18,6 +18,8 @@ from .definition import (FLUID_MATERIAL_PROPERTIES, KE_UPDATE_NUMPY_CALLS, fluid
 from .lattice3d import HOST_CELL_BLOCK, N_DIRECTIONS_3D
 from .renderer import FluidRenderer3D
 from .solver import FLUID_SCHEMA, MACH_WARNING, march_steps_estimate, steady_march_steps
+from .phase_field import (INTERFACE_WIDTH_CONSEQUENCE, MAX_INTERFACE_WIDTH, MIN_INTERFACE_WIDTH,
+                          THINNEST_INTERFACE)
 from .phase_field3d import N_PHASE_DERIVATIVES, PHASE_FIELD_LAUNCHES
 from .solver3d import MULTIPHASE_MODELS, PROBE_QUANTITIES_3D, TURBULENCE_MODELS, VISCOSITY_MODELS, FluidPhysics3D
 
@@ -180,7 +182,8 @@ MULTIPHASE_SETTINGS = (
     Param('surface_tension', 'float', 0.0, label='Surface tension', unit='N/m', min=0.0,
           tip='Surface tension between the two fluids (water / air 0.072 N/m, water / oil ~0.03 N/m).',
           help='sigma: the Laplace jump 2 sigma / R across a drop of radius R.' + _PHASE_TEXT),
-    Param('interface_width', 'float', 4.0, label='Interface width', unit='cells', min=2.0, max=10.0,
+    Param('interface_width', 'float', 4.0, label='Interface width', unit='cells', min=THINNEST_INTERFACE,
+          soft_min=MIN_INTERFACE_WIDTH, soft_max=MAX_INTERFACE_WIDTH, soft_consequence=INTERFACE_WIDTH_CONSEQUENCE,
           tip='Thickness of the smeared interface in cells; 3 to 5 is usual (thinner is sharper but less smooth).',
           help='W of the tanh profile phi = (1 + tanh(2 xi / W)) / 2 [cells]. Drops need radii >> W (errors ~ (W / '
                'R)^2).' + _PHASE_TEXT),

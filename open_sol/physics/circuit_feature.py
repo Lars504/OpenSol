@@ -21,6 +21,7 @@ from ..core.circuit_devices import MODEL_PARAMETERS, MODEL_TYPES
 from ..core.circuit_mna import ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL
 from ..core.circuit_netlist import SWITCH_ON_LEVEL
 from ..core.model_check import ModelCheck, reported_elsewhere
+from ..core.sub_steps import MAX_TIME_TOLERANCE
 from ..model.schema import FeatureType, Issue, Param, feature_path, model_check_level
 
 EXTERNAL_CIRCUIT_FEATURE = 'external_circuit'
@@ -29,7 +30,6 @@ HARMONIC_ANALYSES = ('harmonic',)      # analyses that need a linear netlist (no
 ADAPTIVE_TIME_STEP_SETTING = 'adaptive_time_step'
 TIME_TOLERANCE_SETTING = 'time_tolerance'
 DEFAULT_TIME_TOLERANCE = 1e-3
-MAX_TIME_TOLERANCE = 0.5   # the solvers' limit; above 0.1 they warn (errors of the size of the solution itself)
 # run-time estimates of a transient physics with an external circuit (circuit_substep_item; stated guesses, not fitted):
 # a source / time-controlled switch corner inside a step splits it (the landing step, then a backward-Euler restart):
 # one more step per corner; an adaptive run takes this many steps per time_step step (edges refined, rejected steps

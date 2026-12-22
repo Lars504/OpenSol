@@ -9,6 +9,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BY
                                      combine, diffusion_full_operator_bytes, diffusion_system_estimate, host_lu_bytes,
                                      solver_item, window_cell_count)
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces, touch_factor
+from ...core.model_check import ERROR
 from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
 from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, PythonCalls, Sync, TimeEstimate,
@@ -36,7 +37,8 @@ from ...model.definition_diffusion_design import diffusion_design_features, diff
 from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
-                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, resolve_values)
+                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, model_check_level,
+                             refusal_issue, resolve_values)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION,
@@ -54,7 +56,7 @@ from .solver_fem import PELTIER_COUPLING, THERMOELECTRIC_SLOT, FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
 from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES, enclosure_build_ops
 from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, STATISTICS,
-                            WEIGHTINGS, ThermalNoiseMonitor, thermal_noise_result)
+                            WAVELENGTH_CONSEQUENCE, WEIGHTINGS, ThermalNoiseMonitor, thermal_noise_result)
 
 PHYSICS_TYPE_NAME = 'heat'
 _MODE_PHYSICS_TYPE = 'em_modes'
@@ -1045,7 +1047,8 @@ def _selections_overlap(first, second):
 
 
 def _validate_thermorefractive_noise(vctx, physics_spec, feature_spec, values):
-    """Study, planar 2D, the em_modes mode pair (type, mode numbers, no bend) and heat capacity under the selection."""
+    """Study, planar 2D, the em_modes mode pair (type, mode numbers, no bend unless overridden) and heat capacity under
+    the selection."""
     path = feature_path(physics_spec, feature_spec)
     issues = _noise_setup_issues(vctx, physics_spec, feature_spec, path, values)
     for material, properties, _ in selected_material_data(vctx.spec):   # unresolved ones: reported at the material
@@ -1091,8 +1094,8 @@ def _validate_particle_noise(vctx, physics_spec, feature_spec, values):
 
 
 def _mode_pair_issues(vctx, path, values):
-    """The named physics is an em_modes physics without a bend whose n_modes covers the mode numbers given; a warning
-    for both families under a mirror."""
+    """The named physics is an em_modes physics without a bend (overridable) whose n_modes covers the mode numbers
+    given; a warning for both families under a mirror."""
     name = values['mode_physics']
     if name is None:
         return [Issue('error', path, "weighting 'mode_pair' needs mode_physics: the name of an em_modes physics")]
@@ -1118,13 +1121,17 @@ def _mode_pair_issues(vctx, path, values):
                                              'only, so one of the two finds no mode (run error); use a full domain '
                                              'or one family'))
     if mode_values['bend_radius'] != 0.0:
-        issues.append(Issue('error', path, f"'{name}' solves a bent waveguide (bend_radius != 0), which is not "
-                                           'z-invariant: thermal noise needs a straight one'))
+        issues.append(refusal_issue(
+            vctx.spec, path, f"'{name}' solves a bent waveguide (bend_radius != 0), which is not z-invariant: thermal "
+                             'noise needs a straight one',
+            'the straight-guide formula with the fields and Re beta of the bent mode: good for a bend radius much '
+            'larger than the mode, the temperature fluctuations along the bend and its radiation loss are left out'))
     return issues
 
 
 def _illumination_issues(vctx, path, values):
-    """The illumination physics is an em_fdfd_ez / _hz physics at the mode physics' wavelength; an info on mirrors."""
+    """The illumination physics is an em_fdfd_ez / _hz physics at the mode physics' wavelength (overridable); an info on
+    mirrors."""
     name = values['illumination_physics']
     if name is None:
         return [Issue('error', path, "weighting 'illumination' needs illumination_physics: the name of an em_fdfd_ez "
@@ -1145,9 +1152,12 @@ def _illumination_issues(vctx, path, values):
         return []
     issues = []
     wavelength, mode_wavelength = illumination_values['wavelength'], mode_values['wavelength']
-    if abs(wavelength - mode_wavelength) > 1e-9 * mode_wavelength:
-        issues.append(Issue('error', path, f"illumination_physics '{name}' solves at {wavelength:.6g} m, mode_physics "
-                                           f"'{mode_spec.name}' at {mode_wavelength:.6g} m: set equal wavelengths"))
+    if abs(wavelength - mode_wavelength) > 1e-9 * mode_wavelength and model_check_level(vctx.spec) == ERROR:
+        # overridden: the solved wavelengths decide (mode_pair_weighting reports)
+        issues.append(refusal_issue(
+            vctx.spec, path, f"illumination_physics '{name}' solves at {wavelength:.6g} m, mode_physics "
+                             f"'{mode_spec.name}' at {mode_wavelength:.6g} m: set equal wavelengths",
+            WAVELENGTH_CONSEQUENCE))
     mirrors = [face for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')
                if mode_values.get(f'bc_{face}') in MIRROR_SIGNS]
     if mirrors:

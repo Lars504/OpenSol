@@ -13,13 +13,14 @@ package imports only magnetic.circuit), per component:
     X = (1 - c) dPirr / dEe + c Ps / a L'(Ee / a)   (= dP / dEe),
     dP / dE = X / (1 - alpha X),  dPirr = dPirr / dEe (dE + alpha dP),
 with Ps [C/m^2], a and k [V/m], c in [0, 1) and alpha [m/F] >= 0 (alpha P is a field). 1 - alpha X > 0 holds when
-alpha Ps (2 (1 - c) / k + c / (3 a)) < fields_transient.MAX_FERRO_FEEDBACK (|Pan - Pirr| <= 2 Ps, L' <= 1/3), which the
-parameter check requires, so dP / dE >= 0 everywhere (the Newton tangent is symmetric positive semi-definite).
-Integrated by explicit Euler in full sub-increments of |dE| <= SUBSTEP_FRACTION min(a, k) per component plus the
-remainder (P(E) continuous and piecewise linear; the slope of the last sub-increment is its exact derivative); an
-evaluation needing more than MAX_SUBSTEPS raises FerroSubstepError (the solver retakes the step shorter) instead of
-coarsening. The state (E, P, Pirr, last direction) is never written in place: evaluate returns a trial from a given
-state.
+the feedback alpha Ps (2 (1 - c) / k + c / (3 a)) < 1 (|Pan - Pirr| <= 2 Ps, L' <= 1/3), which the parameter check
+requires, so dP / dE >= 0 everywhere (the Newton tangent is symmetric positive semi-definite); from
+fields_transient.MAX_FERRO_FEEDBACK on the model is refused unless model_check is 'warning'.
+Integrated by explicit Euler in full sub-increments of |dE| <= SUBSTEP_FRACTION min(a, k) per component (above
+MAX_FERRO_FEEDBACK shorter as 1 - feedback, so that the gap Pan - Pirr closes by at most as much) plus the remainder
+(P(E) continuous and piecewise linear; the slope of the last sub-increment is its exact derivative); an evaluation
+needing more than MAX_SUBSTEPS raises FerroSubstepError (the solver retakes the step shorter) instead of coarsening. The
+state (E, P, Pirr, last direction) is never written in place: evaluate returns a trial from a given state.
 
 Representation (FerroelectricTerm): D = eps0 eps_dc E + P on the hysteretic elements (eps_dc there is the background,
 lattice permittivity); the potential's charge vector is C phi - b(P) with b(P)_i = int grad N_i . P dV, so the step
@@ -34,12 +35,14 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.kernels import host_twin
+from ...core.model_check import STRICT
 from ...fem.assembly import blocks_csr, scatter_local
 from ...fem.elements import element_geometry, lagrange_basis, physical_gradients
 from ...fem.elements3d import lagrange_basis_3d, tetrahedron_geometry
 from ...fem.quadrature import triangle_rule
 from ...fem.quadrature3d import tetrahedron_rule
-from .fields_transient import FERRO_MODELS, FERRO_PARAMETERS, ferro_parameter_problems
+from .fields_transient import (FERRO_MODELS, FERRO_PARAMETERS, MAX_FERRO_FEEDBACK, ferro_feedback,
+                               ferro_feedback_refusal, ferro_parameter_problems)
 
 SUBSTEP_FRACTION = 2e-3     # largest |dE| per Euler sub-increment / min(a, k)
 MAX_SUBSTEPS = 20000        # sub-increments of one evaluation past which evaluate raises (|dE| > 40 min(a, k))
@@ -154,19 +157,23 @@ class ElectricJilesAtherton:
     _TWIN = ('potential.ferroelectric_jiles_atherton', _integrate_host, _integrate_numba)
     _PASS_COST = 1
 
-    def __init__(self, ps, a, k, c, alpha, components, label='ferroelectric'):
+    def __init__(self, ps, a, k, c, alpha, components, label='ferroelectric', model_check=STRICT):
         ps, a, k, c, alpha = (np.asarray(value, dtype=np.float64).reshape(-1) for value in (ps, a, k, c, alpha))
         if not (ps.shape == a.shape == k.shape == c.shape == alpha.shape):
             raise ValueError(f'{label}: the parameter arrays differ in length')
         problems = ferro_parameter_problems(ps, a, k, c, alpha)
         if problems:
             raise ValueError(f"{label}: needs {'; '.join(problems)} in every hysteretic element")
+        refusal = ferro_feedback_refusal(ps, a, k, c, alpha)
+        if refusal is not None:
+            model_check.refuse(f'{label}: {refusal[0]}', refusal[1])
         if components not in (2, 3):
             raise ValueError(f'{label}: components must be 2 or 3, got {components!r}')
         self.label = label
         self.components = int(components)
         self.ps, self.a, self.k, self.c, self.alpha = (value[:, None] for value in (ps, a, k, c, alpha))
-        self.largest_increment = SUBSTEP_FRACTION * np.minimum(self.a, self.k)
+        margin = (1.0 - ferro_feedback(self.ps, self.a, self.k, self.c, self.alpha)) / (1.0 - MAX_FERRO_FEEDBACK)
+        self.largest_increment = SUBSTEP_FRACTION * np.minimum(self.a, self.k) * np.minimum(margin, 1.0)
         self._numpy_values = 0
 
     @property
@@ -214,7 +221,7 @@ class ElectricJilesAtherton:
         if needed > MAX_SUBSTEPS:
             raise FerroSubstepError(
                 f'{self.label}: one evaluation moves E by up to {float(np.max(distance)):.4g} V/m, which needs '
-                f'{int(np.ceil(needed))} sub-increments of {SUBSTEP_FRACTION:g} min(ferro_a, ferro_k) (cap '
+                f'{int(np.ceil(needed))} sub-increments of {SUBSTEP_FRACTION:g} min(ferro_a, ferro_k) or less (cap '
                 f'{MAX_SUBSTEPS}); the step is retaken shorter')
         return max(int(np.ceil(needed)), 1)
 
@@ -238,9 +245,10 @@ class FerroelectricTerm:
     """The hysteretic elements of one host assembly (module header): material points (rows) with their basis gradients
     (m, q, n, d) and weights (m, q) (x r axisymmetric), the full-numbering element dofs, the model of the rows'
     parameters (params (m, 5) per element in FERRO_PARAMETERS order; model 'component' or 'vector', FERRO_MODELS).
-    field / load / tangent / element means."""
+    model_check: judges parameters near the feedback limit. field / load / tangent / element means."""
 
-    def __init__(self, dofs, dimensions, axisymmetric, elements, params, label, model='component'):
+    def __init__(self, dofs, dimensions, axisymmetric, elements, params, label, model='component',
+                 model_check=STRICT):
         if model not in FERRO_MODELS:
             raise ValueError(f"{label}: ferroelectric_model must be one of {', '.join(FERRO_MODELS)}, got {model!r}")
         elements = np.asarray(elements, dtype=np.int64)
@@ -283,7 +291,7 @@ class FerroelectricTerm:
             law = VectorElectricJilesAtherton
         else:
             law = ElectricJilesAtherton
-        self.model = law(*rows.T, components=self.dimensions, label=label)
+        self.model = law(*rows.T, components=self.dimensions, label=label, model_check=model_check)
 
     @property
     def n_rows(self) -> int:

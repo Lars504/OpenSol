@@ -32,7 +32,6 @@ from .lattice3d import (DIRECTIONS_3D, HOST_CELL_BLOCK, N_DIRECTIONS_3D, WEIGHTS
                         kept_host_map)
 
 MAX_MOBILITY = 1.0 / 6.0       # explicit diffusion limit of the 3D face-flux update (lattice units)
-MIN_INTERFACE_WIDTH = 2.0      # cells: thinner tanh profiles are not resolved by the D3Q19 stencils
 PHASE_FIELD_LAUNCHES = 3       # kernel launches per lattice step besides the flow step (time estimate)
 N_PHASE_DERIVATIVES = 4        # d/dx, d/dy, d/dz, Laplacian
 _NORM_FLOOR = 1e-12            # |grad phi| below which the sharpening normal is 0

@@ -34,7 +34,8 @@ live in each module's header comment.
 ## What raises
 - `UnstableSystemError` (a ValueError) at or above a threshold and for an undamped mode in `steady_covariance` /
   spectra; the factories (`optomechanics`, `LightSource`) check stability when built. `conditional_covariance` needs
-  only detectability (a free measured oscillator works). Lyapunov / Riccati residual > 1e-8: RuntimeError.
+  only detectability (a free measured oscillator works). Lyapunov / Riccati residual > 1e-8: RuntimeError, unless
+  `LinearModel.model_check` (default STRICT; set it on the model, with_feedback hands it on) overrides a finite one.
 - scipy's Schur Riccati cannot split Hamiltonian pairs whose damping is ~1e-8 of the largest rate (a high-Q mode
   beside a broad cavity: "Reordering of (A, B) failed ... very ill-conditioned"). It is a numerical limit, not an
   undetectable mode: a stable drift falls back to Newton-Kleinman (`gaussian` header). Only an unstable / undamped

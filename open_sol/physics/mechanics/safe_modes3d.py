@@ -42,6 +42,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from ...core.model_check import STRICT
 from ...fem.nedelec_faces3d import port_frame
 
 SAFE_DENSE_UNKNOWNS = 1800      # 3 x plane dofs of the dense SAFE solve (2N eig, ~256 N^2 B); larger is refused
@@ -68,12 +69,13 @@ class SectionFaces:
     slab: np.ndarray
 
 
-def section_faces(mesh, axis, position, side, solid, window) -> SectionFaces:
+def section_faces(mesh, axis, position, side, solid, window, model_check=STRICT) -> SectionFaces:
     """SectionFaces of the plane x_axis = position [m] of a tetrahedron mesh with the device on `side` (+1 / -1): the
     mesh faces on the plane with a solid window element on the device side (void faces ignored). ValueError when the
     plane cuts a solid window element, no solid face lies there, a face is curved, a solid shell (PML) element touches
-    the plane on the device side (the cross-section runs into a transverse PML), or the solid cross-section behind the
-    plane differs from the device side's (the guide must continue unchanged behind the port)."""
+    the plane on the device side (the cross-section runs into a transverse PML); model_check.refuse when the solid
+    cross-section behind the plane differs from the device side's (the guide must continue unchanged behind the
+    port)."""
     from ...fem.mesh3d import plane_slack
     from ...fem.nedelec_faces3d import face_set
     axis, side, position = int(axis), int(side), float(position)
@@ -109,9 +111,13 @@ def section_faces(mesh, axis, position, side, solid, window) -> SectionFaces:
                          'window across the port, or turn that PML off)')
     behind = (exists & (sides == -side) & solid[safe]).any(axis=1)
     if not np.array_equal(behind, keep):
-        raise ValueError(f'the port plane {name}: the solid cross-section behind the plane differs from the device '
-                         f'side on {int(np.sum(behind != keep))} faces; the guide must continue unchanged behind the '
-                         'port (into its PML)')
+        model_check.refuse(f'the port plane {name}: the solid cross-section behind the plane differs from the device '
+                           f'side on {int(np.sum(behind != keep))} faces; the guide must continue unchanged behind the '
+                           'port (into its PML)',
+                           'the modes are those of the device-side section, and the waves behind the port reflect at '
+                           'the change: S divides out what returns in the excited channels, but evanescent and other '
+                           'modes stirred up there bias S (check the leakage and the energy balance)',
+                           key=(name, 'section behind'))
     faces = candidates[keep]
     owners = np.where(device[keep, 0], pairs[keep, 0], pairs[keep, 1])
     result = face_set(mesh, faces, owners)

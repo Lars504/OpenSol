@@ -362,8 +362,8 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
 
     def _check_infinite_layer(self):
         """ValueError when the infinite-element layer holds anything but source-free linear air: mu_dc off 1
-        (check_vacuum_layer: a warning up to NEAR_VACUUM), remanence, saturation_polarization, a B-H curve, a current
-        (applied or coupled) or a held cell (one host read)."""
+        (check_vacuum_layer: a warning up to NEAR_VACUUM, beyond it overridable), remanence, saturation_polarization,
+        a B-H curve, a current (applied or coupled) or a held cell (one host read)."""
         layer = self._infinite.mask
         xp = self.xp
         materials = self.domain.materials

@@ -243,15 +243,34 @@ def _small_loss_checks() -> dict:
             'small_loss_real_medium': (abs(port.orders.eps_r - eps_real), 1e-12)}
 
 
+def _override_checks() -> dict:
+    """The refused lossy port medium eps 2 - 0.1 j with physics.model_check 'warning': the port takes the real part 2:
+    kx = k0 sqrt(2) sin(theta) of its incidence, and reports once, however often it reads its medium."""
+    from ...core.model_check import WARNING, ModelCheck
+    from .fem_floquet_ports3d import FloquetPort3D
+
+    physics = _cell_physics((_FRESNEL_PERIOD,) * 2, (2, 2), _z_edges(0.4e-6, 0.1e-6),
+                            lambda centroids: np.full(len(centroids), 2.0 - 0.1j))
+    reports = []
+    physics.model_check = ModelCheck(WARNING, report=reports.append)
+    port = FloquetPort3D('p', 'z_lo', incident=True, angles=(10.0, 0.0))
+    physics.add_boundary_term(port)
+    expected = _OMEGA / C0 * math.sqrt(2.0) * math.sin(math.radians(10.0))
+    kx = [port.bloch_k(physics, _OMEGA)[0] for _ in range(2)]
+    return {'override_real_medium': (max(abs(value / expected - 1.0) for value in kx), 1e-12),
+            'override_reports_once': (abs(len(reports) - 1), 0.5)}
+
+
 def _check_fresnel(_):
     """Interface and slab S against stack_s_matrix (_S_ATOL), power balance (_BALANCE_ATOL), records vs S
-    (_RECORD_ATOL), the refusals, the slightly lossy port medium."""
+    (_RECORD_ATOL), the refusals and an overridden one, the slightly lossy port medium."""
     interface_error, interface_balance, mismatch, s, reference = _fresnel_run()
     slab_error, slab_balance, slab_s, slab_reference = _slab_run()
     checks = {'interface_s': (interface_error, _S_ATOL), 'interface_balance': (interface_balance, _BALANCE_ATOL),
               'records_match_s': (mismatch, _RECORD_ATOL), 'slab_s': (slab_error, _S_ATOL),
               'slab_balance': (slab_balance, _BALANCE_ATOL)}
     checks.update(_refusal_checks())
+    checks.update(_override_checks())
     checks.update(_small_loss_checks())
     return failed_count_result(checks, {
         'interface_s': [[str(value) for value in row] for row in s],
@@ -460,7 +479,8 @@ FEM_FLOQUET_3D_CASES = (
                     'vacuum | eps 4 (0.25 um) | vacuum slab at normal incidence from z_hi with a fixed Bloch k = 0 '
                     '(no angles): S within 3e-2 of the reference, balance 1e-8; refusals (ValueError) of non-periodic '
                     'x faces, a pec port face, a port face over two media, a lossy port medium and two incident ports '
-                    'with different angles; a cell of eps 2 - 1e-3 j before a pmc end: one warning, port waves of '
+                    'with different angles; the lossy port medium overridden (model_check warning): real part taken, '
+                    'one report; a cell of eps 2 - 1e-3 j before a pmc end: one warning, port waves of '
                     'eps 2 and the absorbed share of the standing wave within 5 %. error = number of '
                     'failed sub-checks, tolerance 0.',
         specs=lambda: {},

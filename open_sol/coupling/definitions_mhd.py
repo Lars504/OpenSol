@@ -29,12 +29,13 @@ Stationary study: the Gauss-Seidel fixed point of steady flow marches and potent
 (relaxed / Anderson-mixed). Its Picard map amplifies the magnetic braking by ~ (2 Ha / pi)^2: above Ha ~ 1 it diverges
 at relaxation 1, so use anderson_depth (> 0; a linear map: a few sweeps) or the time-dependent study. Time-dependent
 study (time_mode 'transient'): explicit, the force lags the velocity by up to two coupling intervals; stable while 2
-every dt_lbm sigma B^2 / rho < 1 (MotionalDrive raises above, warns above 0.25: the steady state does not depend on the
-lag). Non-finite currents / forces raise in the currents solver."""
+every dt_lbm sigma B^2 / rho < 1 (MotionalDrive: refused above unless model_check overrides it, warns above 0.25: the
+steady state does not depend on the lag). Non-finite currents / forces raise in the currents solver."""
 import math
 
 from ..core.constants import DTYPE, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.mirror import mirror_faces
+from ..core.model_check import model_check_of
 from ..model.definition_helpers import is_axisymmetric, mesh_kind_of, plain_number
 from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue, Param
 from ..physics.fluid.definition import fluid_materials
@@ -57,7 +58,7 @@ _GEOMETRY_SETTING = 'geometry'
 _TIME_MODE_SETTING = 'time_mode'   # laminar_flow: 'transient' steps in a time-dependent study
 _CONDUCTIVITY = 'sigma_dc'
 CHECK_TRANSFERS = 100      # MotionalDrive re-checks the explicit-step bound every this many transfers (one host read)
-STABILITY_LIMIT = 1.0      # 2 every dt_lbm sigma B^2 / rho above which the explicit lagged force diverges (raise)
+STABILITY_LIMIT = 1.0      # 2 every dt_lbm sigma B^2 / rho above which the explicit lagged force diverges (refusal)
 STABILITY_WARNING = 0.25   # ... above which the transient is distorted by the lag (warning)
 PICARD_GAIN_WARNING = 1.0  # (2 Ha / pi)^2 at or above which the stationary loop needs Anderson mixing
 
@@ -67,8 +68,9 @@ class MotionalDrive:
     """CouplingTerm transform (u_x, flow, currents) -> the float32 (6, nx, ny) motional_drive value in one kept buffer:
     rows 0-2 u x B [V/m] with u = (u_x, u_y, 0), rows 3-5 B [T] = the uniform (B_x, B_y, B_z) plus, with `magnetic`
     (a planar magnetostatics solver on the same mesh), its B_x / B_y. On the first transfer and every CHECK_TRANSFERS
-    after, a transient flow's explicit-step bound 2 every dt_lbm max(sigma B^2 / rho) is checked (raise above
-    STABILITY_LIMIT, one warning above STABILITY_WARNING into the currents' runtime_warnings)."""
+    after, a transient flow's explicit-step bound 2 every dt_lbm max(sigma B^2 / rho) is checked (above
+    STABILITY_LIMIT refused: core.model_check; one warning above STABILITY_WARNING into the currents'
+    runtime_warnings)."""
 
     def __init__(self, name, uniform, magnetic, every):
         self.name = name
@@ -128,10 +130,14 @@ class MotionalDrive:
         if not math.isfinite(bound):
             raise FloatingPointError(f"coupling '{self.name}': the magnetic braking rate sigma B^2 / rho is not finite")
         if bound > STABILITY_LIMIT:
-            raise ValueError(f"coupling '{self.name}': the explicit Lorentz force is unstable: 2 every dt_lbm sigma "
-                             f'B^2 / rho = {bound:.3g} > {STABILITY_LIMIT:g} (dt_lbm {flow.dt_lbm:.3g} s, every '
-                             f'{self.every}): lower relaxation_time or the mesh size, set every 1, or use a '
-                             'stationary study')
+            model_check_of(currents.domain).refuse(
+                f"coupling '{self.name}': the explicit Lorentz force is unstable: 2 every dt_lbm sigma B^2 / rho = "
+                f'{bound:.3g} > {STABILITY_LIMIT:g} (dt_lbm {flow.dt_lbm:.3g} s, every {self.every}): lower '
+                'relaxation_time or the mesh size, set every 1, or use a stationary study',
+                'the force still lags the velocity by a coupling interval, so the flow may oscillate from interval to '
+                'interval or grow until it is no longer finite; the transient is unreliable',
+                key=(self.name, 'explicit Lorentz force'))
+            return
         if bound > STABILITY_WARNING and not self.warned:
             self.warned = True
             currents.runtime_warnings.append(
@@ -534,8 +540,9 @@ _COMMON_TEXT = (
     'moved conservatively onto the flow grid (totals kept); no mirror planes. Stationary study: Gauss-Seidel fixed '
     'point of the steady flow and the potential with the force a loop-back; its gain ~ (2 Ha / pi)^2 needs '
     'anderson_depth above Ha ~ 1 (validation warns). Time-dependent study (time_mode transient): explicit, the force '
-    'lags the velocity by up to two coupling intervals, stable while 2 every dt_lbm sigma B^2 / rho < 1 (raises '
-    'above, warns above 0.25). Walls: their conductivity is the sigma_dc of the wall material (0 = insulating; '
+    'lags the velocity by up to two coupling intervals, stable while 2 every dt_lbm sigma B^2 / rho < 1 '
+    "(refused above unless model_check is 'warning', warns above 0.25). Walls: their conductivity is the sigma_dc of "
+    'the wall material (0 = insulating; '
     'insulated outer faces), electrodes the voltage features of electric_currents (2D: hold one potential when only '
     'J_z flows; 3D: held, floating or current-driven, e.g. end plates or a voltmeter).')
 

@@ -6,9 +6,10 @@ from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import MIRROR_SIGNS
+from ...core.model_check import reported_elsewhere
 from ...model.definition_helpers import eigen_factorization, eigen_role, selected_material_sets
 from ...model.schema import (MODE_ANALYSIS_STUDY, THERMAL_NOISE_STUDY, FeatureType, Issue, Param, PhysicsType,
-                             SolverRole, feature_path)
+                             SolverRole, feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
 from ...solvers.line_block import factor_solve_ops
 from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
@@ -31,12 +32,13 @@ from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_F
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_ARRAYS
 from .memory_estimates import (cross_section_row_entries, fem_modes_polished, modes_memory_estimate,
                                pec_memory_estimate)
-from .mode_dispersion import (DEFAULT_DISPERSION_STEP, DISPERSION_STEP_LIMITS, DISPERSION_STEP_MULTIPLES,
-                              ring_dispersion_result)
+from .mode_dispersion import (DEFAULT_DISPERSION_STEP, DISPERSION_STEP_CONSEQUENCE, DISPERSION_STEP_LIMITS,
+                              DISPERSION_STEP_MULTIPLES, DISPERSION_STEP_SOFT_LIMITS, ring_dispersion_result)
 from .mode_methods import DETACHED_FACTORISATIONS_ITEM, FEM_MODE_ASSEMBLY_ITEM, MODE_ASSEMBLY_ITEM
 from .nonlinear_overlap import RING_CRYSTALS, VOIGT_NAMES, shg_overlap_result, voigt_tensor
 from .renderer import ModeRenderer
-from .roughness_loss import AUTOCORRELATIONS, WALL_SETS, roughness_loss_bytes, roughness_loss_result
+from .roughness_loss import (AUTOCORRELATIONS, BEND_CONSEQUENCE, BEND_MESSAGE, WALL_SETS, roughness_loss_bytes,
+                             roughness_loss_result)
 from .selftests_carriers import (PN_ELECTROSTATICS_DESCRIPTION, PN_ELECTROSTATICS_LABEL, PN_PRESCRIBED_DESCRIPTION,
                                  PN_PRESCRIBED_LABEL, pn_phase_shifter_depletion_spec,
                                  pn_phase_shifter_electrostatics_spec)
@@ -130,7 +132,8 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
               'every mode, the number that sets pulse broadening and frequency-comb design.\n\n'
               'Adds four solves per wavelength. Material dispersion counts only for materials given as poles.'),
     Param('dispersion_step', 'float', DEFAULT_DISPERSION_STEP, label='Dispersion step', unit='1',
-          min=DISPERSION_STEP_LIMITS[0], max=DISPERSION_STEP_LIMITS[1],
+          min=DISPERSION_STEP_LIMITS[0], max=DISPERSION_STEP_LIMITS[1], soft_min=DISPERSION_STEP_SOFT_LIMITS[0],
+          soft_max=DISPERSION_STEP_SOFT_LIMITS[1], soft_consequence=DISPERSION_STEP_CONSEQUENCE,
           help='Relative omega step h of the dispersion stencil (used only with dispersion). Truncation error of beta2 '
                '~ h^4 omega^4 beta^(6) / 90, of beta3 ~ h^2; round-off of beta2 ~ 5 e / (h omega)^2 for a beta error '
                'e ~ 1e-11 beta. 1e-2 (default) keeps both near 1e-5 of beta2 for silica fibres and silicon wires; '
@@ -451,7 +454,8 @@ _ROUGHNESS_TEXT = (
     '<< the wavelength in the core and the wall height; the n_eff change and back-scatter into guided modes are not '
     'computed, radiation only). A wall spanning a periodic axis is infinite along it (a slab: exactly Payne-Lacey, '
     'self-test em_modes_roughness_slab; the period must stay below lambda / cladding_index). Tensor meshes only, '
-    'straight guides, no mirror faces, Bloch k = 0, no wall next to a pec_domain (validation / run-time errors). Mesh: '
+    'straight guides (model_check overrides: the straight-guide formula on the bent mode), no mirror faces, Bloch k = '
+    '0, no wall next to a pec_domain (validation / run-time errors). Mesh: '
     'the fields at the wall decide alpha (~E^2 there): resolve the core edge (~10 nm cells for silicon wires, or '
     'subpixel smoothing). Cost: per mode and wall an angular sum over its faces (~(64 + 2 k extent + 16 k L_c) polar '
     'angles), small beside the solve.')
@@ -491,12 +495,13 @@ _ROUGHNESS_PARAMS = (
 def _apply_roughness_loss(ctx, solver, feature_spec, values, selection):
     return solver.add_roughness_loss(ctx.domain_mask(selection.entities), values['rms_roughness'],
                                      values['correlation_length'], values['autocorrelation'], values['walls'],
-                                     values['cladding_index'])
+                                     values['cladding_index'],
+                                     model_check=reported_elsewhere())   # validation judged the bend
 
 
 def _whole_cross_section_issues(vctx, physics_spec, feature_spec, name, periodic_ok):
     """Errors of roughness_loss / fibre_coupling (tensor meshes: the feature's grids): mirror faces, Bloch k != 0
-    (roughness), periodic faces (fibre), a bend (roughness)."""
+    (roughness), periodic faces (fibre); overridable refusal of a bend (roughness)."""
     path = feature_path(physics_spec, feature_spec)
     settings = vctx.values(EM_MODES.settings, raw_settings(physics_spec))
     issues = []
@@ -512,12 +517,12 @@ def _whole_cross_section_issues(vctx, physics_spec, feature_spec, name, periodic
     if periodic_ok and bloch_active_axes(settings):
         issues.append(Issue('error', path, f'{name} needs Bloch k = 0; set bloch_kx / bloch_ky to 0'))
     if settings['bend_radius'] != 0.0 and name == 'roughness_loss':
-        issues.append(Issue('error', path, 'roughness_loss is computed for straight guides only: set bend_radius 0'))
+        issues.append(refusal_issue(vctx.spec, path, BEND_MESSAGE, BEND_CONSEQUENCE))
     return issues
 
 
 def _validate_roughness_loss(vctx, physics_spec, feature_spec, values):
-    """Errors: mirror faces, Bloch k != 0, a bend; warning: rms_roughness >= correlation_length."""
+    """Errors: mirror faces, Bloch k != 0; overridable refusal: a bend; warning: rms_roughness >= correlation_length."""
     issues = _whole_cross_section_issues(vctx, physics_spec, feature_spec, 'roughness_loss', periodic_ok=True)
     if values['rms_roughness'] >= values['correlation_length']:
         issues.append(Issue('warning', feature_path(physics_spec, feature_spec),

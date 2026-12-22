@@ -33,7 +33,8 @@ from .fields import AC_FIELD_NAMES
 from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
                              litz_resistance_factor, litz_winding)
 from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
-                        PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_vacuum_layer)
+                        PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_conductivity, check_magnetic_loss,
+                        check_vacuum_layer)
 from .motion2d import bind_region, motion_terms, moving_conductor_2d, record_outputs, region_scalars, still_parts
 from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
@@ -508,7 +509,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         if not area > 0.0:
             raise ValueError(f"coil '{name}' selects no window element")
         fill, strand_radius = litz_winding(name, conductor, winding, turns, strands, strand_diameter, fill_factor,
-                                           area)
+                                           area, model_check_of(self.domain))
         coil = FEMACCoilRegion(name, elements, conductor, drive, value, int(turns), fill, area,
                                self._coil_mirror_factor(name, self._coil_touched_faces(elements), conductor == 'solid'),
                                winding, strand_radius)
@@ -542,11 +543,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         """Prescribed rigid motion of the conductor on the masked window elements (motion2d, Eulerian: J = sigma (E +
         (v x B) . e_out) there, the steady state of a body moving at constant speed through the time-harmonic field):
         planar 'translation' at velocity (v_x, v_y) [m/s] or 'rotation' about the z axis through centre (2,) [m] at
-        speed [rpm]; axisymmetric only an axial translation (0, v_z). stabilization 'streamline' as motion3d's
-        (max_peclet then warns instead of refusing). Refused at the build (_motion_matrix): beside a periodic / sector
-        condition; on a coil, laminated core or litz winding, a held region, an impedance-boundary conductor, the
-        infinite-element layer, another moving region, under a thin layer / gap / impedance boundary, an element
-        without sigma_dc; an element Peclet number above max_peclet without stabilization, a mirror-plane misfit, a
+        speed [rpm]; axisymmetric an axial translation (0, v_z), a radial one only overridden (motion2d.bind_region).
+        stabilization 'streamline' as motion3d's (max_peclet then warns instead of refusing). Refused at the build
+        (_motion_matrix): beside a periodic / sector condition; on a coil, laminated core or litz winding, a held
+        region, an impedance-boundary conductor, the infinite-element layer, another moving region, under a thin layer
+        / gap / impedance boundary, an element without sigma_dc; an element Peclet number above max_peclet without
+        stabilization, a mirror-plane misfit, a
         region visibly not invariant under its motion (unless check_invariance False). The operator turns
         nonsymmetric (complex LU) unless the region stands still (speed 0 / v = 0: no motion term, its loss, force
         and torque still reported)."""
@@ -883,7 +885,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         resistance = stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, sigma)
         if coil.winding == 'litz':
             resistance *= litz_resistance_factor(self.omega, sigma, coil.strand_radius, coil.fill_factor,
-                                                 f"{self._label()}: litz coil '{coil.name}'")
+                                                 f"{self._label()}: litz coil '{coil.name}'",
+                                                 model_check_of(self.domain))
         return resistance
 
     def _circuit_density(self, count) -> np.ndarray:
@@ -959,8 +962,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         loss = np.zeros(mu_xx.size)
         if 'mu_dc_loss' in materials.property_names():
             loss = _host(materials.mu_dc_loss)
-            if not np.all(np.isfinite(loss[window]) & (loss[window] >= 0.0)):
-                raise ValueError(f'{self._label()}: mu_dc_loss must be finite and >= 0 in every window element')
+            check_magnetic_loss(loss[window], self._label(), model_check_of(self.domain))
         mu_xx, mu_yy, loss = (np.where(window, value, default) for value, default in ((mu_xx, 1.0), (mu_yy, 1.0),
                                                                                       (loss, 0.0)))
         nu_xx, nu_yy, nu_xy = 1.0 / (MU0 * (mu_xx - 1j * loss)), 1.0 / (MU0 * (mu_yy - 1j * loss)), None
@@ -984,8 +986,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         materials = self.domain.materials
         window = self.system.window_elements
         sigma_xx, sigma_yy = _host(materials.sigma_dc_xx), _host(materials.sigma_dc_yy)
-        if not np.all(np.isfinite(sigma_xx[window]) & (sigma_xx[window] >= 0.0)):
-            raise ValueError(f"{self._label()}: sigma_dc must be finite and >= 0 in every window element")
+        check_conductivity(sigma_xx[window], self._label(), model_check_of(self.domain))
         if not np.array_equal(sigma_xx[window], sigma_yy[window]):
             raise NotImplementedError(f'{self._label()}: the eddy current flows out of the plane, so it needs '
                                       'sigma_dc_xx = sigma_dc_yy (an anisotropic sigma_dc has no defined out-of-plane '
@@ -1066,12 +1067,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         infinite = system.infinite
         if infinite is not None:   # the layer is lossless air: no conductor, mu_dc = 1, no magnetic loss
             beyond = (infinite.layer | infinite.outside) & system.window_elements
-            if (sigma[beyond] != 0.0).any():
-                raise ValueError(f'{self._label()}: sigma_dc is non-zero in the infinite-element layer or beyond it: '
-                                 'the layer represents empty space; keep conductors inside it')
+            self._check_layer_conductors(beyond & (sigma != 0.0))
             layer = infinite.layer & system.window_elements
             check_vacuum_layer(1.0 / (MU0 * np.stack((nu_xx[layer], nu_yy[layer]))), self._label(),
-                               model_check_of(self.domain))
+                               model_check_of(self.domain), system.external_field is not None)
             if self._core_losses.regions and beyond[self._core_losses.items].any():
                 raise ValueError(f'{self._label()}: a core_loss region reaches the infinite-element layer or beyond '
                                  'it: keep lossy cores inside the layer')
@@ -1159,6 +1158,25 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._host_dirty = False
         if self.circuit is not None:
             self.circuit.operator_changed()
+
+    def _check_layer_conductors(self, conducting) -> None:
+        """The overridable refusal of a conducting infinite-element layer (soil, sea water; conducting: host bool, the
+        elements with sigma_dc in the layer or beyond it): the mapped quadrature carries its eddy mass and loss. Final
+        beside an external field (its lift has no eddy term in the layer) and in a coil."""
+        if not conducting.any():
+            return
+        message = (f'{self._label()}: sigma_dc is non-zero in the infinite-element layer or beyond it: the layer '
+                   'represents empty space; keep conductors inside it')
+        if self.system.external_field is not None:
+            raise ValueError(f'{message} (the external field would induce currents in the unbounded exterior)')
+        for coil in self.coils:
+            if (coil.elements & conducting).any():
+                raise ValueError(f"{message} (coil '{coil.name}' reaches it)")
+        model_check_of(self.domain).refuse(
+            message, 'the exterior conducts out to infinity and its loss counts in eddy_loss; the few stretched '
+                     'elements of the layer resolve the skin depth badly, so the currents and the loss there are '
+                     'rough; J and q_eddy read 0 in the layer and sigma_dc beyond its outer surface has no effect',
+            key=f'{self._label()}: sigma_dc of the infinite-element layer')
 
     def _motion_matrix(self, blocks, sigma_eddy, unsolved, wound, n_dofs):
         """CSR (n_dofs, n_dofs) of the moving conductors' C and streamline terms on the curl quadrature (motion2d.MotionPart
@@ -1305,8 +1323,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         mean_flux = element_integrals(blocks, flux, count) / safe[:, None]
         mean_flux *= shown[:, None]
         mean_E = element_integrals(blocks, field_E, count) / safe
-        J_conduction = host.sigma_eddy * (mean_E if conduction_E is field_E
-                                          else element_integrals(blocks, conduction_E, count) / safe)
+        J_conduction = shown * host.sigma_eddy * (mean_E if conduction_E is field_E
+                                                  else element_integrals(blocks, conduction_E, count) / safe)
         local_values = self.values[system.full.element_dofs]
         split = None if self._surface is None else self._surface.split
         if split is not None:   # each element's own side of a sheet (the full map shows the window side)
@@ -1324,7 +1342,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                   'B_abs': np.sqrt(np.sum(np.abs(mean_flux) ** 2, axis=1)),
                   'J_conduction_re': J_conduction.real, 'J_conduction_im': J_conduction.imag,
                   'J_total_re': J_total.real, 'J_total_im': J_total.imag, 'J_total_abs': np.abs(J_total),
-                  'q_eddy': element_integrals(blocks, q_eddy, count) / safe,
+                  'q_eddy': shown * element_integrals(blocks, q_eddy, count) / safe,
                   'q_magnetic': shown * element_integrals(blocks, q_magnetic, count) / safe,
                   'w_mag': shown * element_integrals(blocks, w_mag, count) / safe,
                   'q_core': shown * self._core_density(blocks, flux, active, count) / safe}

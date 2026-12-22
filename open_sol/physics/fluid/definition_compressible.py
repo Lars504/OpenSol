@@ -6,6 +6,7 @@ import numpy as np
 
 from ...core.constants import FACES_3D, TENSOR_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate
+from ...core.model_check import ERROR
 from ...core.monitors import probe_result
 from ...core.solve_method import MethodStep, SolveMethod
 from ...core.time_estimate import (Elementwise, HostStream, PythonCalls, Sync, TimeEstimate, TimeItem,
@@ -15,9 +16,10 @@ from ...model.definition_helpers import (evaluates_to, face_conflicts, optional_
 from ...model.expressions import Expression, compile_expression
 from ...model.geometry import expand_entities
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
-                             feature_path, resolve_values)
-from .compressible import (DEFAULT_CFL, GAS_SCHEMA, MAX_CFL, OUTPUT_FIELDS, PROBE_QUANTITIES, SUBSTEP_SLACK,
-                           VISCOUS_DT_FACTOR, CompressibleFlow, GasRenderer)
+                             feature_path, model_check_level, refusal_issue, resolve_values)
+from .compressible import (CFL_CONSEQUENCE, CFL_LIMIT, DEFAULT_CFL, GAS_SCHEMA, MAX_CFL, OUTPUT_FIELDS,
+                           PERIODIC_GRAVITY_CONSEQUENCE, PROBE_QUANTITIES, SUBSTEP_SLACK, VISCOUS_DT_FACTOR,
+                           CompressibleFlow, GasRenderer)
 from .definition import FLUID_MATERIAL_PROPERTIES
 
 COMPRESSIBLE_TYPE_NAME = 'compressible_flow'   # = selftests_compressible.COMPRESSIBLE_TYPE_NAME
@@ -32,7 +34,8 @@ _TRANSIENT_FLOATS_PER_VAR = 10
 _TRANSIENT_FLOATS_EXTRA = 20
 
 _SETTINGS = (
-    Param('cfl', 'float', DEFAULT_CFL, label='CFL number', unit='1', min=0.0, min_exclusive=True, max=MAX_CFL,
+    Param('cfl', 'float', DEFAULT_CFL, label='CFL number', unit='1', min=0.0, min_exclusive=True, max=CFL_LIMIT,
+          soft_max=MAX_CFL, soft_consequence=CFL_CONSEQUENCE,
           tip='Fraction of the largest stable time step the solver takes; lower it if a run fails with a negative '
               'pressure or density.',
           help='dt = cfl dx / max(sum over axes of |u_a| + c) of the current state (and the explicit viscous limit '
@@ -48,7 +51,8 @@ _SETTINGS = (
                  'density and pressure are reconstructed about each cell\'s local isothermal hydrostatic equilibrium, '
                  'and wall / slip faces normal to the gravity hold hydrostatic ghosts, so an isothermal atmosphere at '
                  'rest stays at rest to rounding (other equilibria to second order). Periodic faces normal to it are '
-                 'refused; inflow / outflow / pressure faces normal to it are not balanced.'
+                 "refused (model_check 'warning': a uniform body force without hydrostatic pressure); inflow / "
+                 'outflow / pressure faces normal to it are not balanced.'
                  + (' 3D models only.' if axis == 'z' else ''))
       for axis in _AXES),
 )
@@ -232,8 +236,8 @@ def validate_compressible(vctx, physics_spec, settings_values):
 
 
 def _gravity_wall_issues(vctx, physics_spec, settings_values, path, gases):
-    """gravity_z only in 3D, no periodic pair normal to a gravity component; isothermal walls need a gas viscosity (the
-    solver refuses a wall velocity normal to its face)."""
+    """gravity_z only in 3D, a periodic pair normal to a gravity component (overridable); isothermal walls need a gas
+    viscosity (the solver refuses a wall velocity normal to its face)."""
     settings_values = settings_values or {}
     issues = []
     dimensions = vctx.spec.dimensions
@@ -250,9 +254,11 @@ def _gravity_wall_issues(vctx, physics_spec, settings_values, path, gases):
                 continue
             for axis in _AXES:
                 if f'{axis}_lo' in faces and gravity[axis] != 0.0:
-                    issues.append(Issue('error', feature_path(physics_spec, feature),
-                                        f'periodic {axis} faces with gravity_{axis} = {gravity[axis]:g} m/s^2: the '
-                                        'hydrostatic pressure is not periodic (close those faces with walls)'))
+                    if model_check_level(vctx.spec) == ERROR:   # overridden: the solver reports it (_refresh_gas)
+                        issues.append(refusal_issue(
+                            vctx.spec, feature_path(physics_spec, feature),
+                            f'periodic {axis} faces with gravity_{axis} = {gravity[axis]:g} m/s^2: the hydrostatic '
+                            'pressure is not periodic (close those faces with walls)', PERIODIC_GRAVITY_CONSEQUENCE))
         if feature.type == 'isothermal_wall':
             viscous = gases and all(evaluates_to(properties.get('viscosity'), vctx.parameters,
                                                  lambda value: value > 0.0) for _, properties in gases)

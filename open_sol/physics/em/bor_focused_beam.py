@@ -53,10 +53,11 @@ import numpy as np
 from ...core.constants import C0
 from ...core.mesh import has_uniform_spacing
 from ...core.metric import ring_angle
+from ...core.model_check import STRICT, model_check_of
 from .boundaries import BCType
 from .bor_ports import key_positions, line_keys, slice_interface_power, slice_tfsf_rhs
 from .fdfd_sources import FocusedBeamSource, uniform_value
-from .focused_beam import DIRECTIONS, MIN_SPAN_CELLS, NORMAL_RANGE
+from .focused_beam import DIRECTIONS, LEAST_SPAN_CELLS, MIN_SPAN_CELLS, NORMAL_RANGE, SHORT_LINE_CONSEQUENCE
 from .placement import port_cells
 
 BEAM_ORDER = 1                      # the x-polarised beam on the axis is the m = 1 standing wave
@@ -219,11 +220,21 @@ class BORBeamLine:
         return 1.0 if self.direction == 'positive' else -1.0
 
 
-def bor_focused_beam_line(domain, boundary_config, axis, position, span, direction, label) -> BORBeamLine:
+GRADED_R_CONSEQUENCE = ('the line launches the Debye field at the true r points; the one-sided launch is less exact on '
+                        'graded r cells, so a little more light leaks upstream (order (k h)^2 of the widest cell)')
+GRADED_Z_CONSEQUENCE = ('the launch takes the height of the line row as the uniform z spacing; the beam does not solve '
+                        'the graded rows exactly, so part of the light leaks upstream and the power entering the model '
+                        'is approximate')
+
+
+def bor_focused_beam_line(domain, boundary_config, axis, position, span, direction, label,
+                          model_check=None) -> BORBeamLine:
     """BORBeamLine of a line (axis 'x' = along r at z = position [m], span = (start, end) along r [m]); ValueError for
-    a vertical line, a line not starting on the axis, fewer than MIN_SPAN_CELLS or non-uniform r cells along it, rows
-    within NORMAL_RANGE of the z window edges or non-uniform across it, and a pec / pmc z face (a beam along z is no
-    mirror image of itself about a z plane)."""
+    a vertical line, a line not starting on the axis, fewer than LEAST_SPAN_CELLS, rows within NORMAL_RANGE of the z
+    window edges, and a pec / pmc z face (a beam along z is no mirror image of itself about a z plane); overridable
+    refusals (model_check, None: the domain's) of fewer than MIN_SPAN_CELLS and of non-uniform cells along the line or
+    across it."""
+    model_check = model_check_of(domain) if model_check is None else model_check
     if direction not in DIRECTIONS:
         raise ValueError(f'{label} direction must be one of {DIRECTIONS}, got {direction!r}')
     if axis != 'x':
@@ -241,21 +252,25 @@ def bor_focused_beam_line(domain, boundary_config, axis, position, span, directi
         raise ValueError(f'{label}: the line must start on the axis (r = 0, the first r cell; it starts in r cell '
                          f'{span_cells[0]}): the beam is focused on the axis')
     n_line = int(span_cells[1])
-    if n_line < MIN_SPAN_CELLS:
+    if n_line < LEAST_SPAN_CELLS:
         raise ValueError(f'{label}: the line covers {n_line} r cell(s); a beam needs at least {MIN_SPAN_CELLS} (and '
                          'should hold the whole beam)')
+    if n_line < MIN_SPAN_CELLS:
+        model_check.refuse(f'{label}: the line covers {n_line} r cell(s); a beam needs at least {MIN_SPAN_CELLS} (and '
+                           'should hold the whole beam)', SHORT_LINE_CONSEQUENCE)
     widths_r, widths_z = domain.cell_widths()
     if not has_uniform_spacing(widths_r[:n_line]):
-        raise ValueError(f'{label}: the r cells along the line are not uniform ({float(np.min(widths_r[:n_line])):.4g} '
-                         f'.. {float(np.max(widths_r[:n_line])):.4g} m); keep the line in a uniform part of the mesh')
+        model_check.refuse(f'{label}: the r cells along the line are not uniform '
+                           f'({float(np.min(widths_r[:n_line])):.4g} .. {float(np.max(widths_r[:n_line])):.4g} m); '
+                           'keep the line in a uniform part of the mesh', GRADED_R_CONSEQUENCE)
     rows = np.arange(row - NORMAL_RANGE, row + NORMAL_RANGE + 1)
     if rows[0] < window_z.start or rows[-1] >= window_z.stop:
         raise ValueError(f'{label}: needs {NORMAL_RANGE} z rows between the line and the window edges (line row {row}, '
                          f'window rows [{window_z.start}, {window_z.stop})); move the line inside')
     if not has_uniform_spacing(widths_z[rows]):
-        raise ValueError(f'{label}: the z rows around the line (rows {rows[0]} .. {rows[-1]}) are not uniform '
-                         f'({float(widths_z[rows].min()):.4g} .. {float(widths_z[rows].max()):.4g} m); keep the line in '
-                         'a uniform part of the mesh')
+        model_check.refuse(f'{label}: the z rows around the line (rows {rows[0]} .. {rows[-1]}) are not uniform '
+                           f'({float(widths_z[rows].min()):.4g} .. {float(widths_z[rows].max()):.4g} m); keep the line '
+                           'in a uniform part of the mesh', GRADED_Z_CONSEQUENCE)
     edges_r = np.asarray(domain.cell_edges()[0], dtype=np.float64)
     centres_z = np.asarray(domain.cell_centers()[1], dtype=np.float64)
     edges_z = np.asarray(domain.cell_edges()[1], dtype=np.float64)
@@ -275,9 +290,10 @@ class BORFocusedBeam(FocusedBeamSource):
     direction with `power` [W] in the standing wave (ring weight: module header "Power"), E_x at the focus = |C| e^{j
     phase}. The unit slices (Debye values on the two TFSF slices and their power) are kept per omega and line medium
     (read per right-hand side from the assembly's materials on the cells r [0, n_line) x rows line_row +-
-    NORMAL_RANGE: one isotropic medium, no PEC, ValueError otherwise), their active positions per system. Azimuthal
-    order 1 only, no order sums (term_rhs raises). Attributes the Brillouin drive (physics/mechanics/brillouin_drive)
-    reads: name, incident_power, wavelength; axis / position / span are the line glyph (as the mode sources)."""
+    NORMAL_RANGE: one isotropic medium, an overridable refusal otherwise; no PEC), their active positions per system.
+    Azimuthal order 1 only, no order sums (term_rhs raises). Attributes the Brillouin drive
+    (physics/mechanics/brillouin_drive) reads: name, incident_power, wavelength; axis / position / span are the line
+    glyph (as the mode sources)."""
     power_unit = 'W'
     offset_names = ('dr', 'dz')
 
@@ -323,9 +339,10 @@ class BORFocusedBeam(FocusedBeamSource):
         moved._positions = self._positions   # same slices: no new position lookup per scan position
         return moved
 
-    def _medium(self, materials):
+    def _medium(self, materials, model_check=STRICT):
         """(eps, mu) complex of the one isotropic medium on the cells the beam reads (BORMaterials of the assembly);
-        ValueError for PEC, anisotropy or several media there."""
+        ValueError for PEC there, model_check.refuse for anisotropy or several media (then eps_phiphi and mu of the cell
+        on the axis in the line row)."""
         line = self.line
         cells = (slice(0, line.n_line), slice(line.line_row - NORMAL_RANGE, line.line_row + NORMAL_RANGE + 1))
         where = (f'on the cells r [0, {line.n_line}) x z rows [{cells[1].start}, {cells[1].stop}) around the line')
@@ -339,15 +356,20 @@ class BORFocusedBeam(FocusedBeamSource):
         for name, block, reference in (*((name, block, eps) for name, block in blocks.items()), ('mu_r', mu_block, mu)):
             spread, uniform = uniform_value(block, reference)
             if not uniform:
-                raise ValueError(f'{self.label}: the line medium is not one homogeneous isotropic medium {where} ({name} '
-                                 f'differs by {spread:.3g} from {reference:.6g}): the Debye beam is the field of one '
-                                 'unbounded isotropic medium; move the line into a uniform region')
+                eps, mu = (complex(blocks['eps_phiphi'][0, NORMAL_RANGE]), complex(mu_block[0, NORMAL_RANGE]))
+                model_check.refuse(
+                    f'{self.label}: the line medium is not one homogeneous isotropic medium {where} ({name} differs by '
+                    f'{spread:.3g} from {reference:.6g}): the Debye beam is the field of one unbounded isotropic '
+                    'medium; move the line into a uniform region', f'the line launches the beam of the medium on the '
+                    f'axis (eps {eps:.6g}, mu {mu:.6g}); elsewhere on it the beam does not solve the model, so light '
+                    'leaks upstream and both the power and the focus are approximate', key=(self.name, 'beam medium'))
+                break
         return eps, mu
 
     def _unit_slices(self, physics, system):
         """(codes, indices, unit line values, unit upstream values, unit standing-wave power [W]) of the system's omega
         and line medium (recomputed when either changed; module header)."""
-        eps, mu = self._medium(physics.last_materials)
+        eps, mu = self._medium(physics.last_materials, model_check_of(physics.domain))
         key = (float(system.omega), eps, mu)
         if self._unit is not None and self._unit[0] == key:
             return self._unit[1:]

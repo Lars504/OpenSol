@@ -1,6 +1,7 @@
 """Sub-step loop of the implicit transient field solvers with an optional external circuit (core.circuit FieldCircuit):
 SubStepLoop (a mixin: `_run_sub_steps(controller, t_end)` over the solver's hooks), start_controller (the StepController
-of a new run of sub-steps, from the circuit's committed time), FieldNotConverged and the attempt limits.
+of a new run of sub-steps, from the circuit's committed time), the checks of the step settings (check_time_tolerance,
+check_step_control), FieldNotConverged and the attempt limits.
 One loop for electric_currents_transient, magnetic_fields_transient (2D, 3D) and magnetic_fields_h_transient (2D, 3D);
 the circuit-only reference loop is core.circuit_transient.simulate_transient.
 
@@ -19,11 +20,14 @@ recur. Host floats only."""
 import numpy as np
 
 from .circuit import TIME_MATCH, CircuitNotConverged
+from .model_check import model_check_of
 from .solver_base import ONE_LONG_STEP, SUB_STEPS
 from .time_stepping import LAND_FRACTION, StepController
 
 MAX_STEP_ATTEMPTS = 100_000   # step attempts per call of _run_sub_steps
 MAX_EVENT_RETAKES = 64        # consecutive switching-event retakes at one time (= circuit_transient.MAX_RETAKES)
+MAX_TIME_TOLERANCE = 0.5     # largest time_tolerance of the solvers (check_time_tolerance)
+LOOSE_TIME_TOLERANCE = 0.1   # adaptive steps with a larger one warn (check_step_control): errors of the solution's size
 
 
 class FieldNotConverged(RuntimeError):
@@ -41,6 +45,30 @@ def _end_landing(breakpoints, start, t_end, tolerance) -> tuple:
     if not near.any():
         return t_end, points
     return min(t_end, float(points[near].min())), np.append(points[~near], t_end)
+
+
+def check_time_tolerance(label, time_tolerance) -> float:
+    """time_tolerance, in (0, MAX_TIME_TOLERANCE] (else ValueError)."""
+    if not 0.0 < time_tolerance <= MAX_TIME_TOLERANCE:
+        raise ValueError(f'{label}: time_tolerance must be in (0, {MAX_TIME_TOLERANCE:g}], got {time_tolerance}')
+    return float(time_tolerance)
+
+
+def check_step_control(solver, needs_circuit) -> None:
+    """Warnings of adaptive_time_step: needs_circuit (the solver measures the step error on the external circuit only)
+    without a circuit: every step is time_step; else a time_tolerance above LOOSE_TIME_TOLERANCE."""
+    if not solver.adaptive_time_step:
+        return
+    label = solver._label()
+    warn = model_check_of(solver.domain).warn
+    if needs_circuit and solver.circuit is None:
+        warn(f'{label}: adaptive_time_step has no effect without an external circuit (the step error is measured on '
+             "the circuit and its coils' flux linkages)", 'every step is time_step and its error is not checked: '
+             'choose time_step small enough for the drives and eddy currents')
+    elif solver.time_tolerance > LOOSE_TIME_TOLERANCE:
+        warn(f'{label}: time_tolerance {solver.time_tolerance:g} is above {LOOSE_TIME_TOLERANCE:g}', 'the adaptive '
+             'steps may leave local errors of that relative size in each step, so the result can be far off; compare '
+             'with a smaller tolerance')
 
 
 def controller_at(controller, t) -> bool:

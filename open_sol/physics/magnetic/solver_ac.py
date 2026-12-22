@@ -30,7 +30,7 @@ from .fields import AC_FIELD_NAMES, MagneticFieldsAC2D
 from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
                              litz_resistance_factor, litz_winding)
 from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
-                        PERMITTIVITY_ARRAYS, SATURATION_ARRAY)
+                        PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_conductivity, check_magnetic_loss)
 from .mirror_totals import tensor_touched_faces
 from .renderer import MagneticACRenderer
 from .saturation import bh_curve
@@ -412,7 +412,7 @@ class MagneticACPhysics(MagneticPhysics):
         if not area > 0.0:
             raise ValueError(f"coil '{name}' selects no window cell")
         fill, strand_radius = litz_winding(name, conductor, winding, turns, strands, strand_diameter, fill_factor,
-                                           area)
+                                           area, model_check_of(self.domain))
         coil = ACCoilRegion(name, mask_host, conductor, drive, value, int(turns), fill, area,
                             self._coil_mirror_factor(name, tensor_touched_faces(mask_host), conductor == 'solid'),
                             winding, strand_radius)
@@ -505,7 +505,8 @@ class MagneticACPhysics(MagneticPhysics):
         resistance = stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, sigma)
         if coil.winding == 'litz':
             resistance *= litz_resistance_factor(self.omega, sigma, coil.strand_radius, coil.fill_factor,
-                                                 f"magnetic_fields_ac '{self.name}': litz coil '{coil.name}'")
+                                                 f"magnetic_fields_ac '{self.name}': litz coil '{coil.name}'",
+                                                 model_check_of(self.domain))
         return resistance
 
     def coil_results(self, coil: ACCoilRegion) -> dict:
@@ -571,9 +572,7 @@ class MagneticACPhysics(MagneticPhysics):
         loss = 0.0
         if 'mu_dc_loss' in materials.property_names():
             loss = to_host(materials.mu_dc_loss[window]).astype(np.float64)
-            if not np.all(np.isfinite(loss) & (loss >= 0.0)):
-                raise ValueError(f"magnetic_fields_ac '{self.name}': mu_dc_loss must be finite and >= 0 in every "
-                                 'window cell')
+            check_magnetic_loss(loss, f"magnetic_fields_ac '{self.name}'", model_check_of(self.domain))
         nu_xx, nu_yy = 1.0 / (MU0 * (mu_xx - 1j * loss)), 1.0 / (MU0 * (mu_yy - 1j * loss))
         if self._effective is not None:
             items = self._effective.items
@@ -589,8 +588,7 @@ class MagneticACPhysics(MagneticPhysics):
         window = self.system.window
         sigma_xx = to_host(materials.sigma_dc_xx[window]).astype(np.float64)
         sigma_yy = to_host(materials.sigma_dc_yy[window]).astype(np.float64)
-        if not np.all(np.isfinite(sigma_xx) & (sigma_xx >= 0.0)):
-            raise ValueError(f"magnetic_fields_ac '{self.name}': sigma_dc must be finite and >= 0 in every window cell")
+        check_conductivity(sigma_xx, f"magnetic_fields_ac '{self.name}'", model_check_of(self.domain))
         if not np.array_equal(sigma_xx, sigma_yy):
             raise NotImplementedError(f"magnetic_fields_ac '{self.name}': the eddy current flows out of the plane, so "
                                       'it needs sigma_dc_xx = sigma_dc_yy (an anisotropic sigma_dc has no defined '

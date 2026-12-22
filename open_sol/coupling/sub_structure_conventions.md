@@ -141,8 +141,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   n_solves / (n_steps, time); a quasi-static solid re-solves at its next step and in the final flush.
 - Magneto-elastic law (`definitions_magnetoelastic_law.py`; law `physics/magnetic/magnetoelastic_law.py`, writers
   `physics/magnetic/magnetoelastic_writers.py`, rules in their headers): magnetic_solid_magnetoelastic and
-  solid_magnetic_magnetoelastic are the two directions of ONE energy (same law values on a pair: validation error
-  otherwise), static only (magnetostatics / magnetostatics_3d with a FEM solid on one mesh). Their transfer values
+  solid_magnetic_magnetoelastic are the two directions of ONE energy (same law values on a pair, else a
+  model_check refusal in validation), static only (magnetostatics / magnetostatics_3d with a FEM solid on one mesh). Their transfer values
   are host float64 arrays (n_properties, n_masked), not dicts: the stationary loop's `_RelaxedTransfer` /
   `_LoopBackMixer` act on arrays (the older writers' dict values only work at relaxation 1 without Anderson). The
   backward writer reads its target's own B (`reads_target`, B_abs in its source_fields), so it is a loop-back in any
@@ -185,7 +185,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   the currents solver only knows "a resistivity change": it re-assembles sigma (I + Delta)^-1 and re-factorises per
   transfer. The crystal rotation is a coupling param (one wafer orientation per target); several targets of one
   solid each get their own coupling. Those arrays are read at transfer time only: a field-dependent pi changes the
-  conductivity at the next solid solve, not on its own `materials_changed`. One-way; targets electric_currents,
+  conductivity at the next solid solve, not on its own `materials_changed`. A cubic law on an axisymmetric pair is a
+  model_check refusal, here and in the magneto-elastic law: validation gives only the error
+  (`build_refusal_issues`), the transform / writer reports the overridden run. One-way; targets electric_currents,
   _ac (static strain, admittivity tensor) and _transient (per-axis sigma made a tensor by
   `piezoresistive.strained_conductivity`: the pi arrays are allocated only on a type whose optional schema lists them).
 - Inductionless MHD (`definitions_mhd.py`, model and staggered scheme in its header; solver side
@@ -207,8 +209,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   inert default), model mirror planes, currents not on tetrahedra, a flow other than fluid_flow_3d. The EMF type's
   `target_scalar_outputs` (MHD_SCALARS) is how a coupling adds '<target>_<scalar>' names to `scalar_output_names`;
   the scalars only exist after enable_motional_emf (create). The stationary loop's Picard gain is ~(2 Ha / pi)^2:
-  diverges above Ha ~ 1.5 without anderson_depth (validation warning); the time-dependent explicit force raises on
-  2 every dt_lbm sigma B^2 / rho > 1 (element meshes: per element, fluid elements only). Selftest `selftests_mhd.py`
+  diverges above Ha ~ 1.5 without anderson_depth (validation warning); the time-dependent explicit force is refused (model_check, at run
+  time) on 2 every dt_lbm sigma B^2 / rho > 1 (element meshes: per element, fluid elements only). Selftest `selftests_mhd.py`
   (2D Hartmann flow, tensor); triangles by `examples/multiphysics/analytic_mhd_hartmann_flow_triangles.json`, 3D by
   `examples/multiphysics/analytic_mhd_hartmann_duct_3d.json`.
 

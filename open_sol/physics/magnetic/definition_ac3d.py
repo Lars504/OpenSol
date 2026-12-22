@@ -21,7 +21,7 @@ from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIREC
                                          coupling_target, element_order, enabled_feature_entities, face_conflicts,
                                          linear_solver_cudss, material_follows_state, mirror_feature_issues,
                                          optional_material_param, reports_model_checks, selected_material_data,
-                                         validate_points_inside)
+                                         static_permittivity_param, validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.geometry import SHEET_KIND
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
@@ -113,9 +113,9 @@ _MATERIAL_PROPERTIES = (
                   'an insulator.\n\nTypical: copper 5.8e7, aluminium 3.8e7, steel about 1e6 to 2e6.'),
     *(_conductivity(f'sigma_dc_{axis}{axis}', f'Static conductivity along {axis}', 'Overrides sigma_dc for this axis.',
                     f"Static conductivity along {axis}; replaces 'Static conductivity' there.") for axis in 'xyz'),
-    # kind, unit and bounds as the electrostatics eps_dc (min 1); 3D: only where sigma_dc > 0 on that axis
-    optional_material_param('eps_dc', 'Static relative permittivity', '1', MAGNETIC_AC_3D_PROPERTY_ARRAYS['eps_dc'],
-                            1.0, _EPS_DC_3D_HELP, EPS_DC_TIP),
+    # 3D: only where sigma_dc > 0 on that axis
+    static_permittivity_param('eps_dc', 'Static relative permittivity', MAGNETIC_AC_3D_PROPERTY_ARRAYS['eps_dc'],
+                              _EPS_DC_3D_HELP, EPS_DC_TIP),
     *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
@@ -926,7 +926,8 @@ _COIL_DESCRIPTION = (
     'Approximated: the strands follow curl T exactly (no twist or pitch: a twisted bundle\'s strands lean off the '
     'current direction and mix the two permeabilities), one mean fill and ideal transposition (equal strand '
     'currents); elements with curl T = 0 take nu_t on every axis. Needs mu_dc = 1 (up to 1e-3 off it: computed '
-    'as 1, with a warning), no mu_dc_loss and one sigma_dc (the strand metal) on the winding, not inside a '
+    'as 1, with a warning), no mu_dc_loss and one sigma_dc (the strand metal) on the winding '
+    "(solver_defaults.model_check 'warning': mu_dc and its loss ignored, the mean sigma_dc), not inside a "
     'laminated core, effective_curve / small_signal element or another litz winding; straight-sided (affine) '
     'elements only.')
 _LITZ = (('winding', ('litz',)),)

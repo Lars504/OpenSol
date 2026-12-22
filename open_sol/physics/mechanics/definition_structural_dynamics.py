@@ -14,7 +14,8 @@ from ...model.definition_helpers import merged_materials, uses_time
 from ...model.expressions import Expression, compile_expression, evaluate_scalar
 from ...model.schema import EIGENFREQUENCY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
 from .definition_common import background_context, plain_value
-from .plate_shell_dynamics import DYNAMIC_INTEGRATIONS, ENERGY_QUANTITIES, TIME_INTEGRATIONS
+from .plate_shell_dynamics import (DYNAMIC_INTEGRATIONS, ENERGY_QUANTITIES, RAYLEIGH_CONSEQUENCE,
+                                   TIME_INTEGRATIONS)
 
 DYNAMIC_VISIBLE = (('time_integration', DYNAMIC_INTEGRATIONS),)
 ENERGY_SCALARS_HELP = ('kinetic_energy [J]: v^T M v / 2 (translation and rotary inertia); strain_energy [J]: '
@@ -40,10 +41,12 @@ def time_settings(what):
               visible_if=(('time_integration', ('generalized_alpha',)),),
               help='generalized_alpha: 1 = no numerical damping, 0 = the most (high modes removed in one step).',
               tip='Numerical damping of the generalized-alpha scheme: 1 none, 0 the most.'),
-        Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s', min=0.0,
+        Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s',
+              soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
               visible_if=DYNAMIC_VISIBLE, help='alpha of the damping C = alpha M + beta K.',
               tip='Mass-proportional damping (damps low frequencies).'),
-        Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s', min=0.0,
+        Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s',
+              soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
               visible_if=DYNAMIC_VISIBLE, help='beta of the damping C = alpha M + beta K.',
               tip='Stiffness-proportional damping (damps high frequencies).'),
     )

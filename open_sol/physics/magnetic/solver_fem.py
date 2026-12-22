@@ -142,7 +142,8 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
         mapping = infinite_element_map(mesh.points, mesh.triangles, self.system.window_elements,
                                        self._element_mask(mask, 'infinite elements'), kind, center,
                                        pole_distance=float(pole_distance), axisymmetric=self._axisymmetric,
-                                       label=f'{self._label()} infinite elements')
+                                       label=f'{self._label()} infinite elements',
+                                       model_check=model_check_of(self.domain))
         self.system.set_infinite_elements(mapping)
         self._infinite_changed()
         return mapping

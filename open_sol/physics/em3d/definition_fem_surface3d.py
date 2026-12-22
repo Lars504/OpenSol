@@ -12,9 +12,10 @@ from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES
 from ...model.definition_helpers import EXPORT_CLASH_NOTE
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue,
                              Param, feature_path, resolve_values)
-from .boundaries3d import AXES
+from .boundaries3d import AXES, judged_check
 from .definition_fem_ports3d import WAVE_PORT, _PARAMS as _WAVE_PORT_PARAMS
-from .fem_surface_terms3d import (IMPEDANCE_FACE_TYPE, ROUGHNESS_MODELS, LumpedPort3D, SurfaceImpedance3D,
+from .fem_surface_terms3d import (ACTIVE_SURFACE_CONSEQUENCE, IMPEDANCE_FACE_TYPE, ROUGHNESS_MODELS,
+                                  LumpedPort3D, SurfaceImpedance3D,
                                   input_impedance)
 
 SURFACE_IMPEDANCE = 'surface_impedance'
@@ -57,9 +58,10 @@ _IMPEDANCE_PARAMS = (
     Param('rms_roughness', 'float', 0.0, label='RMS roughness', unit='m', min=0.0, visible_if=_ROUGH,
           tip='Root-mean-square height of the surface roughness.',
           help='Delta of the roughness model; 0 = smooth.'),
-    Param('resistance', 'float', 1.0, label='Surface resistance', unit='ohm', min=0.0, visible_if=_FIXED,
+    Param('resistance', 'float', 1.0, label='Surface resistance', unit='ohm', visible_if=_FIXED,
+          soft_min=0.0, soft_consequence=ACTIVE_SURFACE_CONSEQUENCE,
           tip='Real part of the surface impedance (ohms per square).',
-          help='R_s of Z_s = R_s + j X_s (>= 0: passive).'),
+          help='R_s of Z_s = R_s + j X_s (>= 0: passive; < 0, an active surface, needs model_check).'),
     Param('reactance', 'float', 0.0, label='Surface reactance', unit='ohm', visible_if=_FIXED,
           tip='Imaginary part of the surface impedance; positive is inductive.',
           help='X_s of Z_s = R_s + j X_s (exp(+j omega t): X > 0 inductive).'),
@@ -71,9 +73,11 @@ _SHEET_PARAM = Param('sheet', 'ref', None, label='Sheet', ref_kind='geometry',
 
 _SHEET_PARAMS = (
     _SHEET_PARAM,
-    Param('resistance', 'float', 377.0, label='Sheet resistance', unit='ohm', min=0.0,
+    Param('resistance', 'float', 377.0, label='Sheet resistance', unit='ohm',
+          soft_min=0.0, soft_consequence=ACTIVE_SURFACE_CONSEQUENCE,
           tip='Resistance of the film in ohms per square.',
-          help='R_s of the sheet impedance Z_s = R_s + j X_s [ohm per square]: tangential E = Z_s J_s on the sheet.'),
+          help='R_s of the sheet impedance Z_s = R_s + j X_s [ohm per square]: tangential E = Z_s J_s on the sheet '
+               '(>= 0: passive; < 0, an active sheet, needs model_check).'),
     Param('reactance', 'float', 0.0, label='Sheet reactance', unit='ohm',
           tip='Reactance of the film in ohms per square; positive is inductive.',
           help='X_s of Z_s (exp(+j omega t)); Z_s must not be 0 (use sheet_kind pec).'),
@@ -146,7 +150,7 @@ _TOUCHSTONE_DESCRIPTION = (
 # ---- applies ----
 def _apply_surface_impedance(ctx, solver, feature_spec, values, selection):
     """SurfaceImpedance3D on the selected outer faces, or on the selected objects made conductors (add_pec)."""
-    impedance = _impedance_options(values)
+    impedance = dict(_impedance_options(values), model_check=judged_check(ctx.domain))
     if selection.outer_faces and selection.objects:   # refused by validate
         raise ValueError(f"surface_impedance '{feature_spec.name}': select outer faces or objects, not both")
     if selection.outer_faces:

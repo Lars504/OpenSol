@@ -34,6 +34,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.model_check import STRICT
+
 TIME_INTEGRATIONS = ('newmark', 'generalized_alpha')
 INITIAL_STATES = ('rest', 'initial_values', 'static_equilibrium')
 ENVELOPES = ('smooth_step', 'gaussian', 'expression')
@@ -47,6 +49,10 @@ PORT_PROFILE_DEGREE = 10   # Gauss degree of int phi_n(s) v ds per drive edge (P
 _KEPT_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner's steps share one size)
 STRETCH_TOLERANCE = 1e-10   # relative change of u1 that ends the stretching fixed point of a step
 STRETCH_ITERATIONS = 50
+PLATE_PORT_CONSEQUENCE = (   # an overridden time-domain port on a plate (validation and build)
+    'the port treats the plate as a film of the same tension: without bending in the guided wavenumbers beta, mode '
+    'shapes and drive, the launched and read amplitudes are off by about 2 D beta^2 / T, and the drive line makes '
+    'evanescent bending waves near it; usable only where the tension dominates')
 
 
 def time_parameters(time_integration, rho_infinity) -> tuple:
@@ -358,8 +364,9 @@ class MembraneStepper:
     factor is a cuDSS one, else on the host."""
 
     def __init__(self, label, dynamics, stiffness, damping, mass, load_columns, load_functions, outputs,
-                 linear_solver, xp, energy_every=0, stretching=None):
+                 linear_solver, xp, energy_every=0, stretching=None, model_check=STRICT):
         self.label = label
+        self.model_check = model_check   # overrides: static_equilibrium with stretching, an unconverged fixed point
         self.alpha_m, self.alpha_f, self.gamma, self.beta = time_parameters(dynamics.time_integration,
                                                                             dynamics.rho_infinity)
         self.linear_solver = linear_solver
@@ -403,8 +410,11 @@ class MembraneStepper:
         v0 = np.asarray(velocity, dtype=np.float64).copy()
         if initial_state == 'static_equilibrium':
             if self.stretching is not None:
-                raise ValueError(f'{self.label}: initial_state static_equilibrium with stretching_stiffness: the start '
-                                 'would be the linear solve of a nonlinear membrane; start from rest or initial values')
+                self.model_check.refuse(
+                    f'{self.label}: initial_state static_equilibrium with stretching_stiffness: the start is the '
+                    'linear solve of a nonlinear membrane; start from rest or initial values',
+                    'the start deflection K^-1 f(t0) leaves out the stretching and is larger than the true '
+                    'equilibrium: the membrane starts off balance and rings about it')
             u0 = self._host_solve(stiffness, loads0, 'stiffness (a free membrane has a rigid motion: hold it, or start '
                                                      'from rest)')
         rhs = loads0 - stiffness @ u0
@@ -555,8 +565,9 @@ class MembraneStepper:
         return (self.stretching.coefficient * (u @ product)) * product
 
     def _stretch_step(self, factor, residual, u0):
-        """u1 of the step with the stretching force (module header): fixed point on the kept factor from u0; ValueError
-        when it does not converge in STRETCH_ITERATIONS."""
+        """u1 of the step with the stretching force (module header): fixed point on the kept factor from u0; not
+        converged in STRETCH_ITERATIONS: a finite iterate through model_check (one report per decade of its relative
+        change; overridden: the last iterate), else ValueError."""
         xp, alpha_f = self.xp, self.alpha_f
         base = residual + alpha_f * self._g if alpha_f else residual
         u1 = u0
@@ -571,9 +582,17 @@ class MembraneStepper:
             if change <= STRETCH_TOLERANCE * size or size == 0.0:
                 self._g = g1
                 return u1
-        raise ValueError(f'{self.label}: the stretching fixed point did not converge in {STRETCH_ITERATIONS} '
-                         f'iterations at t = {self.t:.6g} s (last relative change {change / max(size, 1e-300):.3g}): '
-                         'the amplitude makes the stretching stiffer than the time step resolves; reduce time_step')
+        relative = change / max(size, 1e-300)
+        text = (f'{self.label}: the stretching fixed point did not converge in {STRETCH_ITERATIONS} iterations at t = '
+                f'{self.t:.6g} s (last relative change {relative:.3g}): the amplitude makes the stretching stiffer '
+                'than the time step resolves; reduce time_step')
+        if not (math.isfinite(relative) and math.isfinite(size)):
+            raise ValueError(text)
+        self.model_check.refuse(text, 'this step takes the last iterate, so its displacement is off by at least that '
+                                'relative change and the energy balance no longer holds',
+                                key=('stretching', math.floor(math.log10(relative))))
+        self._g = g1
+        return u1
 
     def _strain_energy(self):
         """1/2 u K u (+ U_4 = c (u K_1 u)^2 / 4 with stretching) as a 0-d array (no sync)."""

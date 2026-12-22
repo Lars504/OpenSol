@@ -26,14 +26,31 @@ import numpy as np
 
 from ...core.backend import cp
 from ...core.kernels import raw_twin
+from ...core.model_check import ERROR, model_check_of
 from .lattice import DIRECTION_X, DIRECTION_Y, FACE_PERIODIC, FACE_SLIP, FACE_WALL, N_DIRECTIONS, WEIGHTS
 
 MAX_MOBILITY = 1.0 / 4.0       # explicit diffusion limit of the 2D face-flux update (lattice units)
-MIN_INTERFACE_WIDTH = 2.0      # cells: thinner tanh profiles are not resolved by the D2Q9 stencils
+# interface width W [cells] of the 2D and 3D phase fields: refused outside MIN .. MAX_INTERFACE_WIDTH (model_check);
+# below THINNEST_INTERFACE (one cell: the profile is a step between two cells) no solver takes it
+MIN_INTERFACE_WIDTH, MAX_INTERFACE_WIDTH, THINNEST_INTERFACE = 2.0, 10.0, 1.0
+INTERFACE_WIDTH_CONSEQUENCE = (
+    'an interface thinner than 2 cells is not resolved: it sticks to the grid, and the surface tension and the '
+    'spurious currents around it are wrong; one wider than 10 cells smears the phases over the drops, films and walls '
+    '(errors ~ (W / R)^2), which lose volume and tension')
 PHASE_FIELD_LAUNCHES = 3       # kernel launches per lattice step besides the flow step (time estimate)
 N_PHASE_DERIVATIVES = 3        # d/dx, d/dy, Laplacian
 _NORM_FLOOR = 1e-12            # |grad phi| below which the sharpening normal is 0 (the kernels' literal)
 _LINKS = tuple(((int(DIRECTION_X[q]), int(DIRECTION_Y[q])), float(WEIGHTS[q])) for q in range(1, N_DIRECTIONS))
+
+
+def check_interface_width(domain, width) -> None:
+    """The refusal of an interface width outside the resolved range for solvers built without a model spec (overridden:
+    the setting's soft range reports it at validation)."""
+    check = model_check_of(domain)
+    if check.level == ERROR and not MIN_INTERFACE_WIDTH <= width <= MAX_INTERFACE_WIDTH:
+        check.refuse(f"multiphase 'phase_field': interface_width = {width:g} cells should lie in "
+                     f'{MIN_INTERFACE_WIDTH:g} .. {MAX_INTERFACE_WIDTH:g}', INTERFACE_WIDTH_CONSEQUENCE)
+
 
 _PHASE_SOURCE = r'''
 __device__ __forceinline__ float wetting_value(const float phi, const float wetting)

@@ -129,12 +129,15 @@ _SPEC_FIELD_HELP = {
         'SuperLU, an explicit cudss node raises); MUMPS / PARDISO check theirs against 80 % of the available RAM '
         '(an explicit node raises).'),
     'SolverDefaultsSpec.model_check': (
-        'error (default) | warning: what a refusal of a model that could still be computed does (its message ends with '
-        'this override): the coupled inductors of a netlist that store negative energy, an applied field of the H '
-        'formulation that no face or periodic cut can carry as drawn, a thin gap beside an excluded conductor or two '
-        'gaps on one face, reuse_build over a material value a coupling keeps, a breakdown estimate at a zero crossing '
-        "of the voltage. error stops at the check, the build or the read; warning runs the model and reports, once per "
-        "build in the log and summary()['warnings'], what is computed instead and what may be wrong with the result. "
+        'error (default) | warning: what a refusal of a model that could still be computed does. The message of every '
+        'such refusal ends with this override; one that does not mention it cannot be overridden. Examples: negative '
+        'or non-passive circuit elements, a law outside its range of validity, an explicit coupling step beyond its '
+        'stability limit, a cubic crystal in an axisymmetric model, a force on a body that crosses a periodic cut (the '
+        'force of one period, torque NaN), physics that disagree on a mirror plane or azimuthal order, a measured '
+        'curve beyond the model curve it is fitted to, an applied field of the H formulation that no face or periodic '
+        'cut can carry as drawn. error stops at the check, the build or the read; warning runs the model and reports, '
+        "once per build in the log and summary()['warnings'], what is computed instead and what may be wrong with the "
+        'result. '
         "A param listed with 'refused unless ... with model_check' has such a soft range inside its limits. "
         'Everything else validation refuses, such as a missing reference or a value beyond its limits, stays an '
         'error.'),

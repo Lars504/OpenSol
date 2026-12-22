@@ -33,8 +33,9 @@ _PARAMS = (
           help=f'Outer z face carrying the port; its bc_<face> must be {PORT_FACE_TYPE} (the port condition replaces '
                'that natural one) and bc_x_* / bc_y_* periodic (one cell of a lattice periodic in x and y; builtin '
                'tetrahedra mesh). The medium on the face must be homogeneous, isotropic and lossless (eps_r, mu_r '
-               f'of the adjacent elements: refused at build otherwise; a loss |Im| / Re up to {SMALL_LOSS:g} only '
-               'warns and the port waves use the real parts): keep a layer of the cover / substrate between '
+               'of the adjacent elements: metal is refused, and so are differing media or a loss |Im| / Re above '
+               f'{SMALL_LOSS:g} unless overridden (model_check); the port waves use the real parts of the medium '
+               'covering most of the face): keep a layer of the cover / substrate between '
                'the structure and the port, thick enough for the omitted evanescent orders to decay.'),
     Param('role', 'choice', 'incident', label='Role', choices=ROLES,
           choice_labels=(('incident', 'Incident wave enters here (angles)'),

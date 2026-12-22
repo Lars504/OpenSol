@@ -304,6 +304,7 @@ def param_field(param, raw, ctx, key, disabled=None) -> dict:
         field.update(kind='text', text=value_text(raw), issue=ctx.problem(param, raw))
     elif kind in ('float_list', 'points'):
         field.update(kind='list', text=list_text(kind, raw), issue=ctx.problem(param, raw),
+                     readback=ctx.readback(param, raw),
                      placeholder='x, y; x, y; ...' if kind == 'points' else 'a, b, c')
     elif kind == 'table':
         field.update(kind='table', text=table_text(raw), issue=ctx.problem(param, raw),

@@ -17,7 +17,8 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
                                      MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
-from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, enabled_feature_entities, face_conflicts,
+from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_refusal_issues,
+                                         enabled_feature_entities, face_conflicts,
                                          linear_solver_cudss, material_follows_state, mirror_feature_issues,
                                          numpy_calls, plain_number, selected_material_data, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
@@ -212,9 +213,9 @@ _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfe
 def _validate_h3d(vctx, physics_spec, settings_values):
     """Face conflicts; the mirror planes (mirror_plane_issues: own symmetry faces take no other face feature, a warning
     per plane of another physics no face feature sets); at most one external field; a transport current beside a face
-    feature on a face that is no mirror plane, or between two mirror planes on one axis (errors); scipy; a cusolver_qr
-    node; the host direct size limits; the air-resistivity conditioning (warning); the saturation material rules
-    (definition_h.h_saturation_issues, once per model)."""
+    feature on a face that is no mirror plane (magnetic_insulation: the build's overridable refusal), or between two
+    mirror planes on one axis (errors); scipy; a cusolver_qr node; the host direct size limits; the air-resistivity
+    conditioning (warning); the saturation material rules (definition_h.h_saturation_issues, once per model)."""
     path = ('physics', physics_spec.name)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = face_conflicts(vctx, physics_spec, _FACE_FEATURES, path)
@@ -226,10 +227,12 @@ def _validate_h3d(vctx, physics_spec, settings_values):
         for feature, entities in enabled_feature_entities(vctx, physics_spec, _FACE_FEATURES - {'symmetry'}):
             faces = [face for face in _OUTER_FACES if face in entities and face not in mirrors]
             if faces:
-                issues.append(Issue('error', feature_path(physics_spec, feature),
-                                    f"conductor '{driven[0]}' carries a transport current: every outer face that is no "
-                                    'mirror plane must hold the applied field and the conductors\' fields, but this '
-                                    f"{feature.type} sets {', '.join(faces)} (remove it)"))
+                path_of = feature_path(physics_spec, feature)
+                text = (f"conductor '{driven[0]}' carries a transport current: every outer face that is no mirror "
+                        f"plane must hold the applied field and the conductors' fields, but this {feature.type} sets "
+                        f"{', '.join(faces)} (remove it)")
+                issues.extend(build_refusal_issues(vctx.spec, path_of, text) if feature.type == 'magnetic_insulation'
+                              else [Issue('error', path_of, text)])
         for pair in (('x_lo', 'x_hi'), ('y_lo', 'y_hi'), ('z_lo', 'z_hi')):
             if all(face in mirrors for face in pair):
                 issues.append(Issue('error', path, f"conductor '{driven[0]}' carries a transport current between the "
@@ -618,12 +621,16 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 # ---- texts ----
 _INSULATION_DESCRIPTION = ('Natural condition n x E = 0 on the selected outer faces: the flux through them keeps its '
                            'value (B . n = 0 from rest); field lines run along the face. Not beside a conductor with a '
-                           'transport current unless the face is a model mirror plane of another physics (validation '
-                           'error); on such a plane it makes the current odd (the image carries the mirrored current '
-                           'reversed; a conductor reaching the plane raises).')
+                           'transport current unless the face is a model mirror plane of another physics (an error; '
+                           "with solver_defaults.model_check 'warning' the face acts as a perfect conductor that "
+                           'carries return current while the other faces keep the free-space field: approximate near '
+                           'the faces); on such a plane it makes the current odd (the image carries the mirrored '
+                           'current reversed; a conductor reaching the plane raises).')
 _PMC_DESCRIPTION = ('n x H = 0 held on the selected outer faces (ideal iron: field lines cross at right angles); wins '
                     'over the applied field on shared edges. Beside an external_field the held faces must close its '
-                    'circulation (the applied field normal to the face), else the build raises. Not beside a conductor '
+                    'circulation (the applied field normal to the face), else the build raises '
+                    "(solver_defaults.model_check 'warning' runs with the net current through the faces, its field and "
+                    'loss included). Not beside a conductor '
                     'with a transport current unless the face is a model mirror plane of another physics (validation '
                     'error; there it makes the current even, as symmetry).')
 _SYMMETRY_DESCRIPTION = (

@@ -59,6 +59,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import MU0
+from ...core.model_check import STRICT
 from .foster_series import LEVEL, RATE, FosterSeries, branch_history, check_band, fit_error, fit_foster
 from .homogenization import (LAMINATION_NORMALS_2D, LAMINATION_NORMALS_3D, lamination_permeabilities,
                              litz_proximity_permeability)
@@ -68,6 +69,8 @@ MAX_LAMINATION_MODES = 50
 DEFAULT_PROXIMITY_POLES = 0     # 0: the low-order proximity model; >= 1: the fitted nu_r(s)
 SKIN_POLE_REACH = 10.0          # skin modes with p_m below this x 2 pi f_max are kept exactly
 MAX_SKIN_TERMS = 40
+_TRUNCATED_MODES = (f'only the slowest {MAX_SKIN_TERMS} strand modes are resolved, the faster ones act as one lumped '
+                    'term: the skin and proximity loss at the upper end of the band is too low')
 DEFAULT_LITZ_F_MIN, DEFAULT_LITZ_F_MAX = 10.0, 1e5   # Hz
 _SMALL_ARGUMENT = 1e-3          # |k a| below it: beta by its series
 
@@ -158,7 +161,7 @@ def proximity_series(sigma, radius, fill, f_min, f_max, n_poles) -> tuple:
     return series, fit_error(series, target, f_min, f_max, constant=1.0)
 
 
-def skin_series(sigma, radius, fill, f_max) -> FosterSeries:
+def skin_series(sigma, radius, fill, f_max, check=STRICT) -> FosterSeries:
     """RATE FosterSeries of z(s) = R(s) / R_dc of a litz winding (constant 1, residues 1 at the kept poles j_1m^2 / T,
     the slope of the rest and the local field; module header 3)."""
     from scipy.special import jn_zeros
@@ -167,14 +170,14 @@ def skin_series(sigma, radius, fill, f_max) -> FosterSeries:
     poles = zeros ** 2 / constant
     kept = poles <= SKIN_POLE_REACH * 2.0 * math.pi * float(f_max)
     if kept.all():
-        raise ValueError(f'litz skin series: more than {MAX_SKIN_TERMS} strand modes below {SKIN_POLE_REACH:g} x f_max '
-                         f'= {f_max:g} Hz: the strands are far thicker than the skin depth there (a winding of solid '
-                         'conductors, not litz)')
+        check.refuse(f'litz skin series: more than {MAX_SKIN_TERMS} strand modes below {SKIN_POLE_REACH:g} x f_max '
+                     f'= {f_max:g} Hz: the strands are far thicker than the skin depth there (a winding of solid '
+                     'conductors, not litz)', _TRUNCATED_MODES)
     slope = constant * (math.log(1.0 / fill) / 4.0 - float((1.0 / zeros[kept] ** 2).sum()))
     return FosterSeries(1.0, slope, np.ones(int(kept.sum())), poles[kept])
 
 
-def litz_axial_series(sigma, radius, fill, f_max) -> FosterSeries:
+def litz_axial_series(sigma, radius, fill, f_max, check=STRICT) -> FosterSeries:
     """LEVEL FosterSeries of the axial permeability of straight round strands (3D litz, module header 4): mu_a(s) = 1 +
     phi beta(s) = (1 - phi) + phi sum_m (4 / j_0m^2) p_m / (s + p_m), p_m = j_0m^2 / T, the modes with p_m <=
     SKIN_POLE_REACH x 2 pi f_max kept exactly, the rest one lumped branch with their exact dc share and first moment
@@ -184,18 +187,18 @@ def litz_axial_series(sigma, radius, fill, f_max) -> FosterSeries:
     zeros = jn_zeros(0, MAX_SKIN_TERMS)
     kept = zeros ** 2 / constant <= SKIN_POLE_REACH * 2.0 * math.pi * float(f_max)
     if kept.all():
-        raise ValueError(f'litz axial series: more than {MAX_SKIN_TERMS} strand modes below {SKIN_POLE_REACH:g} x '
-                         f'f_max = {f_max:g} Hz: the strands are far thicker than the skin depth there (a winding of '
-                         'solid conductors, not litz)')
+        check.refuse(f'litz axial series: more than {MAX_SKIN_TERMS} strand modes below {SKIN_POLE_REACH:g} x f_max '
+                     f'= {f_max:g} Hz: the strands are far thicker than the skin depth there (a winding of solid '
+                     'conductors, not litz)', _TRUNCATED_MODES)
     zeros = zeros[kept]
     return mode_series(1.0 - float(fill), float(fill), 4.0 / zeros ** 2, 4.0 / zeros ** 4, 1.0 / 8.0, constant)
 
 
-def adopted_skin_ladder(previous, sigma, radius, fill, f_max, label, running) -> 'SkinLadder':
+def adopted_skin_ladder(previous, sigma, radius, fill, f_max, label, running, check=STRICT) -> 'SkinLadder':
     """The SkinLadder of a litz coil (skin_series; label names it in errors); running (a rebuild during a run): the
     previous build's ladder hands over its states (ValueError when its number of strand modes differs: sigma_dc
     changed). Its resistance is set by the solver (R_dc of the drawn winding)."""
-    skin = SkinLadder(skin_series(sigma, radius, fill, f_max), label)
+    skin = SkinLadder(skin_series(sigma, radius, fill, f_max, check), label)
     if previous is not None and running:
         if previous.series.n_branches != skin.series.n_branches:
             raise ValueError(f'{label}: the number of skin modes changed during a run (sigma_dc changed): keep the '

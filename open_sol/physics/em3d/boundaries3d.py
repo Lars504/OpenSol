@@ -7,11 +7,19 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import DTYPE, FACES_3D
+from ...core.model_check import ERROR, ModelCheck, model_check_of, reported_elsewhere
 from ..em.boundaries import MIRROR_GHOST_CELLS, _cpml_recursion, cpml_axis_profiles, cpml_side_rows
 
 MIRROR_TYPES_3D = ('symmetric', 'antisymmetric')   # E parity as the 2D mirrors; one ghost cell outside the window edge
 FACE_TYPES_3D = ('cpml', 'pec', 'pmc', 'periodic', *MIRROR_TYPES_3D)
 AXES = ('x', 'y', 'z')
+
+
+def judged_check(domain) -> ModelCheck:
+    """The ModelCheck a feature's apply hands on for refusals its validation judged too (and reported when
+    overridden): raises like the domain's, an overridden refusal is not reported a second time."""
+    check = model_check_of(domain)
+    return check if check.level == ERROR else reported_elsewhere()
 
 
 class BoundaryConfig3D:

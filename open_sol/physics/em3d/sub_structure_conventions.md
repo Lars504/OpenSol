@@ -139,7 +139,11 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Host SuperLU factors the equilibrated driven operator (`scale_superlu`, booked in `_driven_memory_estimate`): the
   port border rows carry other units, and unscaled its 0.1 pivot threshold silently returned garbage (SHG guide on a
   mirror-symmetric mesh: residual 3e12, scipy spsolve 1e-12). Every direct solve's column residual is checked
-  (`DIRECT_RESIDUAL_RTOL`, RuntimeError), so an unstable pivot sequence fails loudly.
+  (`DIRECT_RESIDUAL_RTOL`, RuntimeError), so an unstable pivot sequence fails loudly (model_check overrides a finite
+  residual, never a non-finite one).
+- Overrides (core.model_check): the driven terms read `fem.model_check` (set by `FEMResonancePhysics3D`); a check that
+  validation already judged gets `boundaries3d.judged_check(domain)` from the feature's apply as `model_check`, so it
+  raises like the domain's but does not report the overridden refusal twice.
 - Run time of a direct Nedelec factor (driven and eigen): `definition_fdfd3d._nedelec_factor_work`, at the matrix's own
   rows (cuDSS) or the counted fill of the built mesh (host); the Yee-equivalent unknowns serve only without a built
   mesh and for nedelec_krylov. `nedelec_unknowns` counts before the PEC and conductor-wall dofs leave: an upper bound.
@@ -257,8 +261,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   outside the set see the natural (PMC-like) condition: keep the port where they have decayed. A grazing order
   (Rayleigh anomaly, |kz| < 1e-6 k) raises: shift the wavelength.
 - Refused at build (and twinned in validate where the spec allows): x / y not both periodic, port face not pmc or not
-  meshed to the window (PML shell), curved port faces, port area != Lx Ly, PEC / non-uniform / anisotropic port
-  medium, or one lossier than SMALL_LOSS (up to it the port warns and uses the real parts).
+  meshed to the window (PML shell), curved port faces, port area != Lx Ly, a PEC port medium. Refused unless
+  model_check overrides: a non-uniform or anisotropic port medium (then `fem_driven_terms3d.surface_medium`: the one
+  covering the most of the face, mean of an anisotropic eps) or one lossier than SMALL_LOSS (up to it the port warns);
+  the port waves use the real parts.
   Two incident ports: validate error (scripts: only differing k raise); a second pmc z face without a port
   warns (it mirrors the transmitted orders). The beam envelope, harmonic generation (no `harmonic_twin`) and
   nedelec_krylov are refused through their existing Bloch / term refusals.
@@ -270,8 +276,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   chunk temporaries (`definition_fem_floquet3d._memory_estimate`, orders at the shortest wavelength and the largest
   index of the model). Not booked in the time recipe: the per-frequency harmonic-vector build (dense, port dofs x 2 x
   orders).
-- Open: no Bloch-periodic gmsh meshes (builtin Kuhn mesh only, as the eigen path), no anisotropic / lossy port media,
-  no oblique cells (rectangular lattices only), no order-resolved Touchstone export.
+- Open: no Bloch-periodic gmsh meshes (builtin Kuhn mesh only, as the eigen path), no port waves of anisotropic / lossy
+  media, no oblique cells (rectangular lattices only), no order-resolved Touchstone export.
 - Self-tests `selftests_fem_floquet3d` (interface at oblique incidence and slab at normal incidence vs the
   transmission-line / Fresnel S, power balance, refusals; binary grating energy balance for s / p / Jones, order sets
   and directions from the grating equation, loss through a lossy layer; model-level slab with efficiency and loss series).
@@ -290,9 +296,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   either side (em3d_fem_wave_port_short). Never flip h or beta per side.
 - 2D walls: port_boundary_config maps the 3D faces the port reaches (pec, pmc, cpml = a 2D ring that must cover the
   whole shell: the stretches are then identical because fem_modes.pml_ring and fem3d.pml_shell_3d grade with the same
-  width / npml rule); an outline inside the domain is a PEC wall (put it on conductors), an outline on a PML window
-  plane and partial rings are refused, mirror / periodic faces at the port are refused (open: mirror factors of the
-  half port). The validate twins (`_wall_issues`, `_rectangle_issues`) mirror these and the mesh rule: rectangles only
+  width / npml rule); an outline inside the domain is a PEC wall (put it on conductors), so is one on a PML window
+  plane (refused unless model_check overrides); partial rings are refused, mirror / periodic faces at the port are
+  refused (open: mirror factors of the half port). The validate twins (`_wall_issues`, `_rectangle_issues`) mirror these and the mesh rule: rectangles only
   on builtin non-swept meshes with sides on node planes (gmsh and swept meshes: whole_face with conductor objects).
 - B (dense on the port dofs, rank n_modes) goes to the core as `low_rank` (U = [u_m] CSC on the port dofs, pattern
   fixed per mesh: cuDSS plan reuse; D = j omega mu0 / N_m), which borders the system (fem_driven3d header): no dense
@@ -372,7 +378,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Surface = the window faces of every cpml face (mesh faces whenever a shell exists, so no user box and no snapping),
   owner = the window element, fields from the owner (H from its curl). Mirror faces drop out and unfold by images (one
   per axis), other face types are refused; the background is the owners' one material (the shell extrudes it): a
-  substrate, lossy medium or conductor touching the window faces is refused at build (validate only reminds).
+  conductor touching the window faces is refused at build, a substrate or a medium lossier than SMALL_LOSS unless
+  model_check overrides (real part of the medium covering the most area); validate only reminds.
 - Powers: radiated_power is the surface flux (unfolded x 2 per mirror) and is the directivity's denominator;
   radiated_power_far (pattern integral on the theta / phi grid) is a check of grid and mesh, not a second answer. Gain
   divides by the delivered source power (sources column) or 1 - |S_jj|^2 (port column), realized gain by the
@@ -390,8 +397,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - The operator is Hermitian-like, not complex symmetric: `FEMSystem3D.symmetric` False, general LU (memory estimate
   `symmetric` False too). L_k^T = L_-k, so discrete reciprocity is S(k)^T = S(-k) (as Bloch), never S(k) = S(k)^T:
   a column driving against k is an unresolved backward wave. Ports keep their (U, D) unchanged: the e^{-j k.x0} phase of their face is applied to loads
-  and amplitudes only (`term_support_phase`), so any term whose support sees a varying k.x is refused at the solve:
-  ports must lie across k.
+  and amplitudes only (`term_support_phase`), so any term whose support sees a varying k.x is refused at the solve
+  (model_check overrides: the mean phase, amplitude error ~ spread^2 / 24): ports must lie across k.
 - Coefficients of a driven solve are the envelope; anything reading `solve.solutions` directly gets A, not E: only
   monitors with `envelope_safe` (phase-free outputs: surface-impedance losses) run under it, lumped ports / far
   fields are refused (validate and `solve_harmonic`), the error indicator raises (adaptive refinement refused).
@@ -529,9 +536,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   warns: a cut beam still carries `power`), nothing is
   injected into the CPML. On a lo mirror side they start at the ghost cell: the samples ON the plane (normal E, the
   beam maximum) are its edge row; in power sums every ghost has zero width (`_power_widths`), as `PlaneFlux3D` counts. The profile is evaluated once before the first step at f0 in the medium on the axis crossing
-  (isotropic, lossless; PEC / anisotropy raise), scaled to `power` by the discrete flux of the injected planes (mean
-  of the two E layers x cos(omega dt / 2), x 2 per transverse mirror face), so a Yee beam holds 1 / (cos(k dz / 2)
-  cos(omega dt / 2)) of the continuum |E|^2 per W. Periodic axes are refused (not Bloch); a mirror needs the axis in
+  (PEC raises, anisotropy unless model_check overrides: eps along the polarisation), scaled to `power` by the discrete
+  flux of the injected planes (mean of the two E layers x cos(omega dt / 2), x 2 per transverse mirror face), so a Yee beam holds 1 / (cos(k dz / 2)
+  cos(omega dt / 2)) of the continuum |E|^2 per W. Refused unless model_check overrides: periodic axes (an array of
+  beams, wrapping around along the axis), rays beyond MAX_RAY_ANGLE_DEG and a mirror without the axis in
   its plane and E along its normal (antisymmetric) or in it (symmetric), `mirror_issue` (validate twin in
   `definition_beam3d`, whose truncation estimate runs in vacuum: warning only, the build decides). The paraxial
   Gaussian errs by ~1 / (k w0)^2 (backward leakage is its square): tight foci take the focused (Debye) profile.

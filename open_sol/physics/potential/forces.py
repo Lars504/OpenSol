@@ -5,9 +5,14 @@ electric_currents_ac (complex peak phasors, D = eps0 Re eps(omega) E with the re
 electric_currents_transient (per step, model.definition_force.ForceSeries: D = eps0 eps_inf E + P of the step), and the
 three FeatureTypes. electric_currents carries no permittivity (no eps_dc, no D): no force feature (its validation
 refuses one, definition._force_refusal)."""
+from dataclasses import replace
+
+import numpy as np
+
+from ...core.backend import to_host
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.definition_force import force_feature_type
-from ...model.schema import Issue
+from ...model.definition_force import FORCE_FEATURE, force_feature_type
+from ...model.schema import refusal_issue
 from .solver_ac_fem import PotentialACFEMPhysics
 
 
@@ -46,14 +51,48 @@ def electric_stress_fields(solver) -> tuple:
     return tuple(state[f'D_{axis}'] for axis in axes), tuple(state[f'E_{axis}'] for axis in axes)
 
 
+def _electrolytes(physics_spec) -> list:
+    return [feature for feature in physics_spec.features if feature.enabled and feature.type == 'electrolyte']
+
+
 def _electrolyte_refusal(vctx, physics_spec, feature_spec, values, path) -> list:
-    """Electrostatics: no force beside an enabled electrolyte (the ions' osmotic pressure is not in the stress)."""
-    names = [feature.name for feature in physics_spec.features if feature.enabled and feature.type == 'electrolyte']
+    """Electrostatics: refusal (overridable) of a force in a model with an enabled electrolyte: the ions' osmotic
+    pressure is not in the stress; the build refuses a body touching one (_refuse_touching_electrolyte)."""
+    names = [feature.name for feature in _electrolytes(physics_spec)]
     if not names:
         return []
-    return [Issue('error', path, f"force_calculation beside the electrolyte {', '.join(names)}: the force on a body "
-                                 'in an electrolyte includes the osmotic pressure of the ions, which the Maxwell stress '
-                                 'does not hold')]
+    return [refusal_issue(
+        vctx.spec, path, f"force_calculation in a model with the electrolyte {', '.join(names)}: the force on a body "
+                         'in an electrolyte includes the osmotic pressure of the ions, which the Maxwell stress does '
+                         'not hold',
+        'the Maxwell stress alone, right for a body with no electrolyte cell beside it (one that touches an '
+        'electrolyte stops at the build)')]
+
+
+def _refuse_touching_electrolyte(ctx, feature_spec, surface) -> None:
+    """ValueError when a cell / element the body's stress is read from lies in an enabled electrolyte: the osmotic
+    pressure there is missing (no override: a term of the same size as the Maxwell stress)."""
+    physics_spec = next(physics for physics in ctx.spec.physics
+                        if any(feature is feature_spec for feature in physics.features))
+    for feature in _electrolytes(physics_spec):
+        mask = np.asarray(to_host(ctx.domain_mask(feature.selection)), dtype=bool).reshape(-1)
+        touching = int(np.count_nonzero(mask[surface.read_items]))
+        if touching:
+            raise ValueError(f"{FORCE_FEATURE} '{feature_spec.name}': the body touches the electrolyte "
+                             f"'{feature.name}' at {touching:,} of its {surface.read_items.size:,} surface faces, "
+                             'where the osmotic pressure of the ions is missing from the Maxwell stress; select a '
+                             'body surrounded by a plain dielectric or vacuum')
+
+
+def _with_electrolyte_check(feature_type):
+    """The force FeatureType with _refuse_touching_electrolyte after its build."""
+    build = feature_type.apply
+
+    def apply(ctx, solver, feature_spec, values, selection):
+        total = build(ctx, solver, feature_spec, values, selection)
+        _refuse_touching_electrolyte(ctx, feature_spec, total.surface)
+        return total
+    return replace(feature_type, apply=apply)
 
 
 _DESCRIPTION = (
@@ -66,12 +105,14 @@ _DESCRIPTION = (
     'a rotational sector cut joins all copies (only the axial force and torque remain); moments about the reference '
     'point. Scalars <feature>_force_* / _torque_* (scalar outputs); evaluated on read from the latest solution.')
 
-ELECTROSTATIC_FORCE_FEATURE = force_feature_type(
+ELECTROSTATIC_FORCE_FEATURE = _with_electrolyte_check(force_feature_type(
     None, grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH), stress_fields=electric_stress_fields,
     summary='Computes the electric force and torque on the selected objects, for example the pull between the plates '
             'of a capacitor or the torque on a rotor electrode.',
-    description=_DESCRIPTION.format(extra='Not beside an electrolyte (its osmotic pressure is not in the stress). '),
-    validate=_electrolyte_refusal)
+    description=_DESCRIPTION.format(
+        extra="A model with an electrolyte is refused (its osmotic pressure is not in the stress) unless model_check "
+              "is 'warning'; a body touching the electrolyte always is. "),
+    validate=_electrolyte_refusal))
 
 AC_FORCE_FEATURE = force_feature_type(
     None, grids=(TRIANGLE_MESH, TETRAHEDRON_MESH), stress_fields=electric_stress_fields,

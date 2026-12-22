@@ -7,7 +7,7 @@ continues the line before it (comment lines between are skipped); '=' may carry 
 is ground and global (also inside subcircuits); node names are case-sensitive, element / model / subcircuit /
 parameter names case-insensitive. Values are SPICE numbers (core.circuit_sources.parse_value: suffixes f p n u m k
 meg g t, trailing unit letters ignored) or parameter references (below).
-    R<name> n+ n- value
+    R<name> n+ n- value           R, L and C > 0 (a negative one: refused, or a warning with model_check 'warning')
     L<name> n+ n- value [IC=i0]   initial current (from n+ through L to n-) of a transient run; default 0
     C<name> n+ n- value [IC=v0]   initial voltage v(n+) - v(n-) of a transient run; default 0
     K<name> L<a> L<b> k           mutual inductance M = k sqrt(La Lb), 0 < |k| <= 1 (dots at each inductor's n+); the
@@ -461,10 +461,16 @@ class _Flattener:
                 raise ValueError(f'{where}: {full} takes exactly n+ n- value' + (' [IC=value]' if kind != 'R' else ''))
             value = number(tokens[3])
             if not value > 0.0:
-                raise ValueError(f'{where}: {full} must be > 0, got {value}')
+                if not value < 0.0:
+                    raise ValueError(f'{where}: {full} must be > 0, got {value}')
+                self.model_check.refuse(
+                    f'{where}: {full} must be > 0, got {value}: a negative element is not passive',
+                    'the element is solved with its negative value; it can release energy, so currents and voltages of '
+                    'a transient run may grow without limit and powers and losses are unreliable')
             self.elements.append(Element(full, kind, nodes, value=value, ic=ic))
         elif kind in 'VI':
-            source = parse_source(_substitute(tokens[3:], scope, f'{where} {full}'), f'{where} {full}')
+            source = parse_source(_substitute(tokens[3:], scope, f'{where} {full}'), f'{where} {full}',
+                                  self.model_check)
             self.elements.append(Element(full, kind, nodes, source=source))
         elif kind in 'EG':
             if count != 6:
@@ -489,7 +495,8 @@ class _Flattener:
             if count >= 5 and _SWITCH_WAVEFORM.fullmatch(waveform):
                 name, model = self.model_of(where, full, kind, tokens[3])
                 nodes = pair(1, 'connects')
-                source = parse_source(_substitute(tokens[4:], scope, f'{where} {full}'), f'{where} {full}')
+                source = parse_source(_substitute(tokens[4:], scope, f'{where} {full}'), f'{where} {full}',
+                                      self.model_check)
                 levels = source.pulse[:2] if source.pulse is not None else source.pwm[:2]
                 if source.is_constant or not min(levels) <= SWITCH_ON_LEVEL < max(levels):
                     raise ValueError(f'{where}: {full}: the control waveform (levels {levels[0]:g} / {levels[1]:g}) '
@@ -559,12 +566,16 @@ class _Flattener:
                     raise ValueError(f'{self.lines[element.name.upper()]}: {element.name} names {controller!r}, which '
                                      f'is no other element with a branch current ({", ".join(BRANCH_KINDS)})')
         coupled = set()
+        negative = {element.name.upper() for element in self.elements if element.kind == 'L' and element.value < 0.0}
         for coupling in self.couplings:
             first, second = (inductor.upper() for inductor in coupling.controller)
             where = self.lines[coupling.name.upper()]
             if kinds.get(first) != 'L' or kinds.get(second) != 'L' or first == second:
                 raise ValueError(f'{where}: {coupling.name} must name two different inductors, got '
                                  f'{coupling.controller[0]!r}, {coupling.controller[1]!r}')
+            if first in negative or second in negative:
+                raise ValueError(f'{where}: {coupling.name} couples a negative inductance: M = k sqrt(La Lb) needs '
+                                 'both > 0')
             if frozenset((first, second)) in coupled:
                 raise ValueError(f'{where}: {coupling.name} couples a pair of inductors coupled before')
             coupled.add(frozenset((first, second)))
@@ -581,9 +592,9 @@ class _Flattener:
 def parse_netlist(text, label='netlist', model_check=STRICT) -> Netlist:
     """Flat Netlist of the text (module header grammar); ValueError naming the line on any error (also a K naming no
     inductor, an F / H naming no branch element, a pair coupled twice, an unknown model or one of another device, a
-    pin-count mismatch, a recursive subcircuit, an unknown card). A non-passive set of couplings goes to
-    model_check.refuse (core.model_check: an error unless overridden). Every .subckt is checked, instantiated or
-    not."""
+    pin-count mismatch, a recursive subcircuit, an unknown card). A negative R, L or C, a non-passive set of couplings
+    and a PWM modulation above half its carrier go to model_check.refuse (core.model_check: an error unless
+    overridden). Every .subckt is checked, instantiated or not."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f'{label}: the netlist is empty')
     lines = _logical_lines(text, label)

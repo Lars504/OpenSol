@@ -189,7 +189,7 @@ _MIXING_PARAMS = (
           tip='How little the fields may still change between iterations when the solve stops.'),
     Param('max_iterations', 'int', 50, label='Iteration limit', min=1,
           help='Sweeps (picard) or Newton steps per power; not converged: one cold restart (later powers of a '
-               'sweep), then an error.',
+               'sweep), then an error, or with model_check overridden a warning and the last iterate.',
           tip='Largest number of iterations per pump power.'),
     Param('anderson_depth', 'int', 5, label='Anderson depth', min=0, visible_if=_PICARD_VISIBLE,
           help='picard: history m (0 = relaxed Picard); 2 m complex64 copies of every channel vector.',

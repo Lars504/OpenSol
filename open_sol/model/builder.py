@@ -742,7 +742,8 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
     contexts = {}   # mesh name -> BuildContext (spec order of the used meshes)
     for mesh_name in mesh_names:
         with ledger.track(_mesh_owner('domain', mesh_name, several)), _issue_at(('mesh', mesh_name)):
-            domain = make_domain(spec, parameters, registry, resolved_geometry=shapes, mesh=mesh_name, log=log)
+            domain = make_domain(spec, parameters, registry, resolved_geometry=shapes, mesh=mesh_name, log=log,
+                                 model_check=model_check)
             domain.use_backend(backend)   # still array-free: every later array lands on that backend
         domain.mesh_name = mesh_name
         domain.model_check = model_check   # core.model_check: one per build, reached by its solvers and features

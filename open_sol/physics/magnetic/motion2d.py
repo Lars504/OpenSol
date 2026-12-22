@@ -2,7 +2,8 @@
 magnetic_fields_ac; Eulerian form, the 2D counterpart of motion3d): a moving region's conductor carries the
 out-of-plane current J = sigma (E + (v x B) . e_out) with v an in-plane rigid translation (v_x, v_y) or a rotation
 omega e_z x (r - c) about the z axis through c (planar), or an axial translation v_z (axisymmetric (r, z): a rotation
-about the axis drives no azimuthal current, a radial motion changes the body; both refused). The mesh never moves.
+about the axis drives no azimuthal current: refused; a radial motion changes the body: refused, overridable as a
+snapshot at the drawn radius). The mesh never moves.
 
 Orientation: the out-of-plane unit vector is +z planar and +phi axisymmetric, and e_phi = -(e_r x e_z), so the motional
 EMF of the solver's B (its curl operator) is e = s (v_x B_y - v_y B_x) with s = ORIENTATION[axisymmetric] (+1 planar,
@@ -28,6 +29,7 @@ import numpy as np
 
 from ...core.body_totals import force_suffixes, pad_totals_2d, reached_planes, totals_scalars, unfold_totals
 from ...core.constants import MU0
+from ...core.model_check import model_check_of
 from ...fem.assembly import scatter_local
 from ...fem.magnetostatics import CurlBlock, curl_tangent_blocks
 from .motion3d import (INVARIANCE_ANGLES, INVARIANCE_SHIFTS, PARALLEL_TOLERANCE, RPM, STABILIZATIONS,
@@ -57,6 +59,7 @@ class MovingConductor2D:
     max_peclet: float
     check_invariance: bool = True
     stabilization: str = 'none'
+    radial: bool = False             # axisymmetric with v_r != 0 (bind_region: refused, overridable)
     elements: np.ndarray = None
     peclet: float = math.nan
     touched: frozenset = frozenset()
@@ -103,8 +106,8 @@ class MovingConductor2D:
 def moving_conductor_2d(name, mask, motion, velocity, centre, speed, max_peclet, label, axisymmetric,
                         check_invariance=True, stabilization='none', dynamics='prescribed') -> MovingConductor2D:
     """MovingConductor2D after the argument checks (ValueError): a known motion and stabilization, finite values,
-    max_peclet > 0, dynamics 'prescribed' (an equation of motion is not built in 2D), axisymmetric only an axial
-    translation (velocity_x = v_r = 0)."""
+    max_peclet > 0, dynamics 'prescribed' (an equation of motion is not built in 2D), axisymmetric no rotation (a
+    radial translation: bind_region)."""
     prefix = f"{label}: moving conductor '{name}'"
     if dynamics != 'prescribed':
         raise ValueError(f"{prefix}: dynamics {dynamics!r} is not built in 2D (prescribed speed only; the equation of "
@@ -125,11 +128,18 @@ def moving_conductor_2d(name, mask, motion, velocity, centre, speed, max_peclet,
                          'the r-z plane: the radial currents of a Faraday disc need an electric potential this '
                          "formulation does not solve), and no other rotation is axisymmetric: use geometry 'planar' "
                          'or an axial translation')
-    if axisymmetric and velocity[0] != 0.0:
-        raise ValueError(f'{prefix}: an axisymmetric conductor moving radially (velocity_x = v_r = {velocity[0]:g} '
-                         'm/s) changes its own radius: only an axial translation (velocity_y = v_z) is axisymmetric')
     return MovingConductor2D(name, np.asarray(mask, dtype=bool), motion, velocity, centre, float(speed),
-                             float(max_peclet), bool(check_invariance), stabilization)
+                             float(max_peclet), bool(check_invariance), stabilization,
+                             radial=bool(axisymmetric) and motion == 'translation' and velocity[0] != 0.0)
+
+
+def radial_motion_refusal(velocity_r) -> tuple:
+    """(message, consequence) of the overridable refusal (core.model_check) of an axisymmetric conductor moving
+    radially: validation and bind_region."""
+    return (f'an axisymmetric conductor moving radially (velocity_x = v_r = {velocity_r:g} m/s) changes its own '
+            'radius: only an axial translation (velocity_y = v_z) is axisymmetric (check_invariance refuses it too)',
+            'the motional currents are those of a snapshot at the drawn radius: the ring neither moves nor changes '
+            'size, so only the moment it passes that radius is described')
 
 
 def element_peclet(mesh, elements, region, permeability, sigma) -> np.ndarray:
@@ -330,6 +340,9 @@ def bind_region(region, domain, solved, sigma, permeability, tensor, claims, mir
     and, with check_invariance, is invariant under its motion (refuse_variant_region; tensor (n_elements, 2) the
     mu_dc axes of the elements whose isotropy a rotation needs, NaN elsewhere)."""
     prefix = f"{label}: moving conductor '{region.name}'"
+    if region.radial:
+        message, consequence = radial_motion_refusal(region.velocity[0])
+        model_check_of(domain).refuse(f'{prefix}: {message}', consequence, key=f'{prefix}: radial motion')
     mask = np.asarray(region.mask, dtype=bool)
     if (mask & ~solved).any():
         raise ValueError(f'{prefix} reaches elements outside the solve (a moving band annulus, an impedance-boundary '

@@ -255,8 +255,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   stress items are all rotor elements is turned to the lab; all outside (stator, or the 2D band annulus, whose fields
   are the lab's) as is; mixed refused. The whole 2D rotor (its faces all on the band circle) reads the annulus: the
   full-circle integral is frame-free. Not in the 2D periodic steady-state study (validation; no steps).
-- Beside a periodic cut only the torque about the rotation axis (and the axial force) survive the sector join; a
-  translation cut is refused.
+- Beside a periodic cut only the torque about the rotation axis (and the axial force) survive the sector join. A
+  body reaching a translation cut is refused; one reaching both cuts of it with equal areas is overridable
+  (core.model_check): the force of one period without the cut faces, torque NaN.
 - Self-tests `selftests_body_force.py` (eight tuples: definition_magnetostatics, definition_ac, definition3d,
   definition_ac3d, definition_transient, definition_transient3d, definition_h, definition_h3d): the iron
   plate across a uniform gap on triangles, magnetostatics (`magnet_force_gap`) and magnetic_fields_ac without a
@@ -571,8 +572,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   round-off on triangles (one quadrature for mass, rows and integrals; self-test magnet_ac_fem_displacement_slab).
 - eps_dc arrays (`PERMITTIVITY_ARRAYS` xx / yy, 3D + zz) are optional (`OPTIONAL_MAGNETIC_AC_SCHEMA`,
   `OPTIONAL_PERMITTIVITY_3D_SCHEMA`): allocated only when a material sets eps_dc, unset reads 1. The property name is
-  shared with electrostatics, so its Param must match that one field by field (optional, min 1); magnetic never
-  imports physics.potential. The transient schemas carry them too (`OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA`, 3D merged).
+  shared with electrostatics, so every physics declares it through `model/definition_helpers.static_permittivity_param`
+  (optional, > 0, below 1 needs the model_check override); magnetic never imports physics.potential. The transient schemas carry them too (`OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA`, 3D merged).
 - Time domain (magnetic_fields_transient, _transient_3d; `TRANSIENT_DISPLACEMENT_PARAM` shared): sigma dA/dt + eps
   d2A/dt2 stepped as A' = R, eps R' + sigma R + K A = J with the field's own scheme on BOTH A and R, R eliminated:
   step matrix K + s M_sigma + s^2 M_eps (s = c0 / dt, symmetric: the keyed operator caches still hold), right side +
@@ -786,7 +787,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   axisymmetric (A_phi); coupling C_ij = -int sigma phi_i e(phi_j), nonsymmetric, so both solvers switch their
   RecycledFactor to `symmetric=False` (LU) while a region that is not still is bound (the factor is dropped on a
   change). Planar: translation (velocity_x/y) or rotation (centre, speed rpm, positive counter-clockwise);
-  axisymmetric: translation along z only (rotation about the axis gives v x B with no phi part; v_r refused).
+  axisymmetric: translation along z only (rotation about the axis gives v x B with no phi part: refused; v_r:
+  `bind_region` / validation refuse it, overridable as a snapshot at the drawn radius).
   dynamics 'dynamic' refused (3D only). Refused beside a moving band, periodic conditions or the
   periodic_steady_state study (transient).
 - `motion2d` holds the whole model; the solvers only call `bind_region` (solved / claims / sigma > 0 / Peclet refusal
@@ -985,10 +987,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   where the applied field passes 0 the loads and internal force vanish while B stays remanent, so a purely relative
   test cannot pass. The Armijo slack adds ENERGY_ROUNDING x |B|^2 / mu0 x magnet volume for the same reason. A new law
   with a remanence joins both. Refused: ja_ms beside J_s or a bh_curve, JA parameters changed after the first step
-  (materials_changed), a changed JA element set during a run. The gauge takes the initial JA permeability 1 +
-  chi_an(0) / (1 - alpha chi_an(0)). Setting `hysteresis_model`: 'component' (default, independent along x, y, z,
-  diagonal tangent) or 'vector' (`vector_hysteresis.VectorJilesAtherton`, the vector inverse model of Leite et al. 2004
-  with the Bergqvist pinning term: dM/dB = (I + mu0 (1 - alpha) X)^-1 X per sub-increment, rotational loss). The
+  (materials_changed), a changed JA element set during a run; ja_alpha ja_ms / 3 >= ja_a (a folded anhysteretic
+  curve) is refused through the `check` of the JA models, overridable. The gauge takes the initial JA permeability 1 +
+  chi_an(0) / (1 - alpha chi_an(0)), on a folded curve 1 + chi_an(0). Setting
+  `hysteresis_model`: 'component' (default, independent along x, y, z, diagonal tangent) or 'vector'
+  (`vector_hysteresis.VectorJilesAtherton`, the vector inverse model of Leite et al. 2004 with the Bergqvist
+  pinning term: dM/dB = (I + mu0 (1 - alpha) X)^-1 X per sub-increment, rotational loss). The
   vector tangent is the symmetrised Jacobian of the integrated path map: along the path direction the last
   sub-increment's I / mu0 - dM/dB (exact), across it central differences of the path (c - 1 extra pairs of
   integrations; turning B turns the whole path, so the last slope there is ~1 / c too stiff and Newton crawls). The
@@ -1088,7 +1092,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   with N equal segments: `fem.prism_layers.polar_prism_mesh`, in a model `MeshSpec.polar_segments`; checked at the
   build) and the rotor is step-locked
   (theta / pitch an integer at every step end: speed x time_step a multiple of 60 / N rpm s, initial_angle a multiple of
-  the pitch, the study's steps whole time_steps; else ValueError at add / the step). Gotchas:
+  the pitch, the study's steps whole time_steps; else an overridable refusal at add / the step: `locked` then takes
+  the nearest position, theta stays the true angle, never derive one from the other). Gotchas:
   - The first build splits the dofs once (every surface edge gets a rotor-side copy, numbered after the edges); the
     base periodic classes are rebuilt on the split map and each position's ties come from
     `PeriodicConstraints.attached` (copy -> the stator edge under its turned image, orientation sign, the sector's
@@ -1178,6 +1183,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   condensed over sigma_zz = sigma_yz = sigma_xz = 0, which equals the solid's own zz-only condensation only for
   stiffnesses without c_I4 / c_I5 (the reason for the isotropic rule). A 3D cubic crystal's stiffness comes from the
   solid material in MODEL axes (the coupling's Euler angles rotate only the magnetostriction).
+- Overridable refusals (core.model_check): a stiffness that is not uniform under one coupling (the mean), a cubic law in
+  an axisymmetric model (axes along r, z, phi), a magnetically unstable element while the diagonal of dH/dB is > 0, the
+  linear Villari denominator in (0, VILLARI_MIN_DENOMINATOR). A negative diagonal or a denominator <= 0 always raises.
 
 ## magnetostrictive_vibration (MagnetostrictiveVibrationPhysics, `solver_vibration.py` + `vibration_system.py`)
 - One self-contained monolithic (u, A) system on the window triangles (unknowns: u interleaved 2 n, then A n on one
@@ -1186,7 +1194,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   operator. Non-magnetostrictive element groups (every lambda 0) get `LinearMagnetoelasticLaw` (linear = True: no
   second-order source); a new law must keep `stress_and_field`, `tangents`, `second_order`, `energy`.
 - Law frame: planar plane strain eps = (exx, eyy, 0, 0, 0, gxy), B = (Bx, By, 0); axisymmetric (r, z, phi) -> (x, y,
-  z), eps = (err, ezz, ett, 0, 0, grz). Cubic lambda_100 / lambda_111 are crystal = model axes, planar only.
+  z), eps = (err, ezz, ett, 0, 0, grz). Cubic lambda_100 / lambda_111 are crystal = model axes;
+  axisymmetric refused, overridable (`reduce_2d` picks the rows: axes along r, z, phi).
 - Sign of the magnetic face terms: the residual holds + s int N (n x H)_z dS with s = +1 planar, -1 axisymmetric
   ((r, z, phi) is left-handed); an applied magnetic_field enters as the load -s int N (n x H_app)_z dS. Changing one
   without the other flips every applied-field drive.
@@ -1261,9 +1270,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   bookkeeping's input adds f applied . dA - dg . K_layer (A - g)_{n+1} (the K_layer g part of the load is booked by
   the layer's right-point work). Anything new reading the layer's A must take `_layer_values`.
 - The layer is source-free air (mu_dc = 1, no remanence / curve / coil / current / sigma / core_loss / held
-  region): every solver refuses anything else at build, never silently; mu_dc up to `materials.NEAR_VACUUM` off 1 only
+  region): every solver refuses anything else at build, never silently (2D transient: sigma_dc and eps_dc there are
+  overridable and ignored); mu_dc up to `materials.NEAR_VACUUM` off 1 only
   warns (`materials.check_vacuum_layer`, the same rule as `check_vacuum_winding` of a litz winding, which is computed as
-  vacuum). Elements beyond a radial layer's outer
+  vacuum), further off the refusal is overridable (core.model_check: an unbounded exterior of that mu_dc), except
+  beside an applied field, whose loads take the exterior as vacuum. A sigma in the layer: overridable in 2D AC, which
+  computes it (`_check_layer_conductors`: eddy mass and loss on the mapped quadrature), and in the 2D A transient and
+  the 2D / 3D H types, which ignore it (air); refused in AC 3D and the 3D A transient (their eddy mass and losses are
+  unmapped). Elements beyond a radial layer's outer
   surface (window corners) are held at 0 (`InfiniteElementMap.outside`).
 - External field: unknown = total potential in the inner region (connected component of non-layer elements nearest
   the centre), reduced (total - applied, relative to the layer centre) in the layer. Loads = the inner-region
@@ -1466,6 +1480,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Homogenization (`homogenization.py`, its header holds the formulas): litz = stranded coil `winding` 'litz' (2D AC
   tensor and triangles): complex nu on the winding (proximity) and a COMPLEX stranded resistance (skin + local strand
   field) through `_stranded_resistance` (also the circuit port's series term on triangles); fill from turns x strands.
+  Overridable (`check=model_check_of(domain)` of litz_winding / litz_conductivity): a fill between hexagonal packing
+  and 1, a sigma that is not uniform (the mean of the cells enters the strand model, R_dc keeps the local values).
   laminated_core (2D AC both grids, AC 3D): complex per-axis nu from the cells' isotropic mu_dc / sigma_dc and
   sigma_eddy = 0 there (no net sheet current: the sheets' eddy loss is magnetic_loss / q_magnetic, not eddy_loss). Both
   are rebuilt with the host system (frequency, sigma, mu changes); 2D: applied after the effective_curve nu (the stack
@@ -1508,9 +1524,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   depend on s only or join the key). The offset load joins the step load in `_attempt` (both linear and Newton rhs).
   Region elements must not touch the external-field lift rows (`_lift_stiffness` / the lift coupling know only the
   linear curl data) nor the sliding surface (its air check); litz refuses any periodic condition (build and 3D
-  validation), a lamination a sector rotation about another axis than its normal. Skin ladder: `_voltage_system`
-  impedance R gain, `_voltage_drive` + R u, `circuit_ports` series / offset, `_finish_step` voltage and accept.
-  `adopted_skin_ladder` is shared with 2D.
+  validation), a lamination a sector rotation about another axis than its normal (both overridable). Skin
+  ladder: `_voltage_system` impedance R gain, `_voltage_drive` + R u, `circuit_ports` series / offset, `_finish_step`
+  voltage and accept. `adopted_skin_ladder` is shared with 2D.
 - Homogenization in the periodic steady state (`periodic_fem._bind_dispersive`): NOT the Foster series / ladder but
   the exact homogenization.py laws per order (`transient_homogenization.exact_reluctivity`, `DispersiveRegion.exact`
   set by `_bind_dispersive` of the solver; dc = `region.dc`). The AFT force already holds the dc law D_0 A_k (the
@@ -1533,9 +1549,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   beside saturation_polarization / bh_curve / ja_ms (validation and the solvers refuse). Tensor magnetostatics refuses
   it in validation (also a library value, naming its opt-out: `library_magnet_note`). magnetostatics_3d, the AC and H
   types and magnetostrictive_vibration do not list the Params; they declare `PhysicsType.ignored_material_properties`
-  (`IGNORED_MAGNET_LAW_LINEAR_RECOIL` / `_NO_REMANENCE`: what the magnet does there), so model validation refuses a
-  user-set magnet_coercivity (a warning when another physics of the model reads it) and warns for a library magnet's (ndfeb_n42, smco_2_17) with the opt-out
-  magnet_coercivity 0. A new magnetic type without the law declares one of them (no per-type check of its own).
+  (`IGNORED_MAGNET_LAW_LINEAR_RECOIL` / `_NO_REMANENCE`: what the magnet does there), so model validation warns about a
+  set magnet_coercivity, a user's or a library magnet's (ndfeb_n42, smco_2_17), saying what the type computes instead;
+  the opt-out is magnet_coercivity 0. A new magnetic type without the law declares one of them (no per-type check of
+  its own).
 - Law (MagnetLaw): along the axis J = J_a min(tanh((H + H_k) / H_w), m) + L(H), across it B = mu0 mu_rec H; B-indexed
   (H(B) by a bracketed Newton per point, RuntimeError if it fails), w(B) = H B - int_0^H B dH exact for the frozen
   caps, so energy Armijo (magnetostatics, 3D) and the residual search (2D transient) both hold. evaluate never changes
@@ -1586,7 +1603,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_curl_outer`: every element pass that multiplies by `_weight` is mapped for free (the air resistivity too), and the
   layer joins the constant tangent part (kept-factor reuse unchanged). Beyond-layer elements get weight / mass 0 and
   their dofs plus the layer's outer-surface dofs are held at 0 (`_far_field_dofs`; a natural face there raises).
-  Air only in the layer (mu 1, sigma 0; no conductor / superconductor / curve / probe in it or beyond); element
+  Air only in the layer (mu 1, sigma 0; no conductor / superconductor / curve / probe in it or beyond; mu, sigma and
+  curves are overridable refusals, computed as air: `_build` zeroes sigma there, `_bind_saturable` drops them); element
   fields read 0 there (`_hidden_positions`). External field: total h inside, reduced r = h - f g in the layer, g =
   H0 . edge on the interface dofs (`_lift_unit`); `_current(values, offset)` subtracts f J(g) on the layer, the
   residual adds rate (L - M_L g) (`_lift_load`, L the interface load int E0 W . t of E0 = mu0 (H0y (x - xc) - H0x
@@ -1614,15 +1632,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`prescribed`), `_current` reports x joined; an odd plane raises; the held profile adds the images (`_image_maps`,
   sign = the product of the plane signs), refused for a driven conductor between two planes on one axis.
 - Every non-superconducting element with sigma_dc_xx = 0 gets `air_resistivity` (iron included); sigma_dc_xx is read
-  as the out-of-plane conductivity. A superconductor over sigma_dc > 0 material raises (stabiliser = own domain).
+  as the out-of-plane conductivity. A superconductor over sigma_dc > 0 material raises (stabiliser = own domain; the
+  A formulation overridable: sigma E adds to J(E)).
 - Transport currents: one Lagrange multiplier per `conductor` feature on C_c (the curl signs summed over its elements:
   only its boundary edges stay, +-1), solved by the Schur complement on the SPD tangent (held rows = identity x the
   mean free diagonal), K^-1 C cached per operator revision. A conductor may not touch the window edge (but the axis and even
   mirror planes), or share an edge with another conductor (raises at the build), elements that do not conduct only warn
   (none conducting: a raise). With a nonzero current every outer face must
   stay at the default: the held profile adds I_c d_theta / 2 pi per edge about the conductor centroid, so the window
-  edge circles sum I_c exactly (a face feature on a face that is no mirror plane is a validation error, the build
-  raises too; the circle check runs only when every outer edge is held). Superconducting
+  edge circles sum I_c exactly (a face feature on a face that is no mirror plane is refused by validation and build,
+  magnetic_insulation overridable; the circle check runs only when every outer edge is held). Superconducting
   or conducting regions outside any conductor feature carry no constrained net current: their return path is the air.
 - Conductor voltage (`_voltage`, the circuit port voltage): depth (-lambda_c + p_c . R_held), the multiplier plus the
   held profile's reaction (terminal voltage with the window edge as return path); at DC / with no held motion it is
@@ -1711,11 +1730,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - One FixedPatternCsr over the window element dofs (group 0: mass and linear curl data summed in ASSEMBLY_CHUNK
   stacks once per build, the constant part once per c0 / dt) plus the superconductors' dofs (group 1: their tangent
   blocks per Newton iteration); the free-free `reduced` block goes to RecycledFactor(real=True). Superconducting
-  elements carry rho 0 in the linear data (their whole E lives in group 1). Mixed-axis sigma (some axes 0) raises.
+  elements carry rho 0 in the linear data (their whole E lives in group 1). Mixed-axis sigma (some axes 0) is an
+  overridable refusal: the axes without sigma take air_resistivity, and any conducting axis makes the element conduct
+  for the conductor and cut checks.
 - Boundary: every outer face is applied (held n x H = B0 f / mu0 + the conductors' line fields, 0 without either),
   perfect magnetic conductor / symmetry / even mirror plane (held 0, wins on shared edges) or magnetic insulation / odd
   mirror plane (natural; an edge also on a held face is held). Every fully held face off the conductor patches must
-  close under each profile separately (CLOSURE_TOLERANCE): a PMC face needs the applied field normal to it.
+  close under each profile separately (CLOSURE_TOLERANCE): a PMC face needs the applied field normal to it (overridable
+  for the applied field: a net current through those faces; never for a conductor's profile).
 - Transport currents need no multiplier, unlike 2D: a conductor crosses the window, so every boundary loop around it
   is made of held edges and the held line-field profile (circling each patch rim exactly -+1, checked) fixes the net
   current; a 2D-style constraint row on its cross-section would have no free edge (a singular Schur complement), and
@@ -1723,7 +1745,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the air. Do not add one unless the rims become free (e.g. an all-insulation enclosure: the PEC-box return path).
   The patch interiors are free (natural); a new face rule must keep them out of `_held` and out of the closure check
   (`_patch_face`). Elements that do not conduct only warn while a face-connected conducting path joins the patches
-  (`_joins_patches`). The voltage is the profile's reaction p_c . R_held (input_energy already holds V I: never add a
+  (`_joins_patches`; without one an overridable refusal). Beside a set outer face off the mirror planes: PMC a
+  ValueError, insulation overridable (`h_formulation.INSULATED_RETURN`, also 2D). The voltage is the profile's
+  reaction p_c . R_held (input_energy already holds V I: never add a
   separate transport term). The profile and all checks are per unit drawn current (prescribed = amplitude / joined).
 - External circuit (drive 'circuit', the 2D type's bullet "External circuit" mirrored; `_advance`, `_attempt` /
   `_newton`, `_coupled_step`, `_discard`, `_accept` returning the flipped switches follow h_formulation: keep them in
@@ -1763,7 +1787,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   exempt). `_current(values, offset)`, rate (L - M_L g) in the history term, `_history` (t, h, lift factor), the saved
   `lift_factor` and the energy terms (`_HStep3.lift / .layer`, `_lift_stored`) are the 2D ones. Element fields and
   `_element_current` (the moment) read 0 on `_hidden`. Refused (build, both orders where it applies): anything but air
-  in or beyond the layer (mu 1, sigma 0, no superconductor / saturable / bh_curve), any conductor feature (3D
+  in or beyond the layer (mu 1, sigma 0, no superconductor / saturable / bh_curve; mu, sigma and saturation overridable:
+  computed as air), any conductor feature (3D
   conductors cross the window the layer closes), probes in or beyond it, periodic conditions. DC limit = the P1
   reduced scalar potential of magnetostatics_3d with the same layer (the self-test's reference).
 
@@ -1789,8 +1814,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   time-dependent run already sees the heat's start temperature, whatever the cadence.
 - Targets: the six A / scalar-potential types (`MAGNETIC_TYPE_NAMES` of the coupling). The H-formulation types and
   magnetostrictive_vibration have no law: their `ignored_material_properties` carry `definition_curie.IGNORED_CURIE`
-  (a user-set curie_temperature > 0 is a validation error unless another present type reads it; curie_temperature 0
-  is the opt-out, also of a library entry's value). A new magnetic type either reads the Curie arrays or lists it.
+  (a curie_temperature > 0, a user's or a library entry's, is a validation warning; curie_temperature 0 is the
+  opt-out). A new magnetic type either reads the Curie arrays or lists it.
 - Self-tests (`selftests_curie.py`, uniform T from a heat physics with one held face, the cheapest feed): magnetostatics
   core and transient magnet on triangles, magnetic_fields_ac induction slab on P2 triangles (boundary-layer rows on
   the slab face resolve the 76 um skin below T_c, the 200 um slice elements the 1.6 mm one above; R_s / X_s against

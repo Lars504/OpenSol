@@ -23,6 +23,7 @@ from ..core.grid3d import courant_time_step_3d
 from ..core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, grid_transfer_estimate,
                                     solver_item_of)
 from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_uniform_spacing, segment_widths
+from ..core.model_check import STRICT
 from ..materials import effective_material_data
 from ..physics.em.dispersion import complex_permittivity
 from ..viz.display_reduce import reduction_temporaries
@@ -806,11 +807,12 @@ def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None
     return built
 
 
-def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh=None, log=None):
+def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh=None, log=None, model_check=STRICT):
     """Domain (GPU MaterialGrid) of one mesh (its name; None = default_mesh_name); resolved_geometry defaults to a
     strict resolve_geometry. A 'triangles' mesh gives a fem.domain.TriangleDomain (model.triangle_meshing), a
     'tetrahedra' mesh a fem.domain3d.TetrahedronDomain (model.tetrahedral_meshing), through element_mesh (a reuse
-    is logged as info to log(level, text))."""
+    is logged as info to log(level, text)); its nearly folded curved elements go to model_check here, not in the
+    mesher: a kept mesh was made under another setting or for a preview."""
     registry = registry if registry is not None else get_registry()
     mesh_spec = spec.mesh_by_name(default_mesh_name(spec) if mesh is None else mesh)
     shapes = resolve_geometry(spec, parameters) if resolved_geometry is None else resolved_geometry
@@ -823,7 +825,9 @@ def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh
         if kind == TRIANGLE_MESH:
             from ..fem.domain import TriangleDomain
             return TriangleDomain(element_grid)
+        from ..fem.curved3d import refuse_thin_elements
         from ..fem.domain3d import TetrahedronDomain
+        refuse_thin_elements(element_grid, model_check, f"mesh '{mesh_spec.name}': ")
         return TetrahedronDomain(element_grid)
     plan = _plan(spec, parameters, registry, shapes, mesh_spec)
     if plan.mapped_widths is not None and plan.size_z is not None:   # a cylindrical (r, phi, z) sector, no padding

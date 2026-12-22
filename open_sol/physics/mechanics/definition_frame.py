@@ -17,8 +17,8 @@ from .definition_beam import _RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, _time_func
 from .definition_buckling import buckling_table_feature
 from .definition_common import background_context, plain_value, solid_study
 from .frame import (DISPLACEMENT_NAMES, DISPLACEMENT_UNITS, FIELD_INFOS, FORCE_NAMES, FORCE_UNITS, MEMBER_KINDS,
-                    PROBE_COMPONENTS, RELEASES, ROLLER_NORMALS, SECTION_FORCE_NAMES, SECTION_FORCE_UNITS, THEORIES,
-                    FrameMarker, FramePhysics, frame_section)
+                    NEGATIVE_SPRING_CONSEQUENCE, PROBE_COMPONENTS, RELEASES, ROLLER_NORMALS, SECTION_FORCE_NAMES,
+                    SECTION_FORCE_UNITS, THEORIES, FrameMarker, FramePhysics, frame_section)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 
 FRAME_TYPE_NAME = 'frame'
@@ -244,7 +244,8 @@ _LOAD_PARAMS = (
 )
 _SPRING_NAMES = ('k_x', 'k_y', 'k_z', 'k_rotation_x', 'k_rotation_y', 'k_rotation_z')
 _SPRING_PARAMS = tuple(
-    Param(name, 'float', 0.0, label=label, unit=unit, min=0.0, help=f'{text} (0 = none); 2D models: {zero}.',
+    Param(name, 'float', 0.0, label=label, unit=unit, soft_min=0.0, soft_consequence=NEGATIVE_SPRING_CONSEQUENCE,
+          help=f'{text} (0 = none); 2D models: {zero}.',
           tip=f'{text}.')
     for name, label, unit, text, zero in (
         ('k_x', 'Spring x', 'N/m', 'Translational spring to ground along x', 'any'),

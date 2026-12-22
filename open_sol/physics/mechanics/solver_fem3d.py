@@ -27,6 +27,7 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, EPS0, FACES_3D, TETRAHEDRON_MESH
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, ResultNotSolved, quasi_static_step
 from ...fem.assembly import pattern_sum
@@ -62,6 +63,7 @@ from .nonlinear_start import NonlinearStart
 from .piezo import ELECTRODE_CONNECTIONS, RESISTIVE_LOAD, Electrode, PiezoSystem
 from .piezo_fem3d import (block_layout, check_permittivity_3d, coupled_mass_3d, coupled_operator_3d,
                           permittivity_tensor_3d, piezo_tensor_3d, potential_active)
+from .plate_shell_dynamics import validated_check
 from .pml3d import DEFAULT_PML_REFLECTION, elastic_pml_shell_3d, ring_wave_speed
 from .renderer3d import SolidRenderer3D
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
@@ -1315,7 +1317,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             stiffness=self._stiffness, loss_factor=self._loss_factors(),
             density=self._solid_density('a waveguide port'),
             frequency_dependent=None if frequency is None or not frequency.any() else frequency,
-            free=system.free, pml=system.pml, key=(system.full, self._solid))
+            free=system.free, pml=system.pml, key=(system.full, self._solid),
+            model_check=model_check_of(self.domain))
 
     def _solve_boundary_terms(self, omega) -> None:
         """Every boundary term prepared at omega [rad/s], their excitation loads solved as one block on the factor of
@@ -1347,7 +1350,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         # booked (definition_ports3d): the (3 n, m) complex load block and its (3 n, m) solutions, per frequency
         solutions = (self._harmonic.solve_block(omega, np.stack(loads, axis=1)) if loads
                      else np.zeros((n_vector, 0), dtype=np.complex128))
-        record = scattering_record(terms, omega, solutions, owners)
+        record = scattering_record(terms, omega, solutions, owners, model_check=model_check_of(self.domain))
         self.scattering_records.append(record)
         self.runtime_warnings.extend(record.warnings)   # each text names its frequency
 
@@ -1631,7 +1634,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                   for name in STIFFNESS_TENSOR_ARRAYS_3D if name in names}
         self._refuse_mixed_routes(tensor, moduli, ISOTROPIC_PATTERN_3D)
         stiffness = element_stiffness_3d(lame_lambda, mu, tensor)
-        check_positive_definite_3d(stiffness, self._label)
+        check_positive_definite_3d(stiffness, self._label, model_check_of(self.domain))
         self._drop_host_inputs()   # beta and the solid-masked inputs follow the new stiffness
         self._stiffness = stiffness.matrix
         self._moduli = moduli
@@ -1639,7 +1642,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             self._solid = stiffness.solid
             self._frequency_elements = None
         else:
-            self._solid = member_mask(moduli, window, self.formulation, self._label, stiffness.solid)
+            self._solid = member_mask(moduli, window, self.formulation, self._label, stiffness.solid,
+                                      validated_check(self.domain))
             self._frequency_elements = self._solid & moduli.frequency_dependent
         self._point_cache = {}                    # its point values are per solid element
         self._harmonic_operators = self._prestress = None

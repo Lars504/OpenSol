@@ -43,15 +43,17 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo
-from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .plate import mitc3_blocks
-from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, check_rigid_motions, energy_monitor, host_solve,
-                                   host_superlu, record_energy_monitors, restrict, time_callable)
+from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, check_rigid_motions, check_structure_poisson,
+                                   energy_monitor, host_solve, host_superlu, record_energy_monitors, restrict,
+                                   time_callable)
 from .plate_shell_dynamics import energies as state_energies
 
 COMPONENTS = 6            # u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z per node
@@ -197,6 +199,8 @@ def _unit(vectors, label, what):
 class ShellPhysics(PhysicsSolver):
     """Flat-facet MITC3 + CST shell on the window elements with youngs_modulus > 0 (module header)."""
 
+    long_step = ONE_LONG_STEP
+
     def __init__(self, domain, surface='flat', radius=1.0, thickness=1e-3, shear_correction=5.0 / 6.0,
                  drilling_factor=1e-3, target_frequency=0.0, height=None, closed_seam=False, stepping=False,
                  time_integration='newmark', time_step=1e-4, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0):
@@ -228,7 +232,8 @@ class ShellPhysics(PhysicsSolver):
         self.dynamic = self.stepping and time_integration != 'quasi_static'
         self.time_step = float(time_step)
         # validates the scheme constants now; bound to K and M at every assembly
-        self.dynamics = (LinearDynamics('shell', time_integration, rho_infinity, rayleigh_alpha, rayleigh_beta)
+        self.dynamics = (LinearDynamics('shell', time_integration, rho_infinity, rayleigh_alpha, rayleigh_beta,
+                                         domain)
                          if self.dynamic else None)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
         self.prepare(domain)   # features add supports / loads right after create, before finalize
@@ -286,8 +291,8 @@ class ShellPhysics(PhysicsSolver):
 
     def _seam(self, mesh, points):
         """(node map (n_points,) to the dof-owning node, x_hi seam nodes) of the closed seam (module header); the
-        identity and no nodes without it. Refuses a one-turn span without closed_seam and a closed seam whose x span
-        is not 2 pi R."""
+        identity and no nodes without it. Refuses a one-turn span without closed_seam (override: a slit
+        tube) and a closed seam whose x span is not 2 pi R."""
         identity = np.arange(self.n_points, dtype=np.int64)
         if self.surface not in CLOSABLE_SURFACES:
             return identity, np.zeros(0, dtype=np.int64)
@@ -295,9 +300,11 @@ class ShellPhysics(PhysicsSolver):
         span = float(points[:, 0].max() - points[:, 0].min())
         if not self.closed_seam:
             if span >= turn * (1.0 - _SEAM_TOLERANCE):
-                raise ValueError(f'{self._label()}: the mesh spans {span:.6g} m along x, a full turn of the '
-                                 f'{self.surface} (2 pi R = {turn:.6g} m): set closed_seam to tie x_lo to x_hi, or '
-                                 'model a sector with symmetry')
+                model_check_of(self.domain).refuse(
+                    f'{self._label()}: the mesh spans {span:.6g} m along x, a full turn of the {self.surface} (2 pi '
+                    f'R = {turn:.6g} m): set closed_seam to tie x_lo to x_hi, or model a sector with symmetry',
+                    'x_lo and x_hi stay separate free edges, so a tube slit along that line is computed (far softer in '
+                    'torsion and bending than the closed one)', key=(self.name, 'slit'))
             return identity, np.zeros(0, dtype=np.int64)
         if abs(span / turn - 1.0) > _SEAM_TOLERANCE:
             raise ValueError(f'{self._label()}: closed_seam needs the mesh x span to be one turn 2 pi R = {turn:.6g} '
@@ -551,8 +558,7 @@ class ShellPhysics(PhysicsSolver):
         shell = self._window & (youngs > 0.0)
         if not shell.any():
             raise ValueError(f'{self._label()}: no window element has youngs_modulus > 0')
-        if np.any((poisson[shell] <= -1.0) | (poisson[shell] >= 0.5)):
-            raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every shell element')
+        check_structure_poisson(self.domain, self._label(), poisson[shell], 'every shell element')
         self.elements = np.flatnonzero(shell)
         mesh = self.domain.mesh
         corners = mesh.triangles[self.elements][:, :3].astype(np.int64)
@@ -700,7 +706,7 @@ class ShellPhysics(PhysicsSolver):
             self._check_rigid_motions()
             self._static_factor = host_superlu(restrict(self.stiffness, free), self._label(),
                                                'shell system (hold the translations on a line and the rotation about '
-                                               'it, or three points not in a line)')
+                                               'it, or three points not in a line)', model_check_of(self.domain))
             self.n_static_factorizations += 1
         solution = np.zeros(self.n_dofs)
         solution[free] = host_solve(self._static_factor, loads[free], self._label())
@@ -830,7 +836,8 @@ class ShellPhysics(PhysicsSolver):
         pencil = _scaled(-geometric[free][:, free].tocsr(), scale)
         if not np.any(pencil.data):
             raise ValueError(f'{self._label()}: no membrane force in the static state: apply an in-plane load')
-        factor = host_superlu(stiffness, self._label(), 'shell stiffness (the supports leave a rigid motion)')
+        factor = host_superlu(stiffness, self._label(), 'shell stiffness (the supports leave a rigid motion)',
+                              model_check_of(self.domain))
         shape = stiffness.shape
         inverse = scipy.sparse.linalg.LinearOperator(shape, matvec=factor.solve, dtype=np.float64)
         mu, vectors = scipy.sparse.linalg.eigsh(pencil, k=wanted, M=stiffness, Minv=inverse, which='LA')

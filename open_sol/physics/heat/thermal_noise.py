@@ -21,6 +21,7 @@ import numpy as np
 
 from ...core.backend import array_module_of, to_host
 from ...core.constants import C0, EPS0, FACES, K_B
+from ...core.model_check import model_check_of
 from ...solvers.host_direct import is_host_direct_factor
 from ...solvers.line_block import LineBlockLayout, LineBlockSolver
 from ...solvers.sparse_direct import SparseDirectSolver
@@ -403,6 +404,12 @@ def illumination_fields(heat, illumination_physics):
             'ez': zeros}
 
 
+WAVELENGTH_CONSEQUENCE = (
+    "the overlap of the two fields is taken at the mode's frequency: right for a small wavelength difference (the "
+    'fields hardly change over it), meaningless for light of another colour, which cannot scatter elastically into '
+    'that mode')
+
+
 def mode_pair_weighting(heat, mode_physics, incident, collected, illumination_physics=None, index_increment=None):
     """(flat window weighting w complex128, q0 [1/m], mirror factor, vacuum wavelength [m]) of the scattered amplitude
     into the collected 1 W mode: w = omega eps0 / 4 sum_i 2 n_i dndT_i E_inc,i E_partner,i, the partner travelling
@@ -437,14 +444,19 @@ def mode_pair_weighting(heat, mode_physics, incident, collected, illumination_ph
         incident_axial = incident_sign * complex(modes[incident[0] - 1].beta).real
     else:
         if illumination_physics.boundary_config.differences(boundary_config):
-            raise ValueError(f"illumination physics '{illumination_physics.name}' and '{mode_physics.name}' need the "
-                             'same boundary conditions')
+            model_check_of(heat.domain).refuse(
+                f"illumination physics '{illumination_physics.name}' and '{mode_physics.name}' need the same boundary "
+                'conditions',
+                "both fields are taken as solved, the mirror factor and the wall cells from the mode physics' faces: "
+                'right where the differing faces are far from the light, wrong by a factor of 2 per mirror plane that '
+                'only one of them has')
         incident_fields = illumination_fields(heat, illumination_physics)   # raises before a solve
         illumination_omega = float(illumination_physics.solved_omega)
         if abs(illumination_omega - omega) > 1e-9 * omega:
-            raise ValueError(f"illumination physics '{illumination_physics.name}' solved at "
-                             f'{2.0 * math.pi * C0 / illumination_omega:.6g} m, the modes of \'{mode_physics.name}\' '
-                             f'at {2.0 * math.pi * C0 / omega:.6g} m: set equal wavelengths')
+            model_check_of(heat.domain).refuse(
+                f"illumination physics '{illumination_physics.name}' solved at "
+                f'{2.0 * math.pi * C0 / illumination_omega:.6g} m, the modes of \'{mode_physics.name}\' '
+                f'at {2.0 * math.pi * C0 / omega:.6g} m: set equal wavelengths', WAVELENGTH_CONSEQUENCE)
         incident_axial = 0.0
     materials = heat.domain.materials
     weight = np.zeros(incident_fields['ex'].size, dtype=np.complex128)

@@ -11,8 +11,9 @@ from ...core.constants import DTYPE, FACES
 from ...core.fv_diffusion import edge_extension_views
 from ...core.half_storage import half_bits
 from ...core.iteration_log import IterationStream, active_log
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
-from ...core.solver_base import PhysicsSolver
+from ...core.solver_base import SUB_STEPS, PhysicsSolver
 from ...core.step_graphs import StepGraphCache
 from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL,
                       MAGIC_LAMBDA, N_DIRECTIONS, POPULATION_DTYPES, POPULATION_SCALE, STORE_BOUNDARY, STORE_LATTICE,
@@ -27,8 +28,8 @@ FORCE_SLOTS = ('body_force_x', 'body_force_y')
 PROBE_QUANTITIES = {'u_abs': 'm/s', 'u_x': 'm/s', 'u_y': 'm/s', 'pressure': 'Pa'}
 TIME_MODES = ('stationary', 'transient')
 MACH_WARNING = 0.2           # lattice Mach number sqrt(3) |u_lat| above which accuracy degrades (runtime warning)
-MACH_LIMIT = 0.7             # ... above which the run fails (the lattice equilibrium no longer holds)
-MIN_TAU_OFFSET = 1e-3        # tau+ - 1/2 below which a cell's relaxation degenerates (run fails)
+MACH_LIMIT = 0.7             # ... above which the run is refused (refuse_mach: the equilibrium no longer holds)
+MIN_TAU_OFFSET = 1e-3        # tau+ - 1/2 below which a run is refused (refuse_relaxation: probably unstable)
 TAU_OFFSET_WARNING = 0.02    # ... below which low-viscosity cells lose stability (runtime warning)
 FLOAT32_STALL_CHANGE = 1e-5  # relative velocity change per check interval that stopped decreasing below this is
                              # float32 rounding noise (~1e-7..1e-6 of the peak): steady, whatever the tolerance
@@ -41,9 +42,34 @@ GRAPH_STEPS = 32             # lattice steps of the largest graph; the rest of a
 _MAX_STEP_GRAPHS = 16        # graph keys kept (5 sizes per argument set; stale ones belong to replaced wall tables /
                              # relaxation / force args); >= 5, else the keys clear before a second use captures
 _AXIS_FACES = {'x': ('x_lo', 'x_hi'), 'y': ('y_lo', 'y_hi')}
+RELAXATION_CONSEQUENCE = (
+    'the lattice takes the relaxation time as it is: probably unstable (the velocity checks stop a run that turns '
+    'NaN), and a stable one carries velocity ripples on the scale of the cells; cells of a viscosity or turbulence '
+    f'model are held at 0.5 + {MIN_TAU_OFFSET:g}, a larger viscosity than the model asks for')
 _SHOWN_FIELDS = ('u_x', 'u_y', 'u_abs', 'pressure', 'body_force_x', 'body_force_y')   # FluidFields2D the renderer reads
 _INWARD_NORMAL = {'x_lo': (1.0, 0.0), 'x_hi': (-1.0, 0.0), 'y_lo': (0.0, 1.0), 'y_hi': (0.0, -1.0)}
 _FACE_ENDS = {'x_lo': ('y_lo', 'y_hi'), 'x_hi': ('y_lo', 'y_hi'), 'y_lo': ('x_lo', 'x_hi'), 'y_hi': ('x_lo', 'x_hi')}
+
+
+def refuse_relaxation(physics, label, dt, smallest) -> None:
+    """The refusal (model_check) of a time step dt [s] whose smallest tau+ - 1/2 lies below MIN_TAU_OFFSET; ValueError
+    without override where the viscosity is 0 or lost in the float32 rate."""
+    text = (f'{label}: time step {dt:.4g} s gives a lattice relaxation time tau = 0.5 + {smallest:.3g} in the least '
+            f'viscous fluid (needs > 0.5 + {MIN_TAU_OFFSET:g}): a shorter step than the fluid can take (do not run '
+            'transient flow on a wave time step), or viscosities that differ too much between the fluids')
+    if not DTYPE(1.0 / (0.5 + smallest)) < DTYPE(2.0):
+        raise ValueError(f'{text}; the viscosity is lost to float32 rounding')
+    model_check_of(physics.domain).refuse(text, RELAXATION_CONSEQUENCE, key=(physics.name, 'relaxation time'))
+
+
+def refuse_mach(physics, label, mach) -> None:
+    """The refusal (model_check) of a lattice Mach number above MACH_LIMIT."""
+    model_check_of(physics.domain).refuse(
+        f'{label}: lattice Mach number {mach:.3g} > {MACH_LIMIT:g} (the lattice-Boltzmann equilibrium fails); lower '
+        'relaxation_time, refine the mesh or lower the driving velocity / pressure / force',
+        'the march goes on with an equilibrium that is only valid far below the lattice sound speed: density and '
+        'velocity carry compressibility errors of the order of Ma^2 (no longer small) and the run often diverges '
+        '(NaN values stop it)', key=(physics.name, 'lattice Mach number'))
 
 
 def steady_march_steps(window_shape, shear_free_counts, periodic_axes, relaxation_time, viscosity_ratio, max_steps):
@@ -119,6 +145,7 @@ class FluidPhysics(PhysicsSolver):
     the rest are no-slip solids; outer faces default to no-slip walls."""
 
     name = 'fluid'
+    long_step = SUB_STEPS   # a runner step takes as many lattice steps as it needs
 
     def __init__(self, domain, time_mode: str = 'stationary', relaxation_time: float = 1.0, tolerance: float = 1e-6,
                  max_steps: int = 0, precision: str = 'single'):
@@ -676,11 +703,8 @@ class FluidPhysics(PhysicsSolver):
             smallest, largest = (float(value) for value in to_host(xp.stack([
                 xp.where(self._fluid, tau_offset, np.inf).min(), xp.where(self._fluid, tau_offset, -np.inf).max()])))
         if smallest < MIN_TAU_OFFSET:
-            raise ValueError(f"laminar flow '{self.name}': time step {dt:.4g} s gives a lattice relaxation time "
-                             f'tau = 0.5 + {smallest:.3g} in the least viscous fluid (needs > 0.5 + {MIN_TAU_OFFSET:g}); '
-                             'a shorter step than the fluid can take (do not run transient flow on a wave time step), '
-                             'or viscosities that differ too much between the fluids')
-        if smallest < TAU_OFFSET_WARNING:
+            refuse_relaxation(self, f"laminar flow '{self.name}'", dt, smallest)
+        elif smallest < TAU_OFFSET_WARNING:
             self.runtime_warnings.append(f'lattice relaxation time 0.5 + {smallest:.3g} in the least viscous fluid: '
                                          'close to the stability limit (raise relaxation_time)')
         uniform = smallest == largest and gpu
@@ -895,10 +919,8 @@ class FluidPhysics(PhysicsSolver):
         mach = math.sqrt(3.0) * peak
         self.peak_mach = max(self.peak_mach, mach)
         if mach > MACH_LIMIT:
-            raise RuntimeError(f"laminar flow '{self.name}': lattice Mach number {mach:.3g} > {MACH_LIMIT:g} (the "
-                               'lattice-Boltzmann equilibrium fails); lower relaxation_time, refine the mesh or lower '
-                               'the driving velocity / pressure / force')
-        if mach > MACH_WARNING and not self._mach_warned:
+            refuse_mach(self, f"laminar flow '{self.name}'", mach)
+        elif mach > MACH_WARNING and not self._mach_warned:
             self._mach_warned = True
             self.runtime_warnings.append(f'lattice Mach number {mach:.3g} > {MACH_WARNING:g}: compressibility errors '
                                          'grow as Ma^2; lower relaxation_time or refine the mesh')

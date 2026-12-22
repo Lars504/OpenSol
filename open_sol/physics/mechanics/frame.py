@@ -37,10 +37,11 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, TENSOR_MESH
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
-from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
-from .plate_shell_dynamics import equilibrated_superlu, pivot_ratio
+from .plate_shell_dynamics import (check_structure_poisson, checked_rayleigh, equilibrated_superlu, pivot_ratio,
+                                   validated_check)
 
 MEMBER_KINDS = ('beam', 'truss')
 RELEASES = ('rigid', 'pinned')
@@ -59,6 +60,10 @@ SUPPORT_HOLDS = {'fixed': SPACE_COMPONENTS, 'pinned': (0, 1, 2)}   # global comp
 ROLLER_NORMALS = ('x', 'y', 'z')
 NODE_TOLERANCE = 1e-9                   # x the frame size: member ends / points this close are one node
 PIVOT_FLOOR = 1e-11                     # smallest / largest |U_ii| of the equilibrated K_ff factor below this: singular
+NEGATIVE_SPRING_CONSEQUENCE = ('the negative spring is assembled as given (its force pushes away from the undeformed '
+                               'position): the equilibrium may be unstable, a dynamic run then grows without bound, '
+                               'and an eigenfrequency or buckling study stops where the total stiffness is not '
+                               'positive definite')
 DENSE_BUCKLING_DOFS = 600               # dense generalized eigh up to this many free dofs, ARPACK above
 SAMPLES_PER_CELL = 2                    # field rasterisation: samples per smallest window cell along each element
 _MECHANISM_NODES = 4                    # nodes named in a mechanism message
@@ -334,6 +339,7 @@ class FramePhysics(PhysicsSolver):
     midpoint cell."""
 
     coordinate_grids = ('cartesian',)
+    long_step = ONE_LONG_STEP
 
     def __init__(self, domain, theory='euler_bernoulli', rotary_inertia=True, stepping=False,
                  time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
@@ -345,10 +351,8 @@ class FramePhysics(PhysicsSolver):
                              f'{time_integration!r}')
         if not (math.isfinite(float(time_step)) and float(time_step) > 0.0):
             raise ValueError(f'frame: time_step must be finite and > 0, got {time_step!r}')
-        for label, value in (('rayleigh_alpha', rayleigh_alpha), ('rayleigh_beta', rayleigh_beta),
-                             ('target_frequency', target_frequency)):
-            if not (math.isfinite(float(value)) and float(value) >= 0.0):
-                raise ValueError(f'frame: {label} must be finite and >= 0, got {value!r}')
+        if not (math.isfinite(float(target_frequency)) and float(target_frequency) >= 0.0):
+            raise ValueError(f'frame: target_frequency must be finite and >= 0, got {target_frequency!r}')
         if not 0.0 <= float(rho_infinity) <= 1.0:
             raise ValueError(f'frame: rho_infinity must lie in [0, 1], got {rho_infinity!r}')
         from .nonlinear_solid import time_parameters
@@ -358,7 +362,7 @@ class FramePhysics(PhysicsSolver):
         self.time_integration = time_integration
         self.dynamic = self.stepping and time_integration != 'quasi_static'
         self.time_step = float(time_step)
-        self.rayleigh = (float(rayleigh_alpha), float(rayleigh_beta))
+        self.rayleigh = checked_rayleigh(domain, 'frame', rayleigh_alpha, rayleigh_beta)
         self.target_frequency = float(target_frequency)
         self._alpha_m, self._alpha_f, self._gamma, self._beta = time_parameters(time_integration, rho_infinity)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
@@ -532,12 +536,15 @@ class FramePhysics(PhysicsSolver):
     def add_spring_support(self, name, points, stiffness) -> FrameSupport:
         """Springs to ground (6,) [N/m along x, y, z; N m/rad about x, y, z] at the nodes of points."""
         values = np.asarray([float(value) for value in stiffness], dtype=np.float64)
-        if values.shape != (6,) or not np.all(np.isfinite(values)) or np.any(values < 0.0):
-            raise ValueError(f"{self._label()}: spring_support '{name}' needs six finite stiffnesses >= 0")
+        if values.shape != (6,) or not np.all(np.isfinite(values)):
+            raise ValueError(f"{self._label()}: spring_support '{name}' needs six finite stiffnesses")
+        if np.any(values < 0.0):
+            validated_check(self.domain).refuse(f"{self._label()}: spring_support '{name}' needs stiffnesses >= 0, got "
+                                                f'{float(np.min(values)):g}', NEGATIVE_SPRING_CONSEQUENCE)
         self._check_components(f"spring_support '{name}'", values,
                                ('k_x', 'k_y', 'k_z', 'k_rotation_x', 'k_rotation_y', 'k_rotation_z'))
-        if not np.any(values[list(self.components)] > 0.0):
-            raise ValueError(f"{self._label()}: spring_support '{name}' has no positive stiffness")
+        if not np.any(values[list(self.components)]):
+            raise ValueError(f"{self._label()}: spring_support '{name}' has no stiffness (every spring is 0)")
         return self._support(FrameSupport(str(name), self._points(name, points), springs=values))
 
     def _support(self, support):
@@ -720,8 +727,7 @@ class FramePhysics(PhysicsSolver):
         youngs, poisson, rho = self._element_materials(0.5 * (starts + ends))
         if np.any(~np.isfinite(youngs) | (youngs <= 0.0)):
             raise ValueError(f'{self._label()}: youngs_modulus must be > 0 on every member')
-        if np.any((poisson <= -1.0) | (poisson >= 0.5)):
-            raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every member')
+        check_structure_poisson(self.domain, self._label(), poisson, 'every member')
         self.youngs, self.rho = youngs, rho
         shear = youngs / (2.0 * (1.0 + poisson))
         sections = {name: np.array([getattr(members[k].section, name) for k in self.element_member])
@@ -745,7 +751,8 @@ class FramePhysics(PhysicsSolver):
         self._assemble_supports()
         self.stiffness = (self.structure_stiffness + scipy.sparse.diags(self.springs)).tocsr()
         alpha, beta = self.rayleigh
-        self.damping = (alpha * self.mass + beta * self.stiffness).tocsr() if (alpha > 0.0 or beta > 0.0) else None
+        self.damping = ((alpha * self.mass + beta * self.stiffness).tocsr() if (alpha != 0.0 or beta != 0.0)
+                        else None)
         if self.dynamic and np.any(~(rho > 0.0)):
             raise ValueError(f'{self._label()}: dynamics ({self.time_integration}) needs rho > 0 on every member')
         self._assemble_loads()
@@ -792,7 +799,7 @@ class FramePhysics(PhysicsSolver):
             else:
                 for component in support.held:
                     held[support.nodes * per_node + self.components.index(component)] = True
-        supported = (held | (springs > 0.0)).reshape(-1, per_node).any(axis=1)
+        supported = (held | (springs != 0.0)).reshape(-1, per_node).any(axis=1)
         nodes = self.element_nodes
         graph = coo_matrix((np.ones(self.n_elements), (nodes[:, 0], nodes[:, 1])), shape=(self.n_nodes,) * 2)
         n_parts, part = connected_components(graph, directed=False)
@@ -901,7 +908,7 @@ class FramePhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: every dof is held, nothing to solve')
         block = restrict(matrix, free)
         diagonal = block.diagonal()
-        empty = np.flatnonzero(~(diagonal > 0.0))
+        empty = np.flatnonzero(~(np.abs(diagonal) > 0.0))   # negative ones (a negative spring or damping) factorise
         if empty.size:
             raise ValueError(self._mechanism_text(free[empty[:_MECHANISM_NODES]], 'has no stiffness'))
         try:
@@ -1090,6 +1097,10 @@ class FramePhysics(PhysicsSolver):
             mu, vectors = scipy.linalg.eigh(_scaled(pencil, scale).toarray(), _scaled(stiffness, scale).toarray())
             vectors = scale[:, None] * vectors
         else:
+            if np.any(self.springs < 0.0):   # ARPACK with an indefinite M returns wrong factors without a sign of it
+                raise ValueError(f'{self._label()}: linear buckling with a negative spring stiffness is solved up to '
+                                 f'{DENSE_BUCKLING_DOFS} free dofs only, got {free.size} (its eigensolver needs a '
+                                 'positive definite stiffness)')
             lu, scale = self._static_factor
             from ...solvers.sparse_direct import superlu_solve
             inverse = scipy.sparse.linalg.LinearOperator(

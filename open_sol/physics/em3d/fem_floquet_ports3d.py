@@ -5,8 +5,9 @@ Bloch wave vector set per frequency), outgoing power waves, and the amplitude an
 metasurfaces); FloquetOrders and the grating-equation helpers."""
 # Cell: x and y faces periodic (Bloch: F(x + L) = F(x) e^{-j k L}, fem3d header; L = the node extent), the port on the
 # outer z_lo / z_hi face of type pmc (natural: the port condition replaces it), in a homogeneous, isotropic, lossless
-# medium (eps_r, mu_r of the owner elements of the port triangles: one value, refused otherwise; a loss up to
-# SMALL_LOSS warns and the port waves take the real parts). xi = -n is the
+# medium (eps_r, mu_r of the owner elements of the port triangles: one value; a loss up to SMALL_LOSS warns, differing
+# or anisotropic media and a larger loss are refused (fem.model_check: overridden, the port waves are those of the real
+# parts of the medium covering the largest area), metal always). xi = -n is the
 # inward normal (z_lo: +z, z_hi: -z), the incident wave travels along xi, outgoing waves along n.
 # Harmonics (orders (m, n)): k_t = (kx0 + 2 pi m / Lx, ky0 + 2 pi n / Ly) with (kx0, ky0) the Bloch wave vector of the
 # periodic axes, k = k0 sqrt(eps_r mu_r), kz = sqrt(k^2 - |k_t|^2) (Re >= 0, Im <= 0: propagating for k^2 > |k_t|^2,
@@ -46,9 +47,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
+from ...core.model_check import model_check_of
 from ...fem.mesh3d import plane_slack
 from ...fem.nedelec_faces3d import FACE_CHUNK, face_local_dofs, plane_faces, tangential_traces
-from .fem_driven_terms3d import DrivenBoundaryTerm3D, DrivenMonitor3D
+from .fem_driven_terms3d import SMALL_LOSS, DrivenBoundaryTerm3D, DrivenMonitor3D, surface_medium
 
 PORT_FACE_TYPE = 'pmc'         # boundary type a periodic port face needs (natural: the port condition replaces it)
 PORT_FACES = ('z_lo', 'z_hi')
@@ -57,7 +59,6 @@ POLARIZATIONS = ('s', 'p')
 RULE_DEGREE = 6                # face rule of the harmonic loads (the largest triangle_face_rule: exp(-j k_t . r))
 MEDIUM_RTOL = 1e-9             # port-face eps / mu: one value (and isotropic) within this share
 LOSSLESS_RTOL = 1e-12          # |Im| / |Re| of the port medium's eps and mu above which it counts lossy
-SMALL_LOSS = 1e-3              # ... up to which a lossy port medium warns (the port uses the real parts); refused above
 AREA_RTOL = 1e-9               # port face area vs Lx Ly of the node extent
 GRAZING_RTOL = 1e-6            # |kz| / k below which an order grazes the port (Rayleigh anomaly: refused)
 NORMAL_RTOL = 1e-12            # |k_t| / k below which an order's plane of incidence is the incidence azimuth
@@ -275,29 +276,34 @@ class FloquetPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
         self._periods, self._area = periods, area
 
     def _medium(self, fem, omega) -> tuple:
-        """(eps_r, mu_r) real of the port medium at omega; ValueError for a PEC, non-uniform or anisotropic one
-        and for a loss above SMALL_LOSS (below it the real parts, with one warning)."""
+        """(eps_r, mu_r) real of the port medium at omega; ValueError for a PEC or eps_r / mu_r <= 0; differing or
+        anisotropic media and a loss above SMALL_LOSS through fem.model_check (below it one warning)."""
+        check = model_check_of(fem)
         eps, inverse_mu, pec = fem.element_materials(omega)
         owners = self.faces.elements
         if np.asarray(pec, dtype=bool)[owners].any():
             raise ValueError(f"periodic port '{self.label}': a perfect conductor touches the port face; the port needs "
                              'a homogeneous dielectric medium there (add a layer of it in front of the structure)')
-        eps = np.asarray(eps, dtype=np.complex128)[owners]
-        inverse_mu = np.asarray(inverse_mu, dtype=np.complex128)[owners]
-        value, inverse = complex(eps[0, 0]), complex(inverse_mu[0])
-        if (np.max(np.abs(eps - value)) > MEDIUM_RTOL * abs(value)
-                or np.max(np.abs(inverse_mu - inverse)) > MEDIUM_RTOL * abs(inverse)):
-            raise ValueError(f"periodic port '{self.label}': the elements on the port face differ in permittivity or "
-                             'permeability (or are anisotropic); the port needs one homogeneous isotropic medium on the '
-                             'whole face')
-        mu = 1.0 / inverse
-        loss = (max(abs(value.imag) / value.real, abs(mu.imag) / mu.real) if value.real > 0.0 and mu.real > 0.0
-                else math.inf)
-        if not loss <= SMALL_LOSS:
-            raise ValueError(f"periodic port '{self.label}': the port medium (eps_r {value:.6g}, mu_r {mu:.6g}) must be "
-                             f'lossless (|Im| / Re up to {SMALL_LOSS:g} is accepted) with positive eps_r and mu_r '
-                             '(diffraction orders need a real wavenumber)')
-        if loss > LOSSLESS_RTOL and not self._loss_reported:
+        value, mu, problem = surface_medium(np.asarray(eps)[owners], np.asarray(inverse_mu)[owners], self.faces.areas,
+                                            MEDIUM_RTOL)
+        if problem:
+            check.refuse(f"periodic port '{self.label}': the port face does not lie in one homogeneous isotropic "
+                         f'medium ({problem}); add a uniform layer between the structure and the port',
+                         f'the port waves are those of a uniform medium with eps_r {value:.6g}: where the face differs '
+                         'the port reflects part of every order, so amplitudes, efficiencies and the incidence angle '
+                         'are unreliable', key=('periodic port medium', self.label))
+        if not (value.real > 0.0 and mu.real > 0.0):
+            raise ValueError(f"periodic port '{self.label}': the port medium (eps_r {value:.6g}, mu_r {mu:.6g}) needs "
+                             'positive eps_r and mu_r (diffraction orders need a real wavenumber)')
+        loss = max(abs(value.imag) / value.real, abs(mu.imag) / mu.real)
+        if loss > SMALL_LOSS:
+            check.refuse(f"periodic port '{self.label}': the port medium (eps_r {value:.6g}, mu_r {mu:.6g}) must be "
+                         f'lossless (|Im| / Re up to {SMALL_LOSS:g} is accepted): diffraction orders need a real '
+                         'wavenumber',
+                         'the port waves use the real parts: order amplitudes and phases are off by about the loss '
+                         'ratio |Im| / Re, and the absorption between the structure and the port counts in the '
+                         'reported loss', key=('periodic port loss', self.label))
+        elif loss > LOSSLESS_RTOL and not self._loss_reported:
             self._loss_reported = True
             self._warn(f"periodic port '{self.label}': the port medium is slightly lossy (eps_r {value:.6g}, mu_r "
                        f'{mu:.6g}); the port waves use the real parts, so the order amplitudes are off by about the '

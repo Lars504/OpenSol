@@ -144,9 +144,10 @@ POROUS_FEATURE_2D = FeatureType(
                 'eps p (p = pore pressure). A later feature wins its cells; solid cells stay solid. Not with a '
                 'turbulence closure or a viscosity model; single-precision stepper only (no half_storage). Porous '
                 'cells must stay 2 cells away from pressure faces (run-time error: the face rule rebuilds the '
-                'neighbour velocity of plain fluid); drive a porous channel by a body force or a velocity inlet, or '
-                'leave an open gap before the pressure face. Anisotropic: permeability_x / _y give a diagonal tensor '
-                'along the axes (four Newton passes on |u| when the Forchheimer term is on).',
+                "neighbour velocity of plain fluid; model_check 'warning' runs it with a local error there); drive a "
+                'porous channel by a body force or a velocity inlet, or leave an open gap before the pressure face. '
+                'Anisotropic: permeability_x / _y give a diagonal tensor along the axes (four Newton passes '
+                'on |u| when the Forchheimer term is on).',
     apply=_apply_porous_medium, validate=_validate_porous)
 
 

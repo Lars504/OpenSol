@@ -16,6 +16,7 @@ from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, fea
 from .definition_common import background_context, plain_value, solid_study
 from .definition_methods import dynamics_method
 from .materials import SHEAR_BRANCH_ARRAYS, BULK_BRANCH_ARRAYS
+from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 from .structural_dynamics import (DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELD_INFOS_3D, DYNAMIC_SCALARS, DYNAMIC_SCHEMES,
                                   INITIAL_STATES, QUASI_STATIC, DynamicsSettings, DynamicSolid)
 
@@ -65,12 +66,14 @@ DYNAMICS_PARAMS = (
           help='generalized_alpha rho_infinity: 1 = no numerical damping (the trapezoidal rule), 0 = the highest '
                'frequencies annihilated in one step.',
           tip='Numerical damping of the highest frequencies (1 none, 0 strongest).'),
-    Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s', min=0.0,
+    Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s',
+          soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
           visible_if=_DYNAMIC_VISIBLE,
           help='alpha_M of C = alpha_M M + beta_K K: damping ratio zeta = alpha_M / (2 omega) + beta_K omega / 2 at '
                'angular frequency omega.',
           tip='Mass-proportional damping (damps low frequencies).'),
-    Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s', min=0.0,
+    Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s',
+          soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
           visible_if=_DYNAMIC_VISIBLE, help='beta_K of C = alpha_M M + beta_K K (see rayleigh_alpha).',
           tip='Stiffness-proportional damping (damps high frequencies).'),
     Param('initial_state', 'choice', INITIAL_STATES[0], label='Initial state', choices=INITIAL_STATES,

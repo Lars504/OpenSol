@@ -14,6 +14,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   on `ctx.domain.grid_kind`. Rules both mesh kinds follow are module functions of `solver.py` (`_face_held_by`,
   `held_face_bc`, `ionic_medium`, `electrolyte_scalars`, `faces_touch_mirror`, `HELD_SCALAR_PREFIXES`): call them,
   never a copy.
+- eps_dc and its components come from `model.definition_helpers.static_permittivity_param` in every folder that declares
+  them (> 0, below 1 overridable). Below 1 nothing needs a refusal of its own, transient types included: C (eps_inf > 0)
+  is positive definite and the steps are implicit.
 - The material vocabulary always carries the `_dc` infix (sigma_dc, eps_dc), never the optical sigma_e / eps_r; the
   electrostatics charge field is `rho_free` (`rho` is heat's density, which would force qualified names). Heat ->
   currents feedback is a state-dependent `sigma_dc` expression of `heat_T` (a DynamicMaterialUpdate), not a coupling.
@@ -161,7 +164,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   ferroelectric P + the Debye / Lorentz pole polarisations `TransientPoles.polarisation_terms`, the D of its charge
   balance), both times the thickness in planar 2D (whole-device totals like its terminal currents). The stress is
   taken beside the body (core sub file "Forces"), so held electrodes (E = D = 0) need no special case. Refused
-  beside an electrolyte (osmotic pressure missing) and on a moving mesh (the surface is the reference mesh's; ALE has
+  in a model with an electrolyte (osmotic pressure missing; with model_check 'warning' only for a body touching it:
+  `forces._refuse_touching_electrolyte`) and on a moving mesh (the surface is the reference mesh's; ALE has
   its own electrostatic force).
 - Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half) and the magnetic
   `magnet_force_gap`: the shared surface path; the AC and transient electric readers are not separately checked.
@@ -395,14 +399,18 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   magnitudes are not halved (`_mean_square`: q_joule = sigma E^2, power = V I, w_e from the kept `_permittivity`), and
   the circuit solves its DC values (`solve_stationary`).
 - Dispersion (`core.dielectric_dispersion`, pure numpy, exp(+j omega t): lossy Im eps < 0): eps_dc and sigma_dc stay
-  the STATIC values (eps_inf = eps_dc - sum of strengths, must stay > 0: `_dispersion` and validation raise). Scalar
-  models are optional MaterialGrid arrays (`fields_ac.OPTIONAL_DISPERSION_SCHEMA`: eps_dc_loss, the relaxation_* group
-  under one trigger, drude_tau; allocated only when a material sets one, so a model without dispersion costs
-  nothing); the model is picked by which properties are set (no material 'choice' Param exists). Pole lists are
-  per-region 'table' properties (debye_poles, lorentz_poles) read at create from `ctx.material_regions`
-  (`apply_pole_tables` -> `add_dispersion_poles`): not per-element arrays, not state-dependent (a sweep inside them
-  rebuilds). The pole regions and `_dispersion` (ElementDispersion of the window) are `solver_ac_fem.DispersionHost`,
-  shared by the AC and transient solvers; validation is `dispersion_issues(vctx, time_domain)` for both types.
+  the STATIC values (eps_inf = eps_dc - sum of strengths, must stay > 0: refused by validation and
+  `_admittivity`; model_check 'warning' runs it here, never on the transient type). An active medium (negative
+  eps_dc_loss, strength or Lorentz gamma) is a soft range of the Params: overridable here, refused by the transient
+  type without override (`fields_ac.ACTIVE_POLE_TEXT`: validation and `transient_poles`, as its terms are built from
+  strengths > 0 only). Scalar models are optional MaterialGrid arrays (`fields_ac.OPTIONAL_DISPERSION_SCHEMA`:
+  eps_dc_loss, the relaxation_* group under one trigger, drude_tau; allocated only when a material sets one, so a model
+  without dispersion costs nothing); the model is picked by which properties are set (no material 'choice' Param
+  exists). Pole lists are per-region 'table' properties (debye_poles, lorentz_poles) read at create from
+  `ctx.material_regions` (`apply_pole_tables` -> `add_dispersion_poles`): not per-element arrays, not state-dependent
+  (a sweep inside them rebuilds). The pole regions and `_dispersion` (ElementDispersion of the window) are
+  `solver_ac_fem.DispersionHost`, shared by the AC and transient solvers; validation is
+  `dispersion_issues(vctx, time_domain)` for both types.
 - With dispersion every frequency re-assembles the operator (`_build_host`, same slot maps) and needs a new factor:
   a factor is never exact for another frequency (a kept one is only a GMRES preconditioner). The admittivity must
   be finite (an undamped Lorentz pole at its omega_0 raises).
@@ -504,17 +512,17 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   vector (0 when virgin), so `solution_state` carries 'ferro_model' and a restore into the other kind raises; along one
   axis it equals the component model to round-off. Its tangent across the path direction is the local tensor, not the
   magnetic vector model's central differences: a turning field may cost more Newton iterations. The Langevin function
-  and the sub-increment scheme are copies of magnetic.hysteresis (potential imports only magnetic.circuit and
-  magnetic.h_common's check_step_control); each model's
+  and the sub-increment scheme are copies of magnetic.hysteresis (potential imports only magnetic.circuit); each model's
   sub-increment loop exists twice (numpy `_integrate_host` and the numba twin, 'potential.ferroelectric_jiles_atherton'
   / 'potential.ferroelectric_vector_jiles_atherton'): change both together (case
   currents_transient_ferroelectric_numba). The parameter rules live once in `fields_transient.ferro_parameter_problems`
-  (solver models and validation), including the feedback bound that keeps dP/dE >= 0 (symmetric positive tangent, real
-  LDL^T; the vector form obeys the same bound on the largest eigenvalue, derived in its docstring). Material points: one
-  per linear element (mean gradient, consistent field / load / tangent), triangle_rule(2) / tetrahedron_rule(2) points
-  for quadratic ones. The state is never written in place (evaluate(state, E) returns a trial); it rides in `_past` as
-  the 4th entry (BDF2 history of P on the same points; BDF2 is allowed, as on the magnetic side), in `solution_state`
-  and the restore.
+  (solver models and validation), including the feedback bound < 1 that keeps dP/dE >= 0 (symmetric positive tangent,
+  real LDL^T; the vector form obeys the same bound on the largest eigenvalue, derived in its docstring); from
+  MAX_FERRO_FEEDBACK on `ferro_feedback_refusal` refuses (overridable: sub-increments shorten as 1 - feedback). Material
+  points: one per linear element (mean gradient, consistent field / load / tangent), triangle_rule(2) /
+  tetrahedron_rule(2) points for quadratic ones. The state is never written in place (evaluate(state, E) returns a
+  trial); it rides in `_past` as the 4th entry (BDF2 history of P on the same points; BDF2 is allowed, as on the
+  magnetic side), in `solution_state` and the restore.
 - With hysteresis every step is a Newton (`_ferro_solve`): the kept operator of c0 / dt lends only its MATRIX, the
   tangent J = A + s K_chi (SPD) gets a new revision every iteration on one RecycledFactor (`_tangent_factor`, revision
   counter; circuit response key per iteration), so `kept_factor_count(hysteresis=True)` books one factor. That factor

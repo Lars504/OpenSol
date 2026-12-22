@@ -19,8 +19,8 @@ from ...model.definition_force import force_scalars_help, force_time_items, with
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, enabled_feature_entities, evaluates_to, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, mirror_feature_issues,
-                                         numpy_calls, optional_material_param, plain_number, possible_material_names,
-                                         reports_model_checks, selected_material_data, validate_points_inside)
+                                         numpy_calls, plain_number, possible_material_names, reports_model_checks,
+                                         selected_material_data, static_permittivity_param, validate_points_inside)
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
@@ -244,11 +244,11 @@ _MATERIAL_PROPERTIES = (
     *MAGNET_PARAMS,        # nonlinear magnets and the initial JA magnetisation (definition_magnets)
     *JA_INITIAL_PARAMS,
     *CURIE_PARAMS,         # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
-    # kind, unit and bounds as the electrostatics eps_dc (min 1)
-    optional_material_param('eps_dc', 'Static relative permittivity', '1', PERMITTIVITY_ARRAYS, 1.0,
-                            'Read only with the setting displacement_current (then eps0 eps_dc d2A/dt2 joins the eddy '
-                            'term); unset = 1 (vacuum). The electrostatics eps_dc: sets eps_dc_xx and _yy, which must '
-                            'be equal here (the out-of-plane field). ' + TRANSIENT_EPS_DC_VALUES, EPS_DC_TIP),
+    static_permittivity_param('eps_dc', 'Static relative permittivity', PERMITTIVITY_ARRAYS,
+                              'Read only with the setting displacement_current (then eps0 eps_dc d2A/dt2 joins the '
+                              'eddy term); unset = 1 (vacuum). The electrostatics eps_dc: sets eps_dc_xx and _yy, '
+                              'which must be equal here (the out-of-plane field). ' + TRANSIENT_EPS_DC_VALUES,
+                              EPS_DC_TIP),
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_ARRAYS)
 _PERMEABILITY_NAMES = ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')

@@ -13,7 +13,8 @@ from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.fv_diffusion_3d import edge_extension_views_3d
 from ...core.gpu_memory import format_bytes
 from ...core.mirror import touch_factor
-from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...core.model_check import model_check_of
+from ...core.solver_base import SUB_STEPS, PhysicsSolver, quasi_static_step
 from ...solvers.direct_estimates import diffusion_size_issue, size_issue
 from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver
 from .carrier_models import DEFAULT_DEGENERACY, OPTIONAL_ARRAYS, CarrierModels
@@ -126,6 +127,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     name = 'semiconductor'
     dimensions = 2               # 3 on a Domain3D (prepare)
+    long_step = SUB_STEPS        # a transient step integrates adaptively in steps of at most time_step
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held totals join images
 
     def __init__(self, domain, temperature=300.0, linear_solver='auto', tolerance=1e-8, max_newton_iterations=50,
@@ -221,6 +223,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
                                                max_newton_iterations=max_iterations, max_bias_step=max_bias_step,
                                                axisymmetric=self.axisymmetric, linear_solver=self.linear_solver)
         self.system.iteration_physics = lambda: self.name
+        self.system.model_check = model_check_of(domain)
         solved = SOLVED_FIELDS_3D if self.dimensions == 3 else SOLVED_FIELDS
         self._pml_copies = [pair for name in solved for pair in edge_extension_views_3d(self.fields[name], self.window)]
         self._dirty = True

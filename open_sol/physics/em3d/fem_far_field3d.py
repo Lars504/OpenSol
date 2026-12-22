@@ -8,8 +8,9 @@ integral) and axial ratio per frequency (a DrivenMonitor3D)."""
 # owner's): E, H = j curl E / (omega mu0 mu_r) (curl E = -j omega mu0 mu_r H); J = n x H, M = -n x E (Balanis).
 # Radiation (exp(+j omega t), e^{-jkr} outgoing; as near_to_far3d): N = int J e^{+j k r.r'} dS, L = int M e^{+j k r.r'}
 # dS, r E_far = -j k / (4 pi) [eta (N - (N.r) r) - r x L] with k, eta of the background (the material of the owner
-# elements, which the PML shell extrudes outward: it must be one lossless isotropic material over the whole surface,
-# else refused), U = |r E|^2 / (2 eta) [W/sr]. Mirrors at the window planes: reflecting r' about x_a = p maps a current
+# elements, which the PML shell extrudes outward: it should be one lossless isotropic material over the whole surface; a
+# loss up to SMALL_LOSS warns, conductors, differing materials and a larger loss are refused (background_medium)), U =
+# |r E|^2 / (2 eta) [W/sr]. Mirrors at the window planes: reflecting r' about x_a = p maps a current
 # to its image with core.mirror.image_sign (J polar, M axial), N_image(r) = S N_drawn(R r) e^{2 j k p r_a}; one image
 # per combination of the mirrors (at most one per axis); the surface flux counts each image's equal share (x 2 per
 # mirror).
@@ -26,6 +27,7 @@ import numpy as np
 
 from ...core.constants import C0, ETA0, MU0
 from ...core.mirror import MIRROR_SIGNS, image_sign
+from ...core.model_check import model_check_of
 from ...fem.elements3d import LOCAL_FACES, REFERENCE_VERTICES_3D
 from ...fem.mesh3d import OUTER_FACES_3D, window_faces
 from ...fem.nedelec_faces3d import region_faces
@@ -33,7 +35,7 @@ from ...fem.quadrature3d import triangle_face_rule
 from ...fem.sampling3d import nedelec_at_reference
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven3d import SOURCES_COLUMN
-from .fem_driven_terms3d import DrivenMonitor3D
+from .fem_driven_terms3d import SMALL_LOSS, DrivenMonitor3D, surface_medium
 from .near_to_far3d import CUT_PLANES, cut_plane_directions
 
 SURFACE_RULE_DEGREE = 6        # face rule of the surface currents (the largest Dunavant rule: e^{jk r.r'} varies)
@@ -183,24 +185,44 @@ def surface_fields(fem, faces, coefficients, omega, degree=SURFACE_RULE_DEGREE) 
 
 
 def background_medium(fem, faces, omega) -> tuple:
-    """(wavenumber [1/m], impedance [ohm], eps_r, mu_r) of the one lossless isotropic material of the surface owners;
-    ValueError otherwise (the radiation integrals need a homogeneous exterior)."""
+    """(wavenumber [1/m], impedance [ohm], eps_r, mu_r) of the exterior the surface radiates into: the real parts of the
+    material covering the largest part of it (surface_medium). Conductors on the surface, differing or anisotropic
+    materials and a loss above SMALL_LOSS go through the fem's model_check; ValueError without a dielectric face or with
+    eps_r / mu_r <= 0."""
+    check = model_check_of(fem)
     eps, inverse_mu, pec = fem.element_materials(omega)
-    if np.asarray(pec, dtype=bool)[faces.elements].any():
-        raise ValueError('far field: perfect conductors touch the PML window faces; keep conductors inside the window '
-                         '(the radiating surface must lie in the homogeneous exterior)')
-    owner_eps = np.asarray(eps)[faces.elements]
-    owner_mu = 1.0 / np.asarray(inverse_mu)[faces.elements]
-    eps_b, mu_b = complex(owner_eps[0, 0]), complex(owner_mu[0])
-    uniform = (np.all(np.abs(owner_eps - eps_b) <= BACKGROUND_RTOL * abs(eps_b))
-               and np.all(np.abs(owner_mu - mu_b) <= BACKGROUND_RTOL * abs(mu_b)))
-    if not uniform:
-        raise ValueError('far field: the materials at the PML window faces differ (the radiation integrals need one '
-                         'homogeneous medium around the box: keep substrates and objects off the window faces)')
-    if abs(eps_b.imag) > BACKGROUND_RTOL * abs(eps_b) or abs(mu_b.imag) > BACKGROUND_RTOL * abs(mu_b) or not (
-            eps_b.real > 0.0 and mu_b.real > 0.0):
-        raise ValueError(f'far field: the background eps_r {eps_b:.6g}, mu_r {mu_b:.6g} is lossy or not positive; the '
-                         'far field needs a lossless exterior')
+    metal = np.asarray(pec, dtype=bool)[faces.elements]
+    if metal.all():
+        raise ValueError('far field: perfect conductors cover every PML window face: no exterior to radiate into')
+    if metal.any():
+        check.refuse('far field: perfect conductors touch the PML window faces; keep conductors inside the window (the '
+                     'radiating surface must lie in the homogeneous exterior)',
+                     'only the dielectric window faces radiate and the metal outside the window is left out, so the '
+                     'pattern, directivity and gain are unreliable; radiated_power (the flux through the faces) is not '
+                     'affected', key='far field metal')
+    owners = faces.elements[~metal]
+    eps_b, mu_b, problem = surface_medium(np.asarray(eps)[owners], np.asarray(inverse_mu)[owners],
+                                          np.asarray(faces.areas)[~metal], BACKGROUND_RTOL)
+    if problem:
+        check.refuse(f'far field: the PML window faces do not lie in one isotropic medium ({problem}); the radiation '
+                     'integrals need a homogeneous exterior: keep substrates and objects off the window faces',
+                     f'every window face radiates into the medium of the largest area (eps_r {eps_b:.6g}): refraction '
+                     'and reflection at the interfaces outside the window are left out, so the pattern, directivity '
+                     'and gain are unreliable; radiated_power (the flux through the faces) is not affected',
+                     key='far field medium')
+    if not (eps_b.real > 0.0 and mu_b.real > 0.0):
+        raise ValueError(f'far field: the background eps_r {eps_b:.6g}, mu_r {mu_b:.6g} is not positive; no wave '
+                         'radiates in it')
+    loss = max(abs(eps_b.imag) / eps_b.real, abs(mu_b.imag) / mu_b.real)
+    if loss > SMALL_LOSS:
+        check.refuse(f'far field: the background eps_r {eps_b:.6g}, mu_r {mu_b:.6g} is lossy (|Im| / Re up to '
+                     f'{SMALL_LOSS:g} is accepted); the far field needs a lossless exterior',
+                     'the surface radiates into a lossless medium of the real parts: the absorption on the way out is '
+                     'left out and the wave impedance is off by about |Im| / (2 Re)', key='far field loss')
+    elif loss > BACKGROUND_RTOL:
+        check.warn(f'far field: the background is slightly lossy (eps_r {eps_b:.6g}, mu_r {mu_b:.6g})',
+                   'the far field takes the real parts, without the absorption outside the window',
+                   key='far field small loss')
     eps_r, mu_r = eps_b.real, mu_b.real
     return float(omega) / C0 * math.sqrt(eps_r * mu_r), float(ETA0) * math.sqrt(mu_r / eps_r), eps_r, mu_r
 

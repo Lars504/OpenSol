@@ -18,9 +18,9 @@ stack: geometry, angles, batching; results: axes, s / p basis, amplitude referen
 ## Conventions
 - API in the package exp(+j omega t) convention (lossy Im eps < 0; returned amplitudes, Jones matrices, fields, kz
   with Im <= 0). The solver works in exp(-i omega t): every permittivity enters through
-  `media.internal_permittivity` (conjugate; gain refused) and every returned complex number is conjugated once, in
-  `Stack.solve` / `Stack.fields`. Efficiencies, k_x / k_y and directions are the same in both. A new output conjugates
-  at that one place, never inside smatrix / fourier.
+  `media.internal_permittivity` (conjugate; gain refused unless `model_check` overrides) and every returned complex
+  number is conjugated once, in `Stack.solve` / `Stack.fields`. Efficiencies, k_x / k_y and directions are the same in
+  both. A new output conjugates at that one place, never inside smatrix / fourier.
 - Angles in degrees at the API (`theta_deg` in [0, 90), `phi_deg`); order (m, n) has k_x = k_x0 + 2 pi m / Px,
   k_y = k_y0 + 2 pi n / Py. The unit cell is centred on the origin: raster cell i covers [-P/2 + i P/N, -P/2 + (i+1)
   P/N); field coordinates use the same origin.
@@ -42,8 +42,13 @@ stack: geometry, angles, batching; results: axes, s / p basis, amplitude referen
 - A patterned layer whose raster is exactly uniform at a wavelength is solved analytically; a 1D grating at k_y = 0
   splits into TE / TM eigenproblems (`planar`). Repeated Layer objects share their modes within an angle batch.
 - The superstrate must be lossless (the incident flux is defined there; a loss tangent up to SMALL_SUPERSTRATE_LOSS:
-  its real permittivity with a RuntimeWarning, an error above); a lossy substrate is fine (efficiencies are
-  z-fluxes of the tangential fields just below the stack).
+  its real permittivity with a warning; above it or with gain refused, overridden: also the real part); a lossy
+  substrate is fine (efficiencies are z-fluxes of the tangential fields just below the stack).
+
+- Overrides: `Stack.solve` / `fields` / `point_solution` and `media.library` take `model_check` (default SCRIPT_STRICT;
+  pass ModelCheck('warning')). A layer's result does not depend on the sign of its q; a substrate with gain takes
+  Re k_z > 0 for the propagating orders (`uniform_modes(outgoing=True)`: they grow), so there Im kz_t > 0. A 'table'
+  medium outside its n, k table holds the nearest end value.
 
 ## Self-tests
 - `rcwa.selftests` holds `check_rcwa_*(add)`; the SelfTestCases (rcwa_thin_film / gratings / factorization / fields)

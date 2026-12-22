@@ -24,13 +24,14 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAV
                                 EM_FAMILY, EZ_CURRENT_TIP, EZ_PROBE_COMPONENT_TIP, FACE_MEAN, FOCUSED_BEAM_APERTURE_TEXT,
                                 FOCUSED_BEAM_FEATURE, FOCUSED_BEAM_LABEL, FOCUSED_BEAM_SCAN_TEXT,
                                 FREQUENCY_DOMAIN_STUDY, HOST_DIRECT_NAMES, apply_focused_beam,
+                                apply_harmonic_tfsf,
                                 brillouin_drive_time_items, brillouin_scan_solves, focused_beam_power_param,
                                 MIRROR_BC_HELP, MODE_DIRECTION_CHOICE_LABELS, MODE_NUMBER_TIP_START, MODE_POWER_TIP,
                                 MODE_SOURCE_NUMBER_PARAM, MODE_TABLE_ROWS, N_ANGLES_PARAM, OPTOMECHANICAL_STUDIES,
                                 PERIODIC_BC_HELP, POINT_SOURCE_SIGN, PROBE_COMPONENT_CHOICE_LABELS, SPAN_CELLS,
                                 all_solved_wavelengths, apply_ez_point_source, apply_far_field, apply_field_probe,
                                 apply_flux_monitor, apply_gaussian_beam, apply_hz_point_source, apply_line_source,
-                                apply_mode_monitor, apply_mode_source, apply_pec, apply_tfsf, beam_params,
+                                apply_mode_monitor, apply_mode_source, apply_pec, beam_params,
                                 boundary_settings_params, eigen_backend_kwargs, eigen_solved, em_material_params,
                                 first_solved_wavelength, hz_point_source_params, make_far_field_result_callback,
                                 make_validate_physics, mesh_kind, mode_end_text, mode_number_param, object_result,
@@ -347,8 +348,9 @@ _TFSF_TEXT = ('the incident wave is the discrete plane wave of the FDFD stencil 
               "it), and at a y mirror face of the wave's parity (ez: symmetric, hz: antisymmetric) it may reach the "
               'plane (the other parity, or an x mirror face, is an error). With bloch_ky != 0 the wave is oblique, '
               'exp(-j (k_x x + ky y)), phase referred to y = 0, (2 / dx)^2 sin^2(k_x dx / 2) = (n k0)^2 - (2 / dy)^2 '
-              'sin^2(ky dy / 2) (refused when not positive); it needs uniform y cells. Enclose the scatterers, put a '
-              'far_field box outside it; flux and mode monitors must not straddle its outline. The box covers '
+              'sin^2(ky dy / 2) (refused when not positive); it needs uniform y cells (an error '
+              'that model_check overrides: part of the wave then leaks through the outline). Enclose the scatterers, '
+              'put a far_field box outside it; flux and mode monitors must not straddle its outline. The box covers '
               f'{BOX_CELLS}.')
 _MODE_SOURCE_TEXT = ('One-sided total-field / scattered-field line: total field from the line cells downstream, only '
                      'the scattered field (what comes back) upstream; the interface is the lo face of the line cells '
@@ -407,7 +409,8 @@ _FOCUSED_BEAM_DESCRIPTION = (
     'interface is the lo face of the line cells for positive, their hi face for negative: keep flux / mode monitors, '
     'probes and far-field boxes off it (validation warns). The line needs uniform cells along it, uniform cells across '
     'it (two on either side, inside the domain), one homogeneous medium on those five rows (no PEC, interface, eps_xy, '
-    'gyration_z or conducting sheet there; poles and loss allowed) and no periodic axis; it must hold the beam (above '
+    'gyration_z or conducting sheet there; poles and loss allowed; model_check overrides all of these but PEC, at the '
+    'cost of upstream leakage and an approximate power) and no periodic axis; it must hold the beam (above '
     '1e-6 of its peak at an end: warning) unless it ends on a mirror plane through the focus (ez: symmetric, hz: '
     'antisymmetric; mirror faces normal to the beam axis are refused). Every solved wavelength launches the same '
     f'power. {FOCUSED_BEAM_SCAN_TEXT} Tensor meshes only. The line covers {SPAN_CELLS}.')
@@ -909,7 +912,7 @@ def _fdfd_physics_type(polarization):
         FeatureType('plane_wave_tfsf', 'Plane wave box (+x)', 'source', 'domain', params=_TFSF_PARAMS[polarization],
                     object_kinds=('rectangle',), max_entities=1,
                     description=descriptions['plane_wave_tfsf'], summary=summaries['plane_wave_tfsf'],
-                    apply=apply_tfsf, validate=validate_harmonic_tfsf),
+                    apply=apply_harmonic_tfsf, validate=validate_harmonic_tfsf),
         FeatureType('mode_source', 'Mode source', 'source', 'line', params=_MODE_SOURCE_PARAMS,
                     object_kinds=('line',), max_entities=1, result_kind='table',
                     description=descriptions['mode_source'], summary=summaries['mode_source'],

@@ -21,10 +21,11 @@ from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
-from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
-                                         element_order, enabled_feature_entities, evaluates_to, face_conflicts,
-                                         linear_solver_cudss, numpy_calls, optional_material_param, plain_number,
-                                         possible_material_names, reports_model_checks, selected_material_data,
+from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
+                                         build_refusal_issues, conducts, element_order, enabled_feature_entities,
+                                         evaluates_to, face_conflicts,
+                                         linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
+                                         reports_model_checks, selected_material_data, static_permittivity_param,
                                          validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...model.expressions import ExpressionError
@@ -200,13 +201,13 @@ _MATERIAL_PROPERTIES = (
     *MAGNET_PARAMS,          # nonlinear magnets and the initial JA magnetisation (definition_magnets)
     *JA_INITIAL_3D_PARAMS,
     *CURIE_PARAMS,           # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
-    # kind, unit and bounds as the electrostatics eps_dc (min 1); only where sigma_dc > 0 on that axis
-    optional_material_param('eps_dc', 'Static relative permittivity', '1', PERMITTIVITY_3D_ARRAYS, 1.0,
-                            'Read only with the setting displacement_current, and only on the axes where sigma_dc > 0 '
-                            '(then eps0 eps_dc d2A/dt2 joins the eddy term there); elsewhere it must stay unset = 1 '
-                            '(validation / run error: insulators stay quasi-static in this A formulation). The '
-                            'electrostatics eps_dc: sets eps_dc_xx, _yy and _zz. ' + TRANSIENT_EPS_DC_VALUES,
-                            EPS_DC_TIP),
+    # only where sigma_dc > 0 on that axis
+    static_permittivity_param('eps_dc', 'Static relative permittivity', PERMITTIVITY_3D_ARRAYS,
+                              'Read only with the setting displacement_current, and only on the axes where sigma_dc > '
+                              '0 (then eps0 eps_dc d2A/dt2 joins the eddy term there); elsewhere it must stay unset = '
+                              '1 (validation / run error: insulators stay quasi-static in this A formulation). The '
+                              'electrostatics eps_dc: sets eps_dc_xx, _yy and _zz. ' + TRANSIENT_EPS_DC_VALUES,
+                              EPS_DC_TIP),
 )
 _BH_CURVE = _named(_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY)
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_3D_ARRAYS)
@@ -573,9 +574,10 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
     if _enabled(physics_spec, PERIODIC_FEATURE):   # (the build refuses it too: _bind_dispersive)
         for feature in _enabled(physics_spec, 'coil'):
             if feature.params.get('winding', 'uniform') == 'litz':
-                issues.append(Issue('error', feature_path(physics_spec, feature),
-                                    "a litz winding beside a periodic_condition: its strand directions need not repeat "
-                                    "under the periodic map; use winding 'uniform' or model the full geometry"))
+                issues.extend(build_refusal_issues(
+                    vctx.spec, feature_path(physics_spec, feature),
+                    'a litz winding beside a periodic_condition: its strand directions need not repeat under the '
+                    "periodic map; use winding 'uniform' or model the full geometry"))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_3D_TYPE_NAME} assembles on the host with scipy: pip '
                                            'install scipy'))

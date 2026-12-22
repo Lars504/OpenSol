@@ -13,10 +13,16 @@ from typing import Callable
 import numpy as np
 
 from ..core.constants import C0, EPS0
+from ..core.model_check import SCRIPT_STRICT
 
 LIBRARY_DATA = ('model', 'table')
 _ANISOTROPIC_KEYS = ('eps_xx', 'eps_yy', 'eps_zz', 'eps_xy')
-_GAIN_TOLERANCE = 1e-12   # Im eps > this x |eps| (package convention) is gain: refused
+_GAIN_TOLERANCE = 1e-12   # Im eps > this x |eps| (package convention) is gain
+LAYER_GAIN = ('the permittivity is used as given: linear gain that neither saturates nor lases. The efficiencies are '
+              'those of the steady state, which means nothing above the lasing threshold of the stack; an absorbing '
+              'medium typed with Im eps > 0 would amplify here')
+SUBSTRATE_GAIN = (LAYER_GAIN + '. Transmitted orders leave the stack (Re k_z > 0) and grow into the substrate, '
+                  'evanescent ones decay; near grazing the choice, and so the efficiencies, are ambiguous')
 
 
 @dataclass(frozen=True, eq=False)
@@ -46,10 +52,10 @@ def constant(permittivity, name=None) -> Medium:
     return Medium(name if name is not None else f'eps={value:g}', lambda wavelength: value)
 
 
-def library(name, data='model') -> Medium:
+def library(name, data='model', model_check=SCRIPT_STRICT) -> Medium:
     """Medium of library material `name` (open_sol.materials.REGISTRY): data 'model' evaluates its optical dict and
     Drude / Lorentz poles (the values the EM solvers use), 'table' interpolates its tabulated n, k (only entries with
-    an nk_table; ValueError outside the tabulated wavelengths)."""
+    an nk_table; outside the tabulated wavelengths model_check.refuse, overridden: n, k of the nearest table end)."""
     from .. import materials   # inside the function: open_sol.materials imports physics.em
     if data not in LIBRARY_DATA:
         raise ValueError(f"library data must be one of {LIBRARY_DATA}, got {data!r}")
@@ -72,8 +78,14 @@ def library(name, data='model') -> Medium:
 
         def tabulated_permittivity(wavelength):
             if not wavelengths[0] <= wavelength <= wavelengths[-1]:
-                raise ValueError(f"wavelength {wavelength * 1e9:.6g} nm is outside the n, k table of '{name}' "
-                                 f'({wavelengths[0] * 1e9:.6g}-{wavelengths[-1] * 1e9:.6g} nm)')
+                end = 0 if wavelength < wavelengths[0] else -1
+                model_check.refuse(
+                    f"wavelength {wavelength * 1e9:.6g} nm is outside the n, k table of '{name}' "
+                    f'({wavelengths[0] * 1e9:.6g}-{wavelengths[-1] * 1e9:.6g} nm)',
+                    f"the table's end value is held (n = {n_values[end]:.4g}, k = {k_values[end]:.4g} of "
+                    f'{wavelengths[end] * 1e9:.6g} nm) at every wavelength beyond it, without dispersion; the real '
+                    'index can differ strongly, most for metals and near an absorption edge',
+                    key=('n, k table', name, end))
             n = np.interp(wavelength, wavelengths, n_values)
             k = np.interp(wavelength, wavelengths, k_values)
             return complex((n - 1j * k) ** 2)
@@ -117,13 +129,13 @@ def as_medium(spec) -> Medium:
     raise TypeError(f'a medium is a Medium, library name, number or callable, got {type(spec).__name__}')
 
 
-def internal_permittivity(value, what) -> np.ndarray:
+def internal_permittivity(value, what, model_check=SCRIPT_STRICT, consequence=LAYER_GAIN, key=None) -> np.ndarray:
     """The solver's exp(-i omega t) permittivity (complex conjugate; lossy Im > 0) of package-convention values;
-    ValueError for gain (Im eps > 0 in the package convention)."""
+    model_check.refuse (consequence, key) for gain (Im eps > 0 in the package convention)."""
     value = np.asarray(value, dtype=np.complex128)
     gain = value.imag > _GAIN_TOLERANCE * np.maximum(np.abs(value), 1.0)
     if np.any(gain):
         worst = value[gain].flat[np.argmax(value[gain].imag)]
-        raise ValueError(f'{what}: gain media (Im eps > 0 in the exp(+j omega t) convention, e.g. {worst:g}) are not '
-                         'supported')
+        model_check.refuse(f'{what}: gain medium (Im eps > 0, e.g. {worst:g}; the convention is exp(+j omega t): an '
+                           'absorbing medium has Im eps < 0)', consequence, key)
     return np.conj(value)

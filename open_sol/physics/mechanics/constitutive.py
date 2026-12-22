@@ -388,8 +388,12 @@ def _j2_return(strain, bulk, shear, parameters, history, layout) -> tuple:
     radius = math.sqrt(2.0 / 3.0) * (yield_stress + isotropic * alpha)
     overstress = relative_norm - radius
     yielding = overstress > 1e-12 * yield_stress
-    hardening = isotropic + kinematic
+    hardening = isotropic + kinematic   # > -3 G (NonlinearSolidPhysics._check_softening): the return is unique
     increment = np.where(yielding, overstress / (2.0 * shear + 2.0 / 3.0 * hardening), 0.0)
+    if np.any(isotropic < 0.0) and np.any(
+            yield_stress + isotropic * (alpha + math.sqrt(2.0 / 3.0) * increment) <= 0.0):
+        raise FloatingPointError('j2_plasticity: the softening has used up the yield stress (isotropic_hardening x '
+                                 'equivalent plastic strain <= -yield_stress)')
     safe_norm = np.where(relative_norm > 0.0, relative_norm, 1.0)
     direction = relative / safe_norm[:, None, None]
     deviator = trial_deviator - (2.0 * shear * increment)[:, None, None] * direction

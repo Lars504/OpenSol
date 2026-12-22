@@ -7,7 +7,7 @@ import math
 
 from ...core.constants import C0, DTYPE, EPS0
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_issue
 from .definition_bloch import bloch_active_axes
 from .definition_common import FREQUENCY_DOMAIN_STUDY, _source_values, raw_settings
 from .selftests_nonlinear import TEMPLATE_DESCRIPTION, TEMPLATE_LABEL, nonlinear_silicon_slab_spec
@@ -20,7 +20,9 @@ _ENGINE_PARAMS = ('n2', 'tpa_beta', 'carrier_lifetime', 'fca_cross_section', 'fc
 _GAIN_ENGINE_PARAMS = ('wavelength', 'linewidth', 'density', 'pump_rate', 'tau_32', 'tau_21', 'tau_10',
                        'initial_upper_fraction')
 _PUMP_MISMATCH = 0.01   # relative pump / source wavelength difference that gets an info
-_MIN_STEPS_PER_LIFETIME = 10   # gain rate equations: explicit flows, stable for dt << every lifetime
+_MIN_STEPS_PER_LIFETIME = 10   # gain rate equations: explicit flows, accurate for dt << every lifetime
+_RATE_STEP_CONSEQUENCE = ('the populations relax with an error of about half the share of the lifetime that one step '
+                          'covers (stable, no population below zero from the decay alone)')
 
 _COMPONENT_TEXT = {
     'ez': 'E_z at the cell centres, n0^2 = eps_r of the cell',
@@ -102,12 +104,16 @@ def _apply(ctx, solver, feature_spec, values, selection):
 
 
 def _time_domain_issues(vctx, physics_spec, path, feature_type):
-    """Errors for a frequency_domain study (superposition broken) and for a Bloch wave vector k != 0."""
+    """Overridable refusal of a frequency_domain study (superposition broken); error for a Bloch wave vector k != 0."""
     issues = []
     if vctx.study_type == FREQUENCY_DOMAIN_STUDY:
-        issues.append(Issue('error', path, f'a {feature_type} breaks superposition, so the frequency_domain study (one '
-                                           'linear pulse divided by its spectrum) cannot use it; run a time_dependent '
-                                           'study'))
+        issues.append(refusal_issue(
+            vctx.spec, path, f'a {feature_type} breaks superposition, so the frequency_domain study (one linear pulse '
+            'divided by its spectrum) gives no true spectrum; run a time_dependent study',
+            'one pulse with the source amplitudes as its peak is divided by its spectrum as if the medium were linear. '
+            'The spectrum depends on that amplitude and on the pulse length; it tends to the linear one for a weak '
+            'pulse and holds no harmonics' + (', and an inverted medium above threshold rings until max_duration'
+                                              if feature_type == GAIN_FEATURE_NAME else '')))
     physics_type = vctx.registry.physics_type(physics_spec.type)
     settings = vctx.values(physics_type.settings, raw_settings(physics_spec))
     if settings is not None and bloch_active_axes(settings):
@@ -118,8 +124,9 @@ def _time_domain_issues(vctx, physics_spec, path, feature_type):
 
 
 def _validate(vctx, physics_spec, feature_spec, values):
-    """Errors: frequency_domain study, Bloch k != 0, free-carrier values without a lifetime; warnings / infos for a
-    medium that does nothing, carriers without TPA, an unused lifetime, a pump wavelength off every source."""
+    """Overridable refusal: frequency_domain study; errors: Bloch k != 0, free-carrier values without a lifetime;
+    warnings / infos for a medium that does nothing, carriers without TPA, an unused lifetime, a pump wavelength off
+    every source."""
     path = feature_path(physics_spec, feature_spec)
     issues = _time_domain_issues(vctx, physics_spec, path, FEATURE_NAME)
     physics_type = vctx.registry.physics_type(physics_spec.type)
@@ -216,10 +223,10 @@ def _gain_params():
                   "0 means no pump: then set an initial inversion with 'Initial upper-level fraction'.",
               help='W_p of N0 -> N3 per ground-state atom. Steady inversion N2 - N1 = W_p (tau_21 - tau_10) N, N = '
                    'density / (1 + W_p (tau_32 + tau_21 + tau_10)), built up over ~tau_21 (often millions of steps): '
-                   'short runs use initial_upper_fraction. W_p dt >= 0.1 is a validation error.'),
+                   'short runs use initial_upper_fraction. W_p dt >= 0.1 is refused (model_check overrides).'),
         Param('tau_32', 'float', 1e-13, label='Lifetime level 3 -> 2', unit='s', min=0.0, min_exclusive=True,
               tip='How fast atoms drop from the top (pumped) level to the upper lasing level.',
-              help='Non-radiative lifetime 3 -> 2; >= 10 time steps (explicit rate step; validation error).'),
+              help='Non-radiative lifetime 3 -> 2; >= 10 time steps (explicit rate step; model_check overrides).'),
         Param('tau_21', 'float', 1e-9, label='Lifetime level 2 -> 1', unit='s', min=0.0, min_exclusive=True,
               tip='Lifetime of the upper lasing level; it also sets how strongly the transition couples to light.',
               help='Upper lasing level lifetime, also the radiative lifetime in kappa: longer = weaker coupling per '
@@ -244,8 +251,9 @@ def _apply_gain(ctx, solver, feature_spec, values, selection):
 
 
 def _validate_gain(vctx, physics_spec, feature_spec, values):
-    """Errors: frequency_domain study, Bloch k != 0, lifetimes below 10 time steps, W_p dt >= 0.1; info: the peak
-    small-signal gain of the initial and of the pumped steady inversion."""
+    """Overridable refusals: frequency_domain study, lifetimes below 10 time steps, W_p dt >= 0.1; errors: Bloch k !=
+    0, dt above a lifetime or W_p dt > 1 (a step would empty a level below zero); info: the peak small-signal gain of
+    the initial and of the pumped steady inversion."""
     path = feature_path(physics_spec, feature_spec)
     issues = _time_domain_issues(vctx, physics_spec, path, GAIN_FEATURE_NAME)
     numbers = {name: values.get(name) for name in _GAIN_ENGINE_PARAMS}
@@ -253,15 +261,24 @@ def _validate_gain(vctx, physics_spec, feature_spec, values):
         return issues   # reported by the param checks
     dt = getattr(vctx.mesh, 'dt', None)
     if isinstance(dt, (int, float)) and dt > 0:
-        short = [name for name in ('tau_32', 'tau_21', 'tau_10')
-                 if numbers[name] < _MIN_STEPS_PER_LIFETIME * dt]
+        rates = {name: dt / numbers[name] for name in ('tau_32', 'tau_21', 'tau_10') if numbers[name] > 0}
+        short = [name for name, rate in rates.items() if rate > 1.0 / _MIN_STEPS_PER_LIFETIME]
+        pumped_share = numbers['pump_rate'] * dt
+        if max([pumped_share, *rates.values()]) > 1.0:
+            issues.append(Issue('error', path, f'the time step ({dt:.3g} s) is longer than a level lifetime (or '
+                                               f'pump_rate x dt = {pumped_share:.3g} is above 1): one explicit rate '
+                                               'step would empty a level below zero; use longer lifetimes, a weaker '
+                                               'pump or a finer mesh'))
+            short, pumped_share = [], 0.0
         if short:
-            issues.append(Issue('error', path, f'{", ".join(short)} below {_MIN_STEPS_PER_LIFETIME} time steps '
-                                               f'({_MIN_STEPS_PER_LIFETIME * dt:.3g} s): the explicit rate step would '
-                                               'overshoot; use longer lifetimes or a finer mesh'))
-        if numbers['pump_rate'] * dt >= 0.1:
-            issues.append(Issue('error', path, f'pump_rate x dt = {numbers["pump_rate"] * dt:.3g} >= 0.1: the explicit '
-                                               'rate step would overshoot'))
+            issues.append(refusal_issue(
+                vctx.spec, path, f'{", ".join(short)} below {_MIN_STEPS_PER_LIFETIME} time steps '
+                f'({_MIN_STEPS_PER_LIFETIME * dt:.3g} s): the explicit rate step is inaccurate; use longer lifetimes '
+                'or a finer mesh', f'{_RATE_STEP_CONSEQUENCE}. The steady inversion is right'))
+        if pumped_share >= 0.1:
+            issues.append(refusal_issue(
+                vctx.spec, path, f'pump_rate x dt = {pumped_share:.3g} >= 0.1: the explicit rate step is inaccurate; '
+                'use a weaker pump or a finer mesh', _RATE_STEP_CONSEQUENCE))
     if numbers['pump_rate'] == 0 and numbers['initial_upper_fraction'] == 0:
         issues.append(Issue('warning', path, 'no pump and no initial inversion: the medium stays in its ground state '
                                              'and neither absorbs nor amplifies'))

@@ -4,17 +4,24 @@ run-time items; joined to the pressure_acoustics features by definition_harmonic
 (imported by the apply only: the definitions never load the mechanics solver)."""
 from ...core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes, solver_item
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.model_check import reported_elsewhere
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
 from ...model.definition_helpers import azimuthal_order_of, is_axisymmetric
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 
 FEATURE = 'structure_coupling'
 _SOLID_TYPE = 'solid_mechanics'   # = mechanics.definition.SOLID_TYPE_NAME (the triangles solid)
 _SOLID_3D_TYPE = 'solid_mechanics_3d'   # = mechanics.definition3d.SOLID_3D_TYPE_NAME (the tetrahedra solid)
 _PIEZOELECTRIC = 'piezoelectric'        # the solid_mechanics_3d setting refused with a coupling
 _PLANE_STRAIN = 'plane_strain'    # = mechanics.solver.PLANE_STRAIN
+_PLANE_STRESS = 'plane_stress'    # = mechanics.solver.PLANE_STRESS
 _MIXED = 'mixed'                  # = mechanics.viscoelastic.MIXED
+# an overridden plane-stress solid (core.model_check), for the validation and the build (structure_coupling)
+PLANE_STRESS_CONSEQUENCE = (
+    'the solid is a thin plate free to thicken out of the plane, loaded by a fluid that is uniform in depth: its '
+    'stiffness, wave speeds and coupled resonances are those of plane stress, lower than those of a body as deep as '
+    'the fluid')
 # bounded unknowns of the monolithic system per scalar full-mesh dof: the pressure + two (3D: three) displacement
 # components (the solid and the fluid each cover a part of the mesh; both whole: the bound), and its stored entries per
 # scalar entry (fluid 1, solid c x c components, the interface blocks inside)
@@ -46,6 +53,14 @@ def coupled_size(mesh, order) -> tuple:
     return float(_UNKNOWNS_PER_DOF[dimensions] * dofs), float(_ENTRIES_PER_ENTRY[dimensions] * entries)
 
 
+def validate_impedance(vctx, physics_spec, feature_spec, values):
+    """The 'impedance' wall of both pressure acoustics: 0 is an error (< 0: the param's soft range)."""
+    if (values or {}).get('impedance') == 0.0:
+        return [Issue('error', feature_path(physics_spec, feature_spec),
+                      'impedance 0 is a wall without pressure (p = 0): use sound_soft')]
+    return []
+
+
 def coupled(context) -> bool:
     """True when the estimated physics holds an enabled structure_coupling."""
     physics_spec = getattr(context, 'physics_spec', None)
@@ -61,6 +76,7 @@ def _apply(ctx, solver, feature_spec, values, selection):
         from .structure_coupling import StructureCoupling as coupling_class
     coupling = coupling_class(feature_spec.name, values['solid_physics'],
                               to_host(ctx.domain_mask(selection.entities)), ctx.sim.physics)
+    coupling.model_check = reported_elsewhere()   # validate_coupling judged it
     solver.add_structure_coupling(coupling)
     return coupling
 
@@ -144,9 +160,12 @@ def validate_coupling(vctx, physics_spec, feature_spec, values, study_type):
     if azimuthal_order_of(solid_settings):
         issues.append(Issue('error', path, f"the solid '{name}' has azimuthal_order "
                                            f'{azimuthal_order_of(solid_settings)}: the fluid is m = 0 (set 0)'))
-    if not is_axisymmetric(solid_settings) and solid_settings.get('out_of_plane', _PLANE_STRAIN) != _PLANE_STRAIN:
-        issues.append(Issue('error', path, f"the solid '{name}' needs out_of_plane plane_strain (the fluid is per "
-                                           'metre of depth)'))
+    out_of_plane = solid_settings.get('out_of_plane', _PLANE_STRAIN)
+    if not is_axisymmetric(solid_settings) and out_of_plane != _PLANE_STRAIN:
+        text = (f"the solid '{name}' needs out_of_plane plane_strain (the fluid is per metre of depth), got "
+                f'{out_of_plane}')
+        issues.append(refusal_issue(vctx.spec, path, text, PLANE_STRESS_CONSEQUENCE) if out_of_plane == _PLANE_STRESS
+                      else Issue('error', path, text))
     if solid_settings.get('formulation') == _MIXED:
         issues.append(Issue('error', path, f"the solid '{name}' uses the mixed formulation: set formulation "
                                            'displacement for a structure coupling'))
@@ -182,8 +201,9 @@ STRUCTURE_COUPLING_FEATURES = (
                             'complex symmetric factorisation of [[A_s, w S], [w S^T, (w / omega^2) A_f]] (S = int N n '
                             'phi ds, w = 2 pi axisymmetric) by this physics\' linear role, row-equilibrated; the solid '
                             "records, shows and reports reactions as in its own solve (the fluid traction an external "
-                            'load), a background field loads the solid with its p_b. Planar plane-strain or '
-                            'axisymmetric m = 0 solids (3D: solid_mechanics_3d, not piezoelectric) in the displacement '
+                            'load), a background field loads the solid with its p_b. Planar plane-strain (plane '
+                            'stress only with model_check overridden) or axisymmetric m = 0 solids (3D: '
+                            'solid_mechanics_3d, not piezoelectric) in the displacement '
                             "formulation; one coupling per physics and per solid; sweep_method 'direct' only "
                             '(selftests pressure_acoustics_structure_coupling(_3d): a piston-driven elastic layer '
                             'radiating into a fluid).'),

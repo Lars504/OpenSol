@@ -18,6 +18,7 @@ from ...core.constants import DTYPE, FACES, TRIANGLE_MESH
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.metric import ring_angle
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, ResultNotSolved, quasi_static_step
 from ...fem.assembly import assemble_load, nodal_average, pattern_sum
@@ -49,6 +50,7 @@ from .materials import (DENSITY_SCHEMA, EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICA
 from .modal import ModalPencil, MultiShiftModes
 from .nonlinear_start import NonlinearStart
 from .pml2d import DEFAULT_PML_REFLECTION, check_ring, elastic_pml_ring, ring_only_dofs, ring_wave_speed
+from .plate_shell_dynamics import validated_check
 from .renderer import SolidRenderer
 from .solver import (GENERALIZED_PLANE_STRAIN, GEOMETRIES, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
                      PhysicsDriveHooks, refuse_reduced_drive_columns)
@@ -1719,7 +1721,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                              '(youngs_modulus / poisson_ratio; the r-phi and z-phi shear moduli of a c_ij set are not '
                              'defined in 2D)')
         check_plane_stiffness(stiffness, self._label, self._axisymmetric, self.out_of_plane == PLANE_STRAIN,
-                              self.out_of_plane)
+                              self.out_of_plane, model_check_of(self.domain))
         return stiffness, moduli
 
     def _assemble(self):
@@ -1735,7 +1737,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             self._solid = np.asarray(stiffness.solid, dtype=bool)
             self._frequency_elements = None
         else:
-            self._solid = member_mask(moduli, self._elastic_elements, self.formulation, self._label, stiffness.solid)
+            self._solid = member_mask(moduli, self._elastic_elements, self.formulation, self._label, stiffness.solid,
+                                      validated_check(self.domain))
             self._frequency_elements = self._solid & moduli.frequency_dependent
         coefficients = dict(zip(OPERATOR_NAMES, operator_coefficients(stiffness, self.out_of_plane == PLANE_STRESS)))
         if self._axisymmetric:

@@ -21,8 +21,8 @@ vectorised transfer functions and spectra, homodyne-conditioned covariances and 
 # |W| > (2 n_th + 1) Omega_m, that bath term alone can go negative). A Brownian bath breaks the exact commutator
 # identities below (its drift -Gamma has no white commutator partner), so the commutator checks refuse it.
 # Steady covariance (every Re eig(A) < 0, else UnstableSystemError naming the largest growth rate): A V + V A^T + D = 0,
-# D = sum_k B_k V_in,k B_k^T (scipy solve_continuous_lyapunov; residual checked). Forward accuracy ~ eps x (largest
-# rate / smallest damping): ~1e-6 at Q = 1e10.
+# D = sum_k B_k V_in,k B_k^T (scipy solve_continuous_lyapunov; residual checked, RESIDUAL_LIMIT). Forward accuracy ~
+# eps x (largest rate / smallest damping): ~1e-6 at Q = 1e10.
 # Transfer functions: r(W) = (-i W - A)^-1 B r_in(W); system rows R: T = R (-i W - A)^-1 B; outputs T_k = S_k + K_k
 # (-i W - A)^-1 B (S_k picks channel k's own input). Spectra S_sym(W) = T V_in T^dag (two-sided per Hz: int S df over
 # all f = covariance), S(W) = T (V_in + i J_in / 2) T^dag unsymmetrised. One eigendecomposition A = U diag(l) U^-1 serves
@@ -47,11 +47,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.model_check import STRICT
 from .measures import symplectic_eigenvalues, symplectic_form
 
 EIGEN_CONDITION_LIMIT = 1e6   # cond(U) above which the eigen path would lose > ~1e-10: batched solve instead
 MARGINAL_FRACTION = 1e-14     # max Re eig(A) >= -this x max |eig(A)| counts as undamped (raised)
-RESIDUAL_LIMIT = 1e-8         # relative residual of the Lyapunov / Riccati solutions above which they raise
+# relative residual of the Lyapunov / Riccati solutions above which they raise (LinearModel.model_check overrides a
+# finite one)
+RESIDUAL_LIMIT = 1e-8
 NEWTON_TOLERANCE = 1e-13      # relative Riccati residual at which the Newton-Kleinman fallback stops
 NEWTON_MAX_STEPS = 100        # Newton-Kleinman steps before it raises (V_k ~halves per step far from the solution)
 TRANSFER_METHODS = ('auto', 'eigen', 'solve')
@@ -231,9 +234,11 @@ class LinearModel:
     """Compiled linear system dr/dt = A r + sum_k columns_k r_in,k with outputs r_out,k = r_in,k + K_k r: drift A (N,
     N), NoiseInputs, outputs {channel: (K (2, N), input index)}. The first n_quantum = 2 n_modes states are the mode
     quadratures, any further ones classical filter states (feedback). Built by GaussianSystem.model() or
-    with_feedback; keep one for repeated spectra (the eigendecomposition is cached)."""
+    with_feedback; keep one for repeated spectra (the eigendecomposition is cached). model_check (a core.model_check
+    ModelCheck, handed on by with_feedback; may be set later) overrides an inaccurate covariance solve."""
 
-    def __init__(self, drift, inputs, outputs, mode_names, n_quantum):
+    def __init__(self, drift, inputs, outputs, mode_names, n_quantum, model_check=STRICT):
+        self.model_check = model_check
         drift = np.array(drift, dtype=np.float64)
         if drift.ndim != 2 or drift.shape[0] != drift.shape[1] or not np.all(np.isfinite(drift)):
             raise ValueError(f'the drift must be a finite square matrix, got shape {drift.shape}')
@@ -322,6 +327,19 @@ class LinearModel:
         return complex(values[int(np.argmax(weights))])
 
     # -- covariances --
+    def _refuse_residual(self, text, residual) -> None:
+        """RuntimeError(text) for a covariance of relative residual > RESIDUAL_LIMIT, unless it is finite and
+        model_check overrides it (one report per decade)."""
+        if not math.isfinite(residual):
+            raise RuntimeError(text)
+        try:
+            self.model_check.refuse(text, 'the covariance solves its equation only to that residual, and its error can '
+                                    'be larger by the ratio of the largest rate to the smallest damping: occupations, '
+                                    'squeezing and entanglement read from it are unreliable',
+                                    key=('covariance residual', math.floor(math.log10(residual))))
+        except ValueError as error:
+            raise RuntimeError(str(error)) from None
+
     def _selected(self, inputs):
         """[(index, covariance)] of the inputs a call includes: None = all with their own covariance, else {name:
         covariance or None (= own)}."""
@@ -356,9 +374,10 @@ class LinearModel:
         covariance = 0.5 * (covariance + covariance.T)
         residual = self.drift @ covariance + covariance @ self.drift.T + diffusion
         scale = (2.0 * np.linalg.norm(self.drift) * np.linalg.norm(covariance) + np.linalg.norm(diffusion))
-        if scale > 0.0 and np.linalg.norm(residual) > RESIDUAL_LIMIT * scale:
-            raise RuntimeError(f'Lyapunov solve inaccurate: relative residual '
-                               f'{np.linalg.norm(residual) / scale:.3g} > {RESIDUAL_LIMIT}')
+        relative = float(np.linalg.norm(residual) / scale) if scale != 0.0 else 0.0
+        if not relative <= RESIDUAL_LIMIT:
+            self._refuse_residual(f'Lyapunov solve inaccurate: relative residual {relative:.3g} > {RESIDUAL_LIMIT}',
+                                  relative)
         return covariance
 
     # -- frequency domain --
@@ -482,7 +501,8 @@ class LinearModel:
     def conditional_covariance(self, measurements):
         """Covariance of the state conditioned on continuous homodyne records [(channel, angle, efficiency), ...]
         (one per channel): the stabilising solution of the filter Riccati equation with the cross term (no stability
-        of A needed, only detectability); Schur method, Newton-Kleinman when that fails on a stable drift."""
+        of A needed, only detectability); Schur method, Newton-Kleinman when that fails on a stable drift. When that
+        fails too, a stabilising Schur solution of a residual above RESIDUAL_LIMIT is what model_check overrides."""
         from scipy.linalg import solve_continuous_are
         if isinstance(measurements, tuple) and measurements and isinstance(measurements[0], str):
             measurements = [measurements]
@@ -497,6 +517,7 @@ class LinearModel:
         noise = np.diag([part[1] for part in parts])
         cross = np.column_stack([part[2] for part in parts])
         diffusion = self.diffusion()
+        inaccurate = None   # (covariance, residual) of a stabilising Schur solution above RESIDUAL_LIMIT
         try:
             covariance = solve_continuous_are(self.drift.T, rows.T, diffusion, noise, s=cross)
         except (np.linalg.LinAlgError, ValueError) as error:
@@ -504,14 +525,20 @@ class LinearModel:
         else:
             covariance = 0.5 * (covariance + covariance.T)
             residual, gain = self._riccati_residual(covariance, rows, noise, cross, diffusion)
-            if residual <= RESIDUAL_LIMIT and self._filter_stable(gain @ np.linalg.inv(noise), rows):
-                return covariance
+            if math.isfinite(residual) and self._filter_stable(gain @ np.linalg.inv(noise), rows):
+                if residual <= RESIDUAL_LIMIT:
+                    return covariance
+                inaccurate = (covariance, residual)
             failure = f'Schur method: relative residual {residual:.3g} or not stabilising'
-        covariance = self._kleinman_covariance(rows, noise, cross, diffusion, failure)
-        residual, _ = self._riccati_residual(covariance, rows, noise, cross, diffusion)
-        if residual > RESIDUAL_LIMIT:
-            raise RuntimeError(f'Riccati solve inaccurate: relative residual {residual:.3g} ({failure})')
-        return covariance
+        try:   # its result has a residual <= RESIDUAL_LIMIT
+            return self._kleinman_covariance(rows, noise, cross, diffusion, failure)
+        except RuntimeError as error:
+            if inaccurate is None:
+                raise
+            covariance, residual = inaccurate
+            self._refuse_residual(f'Riccati solve inaccurate: relative residual {residual:.3g} > {RESIDUAL_LIMIT} '
+                                  f'({error})', residual)
+            return covariance
 
     def _riccati_residual(self, covariance, rows, noise, cross, diffusion) -> tuple:
         """(relative residual of the filter Riccati equation at covariance, gain V C^T + N (N, m))."""
@@ -598,7 +625,7 @@ class LinearModel:
                                      _J2.copy()))
         outputs = {channel: (np.hstack([rows, np.zeros((2, n_filter))]), position)
                    for channel, (rows, position) in self.outputs.items()}
-        return LinearModel(drift, inputs, outputs, self.mode_names, self.n_quantum)
+        return LinearModel(drift, inputs, outputs, self.mode_names, self.n_quantum, self.model_check)
 
     # -- commutator check --
     def output_commutator_error(self, frequencies, method='auto'):

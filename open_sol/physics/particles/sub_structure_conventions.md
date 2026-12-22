@@ -27,8 +27,9 @@ feature texts in definition.py.
   `n_solves > 0`; results raise before that, fields / scalars stay empty. A source must live on the same domain
   object (same mesh), same geometry (planar / axisymmetric), azimuthal order 0, no moving mesh (checked at the trace).
 - The infinite-element layers of the sources (their `infinite_elements` features, read at create) and the PML ring
-  are not free space; periodic sides are plain walls (validate warns); mirror planes are refused (particles would
-  need a mirrored field, not a reflection).
+  are not free space; periodic sides are plain walls (validate warns); mirror planes are refused; with
+  model_check 'warning' they are window walls ('specular' = the mirrored partner where the field is even about the
+  plane), and currents and counts stay those of the modelled half.
 
 ## Walls and records
 - Free space is per element (`ChargedParticlePhysics.free`); a wall is any face between a free element and a

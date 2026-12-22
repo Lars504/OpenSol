@@ -9,7 +9,7 @@ from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYT
 from ...core.solve_method import HeldObject
 from ...model.definition_helpers import EXPORT_CLASH_NOTE, optimization_evaluations, spec_merged_materials
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType,
-                             feature_path, known_physics)
+                             feature_path, known_physics, refusal_issue)
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size
 from ..em.definition_common import (CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
                                     PERIODIC_BC_HELP, all_solved_wavelengths, apply_pec, boundary_settings_params,
@@ -84,7 +84,7 @@ _SETTINGS = (
           help="Slices whose material rows (permittivity, sigma_e, mu_r, sigma_m, pole regions, PEC) differ from the "
                "section's first slice by at most this fraction of each row's max |value| join it (solved on that "
                'slice); 0 = identical slices only. > 0 merges smoothly varying (e.g. heated) regions into a material '
-               'staircase.',
+               'staircase. An optimization study refuses > 0 (model_check overrides: approximate gradient).',
           tip='How different two neighbouring slices may be and still count as one section. Keep 0 unless the '
               'material varies smoothly, e.g. after heating.'),
 ) + boundary_settings_params(_BC_HELP)
@@ -556,14 +556,18 @@ def _size_issues(vctx, settings_values, path):
 
 
 def _optimization_issues(vctx, settings_values, path):
-    """Optimization study: error for section_tolerance > 0 (the EME misses small design changes there); info on a
-    truncated basis (approximate gradient)."""
+    """Optimization study: overridable refusal of section_tolerance > 0 (the EME misses small design changes there);
+    info on a truncated basis (approximate gradient)."""
     if vctx.study_type != OPTIMIZATION_STUDY:
         return []
     issues = []
     if settings_values['section_tolerance'] > 0.0:
-        issues.append(Issue('error', path, 'section_tolerance > 0 merges slices whose permittivity differs, so the EME '
-                                           'does not follow small design changes there (no gradient); use 0'))
+        issues.append(refusal_issue(
+            vctx.spec, path, 'section_tolerance > 0 merges slices whose permittivity differs, so the EME does not '
+            'follow small design changes there (no gradient); use 0', "the objective sees only the first slice of "
+            'every merged section and jumps where a design change splits one, while the gradient counts every slice '
+            'as if it were solved: the line search can stall and the optimum is rough. A tolerance well below the '
+            'design steps keeps both small'))
     if settings_values['n_modes'] != 0:
         issues.append(Issue('info', path, f"n_modes {settings_values['n_modes']}: the adjoint gradient is exact for a "
                                           'complete basis (n_modes 0) and approximate for a truncated one, which can '

@@ -28,8 +28,14 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, EPS0, ETA0
+from ...core.model_check import model_check_of
 from .cross_section_modes import to_centres
 
+BEND_MESSAGE = 'roughness_loss is computed for straight guides only: set bend_radius 0'
+BEND_CONSEQUENCE = ('the fields of the bent mode on its walls enter the straight-guide radiation formula. The shift '
+                    'of the mode toward the outer wall counts, the curved path of the walls does not: a relative error '
+                    'of about the distance of the walls from bend_reference_x / bend_radius. The radiation loss of the '
+                    'bend itself is not in this number (see loss_db_per_cm)')
 AUTOCORRELATIONS = ('exponential', 'gaussian')
 WALL_SETS = ('vertical', 'horizontal', 'all')   # normals x, y, both (the chip plane is xz, y vertical)
 _WALL_NORMALS = {'vertical': (0,), 'horizontal': (1,), 'all': (0, 1)}
@@ -314,7 +320,7 @@ class RoughnessLossMonitor:
     correlation_length [m], autocorrelation, walls (WALL_SETS), cladding_index (None: from the outer cells)."""
 
     def __init__(self, cell_mask, sigma, correlation_length, autocorrelation='exponential', walls='vertical',
-                 cladding_index=None):
+                 cladding_index=None, model_check=None):
         _check_roughness(sigma, correlation_length, autocorrelation)
         if walls not in WALL_SETS:
             raise ValueError(f"roughness_loss walls must be one of {', '.join(WALL_SETS)}, got {walls!r}")
@@ -324,13 +330,15 @@ class RoughnessLossMonitor:
         self.sigma, self.correlation_length = float(sigma), float(correlation_length)
         self.autocorrelation, self.walls = autocorrelation, walls
         self.cladding_index = None if cladding_index is None else float(cladding_index)
+        self._model_check = model_check   # of a bent guide (None: the domain's)
         self._walls = None      # WallFaces list (geometry of the mask, built at the first record)
         self.rows = None
         self.omega = None
         self.used_cladding_index = math.nan
 
     def record(self, physics):
-        """Rows of the last solve (ROUGHNESS_COLUMNS); ValueError for mirror faces, a Bloch phase or a bend."""
+        """Rows of the last solve (ROUGHNESS_COLUMNS); ValueError for mirror faces or a Bloch phase;
+        model_check decides on a bend."""
         bc = physics.boundary_config
         if bc.ghost_faces:
             raise ValueError(f"roughness_loss needs the whole cross-section: mirror faces {', '.join(bc.ghost_faces)} "
@@ -338,7 +346,8 @@ class RoughnessLossMonitor:
         if bc.has_bloch_phase:
             raise ValueError('roughness_loss needs Bloch k = 0 (a wall spanning a periodic axis radiates in phase)')
         if physics.bend is not None:
-            raise ValueError('roughness_loss is computed for straight guides only (bend_radius 0)')
+            check = model_check_of(physics.domain) if self._model_check is None else self._model_check
+            check.refuse(BEND_MESSAGE, BEND_CONSEQUENCE)
         periodic = (bool(bc.periodic_x), bool(bc.periodic_y))
         domain = physics.domain
         if self._walls is None:

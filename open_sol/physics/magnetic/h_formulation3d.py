@@ -8,8 +8,9 @@ Unknowns: H on lowest-order Nedelec (Whitney) edges of the window tetrahedra, on
 J = curl H is constant per element: J_K = sum_k h_k curl W_k, curl W_ab = 2 grad L_a x grad L_b. Equation: mu dH/dt +
 curl E(J) = 0 with E per element: superconductors E = rho(|J|) J, rho = (E_c / J_c) (|J| / J_c)^(n - 1) (isotropic power
 law on |J|; Kim J_c(B) = J_c0 / (1 + |B| / B_0) at the element-mean B of the step start: one step lag), normal
-conductors E_c = J_c / sigma_dc_cc per axis (diagonal; an element conducting along some axes only raises), every other
-element E = rho_air J (air_resistivity). mu = mu0 diag(mu_dc_xx, _yy, _zz) in the Whitney mass; saturating elements
+conductors E_c = J_c / sigma_dc_cc per axis (diagonal; an element conducting along some axes only is refused, with
+core.model_check overridden its other axes take rho_air), every other element E = rho_air J (air_resistivity).
+mu = mu0 diag(mu_dc_xx, _yy, _zz) in the Whitney mass; saturating elements
 (saturation_polarization > 0 with mu_dc > 1, isotropic, or a bh_curve: add_bh_curve) follow B = mu(|H|) H
 (h_saturation.SaturableMass, as h_formulation: the co-energy term (1 / dt) sum_q w_q [c0 W(H_q) - B_hist . H_q] at the 4
 points of the degree-2 rule, exact for their Whitney mass), out of M. The BDF history is that of B, not H: the committed
@@ -40,7 +41,8 @@ the applied field: B0 / mu0 f(t) of an external_field (exact edge circulations (
 field of every transport conductor; perfect_magnetic_conductor and symmetry faces hold n x H = 0 (they win over the
 applied field on shared edges); magnetic_insulation faces are natural (n x E = 0: B . n keeps its value, 0 from rest).
 An edge shared by a held and a natural face is held. Every outer face whose three edges are held (conductor patches
-excepted) must close under each held profile (circulation 0: no current through the boundary), else ValueError.
+excepted) must close under each held profile (circulation 0: no current through the boundary), else ValueError (that of
+an external field is overridable: the current then flows through the window).
 
 Transport currents (add_conductor): the conductor's elements must cross the window. Its boundary triangles on the
 outer faces, minus those on even mirror planes it lies against, form exactly two patches (connected through shared
@@ -58,9 +60,10 @@ its profile per unit drawn current on the held edges, R the step residual there)
 (resistive and inductive). Refused at the build (ValueError): conductors with no patch (closed rings, bodies inside the
 window: a ring's current needs a cut), one or more than two patches, both on one side, a patch on a set face, no
 element that is superconducting or of sigma_dc > 0 (a warning when only some are: the others carry almost no current),
-overlapping conductors or shared rim edges; with a nonzero current also no connected conducting path between the
-patches, any magnetic_insulation / perfect_magnetic_conductor face off the mirror planes and two mirror planes on
-one axis (an infinite row of images).
+overlapping conductors or shared rim edges; with a nonzero current also any perfect_magnetic_conductor face off the
+mirror planes and two mirror planes on one axis (an infinite row of images). Refused through core.model_check, so
+overridable: with a nonzero current no connected conducting path between the patches (it crosses elements of
+air_resistivity) and a magnetic_insulation face off the mirror planes (h_formulation.INSULATED_RETURN).
 
 Model mirror planes (set_mirror_faces {face: sign of J}, core.mirror FACE_FEATURE_SIGNS / MIRROR_FEATURES): +1 (J even:
 symmetry, or a perfect magnetic conductor on another physics' plane) holds n x H = 0 on the plane, -1 (J odd: magnetic
@@ -104,7 +107,8 @@ F dV, E = rho_air T J / |K| (the E per reference volume: |K| C E and |K| E . J a
 join the constant (linear) part of the operator. Every edge of the elements beyond the layer (corners of a shell
 inscribed in the window) and the layer's outer surface on the stretched window sides are held at 0 (the far field: a
 natural face there raises). The layer is air (mu_dc 1, sigma_dc 0: rho_air; no superconductor, saturating material or
-probe in it or beyond it); no conductor feature (conductors cross the window, which the layer closes) and no periodic /
+probe in it or beyond it; sigma_dc and saturation there are air too when core.model_check is overridden); no conductor
+feature (conductors cross the window, which the layer closes) and no periodic /
 sector condition beside it (both orders). External field beside it: applied at infinity. The unknowns are the total H in
 the modelled region (the map's `inner` elements) and the reduced H - f(t) H0 in the layer, joined by the lift g = H0 .
 (p_hi - p_lo) on the interface edges (edges of both): the layer reads h - f g (its J offset f J(g), the mass term's -D_t
@@ -167,7 +171,7 @@ from ...core.constants import DTYPE, FACES_3D, MU0, TETRAHEDRON_MESH
 from ...core.mirror import touch_factor
 from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
-from ...core.sub_steps import FieldNotConverged
+from ...core.sub_steps import FieldNotConverged, check_time_tolerance
 from ...core.time_stepping import BDF_SCHEMES, bdf_coefficients
 from ...fem.assembly import scatter_local
 from ...fem.dofs3d import _face_edges, lagrange_dofs_3d, nedelec_dofs_3d
@@ -185,11 +189,10 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import patch_labels
-from .h_common import (CONVERGED, RETRY, HTransientBase, NewtonExits, check_conducting, check_time_tolerance,
-                       row_labels)
+from .h_common import CONVERGED, RETRY, HTransientBase, NewtonExits, check_conducting, row_labels
 from .h_formulation import (ALPHA_MAX, CLOSURE_TOLERANCE, CONDUCTOR_DRIVES, DEFAULT_AIR_RESISTIVITY,
-                            DEFAULT_TIME_TOLERANCE, ENERGY_NAMES, LINE_SEARCH_ITERATIONS, LINE_SEARCH_TOLERANCE,
-                            refuse_hidden_surfaces)
+                            DEFAULT_TIME_TOLERANCE, ENERGY_NAMES, INSULATED_RETURN, LINE_SEARCH_ITERATIONS,
+                            LINE_SEARCH_TOLERANCE, refuse_hidden_surfaces)
 from .h_saturation import SaturableMass, saturating_elements
 from .materials import MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
@@ -704,7 +707,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                              f'({self.window.size})')
         mesh = self.domain.mesh
         mapping = infinite_element_map(mesh.points, mesh.tets, self.window, mask & self.window, kind, center,
-                                       axis=axis, pole_distance=float(pole_distance), label=label)
+                                       axis=axis, pole_distance=float(pole_distance), label=label,
+                                       model_check=model_check_of(self.domain))
         layer, beyond = mapping.layer[self.elements], mapping.outside[self.elements]
         self._layer_positions = np.flatnonzero(layer)
         self._beyond_positions = np.flatnonzero(beyond)
@@ -873,9 +877,11 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         conducting = sigma > 0.0
         partial = conducting.any(axis=1) & ~conducting.all(axis=1)
         if partial.any():
-            raise ValueError(f'{self._label()}: {int(partial.sum())} window elements conduct along some axes only '
-                             '(sigma_dc_xx / _yy / _zz: all > 0 or all 0); E along an axis without conductivity is '
-                             'not defined')
+            model_check_of(self.domain).refuse(
+                f'{self._label()}: {int(partial.sum())} window elements conduct along some axes only (sigma_dc_xx / '
+                '_yy / _zz: all > 0 or all 0); E along an axis without conductivity is not defined',
+                'the other axes take the air_resistivity: the current across them is small instead of 0, and the loss '
+                'and field it adds depend on that setting (vary it to see how much)')
         superconducting = np.zeros(self.elements.size, dtype=bool)
         for region in self.superconductors:
             region.positions = np.flatnonzero(region.mask[self.elements])
@@ -888,6 +894,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         self._mu = MU0 * mu
         self._saturable = self._bind_saturable(mu)
         self._bind_infinite(mu, conducting.any(axis=1))
+        conducting[self._hidden] = False   # the layer and beyond are air (_bind_infinite)
         self._rho = np.where(conducting, 1.0 / np.where(conducting, sigma, 1.0), self.air_resistivity)
         self._rho[superconducting] = 0.0
         self._rho[self._hidden] = 0.0   # the layer's mapped law (_linear_field); nothing beyond it (held)
@@ -904,9 +911,9 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         self._sc_curl_outer = (self._sc_volume[:, None, None]
                                * np.einsum('sic,sjc->sij', self._sc_curls, self._sc_curls))   # |K| C C^T
         self._face_conditions()
-        self._bind_conductors(superconducting | conducting.all(axis=1))
+        self._bind_conductors(superconducting | conducting.any(axis=1))
         self._bind_held()
-        self._bind_cut_drive(superconducting | conducting.all(axis=1))
+        self._bind_cut_drive(superconducting | conducting.any(axis=1))
         self._region_faces = ([self._reached(region.positions) for region in self.superconductors]
                               + [conductor.reached for conductor in self.conductors])
         self._region_copies = [self.sector_factor if self._reaches_cut(region.positions) else 1
@@ -960,22 +967,24 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             self._noticed_revision = None
 
     def _bind_infinite(self, mu, conducting) -> None:
-        """Refuses (ValueError) anything but air in the infinite-element layer and beyond it (mu_dc 1 on every axis:
-        up to NEAR_VACUUM off it a warning, taken as 1; sigma_dc 0, no superconductor, saturating element or
-        bh_curve), a conductor feature beside the layer (a 3D conductor crosses the window, which the layer closes) and
-        a probe there (its element fields read 0); mu (m, 3) relative, conducting (m,) bool."""
+        """Refuses anything but air in the infinite-element layer and beyond it (materials.check_vacuum_layer: taken as
+        mu_dc 1; sigma_dc, taken as 0 when core.model_check is overridden; saturating elements: _bind_saturable), with
+        a ValueError a superconductor there, a conductor feature beside the layer (a 3D conductor crosses the window,
+        which the layer closes) and a probe there (its element fields read 0); mu (m, 3) relative, conducting (m,)
+        bool."""
         if self._infinite is None:
             return
         label = f'{self._label()}: the infinite-element layer'
         hidden = self._hidden
         check_vacuum_layer(mu[hidden], self._label(), model_check_of(self.domain))
-        for what, members in (('material with sigma_dc > 0', conducting[hidden].any()),
-                              ('a superconductor', any(hidden[region.positions].any()
-                                                       for region in self.superconductors)),
-                              ('a saturating material or bh_curve', self._saturable is not None
-                               and hidden[self._saturable.positions].any())):
-            if members:
-                raise ValueError(f'{label} or the elements beyond it overlap {what}: the layer is air; keep it inside')
+        if conducting[hidden].any():
+            model_check_of(self.domain).refuse(
+                f'{label} or the elements beyond it overlap material with sigma_dc > 0: the layer is air; keep it '
+                'inside', 'the layer and what lies beyond it are taken as air: their eddy currents, the losses of '
+                'these and their shielding of the field are missing')
+        if any(hidden[region.positions].any() for region in self.superconductors):
+            raise ValueError(f'{label} or the elements beyond it overlap a superconductor: the layer is air; keep it '
+                             'inside')
         if self.conductors:
             raise ValueError(f"{self._label()}: conductor(s) {', '.join(c.name for c in self.conductors)} beside "
                              'infinite elements: a 3D conductor crosses the window, which the layer closes (not '
@@ -990,11 +999,19 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
     def _bind_saturable(self, mu):
         """SaturableMass of the saturating window elements (J_s > 0 with mu_dc > 1, isotropic; bh_curve masks), None
         without one: the Whitney functions W_ab = L_a grad L_b - L_b grad L_a at the 4 points of the degree-2 rule
-        (exact for the Whitney mass), weights 6 |K| w_q."""
+        (exact for the Whitney mass), weights 6 |K| w_q. Those in the infinite-element layer or beyond it are refused,
+        overridden they stay the layer's linear air."""
         polarization = (self._host_material(SATURATION_ARRAY)
                         if SATURATION_ARRAY in self.domain.materials.property_names() else None)
         tables = [(mask[self.elements], curve) for mask, curve in self._bh_curves]
         positions, curve_index = saturating_elements(self._label(), mu, polarization, tables)
+        hidden = self._hidden[positions]
+        if hidden.any():
+            model_check_of(self.domain).refuse(
+                f'{self._label()}: a saturating material or bh_curve reaches the infinite-element layer or the '
+                'elements beyond it: the layer is linear air; keep it inside', 'the part in the layer or beyond it is '
+                'taken as air: the field it would draw outside the modelled region is missing')
+            positions, curve_index = positions[~hidden], curve_index[~hidden]
         if positions.size == 0:
             return None
         rule = tetrahedron_rule(2)
@@ -1129,13 +1146,17 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         self._patch_face = np.zeros(self.outer_faces.size, dtype=bool)
         driven = [conductor.name for conductor in self.conductors if conductor.driven]
         if driven:
-            set_faces = np.isin(self._face_kind, (INSULATION, PMC)) & (self._plane == 0)
-            if set_faces.any():
+            for kind in (PMC, INSULATION):
+                set_faces = (self._face_kind == kind) & (self._plane == 0)
+                if not set_faces.any():
+                    continue
                 sides = ', '.join(FACES_3D[side] for side in np.unique(self._side[set_faces]))
-                raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current: every outer "
-                                 'face that is no mirror plane must hold the applied field and the conductors\' '
-                                 f'fields, but {sides} {"is" if "," not in sides else "are"} set by '
-                                 'magnetic_insulation / perfect_magnetic_conductor')
+                text = (f"{self._label()}: conductor '{driven[0]}' carries a transport current: every outer face that "
+                        "is no mirror plane must hold the applied field and the conductors' fields, but "
+                        f'{sides} {"is" if "," not in sides else "are"} set by {_KIND_NAMES[kind]}')
+                if kind == PMC:
+                    raise ValueError(text)
+                model_check_of(self.domain).refuse(text, INSULATED_RETURN)
             if self._image_maps() is None:
                 raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current between two "
                                  f"mirror planes on one axis ({', '.join(sorted(self.mirror_faces))}): its images "
@@ -1151,7 +1172,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             positions = np.flatnonzero(conductor.mask[self.elements])
             if taken[positions].any():
                 raise ValueError(f'{label} overlaps another conductor')
-            check_conducting(self, label, conductive[positions], 'a superconductor or sigma_dc > 0 on every axis',
+            check_conducting(self, label, conductive[positions], 'a superconductor or sigma_dc > 0',
                              'they keep the air_resistivity and carry almost no current; the current flows in the '
                              'others')
             taken[positions] = True
@@ -1194,8 +1215,12 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                                  'two on different sides (it enters through one, leaves through another)')
             live = positions[conductive[positions]]
             if conductor.driven and live.size < positions.size and not self._joins_patches(live, patches):
-                raise ValueError(f'{label}: no connected path of conducting elements joins its two patches: its '
-                                 'current would have to cross elements of air_resistivity')
+                model_check_of(self.domain).refuse(
+                    f'{label}: no connected path of conducting elements joins its two patches: its current would have '
+                    'to cross elements of air_resistivity',
+                    'the current crosses the gap through elements of air_resistivity: the net current is right, but '
+                    'the voltage and the loss are those of that resistivity in the gap (often far above the '
+                    "conductor's own) and the path of the current there is arbitrary")
             loops, ends = [], []
             for patch in patches:
                 edges, signs, inner = self._patch_loop(patch)
@@ -1284,14 +1309,18 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             values[self._held] = profile
             return values
 
-        def check_closed(profile, what):
+        def check_closed(profile, what, refuse=None):
             values = full(profile)[face_edges[closed]]                     # (k, 3): ab, ac, bc
             circulation = values[:, 0] + values[:, 2] - values[:, 1]       # a -> b -> c -> a
             bad = np.abs(circulation) > CLOSURE_TOLERANCE * np.abs(values).sum(axis=1)
             if bad.any():
-                raise ValueError(f'{self._label()}: {what} leaves {int(bad.sum())} held outer faces unclosed (largest '
-                                 f'circulation {float(np.abs(circulation).max()):.6g} A: a current through the '
-                                 'boundary)')
+                text = (f'{self._label()}: {what} leaves {int(bad.sum())} held outer faces unclosed (largest '
+                        f'circulation {float(np.abs(circulation).max()):.6g} A: a current through the boundary)')
+                if refuse is None:
+                    raise ValueError(text)
+                refuse(text, 'that current enters and leaves the window through those faces and flows in the '
+                             'conductors, else in the air at air_resistivity; its field and loss are part of the '
+                             'result')
 
         def tied(profile, what):   # the face-held values propagated through the tie classes
             if self._ties is None:
@@ -1306,6 +1335,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
 
         self._external_profile = np.zeros(self._held.size)
         if self.external is not None:
+            refuse = model_check_of(self.domain).refuse
             check_external_field(self.mirror_faces, self.external.flux, 'vector_3d', self._label())
             for condition in self._periodic_conditions:
                 misfit = uniform_image_misfit(condition.symmetry, condition.sign, self.external.flux)
@@ -1322,14 +1352,15 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             check_closed(self._external_profile,
                          f"external_field '{self.external.name}' with the perfect magnetic conductor / symmetry faces "
                          '(a perfect_magnetic_conductor face needs the applied field normal to it, or use '
-                         'magnetic_insulation there)')
+                         'magnetic_insulation there)', refuse)
             for conductor in self.conductors:
                 for edges_loop, signs in conductor.loops:
                     values = full(self._external_profile)[edges_loop]
                     if abs(float(signs @ values)) > CLOSURE_TOLERANCE * max(float(np.abs(values).sum()), 1e-300):
-                        raise ValueError(f"{self._label()}: external_field '{self.external.name}' drives a net current "
-                                         f"through conductor '{conductor.name}' (its held faces do not close around "
-                                         'the patch)')
+                        refuse(f"{self._label()}: external_field '{self.external.name}' drives a net current through "
+                               f"conductor '{conductor.name}' (its held faces do not close around the patch)",
+                               'the conductor carries that current besides its own; its reported current does not '
+                               'include it, its voltage and loss do')
         images = self._image_maps()
         profiles = []
         for conductor in self.conductors:

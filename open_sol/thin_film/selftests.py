@@ -247,6 +247,7 @@ def check_thin_film_coherent(add):
 def check_thin_film_incoherent(add):
     """Thick slabs vs the multiple-reflection sum and phase-averaged coherent solves, coated slabs, mixed energy
     balance and profiles, library indices and refusals."""
+    from ..core.model_check import reported_elsewhere
     from ..materials import GOLD
     from .analytic import fresnel, incoherent_slab
     from .stack import Layer, LibraryIndex, Stack, antireflection_layer, library_index, nk
@@ -323,6 +324,8 @@ def check_thin_film_incoherent(add):
     _close(add, 'gold_model_drude', library_index('gold', 1.55e-6, 'model') ** 2, -116.0 - 10.6j, _GOLD_DRUDE)
     _raises(add, 'gold_auto_partly_in_table', lambda: library_index('gold', [500e-9, 50e-6]))
     _raises(add, 'table_outside_range', lambda: library_index('gold', 50e-6, 'table'))
+    held = library_index('gold', 50e-6, 'table', reported_elsewhere())   # overridden: the table's last n, k
+    _close(add, 'table_end_held', held, table.n[-1] - 1j * table.k[-1], _ROUND_OFF)
     _raises(add, 'anisotropic_library', lambda: library_index('lithium_niobate_z_cut', 1.55e-6))
     _raises(add, 'unknown_library', lambda: library_index('unobtainium', 1.55e-6))
     result = solve(Stack((Layer(40e-9, 'gold'), Layer(100e-9, LibraryIndex('silica', 'model'))), 1.0, 'silica'),
@@ -332,6 +335,9 @@ def check_thin_film_incoherent(add):
     # refusals
     _raises(add, 'refuse_negative_k', lambda: nk(1.5, -0.1))
     _raises(add, 'refuse_gain', lambda: solve(Stack((Layer(1e-7, 1.5 + 0.01j),)), _WAVELENGTH))
+    amplifying = 1.5 + 0.01j   # overridden gain substrate: the outgoing wave, r_s = (1 - n) / (1 + n)
+    _close(add, 'gain_substrate', solve(Stack((), 1.0, amplifying), _WAVELENGTH, model_check=reported_elsewhere()).r_s,
+           (1.0 - amplifying) / (1.0 + amplifying), _ROUND_OFF)
     _raises(add, 'refuse_absorbing_ambient', lambda: solve(Stack((), nk(1.5, 0.01), 1.0), _WAVELENGTH))
     # a slightly absorbing ambient (k / n <= 1e-3) runs with one warning and the result of its real index
     slightly_lossy = Stack((Layer(120e-9, 2.0),), nk(1.5, 1e-4), 1.0)

@@ -1,7 +1,7 @@
 """Thin-film package: transfer-matrix solver of planar multilayer stacks on host numpy (coherent and incoherent layers,
 s / p at any angle, reflection, transmission, absorption per layer, field and absorbed-power profiles, ellipsometry,
-group delay) with library-material indices and closed-form references; imports only core.constants and itself at
-module level (open_sol.materials inside functions).
+group delay) with library-material indices and closed-form references; imports only core.constants,
+core.model_check and itself at module level (open_sol.materials inside functions).
 
 Scripting API (SI units: metres, radians; exp(+j omega t), absorbing index n - j k = nk(n, k)):
 

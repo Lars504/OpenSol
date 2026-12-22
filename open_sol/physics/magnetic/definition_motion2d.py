@@ -8,7 +8,7 @@ from ...core.constants import AXISYMMETRIC, GEOMETRY_SETTING, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES, INT64_BYTES
 from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import linear_solver_cudss, numpy_calls
-from ...model.schema import PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 from ...solvers.direct_estimates import CUDSS_LU_OVER_LDLT
 from ...solvers.sparse_direct import expected_back_end
 from .periodic import PERIODIC_FEATURE
@@ -78,11 +78,13 @@ def moving_scalar_names(physics_spec, axisymmetric, work=False) -> list:
 
 
 def _apply(ctx, solver, feature_spec, values, selection):
-    return solver.add_moving_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['motion'],
-                                       (values['velocity_x'], values['velocity_y']),
-                                       (values['centre_x'], values['centre_y']), values['speed'],
-                                       values['max_peclet'], bool(values['check_invariance']),
-                                       values['stabilization'], values['dynamics'])
+    region = solver.add_moving_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['motion'],
+                                         (values['velocity_x'], values['velocity_y']),
+                                         (values['centre_x'], values['centre_y']), values['speed'],
+                                         values['max_peclet'], bool(values['check_invariance']),
+                                         values['stabilization'], values['dynamics'])
+    region.radial = False   # _validate refused it, or reported it overridden
+    return region
 
 
 def _result(session, solver, region, feature_spec, options):
@@ -100,8 +102,8 @@ def _result(session, solver, region, feature_spec, options):
 
 def _validate(vctx, physics_spec, feature_spec, values):
     """dynamics 'dynamic' (not built in 2D), axisymmetric a rotation or a radial velocity, a moving_band, a
-    periodic_condition or the periodic_steady_state study beside it (errors; the solver refuses them at the build
-    too)."""
+    periodic_condition or the periodic_steady_state study beside it (errors, the radial velocity overridable by
+    model_check; the solver refuses them at the build too)."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
     if values.get('dynamics') == 'dynamic':
@@ -115,9 +117,8 @@ def _validate(vctx, physics_spec, feature_spec, values):
                                                "axisymmetric: use geometry 'planar' or an axial translation"))
         velocity_r = values.get('velocity_x')
         if values.get('motion') == 'translation' and isinstance(velocity_r, (int, float)) and velocity_r != 0.0:
-            issues.append(Issue('error', path, f'axisymmetric: velocity_x = v_r = {velocity_r:g} m/s changes the '
-                                               'ring radius; only an axial translation (velocity_y = v_z) is '
-                                               'axisymmetric'))
+            from .motion2d import radial_motion_refusal   # lazy: the FEM modules, only for this refusal
+            issues.append(refusal_issue(vctx.spec, path, *radial_motion_refusal(velocity_r)))
     beside = [feature.name for feature in physics_spec.features
               if feature.enabled and feature.type in ('moving_band', PERIODIC_FEATURE)]
     if beside:
@@ -134,7 +135,9 @@ _DESCRIPTION = (
     'Prescribed rigid motion of the selected conducting domains, Eulerian (the mesh does not move): J = sigma_dc (E + '
     '(v x B) . e_out) there. Planar: a translation at (velocity_x, velocity_y) or a rotation about the z axis through '
     '(centre_x, centre_y) at speed (counter-clockwise > 0); axisymmetric: an axial translation only (velocity_y = '
-    'v_z; a rotation about the axis drives no azimuthal current and a radial motion changes the ring). Valid only '
+    'v_z; a rotation about the axis drives no azimuthal current and is refused; a radial velocity changes the ring: '
+    "refused, with solver_defaults.model_check 'warning' and check_invariance off a snapshot at the drawn radius). "
+    'Valid only '
     'where the conductor is invariant under its own motion: a disc or annulus spinning about its centre, a strip '
     'translating along itself through the window (an eddy-current brake, a conveyor plate, a linear-motor secondary, '
     'a tube sliding along its axis). The build checks this coarsely (check_invariance, on by default): the region\'s '
@@ -144,9 +147,10 @@ _DESCRIPTION = (
     'longest edge, mu the initial permeability) must stay <= max_peclet (default 1; Galerkin oscillates beyond), '
     "else the build refuses; with stabilization 'streamline' an artificial streamline diffusion of A along v (first "
     'order, its work numerical dissipation) damps it and max_peclet only warns. Not on a coil, solid conductor, '
-    'laminated core / litz winding, superconductor, Jiles-Atherton, nonlinear-magnet or remanent material, a held '
-    'region, an impedance-boundary conductor, the infinite-element layer, under a thin layer / gap / impedance '
-    'boundary or on another moving conductor; every element needs sigma_dc > 0. Not beside a moving band, a '
+    'laminated core / litz winding, superconductor, Jiles-Atherton, nonlinear-magnet or remanent material '
+    "(magnetic_fields_transient: a remanence runs with the solver setting model_check 'warning', B_r then stays fixed "
+    'in space), a held region, an impedance-boundary conductor, the infinite-element layer, under a thin layer / gap / '
+    'impedance boundary or on another moving conductor; every element needs sigma_dc > 0. Not beside a moving band, a '
     'periodic condition or the periodic_steady_state study; on a model mirror plane a translation must run along '
     'it and a rotation is refused. The operator becomes nonsymmetric (an LU factor) unless the conductor stands still: '
     'at speed 0 (velocity 0) there is no motion term, and the scalars still give the loss, force and torque of its '
@@ -172,7 +176,8 @@ def moving_conductor_feature_2d(transient) -> FeatureType:
                       tip='Whether the conductor slides or spins.'),
                 *(Param(f'velocity_{axis}', 'float', 0.0, label=f'Velocity {axis}', unit='m/s',
                         visible_if=_TRANSLATION,
-                        help='Of the translation (axisymmetric: velocity_x = v_r must be 0, velocity_y = v_z).',
+                        help='Of the translation (axisymmetric: velocity_x = v_r must be 0, refused unless '
+                             'model_check is overridden; velocity_y = v_z).',
                         tip=f'Speed of the conductor along {axis}.') for axis in 'xy'),
                 *(Param(f'centre_{axis}', 'float', 0.0, label=f'Centre {axis}', unit='m', visible_if=_ROTATION,
                         help='The rotation axis (parallel to z) passes here.', tip=f'{axis} of the rotation centre.')

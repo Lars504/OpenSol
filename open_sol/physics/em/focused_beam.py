@@ -39,6 +39,7 @@ import numpy as np
 from ...core.constants import C0, EPS0, MU0
 from ...core.mesh import has_uniform_spacing
 from ...core.mirror import MIRROR_SIGNS, plane_wave_mirror_issue
+from ...core.model_check import model_check_of
 from .placement import port_cells
 from .yee_grid import grid_cell_widths
 
@@ -46,7 +47,16 @@ DIRECTIONS = ('positive', 'negative')
 SPECTRAL_PERIOD_LINES = 4.0   # period of the transverse wavenumber grid in line lengths (images >= 3 lengths away)
 SPECTRUM_FLOOR = 1e-16        # relative angular amplitude below which a wave is dropped (Gaussian tail)
 NORMAL_RANGE = 2              # cells on either side of the line cell that must be uniform, in the window and homogeneous
-MIN_SPAN_CELLS = 3            # cells along the line (the medium check reads the faces between them)
+MIN_SPAN_CELLS = 3            # cells along the line below which a beam is refused (model_check overrides)
+LEAST_SPAN_CELLS = 2          # and below which nothing can be launched (the medium check reads the face between them)
+SHORT_LINE_CONSEQUENCE = ('the beam is cut to these cells, so what enters the model is a diffracted wave of the given '
+                          'power, not the focused beam')
+GRADED_LINE_CONSEQUENCE = ('the line launches the plane waves of its mean cell width at the true cell centres; they do '
+                           'not solve the graded rows exactly, so part of the light leaks upstream (relative amplitude '
+                           'of the order (k h)^2 of the widest cell) and the power entering the model is approximate')
+GRADED_ROWS_CONSEQUENCE = ('the launch takes the distance of its two rows as the uniform cell width; the one-sided '
+                           'beam does not solve the graded rows exactly, so part of the light leaks upstream and the '
+                           'power entering the model is approximate')
 CONTINUUM_POINTS = 2049       # transverse wavenumbers of the continuum references (trapezoid over the spectrum)
 FOCUS_TOLERANCE = 1e-6        # x the along spacing: largest distance of a focus "on" a mirror plane
 
@@ -73,6 +83,7 @@ class FocusedBeamLine:
     mirror_planes: tuple       # along coordinates [m] of the even mirror planes the span reaches
     mirror_factor: float       # unfolded / drawn power
     label: str
+    along_widths: np.ndarray | None = None   # [m] of overridden non-uniform span cells (along_spacing: their mean)
 
     @property
     def sign(self) -> float:
@@ -92,10 +103,12 @@ class FocusedBeamLine:
         return self.line_coordinate + self.normal_spacing * (np.asarray(normal_cells, dtype=np.float64) - self.line_cell)
 
 
-def focused_beam_line(domain, boundary_config, polarization, axis, position, span, direction, label):
+def focused_beam_line(domain, boundary_config, polarization, axis, position, span, direction, label, model_check=None):
     """FocusedBeamLine of a line (axis 'x' = along x at y = position, span = (start, end) along it [m]); ValueError for a
-    periodic axis, non-uniform cells along the span or across the line (cells line_cell +- NORMAL_RANGE, which must lie
-    in the physical window), a mirror face normal to the beam axis, and a reached mirror face of the wrong parity."""
+    periodic axis, cells line_cell +- NORMAL_RANGE beyond the physical window, a mirror face normal to the beam axis, a
+    reached mirror face of the wrong parity or fewer than LEAST_SPAN_CELLS; overridable refusals (model_check, None: the
+    domain's) of fewer than MIN_SPAN_CELLS and of non-uniform cells along the span or across the line."""
+    model_check = model_check_of(domain) if model_check is None else model_check
     if direction not in DIRECTIONS:
         raise ValueError(f"{label} direction must be one of {DIRECTIONS}, got {direction!r}")
     if polarization not in ('ez', 'hz'):
@@ -106,18 +119,23 @@ def focused_beam_line(domain, boundary_config, polarization, axis, position, spa
         if getattr(boundary_config, f'periodic_{name}'):
             raise ValueError(f"{label}: the {name} axis is periodic, which a focused beam does not support (its "
                              'Gaussian spectrum is not periodic); use cpml or wall faces on that axis')
-    if span_cells[1] - span_cells[0] < MIN_SPAN_CELLS:
-        raise ValueError(f"{label}: the line covers {span_cells[1] - span_cells[0]} cell(s) along {axis}; a beam needs "
-                         f'at least {MIN_SPAN_CELLS} (and should span it to 1e-6 of its peak)')
+    n_span = int(span_cells[1] - span_cells[0])
+    if n_span < LEAST_SPAN_CELLS:
+        raise ValueError(f'{label}: the line covers {n_span} cell(s) along {axis}; a beam needs at least '
+                         f'{MIN_SPAN_CELLS} (and should span it to 1e-6 of its peak)')
+    if n_span < MIN_SPAN_CELLS:
+        model_check.refuse(f'{label}: the line covers {n_span} cell(s) along {axis}; a beam needs at least '
+                           f'{MIN_SPAN_CELLS} (and should span it to 1e-6 of its peak)', SHORT_LINE_CONSEQUENCE)
     along_axis, normal_axis = 'xy'.index(axis), 'xy'.index(normal)
     widths = grid_cell_widths(domain.grid)   # the operator's, not Domain.cell_widths() (module comment)
     centres, edges = domain.cell_centers(), domain.cell_edges()
     window = domain.physical_window()
     along_widths = np.asarray(widths[along_axis][slice(*span_cells)], dtype=np.float64)
-    if not has_uniform_spacing(along_widths):
-        raise ValueError(f"{label}: the cells along the line are not uniform ({along_widths.min():.4g} .. "
-                         f"{along_widths.max():.4g} m): the beam is a sum of plane waves of uniform cells; keep the "
-                         'line in a uniform part of the mesh')
+    uniform_along = has_uniform_spacing(along_widths)
+    if not uniform_along:
+        model_check.refuse(f'{label}: the cells along the line are not uniform ({along_widths.min():.4g} .. '
+                           f'{along_widths.max():.4g} m): the beam is a sum of plane waves of uniform cells; keep the '
+                           'line in a uniform part of the mesh', GRADED_LINE_CONSEQUENCE)
     rows = np.arange(line_cell - NORMAL_RANGE, line_cell + NORMAL_RANGE + 1)
     normal_window = window[normal_axis]
     if rows[0] < normal_window.start or rows[-1] >= normal_window.stop:
@@ -125,10 +143,12 @@ def focused_beam_line(domain, boundary_config, polarization, axis, position, spa
                          f'(line cell {line_cell}, window cells [{normal_window.start}, {normal_window.stop})); move '
                          'the line inside')
     normal_widths = np.asarray(widths[normal_axis][rows], dtype=np.float64)
-    if not has_uniform_spacing(normal_widths):
-        raise ValueError(f"{label}: the cells across the line (cells {rows[0]} .. {rows[-1]} along {normal}) are not "
-                         f'uniform ({normal_widths.min():.4g} .. {normal_widths.max():.4g} m): the one-sided launch '
-                         'leaks upstream on graded rows; keep the line in a uniform part of the mesh')
+    uniform_across = has_uniform_spacing(normal_widths)
+    if not uniform_across:
+        model_check.refuse(f'{label}: the cells across the line (cells {rows[0]} .. {rows[-1]} along {normal}) are not '
+                           f'uniform ({normal_widths.min():.4g} .. {normal_widths.max():.4g} m): the one-sided launch '
+                           'leaks upstream on graded rows; keep the line in a uniform part of the mesh',
+                           GRADED_ROWS_CONSEQUENCE)
     mirrors = tuple(getattr(boundary_config, 'ghost_faces', ()))
     polarization_axis = 'z' if polarization == 'ez' else axis   # the incident E: E_z, or in-plane across the beam
     for face in mirrors:
@@ -153,14 +173,21 @@ def focused_beam_line(domain, boundary_config, polarization, axis, position, spa
     shape = (int(domain.grid.nx), int(domain.grid.ny))
     along_spacing, normal_spacing = float(along_widths[0]), float(normal_widths[NORMAL_RANGE])
     line_coordinate = float(centres[normal_axis][line_cell])
+    along_centres = (float(centres[along_axis][span_cells[0]])
+                     + along_spacing * np.arange(span_cells[1] - span_cells[0], dtype=np.float64))
+    if not uniform_along:
+        along_spacing = float(along_widths.mean())
+        along_centres = np.array(centres[along_axis][slice(*span_cells)], dtype=np.float64)
+    if not uniform_across:
+        normal_spacing = abs(line_coordinate - float(centres[normal_axis][upstream_cell]))
     return FocusedBeamLine(
         axis=axis, normal=normal, direction=direction, line_cell=int(line_cell), upstream_cell=int(upstream_cell),
         span=(int(span_cells[0]), int(span_cells[1])),
-        along_centres=(float(centres[along_axis][span_cells[0]])
-                       + along_spacing * np.arange(span_cells[1] - span_cells[0], dtype=np.float64)),
-        along_spacing=along_spacing, normal_spacing=normal_spacing, line_coordinate=line_coordinate,
+        along_centres=along_centres, along_spacing=along_spacing, normal_spacing=normal_spacing,
+        line_coordinate=line_coordinate,
         upstream_coordinate=line_coordinate + normal_spacing * (upstream_cell - line_cell),
-        shape=shape, mirror_planes=tuple(planes), mirror_factor=float(2 ** len(planes)), label=label)
+        shape=shape, mirror_planes=tuple(planes), mirror_factor=float(2 ** len(planes)), label=label,
+        along_widths=None if uniform_along else along_widths)
 
 
 @dataclass(frozen=True)
@@ -259,7 +286,9 @@ def interface_power(line, medium, line_values, upstream_values):
                     else (line_values, upstream_values))
     density = -0.5 * (np.conj(lower) * (upper - lower) / (line.normal_spacing * 1j * medium.omega
                                                           * medium.flux_material)).real
-    return line.sign * line.mirror_factor * float(density.sum()) * line.along_spacing
+    total = (float(density.sum()) * line.along_spacing if line.along_widths is None
+             else float((density * line.along_widths).sum()))
+    return line.sign * line.mirror_factor * total
 
 
 # ---- continuum references (validation, self-tests) ----

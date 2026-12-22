@@ -12,6 +12,7 @@ from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.harmonic_probe import harmonic_probe_result, phasor_series
 from ...core.mirror import mirror_faces
+from ...core.model_check import reported_elsewhere
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES,
                                      MemoryEstimate, host_lu_bytes, solver_item, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
@@ -31,8 +32,8 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          validate_points_inside)
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements,
-                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, resolve_values,
-                             solver_backend)
+                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, refusal_issue,
+                             resolve_values, solver_backend)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES,
                                             FACTORISATIONS_ITEM, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
                                             arnoldi_basis_size)
@@ -55,7 +56,7 @@ from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
 from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
 from .solver_common import DISCRETIZATIONS, ResonanceTableMonitor
 from .transient import MEMBRANE_SCALARS
-from .squeeze_film import MEMBRANE_VENT_CHOICES
+from .squeeze_film import BLOCH_FILM_CONSEQUENCE, MEMBRANE_VENT_CHOICES
 
 MEMBRANE_TYPE_NAME = 'membrane'   # = selftests._MEMBRANE_TYPE (selftests never import this)
 _GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # tensor = 1D models only (validation refuses a 2D tensor mesh)
@@ -212,8 +213,17 @@ def _domain_requirements(settings_values):
 
 
 # ---- material vocabulary ----
-def _material_property(name, label, unit, minimum, help_text, tip):
-    return optional_material_param(name, label, unit, MEMBRANE_PROPERTY_ARRAYS[name], minimum, help_text, tip)
+def _material_property(name, label, unit, minimum, help_text, tip, soft_consequence=''):
+    """Optional material Param; with a soft_consequence `minimum` is its soft_min (core.model_check overrides it)."""
+    param = optional_material_param(name, label, unit, MEMBRANE_PROPERTY_ARRAYS[name],
+                                    None if soft_consequence else minimum, help_text, tip)
+    return replace(param, soft_min=minimum, soft_consequence=soft_consequence) if soft_consequence else param
+
+
+_ACTIVE_FILM_CONSEQUENCE = (
+    'a negative damping feeds energy into the film: its resonances have a negative Q (growing), driven amplitudes are '
+    'those of a steady state that a real film would not settle in once the gain outweighs the losses, and a '
+    'time_dependent run then grows exponentially')
 
 
 _TENSION_HELP = (
@@ -245,21 +255,21 @@ _MATERIAL_PROPERTIES = (
                        'Structural loss eta: T becomes T (1 + j eta), so Q = 1 / eta (exactly Re s / (2 Im s), s = '
                        'sqrt(1 + j eta)). Unset = 0 (array allocated only when set). Typical 1e-6 to 1e-3.',
                        'Internal damping of the film; the quality factor of a resonance is about 1 over it.\n\n'
-                       'Empty means no loss.'),
+                       'Empty means no loss.', _ACTIVE_FILM_CONSEQUENCE),
     _material_property('rayleigh_alpha', 'Mass damping (alpha)', '1/s', 0.0,
                        'Viscous mass-proportional damping: adds j omega alpha rho_s w (C = alpha M), a modal Q = omega '
                        '/ alpha (low modes damped most, e.g. gas drag). Unset = 0. Variable in space (per material); '
                        'in every study (the eigenfrequency study then solves the damped quadratic problem, the '
                        'time_dependent study integrates it).',
                        'Damping proportional to the mass: the quality factor of a resonance is about 2 pi f / alpha.'
-                       '\n\nEmpty means none.'),
+                       '\n\nEmpty means none.', _ACTIVE_FILM_CONSEQUENCE),
     _material_property('rayleigh_beta', 'Stiffness damping (beta)', 's', 0.0,
                        'Viscous stiffness-proportional damping: adds j omega beta (the tension and bending terms of '
                        'K) w (C = beta K), a modal Q = 1 / (omega beta) (high modes damped most). Unset = 0. Variable '
                        'in space (per material); in every study. Unlike loss_factor it is a real time-domain '
                        'damping (loss_factor is refused in the time_dependent study).',
                        'Damping proportional to the stiffness: the quality factor of a resonance is about 1 / (2 pi '
-                       'f beta).\n\nEmpty means none.'),
+                       'f beta).\n\nEmpty means none.', _ACTIVE_FILM_CONSEQUENCE),
     _material_property('stretching_stiffness', 'Stretching stiffness', 'N/m', 0.0,
                        'C of the geometric nonlinearity (tension from stretching, Kirchhoff-Carrier / Berger: the '
                        'in-plane displacement relaxes to a uniform mean strain e = int |grad w|^2 dA / (2 A) over the '
@@ -341,6 +351,7 @@ def _apply_squeeze_film(ctx, solver, feature_spec, values, selection):
     film = MembraneSqueezeFilm(feature_spec.name, ctx.domain_mask(selection.entities), values['gap'],
                                values['viscosity'], ambient if ambient > 0.0 else None,
                                mean_free_path=values['mean_free_path'], slip=values['slip'], vents=values['vents'])
+    film.model_check = reported_elsewhere()   # _validate_squeeze_film judged a Bloch cell
     return solver.add_squeeze_film(film)
 
 
@@ -932,8 +943,8 @@ def _validate_probe(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_squeeze_film(vctx, physics_spec, feature_spec, values):
-    """Warning outside the eigenfrequency study; errors in a Bloch cell and for a closed incompressible film (vents
-    none); warning beyond the Veijola Knudsen range."""
+    """Warning outside the eigenfrequency study; refused in a Bloch cell (core.model_check overrides it); error for a
+    closed incompressible film (vents none); warning beyond the Veijola Knudsen range."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
     if vctx.study_type != EIGENFREQUENCY_STUDY:
@@ -941,8 +952,8 @@ def _validate_squeeze_film(vctx, physics_spec, feature_spec, values):
                                              f'{EIGENFREQUENCY_STUDY} study only (it does not damp a driven response); '
                                              f'this {vctx.study_type} study ignores it'))
     if _periodic_axes(_settings_of(vctx, physics_spec)):
-        issues.append(Issue('error', path, 'squeeze_film_damping is not available in a Bloch cell (periodic axes): its '
-                                           'footprint would need periodic vents'))
+        issues.append(refusal_issue(vctx.spec, path, 'squeeze_film_damping in a Bloch cell (periodic axes): its '
+                                    'footprint has no periodic pressure condition', BLOCH_FILM_CONSEQUENCE))
     issues.extend(squeeze_film_gas_issues(values, path, closed=values.get('vents') == 'none'))
     return issues
 
@@ -1292,12 +1303,15 @@ def _create(ctx, physics_spec, values):
               'dynamics': membrane_dynamics(ctx.spec, physics_spec.name, values)}
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         from .solver_fem import MembraneFEMPhysics
-        return MembraneFEMPhysics(ctx.domain, pml_faces=_pml_faces(values), pml_reflection=values['pml_reflection'],
-                                  pml_frequency=values['pml_frequency'],
-                                  periodic=tuple(bool(values[f'periodic_{axis}']) for axis in _AXES),
-                                  bloch_k=tuple(float(values[f'bloch_k{axis}']) for axis in _AXES), **common)
-    from .solver_line import MembraneLinePhysics
-    return MembraneLinePhysics(ctx.domain, axial_wavenumber=values['axial_wavenumber'], **common)
+        solver = MembraneFEMPhysics(ctx.domain, pml_faces=_pml_faces(values), pml_reflection=values['pml_reflection'],
+                                    pml_frequency=values['pml_frequency'],
+                                    periodic=tuple(bool(values[f'periodic_{axis}']) for axis in _AXES),
+                                    bloch_k=tuple(float(values[f'bloch_k{axis}']) for axis in _AXES), **common)
+    else:
+        from .solver_line import MembraneLinePhysics
+        solver = MembraneLinePhysics(ctx.domain, axial_wavenumber=values['axial_wavenumber'], **common)
+    solver.damping_check = reported_elsewhere()   # the soft ranges of the material params judge negative damping
+    return solver
 
 
 # ---- estimates (CPU) ----
@@ -2495,7 +2509,8 @@ _FEATURES = (
                              f'resonance_number, frequency [Hz], effective_mass [kg], {_GAS_COLUMNS_TEXT}; extras area '
                              '[m^2], gap [m], film_elements, vent_edges. Complex modes (PML, loss) use Re omega and '
                              'm_eff = Re(w^H M w). On a half model (mirror faces) c, k and m_eff are those of the '
-                             'drawn part, not doubled (gamma_gas and q_gas are unchanged). Refused: Bloch cells, a '
+                             'drawn part, not doubled (gamma_gas and q_gas are unchanged). Refused: Bloch cells '
+                             '(model_check overrides it: the film then vents at the cell edges it reaches), a '
                              'footprint reaching a PML ring (build error), 1D models.'),
                 apply=_apply_squeeze_film, result=_squeeze_film_result, validate=_validate_squeeze_film,
                 memory_estimate=_squeeze_film_memory, grids=(TRIANGLE_MESH,)),

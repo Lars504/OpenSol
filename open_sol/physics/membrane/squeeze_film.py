@@ -19,6 +19,12 @@ from ...fem.squeeze_film import SqueezeFilm, active_boundary_edges, film_table, 
 MEMBRANE_VENT_CHOICES = ('open_edges', 'all', 'none')
 
 
+# an overridden Bloch cell (core.model_check), for the validation and the solve
+BLOCH_FILM_CONSEQUENCE = (
+    'the gas film ends at the cell edges its footprint reaches (vented there) instead of continuing under the next '
+    'cell, so the gas damping is too low for such a footprint; right for one inside the cell')
+
+
 class MembraneSqueezeFilm:
     """One squeeze_film_damping feature of a membrane: footprint (bool per element), gas inputs (ambient None =
     incompressible), vents; the SqueezeFilm of the current footprint and the rows of the last eigen solve."""
@@ -34,6 +40,7 @@ class MembraneSqueezeFilm:
                            ambient_pressure=None if ambient_pressure is None else float(ambient_pressure),
                            mean_free_path=float(mean_free_path), slip=slip)
         self.vents = vents
+        self.model_check = None   # ModelCheck of a Bloch cell (None: the solver's domain's)
         self.film = None      # fem.squeeze_film.SqueezeFilm of the current footprint
         self.rows = None      # mode_gas_damping rows of the last evaluated eigen solve
         self._key = None      # (active footprint, vent edges) the film was built for

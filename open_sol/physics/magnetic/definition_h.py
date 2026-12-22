@@ -15,10 +15,11 @@ from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, painted_fraction
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
-                                         axisymmetric_issues, enabled_feature_entities, evaluates_to, face_conflicts,
-                                         geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
-                                         mirror_feature_issues, numpy_calls, plain_number, possible_material_names,
-                                         reports_model_checks, selected_material_data, validate_points_inside)
+                                         axisymmetric_issues, build_refusal_issues, enabled_feature_entities,
+                                         evaluates_to, face_conflicts, geometry_param, is_axisymmetric,
+                                         linear_solver_cudss, material_follows_state, mirror_feature_issues,
+                                         numpy_calls, plain_number, possible_material_names, reports_model_checks,
+                                         selected_material_data, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -292,8 +293,8 @@ def _validate_h(vctx, physics_spec, settings_values):
     """Face conflicts; the mirror planes (mirror_plane_issues: own symmetry faces take no other face feature, the
     axisymmetric x_lo / x_hi are no planes, a warning per plane of another physics no face feature sets); the
     axisymmetric axis rules; at most one external field; a transport current beside a face feature on a face that is
-    no mirror plane (not beside infinite elements: no held line field there), or between two mirror planes on one
-    axis (errors); the saturation material rules
+    no mirror plane (magnetic_insulation: the build's overridable refusal; not beside infinite elements: no held line
+    field there), or between two mirror planes on one axis (errors); the saturation material rules
     (h_saturation_issues, once per model); scipy; a cusolver_qr node; the host direct size limits; the air-resistivity
     conditioning (warning)."""
     path = ('physics', physics_spec.name)
@@ -318,11 +319,12 @@ def _validate_h(vctx, physics_spec, settings_values):
         for feature, entities in enabled_feature_entities(vctx, physics_spec, held_faces):
             faces = [face for face in _OUTER_FACES if face in entities and face not in mirrors]
             if faces:
-                issues.append(Issue('error', feature_path(physics_spec, feature),
-                                    f"conductor '{driven[0]}' carries a transport current: every outer face that is no "
-                                    f"mirror plane must hold the applied field, but this {feature.type} sets "
-                                    f"{', '.join(faces)} (remove it; keep the outer faces well away from the "
-                                    'conductors)'))
+                path_of = feature_path(physics_spec, feature)
+                text = (f"conductor '{driven[0]}' carries a transport current: every outer face that is no mirror "
+                        f"plane must hold the applied field, but this {feature.type} sets {', '.join(faces)} (remove "
+                        'it; keep the outer faces well away from the conductors)')
+                issues.extend(build_refusal_issues(vctx.spec, path_of, text) if feature.type == 'magnetic_insulation'
+                              else [Issue('error', path_of, text)])
         for pair in (('x_lo', 'x_hi'), ('y_lo', 'y_hi')):
             if all(face in mirrors for face in pair):
                 issues.append(Issue('error', path, f"conductor '{driven[0]}' carries a transport current between the "
@@ -655,14 +657,17 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 # ---- texts ----
 _INSULATION_DESCRIPTION = ('Natural condition E_z = 0 (axisymmetric E_phi) on the selected outer faces: no flux '
                            'crosses them (B . n stays 0). Not beside a conductor with a transport current unless the '
-                           'face is a model mirror plane of another physics (validation error); on such a plane it '
-                           'makes the current odd (the image carries the opposite current; a conductor reaching the '
-                           'plane raises).')
+                           'face is a model mirror plane of another physics (an error; with '
+                           "solver_defaults.model_check 'warning' the face acts as a perfect conductor that carries "
+                           'return current while the other faces keep the free-space field: exact when all faces are '
+                           'insulated, else approximate); on such a plane it makes the current odd (the image carries '
+                           'the opposite current; a conductor reaching the plane raises).')
 _PMC_DESCRIPTION = ('H_t = 0 held on the selected outer faces (ideal iron: field lines cross at right angles); wins '
                     'over the applied field there. Not beside a conductor with a transport current unless the face is '
                     'a model mirror plane of another physics (validation error; there it makes the current even, as '
-                    'symmetry); beside an external_field the held faces must close its circulation (else the build '
-                    'raises).')
+                    'symmetry); beside an external_field the held faces must close its circulation (else an '
+                    "error; with solver_defaults.model_check 'warning' the net current it stands for flows through the "
+                    "window, its field and loss included).")
 _SYMMETRY_DESCRIPTION = (
     'H_t = 0 held on the selected outer faces, which become model mirror planes where the current is even: field '
     'lines cross the face at right angles, the mirror of an even current distribution (J equal on both sides, e.g. '

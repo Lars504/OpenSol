@@ -13,13 +13,14 @@ from ...core.mesh import has_uniform_spacing
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, GEOMETRY_SETTING,
                                          axisymmetric_issues, eigen_factorization, eigen_role, linear_solver_cudss,
                                          plain_number)
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
+from ...model.schema import (MODEL_CHECK_ERROR, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
+                             feature_path, model_check_level)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
 from .body_of_revolution import BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, size_issue_for
 from .fem_bor import FEM_BOR_ARNOLDI_BASIS_PER_WANTED, FEM_BOR_SIZE_REMEDY
 from .fem_modes import DISCRETIZATION_ORDERS
-from .bor_focused_beam import (BEAM_ORDER, QUADRATURE_FLOPS_PER_VALUE, aperture_sine, line_end_level,
-                               theta_node_count)
+from .bor_focused_beam import (BEAM_ORDER, GRADED_R_CONSEQUENCE, GRADED_Z_CONSEQUENCE, QUADRATURE_FLOPS_PER_VALUE,
+                               aperture_sine, line_end_level, theta_node_count)
 from .bor_ports import bor_mode_monitor_result, bor_mode_source_result
 from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY,
                                 FOCUSED_BEAM_APERTURE_TEXT, FOCUSED_BEAM_FEATURE, FOCUSED_BEAM_LABEL,
@@ -40,12 +41,12 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGEN
                                 unused_wavelength_issues, validate_driven_point, write_dispersive_materials)
 from .definition_feature_validation import (_box_issues, _focused_beam_row_messages, _line_axes, _line_cells,
                                             _line_issues, _line_material_indices, _line_medium_index,
-                                            _selected_shapes, _shape_issues, focused_beam_end_wavelengths,
-                                            upstream_focus_messages, validate_line_feature)
+                                            REFUSED, _selected_shapes, _shape_issues, focused_beam_end_wavelengths,
+                                            short_line_messages, upstream_focus_messages, validate_line_feature)
 from .definition_quantum_em import bor_loss_budget_feature, cavity_drive_feature, quantum_readout_feature
 from .definition_sparameters import sparameters_feature
 from .eigenfrequency import resonance_filter_time_item
-from .focused_beam import MIN_SPAN_CELLS, NORMAL_RANGE
+from .focused_beam import NORMAL_RANGE
 from ...solvers.line_block import factor_solve_ops
 from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import (_bor_entries_per_row, bor_focused_beam_memory_estimate, bor_memory_estimate,
@@ -406,8 +407,9 @@ _OPTICAL_FORCE_DESCRIPTION = (
     '3D: z faces, outer cylinder, inner cylinder when x0 > 0) from the Maxwell stress tensor of the driven solution on '
     'its faces: T_zz = 1/4 [eps (|E_z|^2 - |E_r|^2 - |E_phi|^2) + mu (|H_z|^2 - |H_r|^2 - |H_phi|^2)] on the z faces, '
     'T_zr = 1/2 Re(eps E_z E_r* + mu H_z H_r*) on the cylinders, every component sampled at the face points (second '
-    'order). The cells either side of every face must hold one lossless isotropic medium (run error otherwise; a '
-    'loss tangent up to 1e-3: run warning, the force then includes the push of the light absorbed in the box): draw '
+    'order). The cells either side of every face must hold one lossless isotropic medium (run error otherwise, '
+    'which model_check overrides; a loss tangent up to 1e-3: run warning, the force then includes the push of the '
+    'light absorbed in the box): draw '
     'the rectangle around the bead in the sample medium, clear of interfaces and PEC. F_x = F_y = 0 for one azimuthal '
     'order; a driven order sum adds its orders. Ring weight: the travelling exp(-j m phi) wave (2 pi, as flux_monitor), '
     'but with a focused_beam (the x-polarised beam is the m = 1 standing wave) the force of that beam (ring_angle(1) = '
@@ -513,8 +515,10 @@ _FOCUSED_BEAM_DESCRIPTION = (
     'medium recommended). power is defined, not calibrated (see power; a flux_monitor reads 2 x power). The line '
     'needs uniform r cells along it and uniform z rows across it (two on either side, inside the domain), one '
     'homogeneous isotropic medium on those rows (no PEC there; loss allowed, warning: the beam then decays and power '
-    'is that at the line) and cpml on both z faces (a pec / pmc z face would mirror the beam onto itself: error); it should hold the beam (above '
-    f'{_BEAM_END_LEVEL:g} of its peak at its r end: warning). {FOCUSED_BEAM_SCAN_TEXT} Tensor meshes only. The line '
+    'is that at the line) and cpml on both z faces (a pec / pmc z face would mirror the beam onto itself: error); '
+    'model_check overrides these refusals except the PEC, z-face and inside-the-domain ones; it should hold the beam '
+    f'(above {_BEAM_END_LEVEL:g} of its peak at its r end: warning). {FOCUSED_BEAM_SCAN_TEXT} Tensor meshes only. The '
+    'line '
     f'covers {SPAN_CELLS}.')
 _FOCUSED_BEAM_SUMMARY = ('Sends a focused light beam along the rotation axis from a horizontal line, like light '
                          'focused by a microscope objective, with a set power and its focus at a chosen height. Nothing '
@@ -548,8 +552,8 @@ def _focused_beam_physics_issues(vctx, physics_spec, path):
 
 
 def _line_medium_messages(vctx, position, span, neighbours):
-    """(level, text) for line-row materials (material preview) with cylindrical anisotropy (error: the Debye beam is
-    the field of an isotropic medium) or loss (warning)."""
+    """(level, text) for line-row materials (material preview) with cylindrical anisotropy (refused: the Debye beam
+    is the field of an isotropic medium; with model_check 'warning' the solve reports it) or loss (warning)."""
     found = _line_material_indices(vctx, 'x', position, span, None, 'ez', neighbours)
     if found is None:
         return []
@@ -573,10 +577,10 @@ def _line_medium_messages(vctx, position, span, neighbours):
         eps = value_of('eps_r', 1.0)
         anisotropic = [name for name in _ANISOTROPY_PROPERTIES if properties.get(name) is not None
                        and differs(value_of(name, eps), eps)]
-        if anisotropic:
-            messages.append(('error', f"has material '{material.name}' with {', '.join(anisotropic)} different from "
+        if anisotropic and model_check_level(vctx.spec) == MODEL_CHECK_ERROR:
+            messages.append((REFUSED, f"has material '{material.name}' with {', '.join(anisotropic)} different from "
                                       'eps_r on its rows: the Debye beam is the field of one isotropic medium; keep the '
-                                      'line in an isotropic medium'))
+                                      'line in an isotropic medium', ''))
         if dispersion or any(differs(value_of(name, 0.0), 0.0) for name in _LOSS_PROPERTIES):
             messages.append(('warning', f"has the lossy or dispersive material '{material.name}' on its rows: the "
                                         'beam decays from the line on, power is its value at the line and the Debye '
@@ -606,23 +610,22 @@ def _focused_beam_line_messages(vctx, physics_spec, line, values, physics_type, 
         if start_cell != 0:
             messages.append(('error', f'starts at r = {start:.4g} m (r cell {start_cell}): it must start on the axis '
                                       '(x0 = 0), the beam is focused on it'))
-        elif end_cell < MIN_SPAN_CELLS:
-            messages.append(('error', f'covers {end_cell} r cell(s); a focused beam needs at least {MIN_SPAN_CELLS} '
-                                      '(and should hold the whole beam)'))
-        elif not has_uniform_spacing(r_widths[:end_cell]):
-            messages.append(('error', f'has non-uniform r cells ({float(np.min(r_widths[:end_cell])):.4g} .. '
-                                      f'{float(np.max(r_widths[:end_cell])):.4g} m); keep the line in a uniform part '
-                                      'of the mesh'))
+        else:
+            messages += short_line_messages(end_cell, 'r cell(s)')
+            if not has_uniform_spacing(r_widths[:end_cell]):
+                messages.append((REFUSED, f'has non-uniform r cells ({float(np.min(r_widths[:end_cell])):.4g} .. '
+                                          f'{float(np.max(r_widths[:end_cell])):.4g} m); keep the line in a uniform '
+                                          'part of the mesh', GRADED_R_CONSEQUENCE))
         row = containing_cell(position, z_edges, z_first, z_last)
         rows = np.arange(row - NORMAL_RANGE, row + NORMAL_RANGE + 1)
         if rows[0] < z_first or rows[-1] > z_last:
             messages.append(('error', f'lies within {NORMAL_RANGE} rows of the z window edge: the launch reads '
                                       f'{NORMAL_RANGE} uniform rows on either side of the line; move it inside'))
-        elif not has_uniform_spacing(z_widths[rows]):
-            messages.append(('error', f'lies where the z cell heights change ({float(z_widths[rows].min()):.4g} .. '
-                                      f'{float(z_widths[rows].max()):.4g} m over the {NORMAL_RANGE} rows either '
-                                      'side); keep the line in a uniform part of the mesh'))
         else:
+            if not has_uniform_spacing(z_widths[rows]):
+                messages.append((REFUSED, f'lies where the z cell heights change ({float(z_widths[rows].min()):.4g} .. '
+                                          f'{float(z_widths[rows].max()):.4g} m over the {NORMAL_RANGE} rows either '
+                                          'side); keep the line in a uniform part of the mesh', GRADED_Z_CONSEQUENCE))
             neighbours = [0.5 * (z_edges[other] + z_edges[other + 1]) for other in rows if other != row]
             band = (float(z_edges[rows[0]]), float(z_edges[rows[-1] + 1]))
             messages += _focused_beam_row_messages(vctx, physics_spec, 'x', position, (start, end), neighbours, band)

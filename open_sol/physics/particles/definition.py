@@ -13,7 +13,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, axisymmetr
                                          geometry_param, is_axisymmetric, validate_points_inside)
 from ...model.definition_infinite import INFINITE_ELEMENTS_FEATURE
 from ...model.definition_periodic import PERIODIC_FEATURE
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
+from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue,
+                             resolve_values)
 from .solver import FIELD_INFOS, STATE_NAMES, TYPE_NAME
 from .tracer import DWELL_CHUNK, INTERACTIONS, METHODS
 
@@ -297,7 +298,7 @@ def _source_issues(vctx, physics_spec, settings_values, path, setting, allowed):
 
 def _validate(vctx, physics_spec, settings_values):
     """Sources (static types on this mesh, solved, same geometry), at least one release, species mass, no mirror
-    planes, 3D planar."""
+    planes (overridable), 3D planar."""
     path = ('physics', physics_spec.name)
     if not settings_values:
         return []
@@ -315,8 +316,13 @@ def _validate(vctx, physics_spec, settings_values):
     elif is_axisymmetric(settings_values):
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, 'charged particle tracing'))
     if mirror_faces(vctx.spec):
-        issues.append(Issue('error', path, 'the model has symmetry / mirror planes: particles cross them and are not '
-                                           'mirrored; model the whole geometry'))
+        issues.append(refusal_issue(
+            vctx.spec, path, 'the model has symmetry / mirror planes: particles cross them and are not mirrored; model '
+                             'the whole geometry',
+            "a mirror plane is a window wall for the particles: they stop there (wall_interaction 'stop') or, with "
+            "'specular', turn back as the partner from the other half would arrive (right where the field is even "
+            'about the plane, not where it changes sign); released and collected currents and counts are those of the '
+            'modelled half only'))
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     if not any(feature.type in ('point_release', 'boundary_release') for feature in enabled):
         issues.append(Issue('error', path, 'no release: add a point_release or boundary_release'))

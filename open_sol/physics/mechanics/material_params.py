@@ -2,6 +2,7 @@
 youngs_modulus / poisson_ratio / photoelastic data serve both); definition-layer module (imports model.schema)."""
 from ...model.definition_helpers import optional_material_param
 from ...model.schema import Param
+from .plate_shell_dynamics import POISSON_CONSEQUENCE
 
 YOUNGS_MODULUS_PARAM = optional_material_param(
     'youngs_modulus', "Young's modulus", 'Pa', ('youngs_modulus',), 0.0,
@@ -15,13 +16,16 @@ YOUNGS_MODULUS_PARAM = optional_material_param(
         'mechanics.\n\nTypical: silica 73 GPa, silicon 165 GPa, gold 79 GPa.')
 
 POISSON_RATIO_PARAM = Param(
-    'poisson_ratio', 'float', None, label='Poisson ratio', unit='1', min=-1.0, max=0.499, min_exclusive=True,
+    'poisson_ratio', 'float', None, label='Poisson ratio', unit='1', min=-1.0, max=0.99, min_exclusive=True,
+    soft_max=0.499, soft_consequence=POISSON_CONSEQUENCE,
     help='Poisson ratio nu of an isotropic solid (unset = 0), used with youngs_modulus. Plane strain stiffens the '
          'in-plane response by 1 / (1 - nu^2), sigma_zz = nu (sigma_xx + sigma_yy) - E alpha_zz dT. solid_mechanics: '
-         'low-order elements lock toward 0.5, too stiff above ~0.45 (validation warns). Typical: silica 0.17, silicon '
-         '0.22, gold 0.42, aluminium 0.35.',
+         'low-order elements lock toward 0.5, too stiff above ~0.45 (validation warns). Above 0.499 only plates, '
+         'shells, frames and beams compute (an effective in-plane ratio; solver_defaults.model_check warning), solids '
+         'and elastic waves refuse. Typical: silica 0.17, silicon 0.22, gold 0.42, aluminium 0.35.',
     tip='Sideways contraction per unit stretch, between -1 and 0.5.\n\nTypical: silica 0.17, silicon 0.22, gold '
-        '0.42. Values close to 0.5 (rubber) make the result too stiff.',
+        '0.42. Values close to 0.5 (rubber) make the result too stiff; larger ones are for plates, shells, frames and '
+        'beams only.',
     optional=True, field_dependent=True, state_dependent=True, expands_to=('poisson_ratio',))
 
 PHOTOELASTIC_P11_PARAM = optional_material_param(

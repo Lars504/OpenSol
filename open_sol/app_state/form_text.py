@@ -304,9 +304,13 @@ class FormContext:
         return self.failed_parameter_problem(raw) or problem
 
     def readback(self, param, raw):
-        """readback_text of raw over the evaluated parameters, with the soft bound it leaves."""
-        text, soft = readback_text(param, raw, self.parameters), soft_range_problem(param, raw, self.parameters)
-        return text if soft is None else f"{text} ({soft.partition(',')[0]})"
+        """readback_text of raw over the evaluated parameters, with the soft bound it leaves (soft_mark)."""
+        return f'{readback_text(param, raw, self.parameters)} {self.soft_mark(param, raw)}'.strip()
+
+    def soft_mark(self, param, raw):
+        """'(should be >= 0)' of a value (or an item of a list / table) outside param's soft range, else ''."""
+        soft = soft_range_problem(param, raw, self.parameters)
+        return '' if soft is None else f"({soft.partition(',')[0]})"
 
     def allowed_names(self, param):
         """Names beyond parameters (and x, y) that check_value accepts for `param`."""

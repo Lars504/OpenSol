@@ -243,10 +243,12 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
             raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every solid element')
         safe_poisson = np.where(solid, poisson, 0.0)
         shear = np.where(solid, youngs / (2.0 * (1.0 + safe_poisson)), 0.0)
+        self._check_softening(shear[solid])
         lame = np.where(solid, youngs * safe_poisson / ((1.0 + safe_poisson) * (1.0 - 2.0 * safe_poisson)), 0.0)
         system = self.system
         system.assemble(isotropic_matrix_3d(lame, shear), solid, defer_operator=True)
         system._factor_key = None
+        system.linear_solver.positive_definite = not self._maybe_indefinite()
         full = system.full
         for contact in self.contacts:
             contact.bind(full, solid, float(youngs[solid].max()))

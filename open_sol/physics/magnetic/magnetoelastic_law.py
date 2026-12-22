@@ -29,7 +29,8 @@ Energy (float64, xp = numpy or cupy, every function vectorised over n items):
 - Reductions (`reduce_2d`): 2D tensors in the order (xx, yy, zz, xy) with zz the out-of-plane strain (plane strain: 0)
   or the hoop strain (axisymmetric: x = r, y = z), B in-plane (x, y) / (r, z). Plane stress condenses sigma_zz =
   sigma_yz = sigma_xz = 0 (its zz row and column are 0); plane strain and axisymmetric hold eps_yz = eps_xz = 0 and
-  B_z = 0. Axisymmetric needs a law symmetric about the axis (`isotropic`)."""
+  B_z = 0. Axisymmetric needs a law symmetric about the axis (`isotropic`; the callers refuse a cubic one,
+  overridable: its axes then follow r, z, phi)."""
 import math
 from dataclasses import dataclass, field as dataclass_field
 

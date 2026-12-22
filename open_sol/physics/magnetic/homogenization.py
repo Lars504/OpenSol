@@ -40,7 +40,7 @@ LAMINATION_NORMALS_2D = ('x', 'y', 'out_of_plane')          # axisymmetric: x = 
 LAMINATION_NORMALS_3D = ('x', 'y', 'z')
 _SMALL_ARGUMENT = 1e-3     # |argument| below it: the Bessel / tanh ratios by their series (cancellation)
 _LARGE_ARGUMENT = 20.0     # Re(z) above it: tanh(z) = 1 to double precision
-_UNIFORM_RTOL = 1e-6       # relative spread of the permeability / conductivity a homogenized region must not exceed
+_UNIFORM_RTOL = 1e-6       # relative spread of the permeability / conductivity taken as uniform in a homogenized region
 
 
 def skin_depth(omega, sigma, mu_r=1.0) -> float:
@@ -105,16 +105,18 @@ def litz_fill(turns, strands, strand_diameter, area) -> float:
 
 
 def check_litz_fill(fill):
-    if not 0.0 < fill <= HEXAGONAL_PACKING_FILL:
-        raise ValueError(f'litz winding: the strands fill {fill:.4g} of the winding cross-section, outside (0, '
-                         f'{HEXAGONAL_PACKING_FILL:.4f}] (hexagonal close packing): check turns, strands, strand '
-                         'diameter and the drawn winding area')
+    """ValueError outside (0, 1], where the formulas have no meaning (the packing limit: litz_winding)."""
+    if not 0.0 < fill <= 1.0:
+        raise ValueError(f'litz winding: the strands fill {fill:.4g} of the winding cross-section, outside (0, 1]: '
+                         'check turns, strands, strand diameter and the drawn winding area')
 
 
-def litz_winding(name, conductor, winding, turns, strands, strand_diameter, fill_factor, area) -> tuple:
+def litz_winding(name, conductor, winding, turns, strands, strand_diameter, fill_factor, area,
+                 check=STRICT) -> tuple:
     """(fill factor, strand radius [m]) of an AC coil's winding model: 'uniform' keeps fill_factor (radius 0); 'litz'
     (stranded coils only, fill_factor left at 1) computes the fill from turns x strands round strands of
-    strand_diameter [m] in the cross-section area [m^2] (ValueError on any inconsistency)."""
+    strand_diameter [m] in the cross-section area [m^2] (ValueError on any inconsistency; denser than round strands
+    pack, up to 1: refused through the ModelCheck `check`)."""
     if winding not in WINDINGS:
         raise ValueError(f"coil '{name}': winding must be one of {WINDINGS}, got {winding!r}")
     if winding == 'uniform':
@@ -133,13 +135,20 @@ def litz_winding(name, conductor, winding, turns, strands, strand_diameter, fill
         check_litz_fill(fill)
     except ValueError as error:
         raise ValueError(f"coil '{name}': {error}") from None
+    if fill > HEXAGONAL_PACKING_FILL:
+        check.refuse(f"coil '{name}': the strands fill {fill:.4g} of the winding cross-section, more than round "
+                     f'strands can ({HEXAGONAL_PACKING_FILL:.4f}, hexagonal close packing): check turns, strands, '
+                     'strand diameter and the drawn winding area',
+                     'the formulas run at this fill with strands that would overlap: resistance, inductance and '
+                     'proximity loss are extrapolated (the proximity permeability is rough near close packing)',
+                     key=f"coil '{name}': litz fill")
     return fill, 0.5 * float(strand_diameter)
 
 
-def litz_resistance_factor(omega, sigma_cells, radius, fill, label) -> complex:
+def litz_resistance_factor(omega, sigma_cells, radius, fill, label, check=STRICT) -> complex:
     """sigma x litz_strand_resistivity: the complex factor on a litz winding's DC stranded resistance (its skin effect
     and the strands' local self field; the proximity loss is in the permeability)."""
-    sigma = litz_conductivity(sigma_cells, label)
+    sigma = litz_conductivity(sigma_cells, label, check)
     return sigma * litz_strand_resistivity(omega, sigma, radius, fill)
 
 
@@ -180,23 +189,22 @@ class LaminationRegion:
     thickness: float
 
 
-def _uniform_value(values, what, label):
-    """The common value of a region's float64 values; ValueError when they spread beyond _UNIFORM_RTOL."""
-    values = np.asarray(values)
-    reference = values.flat[0]
-    if np.any(np.abs(values - reference) > _UNIFORM_RTOL * abs(reference)):
-        raise ValueError(f'{label}: {what} must be uniform over the region (one material), got values from '
-                         f'{np.min(np.abs(values)):.6g} to {np.max(np.abs(values)):.6g}')
-    return reference
-
-
-def litz_conductivity(sigma_cells, label) -> float:
-    """The strands' conductivity [S/m]: sigma_dc uniform and > 0 over a litz winding (ValueError otherwise)."""
-    sigma = float(_uniform_value(np.asarray(sigma_cells, dtype=np.float64), 'sigma_dc (the strand conductivity)',
-                                 label))
-    if not sigma > 0.0:
+def litz_conductivity(sigma_cells, label, check=STRICT) -> float:
+    """The strands' conductivity [S/m]: sigma_dc finite and > 0 (ValueError) and uniform within _UNIFORM_RTOL over a
+    litz winding; not uniform (e.g. following a temperature): refused through the ModelCheck `check`, overridden the
+    plain mean of its cells / elements."""
+    sigma = np.asarray(sigma_cells, dtype=np.float64)
+    if not (np.isfinite(sigma).all() and (sigma > 0.0).all()):
         raise ValueError(f'{label}: a litz winding needs the strand conductivity sigma_dc > 0 on its cross-section')
-    return sigma
+    reference = float(sigma.flat[0])
+    if not np.any(np.abs(sigma - reference) > _UNIFORM_RTOL * reference):
+        return reference
+    check.refuse(f'{label}: sigma_dc (the strand conductivity) must be uniform over the winding (one material), got '
+                 f'values from {sigma.min():.6g} to {sigma.max():.6g}',
+                 'the skin and proximity effect of every strand take the mean sigma_dc of the winding (each cell or '
+                 'element counted once), so the distribution of their loss over the winding is lost; the DC resistance '
+                 'keeps the local values', key=f'{label}: uniform strand conductivity')
+    return float(sigma.mean())
 
 
 def laminated_reluctivities_3d(nu, sigma, omega, laminations, label) -> tuple:
@@ -231,7 +239,8 @@ def homogenized_reluctivities(nu_xx, nu_yy, sigma, omega, laminations, litz_coil
     arrays: tensor window cells or triangle elements): a lamination region takes the sheet mu_s = 1 / (mu0 nu) of its
     cells (equal in-plane components required) and sigma, then mu_in / mu_normal by its normal (out_of_plane: both
     in-plane components mu_in); a litz coil (name, mask, strand radius, fill) needs vacuum permeability
-    (materials.check_vacuum_winding, warning through the ModelCheck `check`) and a uniform sigma there and takes the
+    (materials.check_vacuum_winding) and a uniform sigma (litz_conductivity) there, both through the ModelCheck
+    `check`, and takes the
     proximity permeability. Later entries win shared cells; the mask marks laminated cells (no
     eddy current: the sheets' own eddy currents are the permeability's loss)."""
     nu_xx, nu_yy = np.array(nu_xx, dtype=np.complex128), np.array(nu_yy, dtype=np.complex128)
@@ -255,7 +264,8 @@ def homogenized_reluctivities(nu_xx, nu_yy, sigma, omega, laminations, litz_coil
             continue
         coil_label = f"{label}: litz coil '{name}'"
         check_vacuum_winding(1.0 / (MU0 * np.stack((nu_xx[mask], nu_yy[mask]))), coil_label, check)
-        permeability = litz_proximity_permeability(omega, litz_conductivity(sigma[mask], coil_label), radius, fill)
+        permeability = litz_proximity_permeability(omega, litz_conductivity(sigma[mask], coil_label, check), radius,
+                                                   fill)
         nu_xx[mask] = nu_yy[mask] = 1.0 / (MU0 * permeability)
         laminated[mask] = False
     return nu_xx, nu_yy, laminated
