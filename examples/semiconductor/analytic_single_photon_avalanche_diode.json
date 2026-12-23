@@ -1,0 +1,71 @@
+{
+  "title": "Single-photon avalanche diode: trigger probability, dark counts and breakdown voltage (analytic)",
+  "description": "A 1D p-i-n diode biased above breakdown, without avalanche current: the armed state of a single-photon detector. `geiger_mode` gives the chance that a carrier starts an avalanche, the dark count rate, the detected share of the light and the breakdown voltage.\n\n### Model\n- 1D p-i-n diode, intrinsic layer `W_i` = 1 um in reverse bias `V_R` = 40 V: the field in it is constant.\n- Physics `detector`: constant ionisation coefficients, `alpha` for electrons and `k` alpha for holes (chynoweth with b far below the field). A few photons are absorbed at the p side, so only electrons start avalanches there; the dark counts come from the traps of the intrinsic layer (lifetime `tau`).\n- Physics `diode`: the same device with coefficients a exp(-b / E); `terminal` = cathode asks for its breakdown voltage.\n- Physics `detector_triangles`: `detector` on a triangle mesh, whose edges point in every direction.\n- Illustrative numbers, not a material.\n\n### Analytic\nWith P_n = 0 at the n side, P_p = 0 at the p side and constant coefficients, 1 - P_n = u obeys u^k (1 - P_p) = constant, so\n- alpha L = ln(1 / u0) + ln((1 - u0) / (1 - u0^k)) / (1 - k), with 1 - u0 = `P_e` the probability of an electron that crosses the whole layer. The model sets `P_e` and takes `alpha` from this line.\n- A hole that crosses the whole layer: 1 - u0^k.\n- Dark count rate: the integral of the pair probability over the layer is ln(1 / u0) / alpha, times the trap generation n_i / (2 tau).\n- Breakdown: alpha L = ln(1 / k) / (1 - k); the ionisation integral is alpha L over this value.\n- `diode`: the field of breakdown is E_B = b / ln(a / alpha_B), the voltage E_B W_i + eps E_B^2 / (q N) + 2 V_T (the depleted edges of the doped layers) minus the built-in voltage.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `integral` | ionisation integral | 1e-5 |\n| `detected` | detected share of the absorbed photons = electron probability `P_e` | 3e-4 |\n| `hole` | largest hole probability | 3e-4 |\n| `dark_counts` | dark count rate per metre of depth | 3e-4 |\n| `electron_triangles` | largest electron probability on triangles = `P_e` | 5e-4 |\n| `breakdown_voltage` | of `diode` | 1e-3 |\n\n### Sweep tab\n`P_e` from 0.1 (just above breakdown) to 0.9: every value with its closed form.",
+  "version": 1,
+  "parameters": [
+    {"name": "P_e", "expression": 0.5, "description": "avalanche probability of an electron that crosses the layer; swept 0.1..0.9"},
+    {"name": "k", "expression": 0.3, "description": "ratio of the hole to the electron ionisation coefficient"},
+    {"name": "V_R", "expression": 40.0, "description": "reverse bias [V]"},
+    {"name": "tau", "expression": 1e-06, "description": "carrier lifetime in the intrinsic layer [s]"},
+    {"name": "n_i", "expression": 1e+16, "description": "intrinsic density [1/m^3]"},
+    {"name": "N_dop", "expression": 1e+24, "description": "doping of the p and n layers [1/m^3]"},
+    {"name": "eps_r", "expression": 11.7, "description": "relative permittivity"},
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "eps_0", "expression": 8.8541878128e-12, "description": "vacuum permittivity [F/m]"},
+    {"name": "V_T", "expression": "1.380649e-23*300/q_e", "description": "thermal voltage [V]"},
+    {"name": "dx_cell", "expression": "5*nm", "description": "cell size [m]"},
+    {"name": "Ly", "expression": "2*dx_cell", "description": "model height [m]; two cells, a 1D problem"},
+    {"name": "w_pad", "expression": "2*dx_cell", "description": "width of each contact [m]"},
+    {"name": "w_doped", "expression": "100*nm", "description": "thickness of the p and n layers with their contacts [m]"},
+    {"name": "W_i", "expression": "1*um", "description": "thickness of the intrinsic layer [m]"},
+    {"name": "x_i", "expression": "w_doped", "description": "start of the intrinsic layer [m]"},
+    {"name": "Lx", "expression": "2*w_doped + W_i", "description": "model length [m]"},
+    {"name": "L_a", "expression": "W_i - dx_cell", "description": "distance the carriers ionise over [m]"},
+    {"name": "u0", "expression": "1 - P_e", "description": "probability that this electron starts no avalanche"},
+    {"name": "alpha", "expression": "(log(1/u0) + log((1 - u0)/(1 - u0**k))/(1 - k))/L_a", "description": "electron ionisation coefficient for P_e [1/m]"},
+    {"name": "K_ref", "expression": "alpha*L_a*(1 - k)/log(1/k)", "description": "ionisation integral"},
+    {"name": "P_h_ref", "expression": "1 - u0**k", "description": "avalanche probability of a hole that crosses the layer"},
+    {"name": "dark_ref", "expression": "n_i/(2*tau)*Ly*(log(1/u0)/alpha + dx_cell*(P_e + P_h_ref)/2)", "description": "dark count rate, half a cell added at each end [1/(s m)]"},
+    {"name": "b_i", "expression": 50000000.0, "description": "field scale of the coefficients of diode [V/m]; illustrative"},
+    {"name": "a_i", "expression": 14000000.0, "description": "electron coefficient of diode at infinite field [1/m]; illustrative"},
+    {"name": "E_B", "expression": "b_i/log(a_i*L_a*(1 - k)/log(1/k))", "description": "field at breakdown [V/m]"},
+    {"name": "V_B_ref", "expression": "E_B*W_i + eps_0*eps_r*E_B**2/(q_e*N_dop) + 2*V_T - 2*V_T*log(N_dop/n_i)", "description": "breakdown voltage [V]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "p_layer", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "x_i", "y1": "Ly"}},
+    {"name": "n_layer", "kind": "rectangle", "params": {"x0": "x_i + W_i", "y0": 0.0, "x1": "Lx", "y1": "Ly"}},
+    {"name": "intrinsic", "kind": "rectangle", "params": {"x0": "x_i", "y0": 0.0, "x1": "x_i + W_i", "y1": "Ly"}},
+    {"name": "absorber", "kind": "rectangle", "params": {"x0": "x_i", "y0": 0.0, "x1": "x_i + dx_cell", "y1": "Ly"}},
+    {"name": "anode_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_pad", "y1": "Ly"}},
+    {"name": "cathode_pad", "kind": "rectangle", "params": {"x0": "Lx - w_pad", "y0": 0.0, "x1": "Lx", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "doped_material", "library": null, "properties": {"n_intrinsic": "n_i", "mobility_n": 0.135, "mobility_p": 0.048, "eps_dc": "eps_r", "lifetime": 1.0}, "dispersion": null, "selection": ["p_layer", "n_layer"]},
+    {"name": "intrinsic_material", "library": null, "properties": {"n_intrinsic": "n_i", "mobility_n": 0.135, "mobility_p": 0.048, "eps_dc": "eps_r", "lifetime": "tau"}, "dispersion": null, "selection": ["intrinsic"]}
+  ],
+  "physics": [
+    {"name": "detector", "type": "drift_diffusion", "settings": {"temperature": 300.0, "max_bias_step": 2.0, "max_iterations": 100}, "mesh": "cells", "features": [{"name": "p_doping", "type": "doping", "selection": ["p_layer"], "params": {"acceptors": "N_dop"}, "enabled": true}, {"name": "n_doping", "type": "doping", "selection": ["n_layer"], "params": {"donors": "N_dop"}, "enabled": true}, {"name": "anode", "type": "ohmic_contact", "selection": ["anode_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode_pad"], "params": {"voltage": "V_R"}, "enabled": true}, {"name": "light", "type": "generation", "selection": ["absorber"], "params": {"rate": 1e+20}, "enabled": true}, {"name": "spad", "type": "geiger_mode", "selection": ["intrinsic"], "params": {"model": "chynoweth", "a_n": "alpha", "b_n": 1.0, "a_p": "k*alpha", "b_p": 1.0}, "enabled": true}], "every": 1},
+    {"name": "diode", "type": "drift_diffusion", "settings": {"temperature": 300.0, "max_bias_step": 2.0, "max_iterations": 100}, "mesh": "cells", "features": [{"name": "p_doping", "type": "doping", "selection": ["p_layer"], "params": {"acceptors": "N_dop"}, "enabled": true}, {"name": "n_doping", "type": "doping", "selection": ["n_layer"], "params": {"donors": "N_dop"}, "enabled": true}, {"name": "anode", "type": "ohmic_contact", "selection": ["anode_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode_pad"], "params": {"voltage": "V_R"}, "enabled": true}, {"name": "spad", "type": "geiger_mode", "selection": ["intrinsic"], "params": {"model": "chynoweth", "a_n": "a_i", "b_n": "b_i", "a_p": "k*a_i", "b_p": "b_i", "terminal": "cathode"}, "enabled": true}], "every": 1},
+    {"name": "detector_triangles", "type": "drift_diffusion", "settings": {"temperature": 300.0, "max_bias_step": 2.0, "max_iterations": 100}, "mesh": "triangles", "features": [{"name": "p_doping", "type": "doping", "selection": ["p_layer"], "params": {"acceptors": "N_dop"}, "enabled": true}, {"name": "n_doping", "type": "doping", "selection": ["n_layer"], "params": {"donors": "N_dop"}, "enabled": true}, {"name": "anode", "type": "ohmic_contact", "selection": ["anode_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode_pad"], "params": {"voltage": "V_R"}, "enabled": true}, {"name": "spad", "type": "geiger_mode", "selection": ["intrinsic"], "params": {"model": "chynoweth", "a_n": "alpha*L_a/W_i", "b_n": 1.0, "a_p": "k*alpha*L_a/W_i", "b_p": 1.0}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "meshes": [{"name": "cells", "mode": "uniform", "dx": "dx_cell"}, {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "1.6*dx_cell"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["detector.trigger_n", "detector.trigger_p", "detector.trigger_pair"], "sweep": {"parameter": "P_e", "values": [0.1, 0.3, 0.5, 0.7, 0.9]}},
+  "derived_values": [
+    {"name": "integral", "expression": "detector_ionization_integral_spad", "selection": [], "operation": "mean", "reference": "K_ref", "tolerance": 0.0001},
+    {"name": "detected", "expression": "detector_detection_probability_spad", "selection": [], "operation": "mean", "reference": "P_e", "tolerance": 0.001},
+    {"name": "hole", "expression": "detector_trigger_p", "selection": [], "operation": "max", "reference": "P_h_ref", "tolerance": 0.001},
+    {"name": "dark_counts", "expression": "detector_dark_count_rate_spad", "selection": [], "operation": "mean", "reference": "dark_ref", "tolerance": 0.001},
+    {"name": "electron_triangles", "expression": "detector_triangles_trigger_n", "selection": [], "operation": "max", "reference": "P_e", "tolerance": 0.001},
+    {"name": "breakdown_voltage", "expression": "diode_breakdown_voltage_spad", "selection": [], "operation": "mean", "reference": "V_B_ref", "tolerance": 0.001}
+  ],
+  "analytic_curves": [
+    {"name": "integral_curve", "target": "sweep", "expression": "K_ref", "tolerance": 0.0001, "series": "integral"},
+    {"name": "detected_curve", "target": "sweep", "expression": "P_e", "tolerance": 0.001, "series": "detected"},
+    {"name": "hole_curve", "target": "sweep", "expression": "P_h_ref", "tolerance": 0.001, "series": "hole"},
+    {"name": "dark_curve", "target": "sweep", "expression": "dark_ref", "tolerance": 0.001, "series": "dark_counts"},
+    {"name": "triangles_curve", "target": "sweep", "expression": "P_e", "tolerance": 0.001, "series": "electron_triangles"}
+  ]
+}

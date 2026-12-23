@@ -16,15 +16,15 @@ from ...fem.sampling import evaluate
 from ...solvers.host_direct import factor_label
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-from .drift_diffusion import COMPONENTS
+from .drift_diffusion import COMPONENTS, TRIGGER_FIELDS
 from .drift_diffusion_fem import NODAL_OUTPUTS, FEMDriftDiffusionSystem
 from .magnetic_transport import HALL_FEATURE
-from .renderer import SEMICONDUCTOR_FIELD_INFOS
+from .renderer import SEMICONDUCTOR_FIELD_INFOS, TRIGGER_FIELD_INFOS
 from .solver import LATTICE_TEMPERATURE_SLOT, DriftDiffusionPhysics
 from .stress_effects import BAND_EDGE_SHIFT_SLOT, MOBILITY_CHANGE_SLOT, STRESS_SLOT_ROWS
 
 NODAL_FIELDS = NODAL_OUTPUTS   # P1 nodal in fem_field; their state arrays = centroid means
-_CARRIER_FIELDS = ('N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')   # 0 in insulator elements
+_CARRIER_FIELDS = ('N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v') + TRIGGER_FIELDS   # 0 in insulator elements
 _SMALLER_MODEL = 'coarsen the triangle mesh (larger elements away from junctions) or shrink the domain'
 _SAME_STRESS = 1e-6   # a stress effect that moved by less than this x its largest value keeps the solution (float32)
 _TENSOR_CAUSE = ' or a mobility tensor turned against the mesh edges (shear stress)'
@@ -99,7 +99,15 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         self._dirty = True
 
     def renderer(self):
-        return FEMFieldRenderer(self, 'semiconductor', SEMICONDUCTOR_FIELD_INFOS, lambda: f'solve {self.n_solves}')
+        return FEMFieldRenderer(self, 'semiconductor', self._shown_fields(), lambda: f'solve {self.n_solves}')
+
+    def _shown_fields(self) -> dict:
+        return {**self._field_infos, **(TRIGGER_FIELD_INFOS if self.system.geiger is not None else {})}
+
+    def _add_trigger_fields(self) -> None:
+        for field in TRIGGER_FIELDS:
+            self.fields[field] = self.xp.zeros(self.grid_shape, dtype=DTYPE)
+            self.nodal[field] = np.zeros(self.domain.mesh.n_points)
 
     @staticmethod
     def _dof_maps(mesh) -> tuple:
@@ -258,7 +266,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         # their extruded material)
         triangles = self._element_nodes()
         semiconductor = self._semiconductor_elements
-        for name in NODAL_FIELDS:
+        for name in self.nodal:
             centroid = self.nodal[name][triangles].mean(axis=1)
             if name in _CARRIER_FIELDS:
                 centroid = np.where(semiconductor, centroid, 0.0)

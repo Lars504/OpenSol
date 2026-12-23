@@ -214,6 +214,17 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
     charge's sensitivity), SRH the same without charge; both must follow the (c, h) form of `captures`.
   - The transposed solve reuses the direct factor where the backend can (`transposes`), else a factor of A^T of its own:
     `small_signal_factors` books it.
+- Geiger mode (`geiger.GeigerMode` as `core.geiger`, equations in its header): evaluated by `core.solve` on the
+  converged state, a state above breakdown solved without impact_ionization; only its own coefficients ionise.
+  - `_Balance` splits every recombination term into gross generation (dark counts) and the loss per carrier, as the
+    noise does: a new recombination, tunnelling or transport term needs both, or a refusal in `GeigerMode.start` and
+    `definition_geiger._REFUSED`. The self-test (converged densities balance with these rates) sees a term left out.
+  - The probability system has 2 unknowns per site; its factor is kept beside the Newton one during the voltage ramp
+    (`watch`, with a terminal only) and released in `finish`.
+  - Newton must start from P = 1: from below it can fall to the solution P = 0.
+  - The ionisation integral needs Arnoldi: with one weak carrier the leading eigenvalues lie close together and a power
+    iteration stalls.
+  - Fields trigger_* exist only with the feature (`TRIGGER_FIELD_INFOS`, `_add_trigger_fields` per mesh kind).
 - Light emission (`light_emission.LightEmission` as `core.light`; its `prepare` runs in every `set_inputs` and zeroes
   `core.radiative` at its sites): its rates are part of `_recombination`, so currents, Jacobian, fields and heat hold
   them, and every caller of `_newton` must leave `light.photons` with the state it accepts (`_newton` puts them back
@@ -354,6 +365,9 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - Noise (`selftests_noise.py`): S = 4 k T Re Y in equilibrium for every source on every mesh kind, on scipy_splu; the
   examples analytic_avalanche_photodiode_noise and analytic_mosfet_trap_noise_dopant_spread cover it out of
   equilibrium. Not covered: the separate A^T factor (cuDSS), mirror planes, noise beside an external circuit.
+- Geiger mode (`selftests_geiger.py`: gross rates on every mesh kind; example analytic_single_photon_avalanche_diode:
+  constant field, cells and triangles). Not covered: probabilities on tetrahedra, fields across the grid axes, surface
+  and tunnelling counts against a closed form, mirror planes, local temperature, cuDSS.
 - Density gradient (`selftests_density_gradient.py`): 1D host systems on scipy_splu; not covered: ramps between two
   contacts with a current, penetration in the Jacobian case, axisymmetric meshes, masses fitted to a
   Schroedinger-Poisson solution, the cuDSS / MUMPS / PARDISO factors with 4 or 5 unknowns per cell.

@@ -12,12 +12,14 @@ from .selftests_surface_states import _add_surfaces
 _PAIR_SOURCES = ('srh', 'trap_tunneling', 'radiative', 'auger', 'band_to_band', 'surface')
 
 
-def _heterojunctions():
-    """{name: small heterojunction between two contacts in equilibrium, with surface recombination and traps}."""
+def _heterojunctions(tunneling=False):
+    """{name: small heterojunction between two contacts in equilibrium, with surface recombination and traps};
+    tunneling: 'cells' with band-to-band and trap-assisted tunnelling too."""
     from .carrier_models import BAND_EDGES, BOLTZMANN, FERMI_DIRAC, CarrierModels
     fermi, edges = CarrierModels(FERMI_DIRAC, True, BAND_EDGES), CarrierModels(BOLTZMANN, False, BAND_EDGES)
     systems = {
-        'cells': _test_system(fermi, rows=2, second_contact=True),
+        'cells': _test_system(fermi, rows=2, second_contact=True, field_generation=tunneling,
+                              trap_tunneling=tunneling),
         'thermionic': _test_system(fermi, thermionic=True, second_contact=True),
         'schottky': _test_system(edges, schottky=True, second_contact=True),
         'triangles': _triangle_test_system(CarrierModels(), second_contact=True),

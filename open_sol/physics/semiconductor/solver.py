@@ -22,10 +22,11 @@ from .carrier_models import OPTIONAL_ARRAY_DEFAULTS, OPTIONAL_ARRAYS, CarrierMod
 from .circuit_drive import CircuitDrive
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .drift_diffusion_3d import DriftDiffusionSystem3D
+from .geiger import GeigerMode
 from .light_emission import AMPLIFIER, LASER, LED, LightEmission, mode_axis
 from .quantum_well_layer import QuantumWellLayer, WellLaw, spectra, subbands
 from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS,
-                       SemiconductorRenderer, SemiconductorRenderer3D)
+                       TRIGGER_FIELD_INFOS, SemiconductorRenderer, SemiconductorRenderer3D)
 from .small_signal import SmallSignalAnalysis
 from .stress_effects import STRESS_ARRAYS, STRESS_SLOT_ROWS
 from .surface_states import INTERFACE_TRAPS, SURFACE_RECOMBINATION
@@ -71,6 +72,10 @@ LIGHT_SCALARS = {'light_power_': 'output_power', 'modal_gain_': 'modal_gain',
 # scalars <prefix><quantum_well feature>: prefix -> key of QuantumWellLayer.report
 WELL_SCALARS = {'transition_energy_': 'transition_energy', 'transition_wavelength_': 'transition_wavelength',
                 'transparency_density_': 'transparency_density'}
+# scalars <prefix><geiger_mode feature>: prefix -> key of geiger_report (breakdown_voltage_: with a terminal only)
+GEIGER_SCALARS = {'ionization_integral_': 'ionization_integral', 'trigger_probability_': 'trigger_probability',
+                  'dark_count_rate_': 'dark_count_rate', 'light_count_rate_': 'light_count_rate',
+                  'detection_probability_': 'detection_probability', 'breakdown_voltage_': 'breakdown_voltage'}
 # scalars <prefix><surface feature> per feature type (surface_states): q x pairs per second; trapped charge, q x captures
 SURFACE_SCALARS = {SURFACE_RECOMBINATION: ('surface_current_',), INTERFACE_TRAPS: ('trapped_charge_', 'trap_current_')}
 SOLVED_FIELDS = tuple(name for name in SEMICONDUCTOR_FIELD_INFOS if not name.startswith('generation'))
@@ -230,6 +235,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.light_name = None        # the light_emission feature (its LightEmission: system.light)
         self._light_profile = None    # its mode profile: ((centre, widths) or None, window intensity or None)
         self._light_axis = 2          # axis its light travels along (3D)
+        self.geiger_name, self.photon_rate = None, None   # the geiger_mode feature, its incident photons
         self.well_name = None         # the quantum_well feature (its QuantumWellLayer: system.well)
         self.axisymmetric = bool(axisymmetric)   # (r, z): x = r from the window's x_lo edge; Session ring-weights on it
         self.material_schema = dict(SEMICONDUCTOR_SCHEMA)
@@ -553,6 +559,45 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.system.set_impact_ionization(self._host_window_mask(mask, 'impact_ionization').ravel(), model,
                                           coefficients)
         self._dirty = True
+
+    def set_geiger_mode(self, name, mask, model, coefficients=None, terminal=None, photon_rate=None) -> str:
+        """Avalanche trigger probabilities, dark counts and detected light of every solved state (geiger.GeigerMode)
+        with impact ionisation coefficients (as set_impact_ionization) of the cells under mask that act on this
+        evaluation alone; terminal: name of the contact or gate whose breakdown voltage the ramp finds; photon_rate:
+        incident photons [1/s; planar 2D 1/(s m)] of the detection probability (None: per absorbed pair)."""
+        label = f"drift_diffusion '{self.name}': geiger_mode '{name}'"
+        if self.system.geiger is not None:
+            raise ValueError(f'{label}: a device has one geiger_mode feature (several domains can be selected)')
+        if self.transient:
+            raise ValueError(f"{label} evaluates steady states: time_stepping 'quasi_static'")
+        self.system.geiger = GeigerMode(self._host_window_mask(mask, 'geiger_mode').ravel(), model, coefficients,
+                                        terminal)
+        self.geiger_name, self.photon_rate = name, photon_rate
+        self._add_trigger_fields()
+        self._dirty = True
+        return name
+
+    def _add_trigger_fields(self) -> None:
+        for field in TRIGGER_FIELD_INFOS:
+            self.fields[field] = self.xp.zeros(self.grid_shape, dtype=DTYPE)
+            self._pml_copies += edge_extension_views_3d(self.fields[field], self.window)
+
+    def geiger_report(self) -> dict:
+        """GEIGER_SCALARS values and the dark counts by origin (dark_<origin>) of the last solve, the unfolded
+        structure's [1/s; planar 2D 1/(s m)]; detection_probability nan without light, breakdown_voltage only with
+        a terminal."""
+        self._require_solve(self.geiger_name)
+        report = self.system.geiger.report
+        factor = touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces else 1.0
+        dark = {f'dark_{origin}': factor * rate for origin, rate in report.dark.items()}
+        light = factor * report.light
+        reference = factor * report.absorbed if self.photon_rate is None else self.photon_rate
+        values = {'ionization_integral': report.ionization_integral, 'trigger_probability': float(np.max(report.pair)),
+                  'dark_count_rate': sum(dark.values()), 'light_count_rate': light,
+                  'detection_probability': light / reference if reference > 0.0 else math.nan, **dark}
+        if self.system.geiger.terminal is not None:
+            values['breakdown_voltage'] = self.system.geiger.breakdown_voltage()
+        return values
 
     def set_thermionic_emission(self, mask, richardson_n, richardson_p) -> None:
         """Thermionic emission (Richardson constants A*_n, A*_p [A/(m^2 K^2)]) instead of the SG face term across the
@@ -1421,8 +1466,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def scalars(self) -> dict:
         """current_<contact> (electron + hole, current_unit) and charge_<gate> (charge_unit) of the last solve, the
         unfolded structure's under mirror planes (contact_currents / gate_charge), the THERMAL_SCALARS with
-        temperature_laws, the LIGHT_SCALARS of a light_emission and the WELL_SCALARS of a quantum_well; {} before
-        one."""
+        temperature_laws, the LIGHT_SCALARS of a light_emission, the WELL_SCALARS of a quantum_well and the
+        GEIGER_SCALARS of a geiger_mode; {} before one."""
         if self.n_solves == 0:
             return {}
         if self.integrator is not None and self.integrator.record.times:   # transient: conduction + displacement
@@ -1446,6 +1491,10 @@ class DriftDiffusionPhysics(PhysicsSolver):
         if self.system.well is not None:
             report = self.system.well.report()
             values.update({f'{prefix}{self.well_name}': float(report[key]) for prefix, key in WELL_SCALARS.items()})
+        if self.system.geiger is not None:
+            report = self.geiger_report()
+            values.update({f'{prefix}{self.geiger_name}': report[key] for prefix, key in GEIGER_SCALARS.items()
+                           if key in report})
         if self._surfaces:
             totals = self.system.surface_totals()
             factor = ELEMENTARY_CHARGE * (touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces

@@ -43,6 +43,8 @@ from .definition_density_gradient import (EQUILIBRIUM_ITERATIONS_GUESS, QUANTUM_
                                           quantum_issues, quantum_method_step, quantum_model, quantum_numpy_calls)
 from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
                                           TUNNELING_FEATURE)
+from .definition_geiger import (GEIGER_FEATURE, GEIGER_PART, geiger_iterations, geiger_memory, geiger_method_step,
+                                geiger_scalar_names, has_geiger_mode)
 from .definition_hall import HALL_FEATURE_TYPE
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_light_emission import (LIGHT_FEATURE, LIGHT_PROFILE, light_memory_items, light_method_step,
@@ -62,7 +64,8 @@ from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEAT
                                    transient_issues, transient_iterations, transient_memory_items,
                                    transient_method_step, validate_waveform, waveform_params)
 from .drift_diffusion import COMPONENTS
-from .renderer import QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS
+from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS,
+                       TRIGGER_FIELD_INFOS)
 from .selftests import (PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, SELF_HEATING_DESCRIPTION,
                         SELF_HEATING_LABEL, SELF_HEATING_SUMMARY, self_heating_diode_spec, silicon_pn_photodiode_spec)
 from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, LATTICE_TEMPERATURE_SLOT,
@@ -402,6 +405,7 @@ def _scalar_outputs(settings_values, physics_spec):
     names.extend(light_scalar_names(physics_spec))
     names.extend(well_scalar_names(physics_spec))
     names.extend(surface_scalar_names(physics_spec))
+    names.extend(geiger_scalar_names(physics_spec))
     return tuple(names)
 
 
@@ -423,7 +427,10 @@ _SCALAR_OUTPUTS_HELP = (
     'transition_wavelength_<feature> (m) and transparency_density_<feature> (1/m^3 of the wells). '
     'With a surface_recombination feature surface_current_<feature> (q x pairs recombining per second, A/m), with '
     'interface_traps trapped_charge_<feature> (C/m) and trap_current_<feature> (q x electrons captured per second, '
-    'A/m): the whole device, x 2 per mirror plane. Example '
+    'A/m): the whole device, x 2 per mirror plane. With a geiger_mode feature the columns of its table, '
+    'ionization_integral_<feature>, trigger_probability_<feature>, dark_count_rate_<feature> (1/s; planar 2D 1/(s m)), '
+    'light_count_rate_<feature>, detection_probability_<feature> and, with a terminal, breakdown_voltage_<feature> '
+    '(V). Example '
     'derived value {"name": "I_anode", "expression": "semiconductor_current_anode"}; a sweep of a contact voltage '
     'gives the I-V curve (with reuse_build each point continues from the previous state).')
 
@@ -847,6 +854,17 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
         labels['factor'] = [label for label, _ in factor_items]
         labels['assembled'].append(matrix_item[0])
         newton_factor_bytes = sum(size for _, size in factor_items)
+    # geiger_mode: 2 unknowns per site on the graph of the coupled ones (factor entries by the block size squared)
+    components = sizes['unknowns'] / max(sites[0], 1)
+    geiger = geiger_memory(context, sites[0],
+                           _newton_system(context.mesh, context).poisson_csr * _GEIGER_COMPONENTS ** 2,
+                           linear_solver_cudss(context.solvers),
+                           newton_factor_bytes * (_GEIGER_COMPONENTS / components) ** 2)
+    host_items += geiger['host_items']
+    groups['run_items'] = groups['run_items'] + geiger['run_items']
+    groups['external_items'] = groups['external_items'] + geiger['external_items']
+    groups['external_extra'] = max(groups['external_extra'], geiger['external_extra'])
+    labels['geiger'] = geiger['labels']
     # frequency_response: the complex small-signal LU (the SuperLU heuristic priced complex) and its host arrays
     small_signal = small_signal_memory_items(context, sizes['unknowns'], sizes['csr_entries'],
                                              sizes['superlu_bytes'] / _REAL_LU_SCALE, newton_factor_bytes)
@@ -892,6 +910,8 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                                (_EQUILIBRIUM_NEWTON,)))
     quantum_work = (work((_JACOBIAN_ASSEMBLY, time_labels['factorisations'], time_labels['solves'])
                          + time_labels['factor_extras'], (_QUANTUM_EQUILIBRIUM, _QUANTUM_PROFILES)) if quantum else ())
+    geiger_work = work((_JACOBIAN_ASSEMBLY, time_labels['factorisations'], time_labels['solves'])
+                       + time_labels['factor_extras'], (GEIGER_PART,))
     tolerance = float(settings_values['tolerance'])
     again = ''
     if driven:
@@ -991,6 +1011,7 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                             (r'I_{c}', 'current of contact c, positive when it flows out of the contact into the '
                                        'device (per metre of depth in 2D)'),
                             (r'\mathbf{n}_{c}', 'normal of the contact edge, pointing into the device'))),
+        *((geiger_method_step(context.physics_spec, labels['geiger'], geiger_work),) if labels['geiger'] else ()),
         *small_signal)
     set_up = (f'The potential{"," if quantum else " and"} the electron and hole densities'
               f'{" and the quantum potentials" if quantum else ""} are {per_site} unknowns on each of the '
@@ -1023,6 +1044,17 @@ _DRIFT_DIFFUSION_EQUATIONS = dict(
              (r'B_{\text{rad}}, C_{n}, C_{p}', 'radiative and Auger coefficients')))
 
 
+_GEIGER_COMPONENTS = 2   # unknowns per site of geiger_mode
+
+
+def _trigger_items(context, cells) -> list:
+    """The output fields of geiger_mode."""
+    if not has_geiger_mode(context.physics_spec):
+        return []
+    return [(f'avalanche probability fields ({len(TRIGGER_FIELD_INFOS)} x float32)',
+             len(TRIGGER_FIELD_INFOS) * FLOAT32_BYTES * int(cells))]
+
+
 def _triangle_memory_estimate(settings_values, mesh, context):
     """FEMDriftDiffusionPhysics: float32 per-element fields on the run backend; host Newton COO arrays, float64
     matrix and SuperLU factor of 3 unknowns per P1 node (cuDSS: _cudss_items), nodal and element float64 arrays
@@ -1030,7 +1062,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     system, elements = _newton_system(mesh, context), int(mesh.n_elements)
     nodes = system.sites
     items = [(f'element fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
-              len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * elements)]
+              len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * elements)] + _trigger_items(context, elements)
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * system.coupled_coo)
     per_element = (_TRIANGLE_HOST_ARRAYS_PER_ELEMENT + system.element_field * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT
                    + _MOVING_TEMPERATURE_HOST_ARRAYS * _temperature_moves(settings_values, context))
@@ -1059,6 +1091,7 @@ def _tetrahedron_memory_estimate(settings_values, mesh, context):
     nodes = system.sites
     field_count = len(SEMICONDUCTOR_FIELD_INFOS) + len(SEMICONDUCTOR_3D_FIELD_INFOS)
     items = [(f'element fields ({field_count} x float32)', field_count * FLOAT32_BYTES * elements)]
+    items += _trigger_items(context, elements)
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * system.coupled_coo)
     per_element = (_TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT
                    + system.element_field * 2 * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT)   # 4 x 4 x 3 local derivatives
@@ -1110,6 +1143,7 @@ def _memory_estimate(settings_values, mesh, context):
     field_count = (len(SEMICONDUCTOR_FIELD_INFOS) + (len(SEMICONDUCTOR_3D_FIELD_INFOS) if dimensions == 3 else 0)
                    + (len(QUANTUM_FIELD_INFOS) if quantum else 0))
     items = [(f'fields ({field_count} x float32)', field_count * FLOAT32_BYTES * int(mesh.n_cells))]
+    items += _trigger_items(context, mesh.n_cells)
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
     inputs_item = ('state, inputs and face arrays (float64)',
                    (_SOLVE_HOST_ARRAYS + 8 * (dimensions - 2)
@@ -1199,7 +1233,8 @@ def _ramp_steps(settings_values, context):
 def _planned_systems(context) -> int:
     """Systems that plan a cuDSS factor in one cold run: what the role's cudss_plans counter adds up."""
     return (2 + (context.study.type == FREQUENCY_RESPONSE_STUDY) * small_signal_factors(context)
-            + 2 * bool(quantum_count(context.physics_spec)))   # its equilibrium systems
+            + 2 * bool(quantum_count(context.physics_spec))   # its equilibrium systems
+            + has_geiger_mode(context.physics_spec))
 
 
 def _counted(estimate, counter, plan_share, factorized_share=1.0):
@@ -1377,6 +1412,15 @@ def _time_estimate(settings_values, mesh, context):
                                extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
+    if has_geiger_mode(context.physics_spec):
+        iterations, kept = geiger_iterations(context.physics_spec, ramp)
+        if per_step:
+            re_solves = 0.0
+        parts.append(_newton_part(context, GEIGER_PART,
+                                  system._replace(coupled_coo=_GEIGER_COMPONENTS * system.poisson_coo,
+                                                  coupled_csr=_GEIGER_COMPONENTS ** 2 * system.poisson_csr),
+                                  _GEIGER_COMPONENTS, (1.0 + re_solves) * iterations, (1.0 + re_solves) * kept,
+                                  10 * iterations, per_step, ()))
     parts.append(small_signal_time(context, components * system.sites, system.coupled_csr,   # frequency_response
                                    system.fill_scale, 1.0 / _planned_systems(context)))
     estimate = te.combine(parts)
@@ -1451,6 +1495,8 @@ _DESCRIPTION = (
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
     'Noise in the same study: device_noise gives the thermal, shot, generation-recombination and 1/f noise of a '
     'terminal current, dopant_spread the threshold spread from random dopants. '
+    'Single-photon avalanche diodes: geiger_mode gives the avalanche trigger probabilities, dark count rate, detection '
+    'probability and breakdown voltage on a steady state above breakdown solved without impact_ionization. '
     'Light: light_emission makes selected layers an LED, an optical amplifier or a laser (spontaneous and stimulated '
     'emission with a gain law or table, one guided mode, tensor meshes; in 3D also with the light changing along the '
     'device, in 3D and axisymmetric models a resonator laser); quantum_well gives such layers the subbands, gain and '
@@ -1747,6 +1793,7 @@ def _features():
                                 'modulated about the DC rate x time factor.',
                     apply=_apply_generation, validate=validate_waveform, grids=_ALL_GRIDS),
         IMPACT_FEATURE,
+        GEIGER_FEATURE,
         TUNNELING_FEATURE,
         TRAP_TUNNELING_FEATURE,
         THERMIONIC_FEATURE,
@@ -1783,7 +1830,8 @@ DRIFT_DIFFUSION = PhysicsType(
     optional_material_schema={**OPTIONAL_SEMICONDUCTOR_SCHEMA, **OPTIONAL_STRESS_SCHEMA},
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS.values())   # E_z, J_z, Jn_z, Jp_z: 3D only
-    + tuple(QUANTUM_FIELD_INFOS.values()),   # Lambda_n, Lambda_p: with quantum_correction only
+    + tuple(QUANTUM_FIELD_INFOS.values())   # Lambda_n, Lambda_p: with quantum_correction only
+    + tuple(TRIGGER_FIELD_INFOS.values()),   # with geiger_mode only
     dimensions=(2, 3),   # 3D: DriftDiffusionSystem3D on a tensor Domain3D, TetDriftDiffusionSystem on tetrahedra
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FREQUENCY_RESPONSE_STUDY),
@@ -1809,6 +1857,7 @@ def _selftest_cases():
     from .selftests_cudss import CUDSS_SELFTEST_CASES
     from .selftests_density_gradient import DENSITY_GRADIENT_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
+    from .selftests_geiger import GEIGER_SELFTEST_CASES
     from .selftests_generation import GENERATION_SELFTEST_CASES
     from .selftests_interfaces import INTERFACE_SELFTEST_CASES
     from .selftests_library_materials import LIBRARY_MATERIAL_SELFTEST_CASES
@@ -1834,7 +1883,7 @@ def _selftest_cases():
             + SELF_HEATING_SELFTEST_CASES + MOVING_TEMPERATURE_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES
             + LIGHT_EMISSION_SELFTEST_CASES + LIGHT_EMISSION_3D_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES
             + QUANTUM_WELL_SELFTEST_CASES + SURFACE_STATES_SELFTEST_CASES + DOPING_PROFILE_SELFTEST_CASES
-            + HALL_SELFTEST_CASES + NOISE_SELFTEST_CASES)
+            + HALL_SELFTEST_CASES + NOISE_SELFTEST_CASES + GEIGER_SELFTEST_CASES)
 
 
 def register(registry):

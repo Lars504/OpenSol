@@ -32,6 +32,7 @@ KEPT_FACTOR_BACK_ENDS = CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
 # state columns per cell (0 u, 1 n, 2 p). The unknowns of the coupled system are interleaved: index components * cell +
 # component, with core.components = 3, or 3 + the quantum potentials of the density-gradient correction
 COMPONENTS = 3
+TRIGGER_FIELDS = ('trigger_n', 'trigger_p', 'trigger_pair')   # result fields of geiger_mode (geiger.py)
 PERMITTIVITY_ARRAYS = ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz')   # per face axis (tensor meshes: the first 2 in 2D)
 _SERIES_LIMIT = 1e-4              # |x| below which B(x) and B'(x) use their Taylor series
 _MIN_STEP_FRACTION = 1.0 / 64.0   # continuation step (fraction of the first one) below which a continuation fails
@@ -219,6 +220,7 @@ class DriftDiffusionCore:
         # light_emission.LightEmission of the active region: recombination of its sites and, for a laser, the photon
         # balance as a bordered row of _newton (its photons go with the last accepted state); None: no light
         self.light = None
+        self.geiger = None   # geiger.GeigerMode of a geiger_mode feature: evaluated on every solved state
         # schottky_contact: contact index -> (barrier height [eV], A*_n, A*_p, image force (0 / 1), tunnelling mass m* /
         # m_0 (nan: none), tunnelling length [m]) (set_schottky); their held cells, the per-carrier thermionic base
         # coefficients (heterointerface faces first, then the Schottky faces from _schottky_offset), the lagged factor
@@ -460,11 +462,16 @@ class DriftDiffusionCore:
         """Converge the state for the current inputs (_solve_state); with lagged terms (surface_mobility first, then the
         Schottky image-force / thermionic-field factors and the non-local band-to-band sources) re-solve with the terms
         of each converged state until every term settles (_lagged_terms: its change over its tolerance < 1; RuntimeError
-        after _SURFACE_MOBILITY_RESOLVES re-solves). A state outside the gain tables of `light` is refused."""
+        after _SURFACE_MOBILITY_RESOLVES re-solves). A state outside the gain tables of `light` is refused. `geiger`
+        follows the voltage ramp and evaluates the state."""
+        if self.geiger is not None:
+            self.geiger.start(self)
         self._solve_state()
         self._settle_lagged_terms()
         if self.light is not None:
             self.light.check_density(self, self._state)
+        if self.geiger is not None:
+            self.geiger.finish(self)
 
     def _settle_lagged_terms(self) -> None:
         """The re-solves of solve() with lagged terms (nothing without any)."""
@@ -678,6 +685,8 @@ class DriftDiffusionCore:
             if converged:
                 earlier = (position, state)
                 position, state = trial, candidate
+                if self.geiger is not None:
+                    self.geiger.watch(self, state, voltages)
                 self.continuation_steps += 1
                 step = min(first_step, 2.0 * step)
                 continue
@@ -2557,6 +2566,8 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         outputs = {name: sites[name] for name in ('V', 'N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')}
         if self.quantum is not None:
             outputs.update({name: sites[name] for name in QUANTUM_FIELDS})
+        if self.geiger is not None:
+            outputs.update(self.geiger.report.fields())
         outputs.update({'net_doping': self.doping, 'space_charge': ELEMENTARY_CHARGE * sites['charge_density'],
                         'recombination': np.where(free, recombination, 0.0)})
         outputs = {name: values.reshape(shape) for name, values in outputs.items()}

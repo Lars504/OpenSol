@@ -56,7 +56,7 @@ class TetDriftDiffusionPhysics(FEMDriftDiffusionPhysics):
         self.finalize_warnings = sliver_warnings(self.domain.mesh)
 
     def renderer(self):
-        return LagrangeSampleRenderer(self, 'semiconductor', TET_FIELD_INFOS, lambda: f'solve {self.n_solves}')
+        return LagrangeSampleRenderer(self, 'semiconductor', self._shown_fields(), lambda: f'solve {self.n_solves}')
 
     def lagrange_field(self, component) -> tuple:
         """(DofMap3D, host float64 coefficients) for fem.renderer3d: fem_field."""

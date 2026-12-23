@@ -533,6 +533,10 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         for name in NODAL_OUTPUTS:
             nodal[name] = np.zeros(mesh.n_points)
             nodal[name][self.nodes] = site_values[name]
+        if self.geiger is not None:
+            for name, values in self.geiger.report.fields().items():
+                nodal[name] = np.zeros(mesh.n_points)
+                nodal[name][self.nodes] = values
 
         sites, semiconductor = self.element_sites, self.semiconductor_elements
         field = -np.einsum('mk,mkc->mc', psi[sites], self.gradients)

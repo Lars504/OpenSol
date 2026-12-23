@@ -27,12 +27,16 @@ def _coefficient_params():
     return tuple(params)
 
 
+def given_coefficients(values):
+    """(a_n, b_n, a_p, b_p) of the resolved params; None: all silicon defaults, or a model without coefficients."""
+    if values['model'] not in _COEFFICIENT_MODELS:
+        return None
+    given = tuple(values[name] for name, _, _, _ in _COEFFICIENTS)
+    return None if all(value is None for value in given) else given
+
+
 def _apply_impact(ctx, solver, feature_spec, values, selection):
-    coefficients = None
-    if values['model'] in _COEFFICIENT_MODELS:
-        given = tuple(values[name] for name, _, _, _ in _COEFFICIENTS)
-        coefficients = None if all(value is None for value in given) else given
-    solver.set_impact_ionization(ctx.domain_mask(selection.entities), values['model'], coefficients)
+    solver.set_impact_ionization(ctx.domain_mask(selection.entities), values['model'], given_coefficients(values))
 
 
 IMPACT_FEATURE = FeatureType(
@@ -63,7 +67,7 @@ IMPACT_FEATURE = FeatureType(
                 'by their control-volume shares (nodes held by a contact take none). In Newton with the exact Jacobian '
                 '(it couples both carriers of the neighbouring cells / element nodes). The recombination field shows '
                 'the net rate (minus G_ii). Breakdown itself (M -> infinity) has no steady state: Newton then fails; '
-                'ramp the bias (max_bias_step) and stop below it.',
+                'ramp the bias (max_bias_step) and stop below it; above it: geiger_mode.',
     apply=_apply_impact, grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))
 
 

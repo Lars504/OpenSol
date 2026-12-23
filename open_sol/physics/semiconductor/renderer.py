@@ -44,6 +44,8 @@ class SemiconductorRenderer(PhysicsRenderer):
         self.physics = physics
         if physics.quantum_model is not None:
             self.field_infos = {**self.field_infos, **QUANTUM_FIELD_INFOS}
+        if physics.system.geiger is not None:
+            self.field_infos = {**self.field_infos, **TRIGGER_FIELD_INFOS}
 
     def device_field(self, component: str):
         self.field_info(component)
@@ -69,6 +71,16 @@ QUANTUM_FIELD_INFOS = {
                           parity='scalar'),
     'Lambda_p': FieldInfo('Lambda_p', 'Hole quantum potential', unit='eV', signed=True, cmap='RdBu_r',
                           parity='scalar'),
+}
+
+
+# avalanche trigger probabilities (output fields only of a physics with geiger_mode)
+TRIGGER_FIELD_INFOS = {
+    'trigger_n': FieldInfo('trigger_n', 'Avalanche probability of an electron', unit='1', cmap='viridis',
+                           parity='scalar'),
+    'trigger_p': FieldInfo('trigger_p', 'Avalanche probability of a hole', unit='1', cmap='viridis', parity='scalar'),
+    'trigger_pair': FieldInfo('trigger_pair', 'Avalanche probability of an electron-hole pair', unit='1',
+                              cmap='viridis', parity='scalar'),
 }
 
 
