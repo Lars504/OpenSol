@@ -8,9 +8,10 @@ frequency of a list in Hz, one labelled snapshot per frequency (setting snapshot
 from .definition_helpers import study_frequencies
 from .schema import FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import FrequencyResponseSolver, PhysicsDriveSolver, ReducedSweepSolver
-from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
-                    _count_progress, _frequency_range_issues, _physics_text, _scipy_issues, _selected_physics,
-                    _solve_static_states, _solver_roles, _study_solved_types, _with_parity_sectors, run_clock)
+from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _SolverWarnings, _background_fixed_point_params,
+                    _background_stage, _count_progress, _frequency_range_issues, _physics_text, _scipy_issues,
+                    _selected_physics, _solve_static_states, _solver_roles, _study_solved_types,
+                    _with_parity_sectors, run_clock)
 
 STUDY_NAME = FREQUENCY_RESPONSE_STUDY
 _FREQUENCY_STAGE = 'Frequency solves'
@@ -55,6 +56,7 @@ def _run_frequency_response(session, values, emit, control, service):
                                           service)
     if status == 'completed':
         solvers = {name: runner.physics[name] for name in solved}
+        solver_warnings = _SolverWarnings(solvers, emit)
         for solver in solvers.values():
             solver.reset_frequency_response()
         emit_stage = stage.stages.stage_emit(_FREQUENCY_STAGE)
@@ -70,6 +72,7 @@ def _run_frequency_response(session, values, emit, control, service):
                                        'frequency'))
             for solver in solvers.values():
                 solver.solve_frequency_response(frequency)
+            solver_warnings.check()
             if snapshots == 'all':
                 stage.recorder.record(final=index == len(frequencies) - 1, label=label)
             stage.live.update()
