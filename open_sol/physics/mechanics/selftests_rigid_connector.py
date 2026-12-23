@@ -12,7 +12,6 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
 from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, max_relative_error, no_runs
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
-from .rigid_connector import RigidConnector, attach_connectors, load_names, motion_names
 
 _PHYSICS, _TIP = 'structure', 'tip'
 _UM = 1e-6
@@ -75,6 +74,7 @@ def _bar_motion(three_d):
 
 
 def _bar_specs(three_d):
+    from .rigid_connector import motion_names
     dimensions = 3 if three_d else 2
     reference = {f"reference_{'z' if three_d else 'y'}": 0.5 * _HEIGHT + _OFFSET}
     guided = {name: 0.0 for name in motion_names(dimensions) if name != 'u_x'}
@@ -95,6 +95,7 @@ def _scaled(values, expected, dimensions, length):
 
 
 def _check_bar(three_d):
+    from .rigid_connector import load_names, motion_names
     dimensions = 3 if three_d else 2
 
     def check(results_by_name):
@@ -155,6 +156,7 @@ def _rigid_mass(mass, centre, inertia):
 
 
 def _check_body(results_by_name):
+    from .rigid_connector import load_names, motion_names
     checks = SubChecks()
     names, forces = motion_names(3), load_names(3)
     sides = np.array([_LENGTH, _DEPTH, _HEIGHT])
@@ -217,6 +219,7 @@ def _rules():
 
 
 def _check_rules(_):
+    from .rigid_connector import RigidConnector, attach_connectors
     from ...model.validate import validate
     checks = SubChecks()
     for name, (spec, phrase) in _rules().items():

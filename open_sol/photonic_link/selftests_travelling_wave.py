@@ -7,7 +7,6 @@ import math
 import numpy as np
 
 from ..core.constants import C0, EPS0, MU0
-from . import line_extraction, modulators, rational, signals, travelling_wave
 
 # Tolerances and why (reasoned, not calibrated):
 _EXACT = 1e-9            # closed forms and quadrature to round-off (a few 1e-13 expected)
@@ -21,6 +20,7 @@ _FIELD = 1e-2            # P2 triangles of 0.25 um: chords of the core of radius
 
 def _smooth_line(loss=0.0, index=2.2, impedance=50.0, highest=1e11):
     """Distortionless line: attenuation [Np/m], index and impedance the same at every frequency (R / L = G / C)."""
+    from . import travelling_wave
     slowness = index / C0
     return travelling_wave.TransmissionLine([0.0, highest], loss * impedance, slowness * impedance, loss / impedance,
                                             slowness / impedance)
@@ -29,6 +29,7 @@ def _smooth_line(loss=0.0, index=2.2, impedance=50.0, highest=1e11):
 def _skin_line(highest=1.5e11):
     """Causal skin effect R + j omega L_i = 300 ohm/m sqrt(1 + 2 j f / 0.36 GHz), 5 kohm/m at 100 GHz (R without L_i has
     no rational fit), loss tangent 0.01 with a leakage below 0.1 GHz."""
+    from . import travelling_wave
     frequency = np.linspace(0.0, math.sqrt(highest), 60) ** 2
     omega = 2.0 * math.pi * np.maximum(frequency, 1e8)
     skin, internal = 300.0 * np.sqrt(1.0 + 2j * frequency / 3.6e8), np.full(60, 300.0 / (2.0 * math.pi * 3.6e8))
@@ -38,6 +39,7 @@ def _skin_line(highest=1.5e11):
 
 def check_link_electrode(checks):
     """Line quantities, the limits of the response with their bandwidths, and mismatched ends."""
+    from . import travelling_wave
     line, frequency = _smooth_line(40.0), np.array([1e9, 2.3e10, 1e11])
     beta = 2.0 * math.pi * frequency * 2.2 / C0
     checks.add_error('propagation', np.max(np.abs(line.propagation(frequency) / (40.0 + 1j * beta) - 1.0)), _EXACT)
@@ -131,6 +133,7 @@ def _scattering(chain, reference=50.0):
 
 def check_link_loaded_line(checks):
     """Lines loaded by junctions against the product of the chain matrices of every section."""
+    from . import travelling_wave
     line, frequency = _skin_line(), np.array([2e9, 1.5e10, 4e10])
     exact = travelling_wave.series_junction(2e-3, 1.2e-10, fill=0.8)
     shorter = travelling_wave.TransmissionLine(line.frequency[:32], line.resistance[:32], line.inductance[:32],
@@ -177,6 +180,7 @@ def _moving_average(drive, period, time, delay):
 
 def check_link_electrode_in_time(checks):
     """The response as a filter of PhaseSection; causality and band of tables."""
+    from . import modulators, signals, travelling_wave
     period, size = 1e-9, 512
     time = np.arange(size) * period / size
 
@@ -207,6 +211,7 @@ def check_link_electrode_in_time(checks):
 
 def check_link_electrode_verilog_a(checks):
     """Rational fits and the module of a section under an electrode, read by the evaluator."""
+    from . import modulators, rational, signals, travelling_wave
     from .selftests_verilog_a import VerilogModule
     from .verilog_a import electrode_section_verilog_a, phase_section_verilog_a
     points, exact = np.linspace(0.0, 6e10, 97), signals.second_order(3e10)
@@ -249,6 +254,7 @@ def check_link_electrode_verilog_a(checks):
 
 def check_link_line_matrices(checks):
     """Reduction of conductor matrices to one mode; tables that do not fit."""
+    from . import line_extraction
     omega = 2.0 * math.pi * 1e10
     # three round wires in a row, spacing d, radius r, inside a far shield of radius D (partial inductances)
     distance = np.array([[1.0, 10.0, 20.0], [10.0, 1.0, 10.0], [20.0, 10.0, 1.0]])
@@ -301,6 +307,7 @@ def check_link_coaxial_section(checks, impedances, admittances, inner, outer, ba
         Z = j omega mu0 / 2 pi ln(b / a) + m rho / (2 pi a) I0(ma) / I1(ma) + m rho / (2 pi b) (I0(mb) K1(mc) +
             K0(mb) I1(mc)) / (I1(mc) K1(mb) - I1(mb) K1(mc)),   m = sqrt(j omega mu0 / rho)
         Y = 2 pi j omega eps0 (eps' - j eps'') / ln(b / a)."""
+    from . import line_extraction
     from scipy.special import iv, kv
     line = line_extraction.line_from_fields(impedances, admittances, 'core', 'shield')
     omega = 2.0 * math.pi * line.frequency
