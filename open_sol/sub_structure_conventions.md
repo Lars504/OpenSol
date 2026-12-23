@@ -8,14 +8,13 @@ state, no changelog.
   (ResultsPages: export_html and its page builders, a base class of Results), layout_cells (layout_cell_model,
   simulate_cell, layout_lines_model), photonic_circuits (load / save / check / run of a photonic circuit file, its
   catalogue; imports only io.results_io and photonic_circuit), surrogates (save / load of a surrogate,
-  optimize_parameters: runs through `run` as parameter studies of method 'list') and selftest_runner. No submodule shares
-  a name with a facade function (`api.run` / `api.check` / `api.selftest` stay the functions). Dependencies run one
-  way: common <- check_report; common <- pages <- results <- run_pipeline <- selftest_runner / layout_cells /
+  optimize_parameters: runs through `run` as parameter studies of method 'list') and selftest_runner. No submodule
+  shares a name with a facade function (`api.run` / `api.check` / `api.selftest` stay the functions). Dependencies run
+  one way: common <- check_report; common <- pages <- results <- run_pipeline <- selftest_runner / layout_cells /
   surrogates. A name used outside the package is public in its submodule (`common.apply_parameters` / `cells_text`,
   `selftest_runner.variant_specs` / `case_record` / `set_outcome` / `set_error` / `CHECK_KEYS`), imported from there,
-  never added to the facade. Code
-  patching an internal (vram_profile: `_selftest_run`, `_registered_case`) patches the submodule whose globals look
-  it up; patching the facade attribute changes nothing.
+  never added to the facade. Code patching an internal (vram_profile: `_selftest_run`, `_registered_case`) patches the
+  submodule whose globals look it up; patching the facade attribute changes nothing.
 - `api.run` blocks and makes the calling thread the GPU thread: never mix it with a GUI BackendWorker in one process.
   It runs a private copy (live output off; `parameters=` / `backend=` set on it, so model.json records them;
   `snapshots=False` writes `StudyType.final_state_settings` into the copy only). Selftest examples pass

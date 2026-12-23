@@ -62,9 +62,9 @@ def layout_lines_model(layout, stack, start, end, ground, unit=None, cell=None, 
     .conductors (name, role, layers, position), .layers and .notes. layout: a fab file or list of files (unit, cell,
     tolerance as import_layout) or an in-memory model.fab_layout.Layout; stack: a ProcessStack, dict or stack file with
     sigma_dc of the metals and eps_dc of the insulators (lines show the width that its bias, sidewall_angle and blur
-    leave them); start, end (x, y) [m] of the layout: the cut, perpendicular to the lines; ground: the
-    return conductor, one name or several, of conductors, stack layers or window sides ('y_lo': a perfect conductor).
-    options: floating, margin, mesh, unlisted, title and the parameters of the line_parameters feature
+    leave them); start, end (x, y) [m] of the layout: the cut, perpendicular to the lines; ground: the return
+    conductor, one name or several, of conductors, stack layers or window sides ('y_lo': a perfect conductor). options:
+    floating, margin, mesh, unlisted, title and the parameters of the line_parameters feature
     (model.layout_lines.lines_model). out: the model is also saved there."""
     if not isinstance(layout, Layout):
         layout, _ = read_layout(layout, unit=unit, cell=cell, tolerance=tolerance)

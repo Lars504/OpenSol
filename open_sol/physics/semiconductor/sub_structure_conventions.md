@@ -75,12 +75,12 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   neighbour's other carrier, +8 CSR entries per cell, `definition._coupled_entries`); the blocks of `_coupled_system`
   are appended in the layout's order.
 - Surfaces (`surface_states.py`: interface_charge, surface_recombination, interface_traps) are flat (site, area, level)
-  entries rebuilt by every `_finish_inputs` from `_surface_facets` (one per mesh kind; tensor meshes split a sheet charge
-  over the two half cells of its face, traps and rates sit at the first semiconductor cell). Held sites, faces to a gate
-  and mirror planes carry none, which keeps `contact_currents` and `gate_charge` exact face sums.
-  - Fixed charge joins `_bound_density` (every Poisson residual must subtract it, the density-gradient equilibrium has its
-    own); surface recombination joins `_recombination` per control volume only (a caller with its own `weight` gets the
-    bulk rate).
+  entries rebuilt by every `_finish_inputs` from `_surface_facets` (one per mesh kind; tensor meshes split a sheet
+  charge over the two half cells of its face, traps and rates sit at the first semiconductor cell). Held sites, faces to
+  a gate and mirror planes carry none, which keeps `contact_currents` and `gate_charge` exact face sums.
+  - Fixed charge joins `_bound_density` (every Poisson residual must subtract it, the density-gradient equilibrium has
+    its own); surface recombination joins `_recombination` per control volume only (a caller with its own `weight` gets
+    the bulk rate).
   - A trap occupation is eliminated, never an unknown: `InterfaceTraps.captures` with (c, h) serves the steady state
     (0, 0), a transient stage (`core.trap_time`, set and cleared beside `time_term`) and the AC (j omega, -j omega f_0:
     `SmallSignalAnalysis._trap_blocks` replaces the stationary site blocks per frequency). An analysis that uses J at
@@ -367,8 +367,9 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   mirror planes across the uniform light, light along x or y, a resonator solved in (r, z) or 3D, an external circuit
   with travelling light.
 - Noise (`selftests_noise.py`): S = 4 k T Re Y in equilibrium for every source on every mesh kind, on scipy_splu; the
-  examples analytic_avalanche_photodiode_noise and analytic_mosfet_trap_noise_dopant_spread cover it out of
-  equilibrium. Not covered: the separate A^T factor (cuDSS), mirror planes, noise beside an external circuit.
+  examples analytic_avalanche_photodiode_noise, analytic_mosfet_trap_noise_dopant_spread and (into the detection limit)
+  analytic_photodiode_noise_equivalent_power cover it out of equilibrium. Not covered: the separate A^T factor (cuDSS),
+  mirror planes, noise beside an external circuit.
 - Geiger mode (`selftests_geiger.py`: gross rates on every mesh kind; example analytic_single_photon_avalanche_diode:
   constant field, cells and triangles). Not covered: probabilities on tetrahedra, fields across the grid axes, surface
   and tunnelling counts against a closed form, mirror planes, local temperature, cuDSS.

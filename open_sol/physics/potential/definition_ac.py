@@ -1,12 +1,11 @@
 """Model-layer definition of the 'electric_currents_ac' physics type (frequency-domain electric currents: the complex
 admittivity sigma(omega) + j omega eps0 eps(omega) with the materials' dielectric dispersion (static sigma_dc / eps_dc
 plus the dispersion properties, core.dielectric_dispersion), the potential on triangles (planar / axisymmetric) or
-tetrahedra; grounds,
-voltage / current / floating / circuit terminals, prescribed currents (definition_boundary_currents), probes, the
-admittance_matrix feature (definition_matrices), line_parameters (definition_line_parameters), validation, estimates,
-scalars) and its selftest loader; registered by
-definition.register (this module imports definition's sigma_dc / eps_dc Params, so the two stay field by field
-equal). The create builds PotentialACFEMPhysics (solver_ac_fem.py). Imports no cupy at module level."""
+tetrahedra; grounds, voltage / current / floating / circuit terminals, prescribed currents
+(definition_boundary_currents), probes, the admittance_matrix feature (definition_matrices), line_parameters
+(definition_line_parameters), validation, estimates, scalars) and its selftest loader; registered by
+definition.register (this module imports definition's sigma_dc / eps_dc Params, so the two stay field by field equal).
+The create builds PotentialACFEMPhysics (solver_ac_fem.py). Imports no cupy at module level."""
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.dielectric_dispersion import (ACTIVE_MEDIUM_CONSEQUENCE, DEBYE_POLE_COLUMNS,

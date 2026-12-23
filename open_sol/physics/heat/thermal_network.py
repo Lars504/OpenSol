@@ -1,6 +1,6 @@
 """Thermal network of a heat model: its symmetric system on unit-power heat sources (thermal_impedance.py takes the
-heat capacity too) and the thermal resistances R_ij [K/W] between its heat sources, from the operator of
-the last steady solve (one solve per source on the kept factor; the live solution is not touched)."""
+heat capacity too) and the thermal resistances R_ij [K/W] between its heat sources, from the operator of the last
+steady solve (one solve per source on the kept factor; the live solution is not touched)."""
 # K theta = load per watt, theta = T - T_ambient with every held and external temperature at 0 (the response is linear,
 # so the levels and the sources of the live solve do not enter). A source spreads its power with the spatial shape of
 # its Q: weight w_i = (cell volume x shape) or the finite-element load int shape phi dV, sum(w_i) = 1. The same weight

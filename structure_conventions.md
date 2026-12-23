@@ -114,10 +114,10 @@ exception is an edit there, not here. The ones that shape everyday code:
 - `get_registry()` imports model.study, solvers.definition, every `physics/<pkg>/definition.py`, then
   `coupling.definitions` (which discovers every `coupling/definitions_*.py`), last `model.definition_sensor` (the shared
   features every physics type gets), calling each `register`: a new physics package or coupling topic needs no central
-  edit; calling `get_registry()` inside a `register` raises. A physics
-  `register` sees only the packages before it in name order: whatever depends on another package's types (couplings,
-  templates) registers from a `coupling/definitions_*.py` (it gets every registered physics); a selftest loader reads
-  `registry.physics_types()` when it runs.
+  edit; calling `get_registry()` inside a `register` raises. A physics `register` sees only the packages before it in
+  name order: whatever depends on another package's types (couplings, templates) registers from a
+  `coupling/definitions_*.py` (it gets every registered physics); a selftest loader reads `registry.physics_types()`
+  when it runs.
 - model.study imports model.builder at module level: nothing builder / session imports may import model.study. `api`
   is imported only by the package root, `__main__` and mesh_study (a few others inside functions); gui by nothing.
 - Cycles are broken by an import inside a function (e.g. coupling.definitions' `definitions_*`, model.meshing's
@@ -182,10 +182,9 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   the drawing plane: code mapping between it and the cells goes through `geometry.DomainMap` (model sub file "Polar /
   spherical domains"), never through the logical widths. Vector / tensor components keep their _x / _y names in the
   grid frame (a renderer relabels them with `core.renderer.polar_field_infos`).
-- `pos_to_cell*` = containing cell (an edge coordinate goes to the upper cell), clamped to the window (a ValueError
-  only beyond the whole padded grid). Spans / boxes cover
-  `[cell(lo), cell(hi)+1)`: an edge exactly on a cell edge takes one extra cell. Rectangles / polygons test centres
-  half-open, circles / ellipses closed.
+- `pos_to_cell*` = containing cell (an edge coordinate goes to the upper cell), clamped to the window (a ValueError only
+  beyond the whole padded grid). Spans / boxes cover `[cell(lo), cell(hi)+1)`: an edge exactly on a cell edge takes one
+  extra cell. Rectangles / polygons test centres half-open, circles / ellipses closed.
 - `coordinate_grids()` X / Y are zero-stride views of the 1D centres (cupy does not make them read-only): consumers
   stay elementwise and never write into them. They are clamped by default (PML cells take the nearest window centre:
   masks, x / y expressions); script `rect_mask / circle_mask` clamp the same way (float64 centres), so a script
@@ -203,16 +202,17 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   cells (ValueError: the period would be the rounded-up width).
 - `npml_sides` is padding, not only PML: an EM mirror face (symmetric / antisymmetric) pads one ghost cell
   (`BoundaryConfig.ghost_faces`), so the mirror plane is the window edge for every physics of the model; code sizing
-  CPML layers reads the bc type, not the count. Model mirror planes also come from features (the `symmetry` feature
-  of every non-EM type, membrane / pressure_acoustics / electrostatics_bem / the 3D magnetic A types also `antisymmetry`: `core.mirror.MIRROR_FEATURES`; validated
-  through `definition_helpers.mirror_feature_issues`): code listing them calls `mirror_faces(spec[, physics])`, never
-  reads bc settings or feature types; displays unfold over `unfold_faces(spec, physics)`. A magnetic applied field
-  beside a plane is allowed when its parity fits the plane (B0 normal to a 'B normal' plane, parallel to a
-  'B tangential' one, the reference point on the planes): one rule, `physics/magnetic/mirror_fields`. Results count the unfolded
-  structure: a new signed renderer field declares `FieldInfo.parity`, a new feature total of a mirror-even quantity
-  over a selection / line uses `touch_factor` (derived values never: they add the signed images,
-  `FieldAccess._mirror_images`), a new far-field result keeps its complex amplitude, a new result kind that parity sectors combine
-  gets its `combine_sector_result` rule (core sub file "Mirror planes").
+  CPML layers reads the bc type, not the count. Model mirror planes also come from features (the `symmetry` feature of
+  every non-EM type, membrane / pressure_acoustics / electrostatics_bem / the 3D magnetic A types also `antisymmetry`:
+  `core.mirror.MIRROR_FEATURES`; validated through `definition_helpers.mirror_feature_issues`): code listing them calls
+  `mirror_faces(spec[, physics])`, never reads bc settings or feature types; displays unfold over `unfold_faces(spec,
+  physics)`. A magnetic applied field beside a plane is allowed when its parity fits the plane (B0 normal to a 'B
+  normal' plane, parallel to a 'B tangential' one, the reference point on the planes): one rule,
+  `physics/magnetic/mirror_fields`. Results count the unfolded structure: a new signed renderer field declares
+  `FieldInfo.parity`, a new feature total of a mirror-even quantity over a selection / line uses `touch_factor` (derived
+  values never: they add the signed images, `FieldAccess._mirror_images`), a new far-field result keeps its complex
+  amplitude, a new result kind that parity sectors combine gets its `combine_sector_result` rule (core sub file "Mirror
+  planes").
 - `geometry.resolve_geometry` returns more names than `spec.geometry`: array copies ('<array>[i,j]',
   `geometry.is_array_copy`) are resolved shapes of their own, so meshers and outlines see every copy; code listing
   objects from the resolved dict skips them (model sub file "Arrays").
@@ -382,16 +382,14 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   (params f_x / f_y, slots and coupled fields body_force_x / _y); probe choice `component`. Field names are scoped by
   physics: u is the velocity in laminar_flow, the displacement in solid_mechanics.
 - Time t (simulated time, 0 outside a time_dependent study): state_dependent material properties and
-  `Param.time_dependent` feature params (parameters and t only) may use it, re-evaluated before every step at its
-  start time (implicit steps see a one-step lag). A feature param gets the flag only together with an incremental
-  setter in its apply (`BuildContext.follow_time`; model sub file "Feature values of t"; the FEM solids' loads and
-  prescribed displacements use solver-side followers evaluated at the step END instead: mechanics sub file
-  "Structural dynamics"); likewise
-  `Param.follows_parameters` needs a `BuildContext.follow_parameters` setter (an apply that skips it on some grid
-  kind makes the sweep warn and build every value: `sweep_reuse.unfollowed_values`); followed values are
+  `Param.time_dependent` feature params (parameters and t only) may use it, re-evaluated before every step at its start
+  time (implicit steps see a one-step lag). A feature param gets the flag only together with an incremental setter in
+  its apply (`BuildContext.follow_time`; model sub file "Feature values of t"; the FEM solids' loads and prescribed
+  displacements use solver-side followers evaluated at the step END instead: mechanics sub file "Structural dynamics");
+  likewise `Param.follows_parameters` needs a `BuildContext.follow_parameters` setter (an apply that skips it on some
+  grid kind makes the sweep warn and build every value: `sweep_reuse.unfollowed_values`); followed values are
   range-checked per sweep value only in the setter (material values are, by their Param). `state_dependent` on a
-  material property promises a full re-read of its array on `materials_changed` (model sub file "Reused sweep
-  builds").
+  material property promises a full re-read of its array on `materials_changed` (model sub file "Reused sweep builds").
 - Selftest structure:
   - Cases span each module as light as possible: every physics type, feature, solver role and mesh kind it supports.
   - Each case runs once, on its natural backend; each example once, on its own (`solver_defaults.backend`: an
@@ -457,38 +455,36 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   read them); only the operator links at the wall change, each correction limited so the time step / conditioning is
   unchanged (the smallest cut never sets dt); honouring types and the locator: core sub file "Cut geometry".
 - Estimates mirror the solver: a setting where 0 = auto is resolved through the solver's own resolver (e.g.
-  `fluid.solver.steady_march_steps`), never used raw. Every memory budget check judges
-  `meshing.fitted_memory_estimate` through `meshing.backend_memory` at `schema.memory_check_level(spec)` (model sub
-  file "Memory estimate"); a reader of a spec's mesh / memory / time estimates takes one `estimates.estimate_model`
-  (failed stages kept as text: model sub file "Estimate sequence"), never its own guarded copy of the sequence.
-  A new physics / allocating feature MUST add its memory estimator (`PhysicsType.memory_estimate` /
-  `FeatureType.memory_estimate`), counted from its own allocations (not the MaterialGrid arrays): the big arrays the
-  solver holds, summed where they are held together, sizes derived from the code (stencil entry counts, dtypes),
-  never fitted to measured bytes, so it sits just below the measured bytes. 'over' (books what the solver does not
-  hold) and 'unaccounted' (an array no item lists, or memory the code could free) are leads on the solver
-  (`builder.estimate_verdict`). A new allocation in an engine updates its estimator (else the build ledger warns);
-  anything allocated lazily after `finalize` is a run item, or a transient item of its phase when it is freed again
-  (phases never overlap, the estimate takes the largest: split a solve into phases in the order the code allocates;
-  build temporaries are the part's build_extra). Memory a solver sizes to the free memory at run time (line-block
-  chunks, wavelength batches) is booked at its smallest size plus a `RoomSized` entry (core sub file "GPU memory"). Factors outside the pools: cuDSS an external item from
-  `direct_estimates.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
-  MUMPS / PARDISO a host item from `host_direct.factor_host_bytes` (or SuperLU x `superlu_bytes_scale`) plus
-  `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring. An item a solver
-  job holds (factor, its copies, Krylov / Arnoldi vectors, preconditioner) is labelled
-  `memory_estimate.solver_item(role, ...)` (the solve flow shows it at that job beside the job's time items, tagged by
-  `TimeContext.solver_work`: model sub file "Solve flow"); a job's memory and time items name the object they act on
-  in the same words, and a phase of the same work is one shared constant. An estimator that declares its solve steps
-  (`MemoryEstimate.methods`, `core.solve_method`: what the solve flow explains to the user, with what is in memory
-  at the same time) keeps them current with the solver: a changed branch, lifetime or item changes its step (model
-  sub file "Solve methods"); its equations, symbols and pictures (model sub file "Solve flow teaching") must pass
-  `python -m open_sol selftest solve_flow_teaching`. Memory shown per part of a model outside the solve flow (validate's memory issues) is
-  one breakdown: `MemoryEstimate.peak_items()` (the device items alive at `device_peak`) and `host_items`, grouped by
-  `meshing.memory_by_owner`; card and processor bytes are never added.
-  A new physics / solver type adds its run-time recipe (`PhysicsType.time_estimate` / `SolverType.time_estimate`:
-  machine-independent op counts, never seconds; iteration counts derived a priori, never fitted to run counters: a
-  count deviation is a lead on the solver; a kernel bound by arithmetic also counts its `Elementwise.flops`, since
-  float64 runs at 1/64 rate on consumer GPUs: core sub file "Run-time estimate"; model sub file "Run-time estimate
-  rules").
+  `fluid.solver.steady_march_steps`), never used raw. Every memory budget check judges `meshing.fitted_memory_estimate`
+  through `meshing.backend_memory` at `schema.memory_check_level(spec)` (model sub file "Memory estimate"); a reader of
+  a spec's mesh / memory / time estimates takes one `estimates.estimate_model` (failed stages kept as text: model sub
+  file "Estimate sequence"), never its own guarded copy of the sequence. A new physics / allocating feature MUST add its
+  memory estimator (`PhysicsType.memory_estimate` / `FeatureType.memory_estimate`), counted from its own allocations
+  (not the MaterialGrid arrays): the big arrays the solver holds, summed where they are held together, sizes derived
+  from the code (stencil entry counts, dtypes), never fitted to measured bytes, so it sits just below the measured
+  bytes. 'over' (books what the solver does not hold) and 'unaccounted' (an array no item lists, or memory the code
+  could free) are leads on the solver (`builder.estimate_verdict`). A new allocation in an engine updates its estimator
+  (else the build ledger warns); anything allocated lazily after `finalize` is a run item, or a transient item of its
+  phase when it is freed again (phases never overlap, the estimate takes the largest: split a solve into phases in the
+  order the code allocates; build temporaries are the part's build_extra). Memory a solver sizes to the free memory at
+  run time (line-block chunks, wavelength batches) is booked at its smallest size plus a `RoomSized` entry (core sub
+  file "GPU memory"). Factors outside the pools: cuDSS an external item from `direct_estimates.factor_device_bytes`
+  (`definition_helpers.cudss_external(phases=)` when released after its solve), MUMPS / PARDISO a host item from
+  `host_direct.factor_host_bytes` (or SuperLU x `superlu_bytes_scale`) plus `solver_host_bytes` (uncalibrated). Item
+  kinds: `core.memory_estimate.MemoryEstimate` docstring. An item a solver job holds (factor, its copies, Krylov /
+  Arnoldi vectors, preconditioner) is labelled `memory_estimate.solver_item(role, ...)` (the solve flow shows it at that
+  job beside the job's time items, tagged by `TimeContext.solver_work`: model sub file "Solve flow"); a job's memory and
+  time items name the object they act on in the same words, and a phase of the same work is one shared constant. An
+  estimator that declares its solve steps (`MemoryEstimate.methods`, `core.solve_method`: what the solve flow explains
+  to the user, with what is in memory at the same time) keeps them current with the solver: a changed branch, lifetime
+  or item changes its step (model sub file "Solve methods"); its equations, symbols and pictures (model sub file "Solve
+  flow teaching") must pass `python -m open_sol selftest solve_flow_teaching`. Memory shown per part of a model outside
+  the solve flow (validate's memory issues) is one breakdown: `MemoryEstimate.peak_items()` (the device items alive at
+  `device_peak`) and `host_items`, grouped by `meshing.memory_by_owner`; card and processor bytes are never added. A new
+  physics / solver type adds its run-time recipe (`PhysicsType.time_estimate` / `SolverType.time_estimate`:
+  machine-independent op counts, never seconds; iteration counts derived a priori, never fitted to run counters: a count
+  deviation is a lead on the solver; a kernel bound by arithmetic also counts its `Elementwise.flops`, since float64
+  runs at 1/64 rate on consumer GPUs: core sub file "Run-time estimate"; model sub file "Run-time estimate rules").
 
 ### GPU memory and session lifetime
 - GPU functions only on the GPU-owning thread (the worker, or the `api.run` caller); `gpu_memory.format_bytes` is the
@@ -511,18 +507,17 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   dropped before the peak; a host-only result is computed on the host (`xp=np` on float32 host copies), never built on
   the device and copied down. A parked or lowered array changes the physics' memory estimate and time recipe in the
   same commit.
-- Reduced precision only where it is checked: a complex64 Krylov basis (`single_basis`) needs a float64 Rayleigh
-  polish of its Ritz values and refuses tolerances below SINGLE_BASIS_MIN_TOLERANCE (solvers sub file). The polish
-  repairs only pairs whose vectors the fp32 relation kept, which are those near |theta_max|: a spectral map that
-  spreads the wanted |theta| (the squared Cayley map: em3d, BOR, conical) keeps complex128 (em sub file,
-  eigenfrequency `single_basis_search`, measured). Accumulators,
-  near-cancelling sums and gradients fed to an optimiser stay float64 / complex128 (the one reduced accumulator,
-  em_fdtd_3d's opt-in spectrum_precision 'mixed', sums bounded complex64 blocks into complex128 totals: em3d sub
-  file). A solver offers double plus the reduced variant(s) that measurably pay, 'single' and / or 'mixed': a further
-  variant needs a measured gain in peak memory or run time on a large model first (solvers sub file "Tried and
-  dropped"). Lossless vs lossy is read from the
-  values, never the dtype: an operator complex only by a gauge (j k_z, j m) or a polished real pencil keeps a spurious
-  Im (finite Q of a lossless mode) unless solved in a real gauge (em sub file, eigenfrequency "Real spectra").
+- Reduced precision only where it is checked: a complex64 Krylov basis (`single_basis`) needs a float64 Rayleigh polish
+  of its Ritz values and refuses tolerances below SINGLE_BASIS_MIN_TOLERANCE (solvers sub file). The polish repairs only
+  pairs whose vectors the fp32 relation kept, which are those near |theta_max|: a spectral map that spreads the wanted
+  |theta| (the squared Cayley map: em3d, BOR, conical) keeps complex128 (em sub file, eigenfrequency
+  `single_basis_search`, measured). Accumulators, near-cancelling sums and gradients fed to an optimiser stay float64 /
+  complex128 (the one reduced accumulator, em_fdtd_3d's opt-in spectrum_precision 'mixed', sums bounded complex64 blocks
+  into complex128 totals: em3d sub file). A solver offers double plus the reduced variant(s) that measurably pay,
+  'single' and / or 'mixed': a further variant needs a measured gain in peak memory or run time on a large model first
+  (solvers sub file "Tried and dropped"). Lossless vs lossy is read from the values, never the dtype: an operator
+  complex only by a gauge (j k_z, j m) or a polished real pencil keeps a spurious Im (finite Q of a lossless mode)
+  unless solved in a real gauge (em sub file, eigenfrequency "Real spectra").
 - A traceback keeps a failed build's frames and locals alive: inside `except` record only text, call
   `release_session` after the block; an exception kept or re-raised later goes through
   `gpu_memory.drop_exception_frames` first.
@@ -556,14 +551,13 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - Launch-bound steppers replay their fixed-argument launches as CUDA graphs (gpu only; one eager run per key, then
   capture; a failed capture warns and stays eager): one `core.step_graphs.StepGraphCache` per engine (core sub file
   "Step graphs"; grep `_fixed_block`, `_run_fixed`: multi-step blocks behind the runner hand-off `advance_ticks`,
-  coupling sub file) and pcg `capture_blocks` (a multigrid V-cycle launches its
-  kernels into the CG block's capture, never a graph of its own inside it). A graph holds array pointers and scalar
-  values of capture time: every array a block reads is rewritten in place, or its id is in the graph key and the
-  entry keeps it alive; every scalar is fixed for the engine's life or in the key. Inside a block: no host sync, no
-  allocation (also not cupy's copy of an input that overlaps the output, e.g. `a[:, 0] = a[:, 1]`), no kernel with
-  per-step scalars (sources, poles, walls, monitors stay outside, unless a device counter replaces the scalar: probe
-  rows `core.monitors.FieldProbeRows`, pulse tables: `core.step_tables.StepTable`), no timed profiler part. A new kernel argument of a captured
-  launch follows these rules.
+  coupling sub file) and pcg `capture_blocks` (a multigrid V-cycle launches its kernels into the CG block's capture,
+  never a graph of its own inside it). A graph holds array pointers and scalar values of capture time: every array a
+  block reads is rewritten in place, or its id is in the graph key and the entry keeps it alive; every scalar is fixed
+  for the engine's life or in the key. Inside a block: no host sync, no allocation (also not cupy's copy of an input
+  that overlaps the output, e.g. `a[:, 0] = a[:, 1]`), no kernel with per-step scalars (sources, poles, walls, monitors
+  stay outside, unless a device counter replaces the scalar: probe rows `core.monitors.FieldProbeRows`, pulse tables:
+  `core.step_tables.StepTable`), no timed profiler part. A new kernel argument of a captured launch follows these rules.
 - A per-frequency (or per-iteration) refactorisation of a fixed-pattern pencil goes through
   `SparseDirectSolver.pencil` + `factorize_pencil` (a cuDSS DevicePencil; a HostPencil on MUMPS / PARDISO), never a
   host A(omega) into `factorize_host`: the host canonicalising, asymmetry check and lower-triangle take cost more than
@@ -572,9 +566,8 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - Point location dominates reads on element meshes (renderers, checks, derived values): locate through
   `TetrahedronDomain.locate` / `TriangleDomain.located` (remembers point sets, a kept read-only points array by
   identity, and on triangles the sampling operator per dof map; read-only results), never a fresh locator or points
-  array per component or plane; ever-new point sets (field-line stages) through their `point_locator()` (no store).
-  A selftest whose time split shows a large 'other' is paying for its check's reads
-  (model sub file "CLI time split").
+  array per component or plane; ever-new point sets (field-line stages) through their `point_locator()` (no store). A
+  selftest whose time split shows a large 'other' is paying for its check's reads (model sub file "CLI time split").
 - Allocate where needed (mandatory for new engines): pole arrays on their bounding box, optional accumulators once
   enabled, build temporaries only in BuildContext caches (`release_caches()`); status of the EM engines: physics/em
   sub file "Registered EM types".
@@ -602,68 +595,65 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - `open_sol/mesh_study/`: parts, records and labels, variants.
 - `open_sol/fem/`: layout and imports, mesh data, built-in mesher, gmsh, elements and geometry, dofs and assembly
   (FixedPatternCsr, block patterns, device tangents, Bloch), domain / sampling / transfers, scalar diffusion (2D and
-  tetrahedra), factor entry count, error indicators, tetrahedra (gmsh solids, sheets, CAD imports, the box-method dual), Nedelec surface
-  terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced
-  sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), infinite elements, interface layers (thin films, contact
-  resistances: doubled dofs), Laplace boundary elements (shared tiers, H-matrix / ACA, recompression, point sums), self-tests.
+  tetrahedra), factor entry count, error indicators, tetrahedra (gmsh solids, sheets, CAD imports, the box-method dual),
+  Nedelec surface terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze
+  film, reduced sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), infinite elements, interface
+  layers (thin films, contact resistances: doubled dofs), Laplace boundary elements (shared tiers, H-matrix / ACA,
+  recompression, point sums), self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, forces (Maxwell stress, body totals), field lines (tracer, samplers, ionisation
-  integrals), cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
-  (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
-  heat, potential, magnetic), superconducting films, S-parameters (the shared format, port sweeps).
+  integrals), cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables (host parking),
+  resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
+  heat, potential, magnetic), design regions and the diffusion adjoint, time stepping, external circuits and circuit
+  devices, superconducting films, S-parameters (the shared format, port sweeps).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
-  streams (recorded / not recorded runtimes), pcg, multigrid,
-  line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
-  arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped, host_direct, explicit_kernels.
+  streams (recorded / not recorded runtimes), pcg, multigrid, line_block, sparse_direct (entry points, cuDSS opt-in and
+  'auto', defer_check, ordering reuse), banded, arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped,
+  host_direct, explicit_kernels.
 - `open_sol/coupling/`: runner and couplings (cadence, hand-off, flush, protocol, change check, slots, EM loss
   protocol, not a coupling: study-time drives, extension modules), registered coupling types (conduction through a 3D
   contact), couplings across meshes, additive source slots (`slot_sum`).
 - `open_sol/physics/em/`: type catalogue, imports, FDTD and shared EM (engines, sources, boundaries, Bloch, TFSF,
   monitors, slab modes, mode ports, port sweeps), nonlinear / gain and phase-change media, harmonic FDTD, FDFD (ports,
   eigenfrequency, adjoint, design regions, conducting sheets, focused beams), cross-section modes, em_modes waveguide
-  outputs (dispersion, roughness loss, fibre coupling), conical k_z, em_modes, body of revolution (FDFD, FDTD, focused beams), spherical multipoles, the triangle paths and decisions,
-  subpixel smoothing, definitions and self-tests, effective index, quantum features (loss budget and stored photons,
-  nonlinear mode coupling and squeezing transfer, cavity drive / quantum readout / parametric source).
+  outputs (dispersion, roughness loss, fibre coupling), conical k_z, em_modes, body of revolution (FDFD, FDTD, focused
+  beams), spherical multipoles, the triangle paths and decisions, subpixel smoothing, definitions and self-tests,
+  effective index, quantum features (loss budget and stored photons, nonlinear mode coupling and squeezing transfer,
+  cavity drive / quantum readout / parametric source).
 - `open_sol/physics/eme/`: layout, sections / mode cache / normalisation, interfaces and cascade, model layer, meshes
   and cuDSS (decision), cascade adjoint, self-tests.
 - `open_sol/physics/nlfd/`: coupling to em_fdfd, channels (Bloch k, mirror parity), adding a nonlinear term,
   design variables of the media (chi following a density, poling), self-tests, cuDSS / host direct verdict, triangles
   (decision).
-- `open_sol/physics/em3d/`: engine (step graphs, materials, Bloch, mirrors, poles, backends, half_storage),
-  nonlinear and gain media in the time domain,
-  cylindrical sectors, subpixel smoothing, conformal PEC, off-diagonal permittivity (turned crystals) on the Yee grid
-  and on tetrahedra, em_fdfd_3d (tensor and tetrahedra), the driven solve on
+- `open_sol/physics/em3d/`: engine (step graphs, materials, Bloch, mirrors, poles, backends, half_storage), nonlinear
+  and gain media in the time domain, cylindrical sectors, subpixel smoothing, conformal PEC, off-diagonal permittivity
+  (turned crystals) on the Yee grid and on tetrahedra, em_fdfd_3d (tensor and tetrahedra), the driven solve on
   tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), RF surface terms
-  (impedance walls, resistive sheets, lumped ports, Touchstone), periodic (Floquet) ports and diffraction orders,
-  far field in a layer stack, beam envelope and undepleted harmonic generation on tetrahedra, inverse design on
-  tetrahedra (design refresh, adjoint) and in the time domain (design ids, pulse adjoint), em_fdtd_3d on tetrahedra
-  (decision),
+  (impedance walls, resistive sheets, lumped ports, Touchstone), periodic (Floquet) ports and diffraction orders, far
+  field in a layer stack, beam envelope and undepleted harmonic generation on tetrahedra, inverse design on tetrahedra
+  (design refresh, adjoint) and in the time domain (design ids, pulse adjoint), em_fdtd_3d on tetrahedra (decision),
   sources / monitors / definition, port sweep (complete S matrix).
 - `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid, contact
-  layers), thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
-- `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes, electrode reactions), terminal networks,
-  DC terminal matrices,
-  forces, breakdown integral (field lines, start points, stops), open boundaries (infinite elements, periodic
-  conditions), element meshes, electrostatics_bem (boundary-element capacitance extraction, dense or H-matrix / ACA
-  methods), self-tests and open
-  items (+ the
-  DiffusionSystem notes of core).
+  layers), thermal networks (resistance matrix, transient impedance), thermal noise (and its Brillouin counterpart),
+  self-tests (+ the DiffusionSystem notes of core).
+- `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes, electrode reactions), terminal networks, DC
+  terminal matrices, forces, motional EMF, breakdown integral (field lines, start points, stops), open boundaries
+  (infinite elements, periodic conditions), element meshes (Hall effect and anisotropic magnetoresistance), pyroelectric
+  effect and electrostriction, contact layers, current shells, electric_currents_ac (line parameters), prescribed
+  currents, electric_currents_transient, electrostatics_bem (boundary-element capacitance extraction, dense or H-matrix
+  / ACA methods), self-tests and open items (+ the DiffusionSystem notes of core).
 - `open_sol/physics/mechanics/`: layout, backends, SolidMechanicsPhysics / ElasticSystem, anisotropic stiffness,
-  eigenfrequency (2D, 3D), piezoelectric solids, frequency response, guided modes, 2D Bloch cells,
-  optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
-  tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
-  tangents), linear buckling, nonlinear_solid / nonlinear_solid_3d (material laws, dynamics, contact), beam (1D),
-  springs to ground, thin elastic layers and cohesive interfaces (doubled dofs),
-  acceleration, centrifugal and Coriolis loads, random vibration and shock from superposed modes,
-  process steps (deposit, etch, release),
-  frame (2D / 3D), plate (Mindlin), shell (flat facets on flat / cylindrical surfaces, large
-  deflection), layered sections of both (film stress, thermal strain, piezoelectric layers), fluid film under a plate
-  (two-way fluid-structure interaction: micropumps, valves), thermoelastic damping,
-  fatigue life (cycle counting, life laws),
-  mechanical bath (quantum
-  features, mode numbering), viscoelastic moduli and the
-  N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,
-  self-tests.
+  eigenfrequency (2D, 3D), piezoelectric solids, frequency response, guided modes, 2D Bloch cells, optomechanical g0,
+  spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and tetrahedron meshes,
+  prestress / damped modes / complex records, geometric nonlinearity (held factor, device tangents), linear buckling,
+  nonlinear_solid / nonlinear_solid_3d (material laws, dynamics, contact), beam (1D), springs to ground, thin elastic
+  layers and cohesive interfaces (doubled dofs), acceleration, centrifugal and Coriolis loads, random vibration and
+  shock from superposed modes, process steps (deposit, etch, release), frame (2D / 3D), plate (Mindlin), shell (flat
+  facets on flat / cylindrical surfaces, large deflection), layered sections of both (film stress, thermal strain,
+  piezoelectric layers), fluid film under a plate (two-way fluid-structure interaction: micropumps, valves),
+  thermoelastic damping, fatigue life (cycle counting, life laws), mechanical bath (quantum features, mode numbering),
+  viscoelastic moduli and the N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics
+  hooks, memory estimates, self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime, viscous damping, time domain and its
   load groups, absorbing rings, stretching nonlinearity, masked copy systems), self-tests.
 - `open_sol/physics/pde/`: coefficient vocabulary, single pattern / factor reuse key, finite-difference Newton
@@ -672,17 +662,17 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   ambient outlines, climate steps, temperature sources, records.
 - `open_sol/physics/migration/`: electromigration signs, two-stage time step, steady state of closed metal,
   void surfaces.
-- `open_sol/physics/species/`: box scheme of dissolved species, balanced flow, terms (surface binding) and their booking,
-  steady states, what is not built (Poisson-Nernst-Planck).
+- `open_sol/physics/species/`: box scheme of dissolved species, balanced flow, terms (surface binding) and their
+  booking, steady states, what is not built (Poisson-Nernst-Planck).
 - `open_sol/physics/ale/`: moving_mesh contracts (triangles and tetrahedra, reference mesh kept, hook couplings,
   deformed-geometry consumers), electrostatic force, one factor, constraint owners, inverted-element error.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
   pairs), pressure_acoustics thermoviscous losses, pressure_acoustics_transient, structure_coupling (two-way
   acoustic-structure interaction: the solid's only hooks are `harmonic_coupling` / `transient_coupling`; in time one
-  monolithic Newmark system), pressure_acoustics_bem (2D exterior
-  boundary elements) and pressure_acoustics_bem_3d (triangle panels, dense Burton-Miller), ray_acoustics (2D energy
-  ray tracing) and ray_acoustics_3d (grid-accelerated triangles), thermoviscous_acoustics (full linearised
-  Navier-Stokes: Taylor-Hood v, p, T per frequency on triangles), couplings, not built / open.
+  monolithic Newmark system), pressure_acoustics_bem (2D exterior boundary elements) and pressure_acoustics_bem_3d
+  (triangle panels, dense Burton-Miller), ray_acoustics (2D energy ray tracing) and ray_acoustics_3d (grid-accelerated
+  triangles), thermoviscous_acoustics (full linearised Navier-Stokes: Taylor-Hood v, p, T per frequency on triangles),
+  couplings, not built / open.
 - `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), laminar_flow two fluids
   (phase-field subclass, own step kernel on the shared face helpers, refusals), laminar_flow models (turbulence /
   non-Newtonian / porous subclass: k-epsilon on a one-cell 3D box, wall distance, refusals), fluid_flow_3d (D3Q19, face
@@ -691,28 +681,32 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   convection, self-tests, triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
   MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac(_3d),
-  magnetic_fields_transient (Jiles-Atherton, moving band), magnetic_fields_h_transient (H formulation, saturation by
-  co-energy, linear permanent magnets, external circuit), magnetic_fields_h_transient_3d (3D H formulation: transport
-  currents of crossing conductors, their external circuit through the held boundary, driven closed rings, mirror
-  planes, periodic / sector conditions on the free set), magnetic_fields_h_ac / _h_ac_3d (the H formulation at one
-  frequency, linear conductors; shared mixin `h_harmonic_common`),
-  magnetostrictive_vibration (triangles) and
-  magnetostrictive_vibration_3d (tetrahedra), self-tests.
-- `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (on every read and by the hook `read_sources`),
-  free space and walls (no thin walls), weights, space-charge feedback and space-charge-limited emission, estimates.
-- `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.
+  displacement current, London superconductors, magnetic_fields_transient (Jiles-Atherton, moving band),
+  magnetic_fields_h_transient (H formulation, saturation by co-energy, linear permanent magnets, external circuit),
+  magnetic_fields_h_transient_3d (3D H formulation: transport currents of crossing conductors, their external circuit
+  through the held boundary, driven closed rings, mirror planes, periodic / sector conditions on the free set),
+  magnetic_fields_h_ac / _h_ac_3d (the H formulation at one frequency, linear conductors; shared mixin
+  `h_harmonic_common`), magnetostrictive_vibration (triangles) and magnetostrictive_vibration_3d (tetrahedra),
+  self-tests.
+- `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (on every read and
+  by the hook `read_sources`), free space and walls (no thin walls), weights, space-charge feedback and
+  space-charge-limited emission, estimates.
+- `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box
+  method, doping profiles, surfaces and interface traps, quantum correction, quantum wells, light emission, external
+  circuits, magnetic field, device noise and dopant spread, Geiger mode), memory and precision, self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries, tabulated
   curves (B-H tables), permanent magnets (no remanence, magnet_coercivity opt-out).
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest
   examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
-  cylindrical domains, 1D models, arrays, fab layouts, polygon booleans, layout imports, layout cells,
-  per-physics meshes / build / Session,
-  triangle / tetrahedron / swept prism meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
-  Session reads, shared periodic / infinite-element / bem_exterior / force_calculation features (feature scalars merged by the Session), display reduction, ring angle of derived values,
-  validation, worker, progress stages, run_study, reused sweep builds,
-  studies (incl. quantum noise and the quantum seam units), physics drives, snapshot solutions, solution feedback,
-  parity sectors, mesh refinement levels, parameter estimation, surrogates of parameter studies, run-time
-  estimate rules, solve flow, solve methods, solve flow teaching); registry / templates / describe; import contracts.
+  cylindrical domains, 1D models, arrays, fab layouts, polygon booleans, layout imports, layout cells, layout cuts to
+  line parameters, printed shapes (lithography), per-physics meshes / build / Session, triangle / tetrahedron / swept
+  prism meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext
+  masks, Session reads, shared periodic / infinite-element / bem_exterior / force_calculation features (feature scalars
+  merged by the Session), sensor figures (noise-equivalent input, Allan deviation), display reduction, ring angle of
+  derived values, validation, worker, progress stages, run_study, reused sweep builds, studies (incl. quantum noise and
+  the quantum seam units), physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement
+  levels, parameter estimation, surrogates of parameter studies, run-time estimate rules, solve flow, solve methods,
+  solve flow teaching); registry / templates / describe; import contracts.
 - `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
   series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/circuit/`: units (rad/s, drive rates, geometries), signs and frames (Kerr vs envelope gamma), what raises,
@@ -733,16 +727,16 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - `open_sol/photonic_circuit/`: file rules, issues and their paths, adding a component, what lasers and modulators leave
   out, link solver, random chips and corners, temperatures, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
-- `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
-  spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations
-  groups, model tree and its menus, layout export / import dialogs, solve
-  flow teaching (MathML subset and Chromium quirks, diagram contract, reading path, running stages).
+- `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits, spec and
+  caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations groups, model
+  tree and its menus, layout export / import dialogs, solve flow teaching (MathML subset and Chromium quirks, diagram
+  contract, reading path, running stages).
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,
   element meshes, solver fits, snapshots, GUI texts, colours, polar domains, 3D views, mesh form, solve flow window.
-- `open_sol/viz/`: matplotlib figures (visualization (open: BOR annotations), result_plots, curve_figure,
-  scene_figure, frame_figure), HTML pages (mode_player, field_viewer: self-contained, plot settings, layers, clocks, start-up,
+- `open_sol/viz/`: matplotlib figures (visualization (open: BOR annotations), result_plots, curve_figure, scene_figure,
+  frame_figure), HTML pages (mode_player, field_viewer: self-contained, plot settings, layers, clocks, start-up,
   overlay, key bindings).
 - `experiments/`: paper experiments (`<paper><year>/`, run_all), link to `build_experiments_guide.md` (layout, time
   estimates, cuDSS, model gotchas).

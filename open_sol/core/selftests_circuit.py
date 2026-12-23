@@ -1,12 +1,11 @@
 """Self-test checks of the electrical circuit engine (CPU, no model run; dense circuits of <= 10 unknowns): device
 Jacobians against central differences and the limiting round trip (circuit_devices), .subckt / .param / .model
 parsing (circuit_netlist), the lumped_subckt and FosterNetwork exports read back by ac_sweep (circuit_export,
-foster_network), PULSE / PWM values,
-period means and breakpoints (circuit_sources) with their exact landing in simulate_transient, analytic transients
-and operating points (circuit_transient on circuit_mna.CircuitSystem), a level-1 JFET, an ideal transmission line
-(circuit_lines) in time, at dc and at a frequency, a voltage-controlled switch flipped by an
-ideal gate edge (the switch_event start probe), FieldCircuit with a one-unknown fake field port (circuit) and
-ideal edges on the step ends of the field solvers' sub-step loop (sub_steps). The SelfTestCases live in
+foster_network), PULSE / PWM values, period means and breakpoints (circuit_sources) with their exact landing in
+simulate_transient, analytic transients and operating points (circuit_transient on circuit_mna.CircuitSystem), a
+level-1 JFET, an ideal transmission line (circuit_lines) in time, at dc and at a frequency, a voltage-controlled switch
+flipped by an ideal gate edge (the switch_event start probe), FieldCircuit with a one-unknown fake field port (circuit)
+and ideal edges on the step ends of the field solvers' sub-step loop (sub_steps). The SelfTestCases live in
 model.selftests_analytic, which passes its SubChecks.add (core imports no model).
 
 Every tolerance below is set from the expected error of each comparison (round-off, central-difference truncation,

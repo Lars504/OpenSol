@@ -33,15 +33,16 @@ frequency), and the spread of the terminal voltages from random dopants with the
 # mobility: sigma_I^2 = sum |G_c|^2 (N_D ionised + N_A ionised, squared fractions) volume; the terminal voltage that
 # restores the current moves by sigma_I / |Y_out,in|. Planar 2D: a device of width W has W times the dopants and 1 / W
 # of the effect.
-# Not included: the noise of an external circuit (the terminals are held at their DC voltages), intensity
-# noise of light, light_emission (refused), velocity fluctuation beyond D = mu V_T (hot carriers), dopants in the
-# contacts and gates.
-# Impact ionisation on triangles / tetrahedra is refused: its rate follows the current vector of an
-# element, not a face.
-# hall_effect is refused: the current source of a carrier in a field is 4 q^2 D n sym(T) = 4 q^2 D
-# n (1 + b b^T) / (1 + b^2), the face events here carry only the 1 / (1 + b^2) of their edge weights. That is all of it
-# where b is normal to every current (planar 2D, B along z), up to the mesh error of the cross fluxes; along b the
-# source is too low by 1 / (1 + b^2).
+# Not included: the noise of an external circuit (the terminals are held at their DC voltages), intensity noise of
+# light, velocity fluctuation beyond D = mu V_T (hot carriers), dopants in the contacts and gates.
+# Refused:
+#   light_emission: the photons and the noise they bring back to the carriers are not in it.
+#   impact ionisation on triangles / tetrahedra: its rate follows the current vector of an element, not a face.
+#   geiger_mode: its state is solved without the avalanche.
+#   hall_effect: the current source of a carrier in a field is 4 q^2 D n sym(T) = 4 q^2 D n (1 + b b^T) / (1 + b^2),
+#   the face events here carry only the 1 / (1 + b^2) of their edge weights. That is all of it where b is normal to
+#   every current (planar 2D, B along z), up to the mesh error of the cross fluxes; along b the source is too low by
+#   1 / (1 + b^2).
 import math
 
 import numpy as np
@@ -311,8 +312,7 @@ def _gather(slots, values, size):
 
 def _two_step(fill_n, fill_p, n, p, n_1, p_1):
     """Spectrum / 2 [per second and per trap x capture coefficient] of the pairs through a trap in steady state
-    (header):
-    fill_n, fill_p = N c_n, N c_p."""
+    (header); fill_n, fill_p = N c_n, N c_p."""
     relax_n, relax_p = fill_n * (n + n_1), fill_p * (p + p_1)
     total = relax_n + relax_p
     total = np.where(total > 0.0, total, 1.0)

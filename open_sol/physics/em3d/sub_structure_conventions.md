@@ -427,8 +427,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `export_text` (io sub file); the result is built by `core.sparameters.sparameter_result` ('power_wave', the shared
   format: core sub file "S-parameters") plus its z / y arrays.
 - Self-tests `selftests_fem_surface3d` (CPU, script level: lumped-port line vs the TL matrix, resistive sheet, lossy
-  waveguide walls, cavity Q on the eigen path, Touchstone round trip); examples em/fem_lossy_waveguide_walls_3d, fem_superconducting_film_waveguide_3d and
-  fem_superconducting_resonator_temperature_3d (superconductor model on a sheet and on outer faces).
+  waveguide walls, cavity Q on the eigen path, Touchstone round trip); examples em/fem_lossy_waveguide_walls_3d,
+  fem_superconducting_film_waveguide_3d and fem_superconducting_resonator_temperature_3d (superconductor model on a
+  sheet and on outer faces).
 - Open: a lumped port with a distributed (non-uniform) field across its width, multi-port lumped elements (R / L / C
   loads without excitation: use a lumped port, its column then is unused), impedance terms in Bloch / mirror models
   (untested), material-driven conversion of high-sigma materials into impedance walls.

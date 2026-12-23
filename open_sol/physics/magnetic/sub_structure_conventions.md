@@ -755,8 +755,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   sigma_dc = 0 the solve is the static London solution at any frequency; magnetostatics has no such term.
 - `energy` stays the magnetic energy: L |I|^2 / 4 = energy + kinetic_energy. A thin layer's a^H K a holds both parts;
   `kinetic_blocks` gives the carriers' and `_publish` subtracts it.
-- `kinetic_inductance` exists only after `impedance_matrix` with the setting on; it follows Z's mirror rule (coil i's own
-  factor), not window_mirror_factor.
+- `kinetic_inductance` exists only after `impedance_matrix` with the setting on; it follows Z's mirror rule (coil i's
+  own factor), not window_mirror_factor.
 - A superconductor without a coil carries the zero-fluxoid current that closes at infinity / around the ring; an open
   strip is a solid coil of current 0. A film with a drive is a meshed solid coil: a thin_layer takes no coil.
 - 3D: a mass kind 'london' of `_OperatorParts` (coefficient 1, kept over frequency). A superconducting solid_conductor's

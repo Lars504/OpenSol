@@ -34,8 +34,9 @@ choice of heater powers in `tuning`.
   from a dict resolves them against the working folder unless it is set.
 - None is not written (`_plain`): an optional key needs the default None, and files without it read as before.
 - `InstanceSpec.x, y` are places on the drawing, `chip_position` [m] is the place on the chip; nothing converts them.
-- web keeps `chip_position`, `thermal_resistances`, `thermal_network` and `variation` of a file but does not show or edit them: problems
-  there are reported at paths it knows (an instance), and renaming a parameter there does not reach their expressions.
+- web keeps `chip_position`, `thermal_resistances`, `thermal_network` and `variation` of a file but does not show or
+  edit them: problems there are reported at paths it knows (an instance), and renaming a parameter there does not reach
+  their expressions.
 - examples/ holds models only (examples_validate reads every JSON file there): no circuit files in it.
 
 ## Problems

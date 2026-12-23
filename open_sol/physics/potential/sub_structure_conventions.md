@@ -523,10 +523,10 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   separate length setting).
 - `line_parameters` (`line_parameters.LineProblem`, equations in its header): own host factors on the physics' dof map
   and materials, so nothing of the live solve is read or changed; Y comes from `admittivity_at(omega)`, which keeps no
-  state (`_admittivity` does). Both parts share the outer boundary: a ground on the window's edge or without metal is
-  V = 0 and A = 0, every other edge natural; never hold one alone. Without such a ground the ground's metal and the
-  passive conducting materials are one column more, and the difference to it is formed after the inverse (`_loop`).
-  A new feature that changes the operator (film, shell, tie, law) goes into `_refuse_model` and the feature's `_REFUSED`.
+  state (`_admittivity` does). Both parts share the outer boundary: a ground on the window's edge or without metal is V
+  = 0 and A = 0, every other edge natural; never hold one alone. Without such a ground the ground's metal and the
+  passive conducting materials are one column more, and the difference to it is formed after the inverse (`_loop`). A
+  new feature that changes the operator (film, shell, tie, law) goes into `_refuse_model` and the feature's `_REFUSED`.
 - External circuits use the port protocol `circuit_ports(host)` / `circuit_solve(rhs)` and the solver attribute
   `circuit` (n_rows, drives, operator_changed, solve_harmonic / solve_stationary); circuit-driven terminals need an
   external_circuit feature (validation and finalize refuse them otherwise).

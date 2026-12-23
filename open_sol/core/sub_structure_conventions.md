@@ -789,19 +789,17 @@ A new accepted sync joins this list.
 
 - Engine self-tests: `selftests_circuit` (cases mna_* registered in model.selftests_analytic;
   tolerances listed at its top): a change of device / netlist / source / stepping behaviour updates its checks.
-- Export (`circuit_export.lumped_subckt`, layout in its header): takes plain arrays + port names, never physics
-  objects or result tables; a caller holding a matrix table unpacks it. Per-length matrices (2D planar impedance /
-  capacitance / conductance per metre) are multiplied only by an explicit `per_length=True, length=` (a length without
-  per_length raises): never infer per-length from units or mesh kind inside core. The text is for the core netlist
-  parser: it writes `.subckt <name> <pins>` / `.ends <name>`, H elements naming 0 V V sense sources and K naming the
-  L of the same subckt (circuit_netlist resolves those inside the instance). 'node'
-  subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
-  An open-circuit resistance matrix goes in as 'node' with `resistance` (series chains to `ref`), never inverted to a
-  conductance matrix: its inverse can have negative branches though the network is passive.
-  Non-passive matrices are written (negative elements, |K| > 1) once its `model_check=` is overridden: pass
-  `model_check_of(solver.domain)`.
-  `rename_subckt` swaps only the `.subckt` / `.ends` name of such text (the run-directory clash rule of
-  model.definition_helpers.run_export) and raises on any other layout.
+- Export (`circuit_export.lumped_subckt`, layout in its header): takes plain arrays + port names, never physics objects
+  or result tables; a caller holding a matrix table unpacks it. Per-length matrices (2D planar impedance / capacitance /
+  conductance per metre) are multiplied only by an explicit `per_length=True, length=` (a length without per_length
+  raises): never infer per-length from units or mesh kind inside core. The text is for the core netlist parser: it
+  writes `.subckt <name> <pins>` / `.ends <name>`, H elements naming 0 V V sense sources and K naming the L of the same
+  subckt (circuit_netlist resolves those inside the instance). 'node' subckts end with the pin `ref` (connect to '0' for
+  ground / infinity); ports named '0', 'gnd' or 'ref' raise. An open-circuit resistance matrix goes in as 'node' with
+  `resistance` (series chains to `ref`), never inverted to a conductance matrix: its inverse can have negative branches
+  though the network is passive. Non-passive matrices are written (negative elements, |K| > 1) once its `model_check=`
+  is overridden: pass `model_check_of(solver.domain)`. `rename_subckt` swaps only the `.subckt` / `.ends` name of such
+  text (the run-directory clash rule of model.definition_helpers.run_export) and raises on any other layout.
 - `foster_network.FosterNetwork`: sum_k g_k g_k^T (1 - exp(-t / tau_k)), passive for any gains; the export holds
   positive R and C and controlled sources only. Pin names go through `circuit_export.port_tokens`; the inner nodes
   start with `_`.

@@ -1,11 +1,10 @@
 """Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results,
 export_layout / import_layout (fab files), check_layout (their design rules), read_process_stack /
-write_process_stack, layout_cell_model / simulate_cell / layout_lines_model
-(the S matrix of a KLayout / gdsfactory cell), load_circuit / save_circuit / check_circuit / run_circuit /
-run_circuit_variation / tune_circuit_heaters (a photonic circuit file: spectrum or data link, random chips and corners,
-heater powers), fit_surrogate /
-save_surrogate / load_surrogate and optimize_parameters (a fast approximate model of a parameter study; the best
-parameters of a model in few runs).
+write_process_stack, layout_cell_model / simulate_cell (the S matrix of a KLayout / gdsfactory cell),
+layout_lines_model (the line parameters of its interconnect), load_circuit / save_circuit / check_circuit /
+run_circuit / run_circuit_variation / tune_circuit_heaters (a photonic circuit file: spectrum or data link, random
+chips and corners, heater powers), fit_surrogate / save_surrogate / load_surrogate and optimize_parameters (a fast
+approximate model of a parameter study; the best parameters of a model in few runs).
 run and live Results use the GPU on the calling thread: never mix them with a GUI BackendWorker in one process.
 This facade re-exports the public names of the submodules (app, common, check_report, run_pipeline, results, pages,
 photonic_circuits, surrogates, selftest_runner); code patching one of their internals patches the submodule that looks it

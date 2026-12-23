@@ -43,7 +43,8 @@ header of `transport.py`, one step in the comment at the top of `solver.py`, rea
 - Poisson-Nernst-Planck (ions acting back on the potential): electrostatics takes a charge density only through a lagged
   coupling, which diverges once the domain is longer than the Debye length and in time needs steps below the charge
   relaxation time; it needs one system for phi and c. Also no electroneutrality, partition coefficient, moving mesh,
-  tensor mesh or tetrahedra, no `reset_records` (a sweep rebuilds).
+  tensor mesh or tetrahedra, no `reset_records` (a sweep rebuilds), no mirror feature: beside a mirror plane of another
+  physics the amounts and rates stay those of the drawn half.
 
 ## Tests
 Analytic: `examples/fluid/species_*.json`, coupled `examples/multiphysics/species_*.json`. `selftests.py`:
