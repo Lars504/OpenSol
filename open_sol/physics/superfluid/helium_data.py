@@ -199,6 +199,12 @@ def entropy(temperature):
     return _caloric(_checked(temperature, 'entropy'), 1, 3)[()]
 
 
+def entropy_integral(temperature):
+    """Integral of the entropy from 0 K, int s dT [J/kg]: how far a rise of the temperature lowers the chemical potential
+    of the liquid (thermomechanical / fountain effect; 1.73 T^4 below about 0.5 K)."""
+    return _caloric(_checked(temperature, 'entropy integral'), 2, 4)[()]
+
+
 def vapour_pressure(temperature):
     """Saturated vapour pressure [Pa] (0 at 0 K; 0.110 at 0.65 K, 115 at 1.25 K, 3130 at 2 K).
 

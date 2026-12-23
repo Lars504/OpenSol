@@ -797,16 +797,17 @@ _DESCRIPTION = (
     'rejects goes to host SuperLU with a run-log warning. Studies: stationary (wavelength setting; with heat via '
     'heat_em_thermo_optic / em_heat_joule, heat axisymmetric too), frequency_domain (one solve per wavelength), '
     'eigenfrequency (shift-invert resonances nearest the wavelength setting: complex omega, Q from material loss and '
-    'PML radiation), optomechanics (as the optical physics an optomechanical_coupling of an axisymmetric '
-    'solid_mechanics names: the eigen-solve with n_optical_resonances, then the g0 table; triangles only; an '
-    'em_fdfd_bor no coupling names solves as stationary background). Outputs at cell centres: components are Re of '
+    'PML radiation), optomechanics / quantum_noise (as the optical physics an optomechanical_coupling of an '
+    'axisymmetric solid_mechanics or superfluid film names: the eigen-solve with n_optical_resonances, '
+    'then the g0 table; triangles only; an em_fdfd_bor no coupling names solves as stationary background). '
+    'Outputs at cell centres: components are Re of '
     'the phi = 0 phasors; absorbed_power = state q_abs = 1/2 omega eps0 sum_c (-Im eps_c) |E_c|^2 (mean over the '
     'component points; em_heat_joule hands it to heat); eps_r = eps_phiphi, eps_xx = eps_rr, eps_yy = axial eps_zz. '
     'Resonances are scaled to 1 real at the largest component (V/m). Field derived values and powers weight by the '
     'ring volume 2 pi r dr dz (travelling wave; a standing cos(m phi) wave has half). Cannot share a model with '
     'in-plane EM types (validation error). heat_em_thermo_optic writes all three permittivity arrays. Triangles '
-    'mesh: eigenfrequency / optomechanics on mixed axisymmetric elements (see discretization); driven studies, '
-    "sources and monitors need a tensor mesh. Instance usually 'em'.")
+    'mesh: eigenfrequency / optomechanics / quantum_noise on mixed axisymmetric elements (see '
+    "discretization); driven studies, sources and monitors need a tensor mesh. Instance usually 'em'.")
 
 
 def _create(ctx, physics_spec, settings_values):

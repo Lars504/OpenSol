@@ -960,7 +960,9 @@ type's vocabulary and refusals are in its help texts and validation.
   HarmonicModeMonitor): `_add_port_budgets` raises on a count mismatch. `HarmonicModeMonitor.amplitudes` solves the
   port modes at the given omega and records nothing; the eigen field is scaled by system.omega / omega_res.
 - em_fdfd_bor: pencil mass is -V eps (energy_sign -1), energies times ring_angle(m); no ports or regions (refused in
-  request_loss_budget). em_modes: ring form, needs group_index; radiation = kappa_0 - power-theorem absorption.
+  request_loss_budget). On triangles (FEMBORPhysics) `loss_budget` is computed on demand by `element_budget`: absorption
+  from `fem_bor.window_electric_energy`, out-flow = the rest, so its residual cannot show a wrong eigenvector; lossy mu is
+  refused. em_modes: ring form, needs group_index; radiation = kappa_0 - power-theorem absorption.
 - stored_photons photons_per_watt exists only when every solve had exactly one mode_source (one input power).
 
 ## Nonlinear mode coupling and squeezing transfer (nonlinear_coupling, definition_quantum_em)

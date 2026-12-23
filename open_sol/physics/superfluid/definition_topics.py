@@ -2,18 +2,26 @@
 definition_<topic>.py to every film type."""
 # A topic module may define, each optional:
 #   FEATURES                    FeatureTypes of every film type
-#   FLAT_FEATURES, AXISYMMETRIC_FEATURES   those of 'superfluid_film' or 'superfluid_film_axisymmetric' alone
+#   FLAT_FEATURES, AXISYMMETRIC_FEATURES, SURFACE_FEATURES   those of 'superfluid_film', 'superfluid_film_axisymmetric' or
+#                               'superfluid_film_3d' alone (the 3D type puts every feature on tetrahedra itself)
+#   NOT_ON_SURFACES             names of its FEATURES that the 3D type leaves out
 #   SETTINGS                    Params of every film type
-#   STUDIES                     study type names it adds to supported_studies
+#   STUDIES                     study type names it adds to supported_studies of every film type
+#   FLAT_STUDIES, AXISYMMETRIC_STUDIES, SURFACE_STUDIES   those of one film type alone
 #   SOURCE_SLOTS                {slot: (unit, meaning)}; its apply calls solver.add_source_slot
 #   SCALARS                     {scalar name: help text} its time stepper adds to solver.scalars()
 #   validate(vctx, physics_spec, values) -> [Issue], called once per film physics
 #   set_up(ctx, solver, physics_spec, values), called once after the solver exists, before the features
 # Studies that solve modes also belong into definition_common.EIGEN_STUDIES, features that drive the film in a frequency
 # response into definition_common.DRIVE_FEATURES. A topic imports definition_common, never this module.
-from .definition_common import AXISYMMETRIC_TYPE_NAME
+from . import definition_nonlinear, definition_optomechanics, definition_thermal, definition_vortices
+from .definition_common import AXISYMMETRIC_TYPE_NAME, FILM_TYPE_NAME, SURFACE_TYPE_NAME
 
-TOPICS = ()
+TOPICS = (definition_optomechanics, definition_thermal, definition_vortices, definition_nonlinear)
+
+_OWN_FEATURES = {FILM_TYPE_NAME: 'FLAT_FEATURES', AXISYMMETRIC_TYPE_NAME: 'AXISYMMETRIC_FEATURES',
+                 SURFACE_TYPE_NAME: 'SURFACE_FEATURES'}
+_OWN_STUDIES = {name: features.replace('FEATURES', 'STUDIES') for name, features in _OWN_FEATURES.items()}
 
 
 def _collected(name) -> tuple:
@@ -22,16 +30,18 @@ def _collected(name) -> tuple:
 
 def topic_features(type_name) -> tuple:
     """FeatureTypes the topics add to a film type."""
-    own = 'AXISYMMETRIC_FEATURES' if type_name == AXISYMMETRIC_TYPE_NAME else 'FLAT_FEATURES'
-    return _collected('FEATURES') + _collected(own)
+    own = _OWN_FEATURES[type_name]
+    left_out = _collected('NOT_ON_SURFACES') if type_name == SURFACE_TYPE_NAME else ()
+    return tuple(feature for feature in _collected('FEATURES') if feature.name not in left_out) + _collected(own)
 
 
 def topic_settings() -> tuple:
     return _collected('SETTINGS')
 
 
-def topic_studies() -> tuple:
-    return tuple(dict.fromkeys(_collected('STUDIES')))
+def topic_studies(type_name) -> tuple:
+    """Study type names the topics add to a film type."""
+    return tuple(dict.fromkeys(_collected('STUDIES') + _collected(_OWN_STUDIES[type_name])))
 
 
 def topic_slots() -> dict:

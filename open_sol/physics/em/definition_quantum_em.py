@@ -29,7 +29,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, MODE_
                              QUANTUM_NOISE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, feature_path,
                              resolve_values)
 from ...solvers.arpack_shift_invert import MIXED_FACTORIZATIONS
-from .definition_common import eigen_solved
+from .definition_common import BOTH_GRIDS, eigen_solved
 from .fdfd_ports import HarmonicModeMonitor, ModeSourcePhasor
 from .nonlinear_coupling import (CHI2_DEGENERATE, CHI2_NONDEGENERATE, CHI2_PROCESSES, IDLER_MODE_PARAM, KERR,
                                  KLEINMAN_TOLERANCE, MODE_FIELD_BYTES, MODE_FIELD_PHASE, PROCESSES,
@@ -315,19 +315,20 @@ _BOR_LOSS_BUDGET_DESCRIPTION = (
     'interior window unknowns (resonance_budget header): absorption (Im eps of the active E unknowns, lossy mu in the '
     'operator) + out-flow (into the PML: radiation; no ports on em_fdfd_bor, so linewidth_ports = 0, q_external = '
     f'inf, escape_efficiency = photons_per_watt = 0). {_BUDGET_TERMS_TEXT}; then azimuthal_order. Stored energy U = '
-    'eps0 / 2 Re sum V eps |E|^2 x ring_angle(m) (2 pi at m = 0, pi for the cos(m phi) standing wave) [J]. Tensor '
-    'grids only.')
+    'eps0 / 2 Re sum V eps |E|^2 x ring_angle(m) (2 pi at m = 0, pi for the cos(m phi) standing wave) [J]. On a '
+    'triangles mesh the absorption comes from the field in the lossy material (lossy mu refused) and the out-flow is the '
+    'rest of the linewidth, so budget_residual shows only an absorption above the linewidth.')
 
 
 def bor_loss_budget_feature():
-    """FeatureType 'loss_budget' of em_fdfd_bor (tensor grids, no ports)."""
+    """FeatureType 'loss_budget' of em_fdfd_bor (tensor and triangle meshes, no ports)."""
     return FeatureType(LOSS_BUDGET_FEATURE, 'Loss budget', 'monitor', None, params=(_MAX_RESONANCES_PARAM,),
                        result_kind='table', description=_BOR_LOSS_BUDGET_DESCRIPTION,
                        summary='Splits the loss of each resonance of the rotationally symmetric resonator into light '
                                'absorbed in the materials and light radiated away; the parts add up to the '
                                'linewidth, which the table checks.',
                        apply=_apply_bor_loss_budget, result=_bor_result, validate=_eigen_study_issues_validate,
-                       memory_estimate=_bor_loss_budget_memory)
+                       memory_estimate=_bor_loss_budget_memory, grids=BOTH_GRIDS)
 
 
 def _eigen_study_issues_validate(vctx, physics_spec, feature_spec, values):
@@ -476,8 +477,9 @@ _DRIVE_DESCRIPTION = (
     'linewidth override replaces the total; the rest of kappa beyond the ports is internal loss (undetected). The '
     'drive stage linearises the cavity about its classical steady state (static radiation-pressure pull included, '
     "lowest-photon branch) with every vibration mode coupled to this resonance (the optomechanical_coupling naming "
-    'this physics and optical_mode; each such solid needs a mechanical_bath) and solves the steady state per '
-    "detuning (loop over detunings only). Result 'xy' vs detuning [Hz] (main detuning and detuning_scan, ascending): "
+    'this physics and optical_mode; each such solid or superfluid film needs a mechanical_bath) '
+    "and solves the steady state per detuning (loop over detunings only). Result 'xy' vs detuning [Hz] (main detuning "
+    "and detuning_scan, ascending): "
     f"{', '.join(name for name, _unit in DRIVE_SERIES)} [Hz], then per coupled vibration mode a series "
     f"'<name>:<solid>:<mode>' of {', '.join(name for name, _unit in DRIVE_MODE_SERIES)} (rates g / 2 pi, optical "
     'damping (exact: the drift eigenvalue minus the bare one) and spring [Hz]; occupation = steady state, '
@@ -656,6 +658,11 @@ def _drive_memory(kind):
     return _bor_loss_budget_memory if kind == 'bor' else _modes_loss_budget_memory
 
 
+def _drive_grids(kind) -> dict:
+    """FeatureType.grids of a drive / readout: em_fdfd_bor also on triangles (FEMBORPhysics.loss_budget)."""
+    return {'grids': BOTH_GRIDS} if kind == 'bor' else {}
+
+
 def cavity_drive_feature(kind):
     """FeatureType 'cavity_drive' of an EM family (DRIVE_KINDS: 'fdfd' em_fdfd_ez / _hz on tensor grids, 'bor',
     'modes')."""
@@ -666,7 +673,7 @@ def cavity_drive_feature(kind):
                                'on the vibrations, how much it cools (red detuning) or heats (blue) them and the '
                                'lowest vibration energy reached, for each laser detuning. For the quantum noise study.',
                        apply=_drive_apply(kind), result=_drive_result, validate=_drive_validate(kind),
-                       memory_estimate=_drive_memory(kind))
+                       memory_estimate=_drive_memory(kind), **_drive_grids(kind))
 
 
 def quantum_readout_feature(kind):
@@ -679,7 +686,7 @@ def quantum_readout_feature(kind):
                                'its motion is measured against the standard quantum limit. For the quantum noise '
                                'study.',
                        apply=_readout_apply(kind), result=_readout_result, validate=_readout_validate(kind),
-                       memory_estimate=_drive_memory(kind))
+                       memory_estimate=_drive_memory(kind), **_drive_grids(kind))
 
 
 # ---- nonlinear_mode_coupling: em_fdfd_ez / em_fdfd_hz (tensor grids), eigen solves ----

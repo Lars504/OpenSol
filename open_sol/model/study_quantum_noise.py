@@ -147,14 +147,24 @@ def _drive_optical_mode(run, record, number=None, linewidth='linewidth', externa
                            (('kappa', kappa_source), ('kappa_external', external_source)), port)
 
 
+def _scattering_text(physics, coupling, drive) -> str:
+    """Why a coupling between two counter-propagating light waves cannot meet a cavity_drive."""
+    return (f"'{physics}.{coupling}' scatters the resonance driven by the {CAVITY_DRIVE_FEATURE} '{drive}' into its "
+            'counter-propagating partner: the motion does not shift its frequency, and cooling, readout and feedback of '
+            'one driven resonance do not describe two light waves. Use scattering forward, or disable one of the two')
+
+
 def _drive_couplings(run, record) -> dict:
-    """{solid: name of its first evaluated optomechanical_coupling naming the driven physics and optical_mode}."""
+    """{solid: name of its first evaluated optomechanical_coupling naming the driven physics and optical_mode};
+    ValueError for one whose table holds no frequency shift (counter-propagating light): the drive needs a dispersive g0."""
     number = int(record.values[OPTICAL_MODE_PARAM])
     couplings = {}
     for name in run.mechanical:
         for coupling in getattr(run.solver(name), 'optomechanical_couplings', ()):
             if (coupling.optical_physics == record.physics and int(coupling.optical_mode) == number
                     and coupling.table is not None):
+                if not coupling.table.get('dispersive', True):
+                    raise ValueError(_scattering_text(name, coupling.name, record.feature))
                 couplings.setdefault(name, coupling.name)
     return couplings
 
@@ -1013,8 +1023,8 @@ def _validate_quantum_noise(vctx, values):
                for _physics, feature in enabled):
         features = ', '.join(OPTICAL_QUANTUM_FEATURES)
         issues.append(Issue('error', ('study',), f'the {STUDY_NAME} study needs an {_COUPLING_FEATURE} feature on a '
-                                                 'solid_mechanics physics (it names the optical physics) or a quantum '
-                                                 f'feature on an optical physics ({features})'))
+                                                 'solid_mechanics physics or a superfluid film (it names the optical '
+                                                 f'physics) or a quantum feature on an optical physics ({features})'))
     handled = handled_kinds()
     for physics, feature in enabled:
         if feature.type in QUANTUM_FEATURES and feature.type not in handled:
@@ -1079,6 +1089,10 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
             continue
         values = _feature_values(vctx, physics, feature) or {}
         if values.get('optical_physics') != drive_physics.name:
+            continue
+        if values.get('scattering') == 'counter_propagating' and drive_mode in (None, values.get(OPTICAL_MODE_PARAM)):
+            issues.append(Issue('error', feature_path(physics, feature),
+                                _scattering_text(physics.name, feature.name, drive_feature.name)))
             continue
         coupled.append(physics.name)
         if drive_mode is not None and values.get(OPTICAL_MODE_PARAM) not in (None, drive_mode):
@@ -1246,7 +1260,8 @@ _DESCRIPTION = (
     'Quantum noise of coupled optical and mechanical modes (linearised, Gaussian states): the optical and mechanical '
     'eigenmodes of the optomechanics study, then the quantum features turn them into figures of merit over the '
     'analysis frequencies. Roles: every solid_mechanics (or solid_mechanics_3d) physics with an '
-    'optomechanical_coupling feature is mechanical; the physics those features name, and every physics carrying an '
+    'optomechanical_coupling feature is mechanical (a superfluid_film_axisymmetric with one too; scattering '
+    'counter_propagating cannot meet a cavity_drive); the physics those features name, and every physics carrying an '
     f"optical quantum feature ({', '.join(OPTICAL_QUANTUM_FEATURES)}) or named by one as partner_physics, are optical (em_modes: cross-section "
     'modes; em_fdfd_ez / _hz / _bor: n_optical_resonances resonances near the wavelength setting); every other physics '
     'runs as a stationary background physics first, its couplings into the solved physics applied once; couplings or '

@@ -1,0 +1,309 @@
+"""Temperature of a superfluid film: the small temperature change of a wave as a third field of LinearFilm (entropy left
+behind by the superflow, evaporation, heat into the substrate), its losses channel by channel, and the thermomechanical
+potential of a film at rest on a surface that is not equally warm. Host numpy, scipy inside functions."""
+# State. eta = h - d, phi (v_s = grad phi) and theta = T - T0 about a film at rest at one temperature T0 in equilibrium with
+# its vapour. Per area the film has the mass rho h and the entropy S = rho h s(T); the superflow carries mass at the
+# chemical potential mu (per mass) and no entropy, the normal fluid stands still. d mu = F eta - s theta, F eta = f eta -
+# (sigma / rho) lap eta. J = mass that evaporates per area and time, Q = J_E - mu J what it carries beyond mu J.
+#   mass      rho eta_t = -div(j) - J,   j = rho_s d grad phi
+#   superflow phi_t = -d mu = -F eta + s theta                                          (fountain term)
+#   heat      dE = T dS + mu dm, with S_t = rho d c theta_t / T0 + s rho eta_t:
+#             rho d c theta_t = T0 s div(j) - L* J - (G + 2 nu R) theta + div(kappa d grad theta) + q
+#             superfluid that leaves takes no entropy along: what stays behind gets warmer.
+# c = heat capacity per mass, G [W/(m^2 K)] conductance to a substrate held at T0 (Kapitza), kappa conductivity along the
+# film, q heat brought in [W/m^2]. No heat goes with the superflow, no viscosity of the clamped normal fluid.
+#
+# Evaporation (kinetic theory of an ideal, monatomic gas; Hertz-Knudsen). The gas far away stays a Maxwell gas at p0, T0;
+# the film emits what it would absorb from a gas in equilibrium with it, p_eq(T, h) (beta: accommodation coefficient, the
+# same for mass and energy): J = beta (p_eq / sqrt(2 pi R T) - p0 / sqrt(2 pi R T0)), energy 2 R T per emitted mass.
+# With d ln p_eq = (F eta + L theta / T0) / (R T0) and nu = beta p0 / sqrt(2 pi R T0):
+#   J = K (F eta + L* theta / T0),   K = nu / (R T0),   L* = L - R T0 / 2
+#   Q = (L* + T0 s) J + 2 nu R theta                                                     (T0 s J: entropy of the lost mass)
+# R = k_B / m4; L = latent heat of the FILM = bulk value - mu_0; p0 = p_sat(T0) exp(mu_0 / (R T0)) (mu_0 of the film part;
+# the height dependence of the gas pressure, 5e-5 per cm at 1 K, is left out). Not in it: the drift of the gas near the
+# surface (Schrage), any change of pressure or temperature of the gas, a gas confined in a small cell.
+# Onsager. Fluxes (J, Q) against the forces (d mu, theta / T0): J = a11 X1 + a12 X2, Q = a21 X1 + a22
+# X2, X1 = F eta - s theta, X2 = theta / T0: a11 = K, a12 = a21 = K q*, a22 = K q*^2 + 2 nu R T0, q* = L* + T0 s:
+# symmetric, determinant K 2 nu R T0 > 0.
+#
+# Second law. E2 = (1/2) int rho_s d v^2 + rho eta F eta + rho d c theta^2 / T0 dA (>= 0) changes by
+#   dE2/dt = -int J^2 / K + (G + 2 nu R) theta^2 / T0 + kappa d |grad theta|^2 / T0 dA = -T0 x (entropy produced) <= 0
+# (the cross terms s theta div(j) and J L* theta / T0 cancel in pairs, by the symmetry above). exp(+j omega t): every mode
+# has Im omega >= 0, and > 0 as soon as one of these terms acts on it. The weak form below keeps this exactly, because one
+# mass matrix M serves all three equations: J_h = M^-1 (load of J).
+#
+# Weak form (linear.py: M = mass(1), L = stiffness(rho_s d), A; rate terms G_equation,field, K, L* per film part):
+#   eta:    eta: -K A / rho          theta: -K L* / T0 M
+#   phi:    theta: +rho s M
+#   theta:  phi: -T0 s L             eta: -L* K A / rho        theta: -L*^2 K / T0 M - mass(G + 2 nu R) - stiffness(kappa d)
+#   capacity mass(rho d c). A must hold every other restoring term: this contributor runs last.
+# Background flow v0 (linear.py: N): F eta gains w v0 . grad phi / rho (A eta -> A eta + N phi in J), and j gains w eta v0
+# (L phi -> L phi + N^H eta in the entropy term). The change of rho_s with theta, which needs v0 != 0, is left out.
+# The system is unsymmetric (T is not scaled to its conjugate), real without any loss, complex with one.
+#
+# Plane wave exp(j omega t - j k x), F = f + sigma k^2 / rho, r = rho_s / rho, C = rho d c:
+#   j omega phi = -F eta + s theta
+#   j omega rho eta = rho_s d k^2 phi - J
+#   j omega C theta = -T0 s rho_s d k^2 phi - L* J - (G + 2 nu R + kappa d k^2) theta
+# Limits: substrate or gas fast (theta -> 0): omega^2 = r d k^2 F, third sound. No exchange at all: omega^2 = r k^2 (d F +
+# T0 s^2 / c); the second part is the speed (squared) of fifth sound. Evaporation so fast that J / K -> 0, heat capacity and
+# gas conduction small beside the latent heat: omega^2 = r d k^2 F (1 + T0 s / L*)^2.
+# Literature: K. R. Atkins, Phys. Rev. 113, 962 (1959) introduced third sound with temperature changes and evaporation;
+# D. J. Bergman, Phys. Rev. 188, 370 (1969) and Phys. Rev. A 3 (1971) added the heat flow into substrate and gas, the
+# mechanisms above. The closed forms here are derived, not
+# copied, and were not compared with the equations of these papers.
+#
+# Film at rest under a slowly varying temperature T(x) (a heated substrate): mu equal everywhere means -alpha / h^3 + V -
+# int_T0^T s dT' = mu_0, the potential fountain_potential: thicker where it is warm. Mass that evaporates there and
+# condenses at the cold places returns as superflow without friction; its small potential difference is left out.
+import math
+from dataclasses import dataclass
+from functools import cached_property
+
+import numpy as np
+
+from . import helium_data
+from .helium_data import SPECIFIC_GAS_CONSTANT
+
+TEMPERATURE = 'temperature'    # name of the field, its equation and the solver's source slot
+CHANNELS = ('evaporation', 'gas_conduction', 'substrate', 'film_conduction')
+FRACTION_CHANGE = 0.01         # relative change of rho_s over the film's temperatures above which a warning follows
+_REST = 1e-6                   # share of the loss below which what no channel explains counts as roundoff,
+_NO_LOSS = 1e-11               # and the same as a share of omega x energy (1 / Q)
+
+
+# ---- exchange with the vapour ----
+@dataclass(frozen=True, eq=False)
+class VapourExchange:
+    """Coefficients of the header, numbers or (film parts,): mobility K [kg s/m^4], heat L* [J/kg], gas_conductance
+    2 nu R [W/(m^2 K)]."""
+    mobility: object
+    heat: object
+    gas_conductance: object
+
+
+def vapour_exchange(temperature, latent_heat, saturated_pressure, accommodation=1.0, chemical_potential=0.0):
+    """VapourExchange of a film with chemical potential mu_0 [m^2/s^2] (0: bulk liquid; a number or per film part) and its
+    vapour at temperature [K]; latent_heat [J/kg] and saturated_pressure [Pa] of the bulk liquid."""
+    for value, what in ((temperature, 'temperature'), (latent_heat, 'latent heat'),
+                        (accommodation, 'accommodation coefficient')):
+        if not (math.isfinite(value) and value > 0.0):
+            raise ValueError(f'superfluid film: evaporation needs a {what} > 0, got {value!r}')
+    if not (math.isfinite(saturated_pressure) and saturated_pressure >= 0.0 and accommodation <= 1.0):
+        raise ValueError(f'superfluid film: evaporation needs a vapour pressure >= 0 and an accommodation coefficient <= 1, '
+                         f'got {saturated_pressure!r} Pa, {accommodation!r}')
+    thermal = SPECIFIC_GAS_CONSTANT * temperature                                              # R T0
+    potential = np.asarray(chemical_potential, dtype=np.float64)
+    pressure = saturated_pressure * np.exp(potential / thermal)
+    collisions = accommodation * pressure / math.sqrt(2.0 * math.pi * thermal)                 # nu [kg/(m^2 s)]
+    return VapourExchange(mobility=collisions / thermal, heat=latent_heat - potential - 0.5 * thermal,
+                          gas_conductance=2.0 * collisions * SPECIFIC_GAS_CONSTANT)
+
+
+# ---- the third field ----
+class FilmHeat:
+    """Adds the temperature change theta to a LinearFilm (module header) and splits the losses of its solutions. All
+    other restoring terms and the background flow must be on the film already. temperature T0 [K] > 0, entropy s [J/(kg K)]
+    and specific_heat c [J/(kg K)] of the liquid; conductivity kappa [W/(m K)] along the film; conductance G [W/(m^2 K)] to
+    the substrate (coefficient of the space); exchange: VapourExchange or None (no evaporation)."""
+
+    def __init__(self, film, temperature, *, entropy, specific_heat, conductivity=0.0, conductance=0.0, exchange=None):
+        space = film.space
+        self.film, self.temperature, self.entropy = film, float(temperature), float(entropy)
+        conductance = space.at_quadrature(conductance)
+        if not (self.temperature > 0.0 and self.entropy >= 0.0 and specific_heat > 0.0 and conductivity >= 0.0
+                and (conductance >= 0.0).all()):
+            raise ValueError(f'{film.name}: a film temperature needs a temperature and a specific heat > 0, and an entropy, '
+                             'conductivity and conductance >= 0')
+        self._mass = space.mass(1.0)
+        self.capacity = space.mass(film.density * specific_heat * film.thickness)
+        self._mobility = self._heat = np.zeros(space.n_dofs)                                   # K, L* per dof
+        self._conducting = {}                                                                  # channel -> its matrix
+        if exchange is not None:
+            self._mobility, self._heat, gas = (
+                np.broadcast_to(np.asarray(value, dtype=np.float64), (space.n_components,))[space.component_of_dof]
+                for value in (exchange.mobility, exchange.heat, exchange.gas_conductance))
+            self._conducting['gas_conduction'] = self._rows(self._mass, gas)
+        if conductance.any():
+            self._conducting['substrate'] = space.mass(conductance)
+        if conductivity:
+            self._conducting['film_conduction'] = space.stiffness(conductivity * film.thickness)
+        self._add_terms()
+
+    def _rows(self, matrix, factors):
+        """matrix with row i x factors[i], on the space's pattern (equal factors over a film part: symmetry stays)."""
+        return self.film.space.from_data(matrix.data * np.repeat(factors, np.diff(matrix.indptr)))
+
+    def _add_terms(self) -> None:
+        film, start, entropy = self.film, self.temperature, self.entropy
+        film.add_field(TEMPERATURE, self.capacity)
+        film.add_rate_term('phi', TEMPERATURE, film.density * entropy * self._mass)
+        film.add_rate_term(TEMPERATURE, 'phi', -start * entropy * film.flux_stiffness)
+        flow = film.flow
+        if flow is not None:
+            film.add_rate_term(TEMPERATURE, 'eta', -start * entropy * flow.conj().T.tocsr())
+        if self._mobility.any():
+            mobility, heat = self._mobility, self._heat
+            for field_name, force in (('eta', film.restoring_matrix), ('phi', flow)):
+                if force is not None:
+                    film.add_rate_term('eta', field_name, self._rows(force, -mobility / film.density))
+                    film.add_rate_term(TEMPERATURE, field_name, self._rows(force, -mobility * heat / film.density))
+            film.add_rate_term('eta', TEMPERATURE, self._rows(self._mass, -mobility * heat / start))
+            film.add_rate_term(TEMPERATURE, TEMPERATURE, self._rows(self._mass, -mobility * heat ** 2 / start))
+        for matrix in self._conducting.values():
+            film.add_rate_term(TEMPERATURE, TEMPERATURE, -matrix)
+
+    # ---- solutions: peak phasors eta [m], phi_amplitude (the potential is j phi_amplitude) [m^2/s], temperature [K] ----
+    def _surface_force(self, eta, phi_amplitude) -> np.ndarray:
+        """Load of rho F eta, the Bernoulli term of a background flow included."""
+        force = self.film.restoring_matrix @ eta
+        return force if self.film.flow is None else force + self.film.flow @ (1j * phi_amplitude)
+
+    def _evaporation_force(self, eta, phi_amplitude, temperature) -> np.ndarray:
+        """Load of J / K = F eta + L* theta / T0."""
+        return (self._surface_force(eta, phi_amplitude) / self.film.density
+                + self._heat / self.temperature * (self._mass @ temperature))
+
+    def evaporation_load(self, eta, phi_amplitude, temperature) -> np.ndarray:
+        """(n_dofs,) load of the evaporating mass flux J [kg/(m^2 s)]: at order 0 its sum is the mass lost per time."""
+        return self._mobility * self._evaporation_force(eta, phi_amplitude, temperature)
+
+    def heat_loss_load(self, eta, phi_amplitude, temperature) -> np.ndarray:
+        """(n_dofs,) load of the heat [W/m^2] that leaves the film: L* J, gas and substrate."""
+        load = self._heat * self.evaporation_load(eta, phi_amplitude, temperature)
+        for name in ('gas_conduction', 'substrate'):
+            if name in self._conducting:
+                load = load + self._conducting[name] @ temperature
+        return load
+
+    def energy(self, eta, phi_amplitude, temperature) -> tuple:
+        """(film, thermal): time means of the two parts of E2 [J], flow and surface, rho d c theta^2 / T0."""
+        potential = 1j * np.asarray(phi_amplitude)
+        flux = self.film.flux_stiffness @ potential
+        if self.film.flow is not None:
+            flux = flux + self.film.flow.conj().T @ eta
+        film = 0.25 * (np.vdot(potential, flux) + np.vdot(eta, self._surface_force(eta, phi_amplitude))).real
+        return float(film), 0.25 * float(np.vdot(temperature, self.capacity @ temperature).real) / self.temperature
+
+    @cached_property
+    def _mass_factor(self):
+        """Factor of M on the free dofs."""
+        from ...solvers.sparse_direct import factorize_host
+        free = ~self.film.space.held
+        return factorize_host(self._mass[free][:, free], real=True)
+
+    def losses(self, eta, phi_amplitude, temperature) -> dict:
+        """Time mean of T0 x (entropy produced) [W] by channel (CHANNELS), 0.0 for one that is not there."""
+        powers = dict.fromkeys(CHANNELS, 0.0)
+        if self._mobility.any():
+            free = ~self.film.space.held
+            force = self._evaporation_force(eta, phi_amplitude, temperature)[free]
+            local = self._mass_factor.solve_host(force)
+            powers['evaporation'] = 0.5 * float(np.sum(self._mobility[free] * (np.conj(local) * force).real))
+        for name, matrix in self._conducting.items():
+            powers[name] = 0.5 * float(np.vdot(temperature, matrix @ temperature).real) / self.temperature
+        return powers
+
+
+def mode_losses(heat, mode) -> dict:
+    """Loss budget of a modes.FilmMode of FilmHeat's film: q_total, q_<channel>, q_other (linear damping and whatever else
+    the film loses), thermal_share (part of the mean energy that sits in the heat capacity), temperature_per_thickness [K/m],
+    largest against largest change. 1 / q_total = sum of 1 / q_channel, from 2 Im omega x energy = sum of the powers."""
+    fields = mode.eta, mode.phi_amplitude, mode.extra[TEMPERATURE]
+    film, thermal = heat.energy(*fields)
+    powers = heat.losses(*fields)
+    total, explained = 2.0 * mode.omega.imag * (film + thermal), sum(powers.values())
+    rest, stored = total - explained, mode.omega.real * (film + thermal)
+    if abs(rest) <= _REST * (abs(total) + explained) + _NO_LOSS * stored:
+        rest = 0.0
+
+    def quality(power):
+        return math.inf if power == 0.0 else stored / power
+    return {'q_total': mode.q_factor, **{f'q_{name}': quality(power) for name, power in powers.items()},
+            'q_other': quality(rest), 'thermal_share': thermal / (film + thermal),
+            'temperature_per_thickness': float(np.abs(fields[2]).max())}
+
+
+# ---- the thermal side of a film solver ----
+class FilmHeatModel:
+    """What the thermal features and a coupled heat physics give a film solver (`solver.film_heat`): filled when the model
+    is built, read when the static thickness and the linear film are. temperature: T0 [K]."""
+
+    def __init__(self, temperature):
+        self.temperature = float(temperature)
+        self.name = None                       # the film_temperature feature, None: waves at constant temperature
+        self.entropy = self.specific_heat = None                 # of the liquid at T0, for the waves
+        self.typed_entropy = None              # an entropy typed in the feature; None: the table, for the film at rest too
+        self.conductivity = 0.0
+        self.vapour = None                     # (latent heat, saturated pressure, accommodation) of an evaporation feature
+        self.conductances = []                 # (bool per grid element, G [W/(m^2 K)])
+        self.surface_temperature = None        # injected T [K] per mesh entity (nodes, then edges)
+        self.heat = None                       # FilmHeat of the present linear film
+
+    def fountain_potential(self, solver, space):
+        """-int_T0^T s dT' [m^2/s^2] at the quadrature points: SuperfluidFilmBase.add_static_potential."""
+        if self.surface_temperature is None:
+            return 0.0
+        temperature = space.values_at_quadrature(self.surface_temperature[space.dof_entities])
+        if self.typed_entropy is not None:
+            return -self.typed_entropy * (temperature - self.temperature)
+        return helium_data.entropy_integral(self.temperature) - helium_data.entropy_integral(temperature)
+
+    def inject(self, solver, values) -> None:
+        """T [K] at the mesh nodes, then the mesh edges, NaN where there is none: the temperature the film takes from its
+        substrate (SuperfluidFilmBase.add_source_slot)."""
+        values = np.array(values, dtype=np.float64)
+        if self.surface_temperature is not None and np.array_equal(values, self.surface_temperature, equal_nan=True):
+            return
+        entities = solver.static_space.dof_entities
+        if values.ndim != 1 or int(entities.max()) >= len(values):
+            raise ValueError(f'{solver.label}: the injected temperature needs one value per mesh node and edge, got shape '
+                             f'{values.shape}')
+        local = values[entities]
+        missing = int(np.isnan(local).sum())
+        if missing:
+            raise ValueError(f'{solver.label}: the heat physics has no single temperature at {missing} of the {len(local)} '
+                             'film points (the solid under the film needs a thermal conductivity there, and no contact '
+                             'layer on its surface)')
+        if not (local.min() >= 0.0 and local.max() <= helium_data.T_MAX):
+            raise ValueError(f'{solver.label}: the heat physics gives {local.min():.6g} to {local.max():.6g} K on the film; '
+                             f'superfluid helium exists below {helium_data.T_MAX:g} K. Set T0 and the held temperatures of '
+                             'the heat physics to those of the cold experiment, or lower the heat')
+        self.surface_temperature = values
+        fractions = helium_data.superfluid_fraction(np.array([local.min(), local.max(), self.temperature]))
+        change = float(np.abs(fractions[:2] / fractions[2] - 1.0).max())
+        if change > FRACTION_CHANGE:
+            solver.warn_once('film temperature', f'the film is between {local.min():.4g} and {local.max():.4g} K warm: its '
+                                                 f'superfluid fraction changes by up to {change:.2g} (relative), but the '
+                                                 f'waves use the value at {self.temperature:.4g} K everywhere; only the '
+                                                 'thickness at rest follows the temperature')
+        solver.invalidate()
+
+    def add_terms(self, solver, film) -> None:
+        """The third field on a new linear film: SuperfluidFilmBase.add_linear_term."""
+        exchange = None
+        if self.vapour is not None:
+            exchange = vapour_exchange(self.temperature, *self.vapour,
+                                       chemical_potential=solver.profile.chemical_potential)
+        conductance = sum((value * solver.elements_in(mask) for mask, value in self.conductances), 0.0)
+        self.heat = FilmHeat(film, self.temperature, entropy=self.entropy, specific_heat=self.specific_heat,
+                             conductivity=self.conductivity, conductance=conductance, exchange=exchange)
+    add_terms.runs_last = True                 # J holds the restoring terms and the flow of all other contributors
+
+
+class LossRecord:
+    """Rows of the loss table: per resonance (a mode observer) or per driven frequency (a solver record)."""
+
+    def __init__(self):
+        self.modes, self.driven = [], []       # [(resonance number, frequency, mode_losses)], [(frequency, W, W, powers)]
+
+    def observe(self, solver, eigen_solve) -> None:
+        self.modes = [(resonance.number, resonance.frequency, mode_losses(solver.film_heat.heat, resonance.mode))
+                      for resonance in eigen_solve.resonances]
+
+    def reset(self) -> None:
+        self.modes, self.driven = [], []
+
+    def sample(self, solver, response) -> None:
+        heat, fields = solver.film_heat.heat, (response.eta, response.phi_amplitude, response.extra[TEMPERATURE])
+        self.driven.append((response.omega / (2.0 * math.pi), *heat.energy(*fields), heat.losses(*fields)))

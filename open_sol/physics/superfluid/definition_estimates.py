@@ -1,11 +1,13 @@
 """Memory and run-time estimates of the superfluid film types and the solve methods built on them, counted from
-static_profile (Newton on n film points), linear and modes (pencil of 2 n unknowns)."""
+static_profile (Newton on n film points), linear and modes (pencil of 2 n unknowns, 3 n with a film temperature)."""
 # Uncalibrated. A planar film is booked on every triangle (an upper bound); an outline on _OUTLINE_SIDES x the longer
-# side of the drawing; a line on every window cell.
+# side of the drawing; a line on every window cell; a film in 3D on the expected coated area at the smallest element size.
 import math
 
+import numpy as np
+
 from ...core import time_estimate as te
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes,
                                      solver_item, window_cell_count)
@@ -13,24 +15,44 @@ from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...model.definition_helpers import (eigen_factorization, element_order, frequency_sweep_counts,
                                          linear_solver_cudss, numpy_calls, resolved_back_end)
-from ...model.schema import FREQUENCY_RESPONSE_STUDY
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, TIME_DEPENDENT_STUDY
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_size
-from ...solvers.solve_steps import PencilNotation, frequency_sweep_steps, shift_invert_steps
+from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
 from ...solvers.direct_estimates import time_item_labels
-from .definition_common import AXISYMMETRIC_TYPE_NAME, DAMPING_FEATURE, EIGEN_STUDIES, enabled, study_values
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, EIGEN_STUDIES,
+                                _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
+                                wanted_resonances)
+from .laws import dispersion_omega
+from .definition_vortices import (CLUSTER_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE,
+                                  SPLITTING_FEATURE, VORTEX_FEATURE, flow_sources)
 from .modes import EXTRA_PAIRS
+from .nonlinear import STEPS_PER_PERIOD, WAVE_ELEMENTS
 from .renderer import STATE_FIELD_NAMES
 
 _OUTLINE_SIDES = 4.0
+_FACE_AREA = 0.25 * math.sqrt(3.0)    # of a mesh face, x its edge length squared
+_SURFACE_ENTRIES = {1: 7.0, 2: 11.5}  # stored entries per point of a triangulated surface (linear, quadratic)
 _NEWTON_ITERATIONS_GUESS = 6
 _CURVE_BAND_ENTRIES = 6          # factor entries per unknown and field of a film on a curve (a banded matrix)
 _POINT_VALUES = 24               # float64 per quadrature point: points, weights, dual vectors, metric, coefficients
 _QUADRATURE_POINTS = {1: 6, 2: 6}
 _STREAM_PASSES = 6               # reads and writes of an assembled block in one matrix build
+# matrices of n unknowns by the number of fields: their terms, then K, B and the shifted matrix (rho M, L, A; with a
+# temperature also the capacity, the conductances and 7 rate terms)
+_WAVE_MATRICES = {2: 3 + 2 + 2 + 4, 3: 13 + 8 + 3 + 9}
 STATIC_ITEM, WAVE_ASSEMBLY_ITEM = 'static film thickness (assembly)', 'film wave matrices'
 STATIC_FACTOR_ITEM = 'static film thickness (factorisations)'
 _GEOMETRY, _MATRICES = 'film quadrature data (float64)', 'film matrices (CSR, float64)'
 _VECTORS, _STATIC_FACTOR = 'film vectors and shown wave', 'factor of the static film thickness'
+_LIGHT, LIGHT_ITEM = 'light on the film (samples and coupling)', 'coupling of the film waves to the light'
+_LIGHT_VALUES = 60               # float64 per quadrature point: complex fields, points, weights, sampling rows
+_OPTICAL_DEFORMATION = 'optical_deformation'     # = definition_optomechanics.DEFORMATION_FEATURE
+STEP_ITEM = 'full film per time step (assembly, on a curve also the band solves)'
+_STEP_BLOCKS = 'matrix blocks of a time step'
+_STEP_ITERATIONS, _STEP_FACTORS = 3.0, 0.5          # guesses per time step: Newton corrections, factorisations
+_BAND_ROWS = 22                  # LAPACK band array of both fields of quadratic line elements, float64 per unknown
+_FLOW_FACTOR, FLOW_ITEM = 'factor of the vortex flow', 'flow of the vortices and currents'
+_MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
 
 
 class FilmSize:
@@ -39,7 +61,15 @@ class FilmSize:
 
     def __init__(self, settings_values, mesh, context):
         self.order = element_order(settings_values)
-        self.on_curve = mesh.kind != TRIANGLE_MESH or context.physics_spec.type == AXISYMMETRIC_TYPE_NAME
+        self.fields = film_fields(context.physics_spec)
+        self.on_curve = (mesh.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH)
+                         or context.physics_spec.type == AXISYMMETRIC_TYPE_NAME)
+        if mesh.kind == TETRAHEDRON_MESH:
+            area = coated_area(context.spec, context.physics_spec, context.parameters)
+            self.elements, self.points = surface_counts(mesh, area, self.order)
+            self.entries = int(_SURFACE_ENTRIES[self.order] * self.points)
+            self.local = 6 if self.order == 2 else 3
+            return
         if not self.on_curve:
             self.elements = int(mesh.n_elements)
             self.points = int(mesh.n_nodes) + (int(mesh.n_edges) if self.order == 2 else 0)
@@ -57,6 +87,18 @@ class FilmSize:
         self.entries = self.elements * self.local ** 2
 
 
+    @property
+    def unknowns(self) -> int:
+        """Of the wave system: every field at every point."""
+        return self.fields * self.points
+
+
+def surface_counts(mesh, area, order) -> tuple:
+    """(faces, points) of a film of that area [m^2] on an estimated tetrahedron mesh, at its smallest element size."""
+    faces = max(1, min(int(mesh.n_faces), math.ceil(area / (_FACE_AREA * float(mesh.dx_min) ** 2))))
+    return faces, (2 * faces if order == 2 else faces // 2) + 3
+
+
 def _factor_bytes(size, unknowns, complex_values) -> int:
     if size.on_curve:
         return int(2 * _CURVE_BAND_ENTRIES * unknowns * (COMPLEX128_BYTES if complex_values else FLOAT64_BYTES))
@@ -65,43 +107,111 @@ def _factor_bytes(size, unknowns, complex_values) -> int:
 
 def _pairs(settings_values, context) -> int:
     """Eigenpairs modes._Search asks for first."""
-    wanted = int(study_values(context.spec, context.registry, context.parameters).get('n_resonances') or 1)
+    wanted = wanted_resonances(study_values(context.spec, context.registry, context.parameters))
     return (1 if settings_values['target_frequency'] > 0.0 else 2) * wanted + EXTRA_PAIRS
 
 
 def _damped(context) -> bool:
-    return bool(enabled(context.physics_spec, DAMPING_FEATURE))
+    """The film matrix is no longer real symmetric (a film temperature without any loss: real, but booked alike; the flow
+    of vortices on a plane: complex Hermitian)."""
+    return bool(enabled(context.physics_spec, *DAMPING_FEATURES)) or _flowing(context) and not _ring_flow(context)
+
+
+def _flowing(context) -> bool:
+    """A feature that makes the film's vortices.FilmVortices (also a table of a film without any)."""
+    return bool(enabled(context.physics_spec, *FLOW_FEATURES, *(feature.name for feature in VORTEX_RESULTS)))
+
+
+def _ring_flow(context) -> bool:
+    """The flow is uniform around an axis: closed form, no stream function, a real pencil."""
+    return context.physics_spec.type == AXISYMMETRIC_TYPE_NAME
+
+
+def _flow_solves(context) -> float:
+    """Expected solves of the stream function (planar films)."""
+    count = 1.0
+    if enabled(context.physics_spec, SPLITTING_FEATURE):
+        count += flow_sources(context.physics_spec)
+    if (enabled(context.physics_spec, MOTION_FEATURE)
+            and enabled(context.physics_spec, VORTEX_FEATURE, CLUSTER_FEATURE)):
+        count += _MOTION_SOLVES_GUESS
+    return count
+
+
+def _coupled(context) -> bool:
+    """The film waves are solved against light (a study that solves both, and a coupling feature on this film)."""
+    return context.spec.study.type in OPTOMECHANICAL_STUDIES and bool(enabled(context.physics_spec, COUPLING_FEATURE))
+
+
+def _solves_modes(context) -> bool:
+    """The study finds resonances of this film (beside light only with a coupling: a background film stays at rest)."""
+    study = context.spec.study.type
+    return study in EIGEN_STUDIES and (study not in OPTOMECHANICAL_STUDIES or _coupled(context))
+
+
+def _on_factor(context, size) -> bool:
+    """The 'linear' role prices the wave system (driven solves, steps in time off a curve), not the film at rest."""
+    study = context.spec.study.type
+    return study == FREQUENCY_RESPONSE_STUDY or (study == TIME_DEPENDENT_STUDY and not size.on_curve)
+
+
+def _expected_step(settings_values, mesh, context) -> float:
+    """[s] time_step, or what nonlinear.FilmTimeStepper.automatic_step gives for the expected film on the smallest elements;
+    inf when that film is not known before the run. A pressure_signal may ask for less."""
+    if settings_values['time_step'] is not None:
+        return float(settings_values['time_step'])
+    expected = _expected_film(context, context.physics_spec, settings_values)
+    if expected is None:
+        return math.inf
+    thickness, law = expected
+    helium = helium_state(settings_values)
+    size = (float(np.diff(mesh.x_edges).min()) if mesh.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH)
+            else float(mesh.dx_min))
+    omega = dispersion_omega(2.0 * math.pi / (WAVE_ELEMENTS[element_order(settings_values)] * size), thickness, law,
+                             float(helium.superfluid_fraction(np.array(thickness))), helium.surface_tension, helium.density)
+    return 2.0 * math.pi / (STEPS_PER_PERIOD * float(omega))
 
 
 def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
     """Host: geometry, matrices, factors and basis; device: the element fields only (a cuDSS factor is not booked: the
     host size of the same factor stands for it)."""
     size, study = FilmSize(settings_values, mesh, context), context.spec.study.type
-    waves, damped = study in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,), _damped(context)
+    waves, damped = _solves_modes(context) or study == FREQUENCY_RESPONSE_STUDY, _damped(context)
     grid = int(mesh.n_elements) if mesh.kind == TRIANGLE_MESH else int(mesh.n_cells)
     static_factor = solver_item('linear', _STATIC_FACTOR)
-    # static: Jacobian terms (3 matrices); waves: rho M, L, A, then K, B and the shifted matrix of 2 n unknowns
-    matrices = 3 * size.entries + ((3 + 2 + 2 + 4) * size.entries if waves else 0)
+    # static: Jacobian terms (3 matrices); waves: _WAVE_MATRICES
+    matrices = (3 + (_WAVE_MATRICES[size.fields] if waves else 0)) * size.entries
     host = [(_GEOMETRY, (_POINT_VALUES * _QUADRATURE_POINTS[size.order] + size.local ** 2) * FLOAT64_BYTES
              * size.elements * (2 if waves and size.on_curve else 1)),
             (_MATRICES, matrices * FLOAT64_CSR_ENTRY_BYTES * (2 if damped and waves else 1)),
             (_VECTORS, 12 * COMPLEX128_BYTES * size.points),
             (static_factor, _factor_bytes(size, size.points, False))]
     names = {'static': static_factor}
-    if study in EIGEN_STUDIES:
+    if _flowing(context) and not _ring_flow(context):
+        host.append((solver_item('linear', _FLOW_FACTOR), _factor_bytes(size, size.points, False)))
+    if _solves_modes(context):
         pairs = _pairs(settings_values, context)
-        basis = arnoldi_basis_size(pairs, 2 * size.points)
+        basis = arnoldi_basis_size(pairs, size.unknowns)
         names['factor'] = solver_item('eigen', 'factor of the film pencil')
         names['basis'] = solver_item('eigen', 'basis vectors')
-        host += [(names['factor'], _factor_bytes(size, 2 * size.points, damped)),
-                 (names['basis'], (basis + 2 * pairs) * 2 * size.points
+        host += [(names['factor'], _factor_bytes(size, size.unknowns, damped)),
+                 (names['basis'], (basis + 2 * pairs) * size.unknowns
                   * (COMPLEX128_BYTES if damped else FLOAT64_BYTES))]
+        if _coupled(context):
+            host.append((_LIGHT, _LIGHT_VALUES * _QUADRATURE_POINTS[size.order] * FLOAT64_BYTES * size.elements))
         names.update(pairs=pairs, n_basis=basis)
         method = _eigen_method(settings_values, context, size, names)
     elif study == FREQUENCY_RESPONSE_STUDY:
         names['factor'] = solver_item('linear', 'factor of the driven film')
-        host.append((names['factor'], _factor_bytes(size, 2 * size.points, damped)))
+        host.append((names['factor'], _factor_bytes(size, size.unknowns, damped)))
         method = _response_method(settings_values, context, size, names)
+    elif study == TIME_DEPENDENT_STUDY:
+        names['factor'] = 'band factor of a time step' if size.on_curve else solver_item('linear', 'factor of a time step')
+        host += [(_STEP_BLOCKS, 14 * FLOAT64_BYTES * size.elements * size.local ** 2
+                  + 8 * FLOAT64_CSR_ENTRY_BYTES * size.entries),
+                 (names['factor'], 2 * _BAND_ROWS * FLOAT64_BYTES * size.unknowns if size.on_curve
+                  else _factor_bytes(size, size.unknowns, False))]
+        method = _time_method(settings_values, context, size, names)
     else:
         method = SolveMethod((*_static_steps(size, names, context, last=True),), set_up=_set_up(size), **_teaching())
     return MemoryEstimate.from_items(((f'film element state ({len(STATE_FIELD_NAMES)} x float32)',
@@ -110,10 +220,14 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
 
 
 def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
-    """Newton iterations of the static thickness (one factorisation, two solves each), then one shift-invert search or
-    one factorisation per frequency on 2 n unknowns."""
+    """Newton iterations of the static thickness (one factorisation, two solves each), then one shift-invert search, one
+    factorisation per frequency on 2 n unknowns, or a few solves per time step."""
     size, study = FilmSize(settings_values, mesh, context), context.study.type
     solves, _, _ = context.static_solves()
+    if _coupled(context) and enabled(context.physics_spec, _OPTICAL_DEFORMATION):
+        solves += 1                             # without and with the light
+    if _flowing(context):
+        solves += 1                             # the film without the pressure of the flow
     iterations = solves * _NEWTON_ITERATIONS_GUESS
     blocks = float(size.elements * size.local ** 2 * FLOAT64_BYTES)
     quadrature = float(size.elements * _QUADRATURE_POINTS[size.order] * FLOAT64_BYTES)
@@ -123,33 +237,63 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
     scale = 1.0 if size.on_curve else FEM_FILL_FACTOR
     common = {'dimensions': 2, 'factor_scale': scale, 'solve_scale': scale}
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
-    waves = study in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,)
+    waves = _solves_modes(context) or study == FREQUENCY_RESPONSE_STUDY
     if waves:
         items.append(te.TimeItem(WAVE_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
-                                 (te.HostStream(12 * _STREAM_PASSES * blocks + 60 * quadrature), numpy_calls(300))))
+                                 (te.HostStream((12 if size.fields == 2 else 36) * _STREAM_PASSES * blocks
+                                                + 60 * quadrature), numpy_calls(300))))
+    if _coupled(context):
+        items.append(te.TimeItem(LIGHT_ITEM, 'assembly', 1.0, 'exact',
+                                 (te.HostStream(4.0 * _LIGHT_VALUES * quadrature), numpy_calls(400))))
+    if _flowing(context):
+        planar = not _ring_flow(context)
+        # a solve: both triangles once, and the logarithm of every vortex and its image at every film point
+        logs = 16.0 * quadrature * max(1, flow_sources(context.physics_spec))
+        items.append(te.TimeItem(FLOW_ITEM, 'solve', _flow_solves(context) if planar else 1.0, 'guess',
+                                 (te.HostStream(2.0 * _factor_bytes(size, size.points, False) * planar + logs),
+                                  numpy_calls(150))))
     parts = []
-    if study == FREQUENCY_RESPONSE_STUDY:   # the 'linear' role's items are those of the driven solves (_response_method)
+    if _on_factor(context, size):   # the 'linear' role's items are those of the wave solves
         items.append(te.TimeItem(STATIC_FACTOR_ITEM, 'iteration', iterations, 'guess',
                                  (te.HostStream(4.0 * _factor_bytes(size, size.points, False)), numpy_calls(60))))
+    if study == FREQUENCY_RESPONSE_STUDY:
         sweep = frequency_sweep_counts(context)
         damped = _damped(context)
         parts.append(context.solver_work(
-            'linear', unknowns=2.0 * size.points, nnz=4.0 * size.entries, value_bytes=16 if damped else 8,
+            'linear', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
+            value_bytes=16 if damped else 8,
             solves=sweep['solves'], solves_kind=sweep['solves_kind'], rhs=1.0 if damped else 2.0,
             factorizations=sweep['factorizations'], factorizations_kind=sweep['factorizations_kind'],
             plan_reused=True, **common, **host))
+    elif study == TIME_DEPENDENT_STUDY and not size.on_curve:
+        parts.append(context.solver_work(
+            'linear', unknowns=float(size.unknowns), nnz=float(4 * size.entries), value_bytes=8, solves=_STEP_ITERATIONS,
+            solves_kind='guess', factorizations=_STEP_FACTORS, factorizations_kind='guess', per_step=True,
+            factorizations_per_step=True, plan_reused=True, **common, **host))
     else:
         parts.append(context.solver_work(
             'linear', unknowns=float(size.points), nnz=float(size.entries), value_bytes=8, solves=2.0 * iterations,
             solves_kind='guess', factorizations=iterations, factorizations_kind='guess', plan_reused=True, **common,
             **host))
-    if study in EIGEN_STUDIES:
+    if _solves_modes(context):
         cudss = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
+        # the splitting table: the waves at rest, on an outline also those of the reversed flow
+        searches = 1.0 + (0 if not enabled(context.physics_spec, SPLITTING_FEATURE) else 2 if _ring_flow(context) else 1)
         parts.append(context.solver_work(
-            'eigen', unknowns=2.0 * size.points, nnz=4.0 * size.entries, value_bytes=16 if _damped(context) else 8,
-            eigenpairs=_pairs(settings_values, context), solves=1.0, factorizations=1.0, **common,
+            'eigen', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
+            value_bytes=16 if _damped(context) else 8,
+            eigenpairs=_pairs(settings_values, context), solves=searches, factorizations=searches, **common,
             **({} if cudss else {'backend': 'cpu'})))
-    return te.combine((te.TimeEstimate(tuple(items)), *parts))
+    limit, missing = math.inf, ()
+    if study == TIME_DEPENDENT_STUDY:
+        band = 4.0 * _BAND_ROWS * FLOAT64_BYTES * size.unknowns if size.on_curve else 0.0          # factor and solves
+        items.append(te.TimeItem(STEP_ITEM, 'iteration', _STEP_ITERATIONS, 'guess',
+                                 (te.HostStream(6.0 * blocks + 90.0 * quadrature + band), numpy_calls(110)), per_step=True,
+                                 counter=('solvers', context.name, 'counters', 'step_iterations')))
+        limit = _expected_step(settings_values, mesh, context)
+        if not math.isfinite(limit):
+            missing = ('automatic time step (the thickness of the film is not known before the run)',)
+    return te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=limit), *parts))
 
 
 # ---- solve methods (core.solve_method: TeX subset) ----
@@ -179,7 +323,7 @@ def _set_up(size) -> str:
 
 def _static_steps(size, names, context, last=False) -> tuple:
     """Newton step of the static thickness; last: a stationary study (priced by the 'linear' role)."""
-    response = context.spec.study.type == FREQUENCY_RESPONSE_STUDY
+    response = _on_factor(context, size)
     labels = time_item_labels(resolved_back_end(context.solvers) or 'scipy_splu')
     step = MethodStep(
         'static', 'Find the film at rest (damped Newton iteration)',
@@ -197,16 +341,40 @@ def _static_steps(size, names, context, last=False) -> tuple:
                  (r'\mu_{0}, V, \sigma, \rho, \alpha', 'as in the set-up')))
     if not last:
         return (step,)
-    return (step, MethodStep('fields', 'Write the thickness to the mesh',
+    return (step, *_flow_steps(context), MethodStep('fields', 'Write the thickness to the mesh',
                              'The thickness becomes the shown field; the film table lists volume, sound speed and '
                              'lengths.', creates=(_MATRICES, _VECTORS)))
+
+
+def _flow_steps(context) -> tuple:
+    """The steady flow of vortices and persistent currents (vortices, vortex_flow)."""
+    if not _flowing(context):
+        return ()
+    if _ring_flow(context):
+        return (MethodStep(
+            'flow', 'Add the steady flow around the axis',
+            'The circulation of the currents and vortices inside each radius gives the speed there. Its pressure thins the '
+            'film, and it carries the waves along.', work=(FLOW_ITEM,),
+            equation=r'v_{0} = \frac{\kappa n(r)}{2 \pi r}',
+            symbols=((r'\kappa', 'circulation quantum h / m_4'), ('n(r)', 'circulation quanta inside the radius r'))),)
+    return (MethodStep(
+        'flow', 'Find the steady flow of the vortices (stream function)',
+        'On the film at rest, solved once without the flow, one sparse system gives the flow that goes along every film edge '
+        'and has the wanted circulation around holes. The whirl next to each vortex is added in closed form. The pressure '
+        'of the flow then thins the film, and the flow carries the waves along.',
+        terms=('galerkin_elements',), creates=(solver_item('linear', _FLOW_FACTOR),), work=(FLOW_ITEM,),
+        equation=(r'\nabla \cdot \left( \frac{1}{\rho_{s} h} \nabla \psi \right) = \kappa \sum_{i} n_{i} \delta_{i}, \quad '
+                  r'\rho_{s} h \mathbf{v}_{0} = \hat{\mathbf{z}} \times \nabla \psi'),
+        symbols=((r'\psi', 'stream function: the flow follows its contour lines'),
+                 (r'\kappa', 'circulation quantum h / m_4'), ('n_{i}', 'quantum number of vortex i'),
+                 (r'\rho_{s}, h', 'as in the set-up'))),)
 
 
 def _assemble_step(size) -> MethodStep:
     return MethodStep(
         'assemble', 'Turn the wave equations into matrices (finite elements)',
         f"{'Quadratic' if size.order == 2 else 'Linear'} elements link the thickness change and the velocity potential of "
-        f'each point to its neighbours: {2 * size.points:,} unknowns about the film at rest.',
+        f'each point to its neighbours: {size.unknowns:,} unknowns about the film at rest.',
         terms=('galerkin_elements',), creates=(_MATRICES,), work=(WAVE_ASSEMBLY_ITEM,),
         equation=(r'L_{ij} &= \int \rho_{s} h \nabla \varphi_{i} \cdot \nabla \varphi_{j} \, dA \\ A_{ij} &= \int \rho f '
                   r'\varphi_{i} \varphi_{j} + \sigma \nabla \varphi_{i} \cdot \nabla \varphi_{j} \, dA \\ M_{ij} &= \int '
@@ -218,9 +386,27 @@ def _assemble_step(size) -> MethodStep:
         diagram='fem_p2' if size.order == 2 else 'fem_p1')
 
 
+def _temperature_steps(size) -> tuple:
+    """The third field of a film_temperature feature (thermal)."""
+    if size.fields == 2:
+        return ()
+    return (MethodStep(
+        'temperature', 'Add the temperature of the film',
+        'Superfluid that leaves a place takes no heat along, so the rest gets warmer; warm helium evaporates, heats '
+        'the solid and pulls superfluid back. This makes the matrix complex and unsymmetric.',
+        equation=(r'\rho h c \frac{\partial \theta}{\partial t} &= T_{0} s \nabla \cdot \left( \rho_{s} h \nabla \phi '
+                  r'\right) - L J - G \theta + q \\ J &= K \left( f \eta + \frac{L}{T_{0}} \theta \right)'),
+        symbols=((r'\theta', 'temperature change of the film'), ('T_{0}', 'temperature of the film at rest'),
+                 ('c, s', 'specific heat and entropy per mass of the liquid'),
+                 ('J', 'mass that evaporates per area and time'), ('L', 'latent heat'),
+                 ('K', 'speed of evaporation, from the kinetic theory of the gas'),
+                 ('G', 'thermal conductance to the solid and the gas'), ('q', 'heat brought in by a heat drive'),
+                 (r'\rho, \rho_{s}, h, f, \eta, \phi', 'as in the set-up'))),)
+
+
 def _eigen_method(settings_values, context, size, names) -> SolveMethod:
     target = float(settings_values['target_frequency'])
-    wanted = int(study_values(context.spec, context.registry, context.parameters).get('n_resonances') or 1)
+    wanted = wanted_resonances(study_values(context.spec, context.registry, context.parameters))
     asked = f'the {wanted} nearest {target:.6g} Hz' if target > 0.0 else f'the {wanted} lowest'
     eigen, damped = (context.solvers or {}).get('eigen'), _damped(context)
     search = MethodStep(
@@ -235,7 +421,7 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
                  (r'\hat{\phi}, \hat{\eta}', 'potential and thickness change of the wave, a quarter period apart'),
                  (r'\omega', 'angular frequency, 2 pi f')))
     factorise, iterate = shift_invert_steps(
-        'eigen', eigen_factorization(context.solvers), unknowns=2 * size.points, symmetric=not damped,
+        'eigen', eigen_factorization(context.solvers), unknowns=size.unknowns, symmetric=not damped,
         wanted='the waves near the target', n_wanted=names['pairs'], n_basis=names['n_basis'], lanczos=False,
         tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0, factor=(names['factor'],),
         basis=(names['basis'],), until='check', notation=_NOTATION)
@@ -244,7 +430,14 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
         'Modes at the same frequency are separated in a small problem; the search goes on until nothing nearer the target '
         'is missing. Kinetic and surface energy of each mode must agree: they give its effective mass.',
         role='eigen', terms=('rayleigh_quotient',), creates=(_VECTORS,))
-    return SolveMethod((*_static_steps(size, names, context), _assemble_step(size), search, factorise, iterate, check),
+    light = () if not _coupled(context) else (MethodStep(
+        'light', 'Weigh each wave with the light on the surface',
+        'The solved light is read just outside the coated surface; its strength there times the thickness change of a wave, '
+        'added up over the film, is the change of the light frequency. A deformation by light enters the film at rest first.',
+        creates=(_LIGHT,), work=(LIGHT_ITEM,)),)
+    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), _assemble_step(size),
+                        *_temperature_steps(size), search,
+                        factorise, iterate, check, *light),
                        set_up=_set_up(size), **_teaching())
 
 
@@ -257,5 +450,31 @@ def _response_method(settings_values, context, size, names) -> SolveMethod:
     fields = MethodStep('fields', 'Write the wave to the mesh',
                         'The thickness change of a shown frequency is the result you plot; probes record every frequency.',
                         creates=(_VECTORS,))
-    return SolveMethod((*_static_steps(size, names, context), _assemble_step(size), *steps, fields),
+    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), _assemble_step(size),
+                        *_temperature_steps(size), *steps,
+                        fields),
+                       set_up=_set_up(size), **_teaching())
+
+
+def _time_method(settings_values, context, size, names) -> SolveMethod:
+    """nonlinear.FilmTimeStepper: the factor of a curve is its own band solve, else the 'linear' role's."""
+    solution = 'One solve corrects the thickness and the potential of every point.'
+    advance = MethodStep(
+        'advance', 'Set up a time step of the full film (Newton iteration)',
+        'Thickness and potential at the end of a step follow from the flow and the pressure halfway, for waves of any '
+        'height. The means are chosen so that energy and volume are kept, whatever the step length.'
+        + (' On a line the matrix has a few diagonals only and is solved at once.' if size.on_curve else ''),
+        terms=('newton', 'galerkin_elements'), creates=(_MATRICES, _VECTORS, _STEP_BLOCKS)
+        + ((names['factor'],) if size.on_curve else ()), work=(STEP_ITEM,),
+        equation=(r'\rho \frac{h^{1} - h^{0}}{\Delta t} &= -\nabla \cdot \left( \rho_{s} \bar{h} \nabla \bar{\phi} \right) \\ '
+                  r'\rho \frac{\phi^{1} - \phi^{0}}{\Delta t} &= -\frac{\Delta e}{\Delta h} - \rho \Gamma \bar{\phi}'),
+        symbols=(('h^{0}, h^{1}', 'thickness before and after the step'),
+                 (r'\phi^{0}, \phi^{1}', 'potential before and after the step'),
+                 (r'\bar{h}, \bar{\phi}', 'their means'), (r'\Delta t', 'time step'),
+                 (r'\Delta e, \Delta h', 'change of the energy per area over the step, change of the thickness'),
+                 (r'\Gamma', 'rate of the linear damping'), (r'\rho, \rho_{s}', 'as in the set-up')))
+    solves = () if size.on_curve else direct_solve_steps(
+        'linear', resolved_back_end(context.solvers) or 'scipy_splu', symmetric=False, solution=solution,
+        factor=(names['factor'],), factorised='when the waves have changed enough')
+    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), advance, *solves),
                        set_up=_set_up(size), **_teaching())

@@ -224,6 +224,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   -> 'electrode_current' ((n_edges,), `electrode_profile` per electrode reaction, NaN elsewhere so that a flux feature
   beside the electrodes raises). The last two: one triangle mesh, initial transfers in time_dependent runs, one-way.
   Self-test `selftests_species.py`; examples `multiphysics/species_*`.
+- Superfluid films (`definitions_superfluid.py`): heat -> the superfluid film types 'temperature' ((n_points + n_edges,),
+  host float64: `nodal_field()` spread over nodes and edges, NaN where nothing conducts or an interface splits the node),
+  because a film lies on edges or faces, where an element mean is not its trace. One element mesh, steady, one-way.
+  `one_mesh_issues` does not fit: the axisymmetric film type has no `geometry` setting. Self-test
+  `selftests_superfluid.py`.
 - Electrostriction (`definitions_electrostriction.py`; law and stress convention in
   `physics/potential/electrostriction.py`): a material writer of the solid's initial_stress_* like magnetostriction,
   with array transfer values (relaxable). Every writer of initial_stress_* keeps the base values it read first, so two

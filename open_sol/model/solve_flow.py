@@ -1977,9 +1977,9 @@ def _study_steps(spec, study_type, counts, run_time, registry):
                  'objective port); one snapshot per accepted iteration.', [], _ALL_JOBS)]
     if name == OPTOMECHANICS_STUDY:
         return background + [('Optical and mechanical solves', '',
-                              'The static state of the solids, the optical modes or resonances of the physics the '
-                              'coupling features name, then the mechanical resonances with the optomechanical '
-                              'coupling strength g0 of each pair (one snapshot per mechanical mode).', [],
+                              'The static state of the solids and superfluid films, the optical modes or resonances '
+                              'of the physics the coupling features name, then the mechanical resonances with the '
+                              'optomechanical coupling strength g0 of each pair (one snapshot per mechanical mode).', [],
                               _SOLVED_JOBS)]
     if name == QUANTUM_NOISE_STUDY:
         points = values.get('analysis_frequencies')
@@ -2056,8 +2056,8 @@ def _feedback_couplings(spec, registry, study_name) -> list:
 
 def _optomechanical_solved(spec) -> set:
     """Physics an optomechanics / quantum_noise study solves (spec-side twin of study_optomechanics.
-    optomechanical_roles): solids with an enabled optomechanical_coupling (listed as solved), the optical physics
-    those name, and the optical physics of the quantum features (definition_quantum.quantum_optical_physics)."""
+    optomechanical_roles): solids and films with an enabled optomechanical_coupling (listed as solved), the optical
+    physics those name, and the optical physics of the quantum features (definition_quantum.quantum_optical_physics)."""
     from .definition_quantum import quantum_optical_physics
     solved = set(quantum_optical_physics(spec))
     for physics_spec in spec.physics:

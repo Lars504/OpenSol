@@ -1,0 +1,420 @@
+"""Runtimes that connect a superfluid film with a solved optical resonance: the coupling table of the optomechanics and
+quantum studies, the static deformation of the film by stored light, and the mode weights of a bath temperature."""
+# The numbers per facet come from optics.py (its header derives pull, coupling and potential); here they meet the waves.
+#
+# Shapes. A mode has max |eta| = 1 m at a film point. The pull is linear in eta, so a complex shape (damping, a flow under
+# the wave) gives a complex amplitude: real and imaginary part are pulled separately and the table shows its magnitude with
+# the sign of the real part. g0 = pull x x_zpf does not depend on the reference point.
+#
+# Two couplings, never mixed in one column:
+#   forward              film order 0 (3D: any shape) shifts the light:  H = hbar g0 a+ a (b + b+), columns g_om .. g0_closed
+#   counter_propagating  film order 2 |M| scatters the resonance of order M into its partner of order -M:  H = hbar g a_+^+
+#                        a_- (b + b'^+) + h.c., column counter_propagating_rate; the dispersive columns are NaN, so that no
+#                        reader (cooling, readout) takes g for a frequency shift
+# The film's order is a setting of the film: its mesh, held axis and matrices exist before the optics are solved, and the
+# optical order alone says which one is needed. axial_wavenumber (the studies call it between both solves) compares them.
+#
+# Mirror planes: solver.mirror_factor = whole film / drawn part multiplies the mass; the pull per amplitude is that of the
+# drawn part alone (optics header).
+#
+# Static deformation. The light does not know about the film in its solve, so the light comes first and the film at rest
+# is then solved with mu_opt as a static potential, once: the change of the field by the deformed film is of the order
+# (eps_h - 1) x thickness / decay length and left out. The studies hand over the solved optics between the two solves
+# (solver_hooks.OpticalLoadSolver).
+import math
+from types import SimpleNamespace
+
+import numpy as np
+
+from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
+from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table
+from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
+                     forward_pull, optical_chemical_potential, sampled_thickness_error, stored_photon_energy,
+                     surface_optical_samples)
+
+FORWARD, COUNTER_PROPAGATING = 'forward', 'counter_propagating'
+SCATTERING = (FORWARD, COUNTER_PROPAGATING)
+RATE_COLUMN = 'counter_propagating_rate'
+FILM_COLUMNS = ((RATE_COLUMN, 'Hz'), ('single_photon_shift', 'Hz'), ('rate_over_linewidth', '1'),
+                ('mechanical_quality', '1'), ('single_photon_cooperativity', '1'), ('thickness_error', '1'))
+DEFORMATION_COLUMNS = (('photon_number', '1'), ('stored_energy', 'J'), ('largest_pressure', 'Pa'),
+                       ('largest_potential', 'm^2/s^2'), ('largest_thickening', 'm'), ('largest_thinning', 'm'),
+                       ('optical_shift', 'Hz'), ('thickness_error', '1'))
+WEIGHTINGS = ('dissipation', 'strain', 'kinetic')   # = model.definition_quantum.BATH_WEIGHTINGS
+_INSET = 1e-3                                       # x the element size: temperature points lie this far in the solid
+_TWO_PI = 2.0 * math.pi
+
+
+# ---- samples of the light on the film ----
+def solved_resonance(optical, number, asker):
+    """Resonance `number` (1-based) of the last eigen solve of an optical physics; ValueError without it."""
+    solve = getattr(optical, 'eigen_solve', None)
+    name = getattr(optical, 'name', '')
+    if solve is None:
+        raise ValueError(f"{asker}: the optical physics '{name}' has no solved resonance yet")
+    if not 1 <= number <= len(solve.resonances):
+        raise ValueError(f"{asker}: optical resonance {number} of '{name}' was not found ({len(solve.resonances)} are "
+                         'there): raise n_optical_resonances or choose another optical_mode')
+    return solve.resonances[number - 1]
+
+
+def film_samples(solver, optical, number, eps_helium, eps_ambient=None, optical_normalisation='automatic', degree=None):
+    """optics.SurfaceOpticalSamples of an optical resonance on every element of the film, in their order; ValueError when
+    film and light do not share the mesh."""
+    space = solver.static_space
+    solid = np.zeros(solver.n_grid_elements, dtype=bool)
+    solid[space.parent_elements] = True
+    mesh = getattr(getattr(optical, 'domain', None), 'mesh', None)
+    if mesh is not solver.mesh:
+        raise ValueError(f"{solver.label}: the optical physics '{getattr(optical, 'name', '')}' runs on another mesh; the "
+                         'film and its light need the same one')
+    return surface_optical_samples(optical, number, space.element_entities, solid, eps_helium, eps_ambient=eps_ambient,
+                                   mirror_factor=solver.mirror_factor, optical_normalisation=optical_normalisation,
+                                   degree=degree)
+
+
+def _on_samples(solver, samples, fields) -> np.ndarray:
+    """(n, k, q) values of film fields (n_dofs, n) at the samples."""
+    matrix = solver.static_space.sampling_matrix(samples.facets, samples.reference)
+    return (matrix @ fields).T.reshape((fields.shape[1],) + samples.weights.shape)
+
+
+def solid_index(solver, optical) -> float:
+    """Largest refractive index of the coated solid in a 3D optical model: the shortest decay length its light can have
+    in front of the surface."""
+    fem = optical.fem
+    permittivity = np.asarray(fem.element_materials(fem.omega)[0], dtype=np.complex128)
+    largest = float(permittivity[np.unique(solver.static_space.parent_elements)].real.max())
+    if not largest > 0.0:
+        raise ValueError(f'{solver.label}: the coated solid has no positive permittivity in the optical model, so its '
+                         'index does not bound the decay of the light: type effective_index')
+    return math.sqrt(largest)
+
+
+def thickness_error(solver, optical, samples, effective_index=None) -> float:
+    """optics.sampled_thickness_error at the solved thickness (0..1); effective_index None: |M| / (k0 r) of a ring
+    resonance, the solid's largest index in 3D."""
+    if effective_index is None and samples.azimuthal_order is None:
+        effective_index = solid_index(solver, optical)
+    thickness = _on_samples(solver, samples, solver.profile.thickness[:, None])[0]
+    return sampled_thickness_error(samples, thickness, effective_index)
+
+
+def _thickness_message(solver, samples, error) -> list:
+    if error <= THIN_FILM_ERROR:
+        return []
+    return [('warning', f'the film is up to {solver.profile.maximum:.3g} m thick and the light ({samples.wavelength:.4g} m) '
+                        f'falls off so fast in front of the solid that pull and force are overstated by about {error:.0%}: '
+                        'they are taken at the surface of the solid (thin film)')]
+
+
+def _signed(amplitude) -> float:
+    """Magnitude of a complex amplitude with the sign of its real part (module header)."""
+    return math.copysign(abs(amplitude), complex(amplitude).real)
+
+
+def _ratio(value, reference) -> float:
+    """value / reference; a zero reference gives inf (nan for 0 / 0)."""
+    if reference != 0.0:
+        return value / reference
+    return math.nan if value == 0.0 or math.isnan(value) else math.copysign(math.inf, value)
+
+
+# ---- coupling table ----
+class FilmOptomechanicalCoupling:
+    """Runtime of an optomechanical_coupling feature on a film: its settings and the table of the last evaluate. The
+    studies read name, optical_physics, optical_mode, axial_wavenumber, evaluate, messages, table, quality_factor (Q of
+    waves the film model leaves undamped; None) and quality_from (always None: a film has no thermoelastic feature)."""
+    quality_from = None
+
+    def __init__(self, name, optical_physics, optical_mode, *, eps_helium, eps_ambient=None, scattering=FORWARD,
+                 film_wave='travelling', reference_point=None, effective_index=None, quality_factor=None,
+                 optical_normalisation='automatic', film_order=0):
+        if scattering not in SCATTERING:
+            raise ValueError(f"scattering must be one of {', '.join(SCATTERING)}, got {scattering!r}")
+        if film_wave not in FILM_WAVES:
+            raise ValueError(f"film_wave must be one of {', '.join(FILM_WAVES)}, got {film_wave!r}")
+        if optical_normalisation not in OPTICAL_NORMALISATIONS:
+            raise ValueError(f"optical_normalisation must be one of {', '.join(OPTICAL_NORMALISATIONS)}, got "
+                             f'{optical_normalisation!r}')
+        self.name, self.optical_physics, self.optical_mode = name, optical_physics, int(optical_mode)
+        self.eps_helium, self.eps_ambient = eps_helium, eps_ambient
+        self.scattering, self.film_wave, self.film_order = scattering, film_wave, int(film_order)
+        self.reference_point = None if reference_point is None else np.asarray(reference_point, dtype=np.float64)
+        self.effective_index, self.quality_factor = effective_index, quality_factor
+        self.optical_normalisation = optical_normalisation
+        self.table = None
+        self.messages = []                     # (log level, text) of the last evaluate
+
+    @property
+    def label(self) -> str:
+        return f"optomechanical_coupling '{self.name}'"
+
+    def axial_wavenumber(self, optical):
+        """None: a film has no wavenumber to set. The studies call it once the light is solved and before the film is, so
+        an optical resonance that is missing or whose order does not fit the film stops the run here."""
+        resonance = solved_resonance(optical, self.optical_mode, self.label)
+        if self.scattering == COUNTER_PROPAGATING:
+            order = getattr(resonance, 'azimuthal_order', None)
+            if order is None:
+                raise ValueError(f"{self.label}: counter-propagating light needs a resonance that travels around the axis "
+                                 f"(em_fdfd_bor); '{self.optical_physics}' has standing ones")
+            if order == 0:
+                raise ValueError(f"{self.label}: optical resonance {self.optical_mode} of '{self.optical_physics}' has "
+                                 'azimuthal order 0 and no partner that travels the other way')
+            needed = 2 * abs(int(order))
+            if self.film_order != needed:
+                raise ValueError(f"{self.label}: optical resonance {self.optical_mode} of '{self.optical_physics}' has "
+                                 f'azimuthal order {order}; only film waves of order {needed} scatter it into its partner. '
+                                 f'Set the azimuthal_order of the film (now {self.film_order}) to {needed}')
+        return None
+
+    def _references(self, solver, shapes) -> tuple:
+        """(complex shapes (n,) at the reference point (1: the largest value), text)."""
+        if self.reference_point is None:
+            return np.ones(shapes.shape[1], dtype=np.complex128), 'largest thickness change'
+        points = solver.static_space.dof_points
+        distance = np.linalg.norm(points - self.reference_point, axis=1)
+        nearest = int(np.argmin(distance))
+        size = float(solver.element_sizes.max())
+        if distance[nearest] > size:
+            raise ValueError(f'{self.label}: the reference point {tuple(self.reference_point.tolist())} m does not lie on '
+                             f'the film: its nearest point is {distance[nearest]:.3g} m away')
+        return (np.asarray(shapes[nearest], dtype=np.complex128),
+                'thickness change at the film point (' + ', '.join(f'{value:.6g}' for value in points[nearest]) + ') m')
+
+    def evaluate(self, optical, solver) -> dict:
+        """Coupling table of every resonance of the film's last eigen solve against the optical resonance."""
+        self.table, self.messages = None, []
+        solve = solver.eigen_solve
+        if solve is None:
+            raise ValueError(f'{self.label}: the film has no solved resonances')
+        self.axial_wavenumber(optical)
+        samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient,
+                               self.optical_normalisation)
+        error = thickness_error(solver, optical, samples, self.effective_index)
+        modes = solve.modes
+        shapes = (np.stack([mode.eta for mode in modes], axis=1) if modes
+                  else np.zeros((solver.static_space.n_dofs, 0)))
+        references, reference_text = self._references(solver, shapes)
+        at_samples = _on_samples(solver, samples, shapes)
+        closed = self._amplitudes(samples, at_samples, True)
+        opened = self._amplitudes(samples, at_samples, False) if samples.is_open else None
+        rows = [self._row(resonance, reference, closed[index], None if opened is None else opened[index], samples, solver,
+                          error)
+                for index, (resonance, reference) in enumerate(zip(solve.resonances, references))]
+        uniform = forward_pull(samples, np.ones(samples.weights.shape))
+        forward = self.scattering == FORWARD
+        table = {
+            'kind': 'table', 'columns': [*OPTOMECHANICS_TABLE_COLUMNS, *(name for name, _ in FILM_COLUMNS)],
+            'units': [*OPTOMECHANICS_TABLE_UNITS, *(unit for _, unit in FILM_COLUMNS)], 'rows': rows,
+            'optical_physics': self.optical_physics, 'optical_mode': self.optical_mode,
+            'optical_frequency': samples.omega / _TWO_PI, 'optical_wavelength': samples.wavelength, 'n_eff': None,
+            'n_group': None, 'length': None, 'mirror_factor': solver.mirror_factor, 'scattering': self.scattering,
+            'axial_wavenumber': None, 'normalisation': 'max' if self.reference_point is None else 'point',
+            'reference': reference_text, 'reference_node': None, 'optical_azimuthal_order': samples.azimuthal_order,
+            'mechanical_azimuthal_order': None if samples.azimuthal_order is None else solver.azimuthal_order,
+            'film_wave': 'rings' if solver.azimuthal_order == 0 else ('travelling' if forward else self.film_wave),
+            'helium_permittivity': samples.eps_helium, 'ambient_permittivity': samples.eps_ambient,
+            'film_thickness': float(solver.profile.volume.sum() / solver.static_space.area), 'thickness_error': error,
+            'uniform_g_om': complex(uniform).real, 'rate_column': 'g0' if forward else RATE_COLUMN,
+            'dispersive': forward}
+        finish_table(table, self, SimpleNamespace(open=True if samples.is_open else None, q_factor=samples.q_factor,
+                                                  open_reason=samples.open_reason))
+        self.messages = [*self.messages, *self._notes(solver, samples, error, references)]
+        table['notes'] = [text for _, text in self.messages]
+        self.table = table
+        return table
+
+    def _amplitudes(self, samples, shapes, closed) -> np.ndarray:
+        """(n, 2) complex change of the optical frequency and of the linewidth [rad/s/m] per unit shape (counter
+        propagating: coupling G and the like part of its imaginary response)."""
+        def overlap(values):
+            if self.scattering == COUNTER_PROPAGATING:
+                return np.asarray(counter_propagating_coupling(samples, values, self.film_order, closed=closed))
+            order = 0 if samples.azimuthal_order is None else self.film_order
+            return np.asarray(forward_pull(samples, values, order, closed=closed))
+        in_phase = overlap(shapes.real)
+        quarter = overlap(shapes.imag) if np.iscomplexobj(shapes) else np.zeros_like(in_phase)
+        return np.stack([np.real(in_phase) + 1j * np.real(quarter),
+                         2.0 * (np.imag(in_phase) + 1j * np.imag(quarter))], axis=1)
+
+    def _row(self, resonance, reference, closed, opened, samples, solver, error) -> list:
+        """One table row; amplitudes are per 1 m of the largest thickness change, the g_om columns per 1 m at the
+        reference point."""
+        mode, omega = resonance.mode, float(resonance.omega)
+        share = 0.5 if self.scattering == COUNTER_PROPAGATING and self.film_wave == 'standing' else 1.0
+        whole = solver.mirror_factor * share
+        zero_point = mode.zero_point_thickness(1.0) / math.sqrt(whole)
+        frequency, linewidth = closed if opened is None else opened
+        if self.scattering == FORWARD:
+            pull, closed_pull = _signed(frequency), _signed(closed[0])
+            if opened is not None:
+                broadening = _signed(linewidth)
+            else:
+                broadening = 0.0 if math.isinf(samples.q_factor) else math.nan
+            size = abs(complex(reference))
+            sign = -1.0 if complex(reference).real < 0.0 else 1.0
+            g_om, dkappa = sign * _ratio(pull, size), sign * _ratio(broadening, size)
+            g0, g_kappa, g0_closed = (value * zero_point / _TWO_PI for value in (pull, broadening, closed_pull))
+            rate, counter = abs(g0), math.nan
+            shift = _ratio(g0 ** 2, omega / _TWO_PI)
+        else:
+            g_om = dkappa = g0 = g_kappa = g0_closed = shift = math.nan
+            counter = rate = float(counter_propagating_vacuum_rate(abs(frequency), mode.effective_mass(1.0) * whole, omega,
+                                                                   self.film_wave)) / _TWO_PI
+        quality = self._quality(resonance)
+        kappa, gamma = samples.kappa / _TWO_PI, omega / _TWO_PI / quality
+        cooperativity = _ratio(4.0 * rate ** 2, kappa * gamma)
+        return [resonance.number, resonance.frequency, mode.effective_mass(reference) * whole,
+                zero_point * abs(complex(reference)), g_om, math.nan, g_om, math.nan, g0, math.nan, g0, math.nan, dkappa,
+                g_kappa, g0_closed, counter, shift, _ratio(rate, kappa), quality, cooperativity, error]
+
+    def _quality(self, resonance) -> float:
+        """Q of the wave: from the damping in the film model, else the typed one, else inf; nan for a growing wave."""
+        quality = float(resonance.q_factor)
+        if quality < 0.0:
+            return math.nan
+        if math.isinf(quality) and self.quality_factor is not None:
+            return float(self.quality_factor)
+        return quality
+
+    def _notes(self, solver, samples, error, references) -> list:
+        notes = _thickness_message(solver, samples, error)
+        if self.scattering == FORWARD and samples.azimuthal_order is not None and solver.azimuthal_order:
+            notes.append(('warning', f'film waves of azimuthal order {solver.azimuthal_order} change the light path as much '
+                                     'as they shorten it: they do not shift a resonance that travels around the axis (g0 is '
+                                     'exactly 0). Use order 0, or counter-propagating light with twice the optical order'))
+        if self.scattering == COUNTER_PROPAGATING:
+            notes.append(('info', f'{RATE_COLUMN} is the rate between the two light waves around the axis by one '
+                                  f'{self.film_wave} film wave, no frequency shift: the g_om and g0 columns are empty'))
+        if solver.mirror_factor != 1.0:
+            notes.append(('info', f'effective masses are of the whole film, {solver.mirror_factor:g} x the drawn part '
+                                  '(mirror planes)'))
+        still = [number for number, reference in enumerate(references, 1) if reference == 0.0]
+        if still:
+            notes.append(('warning', f"the film does not move at the reference point in wave {', '.join(map(str, still))}: "
+                                     'its effective mass and g_om there are infinite (g0 is not affected)'))
+        return notes
+
+
+# ---- static deformation by light ----
+class OpticalDeformation:
+    """Runtime of an optical_deformation feature: the light of one resonance as a static potential of the film. drive:
+    keywords of optics.stored_photon_energy. Registered with add_static_potential(name, self.potential) and in
+    solver.optical_loads; without a solved light the potential is 0."""
+
+    def __init__(self, name, optical_physics, optical_mode, drive, *, eps_helium, eps_ambient=None, effective_index=None):
+        self.name, self.optical_physics, self.optical_mode = name, optical_physics, int(optical_mode)
+        self.drive, self.eps_helium, self.eps_ambient = dict(drive), eps_helium, eps_ambient
+        self.effective_index = effective_index
+        self.reset()
+
+    @property
+    def label(self) -> str:
+        return f"optical_deformation '{self.name}'"
+
+    def reset(self) -> None:
+        self.values = self.samples = self.dark_thickness = self.error = None
+
+    def potential(self, solver, space):
+        """mu_opt [m^2/s^2] at the quadrature points; 0 before the light is known."""
+        return 0.0 if self.values is None else self.values
+
+    def bind(self, optical, solver, dark_thickness) -> list:
+        """Take the light of a solved optical physics; dark_thickness: (n_dofs,) without any light. The caller invalidates
+        the film. -> [(level, text)]."""
+        solved_resonance(optical, self.optical_mode, self.label)
+        space, reference = solver.static_space, solver.static_space.reference_points
+        points = len(reference)
+        # the film's own quadrature points: a Gauss rule of `points` per edge (optics adds 2 on quadratic edges), a face
+        # rule of degree 4 or 6
+        for degree in ((2 * points - 1, 2 * points - 3) if reference.ndim == 1 else (4, 6)):
+            samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient, degree=degree)
+            if samples.reference.shape == reference.shape and np.allclose(samples.reference, reference, atol=1e-12):
+                break
+        else:
+            raise RuntimeError(f'{self.label}: no optical quadrature rule matches the {points} points per film element')
+        self.values = optical_chemical_potential(samples, solver.helium.density, **self.drive)
+        if self.values.shape != (space.n_elements, space.n_points):
+            raise RuntimeError(f'{self.label}: potential of shape {self.values.shape} for {space.n_elements} film elements')
+        self.samples, self.dark_thickness = samples, dark_thickness
+        self.error = thickness_error(solver, optical, samples, self.effective_index)
+        energy = stored_photon_energy(samples, **self.drive)
+        return [('info', f"'{self.name}': the light of '{self.optical_physics}' ({energy:.4g} J) pulls on the film with up to "
+                         f'{solver.helium.density * float(np.abs(self.values).max()):.4g} Pa'),
+                *_thickness_message(solver, samples, self.error)]
+
+    def result(self, solver) -> dict:
+        """Table of one row (DEFORMATION_COLUMNS) and the light it belongs to; ValueError before the light is known."""
+        if self.values is None:
+            raise ValueError(f'not solved yet: {self.label} needs an optomechanics or quantum noise study')
+        from ...core.constants import HBAR
+        samples = self.samples
+        change = solver.profile.thickness - self.dark_thickness
+        energy = stored_photon_energy(samples, **self.drive)
+        at_samples = _on_samples(solver, samples, change[:, None])[0]
+        largest = float(np.abs(self.values).max())
+        row = [energy / (HBAR * samples.omega), energy, solver.helium.density * largest, -largest,
+               max(float(change.max()), 0.0), max(-float(change.min()), 0.0),
+               complex(forward_pull(samples, at_samples, closed=True)).real / _TWO_PI, self.error]
+        return {'kind': 'table', 'columns': [name for name, _ in DEFORMATION_COLUMNS],
+                'units': [unit for _, unit in DEFORMATION_COLUMNS], 'rows': [row],
+                'optical_physics': self.optical_physics, 'optical_mode': self.optical_mode,
+                'optical_wavelength': samples.wavelength, 'helium_permittivity': samples.eps_helium,
+                'ambient_permittivity': samples.eps_ambient}
+
+
+def apply_optical_loads(solver, physics_by_name) -> list:
+    """Solve the film without light, then give every OpticalDeformation of solver.optical_loads its solved light and drop
+    the film solved so far -> [(level, text)]."""
+    if not solver.optical_loads:
+        return []
+    for load in solver.optical_loads:
+        load.reset()
+    solver.invalidate()
+    dark = solver.profile.thickness.copy()
+    messages = []
+    for load in solver.optical_loads:
+        if load.optical_physics not in physics_by_name:
+            raise ValueError(f"{load.label}: the model has no optical physics '{load.optical_physics}'")
+        messages += load.bind(physics_by_name[load.optical_physics], solver, dark)
+    solver.invalidate()
+    change = solver.profile.thickness - dark
+    messages.append(('info', f'the light changes the film at rest by {float(change.min()):+.3g} to '
+                             f'{float(change.max()):+.3g} m'))
+    return messages
+
+
+# ---- where a wave stores and loses its energy ----
+def film_mode_weights(solver, number, weighting) -> tuple:
+    """(points (n, d) [m], weights (n,)) of resonance `number`: the peak energy per quadrature point [J] of a unit wave.
+    strain: 1/2 (rho f |eta|^2 + sigma |grad eta|^2), the energy of the surface; kinetic: 1/2 rho_s d |grad phi|^2;
+    dissipation: the kinetic one, since the friction of the film model acts on the flow (linear damping loses rate x
+    kinetic energy everywhere). Points lie just inside the solid, whose temperature the film takes."""
+    if weighting not in WEIGHTINGS:
+        raise ValueError(f"weighting must be one of {', '.join(WEIGHTINGS)}, got {weighting!r}")
+    mode = solved_mode(solver, number)
+    space, film = solver.space, solver.film
+    if weighting == 'strain':
+        gradient = (np.abs(space.gradients_at_quadrature(mode.eta)) ** 2).sum(axis=-1)
+        density = 0.5 * (film.density * solver.law.restoring(film.thickness)
+                         * np.abs(space.values_at_quadrature(mode.eta)) ** 2 + film.surface_tension * gradient)
+    else:
+        gradient = (np.abs(space.gradients_at_quadrature(mode.phi_amplitude)) ** 2).sum(axis=-1)
+        density = 0.5 * film.superfluid_density * film.thickness * gradient
+    points = np.array(space.points, dtype=np.float64)
+    if space.normals.shape == points.shape and points.shape[-1] > 1:      # a surface in the model, not its plane
+        points -= _INSET * np.asarray(solver.element_sizes)[:, None, None] * space.normals
+    points = points.reshape(-1, points.shape[-1])
+    if points.shape[1] == 1:                                              # a line
+        points = np.column_stack([points[:, 0], np.zeros(len(points))])
+    return points, (space.weights * density).reshape(-1)
+
+
+def solved_mode(solver, number):
+    """modes.FilmMode of resonance `number` (1-based); ValueError before an eigen solve."""
+    solve = solver.eigen_solve
+    if solve is None or not 1 <= int(number) <= len(solve.resonances):
+        raise ValueError(f'{solver.label}: no resonance {number} (solve the film modes first)')
+    return solve.resonances[int(number) - 1].mode

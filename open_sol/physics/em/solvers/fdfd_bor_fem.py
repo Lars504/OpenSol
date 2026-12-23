@@ -1,13 +1,19 @@
 """Body-of-revolution resonances on a TriangleDomain (em_fdfd_bor on a 'triangles' mesh, eigenfrequency study only):
 FEMBORPhysics solves physics/em/fem_bor per azimuthal order on the host and exposes the selected resonance per element
 (state) and as nodal fem_field coefficients (renderer, Session)."""
+import copy
 import time
 
+import numpy as np
+
+from ....core.constants import EPS0
+from ....core.metric import ring_angle
 from ..body_of_revolution import BORMaterials, axis_class, distinct_orders, merge_order_solves
 from ..fem_bor import (FEM_BOR_SIZE_REMEDY, FEMBORAssembly, element_means, fem_bor_layout, nodal_fields,
-                       resonance_coefficients, solve_fem_bor_resonances)
+                       resonance_coefficients, solve_fem_bor_resonances, window_electric_energy)
 from ..harmonic import shown_phasor_fields
 from ..renderer_bor import BORRenderer
+from ..resonance_budget import element_budget
 from .fdfd_bor import BOR_MATERIAL_SCHEMA_KEY, BOR_PERMITTIVITY_ARRAYS, BOR_PERMITTIVITY_SLOTS, BOR_POLARIZATION
 from .fem_em_base import TriangleEMPhysics
 
@@ -43,6 +49,8 @@ class FEMBORPhysics(TriangleEMPhysics):
         self._assembly = None         # fem_bor.FEMBORAssembly of the last eigen solve
         self._coefficients = None     # stacked [e; w] of the selected resonance
         self._selected_order = None
+        self.loss_budget_request = None   # request_loss_budget (loss_budget, cavity_drive, quantum_readout)
+        self._loss_budgets = {}       # {resonance number: resonance_budget.element_budget dict} of the last eigen solve
 
     @property
     def assembly(self):
@@ -65,6 +73,7 @@ class FEMBORPhysics(TriangleEMPhysics):
         azimuthal_orders, all from one assembly (fem_bor) -> one EigenSolve (order by order), kept as eigen_solve."""
         start = time.perf_counter()
         self.eigen_solve = None
+        self._loss_budgets = {}
         omega = self.omega
         materials = self._bor_materials(omega)
         layout = self._current_layout(materials.pec)
@@ -83,6 +92,40 @@ class FEMBORPhysics(TriangleEMPhysics):
         self.n_solves += 1
         self.last_solve_seconds = time.perf_counter() - start
         return self.eigen_solve
+
+    def request_loss_budget(self, **unused):
+        """Allow loss_budget(number) after the eigen solves; ValueError for ports or region labels (none here)."""
+        if any(value for value in unused.values()):
+            raise ValueError(f"em_fdfd_bor loss budget: {', '.join(sorted(unused))} not supported (no ports or "
+                             'regions on em_fdfd_bor: the out-flow is all radiation)')
+        self.loss_budget_request = {'ports': {}}
+
+    def loss_budget(self, number):
+        """solver_hooks.LossBudgetSolver: the resonance_budget dict (+ azimuthal_order) of resonance `number` (1-based,
+        merged order) of the last eigen solve, from its field when first asked (a copy); ValueError before an eigen solve,
+        without a requested budget, for a number not found or a lossy permeability."""
+        if self.eigen_solve is None:
+            raise ValueError("not solved yet: em_fdfd_bor loss budget needs an eigen solve (eigenfrequency or "
+                             'quantum_noise study)')
+        if self.loss_budget_request is None:
+            raise ValueError('em_fdfd_bor: no loss budget was requested before the eigen solve (add a loss_budget '
+                             'feature)')
+        number, resonances = int(number), self.eigen_solve.resonances
+        if not 1 <= number <= len(resonances):
+            raise ValueError(f'loss budget: resonance {number} not found ({len(resonances)} resonance(s) solved)')
+        if number not in self._loss_budgets:
+            assembly, resonance = self._assembly, resonances[number - 1]
+            if np.any(np.imag(assembly.mu[assembly.layout.nedelec.elements]) != 0.0):
+                raise ValueError('em_fdfd_bor loss budget on triangles: a lossy permeability (mu_r, sigma_m) is not split '
+                                 'off: remove it or use a tensor mesh')
+            order = int(resonance.azimuthal_order)
+            coefficients = resonance_coefficients(assembly.layout, order, resonance.field)
+            stored, absorbed = window_electric_energy(assembly, coefficients, order)
+            budget = element_budget(resonance.omega, stored, absorbed, assembly.omega, number,
+                                    energy_constant=0.5 * EPS0 * ring_angle(order))
+            self.runtime_warnings.extend(budget['notes'])
+            self._loss_budgets[number] = {**budget, 'azimuthal_order': order}
+        return copy.deepcopy(self._loss_budgets[number])
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in the per-element state and fem_field (H

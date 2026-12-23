@@ -1,7 +1,7 @@
 """Loss budget of a solved resonance from the eigen pencil: material and operator absorption, out-flow, ports and
 radiation summing to its decay rate; the photon number per watt of a port drive, the ring form of a guided mode
-(em_modes) and the stored energy of a driven FDFD solution (StoredEnergyMonitor). Host numpy; scipy only inside
-functions."""
+(em_modes), the budget of a finite-element resonance and the stored energy of a driven FDFD solution
+(StoredEnergyMonitor). Host numpy; scipy only inside functions."""
 # Identity (exp(+j omega t), eigenfrequency.py header): the operator assembled at the target omega_t is A = L + k_t^2 M
 # on the flat unknowns, a resonance solves L u = -k^2 M u, k = omega / C0, Im omega > 0 decays, and the energy decay
 # rate is kappa = 2 Im omega = 4 pi frequency_imag (Q = Re omega / kappa). D = the caller's real row weights (2D FDFD:
@@ -225,6 +225,33 @@ def photons_per_watt(omega, kappa, kappa_external, detuning=0.0):
         raise ValueError(f'photons_per_watt: needs kappa > 0 and omega > 0 [rad/s], got kappa {kappa!r}, omega '
                          f'{omega!r} (a lossless mode stores unbounded photons)')
     return kappa_external / (HBAR * omega * (0.25 * kappa ** 2 + detuning ** 2))
+
+
+def element_budget(omega, stored, absorbed, omega_target, number, energy_constant=1.0):
+    """Budget dict (keys of pencil_budget) of a finite-element resonance of complex omega [rad/s] from its window
+    integrals stored = int Re(eps) |E|^2 and absorbed = int -Im(eps) |E|^2 (any common scale; U = energy_constant x
+    stored): the absorption is the kappa_mass term of the module header, the out-flow (radiation) the rest of the solved
+    kappa = 2 Im omega. The out-flow is not computed on its own, so budget_residual only shows an absorption above kappa.
+    ValueError without a positive stored energy or for a non-finite value."""
+    omega = complex(omega)
+    if not (math.isfinite(stored) and math.isfinite(absorbed) and stored > 0.0):
+        raise ValueError(f'loss budget of resonance {number} ({_resonance_text(omega)}): electric energy {stored!r} and '
+                         f'absorption {absorbed!r} in the window must be finite, the energy > 0 (negative-permittivity '
+                         'material dominating the mode?): no decay-rate budget')
+    kappa = 2.0 * omega.imag
+    absorption = (omega ** 2).real / omega.real * absorbed / stored
+    out = max(kappa - absorption, 0.0)
+    residual = abs(kappa - absorption - out) / max(abs(kappa), LOSSLESS_RELATIVE_RATE * omega.real)
+    notes = []
+    if residual > LOSS_BUDGET_WARNING:
+        notes.append(f'loss budget of the resonance at {_resonance_text(omega)}: the absorption {absorption:.6g} rad/s '
+                     f'exceeds the solved decay rate {kappa:.6g} rad/s: refine the mesh in the absorbing material or use '
+                     'a double-precision eigen factorization')
+    return {'resonance_number': int(number), 'omega': omega, 'kappa': kappa, 'kappa_mass': absorption,
+            'kappa_operator': 0.0, 'kappa_absorption': absorption, 'kappa_out': out, 'kappa_radiation': out,
+            'kappa_ports': {}, 'port_reflection': {}, 'kappa_external': 0.0, 'kappa_regions': {},
+            'stored_energy': float(energy_constant) * stored, 'energy_weight': stored, 'budget_residual': residual,
+            'target_offset': abs(float(omega_target) - omega.real) / omega.real, 'notes': notes}
 
 
 def guided_mode_budget(mode, point_materials, number, external_kappa=0.0):

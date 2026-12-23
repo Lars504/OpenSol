@@ -68,6 +68,7 @@ class LinearFilm:
                                               (1.0, space.stiffness(self.surface_tension)))        # A
         self.capacities = {'phi': self.inertia, 'eta': self.inertia}
         self._held = {'phi': space.held, 'eta': space.held}
+        self.flow = None              # N of add_background_flow (header), None at rest: further fields read it
         self._terms = []                                                                           # (equation, field, G)
 
     # ---- extensions ----
@@ -119,6 +120,7 @@ class LinearFilm:
         mobile = self.superfluid_density if mobile_density is None else self.space.at_quadrature(mobile_density)
         flux = mobile[..., None] * np.broadcast_to(velocity, mobile.shape + velocity.shape[-1:])
         carried = self.space.advection(flux)
+        self.flow = carried if self.flow is None else self.space.combine((1.0, self.flow), (1.0, carried))
         self.add_rate_term('eta', 'eta', carried.conj().T.tocsr())
         self.add_rate_term('phi', 'phi', -carried)
 

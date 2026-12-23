@@ -1,6 +1,7 @@
 """SuperfluidFilmBase: the solver every superfluid film type shares (static thickness, third-sound resonances, driven
 response, shown fields) over a FilmSpace, with the registration points through which features and topic modules extend
-it. The surfaces that carry a film are in solver_flat (planar triangles, 1D lines) and solver_outline ((r, z) outlines)."""
+it. The surfaces that carry a film are in solver_flat (planar triangles, 1D lines), solver_outline ((r, z) outlines) and
+solver_surface (faces of solids in 3D)."""
 # Chain of lazily solved objects, each built from the one before and dropped by invalidate():
 #   static_space  film space of azimuthal order 0 without held dofs (finalize)
 #   space         film space of the waves: order m, held dofs at 0; same dofs, elements and quadrature points
@@ -10,11 +11,21 @@ it. The surfaces that carry a film are in solver_flat (planar triangles, 1D line
 # Registration points (every callable gets this solver first; `name` = the feature, unique per point):
 #   add_static_potential(name, f)   f(solver, space) -> V [m^2/s^2], coefficient of the static film equation
 #   add_linear_term(name, f)        f(solver, film): calls film.add_field / add_rate_term / add_background_flow / ...
+#                                   (an attribute runs_last = True: after the others, for terms that read theirs)
+#   optical_loads.append(load)      with load.potential as such a potential: the optomechanics studies give it the solved
+#                                   light (apply_optical_loads) before the resonances
 #   add_drive(name, f)              f(solver, film, omega) -> {equation: load vector (dofs,)}, peak phasors
 #   add_mode_observer(name, f)      f(solver, eigen_solve) after every resonance solve, before a resonance is shown
 #   add_response_observer(name, f)  f(solver, response) after every driven solve
 #   add_source_slot(name, f)        f(solver, array): inject_source(name, array) of a coupling; call invalidate()
 #   set_time_stepper(stepper)       .step(solver, t, dt), .dt_limit(), .scalars(solver): a time-dependent run
+#   add_time_participant(name, p)   p.advance(solver, state, t, dt) after every step [t, t + dt] of the film, state = the
+#                                   nonlinear.FilmState at t + dt; p.dt_limit() [s] (math.inf: none), read before a step
+#   set_background_velocity(name, f)  f(solver, space) -> v0 (m, q, c) [m/s] at the quadrature points of a space of this film:
+#                                   the steady flow of vortices and persistent currents, rho_s d v0 divergence-free; one
+#                                   provider. Read it with background_velocity(space), again whenever vortices moved. Its
+#                                   pressure (d(rho_s h)/dh / rho) |v0|^2 / 2 is a static potential the same feature adds:
+#                                   static_potential holds it, a time stepper adds v0 . grad phi and |grad phi|^2 / 2 only
 # What a contributor returns may depend on coupled fields: it calls invalidate() when they change.
 #
 # Potentials: V = g x (height coordinate) + the registered ones, mu_0 = 0 for bulk helium at the coordinate -H
@@ -28,7 +39,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import DTYPE
-from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, ResultNotSolved, quasi_static_step
+from ...core.solver_base import ONE_LONG_STEP, SUB_STEPS, PhysicsSolver, ResultNotSolved, quasi_static_step
 from .laws import (VanDerWaals, atomic_layers, crossover_wavelength, dispersion_wavenumber, healing_length,
                    pressure_deficit, third_sound_speed)
 from .linear import DrivenFilm, film_about
@@ -75,6 +86,11 @@ class FilmResonance:
     mode: object
 
     @property
+    def omega(self) -> float:
+        """Real part of the angular frequency [rad/s]."""
+        return self.mode.omega.real
+
+    @property
     def frequency(self) -> float:
         return self.mode.frequency
 
@@ -113,11 +129,13 @@ class FilmResonanceSolve:
 
 @dataclass(frozen=True, eq=False)
 class ShownWave:
-    """The wave the fields show: dof arrays of the thickness change eta and of phi^ (potential = j phi^)."""
+    """The wave the fields show: dof arrays of the thickness change eta and of phi^ (potential = j phi^), and of the
+    temperature change with a film_temperature feature."""
     eta: np.ndarray
     phi_amplitude: np.ndarray
     label: str
     resonance: int | None = None
+    temperature: np.ndarray | None = None
 
     @property
     def velocity_potential(self) -> np.ndarray:
@@ -133,6 +151,7 @@ class SuperfluidFilmBase(PhysicsSolver):
     long_step = ONE_LONG_STEP
     coordinate_grids = ('cartesian',)
     azimuthal_order = 0
+    mirror_factor = 1.0        # whole film / drawn part (2 per mirror plane): effective masses of the whole film take it
 
     def __init__(self, domain, *, helium, filling, gravity=0.0, order=2, retardation_length=None, target_frequency=0.0,
                  wave_study=True, linear_solver=None, eigen_solver=None):
@@ -158,13 +177,20 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._static_potentials, self._linear_terms, self._drives = {}, {}, {}
         self._mode_observers, self._response_observers, self._source_slots = {}, {}, {}
         self.time_stepper = None
+        self.damping_rates = {}                # linear_damping feature -> rate [1/s], also a term of the linear film
+        self.time_participants = {}            # name -> object that moves with the film (module header)
+        self._background = None                # (feature, f) of set_background_velocity
+        self.vortices = None                   # vortices.FilmVortices, made by the first vortex feature
         self.optomechanical_couplings = []     # filled by a feature of that name; studies and tables read it
+        self.film_heat = None                  # thermal.FilmHeatModel, set by definition_thermal before the features
+        self.quantum_features = []             # definition_quantum.QuantumFeatureRecord of the quantum features
+        self.optical_loads = []                # optomechanics.OpticalDeformation: static potentials made by light
         self.static_space = self.space = None
         self._last_thickness = None            # the next static solve starts from it
         self._warned = set()
         self._law = self._profile = self._film = self._driven = None
         self.eigen_solve = self.response = self.shown = self.selected_resonance = None
-        self.fields = {}
+        self.fields, self._fields_outdated = {}, False
         self.prepare(domain)
 
     # ---- family hooks ----
@@ -223,9 +249,16 @@ class SuperfluidFilmBase(PhysicsSolver):
         quasi_static_step(t, dt, self._profile is None, self._solve_static, lambda time, replace: None)
 
     def dt_limit(self) -> float:
-        return math.inf if self.time_stepper is None else self.time_stepper.dt_limit()
+        if self.time_stepper is None:
+            return math.inf
+        self.time_stepper.start()              # a run shows and stores the state it starts from
+        return self.time_stepper.dt_limit()
 
     def state(self) -> dict:
+        if self.time_stepper is not None and self.static_space is not None:
+            self.time_stepper.start()
+            if self._fields_outdated:
+                self._publish()
         return dict(self.fields)
 
     def materials_changed(self, names) -> None:
@@ -250,6 +283,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self.time_stepper is not None:
             values.update(self.time_stepper.scalars(self))
         return values
+
+    def conservation_records(self) -> list:
+        """solver_hooks.ConservationSolver: the balances of a time-dependent run."""
+        return [] if self.time_stepper is None else self.time_stepper.conservation_records()
 
     def work_counters(self) -> dict:
         return dict(self.counters)
@@ -290,6 +327,50 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self.time_stepper is not None:
             raise ValueError(f'{self.label}: only one time stepper per film')
         self.time_stepper = stepper
+        self.long_step = SUB_STEPS
+
+    def add_time_participant(self, name, participant) -> None:
+        """Object that moves with the film in a time-dependent run (e.g. vortices), once per name (module header)."""
+        if name in self.time_participants:
+            raise ValueError(f"{self.label}: '{name}' is registered twice")
+        for method in ('advance', 'dt_limit'):
+            if not callable(getattr(participant, method, None)):
+                raise TypeError(f"{self.label}: the time participant '{name}' needs a method {method}")
+        self.time_participants[name] = participant
+
+    def set_background_velocity(self, name, provider) -> None:
+        """Steady flow v0 under the waves: provider(solver, space) -> (m, q, c) [m/s] (module header)."""
+        if self._background is not None:
+            raise ValueError(f"{self.label}: '{name}' and '{self._background[0]}' both set the background flow; one "
+                             'feature must describe it as a whole')
+        if not callable(provider):
+            raise TypeError(f"{self.label}: '{name}' must register a callable")
+        self._background = (name, provider)
+        self.invalidate()
+
+    def background_velocity(self, space):
+        """(m, q, c) steady flow v0 [m/s], components space.gradient_names, at the quadrature points of static_space or
+        space; None: the film is at rest. Fresh at every call (vortices may move)."""
+        if self._background is None:
+            return None
+        name, provider = self._background
+        velocity = np.asarray(provider(self, space), dtype=np.float64)
+        shape = (space.n_elements, space.n_points, len(space.gradient_names))
+        if velocity.shape != shape:
+            raise ValueError(f"{self.label}: the background flow of '{name}' has shape {velocity.shape}, expected {shape}")
+        if not np.isfinite(velocity).all():
+            raise ValueError(f"{self.label}: the background flow of '{name}' is not finite")
+        return velocity
+
+    @property
+    def linear_term_names(self) -> tuple:
+        """Names of the add_linear_term registrations."""
+        return tuple(self._linear_terms)
+
+    @property
+    def background_name(self) -> str | None:
+        """Name of the set_background_velocity registration."""
+        return None if self._background is None else self._background[0]
 
     def add_held(self, name, data) -> None:
         """Film edge held at 0 in the waves (data: what the family's _held_dofs reads)."""
@@ -321,7 +402,9 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self._driven is not None:
             self._driven.release()
         self._law = self._profile = self._film = self._driven = None
-        self.eigen_solve = self.response = self.shown = self.selected_resonance = None
+        self.eigen_solve = self.response = self.selected_resonance = None
+        if self.time_stepper is None:          # a run in time goes on from the state it shows
+            self.shown = None
 
     def warn_once(self, key, text) -> None:
         """A run warning (logged by the study), once per key."""
@@ -462,15 +545,20 @@ class SuperfluidFilmBase(PhysicsSolver):
     def film(self):
         """LinearFilm about the static thickness with every registered term."""
         if self._film is None:
-            profile, space, helium = self.profile, self.space, self.helium
-            local = space.values_at_quadrature(profile.thickness)
-            film = film_about(space, profile.thickness, self.law, density=helium.density,
-                              superfluid_density=helium.density * np.asarray(helium.superfluid_fraction(local)),
-                              surface_tension=helium.surface_tension, name=self.label)
-            for contributor in self._linear_terms.values():
-                contributor(self, film)
-            self._film = film
+            self._film = self.new_film()
         return self._film
+
+    def new_film(self, terms=True):
+        """A fresh LinearFilm about the static thickness; terms False: without the registered ones (no flow, no damping)."""
+        profile, space, helium = self.profile, self.space, self.helium
+        local = space.values_at_quadrature(profile.thickness)
+        film = film_about(space, profile.thickness, self.law, density=helium.density,
+                          superfluid_density=helium.density * np.asarray(helium.superfluid_fraction(local)),
+                          surface_tension=helium.surface_tension, name=self.label)
+        contributors = self._linear_terms.values() if terms else ()
+        for contributor in sorted(contributors, key=lambda entry: getattr(entry, 'runs_last', False)):
+            contributor(self, film)
+        return film
 
     def _local(self) -> tuple:
         """((m, q) static thickness, superfluid fraction) at the quadrature points."""
@@ -509,7 +597,7 @@ class SuperfluidFilmBase(PhysicsSolver):
             warnings.simplefilter('always', RuntimeWarning)
             found = solve_film_modes(film, self.target_frequency, requested, eigen_solver=self.eigen_solver)
         notes += [str(entry.message) for entry in caught if issubclass(entry.category, RuntimeWarning)]
-        if len(found.modes) < requested:
+        if len(found.modes) < requested and not found.crowded:
             notes.append(f'only {len(found.modes)} of the {requested} wanted resonances exist on this mesh '
                          f'({found.n_unknowns} unknowns): refine it to get more')
         if found.cut_multiplet:
@@ -542,7 +630,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         resonance = solve.resonances[int(number) - 1]
         self.selected_resonance = int(number)
         self.show(ShownWave(resonance.mode.eta, resonance.mode.phi_amplitude,
-                            f'resonance {number}: {resonance.text()}', int(number)))
+                            f'resonance {number}: {resonance.text()}', int(number),
+                            resonance.mode.extra.get('temperature')))
 
     def reset_frequency_response(self) -> None:
         """Forget the records of an earlier sweep."""
@@ -572,7 +661,33 @@ class SuperfluidFilmBase(PhysicsSolver):
             record.sample(self, self.response)
         for observer in self._response_observers.values():
             observer(self, self.response)
-        self.show(ShownWave(self.response.eta, self.response.phi_amplitude, f'f = {float(frequency):.6g} Hz'))
+        self.show(ShownWave(self.response.eta, self.response.phi_amplitude, f'f = {float(frequency):.6g} Hz',
+                            temperature=self.response.extra.get('temperature')))
+
+    # ---- light and heat bath (model.solver_hooks: OptomechanicalSolver, OpticalLoadSolver, MechanicalBathSolver) ----
+    def set_axial_wavenumber(self, wavenumber) -> None:
+        """A film wave has no wavenumber along an axis: only None."""
+        if wavenumber is not None:
+            raise ValueError(f'{self.label}: film waves take no axial wavenumber (got {wavenumber!r} rad/m)')
+
+    def apply_optical_loads(self, physics_by_name) -> list:
+        """Hand the solved light to the optical_deformation features: the next static thickness contains it -> [(log
+        level, text)]."""
+        from .optomechanics import apply_optical_loads
+        return apply_optical_loads(self, physics_by_name)
+
+    def mode_weights(self, number, weighting) -> tuple:
+        """(points (n, d) [m], weights (n,)) of the energy of resonance `number` (optomechanics.film_mode_weights)."""
+        from .optomechanics import film_mode_weights
+        return film_mode_weights(self, number, weighting)
+
+    def resonance_quality(self, number) -> float:
+        """Q of resonance `number` from the damping in the film (inf: undamped); ValueError for a growing wave."""
+        from .optomechanics import solved_mode
+        quality = float(solved_mode(self, number).q_factor)
+        if quality < 0.0:
+            raise ValueError(f'{self.label}: resonance {number} grows (Q = {quality:.4g}): it has no thermal state')
+        return quality
 
     # ---- shown fields ----
     def show(self, wave) -> None:
@@ -580,26 +695,43 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.shown = wave
         self._publish()
 
+    def show_later(self, wave) -> None:
+        """show(), with the element fields computed when state() is read (every step of a time-dependent run)."""
+        self.shown, self._fields_outdated = wave, True
+
     def shown_label(self) -> str | None:
         if self.shown is not None:
             return self.shown.label
         return 'static film' if self._profile is not None else 'not solved'
 
     def nodal_field(self, component) -> np.ndarray:
-        """Real (n_dofs,) values of a nodal component of renderer.NODAL_COMPONENTS (0 before a solve)."""
+        """Real (n_dofs,) values of a nodal component of renderer.NODAL_COMPONENTS (0 before a solve; film_thickness in a
+        time-dependent run: h now, else at rest)."""
         if component == 'film_thickness':
+            if self.time_stepper is not None and self.shown is not None:
+                return self.time_stepper.thickness
             return np.zeros(self.static_space.n_dofs) if self._profile is None else self._profile.thickness
         if self.shown is None:
             return np.zeros(self.static_space.n_dofs)
         name, part = component.rsplit('_', 1)
-        values = self.shown.eta if name == 'film_eta' else self.shown.velocity_potential
+        values = self._shown_values(name)
         return {'re': np.real, 'im': np.imag, 'abs': np.abs, 'phase': np.angle}[part](values)
+
+    def _shown_values(self, name) -> np.ndarray:
+        """(n_dofs,) phasors of the shown wave: film_eta, film_potential or film_temperature (0 without that field)."""
+        if name == 'film_temperature':
+            return np.zeros(self.static_space.n_dofs) if self.shown.temperature is None else self.shown.temperature
+        return self.shown.eta if name == 'film_eta' else self.shown.velocity_potential
 
     def element_field(self, component) -> np.ndarray:
         """Real (m,) values per film element of any component: means of nodal ones, or the velocity's."""
+        if component == 'film_velocity_background':        # of the flow at rest (0 before the static solve)
+            flow = None if self._profile is None else self.background_velocity(self.static_space)
+            return (np.zeros(self.static_space.n_elements) if flow is None else
+                    np.sqrt(self.static_space.element_average((flow ** 2).sum(axis=-1))))
         if not component.startswith('film_velocity'):
             if component.endswith(('_abs', '_phase')) and self.shown is not None:     # of the mean phasor
-                mean = self.space.element_means(self.shown.eta)
+                mean = self.space.element_means(self._shown_values(component.rsplit('_', 1)[0]))
                 return np.abs(mean) if component.endswith('_abs') else np.angle(mean)
             return self.static_space.element_means(self.nodal_field(component))
         if self.shown is None:
@@ -624,6 +756,7 @@ class SuperfluidFilmBase(PhysicsSolver):
 
     def _publish(self) -> None:
         self.fields = {name: self._grid_array(self.on_grid(self.element_field(name))) for name in STATE_FIELD_NAMES}
+        self._fields_outdated = False
 
     # ---- snapshot solutions (solver_hooks.SolutionStateSolver) ----
     def solution_state(self, materials=False) -> dict:
@@ -633,7 +766,9 @@ class SuperfluidFilmBase(PhysicsSolver):
                 'eta': None if shown is None else shown.eta,
                 'phi_amplitude': None if shown is None else shown.phi_amplitude,
                 'label': None if shown is None else shown.label,
-                'resonance': None if shown is None else shown.resonance, 'profile': self._profile}
+                'resonance': None if shown is None else shown.resonance, 'profile': self._profile,
+                'temperature': None if shown is None else shown.temperature,
+                'time_stepper': None if self.time_stepper is None else self.time_stepper.solution_state()}
 
     def restore_solution(self, state) -> None:
         if state['profile'] is not None and state['profile'] is not self._profile:
@@ -641,8 +776,11 @@ class SuperfluidFilmBase(PhysicsSolver):
                 self._driven.release()
             self._film = self._driven = None
             self._profile, self._last_thickness = state['profile'], state['profile'].thickness
+        if self.time_stepper is not None:
+            self.time_stepper.restore_solution(state['time_stepper'])
         self.shown = (None if state['eta'] is None else
-                      ShownWave(state['eta'], state['phi_amplitude'], state['label'], state['resonance']))
+                      ShownWave(state['eta'], state['phi_amplitude'], state['label'], state['resonance'],
+                                state['temperature']))
         self._publish()
 
     # ---- reads of the features ----
@@ -654,20 +792,24 @@ class SuperfluidFilmBase(PhysicsSolver):
             raise ValueError(f'{self.label}: {what} does not lie on the film')
         return found
 
-    def arc_profile(self, part) -> dict:
-        """Along film part `part` (1-based, as film_parts) of a line or an outline: arc_length [m], points (p, d) [m],
-        thickness [m], eta (complex, None without a shown wave), closed."""
+    def film_chain(self, part):
+        """space_curve.FilmChain of film part `part` (1-based, as film_parts) of a line or an outline."""
         chains = getattr(self.static_space, 'chains', None)
         if chains is None:
             raise ValueError(f'{self.label}: a film on a plane has no arc length')
         if not 1 <= int(part) <= len(chains):
             raise ValueError(f'{self.label}: film part {part} does not exist (there are {len(chains)})')
+        labels = self.static_space.component_of_dof
+        return next(chain for chain in chains if labels[chain.dofs[0]] == int(part) - 1)
+
+    def arc_profile(self, part) -> dict:
+        """Along film part `part` (film_chain): arc_length [m], points (p, d) [m], thickness [m], eta (complex, None without
+        a shown wave), closed."""
+        chain = self.film_chain(part)
         if self._profile is None:
             raise ResultNotSolved(f'{self.label}: the film profile needs a solve first')
-        labels = self.static_space.component_of_dof
-        chain = next(chain for chain in chains if labels[chain.dofs[0]] == int(part) - 1)
         return {'arc_length': chain.arc_length, 'points': self.static_space.dof_points[chain.dofs],
-                'thickness': self._profile.thickness[chain.dofs], 'closed': chain.closed,
+                'thickness': self.nodal_field('film_thickness')[chain.dofs], 'closed': chain.closed,
                 'eta': None if self.shown is None else np.asarray(self.shown.eta)[chain.dofs]}
 
     def film_parts(self) -> list:

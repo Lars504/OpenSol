@@ -6,15 +6,15 @@ import math
 
 import numpy as np
 
-from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
 from ...core.solver_base import ResultNotSolved
 from ...model.definition_helpers import (eigen_role, element_order, enabled_feature_entities, host_direct_back_end,
                                          optional_material_param, plain_number, selected_material_data,
                                          study_frequencies, validate_points_inside)
 from ...model.expressions import Expression, compile_expression, evaluate_scalar
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path,
-                             resolve_values)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
+                             TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS, factor_label
 from ...solvers.roles import SolverRole
@@ -25,13 +25,19 @@ from .solver import (ALPHA_ARRAY, FEW_ELEMENTS, FILLINGS, LOST_ELEMENTS, MEAN_TH
                      RESERVOIR_HEIGHT, VOLUME, Filling, HeliumState)
 
 FILM_TYPE_NAME, AXISYMMETRIC_TYPE_NAME = 'superfluid_film', 'superfluid_film_axisymmetric'
+SURFACE_TYPE_NAME = 'superfluid_film_3d'
 FILM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)       # tensor: 1D models only (validation refuses a 2D one)
 FILM_FEATURE, HELD_EDGE_FEATURE, DAMPING_FEATURE = 'film', 'held_edge', 'linear_damping'
-DRIVE_FEATURES = ('pressure_drive',)            # features that drive the film in a frequency response study
+COUPLING_FEATURE = 'optomechanical_coupling'    # definition_optomechanics; the optomechanical studies solve films with one
+FILM_TEMPERATURE_FEATURE, HEAT_DRIVE_FEATURE = 'film_temperature', 'heat_drive'
+# features with which the waves decay or relax: modes need target_frequency > 0, their matrices are complex or unsymmetric
+DAMPING_FEATURES = (DAMPING_FEATURE, FILM_TEMPERATURE_FEATURE)
+DRIVE_FEATURES = ('pressure_drive', HEAT_DRIVE_FEATURE)      # features that drive the film in a frequency response study
 BY_TEMPERATURE, TYPED = 'by_temperature', 'typed'
-EIGEN_STUDIES = (EIGENFREQUENCY_STUDY,)         # studies that solve film modes with the 'eigen' solver
+EIGEN_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)   # studies that solve film modes with the 'eigen' solver
 DEFAULT_THICKNESS = 10e-9
 _SOLID_PROPERTIES = (ALPHA_ARRAY, 'youngs_modulus', 'c11')   # a material with one of these is a solid
+EMPTY_MATERIALS = ('vacuum', 'air', 'helium_4')      # library or typed materials a film may face
 
 # ---- material ----
 MATERIAL_PROPERTIES = (
@@ -123,9 +129,11 @@ FILLING_SETTINGS = (
 
 TARGET_FREQUENCY = Param(
     'target_frequency', 'float', 0.0, label='Eigenfrequency target', unit='Hz', min=0.0,
-    help='Eigenfrequency study only: the resonances nearest it; 0 = the lowest ones (the constant potential of a '
-         'closed film, which is no wave, never appears). With damping it must be > 0.',
-    tip="Used only by an 'Eigenfrequency' study: the resonances closest to this frequency are found.\n\n"
+    help='Studies that solve resonances (eigenfrequency, optomechanics, quantum_noise): those nearest it, also the '
+         'wave an initial_mode feature starts from; 0 = the lowest ones (the constant potential of a closed film, which '
+         'is no wave, never appears). '
+         'With damping it must be > 0.',
+    tip="Used only by studies that look for resonances: those closest to this frequency are found.\n\n"
         '0 finds the lowest ones; with damping give a value above 0.')
 DISCRETIZATION = Param(
     'discretization', 'choice', 'quadratic', label='Discretization', choices=('quadratic', 'linear'),
@@ -192,7 +200,7 @@ def solver_settings(ctx, physics_spec, values) -> dict:
     return {'helium': helium_state(values), 'filling': Filling(values['filling'], float(values[values['filling']])),
             'gravity': values['gravity'], 'order': element_order(values),
             'retardation_length': values['retardation_length'], 'target_frequency': values['target_frequency'],
-            'wave_study': ctx.study_type in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,),
+            'wave_study': ctx.study_type in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY),
             'linear_solver': runtimes.get('linear'), 'eigen_solver': runtimes.get('eigen')}
 
 
@@ -201,13 +209,31 @@ def is_solid(properties) -> bool:
     return any(properties.get(name) is not None for name in _SOLID_PROPERTIES)
 
 
+def substrate_masks(ctx) -> tuple:
+    """(solids, empty, others) from the materials: bool per element where the material is a solid, bool per element where it
+    is vacuum or gas (EMPTY_MATERIALS), and (name, bool per element) of each material that says neither."""
+    shape = ctx.domain.materials.shape
+    solids, empty, others = ctx.xp.zeros(shape, dtype=bool), ctx.xp.zeros(shape, dtype=bool), []
+    libraries = {material.name: material.library for material in ctx.spec.materials}
+    for region in ctx.material_regions:
+        if is_solid(region.properties):
+            solids |= region.mask
+        elif (libraries.get(region.name) or region.name.lower()) in EMPTY_MATERIALS:
+            empty |= region.mask
+        else:
+            others.append((region.name, region.mask))
+    return solids, empty, others
+
+
 # ---- feature callbacks ----
 def at_points(ctx, value, points) -> np.ndarray:
-    """A number or an expression of x, y (r, z) and the parameters at points (m, q, d)."""
+    """A number or an expression of x, y (r, z; 3D: x, y, z) and the parameters at points (m, q, d)."""
     if not isinstance(value, (str, Expression)):
         return np.full(points.shape[:2], evaluate_scalar(value, ctx.parameters))
     names = {**ctx.parameters, 'x': points[..., 0],
              'y': points[..., 1] if points.shape[-1] > 1 else np.zeros(points.shape[:2])}
+    if points.shape[-1] == 3:
+        names['z'] = points[..., 2]
     return np.broadcast_to(np.asarray(compile_expression(value).evaluate(names), dtype=np.float64), points.shape[:2])
 
 
@@ -219,6 +245,9 @@ def _apply_film(ctx, solver, feature_spec, values, selection):
 def _apply_held_edge(ctx, solver, feature_spec, values, selection):
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         solver.add_held(feature_spec.name, ctx.boundary_edges(selection.entities))
+        return None
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:
+        solver.add_held(feature_spec.name, ctx.boundary_faces(selection.entities))
         return None
     if selection.objects:
         raise ValueError(f"held_edge '{feature_spec.name}': a 1D film is held at its ends x_lo / x_hi only")
@@ -259,6 +288,7 @@ def _apply_linear_damping(ctx, solver, feature_spec, values, selection):
     rate = float(values['rate'])
     solver.add_linear_term(feature_spec.name,
                            lambda solver, film: film.add_rate_term('phi', 'phi', -rate * film.inertia))
+    solver.damping_rates[feature_spec.name] = rate              # for the time stepper
     return None
 
 
@@ -281,11 +311,20 @@ class PointProbe:
 
 
 def point_row(ctx, feature_spec, name):
-    """PointProbe.row of a point object: the mesh node there, or the interpolation inside a cell of a 1D model."""
+    """PointProbe.row of a point object: the mesh node there, the interpolation inside a cell of a 1D model, or at the
+    nearest place of the film faces of a 3D one."""
     where = f"the point '{name}' of {feature_spec.type} '{feature_spec.name}'"
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         node = ctx.point_node(name)
         return lambda solver: (np.array([solver.dof_of_entity(node, where)]), np.ones(1))
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:
+        position, found = ctx.point_position(name), []
+
+        def surface_row(solver):
+            if not found:                      # the film faces are fixed once they exist
+                found.append(solver.film_point(position, where))
+            return found[0]
+        return surface_row
     x = ctx.point(name)[0]
 
     def row(solver):
@@ -327,12 +366,15 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
         reference = 1.0 if point is None else complex(point.value(solver, mode.eta))
         wavelengths = solver.wavelength(resonance.frequency)
         rows.append([resonance.number, resonance.frequency, resonance.frequency_imag, resonance.q_factor,
-                     mode.effective_mass(reference), mode.zero_point_thickness(reference), float(wavelengths.mean()),
+                     mode.effective_mass(reference) * solver.mirror_factor,
+                     mode.zero_point_thickness(reference) / math.sqrt(solver.mirror_factor), float(wavelengths.mean()),
                      solver.elements_per_wavelength(resonance.frequency), mode.equipartition_error, mode.residual])
     normalisation = ('largest thickness change' if point is None
                      else f"thickness change at the point '{feature_spec.selection[0]}'")
     if solver.azimuthal_order:
         normalisation += '; wave travelling around the axis (a standing wave has half the effective mass)'
+    if solver.mirror_factor != 1.0:
+        normalisation += f'; mass of the whole film, {solver.mirror_factor:g} x the drawn part (mirror planes)'
     return {'kind': 'table', 'columns': [name for name, _ in RESONANCE_COLUMNS],
             'units': [unit for _, unit in RESONANCE_COLUMNS], 'rows': rows, 'normalisation': normalisation,
             'target_frequency': solve.info['target_frequency'], 'selected_resonance': solver.selected_resonance,
@@ -396,7 +438,8 @@ def _validate_probe(vctx, physics_spec, feature_spec, values):
     if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
         issues.append(Issue('warning', feature_path(physics_spec, feature_spec),
                             f'records the {FREQUENCY_RESPONSE_STUDY} study only (this model runs {vctx.study_type}): its '
-                            'result will be empty'))
+                            'result will be empty'
+                            + (' (use thickness_history)' if vctx.study_type == TIME_DEPENDENT_STUDY else '')))
     return issues
 
 
@@ -404,7 +447,8 @@ def _validate_drive(vctx, physics_spec, feature_spec, values):
     if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
         return []
     return [Issue('info', feature_path(physics_spec, feature_spec),
-                  f'has no effect in this study: it drives the film in a {FREQUENCY_RESPONSE_STUDY} study')]
+                  f'has no effect in this study: it drives the film in a {FREQUENCY_RESPONSE_STUDY} study'
+                  + (' (a pressure in time: pressure_signal)' if vctx.study_type == TIME_DEPENDENT_STUDY else ''))]
 
 
 # ---- features ----
@@ -416,11 +460,11 @@ _ALPHA_PARAM = Param(
     tip='How strongly the solid pulls the film onto its surface.\n\nEmpty: taken from the material.')
 _LOAD_PARAMS = (
     Param('pressure', 'float', 0.0, label='Pressure', unit='Pa', field_dependent=True,
-          help='Pressing on the film surface towards the solid; may depend on x, y (r, z).',
+          help='Pressing on the film surface towards the solid; may depend on x, y (r, z; 3D: x, y, z).',
           tip='Pressure pushing the film surface onto the solid.'),
     Param('potential', 'float', 0.0, label='Potential per mass', unit='m^2/s^2', field_dependent=True,
           help='Potential energy per mass of helium at the film surface, added to pressure / density: the film avoids '
-               'high values. May depend on x, y (r, z).',
+               'high values. May depend on x, y (r, z; 3D: x, y, z).',
           tip='Potential energy of the helium per mass: it flows to where this is low.'),
 )
 _PHASE_PARAM = Param('phase', 'float', 0.0, label='Phase', unit='deg', help='Of the drive, exp(+j omega t).',
@@ -470,7 +514,7 @@ LOAD_FEATURES = (
                                   'rate.'),),
                 summary='Damps every wave at a given rate, for example a measured one.',
                 description='A friction term on the superfluid velocity, uniform over the film. A number put in, not a '
-                            'model of the cause (evaporation, vortices, the substrate). An eigenfrequency study then '
+                            'model of the cause (film_temperature with evaporation models one). An eigenfrequency study then '
                             'needs target_frequency > 0.',
                 apply=_apply_linear_damping, grids=FILM_GRIDS),
 )
@@ -525,9 +569,19 @@ def study_values(spec, registry, parameters) -> dict:
         return {}
 
 
+def wanted_resonances(study) -> int:
+    """Film waves a study asks for (its resolved settings: n_resonances, or n_mechanical_modes beside a light solve)."""
+    return int(study.get('n_resonances') or study.get('n_mechanical_modes') or 1)
+
+
 def enabled(physics_spec, *names) -> list:
     """Enabled features of these types."""
     return [feature for feature in physics_spec.features if feature.enabled and feature.type in names]
+
+
+def film_fields(physics_spec) -> int:
+    """Unknowns per film point in the wave studies: thickness, potential and, with film_temperature, the temperature."""
+    return 3 if enabled(physics_spec, FILM_TEMPERATURE_FEATURE) else 2
 
 
 def film_validation(vctx, physics_spec, values, order_m=0) -> list:
@@ -548,10 +602,10 @@ def film_validation(vctx, physics_spec, values, order_m=0) -> list:
                                            'height above the level'))
     study = vctx.study_type
     if study in EIGEN_STUDIES and not values['target_frequency'] > 0.0:
-        damped = enabled(physics_spec, DAMPING_FEATURE)
+        damped = enabled(physics_spec, *DAMPING_FEATURES)
         if damped:
-            issues.append(Issue('error', path, f"damping ('{damped[0].name}') needs target_frequency > 0 in an "
-                                               'eigenfrequency study: at 0 Hz the damped film has relaxations, not waves'))
+            issues.append(Issue('error', path, f"'{damped[0].name}' ({damped[0].type}) needs target_frequency > 0 in an "
+                                               'eigen solve: at 0 Hz the damped film has relaxations, not waves'))
     if study == FREQUENCY_RESPONSE_STUDY and not enabled(physics_spec, *DRIVE_FEATURES):
         issues.append(Issue('error', path, 'nothing drives the film: a frequency response study needs a '
                                            f"{' or '.join(DRIVE_FEATURES)} feature"))
@@ -559,21 +613,23 @@ def film_validation(vctx, physics_spec, values, order_m=0) -> list:
     return issues
 
 
-def factor_size_issues(vctx, physics_spec, values, path) -> list:
-    """The host SuperLU size rule of a film on every triangle (2 unknowns per film point in the wave studies)."""
+def factor_size_issues(vctx, physics_spec, values, path, points=None, where='film on every triangle') -> list:
+    """The host SuperLU size rule of a film on every triangle, or of `points` film points described by `where` (film_fields
+    unknowns per film point in the wave studies)."""
     mesh, solvers = vctx.mesh, vctx.solvers(physics_spec) or {}
-    if mesh is None or mesh.kind != TRIANGLE_MESH:
+    if mesh is None or (points is None and mesh.kind != TRIANGLE_MESH):
         return []
     role = 'eigen' if vctx.study_type in EIGEN_STUDIES else 'linear'
     setting = 'factorization' if role == 'eigen' else 'back_end'
     node = solvers.get(role)
     if node is not None and str(node.values.get(setting, '')).startswith('cudss'):
         return []
-    points = int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(values) == 2 else 0)
-    waves = vctx.study_type in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,)
-    unknowns = points * (2 if waves else 1)
+    if points is None:
+        points = int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(values) == 2 else 0)
+    waves = vctx.study_type in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY)
+    unknowns = points * (film_fields(physics_spec) if waves else 1)
     library = factor_label(host_direct_back_end(solvers, role=role))
-    text = f'up to ~{unknowns:,} unknowns (film on every triangle)'
+    text = f'up to ~{unknowns:,} unknowns ({where})'
     remedy = f"set {setting} 'cudss' in the film's {role} solver (GPU), or coarsen the mesh"
     if unknowns > SPLU_LIMIT_UNKNOWNS:
         return [Issue('error', path, f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host {library} factor: '
@@ -630,12 +686,39 @@ def _film_box(vctx, physics_spec):
     return float(x1.max() - x0.min()), float(y1.max() - y0.min())
 
 
+def coated_area(spec, physics_spec, parameters) -> float:
+    """Expected area [m^2] of a film in a 3D model: the surface of each sphere and of the box around every other coated
+    object, within the drawing (holes add to it, faces that touch or are not coated take from it); 0 when the geometry does
+    not resolve."""
+    from ...model.geometry import domain_object_boxes, domain_size_z, resolve_geometry, z_extent
+    try:
+        shapes = resolve_geometry(spec, parameters, errors={})
+        size = (evaluate_scalar(spec.domain.size_x, parameters), evaluate_scalar(spec.domain.size_y, parameters),
+                domain_size_z(spec, parameters))
+    except (ValueError, KeyError, TypeError):  # reported by validate
+        return 0.0
+    if size[2] is None:                        # a 2D model, refused by the type
+        return 0.0
+    lists = [feature.selection for feature in enabled(physics_spec, FILM_FEATURE)]
+    areas = {}
+    for name, (x0, y0, x1, y1) in domain_object_boxes(spec, shapes, lists, skip_all=True):
+        z0, z1 = z_extent(name, shapes)
+        a, b, c = (max(min(high, limit) - max(low, 0.0), 0.0)
+                   for low, high, limit in zip((x0, y0, z0), (x1, y1, z1), size))
+        areas[name] = 2.0 * (a * b + b * c + c * a)
+        if shapes[name].kind == 'sphere':
+            areas[name] *= math.pi / 6.0       # pi d^2 against 6 d^2
+    return float(sum(areas.values()))
+
+
 def resolution_issues(vctx, physics_spec, values, path, order_m=0) -> list:
     """Elements per wavelength of the highest wave the study wants, from the full dispersion of the expected film: an
     error below LOST_ELEMENTS, a warning below FEW_ELEMENTS. The run repeats the check with the solved thickness."""
     mesh, expected = vctx.mesh, _expected_film(vctx, physics_spec, values)
     if mesh is None or expected is None or vctx.study_type not in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,):
         return []
+    if vctx.study_type in OPTOMECHANICAL_STUDIES and not enabled(physics_spec, COUPLING_FEATURE):
+        return []                              # a film at rest beside the light and other vibrations
     thickness, law = expected
     helium = helium_state(values)
     study = study_values(vctx.spec, vctx.registry, vctx.parameters)
@@ -652,7 +735,11 @@ def resolution_issues(vctx, physics_spec, values, path, order_m=0) -> list:
                                                  helium.surface_tension, helium.density))
         wanted = f'{frequency:.6g} Hz'
     elif vctx.study_type in EIGEN_STUDIES:
-        count, box = int(study.get('n_resonances') or 1), _film_box(vctx, physics_spec)
+        count = wanted_resonances(study)
+        if physics_spec.type == SURFACE_TYPE_NAME:
+            box = (coated_area(vctx.spec, physics_spec, vctx.parameters), 1.0)       # only the area enters
+        else:
+            box = _film_box(vctx, physics_spec)
         if box is None or not box[0] > 0.0:
             return []
         if vctx.spec.dimensions == 1:

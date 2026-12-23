@@ -666,7 +666,8 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - `open_sol/physics/species/`: box scheme of dissolved species, balanced flow, terms (surface binding) and their
   booking, steady states, what is not built (Poisson-Nernst-Planck).
 - `open_sol/physics/superfluid/`: helium films: film spaces on planes, lines, outlines and faces, static thickness, wave
-  pencil and mode data, optical overlaps, the film types and how a topic module extends them, what is not built.
+  pencil and mode data, film temperature and evaporation, waves of finite height in time and their frequency shift,
+  optical overlaps, the film types and how a topic module extends them, what is not built.
 - `open_sol/physics/ale/`: moving_mesh contracts (triangles and tetrahedra, reference mesh kept, hook couplings,
   deformed-geometry consumers), electrostatic force, one factor, constraint owners, inverted-element error.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint

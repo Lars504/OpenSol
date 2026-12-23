@@ -1,0 +1,270 @@
+"""The temperature of the superfluid film types: features that let a wave change the temperature of the film (entropy,
+evaporation, heat into the substrate), a heat drive, the loss table, and the slot through which a heat physics sets the
+temperature of the film at rest. The equations are in thermal."""
+import math
+
+from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
+from ...core.solver_base import ResultNotSolved
+from ...model.schema import (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
+                             feature_path)
+from . import helium_data
+from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, FILM_GRIDS, FILM_TEMPERATURE_FEATURE, HEAT_DRIVE_FEATURE,
+                                PointProbe, _validate_drive, _validate_probe, at_points, enabled, point_row)
+from .thermal import CHANNELS, TEMPERATURE, FilmHeatModel, LossRecord
+
+EVAPORATION_FEATURE, SUBSTRATE_FEATURE = 'evaporation', 'substrate_conductance'
+LOSS_TABLE_FEATURE, TEMPERATURE_PROBE_FEATURE = 'loss_table', 'film_temperature_probe'
+_FOUNTAIN = 'temperature of the substrate'     # registration name of the static potential: no feature is called so
+_NEED_TEMPERATURE = (EVAPORATION_FEATURE, SUBSTRATE_FEATURE, HEAT_DRIVE_FEATURE, LOSS_TABLE_FEATURE,
+                     TEMPERATURE_PROBE_FEATURE)
+_ONCE = (FILM_TEMPERATURE_FEATURE, EVAPORATION_FEATURE)
+SOURCE_SLOTS = {TEMPERATURE: ('K', 'temperature of the solid under the film at rest, one value per mesh node, then one per '
+                                   'mesh edge (NaN: none); a warm place carries a thicker film (thermomechanical effect)')}
+
+
+def set_up(ctx, solver, physics_spec, values) -> None:
+    """The thermal side of the solver: its slot and the static potential it feeds."""
+    solver.film_heat = FilmHeatModel(values['temperature'])
+    solver.add_source_slot(TEMPERATURE, solver.film_heat.inject)
+    solver.add_static_potential(_FOUNTAIN, solver.film_heat.fountain_potential)
+
+
+# ---- feature callbacks ----
+def _apply_film_temperature(ctx, solver, feature_spec, values, selection):
+    heat = solver.film_heat
+    if heat.name is not None:
+        raise ValueError(f"{solver.label}: '{feature_spec.name}' and '{heat.name}' both add the film temperature: keep one")
+    typed, temperature = values['entropy'], heat.temperature
+    heat.name, heat.typed_entropy = feature_spec.name, typed
+    heat.entropy = float(helium_data.entropy(temperature)) if typed is None else float(typed)
+    heat.specific_heat = (float(helium_data.specific_heat(temperature)) if values['specific_heat'] is None
+                          else float(values['specific_heat']))
+    heat.conductivity = float(values['thermal_conductivity'])
+    solver.add_linear_term(feature_spec.name, heat.add_terms)
+    return None
+
+
+def _apply_evaporation(ctx, solver, feature_spec, values, selection):
+    heat = solver.film_heat
+    if heat.vapour is not None:
+        raise ValueError(f"{solver.label}: '{feature_spec.name}' is a second evaporation feature: keep one")
+    latent_heat, pressure = values['latent_heat'], values['vapour_pressure']
+    heat.vapour = (float(helium_data.latent_heat(heat.temperature)) if latent_heat is None else float(latent_heat),
+                   float(helium_data.vapour_pressure(heat.temperature)) if pressure is None else float(pressure),
+                   float(values['accommodation_coefficient']))
+    solver.invalidate()
+    return None
+
+
+def _apply_substrate(ctx, solver, feature_spec, values, selection):
+    solver.film_heat.conductances.append((ctx.domain_mask(selection.entities), float(values['conductance'])))
+    solver.invalidate()
+    return None
+
+
+def _apply_heat_drive(ctx, solver, feature_spec, values, selection):
+    mask, phase = ctx.domain_mask(selection.entities), math.radians(values['phase'])
+    amplitude = float(values['absorbed_fraction']) * complex(math.cos(phase), math.sin(phase))
+    kept = {}                                  # the load of the present linear film
+
+    def drive(solver, film, omega):
+        if kept.get('film') is not film:
+            flux = at_points(ctx, values['heat_flux'], film.space.points) * solver.elements_in(mask)[:, None]
+            kept.update(film=film, load=amplitude * film.space.load(flux))
+        return {TEMPERATURE: kept['load']}
+    solver.add_drive(feature_spec.name, drive)
+    return None
+
+
+class TemperatureProbe(PointProbe):
+    """Temperature change at one film point per driven frequency."""
+
+    def __init__(self, name, row):
+        super().__init__(name, row)
+        self.record = HarmonicProbeRecord(TEMPERATURE, unit='K', label=name)
+
+    def sample(self, solver, response) -> None:
+        self.record.record(response.omega / (2.0 * math.pi), complex(self.value(solver, response.extra[TEMPERATURE])))
+
+
+def _apply_temperature_probe(ctx, solver, feature_spec, values, selection):
+    return solver.add_record(TemperatureProbe(feature_spec.name, point_row(ctx, feature_spec, selection.objects[0])))
+
+
+def _temperature_probe_result(session, solver, probe, feature_spec, options):
+    return harmonic_probe_result(probe.record)
+
+
+def _apply_loss_table(ctx, solver, feature_spec, values, selection):
+    record = LossRecord()
+    solver.add_mode_observer(feature_spec.name, record.observe)
+    return solver.add_record(record)
+
+
+_MODE_COLUMNS = ('q_total', *(f'q_{name}' for name in CHANNELS), 'q_other', 'thermal_share', 'temperature_per_thickness')
+
+
+def _loss_table_result(session, solver, record, feature_spec, options):
+    if record.modes:
+        units = {'resonance_number': '1', 'frequency': 'Hz', **dict.fromkeys(_MODE_COLUMNS, '1'),
+                 'temperature_per_thickness': 'K/m'}
+        rows = [[number, frequency, *(losses[name] for name in _MODE_COLUMNS)] for number, frequency, losses in record.modes]
+    elif record.driven:
+        across, whole = '/m' if session.spec.dimensions == 1 else '', solver.mirror_factor
+        units = {'frequency': 'Hz', 'film_energy': f'J{across}', 'thermal_energy': f'J{across}',
+                 **{f'power_{name}': f'W{across}' for name in CHANNELS}}
+        rows = [[frequency, whole * film, whole * thermal, *(whole * powers[name] for name in CHANNELS)]
+                for frequency, film, thermal, powers in record.driven]
+    else:
+        raise ResultNotSolved(f"loss_table '{feature_spec.name}': not solved yet (run an eigenfrequency or a frequency "
+                              'response study)')
+    return {'kind': 'table', 'columns': list(units), 'units': list(units.values()), 'rows': rows,
+            'temperature': solver.film_heat.temperature}
+
+
+# ---- validation ----
+def _validate_loss_table(vctx, physics_spec, feature_spec, values):
+    if vctx.study_type in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,):
+        return []
+    return [Issue('warning', feature_path(physics_spec, feature_spec),
+                  f"filled only by {', '.join(EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,))} studies (this model runs "
+                  f'{vctx.study_type}): its result will be missing')]
+
+
+def validate(vctx, physics_spec, values) -> list:
+    """What the thermal features need from each other and from the settings."""
+    issues = []
+    for name in _ONCE:
+        for feature in enabled(physics_spec, name)[1:]:
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                f'a film has one {name} feature: remove or disable the others'))
+    found = enabled(physics_spec, FILM_TEMPERATURE_FEATURE)
+    if not found:
+        return issues + [Issue('error', feature_path(physics_spec, feature),
+                               f"needs the temperature of the film as an unknown: add a '{FILM_TEMPERATURE_FEATURE}' "
+                               'feature')
+                         for feature in enabled(physics_spec, *_NEED_TEMPERATURE)]
+    path = feature_path(physics_spec, found[0])
+    if not values['temperature'] > 0.0:
+        issues.append(Issue('error', path, 'at 0 K the liquid has neither entropy nor heat capacity: give the film a '
+                                           'temperature > 0'))
+    if vctx.study_type == TIME_DEPENDENT_STUDY:
+        issues.append(Issue('error', path, 'the time-dependent film has no temperature: use an eigenfrequency or frequency '
+                                           'response study, or remove this feature and put the loss in as linear_damping'))
+    if not enabled(physics_spec, EVAPORATION_FEATURE, SUBSTRATE_FEATURE):
+        issues.append(Issue('info', path, f"nothing takes heat from the film (no '{EVAPORATION_FEATURE}', no "
+                                          f"'{SUBSTRATE_FEATURE}'): its waves are adiabatic and lose nothing"))
+    return issues
+
+
+# ---- features ----
+FEATURES = (
+    FeatureType(
+        FILM_TEMPERATURE_FEATURE, 'Film temperature', 'domain_condition', None,
+        params=(
+            Param('entropy', 'float', None, label='Entropy of the liquid', unit='J/(kg K)', min=0.0, optional=True,
+                  help='Per mass, all of it in the normal fluid. Empty: bulk helium-4 at the film temperature '
+                       '(physics.superfluid.helium_data): 6.9 T^3 below 0.5 K, about 51 at 1.2 K. A film a few '
+                       'nanometres thick has more at low temperature (thermal ripples of its surface), which is '
+                       'not in the table.',
+                  tip='Entropy of the liquid per kilogram.\n\nEmpty: the table for bulk helium.'),
+            Param('specific_heat', 'float', None, label='Specific heat of the liquid', unit='J/(kg K)', min=0.0,
+                  min_exclusive=True, optional=True,
+                  help='Per mass. Empty: bulk helium-4 at the film temperature. As for the entropy, a thin film has more at '
+                       'low temperature than the bulk table says.',
+                  tip='Heat needed to warm a kilogram of the liquid by one kelvin.\n\nEmpty: the table for bulk helium.'),
+            Param('thermal_conductivity', 'float', 0.0, label='Conductivity along the film', unit='W/(m K)', min=0.0,
+                  help='Ordinary heat conduction in the clamped normal fluid along the film. 0 leaves it out; '
+                       'there is no built-in value.',
+                  tip='Ordinary heat conduction along the film. 0: left out.')),
+        summary='Lets a wave warm and cool the film. Superfluid that flows away leaves its heat behind; together with '
+                'evaporation and the heat flow into the solid this damps third sound.',
+        description='A third unknown theta = T - T0 [K] beside thickness and velocity potential: rho h c d theta/dt = T0 s '
+                    'div(rho_s h v_s) - (heat of evaporation) - (heat into the solid and the gas), and + s theta in the '
+                    'rate of the potential (thermomechanical force). The superflow carries no entropy, the normal fluid '
+                    'stands still. Alone it makes the waves adiabatic (faster, no loss); add evaporation and '
+                    'substrate_conductance for the damping. An eigenfrequency study needs target_frequency > 0, best in '
+                    'the middle of the wanted waves: those above about twice the target compete with relaxations of the '
+                    'temperature. Three unknowns per film point. The energy in the heat capacity is not in the effective '
+                    'mass (loss_table: thermal_share). Fields film_temperature_re, _im, _abs. With a heat physics coupled '
+                    'to the film a typed entropy also serves the film at rest.',
+        apply=_apply_film_temperature, grids=FILM_GRIDS),
+    FeatureType(
+        EVAPORATION_FEATURE, 'Evaporation and condensation', 'domain_condition', None,
+        params=(
+            Param('accommodation_coefficient', 'float', 1.0, label='Accommodation coefficient', unit='1', min=0.0,
+                  min_exclusive=True, max=1.0,
+                  help='Share of the gas atoms that condense where they hit the film, taken equal for mass and energy. 1: '
+                       'liquid helium at 0.03 K reflects less than 4 % of helium atoms (Edwards et al., Phys. Rev. Lett. '
+                       '34, 1153 (1975)).',
+                  tip='Share of the gas atoms that stick when they hit the film. Close to 1 for helium.'),
+            Param('latent_heat', 'float', None, label='Latent heat', unit='J/kg', min=0.0, min_exclusive=True, optional=True,
+                  help='Of the bulk liquid; the attraction of the solid, -mu_0, is added. Empty: the table at the film '
+                       'temperature (15 to 23 kJ/kg).',
+                  tip='Heat taken by a kilogram of evaporating liquid.\n\nEmpty: the table for helium.'),
+            Param('vapour_pressure', 'float', None, label='Saturated vapour pressure', unit='Pa', min=0.0, optional=True,
+                  help='Over bulk liquid; over the film it is lower by exp(mu_0 / (R T)). Empty: the table at the '
+                       'film temperature.',
+                  tip='Pressure of the gas over bulk liquid.\n\nEmpty: the table for helium.')),
+        summary='Helium evaporates from the warm parts of a wave and condenses on the cold ones. This usually damps third '
+                'sound most, unless it is so cold that there is hardly any gas.',
+        description='Mass flux J = K (change of chemical potential + L* theta / T0) out of the film with K = beta p / '
+                    '(sqrt(2 pi R T) R T), from the kinetic theory of an ideal gas (Hertz-Knudsen), with the heat it takes '
+                    'along and the heat the gas atoms exchange. The gas stays at its pressure and temperature: right for a '
+                    'large cell; the waves in the gas, its viscosity and a small closed volume are left out, so is the '
+                    'correction for the drift of the gas near the surface (it matters for strong evaporation only). '
+                    'Needs a film_temperature feature.',
+        apply=_apply_evaporation, grids=FILM_GRIDS),
+    FeatureType(
+        SUBSTRATE_FEATURE, 'Heat into the solid', 'domain_condition', 'domain',
+        params=(Param('conductance', 'float', None, label='Thermal boundary conductance', unit='W/(m^2 K)', min=0.0,
+                      min_exclusive=True,
+                      help='Kapitza conductance per area between the film and the solid, which stays at the film '
+                           'temperature T0. There is no built-in value: theory and experiment differ by a factor of 10 to '
+                           '100, and it depends strongly on temperature, solid and surface. Use a measured one.',
+                      tip='Heat that crosses from the film into the solid per area and kelvin. Take it from a measurement; '
+                          'there is no reliable general value.'),),
+        summary='Heat flow between the film and the solid under it (Kapitza resistance).',
+        description='Takes conductance x theta [W/m^2] out of the film on the selected objects; several features on one '
+                    'object add up. The solid itself is held at the temperature of the film setting: its own temperature '
+                    'oscillation is left out. A very large value keeps the film isothermal, a very small one makes it '
+                    'adiabatic; the loss is largest in between. Needs a film_temperature feature.',
+        apply=_apply_substrate, grids=FILM_GRIDS),
+    FeatureType(
+        HEAT_DRIVE_FEATURE, 'Oscillating heat', 'source', 'domain',
+        params=(
+            Param('heat_flux', 'float', 0.0, label='Heat or light per area', unit='W/m^2', field_dependent=True,
+                  help='Peak amplitude over the film area; may depend on x, y (r, z; 3D: x, y, z). For modulated light: the '
+                       'intensity on the coated surface.',
+                  tip='Strength of the oscillating heat, or of the light that makes it.'),
+            Param('absorbed_fraction', 'float', 1.0, label='Absorbed fraction', unit='1', min=0.0, max=1.0,
+                  help='Share of it that ends up as heat in the film. 1 for a given heat flux; for light the share the '
+                       'surface absorbs and hands to the film.',
+                  tip='Share of the light that becomes heat in the film. Keep 1 for a heat flux.'),
+            _PHASE_PARAM),
+        summary='Heats the film periodically, for example with modulated light, and so drives third sound: helium flows '
+                'towards the warm place.',
+        description='Adds heat_flux x absorbed_fraction x exp(j phase) to the heat equation of the film on the selected '
+                    'objects, at the frequencies of a frequency response study. The steady part of the heat is not '
+                    'included: a heat physics coupled to the film gives that. Needs a film_temperature feature.',
+        apply=_apply_heat_drive, validate=_validate_drive, grids=FILM_GRIDS),
+    FeatureType(
+        TEMPERATURE_PROBE_FEATURE, 'Film temperature probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
+        result_kind='xy',
+        summary='Records how much the temperature of the film oscillates at a point, for every frequency of a frequency '
+                'response.',
+        description='Series temperature_re, temperature_im, temperature_abs [K], temperature_phase [rad] vs frequency [Hz]. '
+                    'The point must lie on the film. Needs a film_temperature feature.',
+        apply=_apply_temperature_probe, result=_temperature_probe_result, validate=_validate_probe, grids=FILM_GRIDS),
+    FeatureType(
+        LOSS_TABLE_FEATURE, 'Loss table', 'monitor', None, result_kind='table',
+        summary='Splits the damping of each wave into evaporation, heat into the gas and into the solid, and the rest.',
+        description='Eigenfrequency study, one row per resonance: q_total and the quality factor each channel alone would '
+                    'give the same wave, 1 / q_total = sum of 1 / q; q_evaporation, q_gas_conduction (heat the gas atoms '
+                    'carry), q_substrate, q_film_conduction, q_other (linear damping and all else), inf without loss; '
+                    'thermal_share, the part of the energy that sits in the heat capacity; temperature_per_thickness, '
+                    'largest temperature change per largest thickness change [K/m]. Frequency response, one row per '
+                    'frequency: mean energies and mean power lost per channel (T0 x entropy produced) at the given drive. '
+                    'Needs a film_temperature feature.',
+        apply=_apply_loss_table, result=_loss_table_result, validate=_validate_loss_table, grids=FILM_GRIDS),
+)

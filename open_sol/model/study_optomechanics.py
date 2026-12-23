@@ -1,9 +1,9 @@
 """The 'optomechanics' StudyType: background physics to a stationary fixed point, the optical eigen-solve named by the
-solid's optomechanical_coupling features (em_modes modes or em_fdfd_ez / _hz / _bor / _3d resonances), the solid
-vibration modes, the g0 tables, then one labelled snapshot per mechanical mode."""
+optomechanical_coupling features of a solid or a superfluid film (em_modes modes or em_fdfd_ez / _hz / _bor / _3d
+resonances), the vibration modes (film waves), the g0 tables, then one labelled snapshot per mechanical mode."""
 
 from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
-from .solver_hooks import EigenfrequencySolver, ModeSolver, OptomechanicalSolver
+from .solver_hooks import EigenfrequencySolver, ModeSolver, OpticalLoadSolver, OptomechanicalSolver
 from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
                     _log_eigen_solve, _numbered_snapshots, _refuse_stepping_background, _reselect_first_resonance,
                     _scipy_issues, _selected_physics, _solve_static_states, run_clock)
@@ -26,7 +26,7 @@ def optomechanical_roles(physics, selected=(), study_name=STUDY_NAME, extra_opti
                   if isinstance(solver, OptomechanicalSolver) and solver.optomechanical_couplings
                   and (not selected or name in selected)]
     if not mechanical and not extra_optical:
-        raise ValueError(f'no solid_mechanics physics has an {_FEATURE} feature: the {study_name} study needs one'
+        raise ValueError(f'no solid or superfluid film has an {_FEATURE} feature: the {study_name} study needs one'
                          + (' among StudySpec.solved_physics' if selected else ''))
     optical = []
     for name in extra_optical:
@@ -126,7 +126,8 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
 
 def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, control, service):
     """study._numbered_snapshots of the vibration modes: solve_eigenfrequencies, every coupling's g0 table, labels
-    'mechanical mode k: f = ... Hz, g0 / 2 pi = ... Hz' (the first coupling) -> (status, largest count)."""
+    'mechanical mode k: f = ... Hz, g0 / 2 pi = ... Hz' (the first coupling; its table may name another rate in
+    'rate_column': '<name> / 2 pi') -> (status, largest count). An OpticalLoadSolver gets the solved light first."""
     runner = session.runner
 
     def solve(name, solver):
@@ -137,6 +138,9 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
                 emit(LogEvent('info', f"{name}: backward Brillouin scattering ('{coupling.name}'): guided vibration "
                                       f'modes at k_z = 2 Re beta = {wavenumber:.6g} rad/m'))
                 break
+        if isinstance(solver, OpticalLoadSolver):   # the static state under the solved light, before its vibrations
+            for level, text in solver.apply_optical_loads(runner.physics):
+                emit(LogEvent(level, f'{name}: {text}'))
         eigen_solve = solver.solve_eigenfrequencies(values['n_mechanical_modes'])
         _log_eigen_solve(name, eigen_solve, emit)
         tables = [coupling.evaluate(runner.physics[coupling.optical_physics], solver)
@@ -144,8 +148,9 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
         for coupling in solver.optomechanical_couplings:   # open / lossy resonances: normalisation, linewidth coupling
             for level, text in coupling.messages:
                 emit(LogEvent(level, f"{name}: '{coupling.name}': {text}"))
-        g0_column = tables[0]['columns'].index('g0')
-        return [f'{resonance.text()}, g0 / 2 pi = {row[g0_column]:.4g} Hz'
+        rate = tables[0].get('rate_column', 'g0')
+        rate_column = tables[0]['columns'].index(rate)
+        return [f'{resonance.text()}, {rate} / 2 pi = {row[rate_column]:.4g} Hz'
                 for resonance, row in zip(eigen_solve.resonances, tables[0]['rows'])]
 
     return _numbered_snapshots(session, mechanical, solve, lambda solver, number: solver.select_resonance(number),
@@ -159,7 +164,8 @@ def _validate_optomechanics(vctx, values):
     if not any(feature.enabled and feature.type == _FEATURE
                for physics in vctx.spec.physics for feature in physics.features):
         issues.append(Issue('error', ('study',), f'the {STUDY_NAME} study needs an {_FEATURE} feature on a '
-                                                 'solid_mechanics physics (it names the optical physics)'))
+                                                 'solid_mechanics physics or a superfluid film (it names the optical '
+                                                 'physics)'))
     return issues
 
 
@@ -167,10 +173,10 @@ def _validate_optomechanics(vctx, values):
 # ['n_mechanical_modes']); the quantum_noise study lists these same Params
 MODE_COUNT_PARAMS = (
     Param('n_mechanical_modes', 'int', 6, label='Number of vibration modes', min=1, max=100,
-          help='Per solid with an optomechanical_coupling: the n + 4 eigenvalues omega^2 nearest (2 pi '
+          help='Per solid (superfluid film) with an optomechanical_coupling: the n + 4 eigenvalues omega^2 nearest (2 pi '
                'target_frequency)^2 (0 = the lowest), ranked by |omega - omega_target|; one g0 row and one snapshot '
                'each. 4-20 typical.',
-          tip='How many vibration modes are computed, starting closest to the target frequency of the solid.'),
+          tip='How many vibration modes are computed, starting closest to the target frequency of the solid or film.'),
     Param('n_optical_resonances', 'int', 4, label='Number of optical resonances', min=1, max=100,
           help='em_fdfd_ez / _hz / _bor / _3d optics only: resonances near its wavelength setting (eigenfrequency '
                'study rules; em_fdfd_bor per azimuthal order); optical_mode picks one. em_modes solves its n_modes '
@@ -185,7 +191,10 @@ _DESCRIPTION = (
     'in-plane resonances near its wavelength setting; em_fdfd_bor on triangles: resonances of its azimuthal order(s), '
     'paired with an axisymmetric solid on triangles or a 3D solid on tetrahedra; em_fdfd_3d on tetrahedra or a tensor '
     'grid: n_optical_resonances 3D resonances, paired with a solid_mechanics_3d on tetrahedra, which may run on its '
-    'own mesh); every other physics runs as a '
+    'own mesh); a superfluid_film_axisymmetric or superfluid_film_3d with an optomechanical_coupling is mechanical too: '
+    'its waves take the place of the vibrations, with em_fdfd_bor or em_fdfd_3d light on the same mesh, and its '
+    'optical_deformation features act on the film at rest between the optical solves and its own; every other physics '
+    'runs as a '
     'stationary background physics first (an FDFD physics no feature names too), its couplings into the solved '
     'physics applied once; couplings or material properties reading a solid_mechanics, em_modes or em_fdfd_* physics '
     "are a validation error. Order: background, optical solves (the first coupling's optical mode is shown), the "

@@ -1,0 +1,263 @@
+"""Self-tests of vortices and persistent currents on superfluid films: drift, energy and angular momentum against closed
+forms, a current around a hole, the splitting of waves on a disk (plane and outline), pairs in motion, refusals."""
+# Uniform film, D = rho_s d, kappa = h / m4, a0 = core radius. One vortex (quantum 1):
+#   disk of radius R, at r0:       v_phi = kappa / (2 pi (R^2 / r0 - r0)), turns with Omega = kappa / (2 pi (R^2 - r0^2)),
+#                                  E = kappa^2 D / (4 pi) ln((R^2 - r0^2) / (R a0)),   L_z = kappa D (R^2 - r0^2) / 2
+#   centre of a square of side a:  E = kappa^2 D / (4 pi) ln(c / a0), c = 4 sqrt(pi) a / Gamma(1/4)^2 (conformal radius)
+#   ring a < r < b, N quanta around the hole:  E = (N kappa)^2 D ln(b / a) / (4 pi),   L_z = N kappa D (b^2 - a^2) / 2
+# A pair of opposite vortices at the distance s far from edges moves at kappa / (2 pi s) across its line; with the friction
+# a both approach the other at a times that speed: s^2 = s0^2 - 2 a kappa t / pi.
+# Waves J_1(k r) of a disk, x = k R, J_1'(x) = 0: int_0^x J_1^2 dt / t = (1 - J_0^2 - J_1^2) / 2, int_0^x J_1^2 t dt =
+# (x^2 - 1) J_1^2 / 2, J_0 = J_1 / x.
+import math
+
+import numpy as np
+
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks, cpu_defaults, no_runs
+from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from .laws import CIRCULATION_QUANTUM
+
+_PHYSICS, _FLAT, _OUTLINE = 'film', 'superfluid_film', 'superfluid_film_axisymmetric'
+_RHO, _FRACTION, _ALPHA, _THICKNESS, _RADIUS, _CORE = 145.0, 0.9, 2.6e-24, 10e-9, 20e-6, 1e-10
+_TYPED = {'helium_properties': 'typed', 'helium_density': _RHO, 'helium_surface_tension': 3.5e-4,
+          'superfluid_fraction': _FRACTION, 'temperature': 0.5, 'gravity': 0.0, 'mean_thickness': _THICKNESS}
+_MASS = _FRACTION * _RHO * _THICKNESS                                       # D [kg/m^2]
+_ENERGY = CIRCULATION_QUANTUM ** 2 * _MASS / (4.0 * math.pi)                # [J]
+_SIDE = 2.2 * _RADIUS                                                       # of the drawing
+_MIDDLE = 0.5 * _SIDE
+
+
+def _spec(title, features, study, geometry, dx, film, physics_type=_FLAT, size=(_SIDE, _SIDE), settings=None, **coated):
+    return ModelSpec(
+        title=f'Self-test: {title}', domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=list(geometry),
+        physics=[PhysicsSpec(_PHYSICS, physics_type, settings={**_TYPED, **(settings or {})}, features=[
+            FeatureSpec('coating', 'film', [film], {'alpha_vdw': _ALPHA, **coated}), *features])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=dx)],
+        solver_defaults=cpu_defaults(), study=study)
+
+
+def _still() -> StudySpec:
+    return StudySpec(type=STATIONARY_STUDY)
+
+
+def _circle(name, radius) -> GeometrySpec:
+    return GeometrySpec(name, 'circle', {'cx': _MIDDLE, 'cy': _MIDDLE, 'r': radius})
+
+
+def _square() -> GeometrySpec:
+    low, high = _MIDDLE - _RADIUS, _MIDDLE + _RADIUS
+    return GeometrySpec('square', 'rectangle', {'x0': low, 'y0': low, 'x1': high, 'y1': high})
+
+
+def _vortex(name, x, y=0.0, quanta=1) -> FeatureSpec:
+    """At (x, y) from the middle of the drawing."""
+    return FeatureSpec(name, 'vortex', [], {'positions': [[_MIDDLE + x, _MIDDLE + y]], 'quantum_number': quanta})
+
+
+def _tables() -> list:
+    return [FeatureSpec('list', 'vortex_table'), FeatureSpec('flow', 'flow_table')]
+
+
+def _cell(results, feature, column, row=0) -> float:
+    table = results.result(_PHYSICS, feature)
+    return float(table['rows'][row][table['columns'].index(column)])
+
+
+# ---- superfluid_film_vortex_flow ----
+_PLACE = 0.5 * _RADIUS
+_TURNS = CIRCULATION_QUANTUM / (2.0 * math.pi * (_RADIUS ** 2 - _PLACE ** 2))      # Omega [rad/s]
+_HOLE, _QUANTA = 0.25 * _RADIUS, -3
+
+
+def _flow_specs():
+    motion = FeatureSpec('path', 'vortex_motion', [], {'duration': 0.5 * math.pi / _TURNS, 'samples': 4})
+    return {
+        'disk': _spec('one vortex on a disk', [_vortex('one', _PLACE), *_tables(), motion], _still(),
+                      [_circle('disk', _RADIUS)], _RADIUS / 10.0, 'disk'),
+        'square': _spec('one vortex on a square', [_vortex('one', 0.0), *_tables()], _still(), [_square()],
+                        _RADIUS / 10.0, 'square'),
+        'ring': _spec('persistent current around a hole',
+                      [FeatureSpec('current', 'persistent_current', ['post'], {'quantum_number': _QUANTA}), *_tables()],
+                      _still(), [_circle('disk', _RADIUS), _circle('post', _HOLE),
+                                 GeometrySpec('ring', 'difference', {'base': 'disk', 'subtract': ['post']})],
+                      _RADIUS / 10.0, 'ring')}
+
+
+def _check_flow(results_by_name):
+    checks, disk = SubChecks(), results_by_name['disk']
+    room = _RADIUS ** 2 - _PLACE ** 2
+    checks.add_relative('drift', _cell(disk, 'list', 'velocity_y'), _TURNS * _PLACE, 2e-3)
+    checks.add_bound('no_radial_drift', abs(_cell(disk, 'list', 'velocity_x')), 2e-3 * _TURNS * _PLACE)
+    checks.add_relative('edge_distance', _cell(disk, 'list', 'edge_distance'), _RADIUS - _PLACE, 1e-3)
+    checks.add_relative('disk_energy', _cell(disk, 'flow', 'kinetic_energy'),
+                        _ENERGY * math.log(room / (_RADIUS * _CORE)), 1e-3)
+    checks.add_relative('disk_angular_momentum', _cell(disk, 'flow', 'angular_momentum'),
+                        0.5 * CIRCULATION_QUANTUM * _MASS * room, 5e-3)
+    path = disk.result(_PHYSICS, 'path')
+    x, y = (np.asarray(path['series'][name]) - _MIDDLE for name in ('x_1', 'y_1'))
+    checks.add_relative('quarter_turn', math.atan2(y[-1], x[-1]), 0.5 * math.pi, 5e-3)
+    checks.add_error('circle', float(np.abs(np.hypot(x, y) / _PLACE - 1.0).max()), 2e-3)
+
+    square = results_by_name['square']
+    conformal = 4.0 * math.sqrt(math.pi) * 2.0 * _RADIUS / math.gamma(0.25) ** 2
+    checks.add_relative('square_energy', _cell(square, 'flow', 'kinetic_energy'),
+                        _ENERGY * math.log(conformal / _CORE), 1e-3)
+
+    ring = results_by_name['ring']
+    checks.add_relative('ring_quanta', _cell(ring, 'flow', 'circulation_quanta'), _QUANTA, 1e-12)
+    checks.add_relative('ring_energy', _cell(ring, 'flow', 'kinetic_energy'),
+                        _ENERGY * _QUANTA ** 2 * math.log(_RADIUS / _HOLE), 2e-3)
+    checks.add_relative('ring_angular_momentum', _cell(ring, 'flow', 'angular_momentum'),
+                        0.5 * _QUANTA * CIRCULATION_QUANTUM * _MASS * (_RADIUS ** 2 - _HOLE ** 2), 2e-3)
+    inner = abs(_QUANTA) * CIRCULATION_QUANTUM / (2.0 * math.pi * _HOLE)
+    fastest = _cell(ring, 'flow', 'largest_speed')                           # at the point nearest the hole
+    checks.add('ring_speed', 0.8 * inner < fastest < 1.02 * inner, fastest, at_the_hole=inner)
+    return checks.result()
+
+
+# ---- superfluid_film_vortex_splitting: m = 1 waves; four quanta make the splitting large against that of the mesh
+_ZERO, _J1 = 1.8411837813, 0.5818652242
+_STRENGTH = 4
+
+
+def _splitting_features(sources) -> list:
+    return [*sources, FeatureSpec('splitting', 'vortex_splitting')]
+
+
+def _splitting_specs():
+    waves = StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2})
+
+    def disk(sources):
+        return _spec('splitting of the waves on a disk', _splitting_features(sources), waves, [_circle('disk', _RADIUS)],
+                     _RADIUS / 12.0, 'disk')
+    outline = [FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
+               FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})]
+    return {
+        'none': disk([]),
+        'two': disk([_vortex('middle', 0.0, quanta=-_STRENGTH), _vortex('halfway', _PLACE, quanta=-_STRENGTH)]),
+        'outline': _spec('splitting of ring waves', _splitting_features(outline),
+                         StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
+                         [GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': 0.2 * _RADIUS, 'x1': _RADIUS,
+                                                             'y1': 0.3 * _RADIUS})],
+                         _RADIUS / 20.0, 'disk', _OUTLINE, (1.4 * _RADIUS, 0.6 * _RADIUS), {'azimuthal_order': 1},
+                         coat_top=True, coat_side=False, coat_underside=False)}
+
+
+def _lowest_pair(results) -> dict:
+    """source kind and number -> row (dict) of the lowest pair."""
+    table = results.result(_PHYSICS, 'splitting')
+    rows = [dict(zip(table['columns'], row)) for row in table['rows']]
+    lowest = min(row['frequency_at_rest'] for row in rows)
+    return {(row['source'], row['number']): row for row in rows if row['frequency_at_rest'] == lowest}
+
+
+def _check_splitting(results_by_name):
+    from .vortices import disk_splitting
+    checks = SubChecks()
+    k = _ZERO / _RADIUS
+    middle, halfway = (disk_splitting(1, k, _RADIUS, place, _STRENGTH, _FRACTION) for place in (0.0, _PLACE))
+    above = 0.5 * (1.0 - (_J1 / _ZERO) ** 2 - _J1 ** 2)
+    below = 0.5 * (_ZERO ** 2 - 1.0) * _J1 ** 2
+    checks.add_relative('formula', middle, _STRENGTH * CIRCULATION_QUANTUM * _FRACTION * above * k ** 2
+                        / (2.0 * math.pi ** 2 * below), 1e-7)
+    for name, sign, kind in (('two', -1.0, 'vortex'), ('outline', 1.0, None)):
+        rows = _lowest_pair(results_by_name[name])
+        first, second = (rows[kind or own, number] for own, number in (('current', 1), ('vortices', 2)))
+        checks.add_relative(f'{name}_middle', first['first_order_splitting'], sign * middle, 1e-2)
+        checks.add_relative(f'{name}_halfway', second['first_order_splitting'], sign * halfway, 2e-2)
+        total = rows['total', 0]
+        checks.add_relative(f'{name}_first_order', total['first_order_splitting'], sign * (middle + halfway), 2e-2)
+        solved = total['solved_splitting']
+        checks.add(f'{name}_both_waves_found', solved is not None, solved)
+        if solved is not None:
+            checks.add_relative(f'{name}_solved', solved, total['first_order_splitting'], 1e-2)
+    total = _lowest_pair(results_by_name['none'])['total', 0]
+    for name in ('first_order_splitting', 'solved_splitting'):
+        value = total[name]
+        checks.add_error(f'none_{name}', math.nan if value is None else abs(abs(value) - abs(total['splitting_at_rest']))
+                         / total['frequency_at_rest'], 1e-6)
+    return checks.result()
+
+
+# ---- superfluid_film_vortex_pair: + above - on a square, so that the pair moves in +x; 4 ms
+_DISTANCE, _FRICTION, _TIME = 4e-6, 0.1, 4e-3
+
+
+def _pair_specs():
+    def pair(friction):
+        motion = {'duration': _TIME, 'samples': 4, 'friction': friction, 'capture_distance': 1e-8}
+        return _spec('a pair of opposite vortices', [
+            _vortex('plus', -8e-6, 0.5 * _DISTANCE, 1), _vortex('minus', -8e-6, -0.5 * _DISTANCE, -1),
+            FeatureSpec('path', 'vortex_motion', [], motion)], _still(), [_square()], _RADIUS / 10.0, 'square')
+    return {'free': pair(0.0), 'slowed': pair(_FRICTION)}
+
+
+def _check_pair(results_by_name):
+    checks = SubChecks()
+    free = results_by_name['free'].result(_PHYSICS, 'path')['series']
+    energy = np.asarray(free['kinetic_energy'])
+    checks.add_error('energy_kept', float(np.abs(energy / energy[0] - 1.0).max()), 2e-4, values=energy.tolist())
+    checks.add_relative('way', free['x_1'][-1] - free['x_1'][0], CIRCULATION_QUANTUM * _TIME / (2.0 * math.pi * _DISTANCE),
+                        5e-2)
+    result = results_by_name['slowed'].result(_PHYSICS, 'path')
+    slowed, times = result['series'], np.asarray(result['x'])
+    energy = np.asarray(slowed['kinetic_energy'])
+    checks.add('energy_falls', bool((np.diff(energy[:3]) < 0.0).all()), energy.tolist())
+    apart = math.hypot(slowed['x_1'][1] - slowed['x_2'][1], slowed['y_1'][1] - slowed['y_2'][1])
+    checks.add_relative('approach', apart, math.sqrt(_DISTANCE ** 2 - 2.0 * _FRICTION * CIRCULATION_QUANTUM * times[1]
+                                                     / math.pi), 2e-2)
+    checks.add('pair_gone', int(slowed['vortices'][-1]) == 0 and [entry['where'] for entry in result['lost']] == ['pair'],
+               [entry['where'] for entry in result['lost']])
+    checks.add_error('no_flow_left', abs(energy[-1]) / energy[0], 1e-9)
+    return checks.result()
+
+
+# ---- superfluid_film_vortex_refusals ----
+def _check_refusals(results_by_name):
+    from ...model.validate import validate
+    checks = SubChecks()
+
+    def errors(*features):
+        model = _spec('refusals', features, _still(), [_circle('disk', _RADIUS)], _RADIUS / 5.0, 'disk')
+        return ' | '.join(issue.message for issue in validate(model) if issue.level == 'error')
+    motion = {'duration': 1e-3}
+    for name, text, features in (
+            ('outside', 'outside the drawing', [_vortex('one', 3.0 * _RADIUS)]),
+            ('no_quantum', 'which is no flow', [_vortex('one', 0.0, quanta=0)]),
+            ('no_place', 'has no place', [FeatureSpec('one', 'vortex')]),
+            ('nothing_moves', 'no vortex to move', [FeatureSpec('path', 'vortex_motion', [], motion)]),
+            ('two_motions', 'has one vortex_motion', [_vortex('one', 0.0), FeatureSpec('a', 'vortex_motion', [], motion),
+                                                      FeatureSpec('b', 'vortex_motion', [], motion)])):
+        found = errors(*features)
+        checks.add(name, text in found, found)
+    found = errors(_vortex('one', 0.0), *_tables(), FeatureSpec('path', 'vortex_motion', [], motion))
+    checks.add('accepted', not found, found)
+    return checks.result()
+
+
+VORTEX_CASES = (
+    SelfTestCase(
+        'superfluid_film_vortex_flow', 'Superfluid film: one vortex, current around a hole',
+        'A vortex halfway out on a disk drifts and turns around the middle as its mirror image demands, with the known energy '
+        'and angular momentum; energy of a vortex in the middle of a square (conformal radius); a current of three quanta '
+        'around a hole: energy, angular momentum and speed.',
+        _flow_specs, _check_flow),
+    SelfTestCase(
+        'superfluid_film_vortex_splitting', 'Superfluid film: splitting of waves by vortices',
+        'Lowest waves (m = 1) of a disk with four quanta in the middle and four halfway out, on the plane (clockwise) and as an '
+        'outline (counter-clockwise): first-order parts against Bessel integrals, their sum against the solve with flow; no '
+        'splitting beyond that of the mesh without vortices.',
+        _splitting_specs, _check_splitting),
+    SelfTestCase(
+        'superfluid_film_vortex_pair', 'Superfluid film: a pair of opposite vortices in motion',
+        'Two vortices 4 um apart on a square: without friction they cross it with constant energy, with friction they '
+        'approach as s^2 = s0^2 - 2 a kappa t / pi and vanish.',
+        _pair_specs, _check_pair),
+    SelfTestCase(
+        'superfluid_film_vortex_refusals', 'Superfluid film: refused vortex features',
+        'A place outside the drawing, no quantum, no place, motion without a vortex and two motions are refused; a complete '
+        'set is accepted.',
+        no_runs, _check_refusals),
+)

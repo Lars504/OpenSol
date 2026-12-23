@@ -155,31 +155,48 @@ class FilmSpace:
         matrix.has_canonical_format = True
         return matrix
 
-    def mass(self, coef=1.0):
-        """CSR of int coef u v* dA."""
-        return self._matrix((self.weights * self.at_quadrature(coef)) @ self._mass_table)
+    def mass_blocks(self, coef=1.0) -> np.ndarray:
+        """(m, n^2) element blocks of mass(coef), row-major: test function, trial function."""
+        return (self.weights * self.at_quadrature(coef)) @ self._mass_table
 
-    def stiffness(self, coef=1.0):
-        """CSR of int coef grad u . grad v* dA (surface gradient; + coef (m / r)^2 u v* at azimuthal order m)."""
+    def stiffness_blocks(self, coef=1.0) -> np.ndarray:
+        """(m, n^2) element blocks of stiffness(coef)."""
         weights = self.weights * self.at_quadrature(coef)
         blocks = sum((weights * metric) @ table for metric, table in zip(self._metric, self._stiffness_tables))
         if self._wavenumber is not None:
             blocks = blocks + (weights * self._wavenumber ** 2) @ self._mass_table
-        return self._matrix(blocks)
+        return blocks
+
+    def advection_blocks(self, vector) -> np.ndarray:
+        """(m, n^2) element blocks of advection(vector)."""
+        weighted = self.weights[..., None] * self._vector(vector)                                   # (m, q, c)
+        blocks = 0.0
+        for a in range(self._derivatives.shape[2]):
+            along = np.einsum('mqc,mqc->mq', weighted, self._dual[:, :, a])
+            blocks = blocks + along @ self._advection_tables[a]
+        if self._wavenumber is not None and np.any(weighted[..., 1]):
+            blocks = blocks + (-1j * self._wavenumber * weighted[..., 1]) @ self._mass_table
+        return blocks
+
+    @cached_property
+    def _advection_tables(self) -> tuple:
+        """(q, n^2) tables N_i dN_j / dxi_a per reference axis a."""
+        return tuple((self._basis[:, :, None] * self._derivatives[:, None, :, a]).reshape(len(self._basis), -1)
+                     for a in range(self._derivatives.shape[2]))
+
+    def mass(self, coef=1.0):
+        """CSR of int coef u v* dA."""
+        return self._matrix(self.mass_blocks(coef))
+
+    def stiffness(self, coef=1.0):
+        """CSR of int coef grad u . grad v* dA (surface gradient; + coef (m / r)^2 u v* at azimuthal order m)."""
+        return self._matrix(self.stiffness_blocks(coef))
 
     def advection(self, vector):
         """CSR of int (vector . grad u) v* dA, row = the test function v (vector: components gradient_names); its
         conjugate transpose is int u (vector . grad v*) dA. Complex for an outline of order m != 0 when the vector has a
         phi component."""
-        weighted = self.weights[..., None] * self._vector(vector)                                   # (m, q, c)
-        blocks = 0.0
-        for a in range(self._derivatives.shape[2]):
-            table = self._basis[:, :, None] * self._derivatives[:, None, :, a]                      # N_i dN_j / dxi_a
-            along = np.einsum('mqc,mqc->mq', weighted, self._dual[:, :, a])
-            blocks = blocks + along @ table.reshape(len(table), -1)
-        if self._wavenumber is not None and np.any(weighted[..., 1]):
-            blocks = blocks + (-1j * self._wavenumber * weighted[..., 1]) @ self._mass_table
-        return self._matrix(blocks)
+        return self._matrix(self.advection_blocks(vector))
 
     def combine(self, *terms):
         """CSR sum of (number, matrix) pairs of this space's matrices, on the shared pattern."""

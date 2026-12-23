@@ -76,6 +76,7 @@ TEMPLATE_SOURCES = (
     ('physics.potential.definition', 'physics.potential.selftests'),
     ('physics.semiconductor.definition', 'physics.semiconductor.selftests'),
     ('physics.superfluid.definition', 'physics.superfluid.selftests'),
+    ('physics.superfluid.definition', 'physics.superfluid.selftests_surface'),
 )
 
 

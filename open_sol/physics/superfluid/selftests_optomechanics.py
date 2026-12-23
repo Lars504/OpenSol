@@ -1,0 +1,230 @@
+"""Self-tests of superfluid films with light: a coated sphere (shift by a uniform film, by the lowest wave, scattering into
+the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, and a
+coated slab in 3D with and without a mirror plane; cpu-backend model runs."""
+# Sphere: radius R, eps_s, resonance TE with l = M = 12 (pec equator). Closed forms of the open sphere:
+#   uniform film of permittivity eps_h: a film of eps_s is a larger sphere, d omega / dR = -omega / R for every resonance
+#   (one length scale); a TE field is all tangential, so eps_h only scales it by (eps_h - 1) / (eps_s - 1).
+#   Fields of l = M on the sphere: |E_theta|^2 = s^(2M-2), |E_phi|^2 = s^(2M-2) c^2 (s, c = sin, cos of the polar angle),
+#   so with I(n) = int_0^pi sin^n the shapes 1, P_2 = 1 - 3 s^2 / 2 (the lowest even film wave, largest at the pole) and
+#   s^(2M) (film wave l = m = 2 M) weigh 2 I(23) - I(25), 2 I(23) - 4 I(25) + 3/2 I(27) and, scattering (E_phi with a minus
+#   sign, half the forward weight), I(49) / 2 at M = 12.
+# Stored light and the waves: at rest N photons push wave k by 2 N g_k x_k / Omega_k, which shifts the light by -2 N g_k^2 /
+#   Omega_k; the static film equation has to give the sum over the waves (at a held volume the uniform shape is no wave).
+# Slab in 3D: selftests_optomechanics_3d (E_y = sin(pi x / a) f(z), both faces moving out: 2 d omega / dT). Film on the top
+#   face alone: half of it; the wave cos(2 pi x / a) has int sin^2 cos / int sin^2 = -1/2 of that.
+import math
+
+import numpy as np
+
+from ...core.constants import HBAR, K_B, TETRAHEDRON_MESH
+from ...model.schema import OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, PhysicsSpec, RefinementSpec,
+                           StudySpec)
+from .selftests import _OUTLINE, _PHYSICS, _TYPED, _column, _film, _mass, _omega, _spec, _triangles
+
+_LIGHT, _COUPLING, _SHIFT, _PUSH, _BATH, _DRIVE, _BUDGET = 'em', 'g0', 'shift', 'push', 'bath', 'drive', 'budget'
+_TWO_PI = 2.0 * math.pi
+
+# ---- superfluid_film_light_sphere: 1.5 um radius, n = 2, Q about 1e4; band of 75 nm elements around the surface (8 per
+# wavelength in the sphere)
+_RADIUS, _EPS, _ORDER, _WINDOW = 1.5e-6, 4.0, 12, 3.0e-6
+_WAVELENGTHS = {'pec': 1.18e-6, 'pmc': 1.12e-6}        # near the lowest TE (pec equator) and TM (pmc) resonance l = 12
+_BAND, _FINE, _COARSE = (1.0e-6, 1.8e-6), 75e-9, 250e-9
+_PHOTONS, _WAVES = 300.0, 10                           # waves l = 2, 4 .. 20: the light on the film is 0.3 rad wide
+_G_TOLERANCE, _WAVE_TOLERANCE = 5e-3, 1e-2
+
+
+def _light(name, **params):
+    return FeatureSpec(name, 'optomechanical_coupling', params={'optical_physics': _LIGHT, 'optical_mode': 1, **params})
+
+
+def _sphere_model(title, study, settings, features, equator='pec', film=None, light=()):
+    """The quarter disk: em_fdfd_bor of order _ORDER and an axisymmetric film on the sphere."""
+    inner, outer = _BAND
+    circles = [GeometrySpec(name, 'circle', {'cx': 0.0, 'cy': 0.0, 'r': radius})
+               for name, radius in (('sphere', _RADIUS), ('band_outer', outer), ('band_inner', inner))]
+    mesh = _triangles(_COARSE)
+    mesh.refinements = [RefinementSpec('band', _FINE)]
+    spec = _spec(title, DomainSpec(size_x=_WINDOW, size_y=_WINDOW), mesh, _OUTLINE, film or {},
+                 [_film('sphere'), *features], StudySpec(type=study, settings=settings),
+                 [*circles, GeometrySpec('band', 'difference', {'base': 'band_outer', 'subtract': ['band_inner']})],
+                 [MaterialSpec('glass', properties={'eps_r': _EPS}, selection=['sphere'])])
+    spec.physics.insert(0, PhysicsSpec(_LIGHT, 'em_fdfd_bor', features=list(light), settings={
+        'azimuthal_order': _ORDER, 'wavelength': _WAVELENGTHS[equator], 'discretization': 'quadratic', 'bc_x_hi': 'cpml',
+        'bc_y_lo': equator, 'bc_y_hi': 'cpml', 'pml_cells': 5, 'pml_kappa_max': 1.0}))
+    return spec
+
+
+def _counts(waves):
+    return {'n_mechanical_modes': waves, 'n_optical_resonances': 2}
+
+
+def _sphere_specs():
+    push = FeatureSpec(_PUSH, 'optical_deformation', params={'optical_physics': _LIGHT, 'optical_mode': 1,
+                                                             'drive': 'photon_number', 'photon_number': _PHOTONS})
+    return {
+        'shift': _sphere_model('film waves and stored light on a sphere', OPTOMECHANICS_STUDY, _counts(_WAVES),
+                               [_light(_COUPLING), push]),
+        'normal': _sphere_model('sphere with a film of its own permittivity', OPTOMECHANICS_STUDY, _counts(1),
+                                [_light(_COUPLING, helium_permittivity=_EPS)], equator='pmc'),
+        'scatter': _sphere_model('film waves that reflect light around a sphere', OPTOMECHANICS_STUDY, _counts(1),
+                                 [_light(_COUPLING, scattering='counter_propagating'), _light(_SHIFT)],
+                                 film={'azimuthal_order': 2 * _ORDER})}
+
+
+def _sine_integral(power):
+    """I(n) of the header."""
+    return math.sqrt(math.pi) * math.exp(math.lgamma(0.5 * (power + 1)) - math.lgamma(0.5 * power + 1.0))
+
+
+def _shape_ratios():
+    """(P_2, counter-propagating sin^(2M)) pull relative to the uniform film (header)."""
+    first, second, third = (_sine_integral(2 * _ORDER - 1 + 2 * step) for step in range(3))
+    uniform = 2.0 * first - second
+    return ((2.0 * first - 4.0 * second + 1.5 * third) / uniform,
+            0.5 * _sine_integral(4 * _ORDER + 1) / uniform)
+
+
+def _check_sphere(results_by_name):
+    checks = SubChecks()
+    wave_ratio, scatter_ratio = _shape_ratios()
+    shift, normal, scatter = (results_by_name[name].result(_PHYSICS, _COUPLING) for name in ('shift', 'normal', 'scatter'))
+    for name, table in (('tangential', shift), ('normal', normal)):
+        scaling = -_TWO_PI * table['optical_frequency'] / _RADIUS * (table['helium_permittivity'] - 1.0) / (_EPS - 1.0)
+        checks.add_relative(f'uniform_film_{name}', table['uniform_g_om'], scaling, _G_TOLERANCE,
+                            wavelength=table['optical_wavelength'], q_factor=table['optical_q_factor'])
+    results = results_by_name['shift']
+    frequency, pull = _column(results, 'frequency', _COUPLING), _column(results, 'g_om', _COUPLING)
+    g0, moved = _column(results, 'g0', _COUPLING), _column(results, 'zero_point_motion', _COUPLING)
+    checks.add('waves_found', len(frequency) == _WAVES, len(frequency))
+    checks.add_relative('lowest_wave_frequency', frequency[0], float(_omega(math.sqrt(6.0) / _RADIUS)) / _TWO_PI, 2e-3)
+    checks.add_relative('lowest_wave_pull', abs(pull[0] / shift['uniform_g_om']), abs(wave_ratio), _WAVE_TOLERANCE)
+    # half a sphere is drawn and no mirror plane declared: int P_2^2 dA = 2 pi R^2 / 5
+    mass = _mass(math.sqrt(6.0) / _RADIUS, _TWO_PI * _RADIUS ** 2 / 5.0)
+    checks.add_relative('lowest_wave_zero_point', moved[0], math.sqrt(HBAR / (2.0 * mass * _TWO_PI * frequency[0])), 3e-3)
+    checks.add_relative('rate', abs(g0[0]), abs(pull[0]) * moved[0] / _TWO_PI, 1e-9)
+    pushed = _column(results, 'optical_shift', _PUSH)[0]
+    checks.add_relative('light_on_the_film_at_rest', pushed, -2.0 * _PHOTONS * float(np.sum(g0 ** 2 / frequency)),
+                        _WAVE_TOLERANCE)
+    results = results_by_name['scatter']
+    rate, moved = (_column(results, name, _COUPLING)[0] for name in ('counter_propagating_rate', 'zero_point_motion'))
+    checks.add_relative('scattering_rate', 0.5 * _TWO_PI * rate / moved / abs(scatter['uniform_g_om']), scatter_ratio,
+                        _WAVE_TOLERANCE)
+    checks.add('scattering_is_no_shift', bool(np.isnan(_column(results, 'g0', _COUPLING)).all())
+               and not scatter['dispersive'])
+    checks.add('ring_waves_only', bool((_column(results, 'g0', _SHIFT) == 0.0).all()))
+    return checks.result()
+
+
+# ---- superfluid_film_quantum: the sphere's lowest wave under a laser on resonance (no damping, no cooling there): photon
+# number of the total and external linewidth, thermal quanta at the film's own temperature
+_POWER, _EXTERNAL, _QUALITY = 1e-4, 5e10, 1e4          # W, Hz, 1
+
+
+def _quantum_model(film=None, **coupling):
+    return _sphere_model(
+        'film wave on a sphere driven by a laser', QUANTUM_NOISE_STUDY,
+        {**_counts(1), 'frequency_start': 1e5, 'frequency_stop': 1e7, 'n_frequencies': 21},
+        [_light(_COUPLING, mechanical_quality_factor=_QUALITY, **coupling),
+         FeatureSpec(_BATH, 'mechanical_bath', params={'first_mode': 1, 'n_modes': 1})], film=film,
+        light=[FeatureSpec(_BUDGET, 'loss_budget'),
+               FeatureSpec(_DRIVE, 'cavity_drive', params={'optical_mode': 1, 'external_linewidth': _EXTERNAL,
+                                                           'power': _POWER, 'detuning': 0.0})])
+
+
+def _check_quantum(results_by_name):
+    from ...model.validate import validate
+    checks, results = SubChecks(), results_by_name['driven']
+    drive, coupling = results.result(_LIGHT, _DRIVE), results.result(_PHYSICS, _COUPLING)
+    losses = results.result(_LIGHT, _BUDGET)
+    row = dict(zip(losses['columns'], losses['rows'][0]))
+    checks.add_relative('solved_linewidth', row['linewidth'], coupling['optical_frequency'] / coupling['optical_q_factor'],
+                        1e-9)
+    checks.add_error('no_absorption', abs(row['linewidth_absorption']) / row['linewidth'], 1e-9)
+    checks.add_relative('drive_linewidth', drive['linewidth'], row['linewidth'] + _EXTERNAL, 1e-9)
+    kappa, external = _TWO_PI * drive['linewidth'], _TWO_PI * drive['external_linewidth']
+    checks.add_relative('photon_number', drive['series']['photon_number'][0],
+                        4.0 * external * _POWER / (HBAR * _TWO_PI * drive['frequency'] * kappa ** 2), 1e-4)
+    frequency = _column(results, 'frequency', _BATH)[0]
+    checks.add_relative('bath_temperature', _column(results, 'bath_temperature', _BATH)[0], _TYPED['temperature'], 1e-12)
+    checks.add_relative('bath_quality', _column(results, 'quality_factor', _BATH)[0], _QUALITY, 1e-12)
+    thermal = 1.0 / math.expm1(HBAR * _TWO_PI * frequency / (K_B * _TYPED['temperature']))
+    checks.add_relative('thermal_quanta', _column(results, 'thermal_occupation', _BATH)[0], thermal, 1e-9)
+    checks.add_relative('driven_quanta', drive['series'][f'occupation:{_PHYSICS}:1'][0], thermal, 1e-2)
+    refused = [issue.message for issue in validate(_quantum_model({'azimuthal_order': 2 * _ORDER},
+                                                                  scattering='counter_propagating'))
+               if issue.level == 'error']
+    checks.add('scattering_refused_by_the_drive', any('counter-propagating partner' in text for text in refused), refused)
+    return checks.result()
+
+
+# ---- superfluid_film_light_3d: the slab of selftests_optomechanics_3d (1.0 x 0.4 x 0.6 um box, 0.2 um thick) on quadratic
+# tetrahedra, film on its top face; 'half' is drawn up to the mirror plane x = a / 2
+_CELL_3D, _TOLERANCE_3D = 0.1e-6, 5e-3
+
+
+def _slab_model(half):
+    from ..mechanics.selftests_optomechanics_3d import _BOX, _EPS as slab_eps, _SLAB, _TARGET_FACTOR, _reference
+    width, depth, height = _BOX
+    wavelength, _ = _reference(width, height)
+    drawn = 0.5 * width if half else width
+    walls = {f'bc_{axis}_{side}': 'pec' for axis in 'xyz' for side in ('lo', 'hi')}
+    if half:
+        walls['bc_x_hi'] = 'symmetric'                   # E_y, along the plane, is even
+    spec = _spec(
+        'coated slab in a closed box (3D)', DomainSpec(size_x=drawn, size_y=depth, size_z=height),
+        MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CELL_3D, mesher='builtin'),
+        'superfluid_film_3d', {},
+        [_film('slab', coated_faces='direction', direction_z=1.0, direction_angle=10.0),
+         _light(_COUPLING, helium_permittivity=slab_eps)],
+        StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': 1 if half else 2, 'n_optical_resonances': 1}),
+        [GeometrySpec('slab', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': _SLAB[0], 'x1': drawn, 'y1': depth, 'z1': _SLAB[1]})],
+        [MaterialSpec('glass', properties={'eps_r': slab_eps}, selection=['slab'])])
+    spec.physics.insert(0, PhysicsSpec(_LIGHT, 'em_fdfd_3d', settings={
+        **walls, 'wavelength': _TARGET_FACTOR * wavelength, 'discretization': 'quadratic'}))
+    return spec
+
+
+def _check_slab(results_by_name):
+    from ..mechanics.selftests_optomechanics_3d import _BOX, _reference
+    checks, (width, depth, height) = SubChecks(), _BOX
+    _, both_faces = _reference(width, height)
+    wavenumber = _TWO_PI / width
+    omega = float(_omega(wavenumber))
+    mass = _mass(wavenumber, 0.5 * width * depth)       # of the whole film, drawn or not
+    zero_point = math.sqrt(HBAR / (2.0 * mass * omega))
+    for name, results in results_by_name.items():
+        table = results.result(_PHYSICS, _COUPLING)
+        checks.add_relative(f'{name}_uniform_film', table['uniform_g_om'], 0.5 * both_faces, _TOLERANCE_3D)
+        last = [_column(results, column, _COUPLING)[-1] for column in ('frequency', 'effective_mass', 'g0')]
+        for column, value, expected in zip(('frequency', 'mass', 'rate'), last,
+                                           (omega / _TWO_PI, mass, 0.25 * abs(both_faces) * zero_point / _TWO_PI)):
+            checks.add_relative(f'{name}_{column}', abs(value), expected, _TOLERANCE_3D)
+    odd = _column(results_by_name['full'], 'g0', _COUPLING)
+    checks.add_error('odd_wave_is_dark', abs(odd[0] / odd[-1]), 1e-2)
+    return checks.result()
+
+
+SUPERFLUID_LIGHT_CASES = (
+    SelfTestCase(
+        'superfluid_film_light_sphere', 'Superfluid film: shift and scattering of light on a sphere',
+        f'A sphere (n = 2, whispering-gallery resonances l = m = {_ORDER}, triangles): a uniform film shifts the light like '
+        f'a larger sphere (-omega / R, TE and TM, {_G_TOLERANCE:g}); the lowest wave P_2 and the wave of order {2 * _ORDER} '
+        'that reflects the light around the axis against integrals of sines; waves of an order >= 1 give exactly no shift; '
+        f'the film pushed by {_PHOTONS:g} photons shifts the light by the sum of 2 N g0^2 / Omega over its waves '
+        f'({_WAVE_TOLERANCE:g}).',
+        _sphere_specs, _check_sphere, max_wall_time=900.0, heavy=True, backends=('cpu',)),
+    SelfTestCase(
+        'superfluid_film_quantum', 'Superfluid film: a film wave in the quantum noise study',
+        'The lowest wave on that sphere with a laser on resonance: linewidth from the loss budget on triangles, photon '
+        'number, thermal quanta at the temperature of the film, occupation without cooling at zero detuning; a drive on '
+        'counter-propagating light is refused.',
+        lambda: {'driven': _quantum_model()}, _check_quantum, backends=('cpu',)),
+    SelfTestCase(
+        'superfluid_film_light_3d', 'Superfluid film 3D: coated slab in a closed box',
+        'A slab across a closed box (tetrahedra) with a film on its top: shift per uniform thickness from the layered '
+        'cavity, frequency, mass and coupling rate of the wave cos(2 pi x / a), the same numbers from half the drawing with '
+        f'a mirror plane, to {_TOLERANCE_3D:g}; no shift by the odd wave.',
+        lambda: {'full': _slab_model(False), 'half': _slab_model(True)}, _check_slab, max_wall_time=900.0, heavy=True, backends=('cpu',)),
+)

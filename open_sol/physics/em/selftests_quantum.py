@@ -1,6 +1,6 @@
 """Model-run self-tests of the quantum-facing EM features against closed forms: loss_budget on em_fdfd_ez / _hz
 (uniformly lossy closed cavity: all absorption; leaky Fabry-Perot slab: radiation, two plane-wave ports, uniform loss
-tangent), em_fdfd_bor (microdisk: budget identity) and em_modes (ring form of a lossy strip), stored_photons (a
+tangent), em_fdfd_bor (microdisk: budget identity; a lossy cavity on triangles) and em_modes (ring form of a lossy strip), stored_photons (a
 plane wave: photons per watt), nonlinear_mode_coupling (Kerr and chi2 rates of PEC box modes, the threshold / SHG
 identity), squeezing_transfer (a lossy section: eta V + 1 - eta) and parametric_source (degenerate squeezing of the
 slab resonance and of the chi2 box from a pump power, against the closed form; its validation); no physics imports."""
@@ -9,7 +9,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, EPS0, HBAR
+from ...core.constants import C0, EPS0, HBAR, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, float_list, no_runs, tolerance_units_result, vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -354,6 +354,48 @@ def _check_bor(results_by_name):
                'azimuthal_order': [int(row['azimuthal_order']) for row in rows],
                'budget_residual': float_list(row['budget_residual'] for row in rows)}
     return tolerance_units_result(errors, dict(_BOR_TOLERANCES), details)
+
+
+# ---- em_fdfd_bor_loss_budget_triangles: PEC cylinder (radius = height = 1 um) filled with eps_r and sigma_e ----
+# One constant complex eps scales the pencil, so omega = C0 K / sqrt(eps_t) and the whole decay is absorption; the
+# absorption comes from field integrals with the quadrature of the mass matrix, so the sum is exact on any mesh.
+_FILLED_SIZE, _FILLED_H, _FILLED_TARGET = 1.0e-6, 150e-9, 2.7e-6   # m: near the lowest m = 1 resonance (2.7 um)
+_FILLED_EPS_R, _FILLED_SIGMA_E = 2.25, 15.0                        # 1, S/m: Q ~ 1e3
+_FILLED_TOLERANCES = {
+    'absorption share': 1e-6,                 # |linewidth_absorption / linewidth - 1|
+    'radiation share': 1e-6,                  # |linewidth_radiation| / linewidth
+    'budget_residual': 1e-6,
+    'Q closed form': 1e-6,
+}
+
+
+def _filled_specs():
+    settings = {'azimuthal_order': 1, 'wavelength': _FILLED_TARGET, 'discretization': 'quadratic', 'bc_x_hi': 'pec',
+                'bc_y_lo': 'pec', 'bc_y_hi': 'pec'}
+    return cpu_specs({'filled': ModelSpec(
+        title='em_fdfd_bor loss budget on triangles: uniformly lossy PEC cylinder',
+        domain=DomainSpec(size_x=_FILLED_SIZE, size_y=_FILLED_SIZE),
+        materials=[MaterialSpec(_CAVITY_MATERIAL, properties={'eps_r': _FILLED_EPS_R, 'sigma_e': _FILLED_SIGMA_E},
+                                selection=['all'])],
+        physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_bor', settings=settings,
+                             features=[FeatureSpec(_BUDGET, 'loss_budget')])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_FILLED_H)],
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}))})
+
+
+def _check_filled(results_by_name):
+    rows = _rows(results_by_name['filled'])
+    if not rows:
+        raise ValueError('filled: no loss budget rows')
+    eps_t = complex(_FILLED_EPS_R, -_FILLED_SIGMA_E * _FILLED_TARGET / (2.0 * math.pi * C0 * EPS0))
+    root = 1.0 / cmath.sqrt(eps_t)
+    q_factor = root.real / (2.0 * abs(root.imag))
+    errors = {'absorption share': max(abs(row['linewidth_absorption'] / row['linewidth'] - 1.0) for row in rows),
+              'radiation share': max(abs(row['linewidth_radiation']) / row['linewidth'] for row in rows),
+              'budget_residual': max(float(row['budget_residual']) for row in rows),
+              'Q closed form': max(abs(row['q_factor'] / q_factor - 1.0) for row in rows)}
+    details = {'q_factor': float_list(row['q_factor'] for row in rows), 'q_closed_form': q_factor}
+    return tolerance_units_result(errors, dict(_FILLED_TOLERANCES), details)
 
 
 # ---- em_modes_ring_loss_budget: the strip_waveguide_modes template, lossy core, ring form ----
@@ -877,6 +919,16 @@ QUANTUM_EM_SELFTEST_CASES = (
                     'item in tolerance units, tolerance 1.',
         specs=_bor_specs,
         check=_check_bor),
+    SelfTestCase(
+        name='em_fdfd_bor_loss_budget_triangles',
+        label='EM BOR: loss budget of a lossy cavity on triangles',
+        description='A PEC cylinder of 1 um radius and height filled with a lossy material (em_fdfd_bor, m = 1, quadratic '
+                    f'triangles of {_FILLED_H * 1e9:g} nm), two resonances: the absorption of the loss_budget is the whole '
+                    'linewidth, nothing is radiated, and Q = Re(eps^-1/2) / (2 Im(eps^-1/2)) at the target frequency, each '
+                    'to 1e-6 (the same quadrature as the mass matrix: no mesh error). measured = error = the worst item in '
+                    'tolerance units, tolerance 1.',
+        specs=_filled_specs,
+        check=_check_filled),
     SelfTestCase(
         name='em_modes_ring_loss_budget',
         label='EM modes: ring loss budget of a lossy strip',

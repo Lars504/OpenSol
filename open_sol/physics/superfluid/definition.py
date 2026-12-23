@@ -6,6 +6,7 @@ from ...core.constants import TRIANGLE_MESH
 from ...model.definition_helpers import element_order, on_triangles
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, Issue, Param, PhysicsType,
                              feature_path)
+from .definition_3d import SURFACE_FILM
 from .definition_axisymmetric import AXISYMMETRIC_FILM
 from .definition_common import (COMMON_SETTINGS, FILM_GRIDS, FILM_TYPE_NAME, LOAD_FEATURES, MATERIAL_PROPERTIES,
                                 PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES, factor_size_issues, film_feature,
@@ -15,6 +16,7 @@ from .definition_topics import (set_up_topics, topic_features, topic_issues, top
                                 topic_slots, topic_studies)
 from .renderer import STATE_FIELD_NAMES, film_field_infos
 from .selftests import TEMPLATES
+from .selftests_surface import SURFACE_TEMPLATES
 from .solver import ALPHA_ARRAY
 from .solver_flat import OUT_OF_PLANE, UP_DIRECTIONS
 
@@ -83,8 +85,12 @@ SUPERFLUID_FILM = PhysicsType(
                 'pressure; third-sound waves about it from rho eta_t = -div(rho_s h grad phi), phi_t = -(3 alpha / h^4) '
                 'eta + (sigma / rho) lap eta, solved as one real symmetric system in (phi, eta): resonances with their '
                 'effective mass and zero-point thickness, or the response to an oscillating pressure. Film edges let no '
-                'helium through and leave the surface free. The normal fluid stands still. Not modelled: evaporation, '
-                'vortices, large amplitudes, the loss of superfluidity in films of a few atomic layers.',
+                'helium through and leave the surface free. The normal fluid stands still. The waves keep their temperature '
+                'unless a film_temperature feature is added (evaporation, heat into the solid). Vortices, persistent currents '
+                'around holes and their effect on the waves come with the vortex features (triangles). A '
+                'time_dependent study solves the full film, waves of any height included (steep fronts, solitary waves), and '
+                'keeps its energy and volume; mode_nonlinearity gives the frequency shift with the height. Not modelled: the '
+                'loss of superfluidity in films of a few atomic layers, dry spots (a film that ruptures ends the run).',
     summary='A superfluid helium film a few nanometres thick on a flat surface: its thickness, and its waves (third sound) '
             'with their frequencies, effective masses and response to a pressure. Use a triangle mesh, or a 1D model '
             'for a strip.',
@@ -96,10 +102,12 @@ SUPERFLUID_FILM = PhysicsType(
     state_fields=tuple(_FIELDS[name] for name in STATE_FIELD_NAMES),
     output_fields=tuple(_FIELDS.values()),
     source_slots=topic_slots(),
-    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, *topic_studies()),
+    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY,
+                       *topic_studies(FILM_TYPE_NAME)),
     default_study={'type': EIGENFREQUENCY_STUDY},
     create=_create,
     validate=_validate,
+    steps_in_time=lambda settings_values: True,
     memory_estimate=memory_estimate,
     time_estimate=time_estimate,
     scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars()),
@@ -115,13 +123,19 @@ SUPERFLUID_FILM = PhysicsType(
 
 def _selftest_cases():
     from .selftests import SUPERFLUID_FILM_CASES
-    return SUPERFLUID_FILM_CASES
+    from .selftests_nonlinear import NONLINEAR_FILM_CASES
+    from .selftests_optomechanics import SUPERFLUID_LIGHT_CASES
+    from .selftests_surface import SURFACE_FILM_CASES
+    from .selftests_thermal import THERMAL_FILM_CASES
+    from .selftests_vortices import VORTEX_CASES
+    return (SUPERFLUID_FILM_CASES + SURFACE_FILM_CASES + THERMAL_FILM_CASES + VORTEX_CASES
+            + SUPERFLUID_LIGHT_CASES + NONLINEAR_FILM_CASES)
 
 
 def register(registry):
     """Every superfluid film type, their templates, then the self-test loader."""
-    for physics_type in (SUPERFLUID_FILM, AXISYMMETRIC_FILM):
+    for physics_type in (SUPERFLUID_FILM, AXISYMMETRIC_FILM, SURFACE_FILM):
         registry.register_physics(physics_type)
-    for key, label, description, factory, summary in TEMPLATES:
+    for key, label, description, factory, summary in TEMPLATES + SURFACE_TEMPLATES:
         registry.register_template(key, label, description, factory, summary=summary)
     registry.register_selftests(_selftest_cases)

@@ -801,8 +801,8 @@ def _optomechanics_issues(vctx, physics_spec, path):
     if vctx.spec.study.type != OPTOMECHANICS_STUDY or eigen_solved(vctx.spec, physics_spec.name):
         return []
     return [Issue('error', path, f"the {OPTOMECHANICS_STUDY} study solves em_fdfd_3d only as the optical physics an "
-                                 "optomechanical_coupling of a solid_mechanics_3d names (its optical_physics); "
-                                 f"'{physics_spec.name}' is named by none")]
+                                 "optomechanical_coupling of a solid_mechanics_3d or superfluid_film_3d names "
+                                 f"(its optical_physics); '{physics_spec.name}' is named by none")]
 
 
 def _absorbed_power_reader_issues(vctx, physics_spec, path):

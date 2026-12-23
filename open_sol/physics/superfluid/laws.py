@@ -25,6 +25,8 @@ STANDARD_GRAVITY = 9.80665                          # [m/s^2], defined value (3r
 NEWTON_STEPS = 60                                   # of the retarded equilibrium thickness (a few are used)
 NEWTON_TOLERANCE = 1e-14
 _SERIES_STEP = 1e-2                                 # |step / h| below which energy_remainder of a retarded law expands
+_UNIT_GAUSS = tuple(0.5 * (values + shift) for values, shift in zip(np.polynomial.legendre.leggauss(4), (1.0, 0.0)))
+#                                                     points and weights on [0, 1]
 
 
 def _positive(value, name):
@@ -91,6 +93,37 @@ class VanDerWaals:
                                                                 + step * self.fourth_derivative(h) / 24.0))
         direct = self.potential_energy(h + step) - self.potential_energy(h) - self.chemical_potential(h) * step
         return np.where(np.abs(u) < _SERIES_STEP, series, direct)
+
+    def _potential_change(self, h, step):
+        """U'(h + step) - U'(h) [m^2/s^2] without cancellation for small steps."""
+        h, x = self._ratio(h)
+        u = step / h
+        change = u * (3.0 + u * (3.0 + u))
+        if self.retardation_length is None:
+            return self.alpha * change / (h * (1.0 + u)) ** 3
+        change = change + x * u * (4.0 + u * (6.0 + u * (4.0 + u)))
+        return self.alpha * change / ((h * (1.0 + u)) ** 3 * (1.0 + x) * (1.0 + x + x * u))
+
+    def mean_potential_change(self, h, first, last) -> tuple:
+        """(D, dD/dlast), D [m^2/s^2] = mean of U'(h + s) - U'(h) over s from `first` to `last` (thickness changes [m], h +
+        both > 0). (last - first) D is the change of energy_remainder(h, s): the force of an energy-conserving time step.
+        Closed form without retardation, 4 Gauss points with it; no cancellation for small or equal changes."""
+        h = np.asarray(h, dtype=np.float64)
+        if self.retardation_length is None:
+            x, y = first / h, last / h
+            both = x + y
+            s = both + x * y                                       # 1 + s = (1 + x) (1 + y)
+            grown = 1.0 + s
+            below = 2.0 * grown ** 2
+            force = (2.0 * s * (2.0 + s) - both) / below
+            slope = (4.0 * grown * (1.0 + x) * (1.0 - force) - 1.0) / below
+            return self.alpha / h ** 3 * force, self.alpha / h ** 4 * slope
+        mean, slope = 0.0, 0.0
+        for place, weight in zip(*_UNIT_GAUSS):
+            step = first + place * (last - first)
+            mean = mean + weight * self._potential_change(h, step)
+            slope = slope + weight * place * self.restoring(h + step)
+        return mean, slope
 
     def equilibrium_thickness(self, deficit):
         """h [m] with -mu(h) = deficit [m^2/s^2] > 0 (deficit = V - mu_0: how far the film lies below saturation)."""

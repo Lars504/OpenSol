@@ -346,6 +346,30 @@ def element_means(assembly, coefficients, azimuthal_order) -> tuple:
     return intensity, absorbed
 
 
+def window_electric_energy(assembly, coefficients, azimuthal_order) -> tuple:
+    """(int r sum_c Re(eps_c) |E_c|^2, int r sum_c -Im(eps_c) |E_c|^2) dr dz [V^2 m] of stacked coefficients over the
+    non-PEC elements inside the physical window (no PML): the stored and the absorbed part of the power theorem."""
+    layout = assembly.layout
+    rule = triangle_rule(FEM_BOR_DEGREE)
+    eps = np.stack([assembly.materials.component(name) for name in ('r', 'phi', 'z')], axis=-1)
+    x0, y0, x1, y1 = (float(value) for value in layout.mesh.window)
+    centroid = layout.mesh.points[layout.mesh.triangles[layout.nedelec.elements]].mean(axis=1)
+    # the mesh follows the window edges
+    inside = layout.nedelec.elements[(centroid[:, 0] > x0) & (centroid[:, 0] < x1) & (centroid[:, 1] > y0)
+                                     & (centroid[:, 1] < y1)]
+    stored = absorbed = 0.0
+    for start in range(0, len(inside), _CHUNK_ELEMENTS):
+        elements = inside[start:start + _CHUNK_ELEMENTS]
+        reference = np.broadcast_to(rule.points, (len(elements),) + rule.points.shape)
+        fields, geometry = _fields_at(layout, coefficients, azimuthal_order, assembly.omega, assembly.mu, elements,
+                                      reference)
+        weights = rule.weights[None, :] * np.abs(geometry.determinant) * (geometry.points[..., 0] - layout.axis_x)
+        squared = np.stack([(np.abs(fields[name]) ** 2 * weights).sum(axis=1) for name in ('er', 'ephi', 'ez')], axis=-1)
+        stored += float(np.sum(eps[elements].real * squared))
+        absorbed -= float(np.sum(eps[elements].imag * squared))
+    return stored, absorbed
+
+
 def nodal_fields(assembly, coefficients, azimuthal_order, nodal_dofs) -> dict:
     """Complex (nodal_dofs.n_dofs,) er .. hz at the nodes of a full-mesh Lagrange map of the layout's degree: means over
     the non-PEC elements sharing each node (0 at nodes of PEC elements only); a local node on the axis is sampled

@@ -1,6 +1,6 @@
 """The 'frequency_response' StudyType: background physics to a stationary fixed point, then
 the driven time-harmonic response of every solver with solve_frequency_response (solid_mechanics, membrane,
-pressure_acoustics, drift_diffusion, superfluid_film(_axisymmetric)) at each
+pressure_acoustics, drift_diffusion, superfluid_film(_axisymmetric, _3d)) at each
 frequency of a list in Hz, one labelled snapshot per frequency (setting snapshots: all, last or none)."""
 # A frequency-domain study (a frequency list in Hz) for the mechanics; the EM frequency_domain study stays
 # wavelength-based. Each frequency is one complex factorisation per solved physics (a cuDSS factor reuses its plan).
@@ -19,7 +19,7 @@ _DRIVE_STAGE = 'Optical drives'   # bind_physics_drives of the solved PhysicsDri
 _DRIVE_TICK_UNIT = 'drive column set'
 # the frequency-response types (missing-physics remedy)
 _SOLVED_TYPES_TEXT = ('solid_mechanics, solid_mechanics_3d, membrane, pressure_acoustics, drift_diffusion, '
-                      'superfluid_film or superfluid_film_axisymmetric')
+                      'superfluid_film, superfluid_film_axisymmetric or superfluid_film_3d')
 SNAPSHOT_CHOICES = ('all', 'last', 'none')   # setting snapshots: frequencies that keep a snapshot
 SWEEP_METHOD_CHOICES = ('direct', 'adaptive', 'modal')   # setting sweep_method (fem.reduced_harmonic for the others)
 _REDUCED_METHODS = (('sweep_method', ('adaptive', 'modal')),)   # visible_if of the reduced-model settings
@@ -282,7 +282,7 @@ _DESCRIPTION = (
     "line_force / point_force phasors, one complex factor per frequency on its 'linear' sparse_direct solver. "
     'drift_diffusion: small-signal AC about its DC solution (the ac_voltage of a contact or gate; the '
     'small_signal_admittance feature) and the noise of its terminal currents (device_noise, dopant_spread; no AC '
-    'drive needed). superfluid_film(_axisymmetric): the thickness change under the pressure_drive phasors about the '
+    'drive needed). superfluid_film(_axisymmetric, _3d): the thickness change under the pressure_drive phasors about the '
     'static film, recorded by film_probe. Results: '
     'the admittance feature (Y = I / V of an electrode versus f, Butterworth-Van Dyke fit); snapshots labelled "f = '
     '<Hz> Hz" holding the real parts (phase 0), u_abs = |u|, u_x_im / u_y_im (/ u_z_im) the imaginary parts, '

@@ -65,7 +65,7 @@ def _temperature_physics_issues(vctx, path, physics_spec, name):
     """The temperature physics is another physics whose type outputs the absolute temperature field and runs
     stationary (the background stage solves it before the modes)."""
     if name == physics_spec.name:
-        return [Issue('error', path, f"temperature_physics names the solid '{name}' itself: name a heat physics")]
+        return [Issue('error', path, f"temperature_physics names '{name}' itself: name a heat physics")]
     other = next((physics for physics in vctx.spec.physics if physics.name == name), None)
     if other is None:   # reported by the generic ref check
         return []
@@ -96,14 +96,14 @@ def _validate_mechanical_bath(vctx, physics_spec, feature_spec, values):
         coupled = any(feature.enabled and feature.type == _COUPLING_FEATURE for feature in physics_spec.features)
         if not coupled:
             issues.append(Issue('error', path, f'in a {QUANTUM_NOISE_STUDY} study a mechanical_bath needs an enabled '
-                                               f'{_COUPLING_FEATURE} on the same solid: only solids with one are '
+                                               f'{_COUPLING_FEATURE} on the same solid or film: only those with one are '
                                                'eigen-solved (the others run as background physics)'))
         if study != QUANTUM_NOISE_STUDY:
             issues.append(Issue('error', path, f"the {QUANTUM_NOISE_STUDY} study does not solve '{physics_spec.name}' "
                                                '(StudySpec.solved_physics leaves it out): its modes get no bath'))
     elif study not in MODAL_STUDIES:
         issues.append(Issue('warning', path, f'mechanical_bath is evaluated only after an {_MODAL_STUDIES_TEXT} '
-                                             f'eigen-solve of this solid (it runs {study}): its result will be '
+                                             f'eigen-solve of this physics (it runs {study}): its result will be '
                                              'missing'))
     temperature_physics = values.get(TEMPERATURE_PHYSICS_PARAM)
     if temperature_physics:

@@ -21,6 +21,11 @@ scipy inside functions."""
 # vectors w, (w^H B w) y = (1 / omega) y: real omega, second-order accurate, degenerate modes K-orthogonal, real vectors
 # for a real pencil. Else the eigenvalues of P^H T_Q P (one more product per vector).
 #
+# Further fields (LinearFilm.add_field, a temperature) bring as many relaxations as they have dofs, omega = j x rate or 0.
+# All lie at a distance >= sigma from the target, waves up to about twice its frequency nearer: these are found completely.
+# The search neither asks for ever more pairs once it meets the relaxations nor completes what lies behind the nearest one
+# (crowded: says so).
+#
 # Mode data for eta scaled so that its largest dof value is 1 m (real there). E = (1/4) x^H K x is the total energy of the
 # peak amplitude 1 m (= (1/2) eta^H A eta at rest) = (1/2) m_eff omega^2 |eta_ref|^2, so
 #   m_eff = x^H K x / (2 omega^2 |eta_ref|^2) [kg]   (not int rho d eta^2: the helium moves sideways),
@@ -38,6 +43,9 @@ SHIFT_OFFSET = 1e-4            # relative offset of the shift from the target
 EXTRA_PAIRS = 4                # pairs asked for beyond the wanted modes
 RANK_TOLERANCE = 1e-12         # energy of a direction of the span against the largest: below, it is no direction
 POSITIVE_FRACTION = 1e-6       # |Re omega| above this x |omega|: a wave (else a relaxation, not listed)
+FIELD_FRACTION = 1e-2          # the same with further fields (a temperature): Q above 0.005 is a wave
+ZERO_FRACTION = 1e-6           # and x the target: smaller Re omega is a standstill known to roundoff (further fields)
+RELAXATIONS = 40               # so many relaxations found instead of waves end the search for more (further fields)
 MULTIPLET_TOLERANCE = 1e-3     # relative distance of the first mode left out to the last kept: a cut multiplet
 MAX_COMPLETENESS_ROUNDS = 60
 
@@ -94,6 +102,7 @@ class FilmModes:
     converged: bool                # the completeness search ended with nothing nearer
     n_unknowns: int
     operator_applications: int
+    crowded: bool = False          # relaxations of a further field lie nearer to the target than (some of) the waves wanted
 
     @property
     def frequencies(self) -> np.ndarray:
@@ -122,7 +131,13 @@ def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None) ->
     if not converged:
         warnings.warn(f'{film.name}: the mode search near {target_frequency:.6g} Hz did not converge; a mode may be missing '
                       'from the list (move the target frequency or ask for fewer modes)', RuntimeWarning, stacklevel=2)
+    if search.crowded:
+        warnings.warn(f'{film.name}: relaxations of the film temperature lie as near to {target_frequency:.6g} Hz as '
+                      f'{"the farthest waves" if len(modes) >= n_modes else "the other waves"} asked for: waves with more '
+                      'than about twice the target frequency may be missing. Put target_frequency among the wanted ones '
+                      'or ask for fewer', RuntimeWarning, stacklevel=2)
     return FilmModes(modes=tuple(modes), target_frequency=target_frequency, cut_multiplet=cut, converged=converged,
+                     crowded=search.crowded,
                      n_unknowns=system.size, operator_applications=eigen_solver.operator_applications - before)
 
 
@@ -133,6 +148,9 @@ class _Search:
         self.system, self.sigma, self.n_modes, self.eigen_solver = system, sigma, n_modes, eigen_solver
         self.label = system.film.name
         self.random = np.random.default_rng(0)
+        more = len(system.slices) > 2          # header "Further fields"
+        self.positive, self.floor = (FIELD_FRACTION, ZERO_FRACTION * sigma) if more else (POSITIVE_FRACTION, 0.0)
+        self.more_fields, self.crowded, self._clear = more, False, np.inf
         phi, eta = system.slices['phi'], system.slices['eta']
         self._projections = [self._projection(phi, system.phi_parts, system.phi_weights, system.right_null),
                              self._projection(eta, system.eta_parts, system.eta_weights, system.volume_conserved)]
@@ -152,8 +170,10 @@ class _Search:
         system = self.system
         matrices, coefficients = [system.stiffness, system.capacity], [1.0, -self.sigma]
         if self.sigma == 0.0:
-            if (system.right_null & ~system.volume_conserved).any() or not (system.hermitian or system.real):
-                raise ValueError(f'{self.label}: with damping or a helium reservoir the modes need a target frequency > 0')
+            if ((system.right_null & ~system.volume_conserved).any() or self.more_fields
+                    or not (system.hermitian or system.real)):
+                raise ValueError(f'{self.label}: with damping, a film temperature or a helium reservoir the modes need a '
+                                 'target frequency > 0')
             pins = np.array([system.slices['phi'].start + int(np.argmax(system.phi_parts == part))
                              for part in np.flatnonzero(system.right_null)], dtype=np.int64)      # empty at order m >= 1
             entries = np.full(len(pins), float(np.abs(system.stiffness.diagonal()).mean()))
@@ -201,12 +221,16 @@ class _Search:
         while True:
             theta, vectors, converged = self._eigs(self.apply, count)
             omega = self.sigma + 1.0 / theta
-            if int(_waves(omega).sum()) >= self.n_modes or count == limit or not converged:
+            if int(self._waves(omega).sum()) >= self.n_modes or count == limit or not converged:
+                break
+            if self.more_fields and int(self._relaxing(omega).sum()) >= max(RELAXATIONS, 2 * self.n_modes):
                 break
             count = min(2 * count, limit)
         if not theta.size:
             raise RuntimeError(f'{self.label}: the eigen solve found no mode; move the target frequency')
 
+        if self.more_fields and self._relaxing(omega).any():
+            self._clear = (1.0 - 1e-6) * float(np.abs(omega[self._relaxing(omega)] - self.sigma).min())
         span, complete = self._basis(vectors), False
         for _ in range(MAX_COMPLETENESS_ROUNDS):
             omega, modes = self._reduced(span)
@@ -215,6 +239,7 @@ class _Search:
             if len(order) >= self.n_modes:
                 last = omega[order[self.n_modes - 1]]
                 reach = abs(last - self.sigma) + MULTIPLET_TOLERANCE * abs(last)
+            reach = min(reach, self._clear)
             if span.shape[1] >= limit:
                 complete = True
                 break
@@ -230,8 +255,10 @@ class _Search:
                 break
             span = grown
         if not len(order):
-            raise RuntimeError(f'{self.label}: no oscillating mode near the target frequency (only relaxations)')
+            raise RuntimeError(f'{self.label}: no oscillating mode near the target frequency (only relaxations): move '
+                               'target_frequency to a wave')
         kept, rest = order[:self.n_modes], order[self.n_modes:]
+        self.crowded = self.more_fields and (len(kept) < self.n_modes or abs(omega[kept[-1]] - self.sigma) > self._clear)
         cut = bool(len(rest)) and bool((np.abs(omega[rest[:1]] - omega[kept])
                                         < MULTIPLET_TOLERANCE * np.abs(omega[kept])).any())
         kept = kept[np.argsort(omega[kept].real)]
@@ -270,9 +297,15 @@ class _Search:
         kept = np.abs(theta) > 1e-14 * np.abs(theta).max()
         return self.sigma + 1.0 / theta[kept], span @ mixing[:, kept]
 
+    def _waves(self, omega) -> np.ndarray:
+        return np.real(omega) > np.maximum(self.positive * np.abs(omega), self.floor)
+
+    def _relaxing(self, omega) -> np.ndarray:
+        return np.abs(np.real(omega)) <= np.maximum(self.positive * np.abs(omega), self.floor)
+
     def _wanted(self, omega) -> np.ndarray:
         """Indices of the waves (Re omega > 0), nearest the target first."""
-        waves = np.flatnonzero(_waves(omega))
+        waves = np.flatnonzero(self._waves(omega))
         return waves[np.argsort(np.abs(omega[waves] - self.sigma), kind='stable')]
 
     def gauged(self, omega, vector) -> np.ndarray:
@@ -289,10 +322,6 @@ class _Search:
         result = np.array(vector, dtype=np.result_type(np.asarray(vector).dtype, shift.dtype))
         result[block] += shift[parts]
         return result
-
-
-def _waves(omega) -> np.ndarray:
-    return np.real(omega) > POSITIVE_FRACTION * np.abs(omega)
 
 
 def _mode(system, omega, vector) -> FilmMode:

@@ -739,7 +739,7 @@ def unused_wavelength_issues(vctx, settings_values, path):
 
 
 # ---- eigen-solved FDFD physics: an eigenfrequency study or the optical side of an optomechanics study ----
-_OPTOMECHANICAL_FEATURE = 'optomechanical_coupling'   # solid_mechanics feature naming its optical physics
+_OPTOMECHANICAL_FEATURE = 'optomechanical_coupling'   # feature of a solid or superfluid film naming its optical physics
 BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # PhysicsType / FeatureType.grids of host-solved types also on triangles
 
 

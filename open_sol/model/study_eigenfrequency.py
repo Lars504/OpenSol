@@ -1,6 +1,6 @@
 """The 'eigenfrequency' StudyType (A6): background physics to a stationary fixed point, then the source-free resonances
 of every solver with solve_eigenfrequencies (em_fdfd_ez / _hz / _bor, solid_mechanics(_3d), membrane, beam, frame,
-plate, shell, magnetostrictive_vibration(_3d), superfluid_film(_axisymmetric)), one labelled snapshot per resonance
+plate, shell, magnetostrictive_vibration(_3d), superfluid_film(_axisymmetric, _3d)), one labelled snapshot per resonance
 number."""
 import math
 import time
@@ -21,8 +21,8 @@ _NONLINEAR_MODES_STAGE = 'Nonlinear mode coefficients'
 _NONLINEAR_TICK_UNIT = 'static solve'
 # the eigen-solved types (missing-physics remedy and texts)
 _SOLVED_TYPES_TEXT = ('em_fdfd_ez, em_fdfd_hz, em_fdfd_bor, em_fdfd_conical, em_fdfd_sphere, em_fdfd_3d, '
-                      'solid_mechanics, solid_mechanics_3d, membrane, superfluid_film or '
-                      'superfluid_film_axisymmetric')
+                      'solid_mechanics, solid_mechanics_3d, membrane, superfluid_film, '
+                      'superfluid_film_axisymmetric or superfluid_film_3d')
 SEARCH_CHOICES = ('nearest', 'targets', 'band')   # setting search (PhysicsType.eigen_searches lists a type's)
 _TARGETS_SEARCH = (('search', ('targets',)),)     # visible_if
 _BAND_SEARCH = (('search', ('band',)),)
@@ -265,7 +265,7 @@ _DESCRIPTION = (
     'target_frequency (complex with loss_factor / PML), labels "resonance k: f = <Hz> Hz[, Q = ...]", scaled to 1 m '
     'real at the peak; clamps held at 0, loads ignored. magnetostrictive_vibration(_3d): undamped coupled modes '
     'about the static magnetic bias nearest target_frequency, every coil open, scaled to 1 m. '
-    'superfluid_film(_axisymmetric): third-sound waves (surface tension included) about the static film thickness '
+    'superfluid_film(_axisymmetric, _3d): third-sound waves (surface tension included) about the static film thickness '
     'nearest target_frequency (0 = the lowest, undamped films only), labels "resonance k: f = <Hz> Hz[, Q = ...]", '
     'scaled to a largest thickness change of 1 m; drives ignored. '
     'em_fdfd_sphere (1D spherical): shift-invert per multipole '

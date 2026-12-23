@@ -1,0 +1,394 @@
+"""Topic 'light' of the superfluid film types: the features optomechanical_coupling (shift and scattering of an optical
+resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their
+validation and their share of the estimates."""
+# Pairs: an axisymmetric film with em_fdfd_bor (triangles), a film in 3D with em_fdfd_3d (tetrahedra), always on one mesh:
+# no feature here declares located_refs, so the generic one-mesh rules hold. A film on a plane has no optical partner.
+import dataclasses
+
+from ...core.constants import FACES, FACES_3D, TRIANGLE_MESH
+from ...core.mirror import mirror_faces, own_mirror_faces
+from ...model.definition_quantum import (BATH_PARAMS, FEEDBACK_COOLING_FEATURE, OPTICAL_MODE_PARAM, QUALITY_SOURCES,
+                                         TEMPERATURE_PHYSICS_PARAM, quantum_optical_physics)
+from ...model.schema import (EIGENFREQUENCY_STUDY, OPTOMECHANICAL_STUDIES, OPTOMECHANICS_STUDY, FeatureType, Issue, Param,
+                             feature_path)
+from ..mechanics.definition_quantum_mech import mechanical_bath_feature
+from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_GRIDS, FILM_TYPE_NAME, SURFACE_TYPE_NAME,
+                                enabled, study_values)
+from .optomechanics import (COUNTER_PROPAGATING, DEFORMATION_COLUMNS, FILM_COLUMNS, FORWARD, RATE_COLUMN, SCATTERING,
+                            FilmOptomechanicalCoupling, OpticalDeformation)
+from .optics import FILM_WAVES, THIN_FILM_ERROR
+
+DEFORMATION_FEATURE = 'optical_deformation'
+OPTICAL_PARTNER = {AXISYMMETRIC_TYPE_NAME: 'em_fdfd_bor', SURFACE_TYPE_NAME: 'em_fdfd_3d'}
+_BOR_WALL_TYPES = ('pec', 'pmc')               # em_fdfd_bor z faces that may be mirror planes
+PHOTON_NUMBER, STORED_ENERGY, CIRCULATING_POWER = 'photon_number', 'stored_energy', 'circulating_power'
+_DRIVES = (PHOTON_NUMBER, STORED_ENERGY, CIRCULATING_POWER)
+_STUDIES_TEXT = ' or '.join(OPTOMECHANICAL_STUDIES)
+_AT_POINT = (('normalisation', ('point',)),)
+
+# ---- params ----
+_LIGHT_PARAMS = (
+    Param('optical_physics', 'ref', '', label='Optical physics', ref_kind='physics',
+          help='The physics whose resonance the film touches, on the same mesh: em_fdfd_bor (triangles) for an axisymmetric '
+               'film, em_fdfd_3d (tetrahedra) for a film in 3D. The study solves it before the film. Its model holds the '
+               'bare solid: the film is not drawn there.',
+          tip='The light physics whose resonance touches the film.'),
+    Param('optical_mode', 'int', 1, label='Optical resonance', min=1,
+          help='Resonance number of its eigen-solve, nearest its wavelength first (em_fdfd_bor with azimuthal_orders: '
+               'order by order).',
+          tip='Which light resonance is used (1 = the first one found).'),
+)
+_MATERIAL_PARAMS = (
+    Param('helium_permittivity', 'float', None, label='Helium permittivity', unit='1', min=1.0, optional=True,
+          help='Relative permittivity of the film. Empty: that of the library material helium_4 (1.0573, Niemela and '
+               'Donnelly 1995; optical experiments quote 1.058).',
+          tip='Square of the refractive index of liquid helium.\n\nEmpty: the library value 1.057.'),
+    Param('ambient_permittivity', 'float', None, label='Permittivity outside the film', unit='1', min=1.0, optional=True,
+          help='Relative permittivity of the vacuum or gas over the film. Empty: what the optical model has there. A value '
+               'more than 1 % off the optical model is refused: the film must not face another material.',
+          tip='Of the vacuum or gas above the film.\n\nEmpty: taken from the light model.'),
+    Param('effective_index', 'float', None, label='Effective index', unit='1', min=1.0, optional=True,
+          help='Refractive index of the light along the surface, used only to estimate thickness_error = 1 - exp(-2 gamma d), '
+               'gamma = k0 sqrt(n^2 - eps): the overlaps are taken at the surface of the solid, where the light is stronger '
+               'than at the surface of the film. Empty: |M| / (k0 r) of an em_fdfd_bor resonance of order M (a lower bound '
+               'of the error), the index of the coated solid with em_fdfd_3d (an upper one). It never changes the coupling.',
+          tip='Only for the estimate of the thin-film error.\n\nEmpty: a value found from the light itself.'),
+)
+_COUPLING_PARAMS = (
+    *_LIGHT_PARAMS,
+    Param('scattering', 'choice', FORWARD, label='What the film does to the light', choices=SCATTERING,
+          choice_labels=((FORWARD, 'Shifts its frequency'), (COUNTER_PROPAGATING, 'Reflects it around the ring')),
+          help='forward: a thicker film lowers the frequency of the resonance (dispersive coupling g0). Light that travels '
+               'around the axis feels the mean over the ring, so only film waves of azimuthal_order 0 count (others: '
+               'exactly 0; em_fdfd_3d: standing light, any wave). counter_propagating (em_fdfd_bor only): the film ripple '
+               'scatters the resonance of order M into its partner that travels the other way. Only film waves of order 2 M '
+               'match, so set azimuthal_order of the film to twice that of the optical physics. The film order is a '
+               'setting, not taken from the light, because the film model is built before the light is solved: a mismatch '
+               'is an error here, or for a list of optical orders before the film is solved.',
+          tip='- Shifts its frequency: rings moving in and out change the path of the light.\n'
+              '- Reflects it around the ring: a wave with twice as many crests as the light has around the axis turns the '
+              'light around (Brillouin scattering).'),
+    Param('film_wave', 'choice', 'travelling', label='Film wave', choices=FILM_WAVES,
+          choice_labels=(('travelling', 'Travelling around the axis'), ('standing', 'Standing pattern')),
+          visible_if=(('scattering', (COUNTER_PROPAGATING,)),),
+          help='travelling: one wave exp(-j m phi), the pair b, b\' of opposite waves each with this rate, mass from the '
+               'ring integrals. standing: one pattern cos(m phi) at rest: half that mass and 1 / sqrt(2) of the rate (the '
+               'patterns cos and sin together scatter as much).',
+          tip='A single wave running around, or a pattern that stands still (its vacuum rate is smaller by the square root '
+              'of 2).'),
+    Param('normalisation', 'choice', 'max', label='Thickness reference', choices=('max', 'point'),
+          choice_labels=(('max', 'Largest thickness change'), ('point', 'At a point')),
+          help='Where the thickness change for effective_mass, zero_point_motion and g_om is measured. g0 and the '
+               'counter-propagating rate do not depend on it.',
+          tip='Where the thickness change used for the mass and the coupling per metre is measured.\n\nThe vacuum coupling '
+              'rate does not depend on it.'),
+    *(Param(f'reference_{axis}', 'float', 0.0, label=f'Reference {axis}', unit='m', visible_if=_AT_POINT,
+            help='Of the reference point; the nearest film point is taken, within one element.'
+                 + (' 3D only.' if axis == 'z' else ''),
+            tip=f'{axis} of the point where the thickness change is measured.') for axis in 'xyz'),
+    *_MATERIAL_PARAMS,
+    Param('mechanical_quality_factor', 'float', None, label='Quality factor of the waves', unit='1', min=0.0,
+          min_exclusive=True, optional=True,
+          help='For waves the film model leaves undamped: single_photon_cooperativity, and a mechanical_bath without a '
+               'quality_factor. A damping feature of the film wins.',
+          tip='How many oscillations a wave lasts, for example measured. Used where no damping is modelled.'),
+    Param('optical_normalisation', 'choice', 'automatic', label='Optical normalisation', choices=OPTICAL_NORMALISATIONS,
+          choice_labels=(('automatic', 'Automatic'), ('open', 'Open or lossy cavity'), ('closed', 'Closed cavity')),
+          help='closed: |E|^2 products and the energy in the window, exact without loss, relative error about 1 / Q. open: '
+               'first-order change of the complex eigenfrequency (unconjugated products, norm over the absorbing layers): '
+               'g_om its real part, dkappa_dx twice its imaginary part. automatic: open for a resonance with a finite Q; '
+               'closed with a note where the open form does not exist.',
+          tip='How the light mode is normalised. Automatic suits leaking and closed resonators alike.'),
+)
+_GIVEN = {kind: (('drive', (kind,)),) for kind in _DRIVES}
+_DEFORMATION_PARAMS = (
+    *_LIGHT_PARAMS,
+    Param('drive', 'choice', PHOTON_NUMBER, label='Amount of light', choices=_DRIVES,
+          choice_labels=((PHOTON_NUMBER, 'Number of photons'), (STORED_ENERGY, 'Stored energy'),
+                         (CIRCULATING_POWER, 'Circulating power')),
+          help='What says how much light the resonance holds, in the whole body.', tip='How the stored light is given.'),
+    Param('photon_number', 'float', 1.0e4, label='Number of photons', unit='1', min=0.0, visible_if=_GIVEN[PHOTON_NUMBER],
+          help='Mean photon number of the resonance; energy = number x hbar omega.', tip='Photons in the resonator.'),
+    Param('stored_energy', 'float', 1.0e-15, label='Stored energy', unit='J', min=0.0, visible_if=_GIVEN[STORED_ENERGY],
+          help='Optical energy in the resonance.', tip='Light energy in the resonator.'),
+    Param('circulating_power', 'float', 1.0e-3, label='Circulating power', unit='W', min=0.0,
+          visible_if=_GIVEN[CIRCULATING_POWER], help='Power running around the ring; energy = power / free_spectral_range.',
+          tip='Optical power running around the resonator.'),
+    Param('free_spectral_range', 'float', 1.0e12, label='Free spectral range', unit='Hz', min=0.0, min_exclusive=True,
+          visible_if=_GIVEN[CIRCULATING_POWER],
+          help='Frequency distance of neighbouring orders = 1 / round-trip time.',
+          tip='Frequency distance between neighbouring resonances of the ring.'),
+    *_MATERIAL_PARAMS,
+)
+
+
+# ---- apply and results ----
+def library_permittivity() -> float:
+    """eps_r of the library's liquid helium."""
+    from ...materials import HELIUM_4
+    return float(HELIUM_4.optical['eps_r'])
+
+
+def _film_permittivity(values) -> float:
+    given = values['helium_permittivity']
+    return library_permittivity() if given is None else float(given)
+
+
+def _apply_coupling(ctx, solver, feature_spec, values, selection):
+    point = None
+    if values['normalisation'] == 'point':
+        axes = 'xyz' if ctx.spec.dimensions == 3 else 'xy'
+        point = tuple(float(values[f'reference_{axis}']) for axis in axes)
+    coupling = FilmOptomechanicalCoupling(
+        feature_spec.name, values['optical_physics'], values['optical_mode'], eps_helium=_film_permittivity(values),
+        eps_ambient=values['ambient_permittivity'], scattering=values['scattering'], film_wave=values['film_wave'],
+        reference_point=point, effective_index=values['effective_index'],
+        quality_factor=values['mechanical_quality_factor'], optical_normalisation=values['optical_normalisation'],
+        film_order=solver.azimuthal_order)
+    solver.optomechanical_couplings.append(coupling)
+    return coupling
+
+
+def _coupling_result(session, solver, coupling, feature_spec, options):
+    if coupling.table is None:
+        raise ValueError(f"not solved yet: {coupling.label} needs an {_STUDIES_TEXT} study")
+    return coupling.table
+
+
+def drive_values(values) -> dict:
+    """optics.stored_photon_energy keywords of an optical_deformation feature."""
+    chosen = {values['drive']: float(values[values['drive']])}
+    if values['drive'] == CIRCULATING_POWER:
+        chosen['free_spectral_range'] = float(values['free_spectral_range'])
+    return chosen
+
+
+def _apply_deformation(ctx, solver, feature_spec, values, selection):
+    load = OpticalDeformation(feature_spec.name, values['optical_physics'], values['optical_mode'], drive_values(values),
+                              eps_helium=_film_permittivity(values), eps_ambient=values['ambient_permittivity'],
+                              effective_index=values['effective_index'])
+    solver.add_static_potential(feature_spec.name, load.potential)
+    solver.optical_loads.append(load)
+    return load
+
+
+def _deformation_result(session, solver, load, feature_spec, options):
+    return load.result(solver)
+
+
+# ---- validation ----
+def _optical_spec(vctx, physics_spec, values, path) -> tuple:
+    """(PhysicsSpec, its resolved settings) of the named optical physics, and the issues of the pair; (None, None, issues)
+    when it is no partner of the film."""
+    name = values['optical_physics']           # an empty or unknown name: the generic 'ref' check
+    optical = next((physics for physics in vctx.spec.physics if physics.name == name), None)
+    if optical is None:
+        return None, None, []
+    partner = OPTICAL_PARTNER[physics_spec.type]
+    if optical.type != partner:
+        return None, None, [Issue('error', path, f"optical physics '{name}' is {optical.type}: a {physics_spec.type} pairs "
+                                                 f'with {partner}')]
+    settings = vctx.values(vctx.registry.physics_type(optical.type).settings, optical.settings)
+    if settings is None:
+        return None, None, []                  # reported at that physics
+    issues = []
+    if physics_spec.type == AXISYMMETRIC_TYPE_NAME:
+        for face in mirror_faces(vctx.spec):
+            if face in FACES and settings.get(f'bc_{face}') not in _BOR_WALL_TYPES:
+                issues.append(Issue('error', path, f"{face} is a mirror plane of the model, but '{name}' has no pec or pmc "
+                                                   'wall there: its light is not the mirrored one. Set that wall, or remove '
+                                                   'the symmetry face'))
+    else:
+        periodic = [face for face in FACES_3D if settings.get(f'bc_{face}') == 'periodic']
+        if periodic:
+            issues.append(Issue('error', path, f"'{name}' has periodic faces ({', '.join(periodic)}): the overlap of a Bloch "
+                                               'resonance with a film is not modelled'))
+        own = own_mirror_faces(optical)
+        for face in mirror_faces(vctx.spec):
+            if face not in own:
+                issues.append(Issue('error', path, f"{face} is a mirror plane of the model, but '{name}' has no symmetric or "
+                                                   'antisymmetric face there: its light is not the mirrored one. Make that '
+                                                   'face a mirror of the light too, or remove the symmetry'))
+    found = study_values(vctx.spec, vctx.registry, vctx.parameters).get('n_optical_resonances')
+    orders = settings.get('azimuthal_orders') or ()
+    if found is not None and values['optical_mode'] > int(found) * max(len(orders), 1):
+        issues.append(Issue('error', path, f"optical_mode {values['optical_mode']} is more than the study solves "
+                                           f'(n_optical_resonances {found}'
+                                           + (f' for each of {len(orders)} orders)' if orders else ')')))
+    return optical, settings, issues
+
+
+def _optical_orders(settings) -> list:
+    """Azimuthal orders the optical physics solves."""
+    listed = settings.get('azimuthal_orders') or ()
+    return [int(order) for order in listed] or [int(settings.get('azimuthal_order') or 0)]
+
+
+def _validate_coupling(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    if vctx.study_type not in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('warning', path, f'filled only by an {_STUDIES_TEXT} study (this model runs {vctx.study_type}): '
+                                             'its result will be missing'))
+    if values['normalisation'] == 'point' and vctx.spec.dimensions != 3:
+        domain = vctx.spec.domain
+        if not (0.0 <= values['reference_x'] <= domain.size_x and 0.0 <= values['reference_y'] <= domain.size_y):
+            issues.append(Issue('error', path, 'the reference point lies outside the drawing'))
+    counter = values['scattering'] == COUNTER_PROPAGATING
+    if counter and physics_spec.type != AXISYMMETRIC_TYPE_NAME:
+        issues.append(Issue('error', path, 'scattering counter_propagating needs light that travels around an axis: an '
+                                           f'{AXISYMMETRIC_TYPE_NAME} with em_fdfd_bor. In 3D the resonances are standing '
+                                           'waves; use forward'))
+        return issues
+    optical, settings, pair_issues = _optical_spec(vctx, physics_spec, values, path)
+    issues += pair_issues
+    if optical is None or physics_spec.type != AXISYMMETRIC_TYPE_NAME:
+        return issues
+    film_settings = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings)
+    if film_settings is None:
+        return issues
+    order, orders = int(film_settings['azimuthal_order']), _optical_orders(settings)
+    if counter:
+        needed = sorted({2 * abs(value) for value in orders if value})
+        if not needed:
+            issues.append(Issue('error', path, f"'{optical.name}' has azimuthal order 0: light that does not travel around "
+                                               'the axis has no counter-propagating partner'))
+        elif order not in needed:
+            issues.append(Issue('error', path, f"only film waves of twice the optical order scatter '{optical.name}' into "
+                                               f"its partner: set azimuthal_order of '{physics_spec.name}' to "
+                                               f"{' or '.join(map(str, needed))} (now {order})"))
+    elif order:
+        issues.append(Issue('warning', path, f"film waves of azimuthal order {order} do not shift '{optical.name}' (g0 is "
+                                             'exactly 0: the light averages over the ring); use azimuthal_order 0, or '
+                                             'scattering counter_propagating with twice the optical order'))
+    return issues
+
+
+def _validate_deformation(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    if vctx.study_type not in OPTOMECHANICAL_STUDIES:
+        return [Issue('warning', path, f'has no effect in this study: the light is solved only in an {_STUDIES_TEXT} study')]
+    _, _, issues = _optical_spec(vctx, physics_spec, values, path)
+    if not (enabled(physics_spec, COUPLING_FEATURE) and vctx.spec.study.solves(physics_spec.name)):
+        issues.append(Issue('error', path, f'needs an enabled {COUPLING_FEATURE} on this film: without one the film is '
+                                           'solved as a background, before the light'))
+    solved = set(quantum_optical_physics(vctx.spec)) | {
+        feature.params.get('optical_physics') for physics in vctx.spec.physics
+        for feature in enabled(physics, COUPLING_FEATURE) if isinstance(feature.params, dict)}
+    if values['optical_physics'] and values['optical_physics'] not in solved:
+        issues.append(Issue('error', path, f"the study does not solve the resonances of '{values['optical_physics']}': name "
+                                           f'it in an {COUPLING_FEATURE} too'))
+    return issues
+
+
+# ---- heat bath of the waves ----
+_FILM_BATH_TEXTS = {
+    'bath_temperature': dict(
+        default=None, optional=True,
+        help='Temperature [K] of the bath of every listed wave when temperature_physics is empty. Empty: the temperature '
+             'setting of the film. 0 = no thermal phonons.',
+        tip='Temperature of the surroundings the waves exchange heat with.\n\nEmpty: the temperature of the film.'),
+    TEMPERATURE_PHYSICS_PARAM: dict(
+        help="A heat physics on the same mesh, solved as a background physics: each wave's bath temperature is the mean of "
+             'the temperature just inside the solid under the film, weighted by the energy density of the wave '
+             '(weighting). It does not change the film itself, whose temperature is a setting. Empty: bath_temperature.'),
+    'weighting': dict(
+        choice_labels=(('dissipation', 'Where the wave loses energy'), ('strain', 'Where the surface moves'),
+                       ('kinetic', 'Where the helium flows')),
+        help='Weight of the temperature mean (temperature_physics only): kinetic = 1/2 rho_s h |grad phi|^2, strain = the '
+             'surface energy 1/2 (rho f |eta|^2 + sigma |grad eta|^2), dissipation = the kinetic one, because friction in '
+             'the film acts on the flow (losses by heat, film_temperature, are not located).',
+        tip='Which parts of the film count most in the averaged temperature.'),
+    'quality_factor': dict(
+        help='Q of every listed wave; 0 = from the damping features of the film, else the mechanical_quality_factor of its '
+             'optomechanical_coupling; none of them fails the run naming the wave.',
+        tip='Fixed quality factor of the listed waves; 0 takes it from the damping of the film.')}
+
+
+def _apply_film_bath(ctx, solver, feature_spec, values, selection):
+    """The solids' bath with the film's own temperature filled in where none is given."""
+    if values['bath_temperature'] is None:
+        values = {**values, 'bath_temperature': float(solver.helium.temperature)}
+    return _SOLID_BATH.apply(ctx, solver, feature_spec, values, selection)
+
+
+_SOLID_BATH = mechanical_bath_feature(FILM_GRIDS, 'of a superfluid film')
+MECHANICAL_BATH = dataclasses.replace(
+    _SOLID_BATH,
+    params=tuple(dataclasses.replace(param, **_FILM_BATH_TEXTS.get(param.name, {})) for param in BATH_PARAMS),
+    summary='Lists the quality factor, bath temperature and number of thermal quanta of the film waves: the heat bath the '
+            'quantum noise study couples each wave to.',
+    description='The thermal bath of film resonances first_mode .. first_mode + n_modes - 1 of the last eigen-solve. Q in '
+                'this order: quality_factor (> 0), the damping features of the film, the mechanical_quality_factor of an '
+                'optomechanical_coupling; none fails the run naming the wave. Temperature: bath_temperature, else that of '
+                'the film, or with temperature_physics the mean of a heat physics under the film. n_th = 1 / expm1(hbar '
+                "Omega / (k_B T)). Result 'table' as for a solid, with extras quality_sources "
+                f"({' / '.join(QUALITY_SOURCES)}) and temperature_sources. {EIGENFREQUENCY_STUDY} and "
+                f'{OPTOMECHANICS_STUDY}: evaluated when the result is read; quantum_noise: by its bath stage (the film needs '
+                'an optomechanical_coupling with scattering forward there), and a cavity_drive appends its cooling columns. '
+                f'{FEEDBACK_COOLING_FEATURE} of film waves is not offered.',
+    apply=_apply_film_bath)
+
+# ---- features ----
+_COUPLING = FeatureType(
+    COUPLING_FEATURE, 'Optomechanical coupling', 'monitor', None, params=_COUPLING_PARAMS, result_kind='table',
+    summary="Computes how strongly each film wave shifts or reflects a light resonance (vacuum coupling rate) in an "
+            "'Optomechanics' or 'Quantum noise' study.",
+    description=(
+        'Vacuum coupling of one optical resonance to every film wave of the study. The film surface moves by eta along the '
+        'normal: helium replaces the vacuum or gas outside, d omega = -(omega / 2) int eta eps0 [(eps_h - eps_a) |E_par|^2 + '
+        '(1 / eps_a - 1 / eps_h) |D_n / eps0|^2] dA / int eps0 eps |E|^2 dV, with the light of the bare solid just outside '
+        'its surface (the film is no layer of the optical model: thin film, thickness_error estimates what that costs, a '
+        f'warning follows above {THIN_FILM_ERROR:.0%}, nothing is corrected). '
+        "Result 'table', one row per wave: the columns of the coupling of a solid (mechanical_mode, frequency, "
+        'effective_mass, zero_point_motion, g_om = d omega / d eta at the reference, g0 = g_om x_zpf / 2 pi [Hz], '
+        'dkappa_dx, g_kappa, g0_closed; g_om_moving_boundary = g_om; photoelastic, dn_eff_dx and brillouin_gain NaN) and '
+        f"{', '.join(name for name, _ in FILM_COLUMNS)}. Scattering forward fills g_om and g0 (signed: a thicker film "
+        f'lowers the frequency) and single_photon_shift = g0^2 / Omega; counter_propagating fills {RATE_COLUMN} = the rate '
+        'g / 2 pi of H = hbar g a+^dagger a- (b + b\'^dagger) + h.c. between the two light waves around the axis (it is no '
+        'frequency shift, so g_om and g0 are NaN and a cavity_drive refuses it). rate_over_linewidth = rate / kappa, '
+        'single_photon_cooperativity = 4 rate^2 / (kappa Gamma) (inf without optical or mechanical loss). Masses are of the '
+        'whole body (x 2 per mirror plane); at azimuthal order m >= 1 those of the travelling wave. Extras uniform_g_om '
+        '[rad/s/m] (the shift per metre of a uniform thickness change), film_wave, helium_permittivity, '
+        'ambient_permittivity, optical_azimuthal_order, mechanical_azimuthal_order, optical_q_factor, notes.'),
+    apply=_apply_coupling, result=_coupling_result, validate=_validate_coupling, grids=(TRIANGLE_MESH,))
+_DEFORMATION = FeatureType(
+    DEFORMATION_FEATURE, 'Deformation by light', 'domain_condition', None, params=_DEFORMATION_PARAMS, result_kind='table',
+    summary='Steady pull of stored light on the film: helium collects where the light is strong. The waves and their coupling '
+            'are then those of the deformed film.',
+    description=(
+        f'In an {_STUDIES_TEXT} study: after the light is solved, its potential per mass mu_opt = -(eps0 / 4 rho) [(eps_h - '
+        'eps_a) |E_par|^2 + (1 / eps_a - 1 / eps_h) |D_n / eps0|^2] at the given amount of light joins the static film '
+        'equation, before the film waves are solved. Exact dual of the pull: N hbar d omega = int rho mu_opt eta dA. One way: '
+        'the light is not solved again on the deformed film, the photon number is what you type (cavity_drive does not set '
+        'it), and at a held mean thickness or volume the helium comes from the rest of the film. Light that travels around '
+        f"the axis pulls evenly around it. Result 'table', one row: {', '.join(name for name, _ in DEFORMATION_COLUMNS)} "
+        '(optical_shift = the frequency shift of the resonance by the change of thickness).'),
+    apply=_apply_deformation, result=_deformation_result, validate=_validate_deformation, grids=(TRIANGLE_MESH,))
+
+FEATURES = (MECHANICAL_BATH,)
+AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (_COUPLING, _DEFORMATION)
+AXISYMMETRIC_STUDIES = OPTOMECHANICAL_STUDIES
+SURFACE_STUDIES = (OPTOMECHANICS_STUDY,)       # em_fdfd_3d has no cavity_drive
+
+
+def validate(vctx, physics_spec, values) -> list:
+    """One film cannot tell a drive which of two couplings to the same light it means."""
+    if physics_spec.type == FILM_TYPE_NAME:
+        return []
+    seen, issues = {}, []
+    for feature in enabled(physics_spec, COUPLING_FEATURE):
+        params = feature.params if isinstance(feature.params, dict) else {}
+        key = (params.get('optical_physics'), params.get(OPTICAL_MODE_PARAM, 1), params.get('scattering', FORWARD))
+        if key[0] and key in seen:
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                f"repeats '{seen[key]}': the same light and scattering; disable one"))
+        seen.setdefault(key, feature.name)
+    return issues
+
+
+def set_up(ctx, solver, physics_spec, values) -> None:
+    """Whole film / drawn part of a model with mirror planes (the 3D film sets it itself)."""
+    if physics_spec.type == AXISYMMETRIC_TYPE_NAME:
+        solver.mirror_factor = float(2 ** len(mirror_faces(ctx.spec)))

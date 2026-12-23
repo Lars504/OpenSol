@@ -200,10 +200,18 @@ class DesignFollowingSolver(HarmonicAdjointSolver, Protocol):
 
 @runtime_checkable
 class OptomechanicalSolver(Protocol):
-    """optomechanics, quantum_noise (solid_mechanics): the optomechanical_coupling features and the backward-scattering
-    k_z."""
+    """optomechanics, quantum_noise (solid_mechanics, superfluid films): the optomechanical_coupling features and the
+    backward-scattering k_z."""
     optomechanical_couplings: list
     def set_axial_wavenumber(self, wavenumber): ...
+
+
+@runtime_checkable
+class OpticalLoadSolver(Protocol):
+    """Optional on an OptomechanicalSolver whose static state the solved light may change (superfluid films:
+    optical_deformation): apply_optical_loads(physics_by_name) -> [(log level, text)], called after the optical solves and
+    before its own eigen-solve; without such a feature it does nothing and returns []."""
+    def apply_optical_loads(self, physics_by_name): ...
 
 
 @runtime_checkable
@@ -217,9 +225,9 @@ class QuantumFeatureSolver(Protocol):
 @runtime_checkable
 class LossBudgetSolver(Protocol):
     """Optional on an EigenfrequencySolver / ModeSolver (loss_budget, cavity_drive; em_fdfd_ez / _hz on tensor meshes,
-    em_fdfd_bor, em_modes rings): loss_budget(number) -> the decay-rate budget dict of resonance (mode) `number`
-    (1-based) of its last eigen / mode solve: rates in rad/s (energy decay, kappa = 2 Im omega), keys of the
-    integration design A1.4; ValueError before a solve or for a number it did not find."""
+    em_fdfd_bor on tensor and triangle meshes, em_modes rings): loss_budget(number) -> the decay-rate budget dict of
+    resonance (mode) `number` (1-based) of its last eigen / mode solve: rates in rad/s (energy decay, kappa =
+    2 Im omega), keys of the integration design A1.4; ValueError before a solve or for a number it did not find."""
     def loss_budget(self, number): ...
 
 
@@ -233,9 +241,9 @@ class ModeCouplingSolver(Protocol):
 
 @runtime_checkable
 class MechanicalBathSolver(Protocol):
-    """Optional on a solid EigenfrequencySolver (mechanical_bath): mode_weights(number, weighting) -> (points (n, d)
-    float64 [m], weights (n,) float64 >= 0 integrated over their cell / quadrature area) of vibration mode `number`
-    ('dissipation' | 'strain' | 'kinetic' energy density) for the mode-weighted bath temperature;
+    """Optional on the EigenfrequencySolver of a solid or a superfluid film (mechanical_bath): mode_weights(number,
+    weighting) -> (points (n, d) float64 [m], weights (n,) float64 >= 0 integrated over their cell / quadrature area) of
+    vibration mode `number` ('dissipation' | 'strain' | 'kinetic' energy density) for the mode-weighted bath temperature;
     resonance_quality(number) -> Q of the damped pencil (inf when undamped). ValueError before an eigen solve."""
     def mode_weights(self, number, weighting): ...
     def resonance_quality(self, number): ...

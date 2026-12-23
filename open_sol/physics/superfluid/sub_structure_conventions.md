@@ -10,13 +10,27 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   (r, z) outlines, `space_surface.py` faces of a tetrahedron mesh. `exposed_facets` picks the coated edges / faces.
 - `static_profile.py` thickness at rest; `linear.py` `LinearFilm` (the extensible wave system), driven and static response;
   `modes.py` eigen solve and mode data.
+- `nonlinear.py` the full film energy in time (implicit, keeps energy and volume; scheme and reasons in its header), its
+  records; `mode_nonlinearity.py` frequency shift of a wave with its height (static and 2 omega responses, closed form of a
+  strip); `definition_nonlinear.py` their settings, features, study.
+- `thermal.py` temperature of the film: `FilmHeat` (third field of a `LinearFilm`, losses by channel), `FilmHeatModel`
+  (`solver.film_heat`: what features and the heat coupling give); `definition_thermal.py`, `selftests_thermal.py`; the
+  coupling is `coupling/definitions_superfluid.py`.
+- `vortex_flow.py` stream function of vortices and hole currents on a planar film (`FilmEdges`, `FilmFlow`), closed form
+  around an axis (`RingFlow`); `vortex_motion.py` point-vortex dynamics; `vortices.py` `FilmVortices` (`solver.vortices`:
+  sources, coupling to the film, totals, splitting); `definition_vortices.py`, `selftests_vortices.py`.
 - `optics.py`, `optics_bor.py`, `optics_3d.py`: surface samples of an optical resonance, pull, coupling, optical potential.
+- `optomechanics.py` where light meets the waves (`FilmOptomechanicalCoupling`, `OpticalDeformation`, `film_mode_weights`);
+  `definition_optomechanics.py`, `selftests_optomechanics.py`.
 - `solver.py` `SuperfluidFilmBase` (static thickness, resonances, driven response, shown fields, registration points),
-  `solver_flat.py` planar and 1D films, `solver_outline.py` (r, z) outlines (which faces are free, closed gaps),
+  `solver_flat.py` planar and 1D films, `solver_outline.py` (r, z) outlines and `solver_surface.py` faces of 3D solids (which
+  faces are free, closed gaps; 3D also point reads, surface triangles, VTK text),
   `renderer.py` the field names.
-- `definition.py` type `superfluid_film` and the registration of every film type; `definition_axisymmetric.py`;
-  `definition_common.py` settings, features and validation both share; `definition_estimates.py` memory, time, solve
-  methods; `definition_topics.py` the list of topic modules; `selftests.py` closed forms and templates.
+- `definition.py` type `superfluid_film` and the registration of every film type; `definition_axisymmetric.py`,
+  `definition_3d.py` (with `film_surface`, `mode_shapes`);
+  `definition_common.py` settings, features and validation all share; `definition_estimates.py` memory, time, solve
+  methods; `definition_topics.py` the list of topic modules; `selftests.py`, `selftests_surface.py` (3D) closed forms and
+  templates.
 - Everything is host numpy, scipy inside functions; the mesh carries the film, the film is never meshed as a layer.
 
 ## Conventions
@@ -42,31 +56,85 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Shown fields are per grid element: a planar or line film on itself, an outline on the elements at both sides of each film
   edge. Values along the film come from `film_profile` / `solver.arc_profile`. Resonances are scaled to a largest eta of 1 m.
 - `alpha_vdw` typed in a film feature wins over the material array; a film without either is an error, never 0.
-- On an outline a face is free unless the element beside it belongs to a film object, a material with solid data
+- On an outline or a 3D solid a face is free unless the element beside it belongs to a film object, a material with solid
+  data
   (`definition_common.is_solid`), an `uncoated_solid` object or the ring outside the window.
+- 3D: elements of a film object whose final material is in `definition_common.EMPTY_MATERIALS` (a hole painted as vacuum) are
+  taken out of the solid, so hole walls are coated. Faces on the window sides never carry film; a film ends there, free.
+- Mirror planes (`core.mirror`, 3D type): the free edge on the plane is the even wave, the only one found. The drawn film is
+  1 / `solver.mirror_factor` (2 per plane) of the whole: masses are of the whole film (multiply by it, once, where a mode's
+  `effective_mass` is read), areas, volumes and the optical pull per amplitude of the drawn part.
+- `solver.surface_geometry()` gives the 3D film as flat triangles between its dofs (a P2 face in 4), row i = dof i;
+  `solver.film_point(position, what)` the dofs and weights that read a film field there.
+- In a time-dependent run `solver.shown` is the real state now (eta = h - film at rest, phi^ = -j phi), `film_thickness` is h,
+  and the element fields are computed when `state()` is read (`show_later`). The rest state stays the reference: it may move
+  (couplings, vortices), the energy it brings counts as work.
+- Energies of a run in time are measured from the film at rest and differences only enter (`energy_remainder`,
+  `mean_potential_change` of `laws.py`): never subtract two total energies, waves of 1e-13 m would drown.
 - Self-tests type the liquid and the coefficient (float64 settings): material arrays are float32.
+
+- Temperature (field, equation, source slot and `extra` entry all named 'temperature'): theta = T - T0 [K], T0 the setting
+  `temperature`. Superflow carries no entropy, the gas stays at p0, T0. Its energy rho d c theta^2 / T0 is NOT in
+  `total_energy` or m_eff: with the losses of `FilmHeat.losses`, 2 Im omega x (film + thermal energy) = their sum.
+- The injected temperature has one value per mesh node, then per mesh edge; a film reads it at its own `dof_entities`
+  (the trace on its edges or faces). Only the thickness at rest follows it, the waves use the helium at T0.
+
+- Light: the study order is background, optical solve, `apply_optical_loads`, film waves. The optical model never contains the
+  film (thin film; `thickness_error` estimates, nothing is corrected) and shares its mesh. A film without an enabled
+  `optomechanical_coupling` is a background physics: solved before the light, so `optical_deformation` refuses it.
+- Scattering forward (film order 0; 3D any wave) is a frequency shift: g_om, g0. Counter-propagating light needs film order
+  2 |M|; the film order is a setting, because mesh, held axis and matrices exist before the optics, and is checked in
+  validation and again by `axial_wavenumber` between both solves. Its rate has an own column, the dispersive columns are NaN
+  and the table says 'dispersive' False: `cavity_drive` refuses it. Never fill g0 with it.
+- Mass and zero-point motion take `mirror_factor` once, the pull never; the axisymmetric type gets its factor from the topic's
+  `set_up`. Only `optical_chemical_potential` uses `SurfaceOpticalSamples.mirror_factor` (photons of the whole body).
+- `OpticalDeformation.potential` returns values at the film's own quadrature points: `bind` picks the optical rule that has
+  them and raises if a changed film rule no longer matches one.
+- Bath of a film wave: temperature points lie 1e-3 of an element inside the solid, where the heat physics has its elements.
+
+### Vortices and persistent currents
+- All sources of a film make one flow, registered once as 'vortex flow' (background velocity, static potential, linear
+  term). n > 0 turns counter-clockwise; on an outline seen from +z. v0 lives at the quadrature points, the same on
+  `static_space` and `space`; read it again whenever vortices may have moved.
+- The pressure (w / rho) v0^2 / 2 of the flow belongs to `static_potential` alone: a time stepper adds v0 . grad phi and
+  |grad phi|^2 / 2, never v0^2 / 2 again. The stream function uses the thickness WITHOUT that dent (one extra static solve).
+- Three core sizes: a0 (`CORE_RADIUS`, energy and drift only), r_c (`_cores`: the waves see solid-body rotation inside), the
+  capture distance of the motion. |v0| >= c3 is refused, a single vortex never exceeds c3 / 2 outside r_c.
+- One factor of the stream function serves every arrangement: moving vortices changes right-hand sides only. A planar flow
+  makes the pencil complex Hermitian (booked as `_damped` in the estimates), a ring flow leaves it real.
+- `solver.new_film(terms=False)` is the film without contributors (waves at rest of the splitting table).
+- Film edges, a `held_edge` too, and the cut line of a half drawing are walls for the steady flow.
+- Vortices move through `vortex_motion` only: as time participant of a film stepped in time (the film at rest keeps the dent
+  of the first arrangement), or over a `duration` on the film at rest; the waves of the study then still see the drawn places.
 
 ## Extending the types (topics)
 A topic is a runtime module plus `definition_<topic>.py`, added to `definition_topics.TOPICS` (its header lists the optional
-attributes: FEATURES, FLAT_FEATURES, AXISYMMETRIC_FEATURES, SETTINGS, STUDIES, SOURCE_SLOTS, SCALARS, validate, set_up). Its
-apply callbacks register on the solver, each name once; every callable gets the solver first:
+attributes: FEATURES, FLAT_FEATURES, AXISYMMETRIC_FEATURES, SURFACE_FEATURES, NOT_ON_SURFACES, SETTINGS, STUDIES (also per
+type), SOURCE_SLOTS, SCALARS, validate, set_up). Its apply callbacks register on the solver, each name once; every callable
+gets the solver first:
 - `add_static_potential(name, f)`: `f(solver, space) -> V` [m^2/s^2] (real; number, (m,) or (m, q)), on the space of order 0.
 - `add_linear_term(name, f)`: `f(solver, film)` calls the `add_*` methods of the `LinearFilm`.
+  With `f.runs_last = True` it comes after the others: evaporation needs the complete restoring matrix and `film.flow`.
 - `add_drive(name, f)`: `f(solver, film, omega) -> {equation: load (n_dofs,)}`; loads on one equation add up.
 - `add_mode_observer(name, f)`: `f(solver, eigen_solve)` after each resonance solve, before resonance 1 is shown;
   `eigen_solve.modes` nearest first. `add_response_observer(name, f)`: `f(solver, response)` per driven frequency.
 - `add_source_slot(name, f)`: `f(solver, array)` takes what a coupling injects; the slot also goes into SOURCE_SLOTS.
-- `set_time_stepper(stepper)` (one): `step(solver, t, dt)`, `dt_limit()`, `scalars(solver)`; the types then need
-  `steps_in_time`.
+- `set_time_stepper(stepper)` (one): installed by `definition_nonlinear.set_up` in a time_dependent study only; elsewhere
+  `solver.time_stepper` is None and its features register nothing.
+- `add_time_participant(name, participant)`: `advance(solver, state, t, dt)` after every accepted (sub)step with a read-only
+  `nonlinear.FilmState` (thickness, phi, eta at t + dt), and `dt_limit()`.
+- `solver.time_stepper.add_drive` (potential per mass at a time, on the quadrature points), `add_initial`, `add_record`.
+  The run refuses every linear term it has no counterpart for: a topic that adds one calls `time_stepper.include(name)`.
 - `add_record(record)`: `reset()`, `sample(solver, response)`; `show(ShownWave)` displays any (eta, phi_amplitude).
 Whatever changes an input of the static thickness or of the linear film calls `solver.invalidate()`: the chain law ->
 profile -> film -> eigen_solve / response is rebuilt lazily. Contributors run again at every rebuild, so they read coupled
 values when called, never at registration.
 - A study that solves modes joins `definition_common.EIGEN_STUDIES` (role 'eigen', estimates, checks and the first shown
-  field follow it) and a drive feature `DRIVE_FEATURES`.
+  field follow it), a drive feature `DRIVE_FEATURES`, and one with which waves decay `DAMPING_FEATURES` (target > 0, complex
+  sizes in the estimates). A further wave field also counts in `definition_common.film_fields`.
 - `solver.optomechanical_couplings` is the list the optomechanics and quantum studies read; the feature of that name
   fills it.
-- A further family (3D faces) subclasses `SuperfluidFilmBase` with `_new_space`, `_held_dofs`, `_film_ready` (sets
+- A further family subclasses `SuperfluidFilmBase` with `_new_space`, `_held_dofs`, `_film_ready` (sets
   `element_sizes`, `display`), `_height`, `n_grid_elements`, `renderer`, and is registered in `definition.register`.
 
 ## Gotchas
@@ -79,6 +147,13 @@ values when called, never at registration.
 - The static thickness is stiff in h: start from `solve_static_profile`'s own guess or a neighbouring solution, never from 0.
 - Matrices of a space share the index arrays of its pattern: never sort, prune or eliminate zeros in place.
 - `FilmSystem` is rebuilt after add_*: an older `DrivenFilm` refuses to go on.
+- A further field adds as many relaxations (Re omega = 0) as it has dofs, at a distance >= the target from it: waves above
+  about twice the target may be missing (`FilmModes.crowded`, a run warning), and a wave needs Q > 0.005 to be listed.
+- Long waves of a strip have the exact resonance omega(2 k) = 2 omega(k) without surface tension: they steepen, and no
+  amplitude-dependent frequency exists (`mode_nonlinearity`: nan with a warning).
+- Steps in time are stable at any length, but a front steeper than the elements makes the film undershoot (rupture error):
+  finer mesh, not only shorter steps. Without surface tension every wave breaks in the end.
+- `helium_data` holds bulk entropy and heat capacity: films of a few nm have more below about 1 K (surface excitations).
 
 ## Not built (seams)
 - Helium that fills slots and gaps between solids; capillary condensation at inner corners; the film's curvature energy on
@@ -87,6 +162,21 @@ values when called, never at registration.
   (`helium_data.superfluid_fraction`).
 - Bulk helium as an acoustic medium is pressure_acoustics' job; helium-3 films.
 - Film fields across different meshes; mode search in a frequency band (one target at a time); GPU assembly.
-- Mirror planes with their parity (core.mirror): a half drawing works with a free (even) or `held_edge` (odd) cut line, but
-  its effective mass is that of the drawn half and study parity sectors do not know the film.
+- Periodic (Bloch) cells in 3D: refused in validation; the film space has no phase between opposite faces.
+- Mirror planes with their parity (core.mirror): odd waves in 3D (`held_edge` on a mirror plane is refused); in a planar
+  model a half drawing works with a free (even) or `held_edge` (odd) cut line, but its effective mass is that of the drawn
+  half; study parity sectors do not know the film.
+- Film temperature: gas in a small closed cell (its pressure would couple all points: a dense row), waves in the gas and
+  the drift near the surface, the temperature oscillation of the substrate, heat the film carries back into a heat physics,
+  steady evaporation and return flow over a warm spot, helium properties that vary along the film in the waves, viscous
+  flow of the normal fluid, a temperature in time-dependent runs.
+- Light: the film as a layer of the optical model and light solved again on the deformed film; a drive that sets the photon
+  number of `optical_deformation`; cooling and readout with two counter-propagating light waves; `feedback_cooling` of film
+  waves; `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive); optics of planar films.
+- Vortices on faces of 3D solids (the stream function is written for the drawing plane and for outlines; the features are in
+  `NOT_ON_SURFACES`) and on 1D films; single vortices off the axis of an outline (only their mean flow around it: no motion,
+  no mixing of azimuthal orders); pinning sites, creation of vortices, the sound a moving vortex sends out.
+- Finite heights: azimuthal order >= 1 in time (planar type instead), odd symmetry at a `held_edge` (it acts as a reservoir),
+  shifts between two different waves (cross-Kerr), shifts with damping or flow, a dry spot that opens and closes, moving
+  contact lines.
 - Reduced frequency sweeps (`ReducedSweepSolver`); expressions of coupled fields in the pressures of a feature.

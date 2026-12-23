@@ -6,8 +6,8 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
                              PhysicsType, feature_path)
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, AZIMUTHAL_ORDER, COMMON_SETTINGS, FILM_FEATURE, LOAD_FEATURES,
                                 MATERIAL_PROPERTIES, PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES,
-                                film_feature, film_validation, held_edge_feature, is_solid, scalar_names,
-                                scalars_help, solver_settings)
+                                film_feature, film_validation, held_edge_feature, scalar_names,
+                                scalars_help, solver_settings, substrate_masks)
 from .definition_estimates import memory_estimate, time_estimate
 from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
                                 topic_slots, topic_studies)
@@ -16,7 +16,6 @@ from .solver import ALPHA_ARRAY
 
 UNCOATED_FEATURE = 'uncoated_solid'
 _COATED_FACES = ('coat_top', 'coat_side', 'coat_underside')
-_EMPTY_MATERIALS = ('vacuum', 'air', 'helium_4')      # library or typed materials a film may face without a warning
 _FACE_TEXTS = {'coat_top': ('Top faces', 'facing up (within 45 degrees of +z)'),
                'coat_side': ('Side walls', 'facing outwards or inwards (steeper than 45 degrees)'),
                'coat_underside': ('Undersides', 'facing down (within 45 degrees of -z)')}
@@ -48,6 +47,13 @@ def _validate_uncoated(vctx, physics_spec, feature_spec, values):
             if (both := bare & set(entities))]
 
 
+UNCOATED_SOLID = FeatureType(
+    UNCOATED_FEATURE, 'Uncoated solid', 'domain_condition', 'domain',
+    summary='Marks objects as solids without a film, so that no film is placed where a coated object touches them. Needed '
+            'only for materials the model cannot recognise as solids.',
+    description='Faces between a film object and these objects are covered. Objects with elastic data or a van der Waals '
+                'coefficient in their material are found without it.',
+    apply=_apply_uncoated, validate=_validate_uncoated, grids=(TRIANGLE_MESH,))
 FEATURES = (
     film_feature(
         _FACE_PARAMS, _apply_film,
@@ -56,13 +62,7 @@ FEATURES = (
                     'another selected object, an object whose material is a solid (it has elastic data or a van der Waals '
                     'coefficient) or one named by an uncoated_solid feature, and not on the sides of the drawing. '
                     'Objects of one feature or of several join into one film where they touch.'),
-    FeatureType(UNCOATED_FEATURE, 'Uncoated solid', 'domain_condition', 'domain',
-                summary='Marks objects as solids without a film, so that no film is placed where a coated object touches '
-                        'them. Needed only for materials the model cannot recognise as solids.',
-                description='Faces between a film object and these objects are covered. Objects with elastic data or a '
-                            'van der Waals coefficient in their material are found without it.',
-                apply=_apply_uncoated, validate=_validate_uncoated, grids=(TRIANGLE_MESH,)),
-    held_edge_feature(allow_interior=False), *LOAD_FEATURES, *RESULT_FEATURES, PROFILE_FEATURE,
+    UNCOATED_SOLID, held_edge_feature(allow_interior=False), *LOAD_FEATURES, *RESULT_FEATURES, PROFILE_FEATURE,
     *topic_features(AXISYMMETRIC_TYPE_NAME))
 
 
@@ -70,13 +70,7 @@ def _create(ctx, physics_spec, values):
     from .solver_outline import AxisymmetricFilmPhysics
     if ctx.domain.grid_kind != TRIANGLE_MESH:
         raise ValueError(f"{AXISYMMETRIC_TYPE_NAME} '{physics_spec.name}' needs a triangles mesh")
-    solids, others = ctx.xp.zeros(ctx.domain.materials.shape, dtype=bool), []
-    libraries = {material.name: material.library for material in ctx.spec.materials}
-    for region in ctx.material_regions:
-        if is_solid(region.properties):
-            solids |= region.mask
-        elif (libraries.get(region.name) or region.name.lower()) not in _EMPTY_MATERIALS:
-            others.append((region.name, region.mask))
+    solids, _, others = substrate_masks(ctx)
     solver = AxisymmetricFilmPhysics(ctx.domain, azimuthal_order=values['azimuthal_order'], solids=solids,
                                      others=others, **solver_settings(ctx, physics_spec, values))
     return set_up_topics(ctx, solver, physics_spec, values)
@@ -117,10 +111,16 @@ AXISYMMETRIC_FILM = PhysicsType(
                 'x = r and y = z of the drawing. Unknowns on the outline: thickness h(s) at rest from -alpha / h^3 + g z + '
                 'V - (sigma / rho) lap h = mu_0, and waves eta, phi ~ exp(j omega t - j m phi) with rho eta_t = -div(rho_s '
                 'h grad phi), phi_t = -(3 alpha / h^4) eta + (sigma / rho) lap eta; all integrals 2 pi r ds. Edges '
-                'where the film ends let no helium through. The normal fluid stands still. Fields are shown on the elements '
-                'beside the outline (velocity components along the outline s and around the axis phi); the film_profile '
-                'feature gives them against the distance along the film. Not modelled: helium filling a gap or a corner '
-                '(a gap closed by its two films is refused), evaporation, vortices, large amplitudes.',
+                'where the film ends let no helium through. The normal fluid stands still. The waves keep their temperature '
+                'unless a film_temperature feature is added (evaporation, heat into the solid). Fields are shown on the '
+                'elements beside the outline (velocity along the outline s and around the axis phi); the film_profile '
+                'feature gives them against the distance along the film. With em_fdfd_bor light: vacuum coupling of the '
+                'waves, deformation by light (optomechanics, quantum_noise). Vortices enter as their mean flow around the axis '
+                '(spread_vortices, persistent_current). '
+                'A time_dependent study solves the full film with waves of any height, symmetric about the axis; '
+                'mode_nonlinearity gives the frequency shift with the height. Not modelled: helium filling a gap or a '
+                'corner (a gap closed by its two films is refused), single vortices off the axis and their motion, large waves '
+                'of azimuthal order >= 1 in time.',
     summary='A superfluid helium film on a round object such as a disk, toroid or sphere: its thickness, and the '
             'third-sound waves on it by their number of crests around the axis, with frequency and effective mass. Draw the '
             'cross-section on a triangle mesh.',
@@ -132,10 +132,12 @@ AXISYMMETRIC_FILM = PhysicsType(
     state_fields=tuple(_FIELDS[name] for name in STATE_FIELD_NAMES),
     output_fields=tuple(_FIELDS.values()),
     source_slots=topic_slots(),
-    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, *topic_studies()),
+    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY,
+                       *topic_studies(AXISYMMETRIC_TYPE_NAME)),
     default_study={'type': EIGENFREQUENCY_STUDY},
     create=_create,
     validate=_validate,
+    steps_in_time=lambda settings_values: True,
     memory_estimate=memory_estimate,
     time_estimate=time_estimate,
     dimensions=(2,),
