@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from ..core.constants import TENSOR_MESH
 from ..materials import REGISTRY as MATERIAL_LIBRARY
-from ..model.geometry import GEOMETRY_KINDS, consumed_objects
+from ..model.geometry import GEOMETRY_KINDS, PRINTED_KIND, consumed_objects
 from ..model.schema import (FEATURE_CATEGORIES, ISSUE_LEVELS, MESH_KINDS, PHYSICS_GROUPS, SOLVER_ROLES,
                             coupling_type_accepts, feature_precision_note, fill_defaults, physics_type_misfit,
                             solver_backend, with_default_precision)
@@ -491,7 +491,8 @@ def _geometry_group_actions(spec, names):
                        reason=problem or GEOMETRY_KINDS[kind].summary,
                        prefix=f'{GEOMETRY_KINDS[kind].label} of {label}')
                for kind, text in (('union', 'Union'), ('intersection', 'Intersection'),
-                                  ('difference', f'Difference ({names[0]} minus the others)'))]
+                                  ('difference', f'Difference ({names[0]} minus the others)'),
+                                  (PRINTED_KIND, GEOMETRY_KINDS[PRINTED_KIND].label))]
     return [*entries, SEPARATOR, _action(f'Delete {len(names)} objects', 'delete_geometry', {'names': list(names)},
                                          prefix=f'Delete {label}')]
 

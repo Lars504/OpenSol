@@ -15,9 +15,9 @@ import re
 from dataclasses import dataclass
 
 from ..model.expressions import error_message, evaluate_scalar
-from ..model.geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRISM_KINDS, SHEET_KIND, Z_PARAM_NAMES,
-                              bounding_box, composite_inputs, consumed_objects, domain_extent, plane_axes,
-                              resolve_geometry, z_param_set)
+from ..model.geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRINTED_KIND, PRISM_KINDS, SHEET_KIND,
+                              Z_PARAM_NAMES, bounding_box, composite_inputs, consumed_objects, domain_extent,
+                              plane_axes, resolve_geometry, z_param_set)
 from ..model.schema import fill_defaults, resolve_values
 from ..model.spec import GeometrySpec
 from .canvas_edit import delete_target, to_si
@@ -30,7 +30,7 @@ DRAG_FACTOR_DIGITS = 4     # significant digits of a dragged scale factor
 DRAG_ANGLE_DECIMALS = 1    # decimals [deg] of a dragged rotation
 EDIT_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)
 _GRAIN = 1e-12             # cleaned coordinates are multiples of this times the domain size
-_COMBINE_KINDS = ('union', 'difference', 'intersection')
+_COMBINE_KINDS = ('union', 'difference', 'intersection', PRINTED_KIND)
 _CORNER_KINDS = ('rectangle', 'rounded_rectangle', 'box')
 _ROUND_KINDS = ('circle', 'cylinder_z', 'sphere')
 _ADD_SAFE = (ast.BinOp, ast.UnaryOp, ast.Name, ast.Constant, ast.Call, ast.Attribute, ast.Subscript)
@@ -583,7 +583,8 @@ def _context(document, model, values, pixel, clipboard) -> _Edit:
     known = {obj.name for obj in spec.geometry}
     names = [name for name in document.selected_geometry() if name in known]
     parameters = document.parameters()
-    shapes = model.shapes if model.sweep_value is None else resolve_geometry(spec, parameters, errors={})
+    shapes = model.shapes if model.sweep_value is None else resolve_geometry(spec, parameters, errors={},
+                                                                                     masks=True)
     size = max(abs(model.size_x or 0.0), abs(model.size_y or 0.0))
     return _Edit(document, model, dict(values or {}), pixel, clipboard, shapes, top_objects(spec, names),
                  _Writer(parameters, _GRAIN * size), parameters)
@@ -959,6 +960,8 @@ def _combine(kind):
             raise TransformRefused(f'only domain objects combine into a {kind}')
         tops = list(edit.tops)
         params = {'base': tops[0], 'subtract': tops[1:]} if kind == 'difference' else {'inputs': tops}
+        if kind == PRINTED_KIND:
+            params.update(blur=edit.values['blur'], bias=edit.values['bias'])
         name = edit.document.free_name(kind)
 
         def apply(spec):
@@ -1166,6 +1169,10 @@ EDIT_OPS = (
            minimum=2, plane=False),
     EditOp('intersection', 'Intersection', 'Keep where all selected objects overlap.', keys=('I',), minimum=2,
            plane=False),
+    EditOp(PRINTED_KIND, 'Print (lithography)…', 'Replace the selected objects by the shape a mask with them prints: '
+           'corners rounded and line ends pulled back by the exposure blur, then an etch offset.', plane=False, fields=(
+               EditField('blur', 'Blur length', 'length', 'Corners become round over about this length.'),
+               EditField('bias', 'Etch offset', 'length', 'Every edge moves outward by it; negative: inward.'))),
     EditOp('align_left', 'Align left', 'Line up left edges (one object: with the simulated region).'),
     EditOp('align_center', 'Align centres (x)', 'Line up horizontal centres.'),
     EditOp('align_right', 'Align right', 'Line up right edges.'),
@@ -1266,6 +1273,7 @@ def _defaults(edit) -> dict:
     return {'move': {'dx': 0.0, 'dy': 0.0}, 'rotate': {'angle': 90.0, 'cx': cx, 'cy': cy},
             'scale': {'sx': 1.0, 'sy': 1.0, 'cx': cx, 'cy': cy},
             'mirror_line': {'x': cx, 'y': cy, 'angle': 90.0},
+            PRINTED_KIND: {'blur': nice_step(0.05 * min(x1 - x0, y1 - y0) or fallback), 'bias': 0.0},
             'array': {'nx': 3, 'ny': 1, 'pitch_x': pitch(x1 - x0), 'pitch_y': pitch(y1 - y0), 'nz': 1,
                       'pitch_z': pitch(x1 - x0)},
             'polar_array': {'count': 6, 'angle': 360.0, 'cx': domain_centre[0], 'cy': domain_centre[1]}}

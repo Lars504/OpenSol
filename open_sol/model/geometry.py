@@ -3,7 +3,8 @@ Coordinates are physical [m] with the origin at the physical-domain corner (pola
 origin, DomainMap); masks test cell centres (mapped ones on such domains: rasterize_mapped). 3D models
 (spec v2 size_z) extrude the 2D kinds along an axis over z0..z1, optionally tapered (Z_PARAM_NAMES), and add box /
 cylinder_z / sphere; every 3D object is rasterised as xy cross-sections per z cell (_section). An array resolves into
-moved copies of its base (extra resolved shapes named '<array>[i,j]', is_array_copy), OR-ed like a union."""
+moved copies of its base (extra resolved shapes named '<array>[i,j]', is_array_copy), OR-ed like a union; a printed
+object (model.lithography) into a union of polygons."""
 import itertools
 import math
 import os
@@ -22,6 +23,7 @@ _RADIUS_SLACK = 1e-9    # relative: a rounded_rectangle radius this far above ha
 # 3D-only params of the 2D kinds (and of arrays): must stay unset (z_param_set False) in 2D models
 Z_PARAM_NAMES = ('z0', 'z1', 'z', 'axis', 'sidewall_angle', 'nz', 'pitch_z')
 _UNSET_3D_VALUES = {'axis': 'z', 'sidewall_angle': 0.0, 'nz': 1}   # values of Z_PARAM_NAMES that mean unset besides None
+PRINTED_KIND = 'printed'   # lithography of its inputs: resolved into the union of the printed polygons
 UNION_KINDS = ('union', 'array')   # composites whose mask is the OR of their (resolved) inputs
 ARRAY_MAX_COPIES = 200_000         # copies of one array (each is a resolved shape)
 _BUCKETED_COPIES = 8               # arrays of at least this many copies rasterize each copy only near its points
@@ -295,6 +297,40 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                     'rounded-rectangle arcs; gmsh tetrahedra: the solids of each copy). Composite bases are copied '
                     'whole (a hole with a ring cut out, nested arrays). At most ' + f'{ARRAY_MAX_COPIES}' + ' copies. '
                     + _CONSUMES_INPUTS),
+    GeometryKind(PRINTED_KIND, 'Printed shape (lithography)', 'domain', (
+        Param(name='inputs', kind='names', default=(), label='Mask shapes', ref_kind='geometry',
+              help='Domain objects drawn on the mask (at least one; their union is the opening / line pattern); each '
+                   'is consumed. 3D: upright shapes with vertical walls that share z0 and z1, which the result keeps.',
+              tip='The shapes as drawn on the mask.\n\nThey then belong to this object only; the simulation sees the '
+                  'printed shape instead of them.'),
+        _length('blur', 5e-8, 'Blur length',
+                'Standard deviation of the Gaussian blur of the mask image; right-angled corners retreat by 0.77 blur '
+                'along their diagonal, details below about 2 blur shrink or vanish.',
+                'How strongly the exposure smears the drawing: corners become round over about this length, and '
+                'details smaller than about twice this length shrink or disappear.\n\nTake it from test structures of '
+                'your process.', positive=True),
+        Param(name='threshold', kind='float', default=0.5, label='Print threshold', unit='1', min=0.0, max=1.0,
+              min_exclusive=True,
+              help='Image value (mask blurred, 1 = deep inside, 0 = far outside) from which the shape prints. 0.5 '
+                   'keeps straight edges of wide shapes in place; another value moves them outward by -blur '
+                   'ndtri(threshold) (0.4: +0.253 blur, 0.6: -0.253 blur).',
+              tip='How much exposure it takes to print, between 0 and 1.\n\n0.5 keeps long straight edges where they '
+                  'were drawn. Lower values make every shape larger, higher values smaller.'),
+        _length('bias', 0.0, 'Etch offset',
+                'Every edge moves outward by this length after printing (negative: inward), corners mitred.',
+                'Distance every edge moves outward after printing, for example during the etch; negative makes the '
+                'shape smaller.'),
+        Param(name='tolerance', kind='float', default=None, label='Outline tolerance', unit='m', optional=True, min=0.0,
+              min_exclusive=True,
+              help='Largest distance between the printed outline and its straight chords (at most blur / 4); null = '
+                   'blur / 50. Every chord end is a mesh vertex: a larger value gives fewer elements at the corners.',
+              tip='How closely straight pieces follow the rounded outline. Leave empty for a fiftieth of the blur '
+                  'length.\n\nA larger value puts fewer mesh points on the corners.')),
+        composite=True,
+        summary='The shape a mask really prints: rounded corners, shortened line ends and an etch offset.',
+        description='What lithography makes of the input shapes: the outline where their union, blurred by a 2D '
+                    'Gaussian (standard deviation blur), reaches threshold, moved outward by bias; polygons again (see '
+                    'the note on printed shapes). ' + _CONSUMES_INPUTS),
     GeometryKind('box', 'Box', 'domain', (
         _length('x0', 1.5e-6, 'Corner 1, x', 'x of one corner (corners in any order).',
                 f'x of one corner, {_TIP_FROM_ORIGIN}.'),
@@ -492,6 +528,24 @@ def consumed_objects(spec) -> set:
         if kind is not None and kind.composite and isinstance(obj.params, dict):
             consumed.update(composite_inputs(kind, obj.params))
     return consumed
+
+
+def mask_objects(spec) -> set:
+    """Names of the objects a printed object is made from, at any depth: drawings on a mask, no part of the device."""
+    objects = {obj.name: obj for obj in spec.geometry}
+    pending = [item for obj in spec.geometry if obj.kind == PRINTED_KIND and isinstance(obj.params, dict)
+               for item in composite_inputs(GEOMETRY_KINDS[PRINTED_KIND], obj.params)]
+    found = set()
+    while pending:
+        name = pending.pop()
+        obj = objects.get(name)
+        if obj is None or name in found:
+            continue
+        found.add(name)
+        kind = GEOMETRY_KINDS.get(obj.kind)
+        if kind is not None and kind.composite and isinstance(obj.params, dict):
+            pending += composite_inputs(kind, obj.params)
+    return found
 
 
 def _objects_of_kind(spec, wanted_entity_kind, exclude=frozenset()) -> list:
@@ -1045,7 +1099,8 @@ def _array_copies(name, values, shapes) -> dict:
 
 
 def is_array_copy(name) -> bool:
-    """True for the names resolve_geometry gives array copies (never a valid object name: they hold '[')."""
+    """True for the names resolve_geometry gives array copies and printed polygons (never a valid object name: they hold
+    '[')."""
     return '[' in name
 
 
@@ -1222,9 +1277,11 @@ def _points_on_one_line(points) -> bool:
     return all(abs(far_x * offset_y - far_y * offset_x) <= 1e-9 * far_squared for offset_x, offset_y in offsets)
 
 
-def resolve_geometry(spec, parameters, errors=None) -> dict:
+def resolve_geometry(spec, parameters, errors=None, masks=False) -> dict:
     """Evaluate every geometry object -> {name: ResolvedShape} in spec order; ValueError naming the first failure.
-    errors=dict -> partial mode: record {name: message}, skip the object and its dependents, never raise."""
+    errors=dict -> partial mode: record {name: message}, skip the object and its dependents, never raise. A printed
+    object comes back as a union of its polygons; the mask shapes under it are no part of the device (meshers read every
+    shape of the dict), so they are left out unless masks (drawing them)."""
     failures = {}
     evaluated = {}            # name -> (kind name, values) for objects whose own params resolved
     seen = set()
@@ -1277,6 +1334,17 @@ def resolve_geometry(spec, parameters, errors=None) -> dict:
                     if kind_name == 'array':   # copies join shapes for lookups (an outer array copies them)
                         copies[name] = _array_copies(name, values, shapes)
                         shapes.update(copies[name])
+                    elif kind_name == PRINTED_KIND:
+                        from .lithography import printed_shapes
+                        try:
+                            copies[name] = printed_shapes(name, values, shapes)
+                        except ValueError as exc:
+                            failures[name] = error_message(exc)
+                            del pending[name]
+                            progress = True
+                            continue
+                        shapes.update(copies[name])
+                        kind_name = 'union'
                     shapes[name] = ResolvedShape(name, kind_name, values)
             else:
                 continue
@@ -1290,9 +1358,10 @@ def resolve_geometry(spec, parameters, errors=None) -> dict:
             first = next(obj.name for obj in spec.geometry if obj.name in failures)
             raise ValueError(f'geometry {first!r}: {failures[first]}')
         errors.update(failures)
+    hidden = set() if masks else mask_objects(spec)
     ordered = {}   # spec order, each array's copies right after it (the meshers read every primitive in this order)
     for obj in spec.geometry:
-        if obj.name in shapes:
+        if obj.name in shapes and obj.name not in hidden:
             ordered[obj.name] = shapes[obj.name]
             ordered.update(copies.get(obj.name, {}))
     return ordered

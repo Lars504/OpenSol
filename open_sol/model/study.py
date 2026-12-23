@@ -2384,6 +2384,7 @@ def _selftest_cases():
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
     from .selftests_geometry_array import GEOMETRY_ARRAY_SELFTEST_CASES
     from .selftests_geometry_spline import GEOMETRY_SPLINE_SELFTEST_CASES
+    from .selftests_lithography import LITHOGRAPHY_SELFTEST_CASES   # printed shapes (no model run)
     from .selftests_interface import INTERFACE_SELFTEST_CASES
     from .selftests_line import LINE_SELFTEST_CASES
     from .selftests_mesh import MESH_SELFTEST_CASES
@@ -2409,7 +2410,7 @@ def _selftest_cases():
             *SAMPLING_SELFTEST_CASES, *SURROGATE_SELFTEST_CASES,
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
-            *RUN_COMPARE_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
+            *RUN_COMPARE_SELFTEST_CASES, *LITHOGRAPHY_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
             *LAYOUT_IMPORT_SELFTEST_CASES, *LAYOUT_RULES_SELFTEST_CASES,
             *QUANTUM_NOISE_SELFTEST_CASES, *APP_SELFTEST_CASES,
             *RCWA_SELFTEST_CASES)

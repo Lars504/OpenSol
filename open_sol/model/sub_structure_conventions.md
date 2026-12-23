@@ -256,6 +256,15 @@ templates, describe. Current state, no changelog.
   the sign of single ports (never |S|).
 - Offsetting a region (bias, wall tilt) goes through `polygon_offset.offset_region` (merges and vanishing details
   handled), never `geometry._inward_mitres` on single loops, which only knows one polygon.
+- Printed shapes (kind 'printed', `lithography` on `core.blurred_mask`; the `blur` of a process stack entry): the
+  Gaussian image of a polygon is exact (Owen's T per edge), never rastered, and its outline is polygons again, so no
+  mesher, painter or exporter knows the kind: `resolve_geometry` returns a 'union' of hidden shapes '<name>[k]' (values
+  also `blur`, `mask_box`). The mask shapes under it are drawings: they are left out of the resolved dict, because every
+  mesher reads all primitives of that dict; only code that draws them asks `resolve_geometry(masks=True)`, and code
+  walking spec objects must expect a consumed name to be missing from `shapes`. Straight sides are put back on lines
+  parallel to their mask edge (exactly on it at threshold 0.5 when nothing moves them by a tenth of the tolerance), else
+  walls would carry tiny kinks and no mesh line could snap to them. A shape ending at the domain edge is rounded there (validation
+  warns): draw it 3 blur lengths past. Cost: 10 - 20 ms per small shape, cached per polygon set.
 - Rasterisation precision: `material_preview` and the validate coverage warnings use float64 centres on the CPU,
   build masks float32 clamped centres, so cells on an exact boundary can differ (likewise a prism end exactly on a
   cell centre: float32 in `_section`, float64 in `contains_points_3d`; tests comparing them keep ends off centres).

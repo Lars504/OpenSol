@@ -15,8 +15,8 @@ from ..materials import REGISTRY as MATERIAL_LIBRARY, effective_material_data
 from ..model.analytic import CURVE_RESULT_KINDS
 from ..model.definition_sensor import NOISE_FEATURE
 from ..model.expressions import RESERVED_NAMES, error_message, evaluate_parameters, is_identifier
-from ..model.geometry import (GEOMETRY_KINDS, Z_PARAM_NAMES, domain_extent, domain_size_z, resolve_geometry,
-                              z_param_set)
+from ..model.geometry import (GEOMETRY_KINDS, PRINTED_KIND, Z_PARAM_NAMES, domain_extent, domain_size_z,
+                              resolve_geometry, z_param_set)
 from ..model.estimates import estimate_inputs, estimate_model, mesh_stage
 from ..model.meshing import (MESH_ESTIMATE_ERRORS, element_mesh_key, element_window_size, physics_settings,
                              with_built_counts)
@@ -671,16 +671,17 @@ class ModelDocument(SpecEstimates):
         return name
 
     def combine_geometry(self, kind, names) -> str:
-        """Add a union / intersection of the domain objects `names` (difference: the first minus the rest) and select
-        it; one edit."""
+        """Add a union / intersection / printed shape of the domain objects `names` (difference: the first minus the
+        rest) and select it; one edit."""
         names = list(names)
-        if kind not in ('union', 'intersection', 'difference'):
-            raise ValueError(f'{kind!r} does not combine objects; valid: union, intersection, difference')
+        if kind not in ('union', 'intersection', 'difference', PRINTED_KIND):
+            raise ValueError(f'{kind!r} does not combine objects; valid: union, intersection, difference, '
+                             f'{PRINTED_KIND}')
         for name in names:
             if GEOMETRY_KINDS[self.spec.geometry_object(name).kind].entity_kind != 'domain':
                 raise ValueError(f'{name} is not a domain object: only domain objects can be combined')
         params = ({'base': names[0], 'subtract': names[1:]} if kind == 'difference' else {'inputs': names})
-        values = fill_defaults(GEOMETRY_KINDS[kind].params, params)
+        values = fill_defaults(GEOMETRY_KINDS[kind].params, {**self._centred_shape_params(kind), **params})
         name = self._new_name(kind)
         self._apply('geometry', lambda spec: spec.geometry.append(GeometrySpec(name, kind, values)),
                     f'{GEOMETRY_KINDS[kind].label} of {", ".join(names)}', None, select=('geometry', name))
@@ -1336,7 +1337,7 @@ class ModelDocument(SpecEstimates):
 
     def _centred_shape_params(self, kind):
         """Params of a `kind` object centred in the domain: the middle half of each side, lines horizontal over
-        the middle 80%; {} for composites."""
+        the middle 80%; {} for composites (a printed shape: a blur that suits the domain)."""
         x0, y0, size_x, size_y = self._domain_box()
         center_x, center_y = x0 + size_x / 2, y0 + size_y / 2
         half_width_x, half_width_y = size_x / 4, size_y / 4
@@ -1351,6 +1352,7 @@ class ModelDocument(SpecEstimates):
                                    [center_x, center_y + half_width_y]]},
             'spline': {'points': [[center_x - half_width_x, center_y], [center_x, center_y - half_width_y],
                                   [center_x + half_width_x, center_y], [center_x, center_y + half_width_y]]},
+            PRINTED_KIND: {'blur': radius / 50.0},
             'point': {'x': center_x, 'y': center_y},
             'line': {'x0': x0 + 0.1 * size_x, 'y0': center_y, 'x1': x0 + 0.9 * size_x, 'y1': center_y},
         }

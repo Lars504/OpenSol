@@ -860,6 +860,13 @@ _GEOMETRY_NOTES = (
     'domain object (a union of its copies) in selections, materials, features and refinements; meshes follow every '
     "copy's outline. Copies are internal shapes named '<array>[i,j]' (never selectable); overlapping copies get a "
     'validation warning.',
+    'A printed object (kind printed) is what lithography makes of its inputs, the shapes drawn on the mask: their '
+    'union (1 inside, 0 outside) convolved with a 2D Gaussian of standard deviation blur, cut at threshold, every edge '
+    'then moved outward by bias. At threshold 0.5 straight edges of wide shapes stay in place, corners retreat by 0.77 '
+    'blur along the diagonal, line ends pull back and lines narrower than 1.35 blur vanish; shapes closer than that '
+    "merge. The inputs are drawings, no part of the device: only the resulting polygons ('<name>[1]' ..., never "
+    'selectable) reach meshes and materials. A shape that ends at the domain edge is rounded there: draw it 3 blur '
+    'lengths past. 3D: upright inputs with vertical walls and the same z0, z1.',
     "3D extrusion of the 2D domain kinds (params z0, z1, axis, sidewall_angle; 3D models only: in 2D they must stay "
     "null / 'z' / 0): the shape is extruded along axis between z0 and z1, centres with min(z0, z1) <= coordinate < "
     "max(z0, z1) inside. axis 'x' / 'y': the shape's (x, y) are the model's (y, z) / (x, z), the ellipse angle turns "
@@ -1637,7 +1644,9 @@ _RESULTS_NOTES = (
         'errors. layers entry {name (identifier), mask, material (a name of materials or a library material), z '
         "(bottom), thickness, sidewall_angle (deg from the vertical, positive = narrower toward the top), width_at "
         "('bottom' | 'middle' | 'top': the height of the drawn size), bias (every edge moved outward), steps (null = "
-        'smooth tilted walls; N = a staircase of N vertical steps, for details that close on the way)}. mask = layout '
+        'smooth tilted walls; N = a staircase of N vertical steps, for details that close on the way), blur (0 = as '
+        'drawn; else the Gaussian blur length of the lithography: round corners, pulled-back line ends, before the '
+        'bias) and threshold (0.5 keeps straight edges in place)}. mask = layout '
         "layers joined with and / or / not and brackets ('1/0 and not 2/0' = 1/0 etched where 2/0 is drawn), names "
         "with spaces in quotes; null = a film over the window, 'not 3/0' = a film opened by 3/0. Entries are painted "
         'in list order, a later one wins: films before what is buried in them. In memory: '

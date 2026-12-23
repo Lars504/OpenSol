@@ -184,13 +184,6 @@ def _region_objects(spec, material, rings, z_params, taken, sidewall_angle=0.0) 
     """Add polygon objects (and a difference per outer loop with holes) of a region's loops to spec.geometry; the
     names of the top-level objects. sidewall_angle [deg] tilts the walls (needs z_params): the polygon of a hole takes
     the opposite angle, so the hole widens where the outer loop narrows."""
-    areas = np.array([ring_area(ring) for ring in rings])
-    boxes = np.array([np.r_[ring.min(axis=0), ring.max(axis=0)] for ring in rings]).reshape(-1, 4)
-    outers = np.flatnonzero(areas > 0.0)
-    outers = outers[np.argsort(areas[outers], kind='stable')]   # smallest first
-    holes = {int(index): [] for index in outers}
-    for index in np.flatnonzero(areas < 0.0):
-        holes[_container(rings, outers, areas, boxes, int(index))].append(int(index))
     tops = []
 
     def polygon(ring, label, angle):
@@ -200,18 +193,30 @@ def _region_objects(spec, material, rings, z_params, taken, sidewall_angle=0.0) 
         spec.geometry.append(GeometrySpec(name, 'polygon', {'points': points, **z_params, **tilt}))
         return name
 
-    for index in outers:
+    for index, holes in nested_loops(rings):
         label = f'{material}_{len(tops) + 1}'
-        if not holes[index]:
+        if not holes:
             tops.append(polygon(rings[index], label, sidewall_angle))
             continue
         outer = polygon(rings[index], f'{label}_outer', sidewall_angle)
         cut = [polygon(rings[hole][::-1], f'{label}_hole{count + 1}', -sidewall_angle)
-               for count, hole in enumerate(holes[index])]
+               for count, hole in enumerate(holes)]
         name = _unique(label, taken)
         spec.geometry.append(GeometrySpec(name, 'difference', {'base': outer, 'subtract': cut}))
         tops.append(name)
     return tops
+
+
+def nested_loops(rings) -> list:
+    """[(index of an outer loop, [indices of its holes])] of a region's loops, smallest outer loop first."""
+    areas = np.array([ring_area(ring) for ring in rings])
+    boxes = np.array([np.r_[ring.min(axis=0), ring.max(axis=0)] for ring in rings]).reshape(-1, 4)
+    outers = np.flatnonzero(areas > 0.0)
+    outers = outers[np.argsort(areas[outers], kind='stable')]   # smallest first
+    holes = {int(index): [] for index in outers}
+    for index in np.flatnonzero(areas < 0.0):
+        holes[_container(rings, outers, areas, boxes, int(index))].append(int(index))
+    return list(holes.items())
 
 
 def _container(rings, outers, areas, boxes, hole) -> int:

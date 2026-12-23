@@ -370,7 +370,7 @@ def evaluate(inputs, mode='geometry', view='xy', layer=None, cuts=None, field_da
     model.size_x, model.size_y = size_x, size_y
     model.scale, model.unit = length_unit(max(size_x, size_y))
     geometry_errors = {}
-    model.shapes = resolve_geometry(spec, parameters, errors=geometry_errors)
+    model.shapes = resolve_geometry(spec, parameters, errors=geometry_errors, masks=True)
     model.problems.extend(f'Geometry {name!r}: {message}' for name, message in geometry_errors.items())
     model.consumed = consumed_objects(spec) | {name for name in model.shapes if is_array_copy(name)}
     if not window_map.mapped and _reaches_outside(model):

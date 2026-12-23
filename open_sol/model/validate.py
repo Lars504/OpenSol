@@ -22,8 +22,8 @@ from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_N
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, holds_azimuthal_order,
                                  is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
-from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, SHEET_KIND, array_overlap, boundary_entities,
-                       bounding_box, box_window, composite_inputs, is_array_copy,
+from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, PRINTED_KIND, SHEET_KIND, array_overlap,
+                       boundary_entities, bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, material_paint_order, paint_material_index, point_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
@@ -405,6 +405,8 @@ class _Validator:
                 overlap = array_overlap(obj.name, self.vctx.shapes)
                 if overlap is not None:
                     self.warning(path, overlap)
+            if shape is not None and obj.kind == PRINTED_KIND and name_counts[obj.name] == 1:
+                self._check_mask_edge(path, shape.values)
         for input_name, users in composite_users.items():
             for user in users[1:]:
                 if user == users[0]:
@@ -412,6 +414,22 @@ class _Validator:
                 else:
                     self.error(('geometry', user), f"'{input_name}' is already an input of '{users[0]}'; "
                                                    f"an object can feed one composite only")
+
+    def _check_mask_edge(self, path, values):
+        """A mask that ends on a face of the domain, or shortly past it, prints a rounded end there although the device
+        goes on (a mirror face, a guide running out): a warning."""
+        size = self.vctx.domain_size
+        if size is None or self.spec.domain.coordinates in ('polar', 'spherical'):
+            return
+        x0, y0, x1, y1 = values['mask_box']
+        reach = 3.0 * values['blur']
+        faces = [face for face, past in (('x_lo', -x0), ('x_hi', x1 - size[0]), ('y_lo', -y0), ('y_hi', y1 - size[1]))
+                 if -1e-9 * max(size) <= past < reach]
+        if faces:
+            self.warning(path, f"its mask shapes end on or just past {', '.join(faces)}, so the printed shape is "
+                               f'rounded and pulled back there as at a real end. Where the device goes on, draw them '
+                               f'at least {reach:g} m (3 blur lengths) past the edge, with their mirror image at a '
+                               'mirror plane')
 
     def _check_object_dimensions(self, path, obj, kind):
         """3D-only kinds and set z params in a 2D model are errors; in 3D a point / line z must lie in [0, size_z]."""

@@ -31,6 +31,10 @@ The file is JSON; to_dict / from_dict are its two directions, unknown keys are e
   It counts within the entry: where two stacked entries share a wall (rib on slab above), the upper one starts at its
   drawn size again, a ledge of thickness x tan(sidewall_angle) of the lower one; a bias of minus that gives one wall.
 - bias: every edge moved outward by this length (negative inward), so a line gets wider by twice the bias.
+- blur, threshold: what the lithography makes of the mask (model.lithography): the shapes of the mask expression,
+  blurred by a Gaussian of this standard deviation, are kept where the image reaches the threshold (0 .. 1; 0.5 keeps
+  straight edges in place), before bias and walls: round corners, pulled-back line ends, lost details. blur 0
+  (default) = as drawn.
 - steps: null = smooth tilted walls (tapered prisms), refused where details close or merge on the way; a number = a
   staircase of that many vertical steps, each the exact offset at its mid-height, which follows such details.
 - material: a name of `materials` (library / properties / dispersion as in a model file) or a library material.
@@ -54,6 +58,7 @@ from .expressions import error_message, evaluate_parameters, is_identifier
 from .geometry import domain_size, domain_size_z
 from .layout_import import (DEFAULT_MARGIN, _outside_domain, _region_objects, _unique, check_sidewall_angle,
                             layer_material_name)
+from .lithography import printed_region
 from .polygon_booleans import boolean, box_ring, loops
 from .polygon_offset import check_taper, offset_region, tidied_rings
 from .spec import (DomainSpec, GeometrySpec, MaterialSpec, ModelSpec, RESERVED_ENTITY_NAMES, _from_plain,
@@ -82,6 +87,8 @@ class StackLayer:
     width_at: str = 'bottom'
     bias: float = 0.0
     steps: int | None = None
+    blur: float = 0.0
+    threshold: float = 0.5
 
 
 @dataclass
@@ -195,11 +202,14 @@ class ProcessStack:
         if not is_identifier(layer.name) or layer.name in RESERVED_ENTITY_NAMES:
             raise ValueError(f'{where}: a name has letters, digits and _, does not start with a digit and is none of '
                              f"{', '.join(RESERVED_ENTITY_NAMES)}")
-        for key in ('z', 'thickness', 'sidewall_angle', 'bias'):
+        for key in ('z', 'thickness', 'sidewall_angle', 'bias', 'blur', 'threshold'):
             if not _is_number(getattr(layer, key)):
                 raise ValueError(f'{where}: {key} must be a finite number, got {getattr(layer, key)!r}')
         if not layer.thickness > 0.0:
             raise ValueError(f'{where}: thickness must be > 0, got {layer.thickness!r}')
+        if layer.blur < 0.0 or not 0.0 < layer.threshold < 1.0:
+            raise ValueError(f'{where}: blur must be >= 0 and threshold between 0 and 1, got {layer.blur!r} and '
+                             f'{layer.threshold!r}')
         check_sidewall_angle(layer.name, layer.sidewall_angle)
         if layer.width_at not in WIDTH_REFERENCES:
             raise ValueError(f"{where}: width_at must be one of {', '.join(WIDTH_REFERENCES)}, got {layer.width_at!r}")
@@ -211,8 +221,8 @@ class ProcessStack:
             mask = None if layer.mask is None else parse_mask(layer.mask)
         except ValueError as exc:
             raise ValueError(f'{where}: {exc}') from exc
-        if mask is None and (layer.sidewall_angle or layer.bias or layer.steps is not None):
-            raise ValueError(f'{where}: a film (no mask) has no walls: leave out sidewall_angle, bias and steps')
+        if mask is None and (layer.sidewall_angle or layer.bias or layer.blur or layer.steps is not None):
+            raise ValueError(f'{where}: a film (no mask) has no walls: leave out sidewall_angle, bias, blur and steps')
         return mask_layers(mask)
 
 
@@ -369,8 +379,8 @@ def process_stack_model(layout, stack, base=None, offset=None, margin=None, unli
     if unlisted not in UNLISTED_CHOICES:
         raise ValueError(f"unlisted must be one of {', '.join(UNLISTED_CHOICES)}, got {unlisted!r}")
     notes = list(layout.notes)
-    imported = _masked_entries(layout, stack, unlisted, notes)
     unit = Decimal(LENGTH_UNITS[stack.length_unit])
+    imported = _masked_entries(layout, stack, float(unit), unlisted, notes)
     drawn = [ring for item in imported for ring in item.rings]
     points = np.concatenate(drawn)
     lower, upper = points.min(axis=0), points.max(axis=0)
@@ -438,7 +448,7 @@ def _decimal(value) -> Decimal:
     return Decimal(repr(float(value)))
 
 
-def _masked_entries(layout, stack, unlisted, notes) -> list:
+def _masked_entries(layout, stack, unit, unlisted, notes) -> list:
     """_Imported of every entry with shapes in the layout, films included; layers missing on either side noted."""
     regions = {layer.name: layer.loops for layer in layout.layers if layer.triangles is None}
     solids = {layer.name for layer in layout.layers} - set(regions)
@@ -463,6 +473,16 @@ def _masked_entries(layout, stack, unlisted, notes) -> list:
     result = []
     for entry, mask in zip(stack.layers, masks):
         rings, outside = _mask_region(mask, regions)
+        if rings and entry.blur:   # of a 'not' mask the opening prints: where its image exceeds 1 - threshold
+            drawn = rings
+            try:
+                rings = printed_region(rings, entry.blur * unit,
+                                       1.0 - entry.threshold if outside else entry.threshold)
+            except ValueError as exc:
+                raise ValueError(f"stack layer '{entry.name}': blur: {error_message(exc)}") from exc
+            if not rings:
+                notes.append(f"stack layer '{entry.name}': none of its {len(drawn)} mask outlines survives the blur of "
+                             f'{entry.blur * unit:g} m')
         if rings or outside:
             result.append(_Imported(entry, rings, outside))
         elif mask_layers(mask) & set(regions):   # else the missing layers are noted already

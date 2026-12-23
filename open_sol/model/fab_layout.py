@@ -12,6 +12,7 @@ tapered and x / y extruded prisms are closed shells as drawn (no paint order, no
 shells together, an intersection or difference of them is refused (a 3D boolean)."""
 import math
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -298,6 +299,13 @@ def _object_rings(geo, name, leaf_rings, cache) -> list:
         raise ValueError(f"fab layout: unsupported composite kind {shape.kind!r} of '{name}'")
     cache[name] = rings
     return rings
+
+
+def object_region(shapes, name, tolerance) -> list:
+    """Loops of the plane region of object `name` of resolved shapes (3D: its footprint), curves sampled within
+    tolerance [m]."""
+    geo = SimpleNamespace(shapes=shapes, tolerance=float(tolerance), ring_cache={})
+    return _object_rings(geo, name, _section_leaf(geo, None), {})
 
 
 def _section_leaf(geo, z):
