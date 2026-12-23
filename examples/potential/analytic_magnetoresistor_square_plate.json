@@ -1,0 +1,46 @@
+{
+  "title": "Magnetoresistance of a square plate with free and with shorted Hall field (analytic)",
+  "version": 1,
+  "description": "The same square of semiconductor in a strong magnetic field, once with free edges and once with its Hall field shorted: two exact resistance laws.\n\n### Model\n- One square `a` x `a` (planar 2D, per metre of depth), quadratic triangles, current contacts on the whole of `x_lo` and `x_hi`, `hall_effect` of electrons with mobility `mu` in the flux density `B0` out of the plane.\n- `free_edges`: `y_lo` / `y_hi` insulated, a square Hall plate.\n- `shorted`: a `periodic_condition` joins `y_lo` and `y_hi`, so the sideways current flows on for ever and no Hall field builds up (a cut-out of a Corbino disc or of a very wide strip).\n- Material values are illustrative. Sweep over `B0` on one build (`reuse_build`).\n\n### Analytic\nWith b = mu B0 and R0 = 1 / sigma0 (one square):\n- `free_edges`: R = R0 sqrt(1 + b^2) (a square plate with contacts over two full sides)\n- `shorted`: R = R0 (1 + b^2); the sideways current is J_y = + b J_x for electrons (- b J_x for holes)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `R_free` | R / R0 with free edges | 1e-4 (the field is singular in two corners) |\n| `R_shorted` | R / R0 with the Hall field shorted | 1e-6 |\n| `Jy_over_Jx` | sideways over driven current, shorted | 1e-6 |\n\n### Sweep tab\nBoth resistance ratios over `B0` with the dashed laws.",
+  "parameters": [
+    {"name": "a", "expression": "100*um", "description": "side of the square [m]"},
+    {"name": "sigma0", "expression": 100.0, "description": "conductivity without field [S/m]"},
+    {"name": "mu", "expression": 1.0, "description": "Hall mobility of the electrons [m^2/(V s)]"},
+    {"name": "B0", "expression": 1.0, "description": "flux density out of the plane [T]; swept"},
+    {"name": "V0", "expression": 1.0, "description": "drive voltage [V]"},
+    {"name": "h_mesh", "expression": "a/40", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "a", "size_y": "a"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "semiconductor", "library": null, "properties": {"sigma_dc": "sigma0"}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "free_edges", "type": "electric_currents", "settings": {"discretization": "quadratic"}, "every": 1,
+     "features": [
+       {"name": "drive", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": "V0"}, "enabled": true},
+       {"name": "ground", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "hall", "type": "hall_effect", "selection": ["all"], "params": {"law": "mobility", "carriers": "electrons", "hall_mobility": "mu", "B_z": "B0"}, "enabled": true}
+     ]},
+    {"name": "shorted", "type": "electric_currents", "settings": {"discretization": "quadratic"}, "every": 1,
+     "features": [
+       {"name": "drive", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": "V0"}, "enabled": true},
+       {"name": "ground", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "cut", "type": "periodic_condition", "selection": ["y_hi"], "params": {"source_face": "y_lo", "periodicity": "periodic", "transform": "translation", "cells": 1}, "enabled": true},
+       {"name": "hall", "type": "hall_effect", "selection": ["all"], "params": {"law": "mobility", "carriers": "electrons", "hall_mobility": "mu", "B_z": "B0"}, "enabled": true}
+     ]}
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["free_edges.V", "shorted.J_y"], "sweep": {"parameter": "B0", "values": [0.0, 0.25, 0.5, 1.0], "reuse_build": true}},
+  "derived_values": [
+    {"name": "R_free", "expression": "V0*sigma0/free_edges_current_drive", "selection": [], "operation": "expression", "reference": "sqrt(1 + (mu*B0)**2)", "tolerance": 0.0001},
+    {"name": "R_shorted", "expression": "V0*sigma0/shorted_current_drive", "selection": [], "operation": "expression", "reference": "1 + (mu*B0)**2", "tolerance": 1e-06},
+    {"name": "Jy_over_Jx", "expression": "shorted_J_y/shorted_J_x", "selection": [], "operation": "mean", "reference": "mu*B0", "tolerance": 1e-06}
+  ],
+  "analytic_curves": [
+    {"name": "R_free_vs_B", "target": "sweep", "expression": "sqrt(1 + (mu*B0)**2)", "tolerance": 0.0001, "series": "R_free"},
+    {"name": "R_shorted_vs_B", "target": "sweep", "expression": "1 + (mu*B0)**2", "tolerance": 1e-06, "series": "R_shorted"}
+  ]
+}

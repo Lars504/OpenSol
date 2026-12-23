@@ -328,6 +328,16 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   the Seebeck load, terminal matrices, `operator_tensor()`) is the strained one. A new assembly path must go through
   it too. 3D tetrahedra then assemble a full 3 x 3 tensor although their sigma_dc arrays are diagonal. The base must
   be isotropic where Delta != 0 (raises); renderer material fields still show the unstrained sigma_dc.
+- Hall effect and anisotropic magnetoresistance (electric_currents on element meshes; law, signs and spaces in
+  `hall.py`, features `hall_effect` / `anisotropic_magnetoresistance` in `definition_hall.py`, coupling
+  magnetic_currents_hall): `GalvanomagneticMaterials` folds both and the piezoresistive change into one resistivity
+  tensor per element in `_coupled_tensor`. With a Hall region the tensor is unsymmetric (sigma_ij(B) = sigma_ji(-B)):
+  nothing downstream of `_tensor` may symmetrise it or read one triangle; `system.set_unsymmetric` asks for LU
+  factors (fem sub file) and refuses pcg. J . E stays the symmetric part, so q_joule needs no term. B components are
+  model axes (x, y, z), axisymmetric (r, z, phi): the right-handed third axis of the drawn (r, z) plane is -phi, so
+  the last one flips sign inside `tensor()`. New symmetry-using features (mirror planes, sectors) go through
+  `check_boundaries`: a tensor that couples across a mirror plane is refused, since the image half would carry the
+  opposite field. Not on rectangular cells (two-point fluxes), field laws, an MHD drive or the AC / transient types.
 - Piezoresistivity and Seebeck on the AC / transient types: `piezoresistive.strained_conductivity` turns their per-axis
   sigma (n, d) and the slot's Delta into the (n, d, d) tensor (None while Delta is 0 everywhere: the diagonal path
   stays as it was); their `_stretched` / `_stiffness`, J / q_joule (`_TransientHost.conduction_current` /

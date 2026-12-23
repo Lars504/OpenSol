@@ -100,6 +100,7 @@ def _law_of(spec, registry, material, property_name, physics_spec, own, read) ->
 
 def _loop_reason(spec, registry, material, property_name, physics_spec) -> str:
     """Why the physics cannot solve an |E| law of property_name itself ('' = it can)."""
+    from ..physics.potential.hall import AMR_FEATURE, HALL_FEATURE
     from ..physics.potential.mhd import EMF_COUPLING
     from ..physics.potential.piezoresistive import PIEZORESISTIVE_COUPLING
     from ..physics.potential.solver import SEEBECK_COUPLING
@@ -123,6 +124,10 @@ def _loop_reason(spec, registry, material, property_name, physics_spec) -> str:
               and coupling.type in (SEEBECK_COUPLING, EMF_COUPLING, PIEZORESISTIVE_COUPLING)]
     if drives:
         return f'coupling {", ".join(drives)} adds a drive or a tensor that multiplies the conductivity'
+    galvanomagnetic = [feature.name for feature in physics_spec.features
+                       if feature.enabled and feature.type in (HALL_FEATURE, AMR_FEATURE)]
+    if galvanomagnetic:
+        return f'{", ".join(galvanomagnetic)} makes the conductivity a tensor'
     timed = physics_spec.type in (TRANSIENT_TYPE, HARMONIC_TYPE)
     return _relaxation_reason(spec, material, property_name) if timed else ''
 

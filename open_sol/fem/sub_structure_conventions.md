@@ -189,6 +189,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - `FEMDiffusionSystemCommon.extra_operator` (None by default): a callable (element ids, their dofs, n_dofs, tensor)
   -> host CSR summed into every assembly (2D and 3D); heat_fluid's convection. It must have zero row sums (it anchors
   nothing) and, when nonsymmetric, the owner must clear symmetric_known / positive_definite and use a general LU.
+- `FEMDiffusionSystemCommon.set_unsymmetric(flag)` (before the assembly; the Hall conductivity of electric_currents):
+  `DiffusionDirectSolver.unsymmetric` makes every factorize path ask for a general LU, whatever symmetric_known /
+  positive_definite say, and makes the entry points that vouch for symmetry raise; an iterative solver raises. The
+  estimators and the solve method take `unsymmetric=` in the same edit (LU fill, no lower-triangle maps).
   It combines with the lumped capacity (heat_fluid phase change): both are terms of one assembly, so the reduced
   operator, `reduced_residual` and the factor include it.
 - Outer faces act on the WINDOW EDGE (`face_edges`), not the mesh's outer face tags (the harmonic systems do the

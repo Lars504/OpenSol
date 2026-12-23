@@ -1,0 +1,80 @@
+{
+  "title": "Hall effect and anisotropic magnetoresistance in 3D: every tensor component in a turning field (analytic)",
+  "version": 1,
+  "description": "A cube of an unbounded conductor with a uniform electric field: the current of the Hall effect and of anisotropic magnetoresistance along x, y and z while the magnetic field turns.\n\n### Model\n- A cube of side `a` on a few linear tetrahedra, driven along x; `periodic_condition` features join the other faces, so the electric field stays along x everywhere and any sideways current flows on.\n- `hall`: `hall_effect` of holes in a flux density of size `B0` in the direction `angle` (from x in the x-y plane) and `tilt` (towards z).\n- `hall_coupled`: the same field from `magnet` (magnetostatics_3d with a uniform external field) through `magnetic_currents_hall`.\n- `amr`: `anisotropic_magnetoresistance` with rho_par / rho_perp - 1 = `ratio` and the magnetisation in the same direction.\n- Material values are illustrative (the ratio is far above that of real films). Sweep over `angle`.\n\n### Analytic\nThe field is uniform, so the elements are exact. With b = mu B, the unit vector m and E = E x:\n- Hall: J = sigma0 / (1 + b^2) (E + E x b + (b . E) b)\n- magnetoresistance: J = sigma0 (E - kappa (m . E) m), kappa = ratio / (1 + ratio)\n\n### Derived values tab\n`Jx_*`, `Jy_*`, `Jz_*`: the current density over sigma0 E of the three physics, within 1e-5 (single-precision stored fields).\n\n### Sweep tab\nThe components over `angle` with dashed references.",
+  "parameters": [
+    {"name": "a", "expression": "1*mm", "description": "side of the cube [m]"},
+    {"name": "sigma0", "expression": 100.0, "description": "conductivity without field [S/m]"},
+    {"name": "mu", "expression": 0.5, "description": "Hall mobility of the holes [m^2/(V s)]"},
+    {"name": "B0", "expression": 2.0, "description": "size of the flux density [T]"},
+    {"name": "ratio", "expression": 0.25, "description": "rho_par / rho_perp - 1"},
+    {"name": "angle", "expression": 30.0, "description": "direction from x in the x-y plane [deg]; swept"},
+    {"name": "tilt", "expression": 40.0, "description": "tilt out of the x-y plane [deg]"},
+    {"name": "V0", "expression": 1.0, "description": "drive voltage [V]"},
+    {"name": "m_x", "expression": "cos(tilt*pi/180)*cos(angle*pi/180)", "description": "direction along x"},
+    {"name": "m_y", "expression": "cos(tilt*pi/180)*sin(angle*pi/180)", "description": "direction along y"},
+    {"name": "m_z", "expression": "sin(tilt*pi/180)", "description": "direction along z"},
+    {"name": "b0", "expression": "mu*B0", "description": "mu B"},
+    {"name": "b_x", "expression": "b0*m_x", "description": "mu B along x"},
+    {"name": "b_y", "expression": "b0*m_y", "description": "mu B along y"},
+    {"name": "b_z", "expression": "b0*m_z", "description": "mu B along z"},
+    {"name": "kappa", "expression": "ratio/(1 + ratio)", "description": "relative drop of the conductivity along m"}
+  ],
+  "domain": {"size_x": "a", "size_y": "a", "size_z": "a"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "conductor", "library": null, "properties": {"sigma_dc": "sigma0"}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "magnet", "type": "magnetostatics_3d", "settings": {"discretization": "linear"}, "every": 1,
+     "features": [
+       {"name": "applied", "type": "external_field", "selection": ["all"], "params": {"B_x": "B0*m_x", "B_y": "B0*m_y", "B_z": "B0*m_z"}, "enabled": true}
+     ]},
+    {"name": "hall", "type": "electric_currents", "settings": {"discretization": "linear"}, "every": 1,
+     "features": [
+       {"name": "drive", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": "V0"}, "enabled": true},
+       {"name": "ground", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "cut_y", "type": "periodic_condition", "selection": ["y_hi"], "params": {"source_face": "y_lo", "periodicity": "periodic", "transform": "translation", "cells": 1}, "enabled": true},
+       {"name": "cut_z", "type": "periodic_condition", "selection": ["z_hi"], "params": {"source_face": "z_lo", "periodicity": "periodic", "transform": "translation", "cells": 1}, "enabled": true},
+       {"name": "hall", "type": "hall_effect", "selection": ["all"], "params": {"law": "mobility", "carriers": "holes", "hall_mobility": "mu", "B_x": "B0*m_x", "B_y": "B0*m_y", "B_z": "B0*m_z"}, "enabled": true}
+     ]},
+    {"name": "hall_coupled", "type": "electric_currents", "settings": {"discretization": "linear"}, "every": 1,
+     "features": [
+       {"name": "drive", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": "V0"}, "enabled": true},
+       {"name": "ground", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "cut_y", "type": "periodic_condition", "selection": ["y_hi"], "params": {"source_face": "y_lo", "periodicity": "periodic", "transform": "translation", "cells": 1}, "enabled": true},
+       {"name": "cut_z", "type": "periodic_condition", "selection": ["z_hi"], "params": {"source_face": "z_lo", "periodicity": "periodic", "transform": "translation", "cells": 1}, "enabled": true},
+       {"name": "hall", "type": "hall_effect", "selection": ["all"], "params": {"law": "mobility", "carriers": "holes", "hall_mobility": "mu"}, "enabled": true}
+     ]},
+    {"name": "amr", "type": "electric_currents", "settings": {"discretization": "linear"}, "every": 1,
+     "features": [
+       {"name": "drive", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": "V0"}, "enabled": true},
+       {"name": "ground", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "cut_y", "type": "periodic_condition", "selection": ["y_hi"], "params": {"source_face": "y_lo", "periodicity": "periodic", "transform": "translation", "cells": 1}, "enabled": true},
+       {"name": "cut_z", "type": "periodic_condition", "selection": ["z_hi"], "params": {"source_face": "z_lo", "periodicity": "periodic", "transform": "translation", "cells": 1}, "enabled": true},
+       {"name": "film", "type": "anisotropic_magnetoresistance", "selection": ["all"], "params": {"ratio": "ratio", "angle": "angle", "tilt": "tilt"}, "enabled": true}
+     ]}
+  ],
+  "couplings": [
+    {"name": "field", "type": "magnetic_currents_hall", "source": "magnet", "target": "hall_coupled", "every": null, "params": {}, "enabled": true}
+  ],
+  "meshes": [{"name": "tetrahedra", "kind": "tetrahedra", "mode": "uniform", "dx": "a/3", "mesher": "builtin"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [], "sweep": {"parameter": "angle", "values": [10, 30, 75, 120, 165]}},
+  "derived_values": [
+    {"name": "Jx_hall", "expression": "hall_J_x/(sigma0*V0/a)", "selection": [], "operation": "mean", "reference": "(1 + b_x**2)/(1 + b0**2)", "tolerance": 1e-05},
+    {"name": "Jy_hall", "expression": "hall_J_y/(sigma0*V0/a)", "selection": [], "operation": "mean", "reference": "(-b_z + b_x*b_y)/(1 + b0**2)", "tolerance": 1e-05},
+    {"name": "Jz_hall", "expression": "hall_J_z/(sigma0*V0/a)", "selection": [], "operation": "mean", "reference": "(b_y + b_x*b_z)/(1 + b0**2)", "tolerance": 1e-05},
+    {"name": "Jx_hall_coupled", "expression": "hall_coupled_J_x/(sigma0*V0/a)", "selection": [], "operation": "mean", "reference": "(1 + b_x**2)/(1 + b0**2)", "tolerance": 1e-05},
+    {"name": "Jy_hall_coupled", "expression": "hall_coupled_J_y/(sigma0*V0/a)", "selection": [], "operation": "mean", "reference": "(-b_z + b_x*b_y)/(1 + b0**2)", "tolerance": 1e-05},
+    {"name": "Jz_hall_coupled", "expression": "hall_coupled_J_z/(sigma0*V0/a)", "selection": [], "operation": "mean", "reference": "(b_y + b_x*b_z)/(1 + b0**2)", "tolerance": 1e-05},
+    {"name": "Jx_amr", "expression": "amr_J_x/(sigma0*V0/a)", "selection": [], "operation": "mean", "reference": "1 - kappa*m_x**2", "tolerance": 1e-05},
+    {"name": "Jy_amr", "expression": "amr_J_y/(sigma0*V0/a)", "selection": [], "operation": "mean", "reference": "-kappa*m_x*m_y", "tolerance": 1e-05},
+    {"name": "Jz_amr", "expression": "amr_J_z/(sigma0*V0/a)", "selection": [], "operation": "mean", "reference": "-kappa*m_x*m_z", "tolerance": 1e-05}
+  ],
+  "analytic_curves": [
+    {"name": "Jy_hall_vs_angle", "target": "sweep", "expression": "(-b_z + b_x*b_y)/(1 + b0**2)", "tolerance": 1e-05, "series": "Jy_hall"},
+    {"name": "Jz_hall_coupled_vs_angle", "target": "sweep", "expression": "(b_y + b_x*b_z)/(1 + b0**2)", "tolerance": 1e-05, "series": "Jz_hall_coupled"},
+    {"name": "Jx_amr_vs_angle", "target": "sweep", "expression": "1 - kappa*m_x**2", "tolerance": 1e-05, "series": "Jx_amr"}
+  ]
+}

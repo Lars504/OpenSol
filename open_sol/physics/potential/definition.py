@@ -75,6 +75,7 @@ from .definition_electrode_reactions import (ELECTRODE_REACTION_FEATURE, REACTIO
                                              electrode_reaction_feature, enabled_reactions, reaction_anchors,
                                              reaction_method_words, reaction_repeat, reaction_scalar_names,
                                              reaction_time_gap)
+from .definition_hall import HALL_SLOT_DOC, enabled_hall, hall_coupled, hall_features, hall_slot_memory
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 with_shell_build_time)
 from .definition_terminals import (DRIVE_PARAM, MATRIX_FEATURES, anchors, apply_drive_region, design_refusal,
@@ -1440,7 +1441,8 @@ def _make_memory_estimate(kind):
             fem_estimate = estimator(mesh, order, element_fields=n_fields + (0 if triangles else 2),
                                      direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
                                      cudss=cudss, refactorizes=refactorizes, active_fraction=fraction,
-                                     precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
+                                     precision=linear_solver_precision(context), mixed=linear_solver_mixed(context),
+                                     unsymmetric=kind == 'currents' and enabled_hall(context.physics_spec))
             n_dofs, entries = fem_time_system(mesh, order)
             unknowns = active_dofs(n_dofs, fraction)
             terminals = terminal_memory_estimate(context, mesh, kind, solve_bytes=_solve_bytes(context),
@@ -1450,6 +1452,8 @@ def _make_memory_estimate(kind):
                 parts.append(_seebeck_memory(mesh, order))
             if piezoresistive_coupled(context):
                 parts.append(piezoresistive_memory(mesh))
+            if kind == 'currents' and hall_coupled(context.spec, context.physics_spec):
+                parts.append(hall_slot_memory(mesh))
             if kind == 'currents' and _motional_coupled(context):   # triangles / tetrahedra
                 parts.append(_motional_fem_memory(mesh, order))
             field_law_memory = field_law_memory_item(context, mesh, order)
@@ -1625,6 +1629,10 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                  if fem_order else '')
     if open_text:
         solve_text = (solve_text or words.solution) + open_text
+    hall = kind == 'currents' and enabled_hall(context.physics_spec)
+    if hall:
+        solve_text = (solve_text or words.solution) + (' The magnetic field turns the current sideways, so the matrix '
+                                                       'is not symmetric.')
     if nonlinear:
         tolerance = float(settings_values['nonlinear_tolerance'])
         if fem_order:   # electrolyte_fem.ElectrolyteNewton._limited
@@ -1673,7 +1681,7 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
         estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
         unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=refactorizes or swept,
         repeat=repeat, probes=te.diffusion_probe_count(context.physics_spec), solve_text=solve_text,
-        fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2)
+        fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2, unsymmetric=hall)
     if method is not None and (nonlinear or reactions):   # the Newton rounds: named once, at the step that repeats
         method = replace(method, steps=method.steps[:-1] + (replace(method.steps[-1], terms=('damped_newton',)),))
     return estimate if method is None else replace(estimate, methods=(method,))
@@ -1688,10 +1696,11 @@ def _has_nonlinear_electrolyte(physics_spec) -> bool:
 def _operator_changes(context, spec) -> bool:
     """Whether the run re-assembles the operator: a nonlinear electrolyte or an electrode reaction (Newton), a
     coefficient of the kind that follows a state field (a piezo / coupling source leaves the build's factor) or a
-    piezoresistive coupling (each transfer re-assembles and re-factorises)."""
+    piezoresistive / Hall coupling (each transfer re-assembles and re-factorises)."""
     return (_has_nonlinear_electrolyte(context.physics_spec)
             or material_follows_state(context, _coefficient_properties(spec, context.spec.is_3d))
             or (spec is KINDS['currents'] and (piezoresistive_coupled(context)
+                                               or hall_coupled(context.spec, context.physics_spec)
                                                or bool(enabled_reactions(context.physics_spec)))))
 
 
@@ -2076,7 +2085,7 @@ def _potential_physics_type(kind):
         features += (BREAKDOWN_FEATURE_TYPE,)   # breakdown_integral (breakdown.py): field lines of E
         features += (pyroelectric_feature(),)   # temperature_change (definition_pyroelectric; element meshes)
     else:   # Butler-Volmer, Tafel, linear kinetics (definition_electrode_reactions; element meshes)
-        features += (electrode_reaction_feature(),)
+        features += (electrode_reaction_feature(), *hall_features())
     scalar_outputs = with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind)))
     if kind == 'electrostatics':
         scalar_outputs = _with_stored_energy(scalar_outputs)
@@ -2117,7 +2126,8 @@ def _potential_physics_type(kind):
         output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()) + (
             tuple(MHD_FIELD_INFOS_3D.values()) if kind == 'currents' else ()),
         source_slots={spec.slot: _SLOT_DOCS[kind],
-                      **({**_SEEBECK_SLOT_DOC, **_PIEZORESISTIVE_SLOT_DOC, **_MOTIONAL_SLOT_DOC}
+                      **({**_SEEBECK_SLOT_DOC, **_PIEZORESISTIVE_SLOT_DOC, **HALL_SLOT_DOC,
+                          **_MOTIONAL_SLOT_DOC}
                          if kind == 'currents' else PYROELECTRIC_SLOT_DOC)},
         supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY),
         default_study={'type': STATIONARY_STUDY},
@@ -2159,6 +2169,7 @@ def _selftest_cases():
     from .selftests_field_law import FIELD_LAW_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_forces import FORCE_SELFTEST_CASES
+    from .selftests_hall import HALL_SELFTEST_CASES
     from .selftests_mirror import MIRROR_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_SELFTEST_CASES
     from .selftests_outer_contact_layers import OUTER_CONTACT_LAYER_SELFTEST_CASES
@@ -2172,7 +2183,7 @@ def _selftest_cases():
             + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES
             + CURRENT_SHELL_SELFTEST_CASES + FIELD_LAW_SELFTEST_CASES + BEM_EXTERIOR_SELFTEST_CASES
             + BOUNDARY_CURRENT_DC_SELFTEST_CASES + ELECTRODE_REACTION_SELFTEST_CASES
-            + OUTER_CONTACT_LAYER_SELFTEST_CASES + TENSOR_3D_SELFTEST_CASES)
+            + OUTER_CONTACT_LAYER_SELFTEST_CASES + TENSOR_3D_SELFTEST_CASES + HALL_SELFTEST_CASES)
 
 
 def register(registry):

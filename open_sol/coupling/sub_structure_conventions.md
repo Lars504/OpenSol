@@ -242,6 +242,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (`build_refusal_issues`), the transform / writer reports the overridden run. One-way; targets electric_currents,
   _ac (static strain, admittivity tensor) and _transient (per-axis sigma made a tensor by
   `piezoresistive.strained_conductivity`: the pi arrays are allocated only on a type whose optional schema lists them).
+- Hall field (`definitions_hall.py`; law in `physics/potential/hall.py`): magnetic_currents_hall (magnetostatics,
+  axisymmetric on triangles / magnetostatics_3d on tetrahedra -> electric_currents 'flux_density', float32 (3,
+  n_elements) in the axes of `hall.py`), same mesh, element meshes only, one-way. The slot is stored for every
+  element but acts only in hall_effect domains; each transfer re-assembles and refactorises. Planar magnetostatics
+  is refused: its B lies in the drawing plane.
 - Conduction through a 3D contact (`definitions_contact_conduction.py`; law, signs and the runner coupling in
   `physics/mechanics/contact_conduction.py`): solid_heat_contact / solid_currents_contact (nonlinear_solid_3d -> heat /
   electric_currents on the same tetrahedra) hand a contact_pair's points to the target as a `fem.surface_links` term.

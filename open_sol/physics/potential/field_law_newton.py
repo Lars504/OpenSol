@@ -66,9 +66,11 @@ class FieldLawNewton(FieldLawIteration):
         """The other materials' tensor; from it the start coefficient and the floor of the laws."""
         solver, system, elements = self.solver, self.system, self.laws.elements
         if solver.motional is not None or solver._temperature_gradient is not None \
-                or solver._resistivity_change is not None or solver.infinite is not None:
+                or solver._resistivity_change is not None or solver._galvanomagnetic is not None \
+                or solver.infinite is not None:
             raise NotImplementedError(f'{system.label()}: a field-dependent coefficient solved in the physics takes no '
-                                      'motional EMF, Seebeck current, piezoresistive change or infinite elements')
+                                      'motional EMF, Seebeck current, piezoresistive change, Hall effect, '
+                                      'anisotropic magnetoresistance or infinite elements')
         base = np.array(solver._operator_tensor(), dtype=np.float64)
         off_diagonal = base[elements] * (1.0 - np.eye(base.shape[1]))
         if off_diagonal.any():

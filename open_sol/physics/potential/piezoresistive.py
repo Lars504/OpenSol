@@ -180,6 +180,19 @@ def _voigt(state, names, xp, n_elements):
     return values
 
 
+def isotropic_conductivity(tensor, elements, label):
+    """(m,) base conductivity of `elements` of the host (n, d, d) tensor; ValueError naming `label` unless it is
+    isotropic there."""
+    base = tensor[elements]
+    conductivity = base[:, 0, 0]
+    spread = np.abs(base - conductivity[:, None, None] * np.eye(tensor.shape[1])).max(axis=(1, 2), initial=0.0)
+    if np.any(spread > ISOTROPY_TOLERANCE * np.abs(conductivity)):
+        raise ValueError(f'{label}: a resistivity change by stress, strain, a magnetisation or a magnetic field needs '
+                         'an isotropic sigma_dc where it acts (Delta rho_ij / rho0 with one rho0); set sigma_dc, not '
+                         'differing components')
+    return conductivity
+
+
 def piezoresistive_tensor(tensor, change, label):
     """Host float64 (n, d, d) conductivity s (I + Delta)^-1 (in-plane d x d block of the 3 x 3 inverse for d = 2) where
     the host (6, n) `change` is non-zero; `tensor` (the base sigma_dc, unchanged elsewhere) must be isotropic there
@@ -189,12 +202,7 @@ def piezoresistive_tensor(tensor, change, label):
     if elements.size == 0:
         return tensor
     dims = tensor.shape[1]
-    base = tensor[elements]
-    conductivity = base[:, 0, 0]
-    spread = np.abs(base - conductivity[:, None, None] * np.eye(dims)).max(axis=(1, 2))
-    if np.any(spread > ISOTROPY_TOLERANCE * np.abs(conductivity)):
-        raise ValueError(f'{label}: piezoresistivity needs an isotropic sigma_dc where pi / gauge_factor are set '
-                         '(Delta rho_ij / rho0 with one rho0); set sigma_dc, not differing components')
+    conductivity = isotropic_conductivity(tensor, elements, label)
     values = change[:, elements]
     a00, a11, a22 = 1.0 + values[0], 1.0 + values[1], 1.0 + values[2]
     a12, a02, a01 = values[3], values[4], values[5]

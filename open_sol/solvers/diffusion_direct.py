@@ -57,7 +57,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
     real cuDSS Cholesky (LDL^T if it fails; cudss_mixed: a float32 LDL^T, never a float32 Cholesky) refactorised on the
     kept plan while the pattern holds, solves on the device; on the host direct back ends a MUMPS LDL^T / PARDISO
     Cholesky (LDL^T if it fails; mixed: a float32 LDL^T) refactorised on the kept analysis, solves on the host;
-    cusolver_qr is refused."""
+    cusolver_qr is refused. unsymmetric: a general LU on every back end."""
 
     ignores_preconditioner = True   # factorize ignores it: a DiffusionSystem keeps no Jacobi diagonal for it
 
@@ -82,6 +82,19 @@ class DiffusionDirectSolver(ExactSolveRecord):
         # its transpose map (factorize_device_csr symmetric_known: 4 B per stored entry kept, the plan's int64 keys);
         # False (default, e.g. MagneticFEMSystem): checked; the 2D ElasticSystem vouches before each factorize
         self.symmetric_known = False
+        # True: the operators are not symmetric (a Hall conductivity tensor: FEMDiffusionSystemCommon.set_unsymmetric):
+        # every factorize path asks for a general LU instead of a Cholesky / LDL^T, which would read one triangle
+        self.unsymmetric = False
+
+    def _kind(self) -> dict:
+        """The factorisation options of the operators: general LU, SPD, or symmetric indefinite."""
+        definite = self.positive_definite and not self.unsymmetric
+        return {'real': True, 'symmetric': not (definite or self.unsymmetric), 'positive_definite': definite}
+
+    def _refuse_symmetric_only(self) -> None:
+        if self.unsymmetric:
+            raise ValueError(f'{self.label()}: a factorisation of values vouched for as symmetric was asked of an '
+                             'unsymmetric operator')
 
     def _refuse_cusolver_qr(self, back_end) -> None:
         if back_end == 'cusolver_qr':
@@ -90,19 +103,18 @@ class DiffusionDirectSolver(ExactSolveRecord):
                              f"'cudss_mixed' or one of {', '.join(HOST_DIRECT_BACK_ENDS)})")
 
     def factorize(self, operator, preconditioner=None, n_unknowns=None) -> None:
-        """Real factor of the assembled SPD CSR (scipy on the cpu backend, cupyx on the gpu): host SuperLU, cuDSS on
-        its back ends or MUMPS / PARDISO on theirs (the previous factor refactorised: plan / analysis reuse);
-        preconditioner ignored."""
+        """Real factor of the assembled SPD (unsymmetric: general) CSR (scipy on the cpu backend, cupyx on the gpu):
+        host SuperLU, cuDSS on its back ends or MUMPS / PARDISO on theirs (the previous factor refactorised: plan /
+        analysis reuse); preconditioner ignored."""
         self.runtime.hint_unknowns(operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO by this size
         back_end = self.runtime.back_end
         self._refuse_cusolver_qr(back_end)
         require_backend_operator(self.label(), self.backend, operator)
         on_host = isinstance(operator.data, np.ndarray)
         if back_end in CUDSS_BACK_ENDS:   # gpu backend only (backend_misfit): no host round trip of the values (H1)
-            definite = self.positive_definite
-            self._factor = self.runtime.factorize_device_csr(operator, real=True, symmetric=not definite,
-                                                             positive_definite=definite, previous=self._factor,
-                                                             symmetric_known=self.symmetric_known)
+            self._factor = self.runtime.factorize_device_csr(
+                operator, previous=self._factor, symmetric_known=self.symmetric_known and not self.unsymmetric,
+                **self._kind())
             self._device_operator = operator if self.compute_residual else None
             return
         if back_end in HOST_DIRECT_BACK_ENDS:
@@ -114,6 +126,8 @@ class DiffusionDirectSolver(ExactSolveRecord):
         """factorize of a host scipy operator on either backend, no device copy made: cuDSS and the host direct back
         ends take it as it is (symmetric_known: a canonical symmetric CSR, the canonicalising copy and asymmetry check
         skipped; host direct: its values refresh the kept analysis, defer_check as refactorize_values), else SuperLU."""
+        if symmetric_known:
+            self._refuse_symmetric_only()
         self.runtime.hint_unknowns(host_operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO by this size
         back_end = self.runtime.back_end
         self._refuse_cusolver_qr(back_end)
@@ -123,9 +137,8 @@ class DiffusionDirectSolver(ExactSolveRecord):
         if back_end in CUDSS_BACK_ENDS:
             start = time.perf_counter()
             try:
-                factor = cudss_factorization(host_operator, back_end, previous=self._factor, real=True,
-                                             symmetric=not self.positive_definite,
-                                             positive_definite=self.positive_definite, symmetric_known=symmetric_known)
+                factor = cudss_factorization(host_operator, back_end, previous=self._factor,
+                                             symmetric_known=symmetric_known, **self._kind())
                 self._factor = self.runtime.counted(factor, start)
                 self._device_operator = None
                 return
@@ -142,12 +155,11 @@ class DiffusionDirectSolver(ExactSolveRecord):
         (factorize_host_operator)."""
         import cupy as cp
         import scipy.sparse
+        self._refuse_symmetric_only()
         n_rows = len(indptr) - 1
         if self.runtime.back_end in CUDSS_BACK_ENDS:
-            definite = self.positive_definite   # False: LDL^T, as factorize_host_operator
-            factor = self.runtime.factorize_values(values, indptr, indices, real=True, previous=self._factor,
-                                                   defer_check=defer_check, symmetric=not definite,
-                                                   positive_definite=definite)
+            factor = self.runtime.factorize_values(values, indptr, indices, previous=self._factor,
+                                                   defer_check=defer_check, **self._kind())
             self._factor, self._device_operator, self._host_operator = factor, None, None
             if not is_cudss_factor(factor):   # the runtime fell back to host SuperLU (B1b)
                 factor.host_arrays = True
@@ -202,15 +214,13 @@ class DiffusionDirectSolver(ExactSolveRecord):
             raise ValueError(f'{self.label()}: {diffusion_size_issue(n_unknowns, back_end=back_end)[1]}')
         start = time.perf_counter()
         previous = self._factor if is_host_direct_factor(self._factor) else None
-        definite = self.positive_definite   # False: LDL^T, the kind of a pencil refactorising the detached factor
+        kind = self._kind()   # positive_definite False: LDL^T, as a pencil refactorising the detached factor
         if symmetric_known:   # a canonical symmetric CSR (FEM Newton tangents): no copy, compare or asymmetry check
             csr = host_operator.tocsr()
             factor = host_direct_values_factorization(csr.data, csr.indptr, csr.indices, back_end, previous=previous,
-                                                      real=True, symmetric=not definite, symmetric_known=True,
-                                                      defer_check=defer_check, positive_definite=definite)
+                                                      symmetric_known=True, defer_check=defer_check, **kind)
         else:
-            factor = host_direct_factorization(host_operator, back_end, previous=previous, real=True,
-                                               symmetric=not definite, positive_definite=definite)
+            factor = host_direct_factorization(host_operator, back_end, previous=previous, **kind)
         factor.host_arrays = True
         self._factor = self.runtime.counted(factor, start)
         self._host_operator = host_operator.tocsr() if self.compute_residual else None

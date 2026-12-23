@@ -639,6 +639,18 @@ class FEMDiffusionSystemCommon:
         raise NotImplementedError
 
     # ---- factor and solve ----
+    def set_unsymmetric(self, unsymmetric) -> None:
+        """Declare the next assemblies' coefficient tensor unsymmetric (a Hall conductivity) or symmetric again:
+        general LU factors instead of Cholesky / LDL^T. ValueError with an iterative linear solver (conjugate
+        gradients and its multigrid need a symmetric operator)."""
+        from ..solvers.diffusion_direct import DiffusionDirectSolver
+        if isinstance(self.linear_solver, DiffusionDirectSolver):
+            self.linear_solver.unsymmetric = bool(unsymmetric)
+        elif unsymmetric:
+            raise ValueError(f'{self.label()}: the operator is not symmetric (a Hall conductivity), which '
+                             f'{type(self.linear_solver).__name__} cannot solve: use a sparse_direct linear solver '
+                             '(the Automatic of triangles and tetrahedra)')
+
     def _check_anchors(self, reduced, anchored_rows) -> None:
         """ValueError when a connected region of free dofs has no anchor (no anchored_rows row and all its reduced row
         sums ~0: u + const solves it too)."""
@@ -1777,21 +1789,22 @@ def lagrange_entries_per_dof(mesh, order) -> float:
 
 def fem_diffusion_estimate(mesh, order, element_fields, nodal_fields=1, direct=False, multigrid=False, cudss=None,
                            refactorizes=False, active_fraction=1.0, kept_terms=True, *, precision,
-                           mixed, symmetric_known=True) -> MemoryEstimate:
+                           mixed, symmetric_known=True, unsymmetric=False) -> MemoryEstimate:
     """FEMDiffusionSystem + its physics on a TriangleMeshEstimate (fem_system_estimate; SuperLU fill FEM_FILL_FACTOR on
     the 2D heuristic; direct: direct_factor_item); cudss = the 'linear' cuDSS back end (cudss_back_end) or None;
     kept_terms False: a system of its own without KeptTerms / SlotSum / ReducedSplit (magnetostatics on triangles);
-    symmetric_known False: a system whose cuDSS factor checks symmetry (cudss_diffusion_estimate)."""
+    symmetric_known False: a system whose cuDSS factor checks symmetry (cudss_diffusion_estimate); unsymmetric: a
+    general LU (set_unsymmetric)."""
     n_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     n_active = active_dofs(n_dofs, active_fraction)
     direct_factor = direct_factor_item(direct, FEM_FILL_FACTOR * host_real_lu_bytes(n_active),
-                                       'host SuperLU factor L + U (float64, FEM)', 'FEM')
+                                       'host SuperLU factor L + U (float64, FEM)', 'FEM', unsymmetric)
     return fem_system_estimate(n_dofs, lagrange_entries_per_dof(mesh, order), 6 if order == 2 else 3,
                                int(mesh.n_elements),
                                element_fields, nodal_fields, 2, direct_factor=direct_factor, multigrid=multigrid,
                                cudss=cudss, refactorizes=refactorizes, active_fraction=active_fraction,
                                host_direct=host_direct_name(direct), kept_terms=kept_terms, precision=precision,
-                               mixed=mixed, symmetric_known=symmetric_known)
+                               mixed=mixed, symmetric_known=symmetric_known, unsymmetric=unsymmetric)
 
 
 def host_direct_name(direct):
@@ -1802,10 +1815,11 @@ def host_direct_name(direct):
     return direct if isinstance(direct, str) and direct in HOST_DIRECT_BACK_ENDS else None
 
 
-def direct_factor_item(direct, superlu_bytes, superlu_label, detail):
+def direct_factor_item(direct, superlu_bytes, superlu_label, detail, unsymmetric=False):
     """(label, bytes) host item of a DiffusionDirectSolver's factor, None when `direct` is falsy: the SuperLU heuristic
     superlu_bytes under superlu_label, or for a MUMPS / PARDISO back end (host_direct_name) that heuristic x
-    host_direct.superlu_bytes_scale (real Cholesky / LDL^T, float32 values when mixed; uncalibrated)."""
+    host_direct.superlu_bytes_scale (real Cholesky / LDL^T, unsymmetric: LU, float32 values when mixed;
+    uncalibrated)."""
     if not direct:
         return None
     back_end = host_direct_name(direct)
@@ -1814,7 +1828,7 @@ def direct_factor_item(direct, superlu_bytes, superlu_label, detail):
     from ..solvers.host_direct import factor_label, host_direct_precision, superlu_bytes_scale
     dtype = 'float32' if host_direct_precision(back_end) == 'mixed' else 'float64'
     return (f'host {factor_label(back_end)} factor ({dtype}, {detail}, SuperLU heuristic scaled, uncalibrated)',
-            int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=True, complex_values=False)))
+            int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=not unsymmetric, complex_values=False)))
 
 
 def active_dofs(n_dofs, active_fraction) -> int:
@@ -1834,7 +1848,7 @@ def painted_fraction(mesh, material_names) -> float:
 def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element_fields, nodal_fields, dimensions,
                         direct_factor=None, multigrid=False, cudss=None, refactorizes=False,
                         active_fraction=1.0, host_direct=None, kept_terms=True, *, precision,
-                        mixed, symmetric_known=True) -> MemoryEstimate:
+                        mixed, symmetric_known=True, unsymmetric=False) -> MemoryEstimate:
     """FEMDiffusionSystem[3D] and physics: float32 element state, host nodal arrays, the operator and linear solver on
     the active dofs (pcg keeps its run-backend copy, SuperLU / cuDSS / MUMPS / PARDISO take it as a temporary);
     refactorizes: per change; host_direct: the MUMPS / PARDISO back end of direct_factor (its own arrays beside the
@@ -1842,8 +1856,8 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
     re-assemblies (FEMDiffusionSystem[3D]; False for a caller's own system class); precision / mixed: the pcg's dtype
     name and whether it runs 'mixed' (as diffusion_system_estimate; its workspace from solvers.pcg.workspace_bytes);
     symmetric_known: the cuDSS factor skips its symmetry check (FEMDiffusionSystemCommon vouches; a caller's own
-    system class whose DiffusionDirectSolver is not vouched passes False). The factor, its solver copies and the
-    multigrid hierarchy are tagged as the 'linear' job's (solver_item)."""
+    system class whose DiffusionDirectSolver is not vouched passes False); unsymmetric: general LU factors. The
+    factor, its solver copies and the multigrid hierarchy are tagged as the 'linear' job's (solver_item)."""
     n_active = active_dofs(n_dofs, active_fraction)
     entries = int(round(float(entries_per_dof) * n_active))
     csr_bytes = FLOAT64_CSR_ENTRY_BYTES * entries + INT32_BYTES * (n_active + 1)
@@ -1861,7 +1875,8 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
         items.append(('FEM solution vector (run backend)', FLOAT64_BYTES * n_active))
         own = MemoryEstimate.from_items(items, host_items=host_items)
         return combine((own, cudss_diffusion_estimate(n_active, entries, dimensions, cudss, input_copy=True,
-                                                      refactorizes=refactorizes, symmetric_known=symmetric_known)))
+                                                      refactorizes=refactorizes, symmetric_known=symmetric_known,
+                                                      unsymmetric=unsymmetric)))
     build_extra, transient_items = 0, []
     if direct_factor is not None:   # DiffusionDirectSolver: the run-backend copy goes to the host and is dropped
         items.append(('FEM solution vector (run backend)', FLOAT64_BYTES * n_active))
@@ -1870,7 +1885,7 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
             from ..solvers.host_direct import host_direct_precision, solver_host_bytes
             host_items.append((solver_item('linear', 'host direct solver copies (equilibrated operator, row scale; '
                                                      'mixed: GMRES vectors)'),
-                               solver_host_bytes(n_active, entries, complex_values=False, symmetric=True,
+                               solver_host_bytes(n_active, entries, complex_values=False, symmetric=not unsymmetric,
                                                  mixed=host_direct_precision(host_direct) == 'mixed')))
         build_extra = refactor_extra = csr_bytes
     else:   # pcg keeps the run-backend operator; a re-assembly releases the old binding before the new copy (_factorize)
@@ -1922,28 +1937,31 @@ def cudss_back_end(solvers):
 
 
 def cudss_diffusion_estimate(n_unknowns, entries, dimensions, back_end='cudss', input_copy=True,
-                             refactorizes=False, symmetric_known=False, role='linear') -> MemoryEstimate:
+                             refactorizes=False, symmetric_known=False, role='linear',
+                             unsymmetric=False) -> MemoryEstimate:
     """DiffusionDirectSolver on cuDSS (real Cholesky of a device CSR, factorize_device_csr): pool copies, index maps and
     vectors (kept), the plan's peak (build extra; input_copy: the device CSR is a caller temporary), solve /
     refactorisation peaks (transient), the factor outside the pool (dimensions 2 / 3). symmetric_known: the owner
     vouches for symmetry (DiffusionDirectSolver.symmetric_known: a DiffusionSystem, FEMDiffusionSystem[3D], the 2D
-    ElasticSystem), so no transpose map is kept and no int64 key peak taken; False (MagneticFEMSystem): checked. Every
-    item the solver job `role`'s (solver_item)."""
+    ElasticSystem), so no transpose map is kept and no int64 key peak taken; False (MagneticFEMSystem): checked;
+    unsymmetric: a general LU (full values, no lower take, no check). Every item the solver job `role`'s
+    (solver_item)."""
     from ..solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
                                             index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_peak_bytes)
     n_unknowns, entries = int(n_unknowns), int(entries)
     mixed = back_end == 'cudss_mixed'
-    check = not symmetric_known
-    lower = (entries + n_unknowns) // 2
-    maps = index_map_bytes(n_unknowns, entries, symmetry_check=check)
+    check = not (symmetric_known or unsymmetric)
+    lower = entries if unsymmetric else (entries + n_unknowns) // 2   # the stored values
+    maps = index_map_bytes(n_unknowns, entries, symmetry_check=check, symmetric=not unsymmetric)
     # the device plan's CSR copies (double, + the float32 values when mixed: one index set) share the maps' lower
     # indices / indptr
-    values = operator_copy_bytes(n_unknowns, entries, FLOAT64_BYTES, symmetric=True, mixed=mixed) - (
+    values = operator_copy_bytes(n_unknowns, entries, FLOAT64_BYTES, symmetric=not unsymmetric,
+                                 mixed=mixed) - (
         INT32_BYTES * (lower + n_unknowns + 1))
     rhs_buffer = (FLOAT32_BYTES if mixed else FLOAT64_BYTES) * n_unknowns   # the factor dtype
     items = (('cuDSS index maps (rows, columns, lower take, diagonal slots' + (', transpose map)' if check else ')'),
               maps),
-             ('cuDSS lower-triangle values, diagonal, rhs buffer and row scale',
+             (f"cuDSS {'values' if unsymmetric else 'lower-triangle values'}, diagonal, rhs buffer and row scale",
               values + rhs_buffer + FLOAT64_BYTES * n_unknowns))
     # refresh_peak_bytes counts the uploaded values: a temporary input CSR adds its index arrays, a kept one (the
     # DiffusionSystem's A_solve) is no new allocation
@@ -1959,8 +1977,9 @@ def cudss_diffusion_estimate(n_unknowns, entries, dimensions, back_end='cudss', 
         transient_items.append((CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation (input CSR, refresh or probe peak)',
                                 refresh_peak_bytes(entries, FLOAT64_BYTES, symmetry_check=check, n_unknowns=n_unknowns,
                                                    mixed=mixed) + input_bytes))
-    permanent, extra = factor_device_bytes(n_unknowns, entries, FLOAT64_BYTES, dimensions, mixed)
-    factor = f"cuDSS Cholesky factor ({'mixed' if mixed else 'double'})"
+    permanent, extra = factor_device_bytes(n_unknowns, entries, FLOAT64_BYTES, dimensions, mixed,
+                                           symmetric=not unsymmetric)
+    factor = f"cuDSS {'LU' if unsymmetric else 'Cholesky'} factor ({'mixed' if mixed else 'double'})"
     return MemoryEstimate.from_items(solver_items(role, items), build_extra=plan_peak,
                                      transient_items=solver_items(role, transient_items),
                                      external_items=((solver_item(role, factor), permanent),),
@@ -2230,11 +2249,11 @@ def _held_items(pairs, key) -> tuple:
 
 
 def diffusion_solver_steps(linear, backend, *, unknowns, solution, prepare=(), solve=(), refactorizes=False,
-                           transient=False, keys=('prepare', 'solve')) -> tuple:
+                           transient=False, keys=('prepare', 'solve'), unsymmetric=False) -> tuple:
     """(prepare, solve) MethodSteps of the 'linear' job of a diffusion physics (linear: its schema ResolvedSolver; pcg,
     sparse_direct (DiffusionDirectSolver: a real Cholesky on cuDSS / PARDISO double, MUMPS LDL^T, SuperLU LU) or
     banded) on `unknowns`; prepare / solve: HeldObjects of diffusion_item_groups; refactorizes: set up for every new
-    matrix, else once; transient: CG stops relative to the step's change."""
+    matrix, else once; transient: CG stops relative to the step's change; unsymmetric: an LU on every back end."""
     from dataclasses import replace
     from ..solvers.solve_steps import banded_solve_steps, direct_solve_steps, pcg_solve_steps
     from ..solvers.sparse_direct import expected_back_end
@@ -2250,9 +2269,10 @@ def diffusion_solver_steps(linear, backend, *, unknowns, solution, prepare=(), s
     if name != 'sparse_direct':
         raise ValueError(f"diffusion solve method: no steps for a '{name}' linear solver")
     back_end = expected_back_end(linear.values.get('back_end', 'auto'), backend, n_unknowns=unknowns)
-    factorise, solved = direct_solve_steps('linear', back_end, symmetric=True, solution=solution, factor=prepare,
-                                           solve=solve, factorised=how_often, keys=keys)
-    if back_end in ('cudss', 'pardiso'):   # positive_definite: a double Cholesky (mixed: LDL^T, as the runtimes)
+    factorise, solved = direct_solve_steps('linear', back_end, symmetric=not unsymmetric, solution=solution,
+                                           factor=prepare, solve=solve, factorised=how_often, keys=keys)
+    # positive_definite: a double Cholesky (mixed: LDL^T, as the runtimes)
+    if back_end in ('cudss', 'pardiso') and not unsymmetric:
         factorise = replace(factorise, title=factorise.title.replace('(LDL^T,', '(Cholesky,'),
                             terms=tuple('cholesky' if term == 'ldlt' else term for term in factorise.terms))
     return factorise, solved
@@ -2260,7 +2280,7 @@ def diffusion_solver_steps(linear, backend, *, unknowns, solution, prepare=(), s
 
 def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknowns_text, row_entries, transient=False,
                            refactorizes=False, repeat=None, probes=0, face_values=0, sources_work=(), solve_text='',
-                           fem_order=0, dimensions=2):
+                           fem_order=0, dimensions=2, unsymmetric=False):
     """SolveMethod of a DiffusionSystem / FEM diffusion physics' solve in a stationary or time_dependent study (None
     without a resolved 'linear' solver), mirroring its step(): the build assembles and prepares the solver (finalize),
     the study adds the sources, solves and writes the fields; estimate = the physics' MemoryEstimate (its items placed
@@ -2270,7 +2290,7 @@ def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknow
     diagram keywords), None without; probes / face_values: the recipe's probe and face-value items; sources_work:
     run-time labels of the physics' own work per solve (FEM host work); solve_text: replaces words.solution in the
     solve step (driven bases); fem_order: 0 = finite-volume cells (DiffusionSystem), 1 / 2 = Lagrange elements;
-    dimensions: 2 or 3 (the teaching equations' measure)."""
+    dimensions: 2 or 3 (the teaching equations' measure); unsymmetric: general LU factors."""
     from ..core.solve_method import MethodStep, SolveMethod
     from ..core.time_estimate import (DIFFUSION_ASSEMBLY_ITEM, DIFFUSION_FACE_VALUES_ITEM, DIFFUSION_PROBES_ITEM,
                                       DIFFUSION_RHS_ITEM, DIFFUSION_UPDATE_ITEM)
@@ -2297,7 +2317,7 @@ def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknow
     prepare, solve = diffusion_solver_steps(
         linear, backend, unknowns=unknowns, solution=solve_text or words.solution,
         prepare=_held_items(groups['prepare'], 'prepare'), solve=_held_items(groups['solve'], 'solve'),
-        refactorizes=refactorizes, transient=transient)
+        refactorizes=refactorizes, transient=transient, unsymmetric=unsymmetric)
     sources = MethodStep('sources', words.sources_title, words.sources,
                          work=(DIFFUSION_RHS_ITEM,) + tuple(sources_work), **teaching['sources'])
     fields = MethodStep(

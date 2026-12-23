@@ -28,6 +28,7 @@ from .electrode_reactions import ElectrodeReactionMixin
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS
 from .electrolyte_fem import ElectrolyteMixin
+from .hall import FLUX_DENSITY_SLOT, GalvanomagneticMaterials, check_boundaries
 from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM2D
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
 from .pyroelectric import (PYROELECTRIC_ARRAYS, TEMPERATURE_RISE_SLOT, checked_polarisation, checked_rise,
@@ -67,8 +68,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         self.kind = kind
         self.spec = KINDS[kind]
         self.material_schema = dict(self.spec.schema)
-        self.slot_names = ((self.spec.slot, SEEBECK_SLOT, RESISTIVITY_CHANGE_SLOT) if kind == 'currents'
-                           else (self.spec.slot, TEMPERATURE_RISE_SLOT))
+        self.slot_names = ((self.spec.slot, SEEBECK_SLOT, RESISTIVITY_CHANGE_SLOT, FLUX_DENSITY_SLOT)
+                           if kind == 'currents' else (self.spec.slot, TEMPERATURE_RISE_SLOT))
         # Seebeck (currents): the element-mean grad T of the SEEBECK_SLOT (float32 (d, n_elements) run backend, None
         # until a heat_currents_seebeck transfer) and the host float64 (n_elements, d) sigma S grad T of the last solve
         # (None: no Seebeck current), subtracted from sigma E in J and q_joule
@@ -78,6 +79,9 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         # RESISTIVITY_CHANGE_SLOT, float32 (6, n_elements) run backend, None until the first transfer; folded into the
         # operator tensor at each assembly (_coupled_tensor)
         self._resistivity_change = None
+        # Hall effect / anisotropic magnetoresistance (currents, hall.GalvanomagneticMaterials: features hall_effect and
+        # anisotropic_magnetoresistance, FLUX_DENSITY_SLOT), None without; folded in there too
+        self._galvanomagnetic = None
         # pyroelectricity (electrostatics, pyroelectric.py): host float64 dT per element of the TEMPERATURE_RISE_SLOT
         # and of the temperature_change features (None: none), and P = p dT (n_elements, d) of the last solve (None: 0),
         # added to eps E in D
@@ -286,6 +290,10 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         if name == RESISTIVITY_CHANGE_SLOT and RESISTIVITY_CHANGE_SLOT in self.slot_names:
             self._inject_resistivity_change(array)
             return
+        if name == FLUX_DENSITY_SLOT and FLUX_DENSITY_SLOT in self.slot_names:
+            self.galvanomagnetic().inject_flux_density(array)
+            self.system.operator_dirty = True
+            return
         if name == TEMPERATURE_RISE_SLOT and TEMPERATURE_RISE_SLOT in self.slot_names:
             self._temperature_rise = checked_rise(array, self.domain.mesh.n_elements,
                                                   f"{self.spec.label} '{self.name}'")
@@ -312,11 +320,44 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         self.system.operator_dirty = True
 
     def _coupled_tensor(self, tensor):
-        """The assembly tensor with the piezoresistive change folded in (piezoresistive.piezoresistive_tensor; the
-        base tensor itself without a transferred change)."""
-        if self._resistivity_change is None:
-            return tensor
-        return piezoresistive_tensor(tensor, to_host(self._resistivity_change), f"{self.spec.label} '{self.name}'")
+        """The assembly tensor with the piezoresistive change, the Hall effect and the anisotropic magnetoresistance
+        folded in (piezoresistive.piezoresistive_tensor, hall.GalvanomagneticMaterials.tensor; the base tensor itself
+        without any); an unsymmetric one switches the system to general factors."""
+        change = None if self._resistivity_change is None else to_host(self._resistivity_change)
+        label = f"{self.spec.label} '{self.name}'"
+        if self._galvanomagnetic is None:
+            return tensor if change is None else piezoresistive_tensor(tensor, change, label)
+        elements = self._galvanomagnetic.elements
+        if self.motional is not None:   # its load, J_z and loss take one isotropic conductivity
+            raise NotImplementedError(f'{label}: a motional EMF (MHD) beside the Hall effect or an anisotropic '
+                                      'magnetoresistance is not supported')
+        if self.infinite is not None and (self.infinite.layer | self.infinite.outside)[elements].any():
+            raise NotImplementedError(f'{label}: the Hall effect / anisotropic magnetoresistance inside the '
+                                      'infinite-element layer is not mapped (keep it in the modelled region)')
+        tensor, unsymmetric = self._galvanomagnetic.tensor(tensor, change)
+        check_boundaries(tensor, elements, self.mirror_faces,
+                         [(condition.name, condition.symmetry) for condition, _, _ in self._periodic
+                          if condition.symmetry.kind == 'rotation'], label)
+        self.system.set_unsymmetric(unsymmetric)
+        return tensor
+
+    # --- Hall effect, anisotropic magnetoresistance (hall.py) -------------------
+    def galvanomagnetic(self) -> GalvanomagneticMaterials:
+        """The regions of the Hall effect and the anisotropic magnetoresistance, made at the first call; a caller that
+        changes them sets operator_dirty (galvanomagnetic_changed). Electric currents only."""
+        if self.kind != 'currents':
+            raise ValueError(f"{self.spec.label} '{self.name}': the Hall effect and magnetoresistance need electric "
+                             'currents')
+        if self._galvanomagnetic is None:
+            axisymmetric = bool(self.axisymmetric)
+            self._galvanomagnetic = GalvanomagneticMaterials(
+                self.domain.mesh.n_elements, len(self._axes) == 2 and not axisymmetric, axisymmetric,
+                lambda: f"{self.spec.label} '{self.name}'")
+        return self._galvanomagnetic
+
+    def galvanomagnetic_changed(self) -> None:
+        """Re-assemble (and re-factorise) at the next step: a region of galvanomagnetic() was added or re-set."""
+        self.system.operator_dirty = True
 
     # --- Seebeck current (heat_currents_seebeck) ------------------------------
     def _inject_temperature_gradient(self, array) -> None:

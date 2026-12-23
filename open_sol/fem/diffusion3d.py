@@ -568,16 +568,19 @@ class FEMDiffusionPhysicsBase3D(FEMDiffusionPhysicsCommon):
 
 def fem_diffusion_estimate_3d(mesh, order, element_fields, nodal_fields=1, direct=False, multigrid=False, cudss=None,
                               refactorizes=False, active_fraction=1.0, *, precision,
-                              mixed) -> MemoryEstimate:
+                              mixed, unsymmetric=False) -> MemoryEstimate:
     """FEMDiffusionSystem3D + its physics on a TetrahedronMeshEstimate (fem.diffusion.fem_system_estimate,
     uncalibrated; SuperLU fill FEM_FILL_FACTOR_3D on the 3D heuristic, MUMPS / PARDISO scaled from it:
-    fem.diffusion.direct_factor_item); cudss = the 'linear' cuDSS back end or None."""
+    fem.diffusion.direct_factor_item); cudss = the 'linear' cuDSS back end or None;
+    unsymmetric: a general LU."""
     n_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     n_active = active_dofs(n_dofs, active_fraction)
     direct_factor = direct_factor_item(direct, FEM_FILL_FACTOR_3D[order] * host_real_lu_bytes(n_active, dimensions=3),
-                                       'host SuperLU factor L + U (float64, FEM 3D, uncalibrated)', 'FEM 3D')
+                                       'host SuperLU factor L + U (float64, FEM 3D, uncalibrated)', 'FEM 3D',
+                                       unsymmetric)
     return fem_system_estimate(n_dofs, lagrange_entries_per_dof(mesh, order), 10 if order == 2 else 4,
                                int(mesh.n_elements),
                                element_fields, nodal_fields, 3, direct_factor=direct_factor, multigrid=multigrid,
                                cudss=cudss, refactorizes=refactorizes, active_fraction=active_fraction,
-                               host_direct=host_direct_name(direct), precision=precision, mixed=mixed)
+                               host_direct=host_direct_name(direct), precision=precision, mixed=mixed,
+                               unsymmetric=unsymmetric)

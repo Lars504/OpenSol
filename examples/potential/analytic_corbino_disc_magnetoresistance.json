@@ -1,0 +1,70 @@
+{
+  "title": "Corbino disc: R = R0 (1 + (mu B)^2), with an applied and with a coupled magnetic field (analytic)",
+  "version": 1,
+  "description": "A semiconductor ring between an inner and an outer contact in an axial magnetic field: the Hall current circles the axis, nothing builds up a Hall voltage, and the resistance rises with the square of the field.\n\n### Model\n- Axisymmetric (r, z): ring `r_in` .. `r_out` of height `t_disc`, quadratic triangles. The bore holds the inner contact (`terminal`), the outer contact is `x_hi`; the flat faces are insulated.\n- `disc`: `hall_effect` of electrons (mobility `mu`) with the axial flux density given as a value: along the axis is `B_y` in an axisymmetric model.\n- `disc_coupled`: the same without a value; `magnet` (magnetostatics with a uniform external field `B0`) gives it through `magnetic_currents_hall`.\n- `oblique`: holes in a field with radial, axial and azimuthal parts (b = mu B = (`b_r`, `b_z`, `b_phi`)), top and bottom joined by a `periodic_condition` so that the axial current flows on: a check of all three components.\n- Material values are illustrative. Sweep over `B0`.\n\n### Analytic\nG0 = 2 pi sigma0 t_disc / ln(r_out / r_in).\n- `disc`, `disc_coupled`: R = (1 + (mu B0)^2) / G0 at any field\n- `oblique`: J_r = sigma0 E_r (1 + b_r^2) / (1 + b^2) and J_z = sigma0 E_r (b_phi + b_r b_z) / (1 + b^2)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `R_ratio` | R G0 of `disc` | 1e-5 (mesh, ln r) |\n| `R_ratio_coupled` | R G0 of `disc_coupled` | 1e-5 |\n| `I_oblique` | current of `oblique` over V0 G0 | 1e-5 |\n| `Jz_over_Jr` | axial over radial current of `oblique` | 1e-5 |\n\n### Sweep tab\nBoth resistance ratios over `B0` with the dashed parabola.",
+  "parameters": [
+    {"name": "r_in", "expression": "1*mm", "description": "radius of the inner contact [m]"},
+    {"name": "r_out", "expression": "4*mm", "description": "radius of the outer contact [m]"},
+    {"name": "t_disc", "expression": "0.5*mm", "description": "height of the disc [m]"},
+    {"name": "sigma0", "expression": 100.0, "description": "conductivity without field [S/m]"},
+    {"name": "mu", "expression": 1.0, "description": "Hall mobility [m^2/(V s)]"},
+    {"name": "B0", "expression": 1.0, "description": "axial flux density [T]; swept"},
+    {"name": "V0", "expression": 1.0, "description": "drive voltage [V]"},
+    {"name": "b_r", "expression": 0.6, "description": "mu B along r of oblique"},
+    {"name": "b_z", "expression": 0.3, "description": "mu B along z of oblique"},
+    {"name": "b_phi", "expression": 0.8, "description": "mu B around the axis of oblique"},
+    {"name": "h_mesh", "expression": "0.125*mm", "description": "triangle size [m]"},
+    {"name": "G0", "expression": "2*pi*sigma0*t_disc/log(r_out/r_in)", "description": "conductance without field [S]"},
+    {"name": "b_sq", "expression": "b_r**2 + b_z**2 + b_phi**2", "description": "(mu B)^2 of oblique"}
+  ],
+  "domain": {"size_x": "r_out", "size_y": "t_disc"},
+  "geometry": [
+    {"name": "bore", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "r_in", "y1": "t_disc"}},
+    {"name": "ring", "kind": "rectangle", "params": {"x0": "r_in", "y0": 0.0, "x1": "r_out", "y1": "t_disc"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "contact_metal", "library": null, "properties": {"sigma_dc": "sigma0"}, "dispersion": null, "selection": ["bore"]},
+    {"name": "semiconductor", "library": null, "properties": {"sigma_dc": "sigma0"}, "dispersion": null, "selection": ["ring"]}
+  ],
+  "physics": [
+    {"name": "magnet", "type": "magnetostatics", "settings": {"geometry": "axisymmetric", "discretization": "quadratic"}, "every": 1,
+     "features": [
+       {"name": "applied", "type": "external_field", "selection": ["all"], "params": {"B_x": 0.0, "B_y": "B0"}, "enabled": true}
+     ]},
+    {"name": "disc", "type": "electric_currents", "settings": {"geometry": "axisymmetric", "discretization": "quadratic"}, "every": 1,
+     "features": [
+       {"name": "inner", "type": "terminal", "selection": ["bore"], "params": {"voltage": "V0"}, "enabled": true},
+       {"name": "rim", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "hall", "type": "hall_effect", "selection": ["ring"], "params": {"law": "mobility", "carriers": "electrons", "hall_mobility": "mu", "B_y": "B0"}, "enabled": true}
+     ]},
+    {"name": "disc_coupled", "type": "electric_currents", "settings": {"geometry": "axisymmetric", "discretization": "quadratic"}, "every": 1,
+     "features": [
+       {"name": "inner", "type": "terminal", "selection": ["bore"], "params": {"voltage": "V0"}, "enabled": true},
+       {"name": "rim", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "hall", "type": "hall_effect", "selection": ["ring"], "params": {"law": "mobility", "carriers": "electrons", "hall_mobility": "mu"}, "enabled": true}
+     ]},
+    {"name": "oblique", "type": "electric_currents", "settings": {"geometry": "axisymmetric", "discretization": "quadratic"}, "every": 1,
+     "features": [
+       {"name": "inner", "type": "terminal", "selection": ["bore"], "params": {"voltage": "V0"}, "enabled": true},
+       {"name": "rim", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "cut", "type": "periodic_condition", "selection": ["y_hi"], "params": {"source_face": "y_lo", "periodicity": "periodic", "transform": "translation", "cells": 1}, "enabled": true},
+       {"name": "hall", "type": "hall_effect", "selection": ["ring"], "params": {"law": "mobility", "carriers": "holes", "hall_mobility": "mu", "B_x": "b_r/mu", "B_y": "b_z/mu", "B_z": "b_phi/mu"}, "enabled": true}
+     ]}
+  ],
+  "couplings": [
+    {"name": "field", "type": "magnetic_currents_hall", "source": "magnet", "target": "disc_coupled", "every": null, "params": {}, "enabled": true}
+  ],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["disc.V", "disc.J_x"], "sweep": {"parameter": "B0", "values": [0.0, 0.5, 1.0, 2.0]}},
+  "derived_values": [
+    {"name": "R_ratio", "expression": "V0*G0/disc_current_inner", "selection": [], "operation": "expression", "reference": "1 + (mu*B0)**2", "tolerance": 1e-05},
+    {"name": "R_ratio_coupled", "expression": "V0*G0/disc_coupled_current_inner", "selection": [], "operation": "expression", "reference": "1 + (mu*B0)**2", "tolerance": 1e-05},
+    {"name": "I_oblique", "expression": "oblique_current_inner/(V0*G0)", "selection": [], "operation": "expression", "reference": "(1 + b_r**2)/(1 + b_sq)", "tolerance": 1e-05},
+    {"name": "Jz_over_Jr", "expression": "oblique_J_y/oblique_J_x", "selection": ["ring"], "operation": "mean", "reference": "(b_phi + b_r*b_z)/(1 + b_r**2)", "tolerance": 1e-05}
+  ],
+  "analytic_curves": [
+    {"name": "R_vs_B", "target": "sweep", "expression": "1 + (mu*B0)**2", "tolerance": 1e-05, "series": "R_ratio"},
+    {"name": "R_coupled_vs_B", "target": "sweep", "expression": "1 + (mu*B0)**2", "tolerance": 1e-05, "series": "R_ratio_coupled"}
+  ]
+}

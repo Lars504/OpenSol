@@ -1,0 +1,50 @@
+{
+  "title": "Hall voltage of a rectangular plate: long-bar limit and the shorting by the current contacts (analytic)",
+  "version": 1,
+  "description": "A thin rectangular Hall plate in a weak field: its Hall voltage against I B R_H / t times the geometry factor of the current contacts, from a short plate to a long bar.\n\n### Model\n- One plate `L` x `w` of thickness `t_plate` in plan view (planar 2D: per metre of depth, so a terminal current in A/m times `t_plate` is the current of the plate), quadratic triangles.\n- `plate`: `drive` on `x_lo` and `ground` on `x_hi` over the full width; the edges `y_lo` / `y_hi` are insulated; `hall` is a `hall_effect` with the signed coefficient `R_H` (> 0: holes) and the flux density `B0` out of the plane.\n- `lower` / `upper`: potential probes in the middle of the two free edges.\n- Material values are illustrative. Sweep over the length to width ratio `L_w`.\n\n### Analytic\nJ along +x and B along +z push holes to the lower edge: V_H = V(lower) - V(upper) = G I B0 R_H / t_plate. The contacts short the Hall field near them; for a weak field ((mu B)^2 = 1e-4 here)\nG = 1 - (8 / pi^2) sum_{n odd} 1 / (n^2 cosh(n pi L / (2 w))),\nwith I = V0 sigma0 t_plate w / L; G is 1 for a long bar and 0.742 L / w for a short plate. The field does not change the power balance: the heat is V0 I.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_H` | Hall voltage [V] | 2e-4 |\n| `G` | V_H t_plate / (I B0 R_H) | 2e-4 ((mu B)^2 and the mesh) |\n| `heat_over_VI` | dissipated power over V0 I | 1e-6 |\n\n### Sweep tab\n`G` over `L_w` with the dashed series.",
+  "parameters": [
+    {"name": "L_w", "expression": 4, "description": "length to width ratio of the plate; swept"},
+    {"name": "w", "expression": "100*um", "description": "width of the plate [m]"},
+    {"name": "L", "expression": "L_w*w", "description": "length of the plate between the current contacts [m]"},
+    {"name": "t_plate", "expression": "1*um", "description": "thickness of the plate [m]"},
+    {"name": "sigma0", "expression": 100.0, "description": "conductivity without field [S/m]"},
+    {"name": "R_H", "expression": 0.001, "description": "Hall coefficient [m^3/C]; > 0: holes"},
+    {"name": "B0", "expression": 0.1, "description": "flux density out of the plane [T]; mu B = R_H sigma0 B0 = 0.01"},
+    {"name": "V0", "expression": 1.0, "description": "drive voltage [V]"},
+    {"name": "h_mesh", "expression": "w/20", "description": "triangle size [m]"},
+    {"name": "G_ref", "expression": "1 - 8/pi**2*(1/cosh(pi*L_w/2) + 0.1111111111111111/cosh(3*pi*L_w/2) + 0.04/cosh(5*pi*L_w/2) + 0.02040816326530612/cosh(7*pi*L_w/2) + 0.012345679012345678/cosh(9*pi*L_w/2))", "description": "geometry factor of the contacts in a weak field"}
+  ],
+  "domain": {"size_x": "L", "size_y": "w"},
+  "geometry": [
+    {"name": "lower_point", "kind": "point", "params": {"x": "L/2", "y": 0.0}},
+    {"name": "upper_point", "kind": "point", "params": {"x": "L/2", "y": "w"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "semiconductor", "library": null, "properties": {"sigma_dc": "sigma0"}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "plate", "type": "electric_currents", "settings": {"discretization": "quadratic"}, "every": 1,
+     "features": [
+       {"name": "drive", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": "V0"}, "enabled": true},
+       {"name": "ground", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "hall", "type": "hall_effect", "selection": ["all"], "params": {"law": "hall_coefficient", "hall_coefficient": "R_H", "B_z": "B0"}, "enabled": true},
+       {"name": "lower", "type": "potential_probe", "selection": ["lower_point"], "params": {}, "enabled": true},
+       {"name": "upper", "type": "potential_probe", "selection": ["upper_point"], "params": {}, "enabled": true}
+     ]}
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["plate.V", "plate.J_y"], "sweep": {"parameter": "L_w", "values": [0.5, 1, 2, 4]}},
+  "derived_values": [
+    {"name": "V_lower", "expression": "values", "selection": [], "operation": "last", "source": "plate.lower"},
+    {"name": "V_upper", "expression": "values", "selection": [], "operation": "last", "source": "plate.upper"},
+    {"name": "heat", "expression": "plate_q_joule", "selection": [], "operation": "integral"},
+    {"name": "V_H", "expression": "V_lower - V_upper", "selection": [], "operation": "expression", "reference": "G_ref*(V0*sigma0*t_plate*w/L)*B0*R_H/t_plate", "tolerance": 0.0002},
+    {"name": "G", "expression": "(V_lower - V_upper)/(plate_current_drive*B0*R_H)", "selection": [], "operation": "expression", "reference": "G_ref", "tolerance": 0.0002},
+    {"name": "heat_over_VI", "expression": "heat/(V0*plate_current_drive)", "selection": [], "operation": "expression", "reference": "1", "tolerance": 1e-06}
+  ],
+  "analytic_curves": [
+    {"name": "G_vs_L_w", "target": "sweep", "expression": "G_ref", "tolerance": 0.0002, "series": "G"}
+  ]
+}
