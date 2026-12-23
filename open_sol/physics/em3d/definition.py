@@ -40,8 +40,8 @@ from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_cor
                                    nearest_window_edge, open_plane_features, plane_cells, plane_edge_message,
                                    resolved_spectrum_precision, spectra_memory, window_axes)
 from .definition_sparameters3d import SPARAMETER_FEATURE
-from .definition_tensor3d import (SHEAR_PARAMS, SHEAR_SCHEMA, TENSOR_ITEM_LABEL, fdtd_tensor_issues,
-                                  tensor_update_cells)
+from .definition_tensor3d import (COUPLED_SHEAR_ITEM_LABEL, SHEAR_PARAMS, SHEAR_SCHEMA, TENSOR_ITEM_LABEL,
+                                  fdtd_tensor_issues, takes_coupled_shear, tensor_update_cells)
 from .engine3d import _INDEX_CHUNK_CELLS, COMPONENT_AXES, STEP_GRAPHS   # the chunk the estimate books
 from .harmonic3d import ENERGY_CHUNK_CELLS
 from .monitors3d import DFT_PLANE_QUANTITY, SPECTRUM_BLOCK_SAMPLES, dft_plane_result, flux_result
@@ -827,6 +827,8 @@ def _memory_estimate(settings_values, mesh, context):
     tensor_cells = tensor_update_cells(context, shape, periodic)
     if tensor_cells:   # tensor_update3d: the box of the turned crystals
         items.append((TENSOR_ITEM_LABEL, (2 + n_sets * TENSOR_BYTES_PER_CELL) * tensor_cells))
+    if takes_coupled_shear(context):   # the coupling's buffers, read by every material rebuild
+        items.append((COUPLED_SHEAR_ITEM_LABEL, 3 * FLOAT32_BYTES * n_cells))
     loss_cells = _loss_box_cells(context, n_cells) if q_accum else 0
     if q_accum:
         items.append(('absorption accumulator (q_accum, float32 on the loss box)', FLOAT32_BYTES * loss_cells))
@@ -991,6 +993,7 @@ def _selftest_cases():
     from .selftests_sheets3d import SHEETS_3D_CASES
     from .selftests_sources3d import SOURCE_CASES
     from .selftests_tensor3d import FDTD_TENSOR_3D_CASES
+    from .selftests_tensor_ports3d import TENSOR_PORTS_3D_CASES
     fdtd_cases = (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES,
                   *BLOCH_3D_CASES, *PORT_SWEEP_3D_CASES)
     return (*(case for case in fdtd_cases if case.name not in PARITY_ONLY_CASES), *EM3D_BACKEND_SELFTEST_CASES,
@@ -999,7 +1002,8 @@ def _selftest_cases():
             *LAYERED_FAR_FIELD_3D_CASES,
             *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *FEM_ENVELOPE_3D_CASES, *FEM_NONLINEAR_3D_CASES,
             *FEM_MIXING_3D_CASES, *FEM_ABSORPTION_3D_CASES, *FEM_FLOQUET_3D_CASES, *FEM_TENSOR_3D_CASES,
-            *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES, *FDTD_TENSOR_3D_CASES, *NONLINEAR_3D_CASES)
+            *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES, *FDTD_TENSOR_3D_CASES,
+            *TENSOR_PORTS_3D_CASES, *NONLINEAR_3D_CASES)
 
 
 def register(registry):

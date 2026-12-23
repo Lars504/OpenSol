@@ -15,6 +15,14 @@ beta z), lossy Im n_eff < 0."""
 # Recovery: h_z = (Dx^h mxx h_x + Dy^h myy h_y) / (j beta mzz) (discrete div B = 0; Dx^h, Dy^h commute), then
 #   E_x = exx^-1 (Dy^e h_z + j beta h_y) / (j k0), E_y = eyy^-1 (-j beta h_x - Dx^e h_z) / (j k0),
 #   E_z = ezz^-1 (Dx^e h_y - Dy^e h_x) / (j k0), H = h / eta0.
+# In-plane off-diagonal permittivity (CrossSectionMaterials.in_plane: a crystal turned about z; the em_fdtd_3d ports):
+# [E_x; E_y] = X [C_x; C_y] / (j k0) with C = curl h and X = diag(exx^-1, eyy^-1) + N, N sparse between the E_x and E_y
+# points. z stays a principal axis, so the problem stays quadratic in beta (modes +-beta are mirror twins) and becomes
+#   A += [[N_yy Dx^e - N_yx Dy^e], [N_xx Dy^e - N_xy Dx^e]] mzz^-1 [Dx^h mxx, Dy^h myy],
+#   B += [[N_yy, -N_yx], [-N_xy, N_xx]],      E_t += N C / (j k0) in the recovery (h_z from div B = 0 as before).
+# With V the areas of the E points V X is symmetric for a symmetric tensor, so modes of different beta^2 stay
+# orthogonal under the unconjugated product sum (E_a x H_b).z dA. An eps between z and x or y makes the problem linear
+# in beta with unlike modes at +beta and -beta: not covered, the callers refuse it.
 # Bend about the y axis (symmetry 2.19), s = 1 + (x - x_ref) / R = r / R at each Yee point's own x: 'exact' = the
 # straight guide of eps' = eps diag(s, s, 1/s), mu' = mu diag(s, s, 1/s) (transformation optics of (r, y, R phi));
 # fields are the mapped components (E'_x = E_r, E'_y = E_y, E'_z = s E_phi, H alike), so power and overlaps keep the
@@ -126,7 +134,9 @@ class CrossSectionMaterials:
     """Host cell values at one omega: complex128 (nx, ny) relative eps_xx, eps_yy, eps_zz (MaterialGrid eps_r) and mu
     (sigma and poles included, Im < 0 lossy), bool (nx, ny) pec; eps_point_deltas = None or (nx, ny) real arrays added
     to the E_x face means, E_y face means and E_z cell values before the bend map (subpixel smoothing, igor 1.5);
-    pec_cuts = None or core.cut_cells.dual_cell_cuts (link_x, link_y, area) float64 (nx, ny) (conformal PEC)."""
+    pec_cuts = None or core.cut_cells.dual_cell_cuts (link_x, link_y, area) float64 (nx, ny) (conformal PEC);
+    in_plane = None or (N, largest): scipy sparse (2 nx ny, 2 nx ny) N of the module header over the [E_x; E_y] points
+    and the largest principal permittivity of the turned crystals (neither a bend nor pec_cuts beside it)."""
     eps_xx: np.ndarray
     eps_yy: np.ndarray
     eps_zz: np.ndarray
@@ -134,11 +144,19 @@ class CrossSectionMaterials:
     pec: np.ndarray
     eps_point_deltas: tuple = None
     pec_cuts: tuple = None
+    in_plane: tuple = None
 
     def __post_init__(self):
         shape = np.shape(self.eps_zz)
         if len(shape) != 2 or 0 in shape:
             raise ValueError(f"CrossSectionMaterials arrays must be non-empty (nx, ny), got eps_zz shape {shape}")
+        if self.in_plane is not None:
+            if self.pec_cuts is not None:
+                raise ValueError('CrossSectionMaterials: in_plane (off-diagonal permittivity) and pec_cuts (conformal '
+                                 'conductors) cannot be combined')
+            if self.in_plane[0].shape != (2 * shape[0] * shape[1],) * 2 or not self.in_plane[1] > 0.0:
+                raise ValueError(f'CrossSectionMaterials in_plane needs a sparse {2 * shape[0] * shape[1]}-square '
+                                 'matrix and a positive largest permittivity')
         if self.eps_point_deltas is not None and (len(self.eps_point_deltas) != 3 or any(
                 np.shape(delta) != shape for delta in self.eps_point_deltas)):
             raise ValueError(f"CrossSectionMaterials eps_point_deltas must be three {shape} arrays (E_x faces, E_y "
@@ -239,6 +257,8 @@ class CrossSectionSystem:
     mu_z: np.ndarray    # at the H_z points
     k0: float
     wrap_factors: tuple = (1.0, 1.0)   # e^{+j k L} of the x / y Bloch wraps (lo-face partner of the first cell)
+    in_plane: object = None            # csr N of the module header, None for a diagonal permittivity
+    b_coupling: object = None          # csr part of B from N (added to b_diagonal)
 
 
 @dataclass(frozen=True, eq=False)
@@ -527,6 +547,8 @@ def assemble_cross_section(cell_widths, boundary_config, pml_dx, materials, omeg
     import scipy.sparse
     dx_cells, dy_cells = (np.asarray(widths, dtype=np.float64) for widths in cell_widths)
     nx, ny = dx_cells.size, dy_cells.size
+    if bend is not None and materials.in_plane is not None:
+        raise ValueError('assemble_cross_section: off-diagonal permittivity in a bend is not available')
     ops = yee_operators((dx_cells, dy_cells), boundary_config, pml_dx, omega)   # Bloch: phased wrap entries
     image_x = scipy.sparse.kron(layout.x.image, scipy.sparse.identity(ny), format='csr')
     image_y = scipy.sparse.kron(scipy.sparse.identity(nx), layout.y.image, format='csr')
@@ -572,6 +594,16 @@ def assemble_cross_section(cell_widths, boundary_config, pml_dx, materials, omeg
     a_yx = -(curl_x @ dy_e) + _column_scaled(divergence_y @ dx_h, mu_x)
     a_yy = k0 ** 2 * mu_y_matrix + curl_x @ dx_e + _column_scaled(divergence_y @ dy_h, mu_y)
     a_matrix = scipy.sparse.bmat([[a_xx, a_xy], [a_yx, a_yy]], format='csr')
+    in_plane = b_coupling = None
+    if materials.in_plane is not None:   # the N terms of A and B
+        in_plane = materials.in_plane[0].tocsr()
+        quarter = scipy.sparse.bmat([[None, -scipy.sparse.identity(nx * ny)], [scipy.sparse.identity(nx * ny), None]],
+                                    format='csr')   # Q [E_x; E_y] = [-E_y; E_x]: B = Q^T X Q
+        turned = (quarter.T @ in_plane).tocsr()     # [N_y.; -N_x.]
+        gradient = scipy.sparse.vstack((-dy_e, dx_e), format='csr')
+        divergence = scipy.sparse.hstack((_column_scaled(dx_h, mu_x), _column_scaled(dy_h, mu_y)), format='csr')
+        a_matrix = (a_matrix + _column_scaled(turned @ gradient, inv_mu_z) @ divergence).tocsr()
+        b_coupling = (turned @ quarter).tocsr()
     # a_xy / a_yx vanish exactly where eps_yy = eps_zz and mu is uniform (x / y differences commute on a tensor grid),
     # but with dx != dy the two products round apart: ~1e-16 residue couples h_x, h_y everywhere and inflates the
     # SuperLU fill (graded rib: 1.6x fill per unknown); a real interface coupling is ~delta eps / eps relative
@@ -581,7 +613,8 @@ def assemble_cross_section(cell_widths, boundary_config, pml_dx, materials, omeg
     a_matrix.eliminate_zeros()
     return CrossSectionSystem(a_matrix=a_matrix, b_diagonal=np.concatenate((inv_eyy, inv_exx)), dx_e=dx_e, dy_e=dy_e,
                    dx_h=dx_h, dy_h=dy_h, inv_exx=inv_exx, inv_eyy=inv_eyy, inv_ezz=inv_ezz, mu_x=mu_x, mu_y=mu_y,
-                   mu_z=mu_z, k0=k0, wrap_factors=bloch_wrap_factors((dx_cells, dy_cells), boundary_config))
+                   mu_z=mu_z, k0=k0, wrap_factors=bloch_wrap_factors((dx_cells, dy_cells), boundary_config),
+                   in_plane=in_plane, b_coupling=b_coupling)
 
 
 def bloch_wrap_factors(cell_widths, boundary_config):
@@ -592,13 +625,18 @@ def bloch_wrap_factors(cell_widths, boundary_config):
 
 
 def _default_index(materials):
-    """max Re sqrt(eps mu) over the non-PEC cells and the three permittivity components (the straight structure)."""
+    """max Re sqrt(eps mu) over the non-PEC cells and the three permittivity components (the straight structure); the
+    largest principal permittivity of turned crystals counts with the largest mu (the smallest eigenvalue of X is at
+    least 1 / that value, so the default shift stays above the spectrum)."""
     usable = ~np.asarray(materials.pec)
     if not np.any(usable):
         raise ValueError("solve_cross_section_modes: every cell is PEC")
     mu = np.asarray(materials.mu, dtype=np.complex128)[usable]
-    return max(float(np.max(np.real(np.sqrt(np.asarray(eps, dtype=np.complex128)[usable] * mu))))
-               for eps in (materials.eps_xx, materials.eps_yy, materials.eps_zz))
+    index = max(float(np.max(np.real(np.sqrt(np.asarray(eps, dtype=np.complex128)[usable] * mu))))
+                for eps in (materials.eps_xx, materials.eps_yy, materials.eps_zz))
+    if materials.in_plane is not None:
+        index = max(index, float(np.max(np.real(np.sqrt(materials.in_plane[1] * mu)))))
+    return index
 
 
 def _real_aligned(vector):
@@ -673,6 +711,10 @@ def _build_mode(system, layout, hx, hy, beta, omega):
         'ey': system.inv_eyy * (-j_beta * hx_flat - system.dx_e @ hz) / j_k0,
         'ez': system.inv_ezz * (system.dx_e @ hy_flat - system.dy_e @ hx_flat) / j_k0,
         'hx': hx_flat / ETA0, 'hy': hy_flat / ETA0, 'hz': hz / ETA0}
+    if system.in_plane is not None:
+        curl = np.concatenate((system.dy_e @ hz + j_beta * hy_flat, -j_beta * hx_flat - system.dx_e @ hz))
+        for name, part in zip(('ex', 'ey'), np.split(system.in_plane @ curl / j_k0, 2)):
+            fields[name] = fields[name] + part
     # (x centred, y centred) of each component, for the ghost / beyond-wall images
     centring = {'ex': (False, True), 'ey': (True, False), 'ez': (True, True), 'hx': (True, False),
                 'hy': (False, True), 'hz': (False, False)}
@@ -761,6 +803,8 @@ def prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials,
         raise ValueError(f"solve_cross_section_modes: only {n_unknowns} unknowns remain inside the walls")
     a_active = system.a_matrix[active_index][:, active_index]
     b_active = scipy.sparse.diags(system.b_diagonal[active_index], 0, format='csr')
+    if system.b_coupling is not None:
+        b_active = (b_active + system.b_coupling[active_index][:, active_index]).tocsr()
     guess = _default_index(materials) if n_eff_guess is None else complex(n_eff_guess)
     if not (np.isfinite(guess) and guess != 0):
         raise ValueError(f"n_eff_guess must be finite and non-zero, got {n_eff_guess!r}")
@@ -851,13 +895,16 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
     stretched = bool(layout.stretched_hx.any() or layout.stretched_hy.any())
     pml_clusters = drop_pml_modes and stretched
     b_values = b_active.diagonal()   # B x as one elementwise product (same values as the diagonal CSR product)
+    b_coupled = None if system.b_coupling is None else b_active   # off-diagonal permittivity: B is no diagonal
     if real_operator:
         b_values = np.ascontiguousarray(b_values.real)   # B real when A - shift B is (shift real)
+        b_coupled = None if b_coupled is None else b_coupled.real
     device_matvec = device_factor_matvec(factorization, b_active)
     floor = max(float(tolerance_floor), PML_ARPACK_TOLERANCE_FLOOR if stretched and (pml_clusters or targeted) else 0.0)
 
     def matvec(vector):
-        return factorization.solve_host(b_values * np.ravel(vector))
+        vector = np.ravel(vector)
+        return factorization.solve_host(b_values * vector if b_coupled is None else b_coupled @ vector)
 
     def candidates_of(n_wanted, resume=None, wider_basis=0):
         """(candidates (beta^2, beta, hx, hy), PML modes dropped, applications, converged, eigenvalues found,
@@ -958,6 +1005,8 @@ def line_block_layout(problem):
     two periodic axes (a wrap along the line axis is not block-tridiagonal)."""
     from ...solvers.line_block import LineBlockLayout
     nx, ny = problem.shape
+    if problem.system.b_coupling is not None:
+        raise ValueError('the line_block shifted solver has no off-diagonal permittivity; use the sparse_direct solver')
     column, row = np.divmod(problem.active_index % (nx * ny), ny)   # i (x), j (y) of every active unknown
     axis = line_block_axis(nx, ny, problem.layout.x.periodic, problem.layout.y.periodic)
     return LineBlockLayout(row if axis == 0 else column, block_axis=axis)

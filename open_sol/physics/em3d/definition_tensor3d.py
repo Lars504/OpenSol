@@ -4,7 +4,9 @@ em_fdtd_3d with a crystal turned against the axes."""
 import numpy as np
 
 from ...core.constants import FACES_3D
-from ...model.definition_helpers import evaluates_to, plain_number, selected_material_data
+from ...core.design_density import DESIGN_FEATURE_TYPES
+from ...model.definition_helpers import (evaluates_to, plain_number, resolved_stepper_precision,
+                                         selected_material_data)
 from ...model.schema import Issue, Param, refusal_issue
 from .fem_tensor3d import SHEAR_ARRAYS, mirror_refusal
 from .tensor_update3d import tensor_box_cells, tensor_values
@@ -18,7 +20,10 @@ _SHEAR_HELP = (
     'em_fdfd_3d on tetrahedra: full 3 x 3 tensor per element in the mass matrix and, stretched, in the PML shell; the '
     'matrix stays complex symmetric (S = S^T). solid_em_strain_optic_3d also adds the shear changes of a strained '
     'solid to these entries (kept apart: no material has to set them, mirror faces stay allowed, port and far_field '
-    'faces in a strained medium warn). Refused where a feature knows diagonal media only: wave_port, periodic_port and '
+    'faces in a strained medium warn of the part they leave out). wave_port faces take the entry between their two '
+    'in-plane axes (a crystal with one principal axis along the port normal and any angle in the port plane). Refused: '
+    'wave_port faces normal to '
+    '{first} or {second}, periodic_port and '
     'far_field faces lying in the material, design_region objects made of it, symmetric / antisymmetric faces normal '
     'to {first} or {second}, optomechanical_coupling. '
     'em_fdtd_3d: symmetric positive definite averaging between the Yee faces (second order; the faces touching the '
@@ -26,8 +31,10 @@ _SHEAR_HELP = (
     'every principal value is >= 1. Adds 26 B and about one more Yee step of work (a guess) per cell of the bounding '
     'box of these materials, nothing elsewhere. Refused: loss or poles in the material or in a cell touching it, '
     'half_storage, design regions, conformal_boundaries with a pec_domain, symmetric / antisymmetric faces normal to '
-    '{first} or {second}; plane_wave_source boxes, mode and beam sources, mode_monitor, sparameters ports and '
-    'far_field surfaces touching the material. Dipoles, flux planes / boxes, field maps, probes, cpml, periodic and '
+    '{first} or {second}; plane_wave_source boxes, beam sources and far_field surfaces touching the material; '
+    'mode_source, mode_monitor and sparameters ports normal to {first} or {second} in it (ports normal to the third '
+    'axis solve their modes with this entry, also in inhomogeneous guides). Dipoles, flux planes / boxes, field maps, '
+    'probes, cpml, periodic and '
     'Bloch faces and staircased conductors work inside it. '
     'Allocated only when a material sets it.')
 _SHEAR_TIP = (
@@ -42,9 +49,30 @@ SHEAR_PARAMS = tuple(
     for name in SHEAR_ARRAYS)
 SHEAR_SCHEMA = {name: (0.0, (name,)) for name in SHEAR_ARRAYS}   # optional_material_schema entries
 TENSOR_ITEM_LABEL = 'off-diagonal permittivity (row index uint16, D increments and corrections 6 x float32)'
-_FACE_FEATURES = {'plane_wave_source': 'plane wave', 'mode_source': 'mode source', 'mode_monitor': 'mode monitor',
-                  'sparameters': 'S-parameter ports', 'gaussian_beam_source': 'Gaussian beam',
-                  'focused_beam_source': 'focused beam', 'far_field': 'far field'}
+COUPLED_SHEAR_ITEM_LABEL = 'strain-optic shear changes (3 x float32)'
+_STRAIN_OPTIC_COUPLING = 'solid_em_strain_optic_3d'   # = coupling.definitions_strain_optic3d (not imported)
+_PHOTOELASTIC_ARRAYS = ('photoelastic_p11', 'photoelastic_p12', 'photoelastic_p44')
+_FACE_FEATURES = {'plane_wave_source': 'plane wave', 'gaussian_beam_source': 'Gaussian beam',
+                  'focused_beam_source': 'focused beam', 'far_field': 'far field'}   # waves of diagonal media
+_MODE_FEATURES = ('mode_source', 'mode_monitor')   # their mode solve takes the entry between the two in-plane axes
+
+
+def port_normal_issue(names, where, normals, path):
+    """Info Issue of ports whose modes cannot take some of the off-diagonal entries `names` (SHEAR_ARRAYS set by the
+    materials `where`): normals = (feature name, normal axis 'x' / 'y' / 'z') pairs; None when every entry lies in the
+    plane of every port."""
+    refused = {}
+    for feature_name, normal in normals:
+        tilted = [name for name in names if normal in name[-2:]]
+        if tilted:
+            refused[feature_name] = f"{feature_name} (normal {normal}: {', '.join(tilted)})"
+    if not refused:
+        return None
+    return Issue('info', path, f"{where}: {'; '.join(refused.values())} must not touch the material. A port solves the "
+                               'modes of a crystal that is turned in the port plane, with one principal axis along the '
+                               'port normal; a crystal tilted against the normal has forward and backward modes that '
+                               'differ, which it cannot solve, and is refused. End the crystal in front of the port or '
+                               'turn it about the port normal')
 
 
 def fdtd_tensor_issues(vctx, physics_spec, settings_values, path, half_storage, design) -> list:
@@ -101,6 +129,11 @@ def fdtd_tensor_issues(vctx, physics_spec, settings_values, path, half_storage, 
                                           '(their waves are those of a diagonal permittivity; the build refuses it): '
                                           'keep a section of the same diagonal permittivity without off-diagonal '
                                           'entries around them'))
+    issue = port_normal_issue(names, where, [(feature.name, feature.params.get('normal', 'z'))
+                                             for feature in physics_spec.features
+                                             if feature.enabled and feature.type in _MODE_FEATURES], path)
+    if issue is not None:
+        issues.append(issue)
     return issues
 
 
@@ -108,10 +141,34 @@ def _is_set(value) -> bool:
     return value is not None and not (isinstance(value, (int, float)) and value == 0)
 
 
+def coupled_shear_obstacles(spec, physics_spec, solvers) -> list:
+    """What of a spec keeps em_fdtd_3d from stepping the shear part of a strain-optic coupling (the model side of
+    EMPhysics3D.coupled_shear_obstacle); solvers: resolved_solvers of the physics."""
+    enabled = {feature.type for feature in physics_spec.features if feature.enabled}
+    obstacles = []
+    if resolved_stepper_precision(solvers) == 'half_storage':
+        obstacles.append('half_storage fields')
+    if not enabled.isdisjoint(DESIGN_FEATURE_TYPES):
+        obstacles.append('a design region')
+    if spec.solver_defaults.conformal_boundaries is True and 'pec_domain' in enabled:
+        obstacles.append('conformal conductors (conformal_boundaries)')
+    return obstacles
+
+
+def takes_coupled_shear(context) -> bool:
+    """Whether an enabled strain-optic coupling hands the shear part to this em_fdtd_3d (MemoryContext)."""
+    name = context.physics_spec.name
+    return (any(coupling.enabled and coupling.type == _STRAIN_OPTIC_COUPLING and coupling.target == name
+                and coupling.params.get('keep_shear', True) for coupling in context.spec.couplings)
+            and not coupled_shear_obstacles(context.spec, context.physics_spec, context.solvers))
+
+
 def tensor_update_cells(context, shape, periodic) -> int:
     """Cells of the TensorUpdate3D box of a model (MemoryContext): the bounding box of the materials that set an
-    off-diagonal entry and one cell below it; 0 without any."""
+    off-diagonal entry (and of the photoelastic ones under takes_coupled_shear, a crystal entry counting as one: an
+    upper bound) and one cell below it; 0 without any."""
     from ...materials import effective_material_data   # lazy: materials imports physics.em
+    strained = takes_coupled_shear(context)
     regions = {region.name: region for region in context.material_regions}
     bounds = []
     for material in context.spec.materials:
@@ -122,6 +179,9 @@ def tensor_update_cells(context, shape, periodic) -> int:
             properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
         except (ValueError, TypeError):   # reported by validate
             continue
-        if any(_is_set(properties.get(name)) for name in SHEAR_ARRAYS):
+        photoelastic = strained and (any(_is_set(properties.get(name)) for name in _PHOTOELASTIC_ARRAYS)
+                                     or any(isinstance(entry, dict) and entry.get('model') == 'crystal'
+                                            for entry in material.dispersion or ()))
+        if photoelastic or any(_is_set(properties.get(name)) for name in SHEAR_ARRAYS):
             bounds.append(region.box_bounds)
     return tensor_box_cells(bounds, shape, periodic) if bounds else 0

@@ -11,7 +11,8 @@ from ...core.model_check import model_check_of
 from ..em.port_sweep import DEFAULT_SOURCE_CELLS, PulsedPortSweep, no_power_error, opposite, source_cell
 from .boundaries3d import AXES
 from .harmonic3d import HarmonicAccumulator3D
-from .mode_ports3d import MODE_DIRECTIONS, ModeSource3D, _span_cells, port_axes, port_materials
+from .mode_ports3d import (MODE_DIRECTIONS, ModeSource3D, _span_cells, layer_coupling, port_axes,
+                           port_materials)
 from .monitors3d import DFTPlane3D
 
 __all__ = ['DEFAULT_SOURCE_CELLS', 'PortSweep3D', 'mode_signs', 'reset_engine', 'reset_monitor', 'source_cell']
@@ -132,7 +133,7 @@ class PortSweep3D(PulsedPortSweep):
     def _guide_change(self, index) -> float:
         """Largest permittivity change between the monitor plane and the layers of the source, the monitor and the
         window edge behind the port (at the carrier; the port's transverse cells), relative to the largest value; inf
-        when the metal differs."""
+        when the metal differs. A crystal turned in the plane counts through its layer matrix (mode_ports3d)."""
         physics, source, monitor = self.physics, self.port_sources[index], self.port_monitors[index]
         axis = monitor.normal_axis
         first, last = physics._window_edges()[axis]
@@ -145,17 +146,23 @@ class PortSweep3D(PulsedPortSweep):
         def layer_values(layer):
             materials = port_materials(physics, axis, layer, omega)
             pec = materials.pec[cells]
-            return pec, [np.where(pec, 0.0, getattr(materials, key)[cells]) for key in ('eps_xx', 'eps_yy', 'eps_zz')]
+            coupling = layer_coupling(physics.engine, axis, layer, monitor.span)
+            return pec, [np.where(pec, 0.0, getattr(materials, key)[cells])
+                         for key in ('eps_xx', 'eps_yy', 'eps_zz')], None if coupling is None else coupling[0]
 
-        reference_pec, reference = layer_values(monitor.edge)
+        reference_pec, reference, reference_coupling = layer_values(monitor.edge)
         largest = max(float(np.max(np.abs(values))) for values in reference)
         worst = 0.0
         for layer in layers:
-            pec, values = layer_values(layer)
+            pec, values, coupling = layer_values(layer)
             if np.any(pec != reference_pec):
                 return math.inf
             worst = max(worst, max(float(np.max(np.abs(value - other))) for value, other in zip(values, reference))
                         / largest)
+            if coupling is not None or reference_coupling is not None:   # 1 / eps units: x largest = relative
+                difference = (coupling if reference_coupling is None else reference_coupling if coupling is None
+                              else coupling - reference_coupling)
+                worst = max(worst, float(abs(difference).max()) * largest)
         return worst
 
 

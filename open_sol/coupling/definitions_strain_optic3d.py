@@ -15,6 +15,7 @@ from ..core.model_check import model_check_of
 from ..model.definition_helpers import evaluates_to, mesh_kind_of, selected_material_data
 from ..model.schema import CouplingType, Issue, Param
 from ..physics.em.index_reference import INDEX_SLOTS
+from ..physics.em3d.definition_tensor3d import coupled_shear_obstacles
 from ..physics.em3d.fem_tensor3d import SHEAR_ARRAYS, SHEAR_SHIFT_SLOTS
 from ..physics.mechanics.definition import SOLID_3D_TYPE_NAME
 from ..physics.mechanics.definition_optomechanics import crystal_photoelastic_tensor
@@ -89,16 +90,33 @@ def _photoelastic_cells(ctx, coupling_spec, check) -> tuple:
     return cells, source, [(np.flatnonzero(held == label), tensor) for label, tensor in crystals.items()]
 
 
+def _shear_target(ctx, coupling_spec, target_type, values) -> tuple:
+    """(whether the target takes the off-diagonal changes, why not, the function naming its cells that take none or
+    None) of a build."""
+    if not values['keep_shear']:
+        return False, 'keep_shear is off', None
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:
+        return True, '', None
+    if target_type.name != _EM_FDTD_TYPE:
+        return False, 'this wave physics holds a diagonal permittivity only', None
+    solver = ctx.sim.physics[coupling_spec.target]
+    obstacle = solver.coupled_shear_obstacle()
+    if obstacle:
+        return False, f'em_fdtd_3d cannot step it together with {obstacle}', None
+    return True, '', solver.uncoupled_shear_cells
+
+
 def _create(ctx, coupling_spec, values, every):
-    """CouplingGroup of the three 'index' terms and, for em_fdfd_3d on tetrahedra, the three 'sum' terms of the
-    off-diagonal entries (after them: they read the n0 the index slots record), all reading one StrainOpticChange3D."""
+    """CouplingGroup of the three 'index' terms and, for em_fdfd_3d on tetrahedra and em_fdtd_3d, the three 'sum' terms
+    of the off-diagonal entries (after them: they read the n0 the index slots record), all reading one
+    StrainOpticChange3D."""
     target_type = ctx.registry.physics_type(ctx.spec.physics_by_name(coupling_spec.target).type)
     check = model_check_of(ctx.domain)
-    keeps_shear = ctx.domain.grid_kind == TETRAHEDRON_MESH
+    keeps_shear, reason, uncoupled = _shear_target(ctx, coupling_spec, target_type, values)
     cells, source, crystals = _photoelastic_cells(ctx, coupling_spec, check)
     materials = ctx.domain.materials
     change = StrainOpticChange3D(coupling_spec.name, ctx.sim.physics[coupling_spec.source], materials, ctx.xp, cells,
-                                 source, _rotation(values), crystals, keeps_shear, check)
+                                 source, _rotation(values), crystals, keeps_shear, check, reason, uncoupled)
     entries = [(slot, index_shift_transform(change, slot, _SLOT_AXES[slot]), 'index')
                for slot in index_slots(target_type)]
     if keeps_shear:
@@ -119,12 +137,13 @@ def _create(ctx, coupling_spec, values, every):
 
 
 def _writes(vctx, coupling_spec):
-    """{index slot: 'index'}, plus {shear slot: 'sum'} into a tetrahedral em_fdfd_3d."""
+    """{index slot: 'index'}, plus {shear slot: 'sum'} into a tetrahedral em_fdfd_3d and into em_fdtd_3d."""
     physics_spec, physics_type = physics_and_type(vctx, coupling_spec.target)
     if physics_type is None:
         return {}
     writes = dict.fromkeys(index_slots(physics_type), 'index')
-    if mesh_kind_of(vctx, physics_spec) == TETRAHEDRON_MESH:
+    if coupling_spec.params.get('keep_shear', True) and (mesh_kind_of(vctx, physics_spec) == TETRAHEDRON_MESH
+                                                         or physics_type.name == _EM_FDTD_TYPE):
         writes.update(dict.fromkeys(SHEAR_SHIFT_SLOTS, 'sum'))
     return writes
 
@@ -190,12 +209,25 @@ def _target_issues(vctx, coupling_spec, physics_spec, physics_type, path):
     """Infos on what the wave physics does with the change: the dropped shear part, the material index of the time
     domain, the mode sets of the eigenmode expansion, the growth factor of a thermo-optic coupling beside it."""
     issues = []
-    if mesh_kind_of(vctx, physics_spec) != TETRAHEDRON_MESH:
-        issues.append(Issue('info', path, f"'{physics_spec.name}' holds a diagonal permittivity: the changes caused by "
-                                          'shear strain (eps_yz, eps_xz, eps_xy) are left out; the run warns when they '
-                                          f'exceed {DROPPED_SHEAR_WARNING:g} of the kept ones and stops above '
-                                          f'{DROPPED_SHEAR_LIMIT:g} (model_check). em_fdfd_3d on a tetrahedra mesh '
-                                          'keeps them'))
+    dropped = ('the changes caused by shear strain (eps_yz, eps_xz, eps_xy) are left out; the run warns when they '
+               f'exceed {DROPPED_SHEAR_WARNING:g} of the kept ones and stops above {DROPPED_SHEAR_LIMIT:g} '
+               '(model_check)')
+    if not coupling_spec.params.get('keep_shear', True):
+        issues.append(Issue('info', path, f'keep_shear is off: {dropped}'))
+    elif physics_type.name == _EM_FDTD_TYPE:
+        obstacles = coupled_shear_obstacles(vctx.spec, physics_spec, vctx.solvers(physics_spec))
+        if obstacles:
+            issues.append(Issue('info', path, f"'{physics_spec.name}' steps a diagonal permittivity together with "
+                                              f"{' and '.join(obstacles)}: {dropped}"))
+        else:
+            issues.append(Issue('info', path, 'the changes caused by shear strain (eps_yz, eps_xz, eps_xy) add about '
+                                              'one more field update per cell of the box around the photoelastic '
+                                              'materials to every time step (a guess); switch keep_shear off to leave '
+                                              'them out. They stay out in absorbing, dispersive, nonlinear and gain '
+                                              'materials and in the cells beside them'))
+    elif mesh_kind_of(vctx, physics_spec) != TETRAHEDRON_MESH:
+        issues.append(Issue('info', path, f"'{physics_spec.name}' holds a diagonal permittivity: {dropped}. em_fdtd_3d "
+                                          'and em_fdfd_3d on a tetrahedra mesh keep them'))
     if physics_type.name == _EM_FDTD_TYPE:
         issues.append(Issue('info', path, 'em_fdtd_3d stores at most 65534 material combinations: a strain that varies '
                                           'from cell to cell is rounded to steps of a few percent of its range (a '
@@ -251,7 +283,18 @@ _PARAMS = tuple(
          'First turn of the crystal about z. 45 degrees puts the x axis along the [110] direction of a (001) wafer.'),
         ('euler_theta', 'Crystal angle theta',
          'Tilt of the crystal about the turned x axis; 0 for the usual (001) wafer.'),
-        ('euler_psi', 'Crystal angle psi', 'Last turn of the crystal about its new z axis; usually 0.')))
+        ('euler_psi', 'Crystal angle psi', 'Last turn of the crystal about its new z axis; usually 0.'))) + (
+    Param('keep_shear', 'bool', True, label='Keep the shear part',
+          help='Hand the off-diagonal permittivity changes of the shear strain (d eps_xy, d eps_xz, d eps_yz) to '
+               'em_fdtd_3d and to em_fdfd_3d on a tetrahedra mesh. Off, or on a target that holds a diagonal '
+               f'permittivity: they are dropped, with a warning above {DROPPED_SHEAR_WARNING:g} of the kept part (rms '
+               f'over the photoelastic cells) and a refusal above {DROPPED_SHEAR_LIMIT:g} (model_check). em_fdtd_3d: '
+               'changes up to 1e-5 of the diagonal count as zero (no extra step at all when every cell is below); '
+               'above, 26 B and about one more Yee step of work per cell of the bounding box of the photoelastic '
+               'materials (a guess) and 12 B per grid cell.',
+          tip='Shear stress turns the optical axes of a material a little, which mixes the two polarisations of a '
+              'waveguide.\n\nLeave this on to include that. Switching it off makes a time-domain run faster and keeps '
+              'only the index changes along x, y and z.'),)
 
 
 def _coupling_type(target_types):
@@ -266,10 +309,14 @@ def _coupling_type(target_types):
                     'model axes (Voigt, engineering shear), with p of an isotropic or cubic material (photoelastic_p11 '
                     '/ _p12 / _p44, cube axes turned by the Euler angles; p44 unset = isotropic) or the full tensor of '
                     "a {'model': 'crystal'} entry. Written: dn_ii = -1/2 n0_ii^3 Delta(1 / eps)_ii into the three "
-                    'index slots, and on em_fdfd_3d with a tetrahedra mesh also d eps_ij = -n0_ii^2 n0_jj^2 Delta(1 / '
-                    'eps)_ij, n0 of the first wavelength solved '
-                    '(eps_xy, eps_xz, eps_yz: shear turns the principal axes and couples TE and TM). Tensor grids '
-                    '(em_fdtd_3d, em_fdfd_3d, em_eme_3d) hold the diagonal only: the dropped part is measured at every '
+                    'index slots, and with keep_shear on em_fdtd_3d and on em_fdfd_3d with a tetrahedra mesh also d '
+                    'eps_ij = -n0_ii^2 n0_jj^2 Delta(1 / eps)_ij, n0 of the first wavelength solved (eps_xy, eps_xz, '
+                    'eps_yz: shear turns the principal axes and couples TE and TM). em_fdtd_3d steps them '
+                    'on the bounding box of the photoelastic cells, for changes above 1e-5 of the diagonal (below, two '
+                    'degenerate polarisations exchange under about 1 % of their amplitude over 100 um); they stay out '
+                    'in conducting, dispersive, nonlinear and gain cells and the cells beside them, and '
+                    'altogether with half_storage fields, a design region or conformal conductors. em_eme_3d and '
+                    'em_fdfd_3d on a tensor mesh hold the diagonal only. The part left out is measured at every '
                     f'transfer (rms over the photoelastic cells), a warning above {DROPPED_SHEAR_WARNING:g} of the '
                     f'kept part, refused above {DROPPED_SHEAR_LIMIT:g} (model_check). '
                     'Strain: S is the elastic strain, strain - alpha dT + C^-1 sigma_initial (tetrahedra: '
@@ -295,7 +342,8 @@ def _coupling_type(target_types):
                     'off-diagonal permittivity of a turned crystal (warning above '
                     f'{OWN_SHEAR_WARNING:g} of its diagonal). Mirror planes: the solid needs its symmetry (or roller) '
                     'on the same face; port and far-field faces in a strained medium warn (their waves know the '
-                    'diagonal only). Stationary: after the solid solve; frequency_domain, eigenfrequency, port_sweep: '
+                    'diagonal only; a wave_port also the shear in its own plane). Stationary: after the solid solve; '
+                    'frequency_domain, eigenfrequency, port_sweep: '
                     'once after the background solve.',
         create=_create,
         validate=_validate,
@@ -308,17 +356,18 @@ def _coupling_type(target_types):
 def _selftest_cases():
     """The 3D strain-optic SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_strain_optic3d import STRAIN_OPTIC_3D_CASES
-    return STRAIN_OPTIC_3D_CASES
+    from .selftests_strain_optic_fdtd3d import STRAIN_OPTIC_FDTD_3D_CASES
+    return STRAIN_OPTIC_3D_CASES + STRAIN_OPTIC_FDTD_3D_CASES
 
 
 def register(registry, physics):
     """solid_em_strain_optic_3d when solid_mechanics_3d and a 3D EM type are registered (physics:
-    definitions.RegisteredPhysics); its selftests use em_fdfd_3d and em_eme_3d."""
+    definitions.RegisteredPhysics); its selftests use em_fdfd_3d, em_eme_3d and em_fdtd_3d."""
     needed = set(AXIS_SLOTS.values())
     targets = tuple(sorted(physics_type.name for physics_type in physics.em_physics_types
                            if 3 in physics_type.dimensions and needed <= set(index_slots(physics_type))))
     if SOLID_3D_TYPE_NAME not in physics.names or not targets:
         return
     registry.register_coupling(_coupling_type(targets))
-    if {_EM_FDFD_TYPE, _EM_EME_TYPE} <= set(targets):
+    if {_EM_FDFD_TYPE, _EM_EME_TYPE, _EM_FDTD_TYPE} <= set(targets):
         registry.register_selftests(_selftest_cases)

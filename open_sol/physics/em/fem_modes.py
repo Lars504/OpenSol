@@ -9,6 +9,9 @@ omega t - j beta z), lossy Im n_eff < 0. Host numpy (scipy inside functions)."""
 #   G = int (nu_t grad phi_j) . N_i, K_nu = int (nu_t grad phi_j) . grad phi_i, M_zz = int eps_zz phi_i phi_j,
 #   nu_t = diag(1 / mu_yy, 1 / mu_xx) (the transverse curl turned by 90 deg), nu_zz = 1 / mu_zz. Spurious-free: grad P_p
 #   lies in N_p. Uniform eps, mu: beta^2 = k0^2 eps mu - (a discrete cutoff independent of eps) for TE and TM alike.
+# Crystal turned in the cross-section (FEMModeMaterials.eps_xy, wave ports of em_fdfd_3d): eps_t gets the symmetric
+# off-diagonal entry, in T_eps alone, so the pencil stays complex symmetric and even in beta; det S S^-1 eps S^-1 of the
+# ring leaves eps_xy as it is. An entry between z and x or y would be odd in beta: not representable here.
 # Null space: A's zero E_z block makes every [0; psi] an eigenvector at beta^2 = 0 (one per free Lagrange dof). That
 # cluster lies nearer a real shift than any evanescent mode: in the full space it fills every Arnoldi slot before the
 # first evanescent mode (wave ports with more modes than propagate found none). So the Arnoldi runs on e_t alone:
@@ -300,12 +303,14 @@ def fem_mode_layout(mesh, order, boundary_config, pec=None) -> FEMModeLayout:
 @dataclass(frozen=True, eq=False)
 class FEMModeMaterials:
     """Host per-element values at one omega: complex128 (n_elements,) relative eps_xx, eps_yy, eps_zz and mu (sigma and
-    poles included, Im < 0 lossy) and the bool PEC elements."""
+    poles included, Im < 0 lossy) and the bool PEC elements; eps_xy: the symmetric in-plane entry of a crystal turned in
+    the cross-section, None without one."""
     eps_xx: np.ndarray
     eps_yy: np.ndarray
     eps_zz: np.ndarray
     mu: np.ndarray
     pec: np.ndarray
+    eps_xy: np.ndarray | None = None
 
     def __post_init__(self):
         shape = np.shape(self.pec)
@@ -318,6 +323,10 @@ class FEMModeMaterials:
             usable = values[~np.asarray(self.pec)]
             if not (np.all(np.isfinite(usable)) and np.all(usable != 0)):
                 raise ValueError(f'FEMModeMaterials {name} must be finite and non-zero on non-PEC elements')
+        if self.eps_xy is not None:
+            values = np.asarray(self.eps_xy)
+            if values.shape != shape or not np.all(np.isfinite(values[~np.asarray(self.pec)])):
+                raise ValueError(f'FEMModeMaterials eps_xy (shape {values.shape}) must be finite and of shape {shape}')
 
 
 @dataclass(frozen=True, eq=False)
@@ -441,11 +450,17 @@ class FEMModeProblem:
 
 
 def _default_index(materials):
-    """max Re sqrt(eps mu) over the non-PEC elements and the three permittivity components."""
+    """max Re sqrt(eps mu) over the non-PEC elements and the three permittivity components (the principal values of a
+    turned crystal: shifting below its slow wave would miss the highest modes)."""
     usable = ~np.asarray(materials.pec)
     mu = np.asarray(materials.mu, dtype=np.complex128)[usable]
-    return max(float(np.max(np.real(np.sqrt(np.asarray(eps, dtype=np.complex128)[usable] * mu))))
-               for eps in (materials.eps_xx, materials.eps_yy, materials.eps_zz))
+    components = [np.asarray(eps, dtype=np.complex128)[usable]
+                  for eps in (materials.eps_xx, materials.eps_yy, materials.eps_zz)]
+    if materials.eps_xy is not None:
+        mean, half = 0.5 * (components[0] + components[1]), 0.5 * (components[0] - components[1])
+        split = np.sqrt(half ** 2 + np.asarray(materials.eps_xy, dtype=np.complex128)[usable] ** 2)
+        components += [mean + split, mean - split]
+    return max(float(np.max(np.real(np.sqrt(eps * mu)))) for eps in components)
 
 
 def _coefficients(layout, materials, omega):
@@ -454,6 +469,7 @@ def _coefficients(layout, materials, omega):
     ring = layout.ring
     eps_xx, eps_yy, eps_zz, mu = (np.asarray(values, dtype=np.complex128) for values in
                                   (materials.eps_xx, materials.eps_yy, materials.eps_zz, materials.mu))
+    eps_xy = None if materials.eps_xy is None else np.asarray(materials.eps_xy, dtype=np.complex128)
 
     def diagonal(xx, yy):
         tensor = np.zeros(xx.shape + (2, 2), dtype=np.complex128)
@@ -466,7 +482,10 @@ def _coefficients(layout, materials, omega):
 
     def eps_transverse(points, elements):
         s_x, s_y = ring.stretch(points, omega)
-        return diagonal(eps_xx[elements][:, None] * s_y / s_x, eps_yy[elements][:, None] * s_x / s_y)
+        tensor = diagonal(eps_xx[elements][:, None] * s_y / s_x, eps_yy[elements][:, None] * s_x / s_y)
+        if eps_xy is not None:
+            tensor[..., 0, 1] = tensor[..., 1, 0] = eps_xy[elements][:, None]
+        return tensor
 
     def nu_transverse(points, elements):   # diag(1 / mu'_yy, 1 / mu'_xx)
         s_x, s_y = ring.stretch(points, omega)
@@ -753,6 +772,9 @@ def mode_error_indicator(layout, mode, materials) -> np.ndarray:
             fields = _faraday(e_t, curl, e_z, grad_z, mode.beta, mode.omega, (element_mu,) * 3)
             normal_d = EPS0 * (eps_xx[elements][:, None] * e_t[..., 0] * normal[..., 0]
                                + eps_yy[elements][:, None] * e_t[..., 1] * normal[..., 1])
+            if materials.eps_xy is not None:
+                shear = np.asarray(materials.eps_xy, dtype=np.complex128)[elements][:, None]
+                normal_d = normal_d + EPS0 * shear * (e_t[..., 1] * normal[..., 0] + e_t[..., 0] * normal[..., 1])
             along = fields['hx'] * tangent[..., 0] + fields['hy'] * tangent[..., 1]
             values.append((along, fields['hz'], normal_d))
         jump_h = (np.abs(values[0][0] - values[1][0]) ** 2 + np.abs(values[0][1] - values[1][1]) ** 2) * sides.weights

@@ -6,7 +6,7 @@ conversion between stress-optic and strain-optic coefficients."""
 #   dB_I = p_IJ S_J,  S = elastic strain with engineering shear (S_4 = 2 e_yz, ...),  p_IJ = p_ijkl (no factor)
 #   d eps = -eps dB eps, with the diagonal n0^2 of the unstressed material on both sides:
 #     dn_ii = -1/2 n0_ii^3 dB_ii      (an 'index' contribution)
-#     d eps_ij = -n0_ii^2 n0_jj^2 dB_ij  (i != j; a 'sum' contribution of the tetrahedral solver)
+#     d eps_ij = -n0_ii^2 n0_jj^2 dB_ij  (i != j; a 'sum' contribution: em_fdfd_3d on tetrahedra, em_fdtd_3d)
 #   In a crystal whose own tensor has off-diagonal entries this leaves out terms of the relative size
 #   |eps_ij| / eps_ii of the change (own_shear_ratio).
 # Cubic p with cube axes a_m (columns m of R, rows = model axes in crystal axes):
@@ -139,9 +139,11 @@ class StrainOpticChange3D:
     of the optical mesh (photoelastic_* painted there), xp the run's array module; cells: flat target cells (k,);
     source: their solid cells (k,) (map_cells); rotation: (3, 3) of the cube axes; crystals: [(positions in cells,
     (6, 6) p in model axes)]; keeps_shear: the target takes the off-diagonal changes, else their size is judged
-    (check: a ModelCheck)."""
+    (check: a ModelCheck; reason: why it takes none); uncoupled: None or a function giving the target's bool cells where
+    it takes none although keeps_shear (None: nowhere), whose part is judged alike."""
 
-    def __init__(self, name, solid, materials, xp, cells, source, rotation, crystals, keeps_shear, check):
+    def __init__(self, name, solid, materials, xp, cells, source, rotation, crystals, keeps_shear, check,
+                 reason='this wave physics holds a diagonal permittivity only', uncoupled=None):
         self.name = name
         self.solid = solid
         self.materials = materials
@@ -152,6 +154,8 @@ class StrainOpticChange3D:
         self._crystals = [(xp.asarray(positions), np.asarray(tensor, dtype=np.float64))
                           for positions, tensor in crystals]
         self._keeps_shear = bool(keeps_shear)
+        self._reason = reason
+        self._uncoupled = uncoupled
         self._check = check
         self._rows = {}   # {Voigt row: xp float32 (k,)} of the transfer under way not read yet
         self._solves = None   # n_solves of the solid they belong to
@@ -185,8 +189,16 @@ class StrainOpticChange3D:
                 change[positions] = own
             rows[row] = change
         if not self._keeps_shear:
-            self._judge_dropped(rows)
+            self._judge_dropped(rows, self._reason)
             rows = {row: rows[row] for row in range(3)}
+        elif self._uncoupled is not None:
+            held = self._uncoupled()
+            if held is not None:
+                held = held.ravel()[self.cells]
+                self._judge_dropped({row: self.xp.where(held, values, DTYPE(0.0)) if row > 2 else values
+                                     for row, values in rows.items()},
+                                    'it falls in absorbing, dispersive, nonlinear or gain material or in the cells '
+                                    'beside such material, where this wave physics keeps the diagonal permittivity')
         return rows
 
     def _combined(self, strain, basis_rows, coefficients):
@@ -219,9 +231,9 @@ class StrainOpticChange3D:
                 strain[row] += xp.asarray(initial[:, row], dtype=DTYPE)[self._source]
         return strain
 
-    def _judge_dropped(self, rows):
-        """Warning / refusal when a diagonal permittivity leaves out a large part of the change (cell rms, no volume
-        weights)."""
+    def _judge_dropped(self, rows, reason):
+        """Warning / refusal when the off-diagonal rows the target leaves out (reason: why) are a large part of the
+        change (cell rms, no volume weights)."""
         xp = self.xp
         if not len(self.cells):
             return
@@ -233,8 +245,7 @@ class StrainOpticChange3D:
             return
         share = 'more than' if kept <= 0.0 else f'{dropped / kept:.3g} times'
         message = (f"coupling '{self.name}': the shear part of the strain-optic change (Delta(1 / eps)_yz, _xz, "
-                   f'_xy) is {share} the diagonal part (rms over the photoelastic cells), and this wave physics holds '
-                   'a diagonal permittivity only')
+                   f'_xy) is {share} the diagonal part (rms over the photoelastic cells), and {reason}')
         consequence = ('the shear part is left out: the index changes along x, y, z stay right, but the turn of the '
                        'principal axes and the coupling between the polarisations it causes are missing (em_fdfd_3d on '
                        'a tetrahedra mesh keeps it)')
@@ -262,8 +273,8 @@ def index_shift_transform(change, slot, axis):
 
 
 def shear_shift_transform(change, pair):
-    """CouplingTerm transform -> the per-element d eps_ij of `pair` ('xy' | 'xz' | 'yz'): -n0_ii^2 n0_jj^2 dB_ij. Runs
-    after the index terms of the same coupling, whose slot sums record the n0 of both axes."""
+    """CouplingTerm transform -> the per-element / full-grid d eps_ij of `pair` ('xy' | 'xz' | 'yz'): -n0_ii^2 n0_jj^2
+    dB_ij. Runs after the index terms of the same coupling, whose slot sums record the n0 of both axes."""
     row = VOIGT_ROWS[pair]
 
     def transform(_, src, tgt):
@@ -271,10 +282,10 @@ def shear_shift_transform(change, pair):
         if inverse is None:
             return None
         materials = tgt.domain.materials
-        n0_i, n0_j = (reference_index(materials, AXIS_SLOTS[axis]).ravel()[change.cells] for axis in pair)
-        shift = tgt.domain.xp.zeros(materials.shape, dtype=DTYPE)
-        shift[change.cells] = -(n0_i * n0_j) ** 2 * inverse
-        return shift
+        n0_i, n0_j = (reference_index(materials, AXIS_SLOTS[axis]) for axis in pair)
+        shift = tgt.domain.xp.zeros(n0_i.size, dtype=DTYPE)
+        shift[change.cells] = -(n0_i.ravel()[change.cells] * n0_j.ravel()[change.cells]) ** 2 * inverse
+        return shift.reshape(n0_i.shape)
     return transform
 
 

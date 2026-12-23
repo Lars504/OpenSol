@@ -33,6 +33,25 @@ its point-source weights and the rules of what a tensor medium may touch."""
 # the way back, so the round trip decays and nothing grows without bound; one way such a wave gains at most about
 # exp(r ln(1 / R0) / 2) with R0 the normal-incidence reflection of the layer (x 1.3 for lithium niobate, r = 0.03, and
 # R0 = 1e-7). PML_TILT_LIMIT refuses crystals beyond that estimate (one layer; corners are covered by a self-test run).
+# Coupled entries (FDTDEngine3D.coupled_shear: the shear part of solid_em_strain_optic_3d) are small changes d eps_ij
+# of a medium drawn with a diagonal permittivity, |d eps_ij| / sqrt(eps_ii eps_jj) = r ~ 1e-4 .. 1e-3. They differ from
+# a drawn crystal in five points:
+# - r <= COUPLED_ROUND_OFF counts as 0 (two degenerate polarisations then exchange less than ~k0 n r L / 2 of their
+#   amplitude: 1 % over 100 um at n = 3.5 and 1.55 um); no cell above it: no update, the diagonal run bit for bit.
+# - d_f stays 0 on the faces only they touch: the face average (or subpixel value) of the diagonal update is kept, else
+#   the smallest strain would change every interface of the solid by the difference of two averages, a grid error far
+#   above the strain effect. Xi stays symmetric. With r' = the largest |eigenvalue| of sqrt(eps_ii) T'_ij sqrt(eps_jj),
+#   |<D, V (Xi - diag(1 / eps_f)) D>| <= max r' x sum_f V_f D_f^2 (wl / eps_a + wu / eps_b), so the largest eigenvalue
+#   is at most max_c (1 + r'_c) / eps_c (smallest diagonal entry eps_c), and Xi is positive definite while r' <
+#   (harmonic / arithmetic mean of eps at every face), 0.22 at a contrast of 16: COUPLED_SHEAR_LIMIT refuses above.
+# - T' is built from the reference n0^2 of the index slots, not from the strained diagonal (error: shear x diagonal
+#   change, second order), so the uint16 rows are spent on the three shear arrays alone (material_index3d re-quantises
+#   them; the largest deviation is in quantisation_errors).
+# - in conducting, dispersive, nonlinear and gain cells and in the cells sharing a face with one they count as 0
+#   (uncoupled_cells; the coupling judges how much of the change that leaves out).
+# - at a mirror plane the strain is mirrored with the structure: d eps_ij with one index along the normal n changes
+#   sign, so g_n is even across an antisymmetric plane and the plane's face takes the inner cell's g_n for both halves
+#   (its E_n is 0 on a symmetric plane). Ghost cells hold none. A drawn crystal is judged by _check_mirrors as before.
 # Not combined (refused, reasons in the messages): conductivity and dispersion poles in or beside a tensor cell, design
 # regions, conformal conductors, half_storage fields, cylindrical sectors, mirror planes the tensor does not keep;
 # sources, port planes and far-field surfaces of diagonal media (overridable).
@@ -45,13 +64,16 @@ from ...core.constants import DTYPE, EPS0
 from ...core.half_storage import storage_preamble
 from ...core.kernels import raw_twin, twin
 from ...core.model_check import model_check_of
+from ..em.index_reference import REFERENCE_INDEX_ARRAYS
 from .boundaries3d import AXES, along, mirror_planes
-from .fem_tensor3d import SHEAR_ARRAYS, broken_mirrors, face_types_of, mirror_refusal
+from .fem_tensor3d import COUPLED_FACE_LIMIT, SHEAR_ARRAYS, broken_mirrors, face_types_of, mirror_refusal
 from .kernels3d import (_CPML_E_ROWS, _PREAMBLE, _WRAP_LOAD, _box_of, _cached_face_coefficients, _cpml_axes,
                         _host_cached, _row_shape, launch)
 from .material_index3d import build_material_index
 
 ROUND_OFF_SHEAR = 1e-6      # |eps_ij| up to this is round-off of a turn by 90 degrees (float32 resolves ~1e-7 eps)
+COUPLED_ROUND_OFF = 1e-5    # |d eps_ij| / sqrt(eps_ii eps_jj) of a coupled change up to which it counts as 0 (header)
+COUPLED_SHEAR_LIMIT = 0.1   # the same ratio above which a coupled change is refused (header: definiteness)
 PML_TILT_LIMIT = 0.15       # r of the header up to which an absorbing layer may hold the crystal (uncalibrated)
 TENSOR_BYTES_PER_CELL = 24  # float32 F and g (three components each) per box cell and field set, + the uint16 row
 TENSOR_LAUNCHES = 3         # kernels per step and field set
@@ -159,7 +181,9 @@ void tensor_increment_3d(
 }
 """
 
-# E += wl g(lower cell) + wu g(upper cell) + d_f F on the box faces touching a tensor cell (dt, scale = dt / eps0)
+# E += wl g(lower cell) + wu g(upper cell) + d_f F on the box faces touching a tensor cell (dt, scale = dt / eps0); d_f
+# only beside rows 1 .. n_drawn (the drawn crystals); im l / h x, y, z: face index of the antisymmetric mirror planes
+# (-1 without)
 _SPREAD_SOURCE = _PREAMBLE + r"""
 extern "C" __global__
 void tensor_spread_3d(
@@ -174,8 +198,8 @@ void tensor_spread_3d(
     const float* __restrict__ wly, const float* __restrict__ wuy,
     const float* __restrict__ wlz, const float* __restrict__ wuz,
     int i0, int j0, int k0, int bx, int by, int bz, int nx, int ny, int nz, int px, int py, int pz,
-    int wrap_x, int wrap_y, int wrap_z, float dt, float scale,
-    float wcx, float wsx, float wcy, float wsy, float wcz, float wsz)
+    int wrap_x, int wrap_y, int wrap_z, int n_drawn, int imlx, int imhx, int imly, int imhy, int imlz, int imhz,
+    float dt, float scale, float wcx, float wsx, float wcy, float wsy, float wcz, float wsz)
 {
     int k = blockIdx.x * blockDim.x + threadIdx.x;
     int j = blockIdx.y * blockDim.y + threadIdx.y;
@@ -194,6 +218,7 @@ void tensor_spread_3d(
     const float* wl[3] = {wlx, wly, wlz};
     const float* wu[3] = {wux, wuy, wuz};
     float wc[3] = {wcx, wcy, wcz}, ws[3] = {wsx, wsy, wsz};
+    int image_lo[3] = {imlx, imly, imlz}, image_hi[3] = {imhx, imhy, imhz};
     for (int c = 0; c < 3; ++c) {
         if (at[c] + 1 == n[c] && !periodic[c]) continue;   // PMC grid edge
         mat_t lower = row[b], upper = 0;
@@ -207,11 +232,14 @@ void tensor_spread_3d(
             g_upper = wc[c] * g[c][o] + ws[c] * pg[c][o];
         }
         if (!lower && !upper) continue;
-        float share_l = wl[c][at[c]], share_u = wu[c][at[c]];
-        float value = share_l * g[c][b] + share_u * g_upper;
+        float share_l = wl[c][at[c]], share_u = wu[c][at[c]], g_lower = g[c][b];
+        if (at[c] == image_lo[c]) g_lower = g_upper;        // antisymmetric plane: the ghost cell is the image
+        else if (at[c] == image_hi[c]) g_upper = g_lower;
+        float value = share_l * g_lower + share_u * g_upper;
+        bool drawn = (lower && lower <= n_drawn) || (upper && upper <= n_drawn);
         idx_t partner = idx + hi_offset(at[c], n[c], periodic[c], stride[c]);
         float eps_a = t_eps[c][mat[idx]], eps_b = t_eps[c][mat[partner]];
-        if (eps_a > 0.0f && eps_b > 0.0f && (eps_a != eps_b || (use_face && fid[idx]))) {
+        if (drawn && eps_a > 0.0f && eps_b > 0.0f && (eps_a != eps_b || (use_face && fid[idx]))) {
             float ca, cb;
             face_coefficients(mat, t_eps[c], t_sig, FACE_ARGS, c, idx, partner, share_l, share_u, dt, &ca, &cb);
             value += (share_l / eps_a + share_u / eps_b - cb / scale) * f[c][b];
@@ -287,7 +315,8 @@ def _tensor_increment_host(gx, gy, gz, cx, cy, cz, pcx, pcy, pcz, row, t_tensor,
 
 def _tensor_spread_host(ex, ey, ez, gx, gy, gz, pgx, pgy, pgz, cx, cy, cz, row, mat, t_ex, t_ey, t_ez, t_sig, fid,
                         t_face, use_face, wlx, wux, wly, wuy, wlz, wuz, i0, j0, k0, bx, by, bz, nx, ny, nz, px, py, pz,
-                        wrap_x, wrap_y, wrap_z, dt, scale, wcx, wsx, wcy, wsy, wcz, wsz):
+                        wrap_x, wrap_y, wrap_z, n_drawn, imlx, imhx, imly, imhy, imlz, imhz, dt, scale, wcx, wsx, wcy,
+                        wsy, wcz, wsz):
     origin, extents = (int(i0), int(j0), int(k0)), (int(bx), int(by), int(bz))
     box = _box_of(origin, extents)
     shares, periodic, tables = ((wlx, wux), (wly, wuy), (wlz, wuz)), (px, py, pz), (t_ex, t_ey, t_ez)
@@ -304,7 +333,7 @@ def _tensor_spread_host(ex, ey, ez, gx, gy, gz, pgx, pgy, pgz, cx, cy, cz, row, 
             partner_box = list(box)
             partner_box[comp] = partners
             eps_a, eps_b = tables[comp][mat[box]], tables[comp][mat[tuple(partner_box)]]
-            touched = row != 0
+            touched = (row != 0) & (row <= n_drawn)   # d_f: the drawn crystals only
             upper_rows = np.zeros(row.shape, dtype=bool)
             upper_rows[along(comp, slice(0, -1))] = touched[along(comp, slice(1, None))]
             if wraps[comp]:
@@ -326,7 +355,8 @@ def _tensor_spread_host(ex, ey, ez, gx, gy, gz, pgx, pgy, pgz, cx, cy, cz, row, 
             result.append((lower, upper, difference))
         return result
     cached = _host_cached((row, mat, t_ex, t_ey, t_ez, t_sig, fid, t_face, wlx, wux, wly, wuy, wlz, wuz),
-                          ('tensor weights', origin, extents, int(use_face), float(dt)), weights)
+                          ('tensor weights', origin, extents, int(use_face), float(dt), int(n_drawn)), weights)
+    images = ((int(imlx), int(imhx)), (int(imly), int(imhy)), (int(imlz), int(imhz)))
     for comp, (field, own, partner, increment, wrap, cosine, sine) in enumerate((
             (ex, gx, pgx, cx, wrap_x, wcx, wsx), (ey, gy, pgy, cy, wrap_y, wcy, wsy),
             (ez, gz, pgz, cz, wrap_z, wcz, wsz))):
@@ -337,6 +367,11 @@ def _tensor_spread_host(ex, ey, ez, gx, gy, gz, pgx, pgy, pgz, cx, cy, cz, row, 
         if wrap:
             first = along(comp, slice(0, 1))
             value[last] += upper[last] * (cosine * own[first] + sine * partner[first])
+        for image, inner_offset in zip(images[comp], (1, 0)):   # antisymmetric planes: both halves from the inner cell
+            plane, inner = image - origin[comp], image - origin[comp] + inner_offset
+            if image >= 0 and 0 <= plane < extents[comp] and 0 <= inner < extents[comp]:
+                face = along(comp, slice(plane, plane + 1))
+                value[face] = (lower[face] + upper[face]) * own[along(comp, slice(inner, inner + 1))]
         if difference is not None:
             value += difference * increment
         field[box] += value
@@ -398,6 +433,8 @@ def _chunks(shape):
 
 def _tensor_rows_per_axis(engine, names):
     """Per axis a host bool array: which grid rows hold a cell (no conductor) with an off-diagonal entry."""
+    if not names:
+        return [np.zeros(count, dtype=bool) for count in engine.shape]
     xp, materials = engine.xp, engine.domain.materials
     found = [xp.zeros(count, dtype=bool) for count in engine.shape]
     for chunk in _chunks(engine.shape):
@@ -412,14 +449,94 @@ def _tensor_rows_per_axis(engine, names):
     return [np.asarray(to_host(flags)) for flags in found]
 
 
+def uncoupled_cells(engine):
+    """Full-grid bool array of the cells whose coupled shear counts as 0 (header): conducting, dispersive, nonlinear or
+    gain cells and every cell sharing a face with one; None without any (a host sync)."""
+    xp, materials = engine.xp, engine.domain.materials
+    held = xp.zeros(engine.shape, dtype=bool)
+    if 'sigma_e' in materials.property_names():
+        for chunk in _chunks(engine.shape):
+            held[chunk] = materials.device_array('sigma_e', chunk) > 0
+    regions = [(region.window, region.mask) for region in engine.pole_regions]
+    if engine.nonlinear is not None:
+        regions += [(window, mask) for window, mask, _ in engine.nonlinear.regions]
+    regions += [(medium.region.window, medium.region.mask) for medium in engine.gain_media]
+    for window, mask in regions:
+        held[window] |= mask
+    if not bool(held.any()):
+        return None
+    near = held.copy()
+    for axis, periodic in enumerate(engine.periodic):
+        ahead, behind = along(axis, slice(1, None)), along(axis, slice(0, -1))
+        near[ahead] |= held[behind]
+        near[behind] |= held[ahead]
+        if periodic:
+            first, last = along(axis, slice(0, 1)), along(axis, slice(-1, None))
+            near[first] |= held[last]
+            near[last] |= held[first]
+    return near
+
+
+def _coupled_cells(engine):
+    """Full-grid bool array of the cells whose coupled shear counts (header), None without any; ValueError above
+    COUPLED_SHEAR_LIMIT."""
+    xp, materials = engine.xp, engine.domain.materials
+    cells = xp.zeros(engine.shape, dtype=bool)
+    diagonal = _diagonal_names(materials)
+    largest = 0.0
+    for chunk in _chunks(engine.shape):
+        squared = None
+        for name, (i, j) in zip(SHEAR_ARRAYS, _PAIRS):
+            if name not in engine.coupled_shear:
+                continue
+            ratio = xp.square(engine.coupled_shear[name][chunk])
+            ratio /= materials.device_array(diagonal[i], chunk) * materials.device_array(diagonal[j], chunk)
+            squared = ratio if squared is None else xp.maximum(squared, ratio)
+        cells[chunk] = (squared > COUPLED_ROUND_OFF ** 2) & (engine.material_id[chunk] != engine.pec_id)
+        largest = max(largest, float(squared.max()))
+    if not largest <= COUPLED_SHEAR_LIMIT ** 2:   # NaN too
+        raise ValueError('em_fdtd_3d: a coupled change of the off-diagonal permittivity reaches '
+                         f'{math.sqrt(largest):.3g} of the diagonal (limit {COUPLED_SHEAR_LIMIT:g}): '
+                         'the strain-optic law is a small change of the index; check the load, '
+                         'the stiffness and the photoelastic coefficients')
+    for axis, _, ghost, _, _ in mirror_planes(engine.config, engine.domain.physical_window()):
+        cells[along(axis, slice(ghost, ghost + 1))] = False
+    if not bool(cells.any()):
+        return None
+    apart = uncoupled_cells(engine)
+    if apart is not None:
+        cells &= ~apart
+        if not bool(cells.any()):
+            return None
+    return cells
+
+
+def _diagonal_names(materials):
+    """The arrays of eps_xx, eps_yy, eps_zz of a MaterialGrid."""
+    allocated = materials.property_names()
+    return [name if name in allocated else 'eps_r' for name in ('eps_xx', 'eps_yy', 'eps_r')]
+
+
+class _CellReader:
+    """An array read as array[(x slice,)] through a function of that chunk (material_index3d inputs)."""
+
+    def __init__(self, read):
+        self.read = read
+
+    def __getitem__(self, chunk):
+        return self.read(chunk)
+
+
 class TensorUpdate3D:
     """Off-diagonal E update of one FDTDEngine3D on `box` (the bounding box of the tensor cells and one cell below it
     per axis; the whole axis when it wraps): `row` (uint16 per box cell, 0 = no off-diagonal entry) into `table`
     (float32 T' xx, yy, zz, xy, xz, yz per row) and the scratch F and g per field set (no state from step to step). Made
-    by build at every engine.rebuild_materials."""
+    by build at every engine.rebuild_materials. Rows 1 .. n_drawn are the materials' own tensors, the later ones coupled
+    changes (header)."""
 
-    def __init__(self, engine, box, row, tensors, smallest, scratch):
+    def __init__(self, engine, box, row, tensors, smallest, scratch, n_drawn):
         xp = engine.xp
+        self.n_drawn = int(n_drawn)
         self.box = box
         self.shape = tuple(cells.stop - cells.start for cells in box)
         self.origin = tuple(cells.start for cells in box)
@@ -439,6 +556,12 @@ class TensorUpdate3D:
         self._box_ints = tuple(np.int32(value) for value in (*self.origin, *self.shape))
         self._wrap_ints = tuple(np.int32(flag) for flag in self.wraps)
         self._scale = DTYPE(engine.dt / EPS0)
+        images = [-1] * 6   # per axis (lo, hi) the face index of an antisymmetric mirror plane
+        for axis, kind, ghost, inner, plane_face in mirror_planes(engine.config, engine.domain.physical_window()):
+            if kind == 'antisymmetric':
+                images[2 * axis + (0 if ghost < inner else 1)] = plane_face
+        self._images = tuple(images)
+        self._kind_ints = tuple(np.int32(value) for value in (self.n_drawn, *images))
 
     # ---- build ----
     @classmethod
@@ -448,13 +571,16 @@ class TensorUpdate3D:
         a model it cannot step (header)."""
         materials = engine.domain.materials
         names = [name for name in SHEAR_ARRAYS if name in materials.property_names()]
-        if not names:
-            return None
+        shifted = _coupled_cells(engine) if engine.coupled_shear else None
         found = _tensor_rows_per_axis(engine, names)
-        if not found[0].any():
+        if not found[0].any() and shifted is None:
             return None
         cls._check_engine(engine)
-        cells = tuple(slice(int(np.flatnonzero(rows)[0]), int(np.flatnonzero(rows)[-1]) + 1) for rows in found)
+        extent = found
+        if shifted is not None:
+            extent = [rows | np.asarray(to_host(shifted.any(axis=tuple(other for other in range(3) if other != axis))))
+                      for axis, rows in enumerate(found)]
+        cells = tuple(slice(int(np.flatnonzero(rows)[0]), int(np.flatnonzero(rows)[-1]) + 1) for rows in extent)
         box = tuple(slice(0, count) if periodic and part.start == 0 else slice(max(part.start - 1, 0), part.stop)
                     for part, count, periodic in zip(cells, engine.shape, engine.periodic))
         shape = tuple(part.stop - part.start for part in box)
@@ -465,14 +591,24 @@ class TensorUpdate3D:
             row = xp.zeros(shape, dtype=np.uint16)
             scratch = [tuple([xp.zeros(shape, dtype=DTYPE) for _ in range(3)] for _ in range(2))
                        for _ in range(1 if engine.fields.imag is None else 2)]
-        tensors, used = cls._write_rows(engine, names, box, row)
+        if shifted is None:
+            tensors, used = cls._write_rows(engine, names, box, row)
+            n_drawn = len(tensors) - 1
+        else:
+            tensors, used, n_drawn = cls._write_coupled_rows(engine, names, box, row, shifted)
         smallest = np.linalg.eigvalsh(tensors)[:, 0]
         if not np.all(smallest > 0.0):
             worst = int(np.argmin(smallest))
             raise ValueError(f'em_fdtd_3d: a permittivity tensor has a principal value {smallest[worst]:.4g} <= 0 '
                              f'(eps = {tensors[worst].tolist()}): the time domain needs a positive definite tensor; '
                              'check eps_xy, eps_xz, eps_yz against the diagonal')
-        update = cls(engine, box, row, tensors, smallest, scratch)
+        update = cls(engine, box, row, tensors, smallest, scratch, n_drawn)
+        if n_drawn < len(tensors) - 1:   # header: 1 / smallest bounds the operator of a coupled cell
+            axis = np.arange(3)
+            root = np.sqrt(tensors[n_drawn + 1:, axis, axis])
+            scaled = root[:, :, None] * update.corrections[n_drawn + 1:] * root[:, None, :]
+            spread = np.abs(np.linalg.eigvalsh(scaled)).max(axis=1)
+            smallest[n_drawn + 1:] = root.min(axis=1) ** 2 / (1.0 + spread)
         update._check_neighbours(engine)
         update._check_mirrors(engine, used, found)
         update._check_layers(engine)
@@ -517,6 +653,73 @@ class TensorUpdate3D:
         used = tuple(name for column, name in enumerate(SHEAR_ARRAYS)
                      if np.any(np.abs(shear[turned, column]) > ROUND_OFF_SHEAR))
         return np.concatenate((np.eye(3)[None], values)), used
+
+    @staticmethod
+    def _write_coupled_rows(engine, names, box, row, shifted):
+        """_write_rows of a model with coupled changes in the cells `shifted` (full-grid bool): (tensors, names the
+        drawn crystals use, number of drawn rows); the drawn crystals' rows come first."""
+        xp, materials = engine.xp, engine.domain.materials
+        allocated = materials.property_names()
+        coupled = engine.coupled_shear
+
+        def grid(chunk):
+            return (slice(box[0].start + chunk[0].start, box[0].start + chunk[0].stop), *box[1:])
+        chunks = _chunks(row.shape)
+        kinds = xp.zeros(row.shape, dtype=np.uint8)   # 0 diagonal, 1 a drawn crystal, 2 a coupled change alone
+        for chunk in chunks:
+            cells = grid(chunk)
+            kinds[chunk] = shifted[cells].astype(np.uint8) * np.uint8(2)
+            if names:
+                drawn = xp.zeros(kinds[chunk].shape, dtype=bool)
+                for name in names:
+                    drawn |= xp.abs(materials.device_array(name, cells)) > ROUND_OFF_SHEAR
+                drawn &= engine.material_id[cells] != engine.pec_id
+                kinds[chunk] = xp.where(drawn, np.uint8(1), kinds[chunk])
+
+        def diagonal(name):   # n0^2 where a coupled change comes in: its error is second order (header)
+            reference = REFERENCE_INDEX_ARRAYS[name]
+
+            def read(chunk):
+                cells = grid(chunk)
+                values = materials.device_array(name, cells)
+                if reference in allocated:
+                    values = xp.where(shifted[cells], xp.square(getattr(materials, reference)[cells]), values)
+                return xp.where(kinds[chunk] != 0, values, DTYPE(1.0))
+            return read
+
+        def shear(name):
+            def read(chunk):
+                cells = grid(chunk)
+                values = xp.zeros(kinds[chunk].shape, dtype=DTYPE)
+                if name in names:
+                    values += materials.device_array(name, cells)
+                if name in coupled:
+                    values += xp.where(shifted[cells], coupled[name][cells], DTYPE(0.0))
+                return xp.where(kinds[chunk] != 0, values, DTYPE(0.0))
+            return read
+        diagonals = _diagonal_names(materials)
+        entries = [name for name in SHEAR_ARRAYS if name in names or name in coupled]
+        readers = {'kind': _CellReader(lambda chunk: kinds[chunk].astype(DTYPE)),
+                   **{name: _CellReader(diagonal(name)) for name in dict.fromkeys(diagonals)},
+                   **{name: _CellReader(shear(name)) for name in entries}}
+        tables, errors, _ = build_material_index(readers, chunks, row, _MAX_ROWS, {})
+        engine.quantisation_errors.update({f'{name} (with the strain-optic change)': error
+                                           for name, error in errors.items() if name in entries})
+        host = {name: np.asarray(to_host(values), dtype=np.float64) for name, values in tables.items()}
+        kind = np.rint(host['kind']).astype(np.int64)
+        order = np.concatenate((np.flatnonzero(kind == 1), np.flatnonzero(kind == 2)))
+        n_drawn = int(np.count_nonzero(kind == 1))
+        renumber = np.zeros(kind.size, dtype=np.uint16)
+        renumber[order] = np.arange(1, order.size + 1, dtype=np.uint16)
+        renumber = xp.asarray(renumber)
+        for chunk in chunks:
+            row[chunk] = renumber[row[chunk]]
+        zeros = np.zeros(kind.size)
+        shears = np.stack([host.get(name, zeros) for name in SHEAR_ARRAYS], axis=1)[order]
+        values = tensor_values(np.stack([host[name] for name in diagonals], axis=1)[order], shears)
+        used = tuple(name for column, name in enumerate(SHEAR_ARRAYS)
+                     if name in names and np.any(np.abs(shears[:n_drawn, column]) > ROUND_OFF_SHEAR))
+        return np.concatenate((np.eye(3)[None], values)), used, n_drawn
 
     def _neighbourhood(self, engine):
         """(grid box, bool array on it: tensor cells and the cells sharing a face with one)."""
@@ -636,7 +839,7 @@ class TensorUpdate3D:
                 *target, *increments, *partner, *curls, self.row, engine.material_id, engine.table_eps_x,
                 engine.table_eps_y, engine.table_eps_z, engine.table_sigma, *face_args, *engine.shares[0],
                 *engine.shares[1], *engine.shares[2], *self._box_ints, *engine._ints, *engine._periodic_ints,
-                *self._wrap_ints, engine._dt32, self._scale, *h_wrap))
+                *self._wrap_ints, *self._kind_ints, engine._dt32, self._scale, *h_wrap))
 
     # ---- readers ----
     def stability_margin(self, engine) -> float:
@@ -645,24 +848,136 @@ class TensorUpdate3D:
         smallest = xp.asarray(self.smallest.astype(np.float32))[self.row]
         return float(xp.where(self.row != 0, smallest * engine.table_mu[engine.material_id[self.box]], np.inf).min())
 
-    def reaches(self, grid_box) -> bool:
-        """Whether a tensor cell lies in grid_box (per axis (start, stop) cells or None = all; a host sync)."""
+    def reached_rows(self, grid_box) -> np.ndarray:
+        """Host rows (ascending, without 0) of the tensor cells in grid_box (per axis (start, stop) cells or None = all;
+        a host sync)."""
         parts = []
         for part, limits in zip(self.box, grid_box):
             start, stop = (part.start, part.stop) if limits is None else limits
             start, stop = max(int(start), part.start), min(int(stop), part.stop)
             if start >= stop:
-                return False
+                return np.zeros(0, dtype=np.int64)
             parts.append(slice(start - part.start, stop - part.start))
-        return bool((self.row[tuple(parts)] != 0).any())
+        rows = np.unique(np.asarray(to_host(self.row[tuple(parts)])))
+        return rows[rows != 0].astype(np.int64)
 
-    def _correction_at(self, cell):
-        """T' (3, 3) of a grid cell, None without off-diagonal entries (a host sync)."""
+    def reaches(self, grid_box) -> bool:
+        """Whether a cell of a drawn crystal lies in grid_box (reached_rows)."""
+        return bool((self.reached_rows(grid_box) <= self.n_drawn).any())
+
+    def turned_in_plane(self, rows, axis) -> bool:
+        """Whether the tensors of `rows` have no off-diagonal entry between `axis` and another axis (a crystal turned in
+        the plane normal to it: one principal axis along `axis`)."""
+        others = [other for other in range(3) if other != axis]
+        return bool(np.all(np.abs(self.tensors[rows][:, others, axis]) <= ROUND_OFF_SHEAR))
+
+    def layer_coupling(self, engine, normal_axis, layer, span=None, reverse_bloch=False):
+        """(N, largest principal permittivity) of the drawn crystals in cell layer `layer`, None without any there: host
+        scipy CSR over the E faces [u; v] of the layer (flat cells in port order (u, v) = the axes after normal_axis) of
+        Xi - diag(1 / eps_f) (relative, without dt / eps0): the same shares, half sums, d_f, grid edges and wraps as the
+        kernels, so a port mode solved with it is an eigenmode of the stepped grid. Exact for crystals with a principal
+        axis along the normal (turned_in_plane): then nothing couples to E_normal or to the next layer. span
+        (mode_ports3d.port_span): those cells alone, a cut axis not periodic; reverse_bloch: at the opposite transverse
+        Bloch k. Coupled changes are left out (refuse_tensor_faces warns)."""
+        import scipy.sparse
+        axes = ((normal_axis + 1) % 3, (normal_axis + 2) % 3)
+        local = int(layer) - self.origin[normal_axis]
+        if not 0 <= local < self.shape[normal_axis]:
+            return None
+        starts, counts, periodic = [], [], []
+        for number, axis in enumerate(axes):
+            start, stop, cut_lo, cut_hi = (0, engine.shape[axis], False, False) if span is None else span[number]
+            starts.append(int(start))
+            counts.append(int(stop) - int(start))
+            periodic.append(bool(engine.periodic[axis]) and not (cut_lo or cut_hi))
+        plane = np.asarray(to_host(self.row[along(normal_axis, local)])).astype(np.int64)
+        plane = plane.T if normal_axis == 1 else plane
+        rows = np.zeros(tuple(engine.shape[axis] for axis in axes), dtype=np.int64)
+        rows[tuple(self.box[axis] for axis in axes)] = np.where(plane <= self.n_drawn, plane, 0)
+        rows = rows[tuple(slice(start, start + count) for start, count in zip(starts, counts))]
+        cells = np.stack(np.nonzero(rows))
+        if not cells.size:
+            return None
+        used = rows[tuple(cells)]
+        size = counts[0] * counts[1]
+        sides = []   # (component, face numbers, face exists, share of the cell at the face, phase of the face value)
+        for number, axis in enumerate(axes):
+            angle = float(engine.bloch_angles[axis]) * (-1.0 if reverse_bloch else 1.0) if periodic[number] else 0.0
+            for lower in (False, True):   # the hi face of the cell, its lo face (the hi face of the cell below)
+                index = cells[number] - int(lower)
+                wraps = index < 0
+                exists = (~wraps if lower else index + 1 < counts[number]) | periodic[number]
+                index = np.where(wraps, counts[number] - 1, index)
+                face = [cells[0], cells[1]]
+                face[number] = index
+                share = np.asarray(to_host(engine.shares[axis][int(lower)]), dtype=np.float64)[starts[number] + index]
+                sides.append((number, number * size + face[0] * counts[1] + face[1], exists, share,
+                              np.where(wraps, np.exp(1j * angle), 1.0)))
+        entries, targets, sources = [], [], []
+        for target, target_face, target_exists, share, target_phase in sides:
+            for source, source_face, source_exists, _, source_phase in sides:
+                kept = target_exists & source_exists
+                values = 0.5 * share * self.corrections[used, axes[target], axes[source]]
+                entries.append((values * np.conj(target_phase) * source_phase)[kept])
+                targets.append(target_face[kept])
+                sources.append(source_face[kept])
+        for number, axis in enumerate(axes):
+            change = self._layer_face_change(engine, axis, normal_axis, layer, rows, starts, counts, periodic[number])
+            faces = np.flatnonzero(change)
+            entries.append(change.ravel()[faces].astype(np.complex128))
+            targets.append(number * size + faces)
+            sources.append(number * size + faces)
+        entries = np.concatenate(entries)
+        if not np.any(entries.imag):
+            entries = entries.real
+        coupling = scipy.sparse.csr_matrix((entries, (np.concatenate(targets), np.concatenate(sources))),
+                                           shape=(2 * size, 2 * size))   # equal places add up
+        coupling.eliminate_zeros()
+        return coupling, float(np.linalg.eigvalsh(self.tensors[np.unique(used)]).max())
+
+    def _layer_face_change(self, engine, axis, normal_axis, layer, rows, starts, counts, periodic):
+        """Host float64 d_f of the header on the hi faces normal to `axis` (a transverse one) of a cell layer: (n_u,
+        n_v) in port order for the `rows` of layer_coupling (0 away from the crystals)."""
+        xp = engine.xp
+        axes = ((normal_axis + 1) % 3, (normal_axis + 2) % 3)
+        number = axes.index(axis)
+        origin, extents = [0, 0, 0], [1, 1, 1]
+        origin[normal_axis] = int(layer)
+        for transverse, start, count in zip(axes, starts, counts):
+            origin[transverse], extents[transverse] = start, count
+        cb = xp.empty(extents, dtype=DTYPE)
+        engine.face_cb_into(cb, axis, origin, extents)
+        ids = engine.material_id[tuple(slice(start, start + count) for start, count in zip(origin, extents))]
+        eps = (engine.table_eps_x, engine.table_eps_y, engine.table_eps_z)[axis][ids]
+        cb, eps = (np.asarray(to_host(values), dtype=np.float64).squeeze(normal_axis) for values in (cb, eps))
+        if normal_axis == 1:
+            cb, eps = cb.T, eps.T
+        upper = np.minimum(np.arange(counts[number]) + 1, counts[number] - 1)
+        if periodic:
+            upper[-1] = 0
+        eps_b, rows_b = np.take(eps, upper, axis=number), np.take(rows, upper, axis=number)
+        lower_share, upper_share = (
+            np.asarray(to_host(share), dtype=np.float64)[starts[number]:starts[number] + counts[number]]
+            .reshape((-1, 1) if number == 0 else (1, -1)) for share in engine.shares[axis])
+        touched = ((rows != 0) | (rows_b != 0)) & (eps > 0.0) & (eps_b > 0.0)
+        if not periodic:
+            touched[along(number, slice(-1, None))[:2]] = False
+        change = np.zeros(rows.shape)
+        exact = lower_share / np.where(touched, eps, 1.0) + upper_share / np.where(touched, eps_b, 1.0)
+        mixed = eps != eps_b
+        smoothing = engine.subpixel_smoothing
+        if smoothing is not None and smoothing.face_id is not None:
+            mixed = np.ones_like(mixed)   # a face override counts between equal cells too (the change is ~0 without)
+        kept = touched & mixed
+        change[kept] = (exact - cb * EPS0 / engine.dt)[kept]
+        return change
+
+    def _row_at(self, cell):
+        """Table row of a grid cell, 0 without off-diagonal entries (a host sync)."""
         local = tuple(index - start for index, start in zip(cell, self.origin))
         if any(not 0 <= index < count for index, count in zip(local, self.shape)):
-            return None
-        row = int(self.row[local])
-        return self.corrections[row] if row else None
+            return 0
+        return int(self.row[local])
 
     def column(self, engine, axis, cell) -> dict:
         """{(component axis, cell): complex weight} of (Xi - diag(1 / eps_f)) F for F = 1 on the one E face of component
@@ -681,21 +996,29 @@ class TensorUpdate3D:
 
         def add(component, at, value):
             weights[component, at] = weights.get((component, at), 0.0) + value
+
+        def share(component, side, face):   # an antisymmetric plane's face takes the inner cell for both halves
+            image_lo, image_hi = self._images[2 * component:2 * component + 2]
+            if face in (image_lo, image_hi):
+                inner = (side == 1) == (face == image_lo)
+                return shares[component][0][face] + shares[component][1][face] if inner else 0.0
+            return shares[component][side][face]
         for owner, factor in ((cell, 1.0), (tuple(upper), phases[axis] if wrapped else 1.0)):
-            correction = self._correction_at(owner)
-            if correction is None:
+            row = self._row_at(owner)
+            if not row:
                 continue
-            touched = True
+            correction = self.corrections[row]
+            touched = touched or row <= self.n_drawn   # d_f: beside the drawn crystals only
             for component in range(3):
                 value = 0.5 * factor * correction[component, axis]
                 index, count = owner[component], counts[component]
                 if index + 1 < count or periodic[component]:   # the owner's hi face
-                    add(component, owner, value * shares[component][0][index])
+                    add(component, owner, value * share(component, 0, index))
                 if index > 0 or periodic[component]:           # its lo face = the hi face of the cell below
                     below = list(owner)
                     below[component] = index - 1 if index > 0 else count - 1
                     phase = 1.0 if index > 0 else np.conj(phases[component])
-                    add(component, tuple(below), value * phase * shares[component][1][below[component]])
+                    add(component, tuple(below), value * phase * share(component, 1, below[component]))
         if touched:
             add(axis, cell, self._face_change(engine, axis, cell, tuple(upper), shares[axis]))
         return weights
@@ -713,19 +1036,48 @@ class TensorUpdate3D:
 
 
 def refuse_tensor_faces(physics) -> None:
-    """model_check refusals of the sources and monitors of an EMPhysics3D whose waves know diagonal media only and whose
-    planes touch a tensor cell: plane-wave boxes, mode / beam sources, mode monitors, far-field surfaces (and what lies
-    outside them)."""
+    """model_check refusals of the sources and monitors of an EMPhysics3D whose waves do not know a tensor their planes
+    touch. Plane-wave boxes, beam sources and far-field surfaces (and what lies outside them) know diagonal media only;
+    mode sources and mode monitors also a crystal turned in their plane (mode_ports3d). A small coupled change (up to
+    COUPLED_FACE_LIMIT) is a warning everywhere."""
     engine = physics.engine
     tensor = engine.tensor_update
     if tensor is None:
         return
     check = model_check_of(physics.domain)
 
-    def refuse(what):
-        check.refuse(f'{what} touches a material with off-diagonal permittivity (a crystal turned against the axes), '
-                     f'but it knows diagonal media only; {_FACE_ADVICE}', _TENSOR_FACE_CONSEQUENCE,
-                     key=('tensor face', what))
+    def judge(what, boxes, port_axis=None):
+        rows = np.unique(np.concatenate([tensor.reached_rows(box) for box in boxes]))
+        drawn, coupled = rows[rows <= tensor.n_drawn], rows[rows > tensor.n_drawn]
+        if port_axis is not None and drawn.size:
+            if not tensor.turned_in_plane(drawn, port_axis):
+                normal = AXES[port_axis]
+                tilt = float(normal_tilts(tensor.tensors[drawn])[:, port_axis].max())
+                small = bool(engine.coupled_shear) and tilt <= COUPLED_FACE_LIMIT   # a strained crystal: like coupled
+                (check.warn if small else check.refuse)(
+                    f'{what} touches a crystal tilted out of that plane (off-diagonal permittivity between {normal} '
+                    f'and another axis): its waves along +{normal} and -{normal} are two different sets of modes, and '
+                    'the port knows one set for both; turn the crystal so that one of its principal axes points along '
+                    f'{normal} (any angle in the plane works), or {_FACE_ADVICE}',
+                    f'its modes leave the tilt out, so up to about {tilt:.2g} of an amplitude (the ratio of those '
+                    'entries to the diagonal) is reflected, converted or miscounted there',
+                    key=('tensor face', what))
+        elif drawn.size:
+            check.refuse(f'{what} touches a material with off-diagonal permittivity (a crystal turned against the '
+                         f'axes), but it knows diagonal media only; {_FACE_ADVICE}', _TENSOR_FACE_CONSEQUENCE,
+                         key=('tensor face', what))
+        if not coupled.size:
+            return
+        ratio = float(normal_tilts(tensor.tensors[coupled]).max())
+        message = (f'{what} lies in a strained solid whose off-diagonal permittivity changes reach {ratio:.2g} of the '
+                   'diagonal')
+        consequence = ('its waves are those of the diagonal permittivity, so up to about that share of an amplitude is '
+                       'reflected or converted there')
+        if ratio > COUPLED_FACE_LIMIT:
+            check.refuse(f'{message}; move it away from the stressed region', consequence,
+                         key=('coupled tensor face', what))
+        else:
+            check.warn(message, consequence, key=('coupled tensor face', what))
 
     def layer_box(axis, first, stop, others=None):
         box = [None, None, None] if others is None else list(others)
@@ -736,24 +1088,27 @@ def refuse_tensor_faces(physics) -> None:
         bounds = getattr(source, 'bounds', None)
         if bounds is not None:   # tfsf3d.PlaneWaveSource3D: total-field cells [lo, hi) per axis
             spans = [None if None in pair else (pair[0] - 1, pair[1] + 1) for pair in bounds]
-            if any(tensor.reaches(layer_box(axis, edge - 1, edge + 1, spans))
-                   for axis, pair in enumerate(bounds) for edge in pair if edge is not None):
-                refuse('the box of a plane wave source')
+            boxes = [layer_box(axis, edge - 1, edge + 1, spans) for axis, pair in enumerate(bounds) for edge in pair
+                     if edge is not None]
+            if boxes:
+                judge('the box of a plane wave source', boxes)
         elif hasattr(source, 'h_layer'):   # mode_ports3d.ModeSource3D, gaussian_beam3d.BeamSource3D
             first = min(source.cell, source.h_layer)
-            if tensor.reaches(_port_box(source, first, first + 2)):
-                refuse(f'the plane of the {source.label}')
+            judge(f'the plane of the {source.label}', [_port_box(source, first, first + 2)],
+                  source.normal_axis if hasattr(source, 'mode_number') else None)
     for monitor in physics.monitors:
         if hasattr(monitor, 'mode_number'):   # mode_ports3d.ModeMonitor3D
-            if tensor.reaches(_port_box(monitor, monitor.edge - 1, monitor.edge + 1)):
-                refuse(f'the plane of the {monitor.label}')
+            judge(f'the plane of the {monitor.label}', [_port_box(monitor, monitor.edge - 1, monitor.edge + 1)],
+                  monitor.normal_axis)
+    outside = []
     for box, mirrors in physics.far_field_surfaces:   # everything from one cell inside its faces outward
         for outward, plane in box.faces:
             axis, edge = plane.normal_axis, plane.edge
             first, stop = (edge - 1, engine.shape[axis]) if outward > 0 else (0, edge + 1)
-            if (axis, edge) not in mirrors and tensor.reaches(layer_box(axis, first, stop)):
-                refuse('the surface of a far field or the medium outside it')
-                break
+            if (axis, edge) not in mirrors:
+                outside.append(layer_box(axis, first, stop))
+    if outside:
+        judge('the surface of a far field or the medium outside it', outside)
 
 
 def _port_box(port, first, stop):

@@ -19,6 +19,7 @@ from ..em.monitors import NONLINEAR_HARMONIC_ORDER, dft_sample_interval
 from .boundaries3d import AXES, solver_boundary_config_3d
 from .conformal_pec3d import STABILITY_BAND_CELLS, build_conformal_pec_3d
 from .engine3d import COMPONENT_AXES, MAX_MATERIAL_IDS, FDTDEngine3D
+from .fem_tensor3d import SHEAR_ARRAYS, SHEAR_SHIFT_SLOTS
 from .gain3d import GainRegion3D
 from .gaussian_beam3d import (BEAM_PROFILES, MIRROR_BEAM_CONSEQUENCE, PERIODIC_BEAM_CONSEQUENCE, BeamSource3D,
                               beam_frame, mirror_issue)
@@ -32,7 +33,7 @@ from .nonlinear3d import NonlinearMedia3D
 from .renderer3d import EMRenderer3D
 from .sources3d import DIPOLE_ORIENTATIONS, DipoleSource3D, nearest_face
 from .subpixel_smoothing3d import SubpixelSmoothing3D
-from .tensor_update3d import SHEAR_ARRAYS, refuse_tensor_faces
+from .tensor_update3d import refuse_tensor_faces, uncoupled_cells
 from .tfsf3d import PLANE_WAVE_DIRECTIONS, PlaneWaveSource3D
 
 # MaterialGrid arrays the engine may read: eps_r, sigma_e, mu_r always (material_schema), eps_xx / eps_yy / sigma_m when
@@ -313,6 +314,46 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
             if self.design is not None:
                 self.design.changed_arrays.update(name for name in names if name in MATERIAL_ARRAYS)
 
+    def inject_source(self, name, array):
+        """The permittivity slots of EM3DSlots.inject_source and the shear slots (SHEAR_SHIFT_SLOTS: eps_xy_shift, ..):
+        the change of a symmetric off-diagonal entry per cell, kept by reference (the coupling's persistent buffer),
+        stepped beside the diagonal update (tensor_update3d, "Coupled entries")."""
+        shear = SHEAR_SHIFT_SLOTS.get(name)
+        if shear is None:
+            super().inject_source(name, array)
+            return
+        obstacle = self.coupled_shear_obstacle()
+        if obstacle:
+            raise ValueError(f"em_fdtd_3d: slot '{name}' (off-diagonal permittivity) is not available with {obstacle}")
+        values = self.domain.xp.asarray(array, dtype=DTYPE)
+        if values.shape != tuple(self.engine.shape):
+            raise ValueError(f"em_fdtd_3d: slot '{name}' needs one value per cell {tuple(self.engine.shape)}, got "
+                             f'shape {values.shape}')
+        self.engine.coupled_shear[shear] = values
+        self.materials_changed((shear,))
+
+    def coupled_shear(self) -> dict:
+        """{'eps_xy' | 'eps_xz' | 'eps_yz': float32 (nx, ny, nz)} changes the shear slots hold (read-only by
+        convention; {} without a coupling into them)."""
+        return dict(self.engine.coupled_shear)
+
+    def coupled_shear_obstacle(self) -> str:
+        """What of this model keeps the shear slots from being stepped ('' : nothing)."""
+        if self.engine.precision != 'single':
+            return 'half_storage fields (fp16)'
+        if self.engine.polar:
+            return 'a cylindrical (r, phi, z) sector'
+        if self.design is not None:
+            return 'a design region'
+        if self._conformal_regions:
+            return 'conformal conductors (conformal_boundaries)'
+        return ''
+
+    def uncoupled_shear_cells(self):
+        """Full-grid bool array of the cells where the shear slots count as 0 (tensor_update3d.uncoupled_cells: loss,
+        poles, nonlinear and gain media and the cells beside them), None without any."""
+        return uncoupled_cells(self.engine)
+
     def renderer(self):
         return EMRenderer3D(self)
 
@@ -332,6 +373,11 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
             engine.nonlinear.pole_term = max((term for _, term in self._pole_terms()), default=0.0)
         engine.rebuild_materials()
         refuse_tensor_faces(self)
+        if engine.coupled_shear and engine.tensor_update is not None:   # arrives after finalize judged the time step
+            issue = engine.stability_issue(self._pole_terms()
+                                           + [(gain.region, gain.pole_term) for gain in engine.gain_media])
+            if issue is not None:
+                raise ValueError(f'em_fdtd_3d after a strain-optic change: {issue}')
         self.port_mode_solves = {}   # ports on equal layers share a mode solve per omega (this round only)
         try:
             for source in self.sources:

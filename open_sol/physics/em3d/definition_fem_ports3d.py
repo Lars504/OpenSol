@@ -115,7 +115,9 @@ _PARAMS = (
 _DESCRIPTION = (
     'Modal wave port of em_fdfd_3d on a tetrahedra mesh (frequency_domain study) on an outer pmc face or on an '
     'interior mesh plane backed by a PEC block: per wavelength the cross-section modes of the port face (quadratic / '
-    'linear like the volume, materials of the adjacent elements, PEC on conductor elements and on an outline not on a '
+    'linear like the volume, materials of the adjacent elements with the off-diagonal permittivity between the two '
+    'port-plane axes of a crystal turned in the port plane (one tilted against the normal and magneto-optic media are '
+    'refused), PEC on conductor elements and on an outline not on a '
     'domain face) are solved and normalised to 1 W, and the modal condition B = j omega mu0 sum_m u_m u_m^T / N_m '
     "(rank n_modes: the solve borders the system with one unknown per mode, so no dense block and no port size cap) "
     "closes the face; each mode is one excitation. Result 'xy' versus wavelength "

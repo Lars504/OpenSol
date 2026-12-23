@@ -29,6 +29,10 @@ beside the diagonal element materials only for the elements that have them; the 
 # crystal: across a mirror plane of the model the strain is mirrored too, so they change sign as the image needs and the
 # plane stays exact. They are small (|s_ij| / eps ~ 1e-3 at a strain of 1e-3), so a port or far-field face, whose waves
 # know a diagonal medium, reports them and refuses only above COUPLED_FACE_LIMIT.
+# Wave ports (normal d) take the symmetric entry between their two in-plane axes, drawn or coupled (in_plane_shear):
+# their modes stay even in beta. Entries between d and an in-plane axis make the mode problem linear in beta with a
+# backward mode that is no mirror image of the forward one, and a gyration (also along d) makes S non-reciprocal and the
+# modes orthogonal to those of the reversed field only: both refused there (refuse_tensor_face normal_axis).
 from dataclasses import dataclass
 
 import numpy as np
@@ -159,13 +163,25 @@ class TensorMaterials3D:
             return self.shear
         return np.where(self.shear == self.coupled, 0.0, self.shear - self.coupled)
 
-    def drawn(self, rows) -> np.ndarray:
-        """Bool per row of `rows`: the materials themselves have off-diagonal terms there."""
+    def drawn(self, rows, normal_axis=None) -> np.ndarray:
+        """Bool per row of `rows`: the materials themselves have off-diagonal terms there (normal_axis: without the
+        symmetric entry between the two other axes)."""
         found = np.zeros(len(rows), dtype=bool)
-        for values in (self._drawn_shear(), self.gyration):
+        for values, columns in ((self._drawn_shear(), shear_columns(normal_axis)), (self.gyration, [0, 1, 2])):
             if values is not None:
-                found |= np.any(values[rows] != 0.0, axis=1)
+                found |= np.any(values[rows][:, columns] != 0.0, axis=1)
         return found
+
+    def in_plane_shear(self, elements, normal_axis):
+        """(m,) symmetric entry (coupled part included) between the two axes other than normal_axis of `elements`, None
+        when it is 0 in all."""
+        if self.shear is None:
+            return None
+        found, rows = self.positions(elements)
+        column = next(column for column, pair in enumerate(_SHEAR_PAIRS) if normal_axis not in pair)
+        values = np.zeros(len(elements), dtype=self.shear.dtype)
+        values[found] = self.shear[rows, column]
+        return values if np.any(values != 0.0) else None
 
     def _names(self, shear) -> tuple:
         names = []
@@ -173,6 +189,11 @@ class TensorMaterials3D:
             if values is not None:
                 names += [name for column, name in enumerate(arrays) if np.any(values[:, column] != 0.0)]
         return tuple(names)
+
+
+def shear_columns(normal_axis=None) -> list:
+    """Columns of the shear entries a face cannot take: all, or those holding normal_axis (a wave port's)."""
+    return [column for column, pair in enumerate(_SHEAR_PAIRS) if normal_axis is None or normal_axis in pair]
 
 
 def tensor_materials(shear, gyration, pec, coupled=None):
@@ -238,24 +259,27 @@ def face_types_of(boundary_config) -> dict:
     return {f'{axis}_{side}': getattr(boundary_config, f'{axis}_{side}') for axis in AXES for side in ('lo', 'hi')}
 
 
-def tensor_face_problem(fem, elements, omega) -> str:
+def tensor_face_problem(fem, elements, omega, normal_axis=None) -> str:
     """'' when none of `elements` (the live owners of a port or far-field face) is of a material with off-diagonal terms
     at omega (a coupled part apart), else a text for the refusal of that face (its modes / plane waves know diagonal
-    media only)."""
+    media only; normal_axis: a wave port, which takes the entry between its in-plane axes)."""
     tensors = fem.element_tensors(omega)
     if tensors is None or not len(elements):
         return ''
     found, rows = tensors.positions(elements)
-    drawn = int(np.count_nonzero(tensors.drawn(rows)))
+    drawn = int(np.count_nonzero(tensors.drawn(rows, normal_axis)))
     if not drawn:
         return ''
+    taken = () if normal_axis is None else tuple(name for column, name in enumerate(SHEAR_ARRAYS)
+                                                 if column not in shear_columns(normal_axis))
+    names = [name for name in tensors.drawn_names() if name not in taken]
     return (f'{drawn / len(elements):.0%} of its triangles touch a medium with off-diagonal permittivity or a '
-            f"gyration ({', '.join(tensors.drawn_names())})")
+            f"gyration ({', '.join(names)})")
 
 
-def coupled_shear_ratio(fem, elements, omega) -> float:
+def coupled_shear_ratio(fem, elements, omega, normal_axis=None) -> float:
     """Largest |s_ij| / sqrt(|eps_ii eps_jj|) of the coupled off-diagonal changes of `elements` at omega, 0.0 without
-    any."""
+    any (normal_axis: of the entries holding that axis)."""
     tensors = fem.element_tensors(omega)
     if tensors is None or tensors.coupled is None or not len(elements):
         return 0.0
@@ -264,20 +288,24 @@ def coupled_shear_ratio(fem, elements, omega) -> float:
         return 0.0
     eps = np.abs(np.asarray(fem.element_materials(omega)[0])[np.asarray(elements, dtype=np.int64)[found]])
     scale = np.stack([np.sqrt(np.maximum(eps[:, i] * eps[:, j], 1e-30)) for i, j in _SHEAR_PAIRS], axis=1)
-    return float((np.abs(tensors.coupled[rows]) / scale).max())
+    return float((np.abs(tensors.coupled[rows]) / scale)[:, shear_columns(normal_axis)].max())
 
 
-def refuse_tensor_face(check, fem, elements, omega, what, key) -> None:
+def refuse_tensor_face(check, fem, elements, omega, what, key, normal_axis=None) -> None:
     """model_check refusal of a face (what: its text) on a medium with off-diagonal terms (tensor_face_problem) or
-    large coupled ones; small coupled ones are a warning (module header)."""
-    problem = tensor_face_problem(fem, elements, omega)
+    large coupled ones; small coupled ones are a warning (module header). normal_axis (0..2): a wave port's normal,
+    whose modes take the symmetric entry between the two other axes."""
+    problem = tensor_face_problem(fem, elements, omega, normal_axis)
     if problem:
+        turn = ('turn the crystal so that its axes follow the face' if normal_axis is None else
+                f'turn the crystal so that one of its principal axes is {AXES[normal_axis]}, the normal of the port '
+                '(any angle of the two others in the port plane works)')
         check.refuse(f'{what}: {problem}; end that material at least one element before the face (a layer of the same '
-                     'diagonal permittivity without those entries), or turn the crystal so that its axes follow the '
-                     'face', f'{_TENSOR_CONSEQUENCE}, so the waves there are not the medium\'s own: part of every '
-                             'wave is reflected and converted at the face, and amplitudes are off by about that share',
+                     f'diagonal permittivity without those entries), or {turn}',
+                     f'{_TENSOR_CONSEQUENCE}, so the waves there are not the medium\'s own: part of every '
+                     'wave is reflected and converted at the face, and amplitudes are off by about that share',
                      key=key)
-    ratio = coupled_shear_ratio(fem, elements, omega)
+    ratio = coupled_shear_ratio(fem, elements, omega, normal_axis)
     if ratio <= 0.0:
         return
     message = (f'{what}: a coupled strain gives its medium off-diagonal permittivity changes up to {ratio:.2g} of the '

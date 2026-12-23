@@ -66,7 +66,7 @@ from .definition_fem_floquet3d import PERIODIC_PORT, PERIODIC_PORT_FEATURES, per
 from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES, mixing_time_counts
 from .definition_fem_ports3d import WAVE_PORT, WAVE_PORT_FEATURES
 from .definition_fem_surface3d import SURFACE_FEATURES
-from .definition_tensor3d import SHEAR_PARAMS
+from .definition_tensor3d import SHEAR_PARAMS, port_normal_issue
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR, FDFDPhysics3D
 from .fem3d import YEE_EQUIVALENT_UNKNOWNS
 from .fem_absorption3d import ABSORPTION_CHUNK_ELEMENTS
@@ -256,7 +256,7 @@ _FEM_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES + SHEAR_PARAMS + tuple(   # eps_
           expands_to=(name,), help=_GYRATION_HELP.format(axis=name[-1]), tip=_GYRATION_TIP.format(axis=name[-1]))
     for name in GYRATION_ARRAYS_3D)
 _FEM_OPTIONAL_MATERIAL_SCHEMA = {**_OPTIONAL_MATERIAL_SCHEMA, **{name: (0.0, (name,)) for name in TENSOR_ARRAYS}}
-_TENSOR_FACE_FEATURES = {WAVE_PORT: 'wave port', PERIODIC_PORT: 'periodic port', FAR_FIELD: 'far field'}
+_TENSOR_FACE_FEATURES = {PERIODIC_PORT: 'periodic port', FAR_FIELD: 'far field'}   # diagonal media only
 _STRAIN_OPTIC_3D_COUPLING = 'solid_em_strain_optic_3d'   # = coupling.definitions_strain_optic3d (not imported)
 TENSOR_ASSEMBLY_SHARE = 0.5   # off-diagonal terms: share of the assembly time added (uncalibrated)
 
@@ -270,6 +270,11 @@ def _set_tensor_names(vctx) -> dict:
         if names:
             found[material.name] = (properties, names)
     return found
+
+
+def _wave_port_normal(params) -> str:
+    """Normal axis 'x' / 'y' / 'z' of a wave_port feature's params."""
+    return params.get('normal', 'x') if params.get('location') == 'interior_plane' else params.get('face', 'x_lo')[0]
 
 
 def _tensor_issues(vctx, physics_spec, settings_values, path):
@@ -322,8 +327,14 @@ def _tensor_issues(vctx, physics_spec, settings_values, path):
                                 'the permittivity tensor has a principal value <= 0 although its diagonal is positive: '
                                 'no transparent crystal has one; check eps_xy, eps_xz, eps_yz against the products of '
                                 'the diagonal values'))
-    faces = list(dict.fromkeys(_TENSOR_FACE_FEATURES[feature.type] for feature in physics_spec.features
-                               if feature.enabled and feature.type in _TENSOR_FACE_FEATURES))
+    known = {**_TENSOR_FACE_FEATURES, **({WAVE_PORT: 'wave port'} if gyrotropic else {})}
+    faces = list(dict.fromkeys(known[feature.type] for feature in physics_spec.features
+                               if feature.enabled and feature.type in known))
+    ports = [(feature.name, _wave_port_normal(feature.params)) for feature in physics_spec.features
+             if feature.enabled and feature.type == WAVE_PORT]
+    issue = port_normal_issue([name for name in names if name in SHEAR_ARRAYS], where, ports, path)
+    if issue is not None:
+        issues.append(issue)
     if faces:
         issues.append(Issue('info', path, f"{where}: the faces of {', '.join(faces)} must not touch the material "
                                           '(their waves are those of a diagonal permittivity; the solve refuses it): '
@@ -1548,7 +1559,8 @@ _DESCRIPTION = (
     'side times the phase, nonsymmetric LU) need the builtin mesher; no subpixel smoothing. Full permittivity tensors '
     '(tetrahedra only): eps_xy / eps_xz / eps_yz of crystals at any angle and the gyration vector of magneto-optic '
     'media (D = eps E + j E x g, non-reciprocal: isolators, circulators; nonsymmetric LU), constant over frequency; '
-    'port, far-field and design faces / objects stay in diagonal media. Driven solves (tetrahedra '
+    'wave ports take a crystal turned in the port plane; periodic ports, far-field faces and design objects stay in '
+    'diagonal media. Driven solves (tetrahedra '
     'only; the Yee grid stays eigen-only): the frequency_domain study solves (K - k0^2 M + sum B) e = f at every study '
     'wavelength (exp(+j omega t), materials, poles and PML at that omega) with one factorisation of the linear solver '
     'per wavelength shared by every right-hand side: one column for all volume sources (dipole_source, '

@@ -12,6 +12,12 @@ one cell layer, the one-sided TFSF ModeSource3D, the ModeMonitor3D decomposition
 # solver drops: a mode reaching a pec / pmc face is approximate there. A plane (PlaneFlux3D) reads E averaged across it (cos(beta_d D/2) of the centre field) and
 # H on it, so a mode of solver power 1 W reads cos(omega dt/2) cos(beta_d D/2) W of discrete flux: the source scales by
 # its inverse at f0 (a P W source reads P on flux planes), the monitor reports that flux-equivalent power.
+# Turned crystals (eps_uv alone: a principal axis along d; tensor_update3d refuses any other tilt at a port): the layer
+# matrix N = Xi - diag(1 / eps_f) of the stepped update (TensorUpdate3D.layer_coupling) enters the mode problem
+# (cross_section_modes, "In-plane off-diagonal permittivity"), so the discrete modes, beta_d and both amplitudes keep
+# their formulas; Xi is symmetric in the face areas, so the unconjugated overlaps stay orthogonal. The incident H curl i
+# of the source goes through Xi like every curl: E_u += cb_u i_u + (dt / eps0) (N i)_u, folded into the incident planes
+# as i + (dt / eps0) (N i) / cb. Left at the plane: float32 round-off, as beside diagonal media.
 # Transverse range (one guide of several on a plane): `span` = port_span's cell ranges per local axis; the mode is
 # solved on those cells only, a cut side is a natural end (no PML, no periodic wrap) one cell outside the range, a side
 # that is not cut keeps the full plane's boundary. The mode must have decayed at a cut side (_CUT_WARN_FRACTION).
@@ -251,6 +257,8 @@ def _materials_digest(materials) -> bytes:
     digest = hashlib.blake2b(digest_size=16)
     arrays = [materials.eps_xx, materials.eps_yy, materials.eps_zz, materials.mu, materials.pec]
     arrays += list(materials.eps_point_deltas or ()) + list(materials.pec_cuts or ())
+    if materials.in_plane is not None:
+        arrays += [getattr(materials.in_plane[0], name) for name in ('indptr', 'indices', 'data')]
     for array in arrays:
         array = np.ascontiguousarray(array)
         digest.update(repr((array.shape, array.dtype.str)).encode())
@@ -278,6 +286,9 @@ def solve_port_modes(physics, normal_axis, layer, omega, n_modes, start_vector=N
         materials = CrossSectionMaterials(
             *(getattr(materials, name)[cells] for name in ('eps_xx', 'eps_yy', 'eps_zz', 'mu', 'pec')),
             eps_point_deltas=None if deltas is None else tuple(delta[cells] for delta in deltas))
+    coupling = layer_coupling(engine, normal_axis, layer, span, reverse_bloch)
+    if coupling is not None:
+        materials = replace(materials, in_plane=coupling)
     solves = getattr(physics, 'port_mode_solves', None)
     # same normal axis = same transverse widths and boundary; omega to 12 digits (a source f0 and a monitor frequency
     # from wavelengths may differ in the last bits); the start vector only seeds Arnoldi
@@ -296,6 +307,13 @@ def solve_port_modes(physics, normal_axis, layer, omega, n_modes, start_vector=N
     if solves is not None:
         solves[key] = solve
     return solve
+
+
+def layer_coupling(engine, normal_axis, layer, span, reverse_bloch=False):
+    """TensorUpdate3D.layer_coupling of a port layer, None without a turned crystal in it."""
+    if engine.tensor_update is None:
+        return None
+    return engine.tensor_update.layer_coupling(engine, normal_axis, layer, span, reverse_bloch)
 
 
 def discrete_beta(mode, spacing):
@@ -420,6 +438,8 @@ class ModeSource3D:
         self.beta = None
         self.warnings = []
         self._incident = None       # [(component, layer, coefficient key, re, im)] device float32 planes
+        self._curls = None          # host complex (n_u, n_v) incident curls (i_u, i_v) of the two E corrections
+        self._turned = False        # the E planes hold the off-diagonal part of a crystal (_turn_electric)
         self._coefficients = {}     # key -> live db / cb plane (u, v), contiguous
         self._launches = {}         # kind 'h' / 'e' -> (fields, grid, block, fixed args) of its pair launch
 
@@ -434,6 +454,7 @@ class ModeSource3D:
             self._solve(engine)
         self._coefficients = plane_coefficients(engine, self.normal_axis, self.cell, self.h_layer, self._origin,
                                                 self._extents)
+        self._turn_electric(engine)
         self._launches = {}   # new coefficient planes (and incident planes after a solve): rebuilt at the next step
 
     def _solve(self, engine):
@@ -459,14 +480,40 @@ class ModeSource3D:
                        ('h' + AXES[v], self.h_layer, 'db', sign * inverse_h * e_u),
                        ('e' + AXES[u], self.cell, 'cb_u', sign * inverse_e * h_v),
                        ('e' + AXES[v], self.cell, 'cb_v', -sign * inverse_e * h_u))
-        self._incident = [(component, layer, key,
-                           engine.xp.ascontiguousarray(engine.xp.asarray(np.real(values), dtype=DTYPE)),
-                           engine.xp.ascontiguousarray(engine.xp.asarray(np.imag(values), dtype=DTYPE)))
+        self._incident = [(component, layer, key, *self._device_planes(engine, values))
                           for component, layer, key, values in corrections]
+        self._curls = tuple(values for *_, values in corrections[2:])
         self.warnings = (list(solve.info.get('warnings', []))
                          + _mode_warnings(self.label, mode, self.mode_number, self.span)
                          + _quadrature_warnings(self.temporal, self.label))
         self.modes, self.mode, self.beta = solve.modes, mode, beta
+
+    @staticmethod
+    def _device_planes(engine, values):
+        """(re, im) contiguous float32 device planes of a host complex plane."""
+        xp = engine.xp
+        return tuple(xp.ascontiguousarray(xp.asarray(part, dtype=DTYPE)) for part in (np.real(values), np.imag(values)))
+
+    def _turn_electric(self, engine):
+        """Fold the off-diagonal part of a turned crystal in the source layer into the two incident planes of the E
+        corrections (module header) with the current cb and tensors; nothing without one."""
+        coupling = layer_coupling(engine, self.normal_axis, self.cell, self.span)
+        if coupling is None:
+            if self._turned:   # materials changed: back to the plain curls
+                self._incident[2:] = [(component, layer, key, *self._device_planes(engine, values))
+                                      for (component, layer, key, *_), values in zip(self._incident[2:], self._curls)]
+                self._turned = False
+            return
+        self._turned = True
+        curl = np.concatenate([values.ravel() for values in self._curls])
+        added = np.split(coupling[0] @ curl * (engine.dt / EPS0), 2)
+        entries = []
+        for (component, layer, key, *_), values, extra in zip(self._incident[2:], self._curls, added):
+            cb = np.asarray(to_host(self._coefficients[key]), dtype=np.float64)
+            extra = extra.reshape(cb.shape)
+            folded = values + np.divide(extra, cb, out=np.zeros(cb.shape, dtype=np.complex128), where=cb > 0.0)
+            entries.append((component, layer, key, *self._device_planes(engine, folded)))
+        self._incident[2:] = entries
 
     def inject_magnetic(self, fields, t):
         """H corrections from the incident E at t (E^n time); nothing before the solve."""

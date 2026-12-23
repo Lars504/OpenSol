@@ -327,6 +327,9 @@ class FDTDEngine3D:
         # tensor_update3d.TensorUpdate3D of the cells with eps_xy / eps_xz / eps_yz (refreshed by every
         # rebuild_materials), None without any: no array and no launch then
         self.tensor_update = None
+        # SHEAR_ARRAYS name -> float32 (nx, ny, nz) change by a coupling (EMPhysics3D.inject_source: the coupling's own
+        # buffer), stepped by tensor_update3d beside the drawn crystals
+        self.coupled_shear = {}
         # design_index3d.DesignIndex3D of the design regions (set_design_regions): own ids, refreshed by refresh_design
         self.design_index = None
         self._first_design_id = 0

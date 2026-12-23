@@ -154,11 +154,14 @@ _MODE_SOURCE_TEXT = ('Guided cross-section mode (full-vector solve with scipy at
                      'containing position, PML included, at the FDTD numerical frequency) injected as a one-sided '
                      'total-field / scattered-field plane: total field from that layer downstream. Solved once before '
                      'the first step; later material changes keep it. pec / pmc domain faces are approximate for modes '
-                     "reaching them. Result 'table' at the source wavelength: mode_number, n_eff, n_eff_imag, "
+                     'reaching them. A crystal turned in the plane (one principal axis along the normal) is solved '
+                     'with its off-diagonal permittivity as the time stepping has it; one tilted against the normal is '
+                     "refused. Result 'table' at the source wavelength: mode_number, n_eff, n_eff_imag, "
                      'loss_db_per_cm, te_fraction, effective_area [m^2], pml_fraction, selected; extras wavelength, '
                      'power, direction, mode_number.')
 _MODE_MONITOR_TEXT = ('Mode decomposition on a plane across the physical window: running DFTs of the tangential E '
-                      '(averaged across the plane) and H, projected on the cross-section mode solved per wavelength at '
+                      '(averaged across the plane) and H, projected on the cross-section mode solved per wavelength '
+                      '(crystals turned in the plane included, as for mode_source) at '
                       "build. Result 'xy' versus wavelength: power_positive / power_negative (a.u., flux-plane "
                       'convention), power_per_cw_* [W] when every source shares one waveform, fraction_* = mode power '
                       '/ source power with exactly one mode source (downstream transmission, upstream reflection; NaN '

@@ -289,11 +289,12 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
 - Index slots = `index_reference.INDEX_SLOTS` (`<array>_update` of eps_r / eps_xx / eps_yy): a family-'em' type takes
   every index coupling (thermo-optic, Pockels, plasma dispersion, strain-optic, acousto-optic) through them.
 - solid_em_strain_optic_3d (`definitions_strain_optic3d.py`) is the one coupling with off-diagonal changes in 3D: on a
-  tetrahedral em_fdfd_3d it adds 'sum' terms into `fem_tensor3d.SHEAR_SHIFT_SLOTS` after its 'index' terms (they read
-  the n0 those record; no entry in the type's `source_slots`); on a diagonal target the dropped part is measured per
-  transfer. It moves strain itself, cell to cell (`strain_optic3d.map_cells`, never the interpolated view, which
-  would smear it across material interfaces), so its transforms ignore `src`.
-- 3D EM targets (em_fdtd_3d, em_fdfd_3d, em_eme_3d) hold a diagonal permittivity: an index coupling writes xx, yy, zz
+  tetrahedral em_fdfd_3d and on em_fdtd_3d it adds 'sum' terms into `fem_tensor3d.SHEAR_SHIFT_SLOTS` after its 'index'
+  terms (they read the n0 those record; no entry in the type's `source_slots`). What a target leaves out (all of it on a
+  diagonal target, with keep_shear off or under `EMPhysics3D.coupled_shear_obstacle`; the `uncoupled_shear_cells` of
+  em_fdtd_3d else) is measured per transfer. It moves strain itself, cell to cell (`strain_optic3d.map_cells`,
+  never the interpolated view, which would smear it across material interfaces), so its transforms ignore `src`.
+- Every other index coupling into a 3D EM target (em_fdtd_3d, em_fdfd_3d, em_eme_3d) writes xx, yy, zz
   and drops the yz / xz / xy changes, with a warning when a crystal has them (`crystal_off_diagonal_issues`: 'full'
   entries for Pockels). An index coupling whose three shifts differ on an isotropic material needs
   `target_material_arrays=('eps_xx', 'eps_yy')` (Pockels), since em_fdtd_3d allocates them on demand.

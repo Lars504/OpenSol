@@ -255,8 +255,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `TensorMaterials3D` or None, only the elements that have any; the MaterialGrid arrays `TENSOR_ARRAYS` exist only when
   a material sets them) and are not in `MATERIAL_ARRAYS` / `permittivity_arrays`. So every reader of
   `element_materials` that uses eps must add them or refuse: added in the assembly (window, PML shell, curved,
-  envelope), element_losses, the error indicator, the renderer's w_e; refused by `refuse_tensor_face` (wave port,
-  periodic port and far-field faces), DesignSystems3D (any gyration; off-diagonals on design elements),
+  envelope), element_losses, the error indicator, the renderer's w_e, and for the entry between the in-plane axes of a
+  wave port in its mode solve (`in_plane_shear` -> `FEMModeMaterials.eps_xy`, drawn and coupled); refused by
+  `refuse_tensor_face` (periodic port and far-field faces; a wave port, `normal_axis=`, for the entries holding its
+  normal and any gyration), DesignSystems3D (any gyration; off-diagonals on design elements),
   optomechanics_3d (`nedelec_overlap`), mirror planes that are no symmetry of the tensor (`mirror_refusal`: g is an
   axial vector) and the Yee grid (fdfd3d `_assemble`).
 - A gyration makes `FEMSystem3D.symmetric` False like a Bloch phase: general LU, no polish, no adjoint; estimates
@@ -277,20 +279,36 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - `FDTDEngine3D.tensor_update` (`TensorUpdate3D`, None without a cell with |eps_ij| > `ROUND_OFF_SHEAR`: no array, no
   launch) adds the off-diagonal part of E right after the unchanged diagonal E update, on the bounding box of its cells
   plus one lower cell per axis. Operator, proof, time-step bound and layer estimate: tensor_update3d header.
+- Two kinds of entries: drawn ones (material arrays) and coupled ones (`EMPhysics3D.coupled_shear` ->
+  `engine.coupled_shear`, written by solid_em_strain_optic_3d through `SHEAR_SHIFT_SLOTS`). Coupled entries never switch
+  the diagonal averaging of a face (no `d_f` there), are mirrored at mirror planes and count as 0 in and beside cells
+  that cannot hold them (`uncoupled_cells`: poles, sigma_e, nonlinear and gain media); the coupling judges what is left
+  out. All of them below `COUPLED_ROUND_OFF`: no tensor update, the run is the diagonal one bit by bit. A new per-cell E
+  term belongs in `uncoupled_cells`, a new global restriction in `coupled_shear_obstacle` and its spec twin
+  `definition_tensor3d.coupled_shear_obstacles`.
 - Everything that adds to D (a current, a curl correction) must go through the same operator: `F` of the update holds
-  the curl and the CPML psi only. DipoleSource3D adds its `TensorUpdate3D.column`; pole and sigma terms, TFSF / mode /
-  beam corrections do not, so they are refused in or beside tensor cells. A new source or loss term does one of the two.
+  the curl and the CPML psi only. DipoleSource3D adds its `TensorUpdate3D.column`, ModeSource3D turns its incident E
+  planes (`_turn_electric`, the in-plane part); pole and sigma terms, TFSF and beam corrections do not, so they are
+  refused in or beside tensor cells. A new source or loss term does one of the two.
 - The object is rebuilt with every `rebuild_materials` (new tables, the row and scratch arrays reused on an equal box):
   the E step graph and the host caches are keyed on it, never write its tables in place.
-- The shear arrays are in neither `MATERIAL_ARRAYS` nor `permittivity_arrays` (couplings write the diagonal); they park
-  like the others. A reader of the engine's eps tables sees the diagonal only.
+- The shear arrays are in neither `MATERIAL_ARRAYS` nor `permittivity_arrays` (couplings write the diagonal arrays, the
+  strain-optic one also `coupled_shear`); they park like the others. A reader of the
+  engine's eps tables sees the diagonal only.
 - F reads psi AFTER update_e_3d stepped it and must stay the exact curl of that kernel (same wraps, same signs): change
   both together. The stability rule is the smallest principal value x mu_r; dt is never lowered silently.
-- Waves of sources, port planes and far fields know diagonal media: `refuse_tensor_faces` (overridable) judges their
+- Waves of plane / beam sources and far fields know diagonal media: `refuse_tensor_faces` (overridable) judges their
   planes at every material refresh; `EMPhysics3D.far_field_surfaces` lists the far-field boxes for it.
+- Mode ports (`solve_port_modes`, ModeSource3D, ModeMonitor3D, port sweep) take drawn entries between the two in-plane
+  axes: `TensorUpdate3D.layer_coupling` hands the mode operator the very matrix of the time step in that layer
+  (`CrossSectionMaterials.in_plane`), so a change of the 3D averages must change it too or the port reflects. Entries
+  holding the port normal are refused: the mode problem is then linear in beta (first order in E_t and H_t) and the
+  backward mode is no mirror image of the forward one, which source, monitor and S-parameter formulas all assume.
+  Coupled entries stay out of the port modes (a warning, a refusal above `COUPLED_FACE_LIMIT`).
 - Faces that touch a tensor cell average 1 / eps, all others eps (or the subpixel value): a vanishing off-diagonal entry
   in one of two different materials therefore changes their interface face at second order in the cell size.
-- Self-tests `selftests_tensor3d` (CPU only: the three kernels have no GPU case).
+- Self-tests `selftests_tensor3d`, ports `selftests_tensor_ports3d`, strain
+  `coupling/selftests_strain_optic_fdtd3d` (CPU only: the kernels have no GPU case).
 
 ## Periodic ports on tetrahedra (fem_floquet_ports3d, definition_fem_floquet3d)
 - Formulation (harmonics, admittances, B = U D conj(U)^T, loads, power-wave scale, energy identity): the

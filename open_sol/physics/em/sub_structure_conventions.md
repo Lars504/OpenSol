@@ -663,6 +663,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - One writer of the E-point eps: `_point_materials` (ghost fill, face means, subpixel deltas, bend factors), used by
   the assembly and by `mode_point_materials` / `ModePhysics.point_materials()`; the em_eme_3d adjoint transposes it
   (physics/eme sub file). Bend factors are per component: a consumer weighting E_z uses the z factors.
+- `CrossSectionMaterials.in_plane` (None: the diagonal operator bit by bit) adds a turned crystal's in-plane coupling
+  matrix to A, B and the E recovery; only the em_fdtd_3d ports set it. Without bend, conformal cuts or line blocks.
 - Solve rules (shift, eigenpair counts, PML drop and ranking, tolerance floors, Arnoldi basis, the real float64 path):
   the constant comments and `solve_prepared_modes`. The estimators cannot see the materials and follow them through
   `mode_eigen_count` (wide), `mode_default_basis(..., cpml_cross_section(settings))` and
@@ -787,6 +789,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - bend_radius on triangles (refused) would need nu_t / nu_zz from the mu tensors, s continued into an x PML ring and
   the overlaps' metric.
 - Self-tests: selftests_modes_fem.
+- `FEMModeMaterials.eps_xy` (None: the diagonal pencil unchanged) is set by the em3d wave ports alone (a crystal turned
+  in the port plane); em_modes has no eps_xy material property.
 - em3d wave ports (`physics/em3d/fem_ports3d`) solve their port modes with `fem_mode_layout` / `solve_fem_modes` on a
   `fem.nedelec_faces3d.PortFace` mesh and rebuild H with `_faraday` and the ring stretch: they rely on the physical
   [E_t; E_z] storage, the fem.dofs Nedelec ids (`global_ids`) of the layout, `layout.ring.stretch`, the walls rule

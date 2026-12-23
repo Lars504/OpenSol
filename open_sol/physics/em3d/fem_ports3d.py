@@ -389,7 +389,11 @@ class WavePort3D(DrivenBoundaryTerm3D):
             raise ValueError(f"wave port '{self.label}': every port triangle belongs to a perfect conductor")
         owners = np.asarray(port.face_set.elements, dtype=np.int64)
         refuse_tensor_face(model_check_of(fem), fem, owners[~pec[owners]], omega, f"wave port '{self.label}'",
-                           key=('wave port tensor permittivity', self.label))
+                           key=('wave port tensor permittivity', self.label), normal_axis=port.frame[2])
+        tensors = fem.element_tensors(omega)   # the entry between u and v: fem_modes takes it (fem_tensor3d header)
+        in_plane = None if tensors is None else tensors.in_plane_shear(owners, port.frame[2])
+        if in_plane is not None:
+            in_plane = np.where(pec_plane, 0.0, in_plane)
         components = port.frame_components(np.asarray(eps, dtype=np.complex128))
         mu = np.ones(len(pec_plane), dtype=np.complex128)
         live_inverse = np.asarray(port.element_values(np.asarray(inverse_mu, dtype=np.complex128)))[~pec_plane]
@@ -397,7 +401,7 @@ class WavePort3D(DrivenBoundaryTerm3D):
         for column in range(3):
             components[pec_plane, column] = 1.0
         materials = FEMModeMaterials(eps_xx=components[:, 0], eps_yy=components[:, 1], eps_zz=components[:, 2], mu=mu,
-                                     pec=pec_plane)
+                                     pec=pec_plane, eps_xy=in_plane)
         key = pec_plane.tobytes()
         layout = self._layouts.get(key)
         if layout is None:
