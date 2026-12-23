@@ -81,6 +81,31 @@ def with_library_chi3(spec, entities, values):
             'reference_wavelength': data.wavelength}
 
 
+def raman_library_data(spec, entities):
+    """(library name, RamanData) under a selection; ValueError without data."""
+    material = library_material(spec, entities)
+    if material.nonlinear is None or material.nonlinear.raman is None:
+        from ...materials import REGISTRY
+        have = sorted(name for name, entry in REGISTRY.items() if entry.nonlinear is not None
+                      and entry.nonlinear.raman is not None)
+        raise ValueError(f"library material '{material.name}' has no Raman data: type the Raman response in (materials "
+                         f"with such data: {', '.join(have)})")
+    return material.name, material.nonlinear.raman
+
+
+def with_library_raman(spec, entities, values):
+    """Resolved chi3_medium values with the Raman response ('glass' or 'crystal' and its numbers) of the selected
+    library material; `values` itself unless raman is 'material'."""
+    if values.get('raman') != MATERIAL_CHOICE:
+        return values
+    data = raman_library_data(spec, entities)[1]
+    if data.fraction is not None:
+        return {**values, 'raman': 'glass', 'raman_fraction': data.fraction, 'raman_depolarized': 0.0,
+                'raman_oscillation_time': data.times[0], 'raman_decay_time': data.times[1]}
+    return {**values, 'raman': 'crystal', 'raman_gain': data.gain, 'raman_wavelength': data.wavelength,
+            'raman_frequency': data.frequency, 'raman_linewidth': data.linewidth}
+
+
 def with_library_kerr(spec, entities, values):
     """Resolved FDTD nonlinear_medium values with n2 and tpa_beta of the selected library material; `values` itself
     unless kerr_data is 'material'."""

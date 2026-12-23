@@ -5,8 +5,8 @@ import functools
 
 import numpy as np
 
-from ._base import (BH_TABLE, TABLE_KINDS, Material, MaterialTable, NkTable, NonlinearData, SecondOrderData,
-                    ThirdOrderData)
+from ._base import (BH_TABLE, TABLE_KINDS, Material, MaterialTable, NkTable, NonlinearData, RamanData,
+                    SecondOrderData, ThirdOrderData)
 from .gold import GOLD
 from .silver import SILVER
 from .aluminum import ALUMINUM
@@ -251,7 +251,7 @@ def fitted_library_poles(name, n_lorentz, wavelength_start, wavelength_stop):
 
 __all__ = [
     'Material', 'NkTable', 'MaterialTable', 'TABLE_KINDS', 'BH_TABLE', 'fitted_library_poles', 'NonlinearData',
-    'SecondOrderData', 'ThirdOrderData', 'KDP_Z_CUT_1064NM', 'ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM',
+    'RamanData', 'SecondOrderData', 'ThirdOrderData', 'KDP_Z_CUT_1064NM', 'ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM',
     'GALLIUM_SELENIDE_Z_CUT',
     'GOLD', 'SILVER', 'ALUMINUM', 'SILICON', 'SILICA', 'SILICON_NITRIDE', 'LITHIUM_NIOBATE_Z_CUT',
     'LITHIUM_NIOBATE_X_CUT', 'AIR', 'WATER', 'HEAVY_WATER', 'WATER_532NM', 'GST_225_AMORPHOUS', 'GST_225_CRYSTALLINE',

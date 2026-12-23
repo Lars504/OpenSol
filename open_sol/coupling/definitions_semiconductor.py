@@ -104,6 +104,12 @@ def _nonlinear_source_issues(vctx, coupling_spec, source_spec, photon_wavelength
     issues = []
     if settings.get('coupling_mode') == 'pump_depleted' and any(two_photon_media(vctx, source_spec, source_type)):
         issues.append(Issue('error', path, _ONE_PAIR_PER_PHOTON.format(source_spec.name)))
+    if settings.get('coupling_mode') == 'pump_depleted' and any(
+            feature.enabled and feature.type == 'chi3_medium' and feature.params.get('raman', 'off') != 'off'
+            for feature in source_spec.features):
+        issues.append(Issue('error', path, f"the absorbed power of '{source_spec.name}' holds the heat of Raman "
+                                           'scattering, which makes no electron-hole pairs, but this coupling counts '
+                                           "one pair per photon energy: set raman 'off' there"))
     if photon_wavelength is None:
         issues.append(Issue('error', path, f"'{source_spec.name}' has a frequency per channel: set photon_wavelength "
                                            '(the vacuum wavelength of the channel that is absorbed)'))

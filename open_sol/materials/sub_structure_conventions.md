@@ -69,7 +69,8 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   is listed with None, reported at the material, and each caller decides what it may be), never its own
   `effective_material_data` loop.
 - Nonlinear optical data (`Material.nonlinear`: `NonlinearData` of `SecondOrderData` = class and d_il, `ThirdOrderData`
-  = n2, tpa_beta) are never a model property: only a medium that asks for 'material' reads them
+  = n2, tpa_beta, `RamanData` = a glass's fraction and times or a crystal's gain and line) are never a
+  model property: only a medium that asks for 'material' reads them
   (`physics/em/library_nonlinear`), so an entry can gain them without changing a model. Each holds one source at one
   wavelength with its uncertainty and reference (required), never a mean of sources; no data rather than a guess. An
   entry gets `optic_axis` exactly when its optical dict is uniaxial, `half_gap_wavelength` when it is a direct-gap

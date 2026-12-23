@@ -1,6 +1,6 @@
 """Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid property dicts,
 tables, nonlinear optical data), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes,
-units and rules), TABLE_KINDS and NonlinearData (SecondOrderData, ThirdOrderData).
+units and rules), TABLE_KINDS and NonlinearData (SecondOrderData, ThirdOrderData, RamanData).
 
 NkTable: tabulated complex index for the nk_fit dispersion fit. MaterialTable: a tabulated curve with its source;
 TABLE_KINDS: the curves a Material may carry and the model property each feeds."""
@@ -216,12 +216,44 @@ class ThirdOrderData:
 
 
 @dataclass(frozen=True)
+class RamanData:
+    """Raman response of one source, in one of two forms. A glass: the delayed fraction of the total Kerr index and the
+    oscillation and decay times (tau1, tau2) [s] of its response (core.raman). A crystal of the diamond structure: gain
+    g_R [m/W] at line centre of a Stokes wave at the vacuum wavelength `wavelength` [m] (light polarised for the full
+    gain), shift `frequency` and full width `linewidth` [Hz]."""
+
+    uncertainty: str
+    reference: str
+    fraction: Optional[float] = None
+    times: Optional[tuple] = None
+    gain: Optional[float] = None
+    wavelength: Optional[float] = None
+    frequency: Optional[float] = None
+    linewidth: Optional[float] = None
+
+    def __post_init__(self):
+        glass = {'fraction': self.fraction, 'times': self.times}
+        crystal = {name: getattr(self, name) for name in ('gain', 'wavelength', 'frequency', 'linewidth')}
+        used = crystal if self.fraction is None else glass
+        if None in used.values() or any(value is not None for form in (glass, crystal) if form is not used
+                                        for value in form.values()):
+            raise ValueError('RamanData needs fraction and times (glass), or gain, wavelength, frequency and linewidth '
+                             '(crystal)')
+        numbers = crystal if used is crystal else {'fraction': self.fraction, 'tau1': self.times[0],
+                                                   'tau2': self.times[1]}
+        _check_nonlinear('RamanData', numbers, self.uncertainty, self.reference)
+        if not all(value > 0.0 for value in numbers.values()) or (used is glass and self.fraction > 1.0):
+            raise ValueError('RamanData: every value must be > 0 and the fraction at most 1')
+
+
+@dataclass(frozen=True)
 class NonlinearData:
-    """Nonlinear optical data of a library material. Read only on request, by the nonlinear media whose class or
-    strength is 'material' (physics.em.library_nonlinear); never part of model_properties()."""
+    """Nonlinear optical data of a library material. Read only on request, by the nonlinear media whose class,
+    strength or Raman response is 'material' (physics.em.library_nonlinear); never part of model_properties()."""
 
     chi2: Optional[SecondOrderData] = None
     chi3: Optional[ThirdOrderData] = None
+    raman: Optional[RamanData] = None
 
 
 @dataclass(frozen=True)

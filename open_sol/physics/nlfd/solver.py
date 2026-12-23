@@ -9,11 +9,13 @@ pump-depleted self-consistent solution (Picard / Anderson or Newton-Krylov)."""
 # run backend (self.xp = domain.xp: cupy or numpy, as the channels' FDFDPhysics).
 import copy
 import math
+from dataclasses import replace
 
 from ...core.backend import check_backend_array, to_host
 from ...core.constants import C0, DTYPE
 from ...core.iteration_log import IterationStream, active_log
 from ...core.mirror import MIRROR_SIGNS
+from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from ...solvers.sparse_direct import SparseDirectSolver
 from ..em.boundaries import BCType, solver_boundary_config
@@ -23,14 +25,15 @@ from ..em.adjoint import is_objective
 from ...core.design_density import DesignRegion, paint_regions
 from ..em.solvers.fdfd_2d import FDFDPhysics
 from ..em.yee_grid import grid_cell_widths
-from .absorption import absorbed_power_density, carrier_density
+from .absorption import absorbed_power_density, carrier_density, raman_exchange
 from .adjoint import cascade_sensitivity
 from .continuation import SWEEP_NEEDS, solve_power_sweep
 from .iteration import (ITERATION_METHODS, PumpDepletedSettings, solve_newton_krylov, solve_pump_depleted,
                         solve_undepleted)
 from .media import bulk_medium
 from .mixing import (MILLER_REFERENCE_HARMONICS, build_mixing_table, describe_mixing, inexact_term_issues,
-                     miller_scales, resolve_channels, scaled_table, solve_order)
+                     instantaneous_terms, miller_scales, resolve_channels, scaled_table, solve_order)
+from .raman import MILLER_RAMAN_CONSEQUENCE, MILLER_RAMAN_MESSAGE
 from .renderer import NonlinearRenderer
 from .sheets import line_sheet, surface_sheet
 from .sources import (ChannelFieldStore, FreeCarriers, KerrOperatorTerm, NewtonLinearization,
@@ -114,6 +117,7 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         self.store = ChannelFieldStore(self.channels, domain, self.boundary_config,
                                        [physics.lower_wrap_factors for physics in self.channel_physics])
         self.media = []               # media.BulkMedium
+        self.raman_responses = {}     # chi(3) medium name -> raman.RamanResponse (its delayed part)
         self.sheets = []              # sheets.SheetMedium (surface chi(2), 2D-material sheets)
         self.design_regions = []      # em design_density.DesignRegion (optimization study; writes the shared arrays)
         self._sensitivity = None      # (key, adjoint.EpsSensitivity): eps_sensitivity() cache
@@ -208,6 +212,19 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         self.mixing = None
         self._dirty = True
         return medium
+
+    def set_raman_response(self, name, response):
+        """Give the chi(3) bulk medium `name` a delayed part (raman.RamanResponse, scaled per cell as the medium's
+        tensor, which is then its instantaneous part); overridable refusal with Miller's rule."""
+        medium = next((medium for medium in self.media if medium.name == name), None)
+        if medium is None or medium.order != 3:
+            raise ValueError(f'no chi(3) bulk medium {name!r} to take a Raman response')
+        if medium.miller_reference_omega is not None:
+            model_check_of(self.domain).refuse(f'nonlinear medium {name!r}: {MILLER_RAMAN_MESSAGE}',
+                                               MILLER_RAMAN_CONSEQUENCE)
+        self.raman_responses[name] = response
+        self.mixing = None
+        self._dirty = True
 
     def _check_new_medium(self, name, *masks):
         """ValueError for a taken medium / sheet name, TypeError for a mask that is not a bool full-grid array of the
@@ -304,7 +321,9 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
     def _build_mixing(self):
         """Mixing table of the channels and media (Miller factors applied); (re)attach the applied phasors, free
         carriers and the pump-depleted Kerr operator terms (picard) or the Newton linearisation (newton)."""
-        table = build_mixing_table(self.channels, [medium.mixing_tensor() for medium in (*self.media, *self.sheets)])
+        table = build_mixing_table(self.channels, [
+            replace(medium.mixing_tensor(), raman=self.raman_responses.get(medium.name))
+            for medium in (*self.media, *self.sheets)])
         if not table.terms:
             reasons = '; '.join(table.dropped[:3]) or 'no medium, or no exact frequency combination of the channels'
             raise ValueError(f"no process couples the channels ({reasons})")
@@ -327,7 +346,8 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         bulk_names = {medium.name for medium in self.media}   # sheet SPM / XPM stay in the rhs (no operator term)
         kerr_applied = tuple(term for term in applied if term.kerr and term.medium in bulk_names)
         carriers = pump_depleted and kerr_applied and any(medium.carriers is not None for medium in self.media)
-        self.free_carriers = FreeCarriers(kerr_applied, self.store, self.media) if carriers else None
+        self.free_carriers = (FreeCarriers(instantaneous_terms(kerr_applied), self.store, self.media)
+                              if carriers else None)   # Raman scattering makes no carriers
         for target in range(len(self.channels)):
             target_terms = tuple(term for term in applied if term.target == target)
             if target_terms or self.free_carriers is not None:
@@ -565,9 +585,10 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """power_exchange_<channel> = W_k [W/m] of the applied terms incl. free carriers (2D: per unit length in z),
-        power_exchange_imbalance = |sum W| / sum |W| of every table term, nonlinear_absorption = -sum W of every applied
-        mixing term (pump_depleted; bulk media and sheets: TPA incl. Im chi3 of FWM / THG), free_carrier_absorption =
-        -W of the carrier terms, peak_carrier_density
+        power_exchange_imbalance = |sum W| / sum |W| of every table term (the sum without the Raman part),
+        raman_absorption / raman_photon_imbalance (absorption.raman_exchange; 0 without one), nonlinear_absorption =
+        -sum W of every applied mixing term (pump_depleted; bulk media and sheets: TPA incl. Im chi3 of FWM / THG, and
+        the Raman heat), free_carrier_absorption = -W of the carrier terms, peak_carrier_density
         [1/m^3], iterations (sweeps / Newton steps) and residual of the last solve."""
         if self.cascade is None:
             return {}
@@ -584,7 +605,10 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
                 scalars[f'power_exchange_{self.channels[target].name}'] = power_of(source)
             exchange = [power_of(source) for source in self._diagnostic_sources.values()]
             total = sum(abs(power) for power in exchange)
-            scalars['power_exchange_imbalance'] = abs(sum(exchange)) / total if total > 0.0 else 0.0
+            raman_heat, raman_imbalance = raman_exchange(self) if self.raman_responses else (0.0, 0.0)
+            scalars['power_exchange_imbalance'] = abs(sum(exchange) + raman_heat) / total if total > 0.0 else 0.0
+            scalars['raman_absorption'] = raman_heat if self.coupling_mode == 'pump_depleted' else 0.0
+            scalars['raman_photon_imbalance'] = raman_imbalance
             scalars['free_carrier_absorption'] = -sum(self._carrier_work(target) for target in self._sources)
             # pump_depleted: every term acts, so -sum_k W_k is the field power lost (absorption.py header)
             scalars['nonlinear_absorption'] = (-sum(power_of(source) for source in self._sources.values())

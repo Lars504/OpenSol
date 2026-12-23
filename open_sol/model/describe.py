@@ -874,9 +874,9 @@ _GEOMETRY_NOTES = (
 _MATERIAL_NOTES = (
     'Nonlinear data of a library entry (chi2: crystal class and d_il in m/V in crystal axes; chi3: n2 in m^2/W, '
     'tpa_beta in m/W; each at one stated wavelength, with uncertainty and source) act only where a medium asks for '
-    "them: crystal_class 'material' (chi2_medium), strength 'material' (chi3_medium), kerr_data 'material' "
-    '(nonlinear_medium). They are no material property and are not rescaled to the wavelength of the run (validation '
-    'warns; em_fdfd_nonlinear: miller_scaling).',
+    "them: crystal_class 'material' (chi2_medium), strength 'material' and raman 'material' (chi3_medium), kerr_data "
+    "'material' (nonlinear_medium). They are no material property and are not rescaled to the wavelength of the run "
+    '(validation warns; em_fdfd_nonlinear: miller_scaling).',
     'MaterialSpec.library takes a library material name below; properties override its values (a null property '
     'keeps the library value); dispersion null inherits the library poles, [] removes them, a list replaces them.',
     'Materials apply in list order, later materials winning overlapping (whole) cells. A material whose selection '
@@ -2453,10 +2453,14 @@ def _materials_section(registry):
 
 
 def _nonlinear_entry(data):
-    """describe() entry of a library NonlinearData: {'chi2' | 'chi3': fields}, {} without data."""
-    return {} if data is None else {order: _plain(vars(part)) for order, part in (('chi2', data.chi2),
-                                                                                  ('chi3', data.chi3))
-                                    if part is not None}
+    """describe() entry of a library NonlinearData: {'chi2' | 'chi3' | 'raman': fields}, {} without data."""
+    if data is None:
+        return {}
+    entry = {order: _plain(vars(part)) for order, part in (('chi2', data.chi2), ('chi3', data.chi3))
+             if part is not None}
+    if data.raman is not None:   # one of two forms: the other's fields are None
+        entry['raman'] = {name: _plain(value) for name, value in vars(data.raman).items() if value is not None}
+    return entry
 
 
 def _library_table_entry(table):

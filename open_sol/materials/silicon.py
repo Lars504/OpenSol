@@ -1,6 +1,6 @@
 """Library material SILICON: crystalline silicon at 1.55 um (n = 3.476) with thermal, elastic, photoelastic and
 drift-diffusion data and its Green 2008 n, k table."""
-from ._base import Material, NonlinearData, ThirdOrderData
+from ._base import Material, NonlinearData, RamanData, ThirdOrderData
 from .nk_data import SILICON_GREEN_2008
 
 SILICON_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
@@ -8,7 +8,13 @@ SILICON_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
     uncertainty='published n2 near 1.55 um spreads from about 2.4e-18 to 6e-18 m^2/W, tpa_beta by tens of '
                 'percent; both depend on the direction of the field in the cubic crystal',
     reference='n2: Bristow et al., Appl. Phys. Lett. 90, 191104 (2007), 1.55 um, 200 fs Z-scan; tpa_beta: Dinu et '
-              'al., Appl. Phys. Lett. 82, 2954 (2003), 1.54 um'))
+              'al., Appl. Phys. Lett. 82, 2954 (2003), 1.54 um'), raman=RamanData(
+    gain=1.0e-10, wavelength=1.55e-6, frequency=15.6e12, linewidth=105e9,
+    uncertainty='the gain coefficient is known to a factor of a few only: about 9 to 20 cm/GW from waveguide gain near '
+                '1.55 um, 4 to 76 cm/GW over all publications (10 cm/GW here); shift and width at 300 K, undoped, '
+                'unstrained',
+    reference='shift and width: Claps et al., Opt. Express 11, 1731 (2003); gain: the low end of the 10-20 cm/GW '
+              'range stated by Raghunathan et al., Opt. Express 15, 14355 (2007)'))
 
 SILICON = Material(
     name='silicon',

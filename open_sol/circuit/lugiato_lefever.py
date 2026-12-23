@@ -66,12 +66,12 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..core.constants import HBAR
+from ..core.raman import (SILICA_RAMAN_FRACTION, SILICA_RAMAN_TIMES, raman_delay,  # noqa: F401 (re-exported)
+                          raman_spectrum)
 from .envelope import SECH_FWHM
 from .interaction_picture import LANDING, relative_error, rms as _rms, step as _step, step_factor
 from .resonators import scaled_roots
 
-SILICA_RAMAN_FRACTION = 0.18
-SILICA_RAMAN_TIMES = (12.2e-15, 32e-15)   # s: tau1 (1 / oscillation rate) and tau2 (decay) of the silica h_R
 STABILITY_TOLERANCE = 1e-6   # largest eigenvalue real part [kappa / 2] counted as stable (the translation mode is 0)
 _FORWARD = 'forward'
 _UNIFORM = 1e-8              # rms(dpsi/dtheta) / rms(psi) below which a guess is uniform (no frame velocity)
@@ -141,22 +141,6 @@ def dispersion_from_resonances(mode_numbers, angular_frequencies) -> dict:
     omega0 = float(omega[found[0]])
     d1 = 0.5 * float(omega[found[1]] - omega[found[-1]])
     return {'omega0': omega0, 'd1': d1, 'dint': omega - omega0 - d1 * mu}
-
-
-def raman_spectrum(angular_frequency, times=SILICA_RAMAN_TIMES):
-    """H(Omega) = int h_R(t) exp(-j Omega t) dt of the two-time response h_R = (tau1^2 + tau2^2) / (tau1 tau2^2)
-    exp(-t / tau2) sin(t / tau1) (H(0) = 1) at offsets Omega [rad/s] from the carrier (default silica times [s])."""
-    tau1, tau2 = (_positive('raman tau1', times[0]), _positive('raman tau2', times[1]))
-    a, b = 1.0 / tau2, 1.0 / tau1
-    omega = np.asarray(angular_frequency, dtype=np.float64)
-    return (a * a + b * b) / ((a + 1j * omega) ** 2 + b * b)
-
-
-def raman_delay(times=SILICA_RAMAN_TIMES) -> float:
-    """First moment int t h_R(t) dt = 2 a / (a^2 + b^2) [s] of the two-time response (a = 1 / tau2, b = 1 / tau1);
-    T_R = f_R x this sets the Raman shift rate."""
-    a, b = 1.0 / _positive('raman tau2', times[1]), 1.0 / _positive('raman tau1', times[0])
-    return 2.0 * a / (a * a + b * b)
 
 
 def kerr_from_nonlinear_index(omega0, n2, effective_area, group_index, d1) -> float:

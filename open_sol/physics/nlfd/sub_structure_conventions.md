@@ -37,6 +37,20 @@ headers and help texts; this file keeps the cross-file rules.
   before `chi2_tensor` / `chi3_tensor`, which know neither: every new reader of resolved medium values (d_il, n2,
   tpa_beta, reference_wavelength) does that first, or sees the hidden typed values.
 
+- `with_library_raman` likewise before `chi3_raman`; `chi3_tensor` is the instantaneous part only (a glass gives f_R of
+  Re chi3 to its Raman part), so a reader that wants the total SPM value takes `chi3_xxxx`.
+
+## Raman part of a chi3 medium (raman.py, definition_raman.py)
+- It is a complex, frequency-dependent share of `MixingTerm.components` (`parts` = instantaneous, Raman), never of
+  `medium.tensor`: every evaluation of a term (density, tangent, Kerr operator, adjoint) reads `components`. Code that
+  contracts `medium.tensor` itself drops the Raman part without a word: em3d `fem_mixing3d` does, so em_fdfd_3d has no
+  raman params.
+- Im of a term no longer means two-photon absorption: a reader that means photon pairs or carriers takes
+  `mixing.instantaneous_terms` (`photon_pair_terms`, `FreeCarriers`). The Raman heat stays in `nonlinear_absorption` and
+  em_heat_joule.
+- Photon balance needs R_ijkl symmetric in ij, in kl and under ij <-> kl (`RamanResponse` checks) and the one rule for
+  every 2:2 term (no part from the sum frequency); a new response form keeps both.
+
 ## Adding a nonlinear term
 A new term (bulk, sheet or carrier-like) must:
 - collocate / distribute through C / C* (sources.py) or its own exact adjoint pair, never `yee_grid.face_average` (it

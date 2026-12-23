@@ -242,10 +242,11 @@ CONTRACTS = (
              'core: never physics, model, api, gui or io (its selftests module compares against physics inside its '
              'checks)', importers=tree('circuit'), only=tree('circuit', 'core'), skip=SELFTEST_MODULES),
     Contract('circuit_module_level', 'open_sol.circuit imports only core.constants, core.sparameters (the shared '
-             'S-parameter format, numpy only), core.model_check (standard library only) and itself at module level '
-             '(numpy there, scipy inside functions): the package imports light (its selftests module follows '
-             'selftests_module_level)', importers=tree('circuit'),
-             scope='module', only=('core.constants', 'core.sparameters', 'core.model_check') + tree('circuit'),
+             'S-parameter format, numpy only), core.raman (numpy only), core.model_check (standard library only) and '
+             'itself at module level (numpy there, scipy inside functions): the package imports light (its selftests '
+             'module follows selftests_module_level)', importers=tree('circuit'),
+             scope='module',
+             only=('core.constants', 'core.sparameters', 'core.raman', 'core.model_check') + tree('circuit'),
              skip=SELFTEST_MODULES),
     Contract('circuit_importers', 'open_sol.circuit is imported by no package module but photonic_circuit and '
              'selftests modules', importers=('*',), never=tree('circuit'),
@@ -375,10 +376,10 @@ CONTRACTS = (
              allowed=(('coupling.standard', 'physics.heat.coupling'),
                       ('coupling.slot_sum', 'physics.em.index_reference'),
                       ('coupling.index_terms', 'physics.em.index_reference'))),
-    Contract('nlfd_tables_numpy_only', 'nlfd mixing / tensors / sheets import only core.constants and each other at '
-             'module level (GUI thread)', scope='module',
-             importers=('physics.nlfd.mixing', 'physics.nlfd.tensors', 'physics.nlfd.sheets'),
-             only=('core.constants', 'physics.nlfd.mixing', 'physics.nlfd.tensors')),
+    Contract('nlfd_tables_numpy_only', 'nlfd mixing / raman / tensors / sheets import only core.constants, core.raman '
+             '(numpy only) and each other at module level (GUI thread)', scope='module',
+             importers=('physics.nlfd.mixing', 'physics.nlfd.raman', 'physics.nlfd.tensors', 'physics.nlfd.sheets'),
+             only=('core.constants', 'core.raman', 'physics.nlfd.mixing', 'physics.nlfd.tensors')),
     Contract('crystal_tensors_numpy_only', 'materials.crystal_tensors imports no package module at module level',
              importers=('materials.crystal_tensors',), scope='module', only=()),
 )

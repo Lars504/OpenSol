@@ -17,14 +17,18 @@ pairs that two-photon absorption makes (em_semiconductor_two_photon_generation).
 # degenerate q / (2 hbar omega); a pair of one photon of channel a and one of b: q_a = G hbar omega_a, q_b = G hbar
 # omega_b, so G = (q_a + q_b) / (hbar omega_a + hbar omega_b). Photon-pair terms = chi(3) terms with exactly one
 # conjugated source (two photons in, two out: SPM, XPM, FWM). Their real parts keep the photon number and cancel in the
-# sum over channels, as does any response that only moves photons between channels. THG / TFG (three in, one out) keep
-# no such count, and linear, free-carrier and chi(2) loss make no pairs: none of them enters.
+# sum over channels. THG / TFG (three in, one out) keep no such count, and linear, free-carrier and chi(2) loss make no
+# pairs: none of them enters. The Raman part of a term (MixingTerm.parts) has a complex value, but only moves photons
+# from one channel to a lower one: it is taken out of the photon-pair terms (its pair rate would cancel in the sum up to
+# round-off) and stays in the heat, where the photons' energy difference is the phonons' share.
 from ...core.backend import array_module_of
 from ...core.constants import DTYPE, HBAR
 from ..em.harmonic import absorbed_power_ez, absorbed_power_hz
-from .mixing import POLARIZATION_COMPONENTS
+from .mixing import POLARIZATION_COMPONENTS, instantaneous_terms, raman_terms
 from .sheets import sheet_site_absorption
-from .sources import polarization_density
+from .sources import delivered_power, polarization_density
+
+RAMAN_FLOOR = 1e-9   # raman_exchange: smallest exchange, relative to the reactive one, its imbalance is relative to
 
 
 def extra_permittivity_loss(physics):
@@ -110,9 +114,34 @@ def absorbed_power_density(nonlinear_physics, out):
 
 
 def photon_pair_terms(terms):
-    """The chi(3) terms among MixingTerms that take two photons and give two (exactly one conjugated source)."""
-    return tuple(term for term in terms
-                 if term.order == 3 and sum(1 for _, conjugate in term.sources if conjugate) == 1)
+    """The chi(3) terms among MixingTerms that take two photons and give two (exactly one conjugated source), without
+    their Raman part (header)."""
+    return instantaneous_terms(term for term in terms
+                               if term.order == 3 and sum(1 for _, conjugate in term.sources if conjugate) == 1)
+
+
+def raman_exchange(nonlinear_physics):
+    """(heat, imbalance) of the Raman part of every table term of the bulk media on the stored fields: heat = -sum_k W_k
+    [W/m] left to the lattice; imbalance = |sum_k W_k / omega_k| / sum_k |W_k / omega_k| (0: photon number kept; the
+    denominator at least RAMAN_FLOOR of the reactive exchange: no ratio of two round-offs; host syncs)."""
+    nl = nonlinear_physics
+    store = nl.store
+    media = {medium.name: medium for medium in nl.media}
+    powers, photons, reactive = [], [], 0.0
+    for target, source in nl._diagnostic_sources.items():
+        terms = raman_terms(source.bulk_terms)
+        field = store.centre_vector(target)
+        if not terms or field is None:
+            continue
+        omega = nl.channels[target].omega
+        fields = {index: store.centre_vector(index) for index in {index for term in terms for index, _ in term.sources}}
+        density = polarization_density(terms, fields, media, source.components, store.shape, store.xp)
+        powers.append(delivered_power(omega, field, density, nl.cell_area))
+        photons.append(powers[-1] / omega)
+        reactive += 0.5 * sum(nl.cell_area.integral(store.xp.abs(field[component] * values))
+                              for component, values in density.items())
+    moved = max(sum(abs(rate) for rate in photons), RAMAN_FLOOR * reactive)
+    return 0.0 - sum(powers), abs(sum(photons)) / moved if moved > 0.0 else 0.0
 
 
 def makes_pairs(nonlinear_physics):

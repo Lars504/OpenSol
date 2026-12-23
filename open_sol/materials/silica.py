@@ -1,6 +1,7 @@
 """Library material SILICA: fused silica at 1.55 um (n = 1.444, lossless, non-dispersive) with thermal, elastic,
 photoelastic and DC data and its Malitson 1965 formula table."""
-from ._base import Material, NonlinearData, ThirdOrderData
+from ..core.raman import SILICA_RAMAN_FRACTION, SILICA_RAMAN_TIMES
+from ._base import Material, NonlinearData, RamanData, ThirdOrderData
 from .index_formulas import IndexFormula, sellmeier
 
 # I. H. Malitson, "Interspecimen comparison of the refractive index of fused silica", J. Opt. Soc. Am. 55, 1205
@@ -13,7 +14,13 @@ SILICA_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
     n2=2.42e-20, tpa_beta=0.0, wavelength=1.55e-6, index=1.444,
     uncertainty='about 10-15 % between sources (Milam, Appl. Opt. 37, 546 (1998), assesses (2.74 +- 0.17)e-20 m^2/W at '
                 '1.053 um); doped fibre glass differs',
-    reference='Flom et al., Appl. Opt. 54, F123 (2015), 1.55 um, 97 fs Z-scan'))
+    reference='Flom et al., Appl. Opt. 54, F123 (2015), 1.55 um, 97 fs Z-scan'), raman=RamanData(
+    fraction=SILICA_RAMAN_FRACTION, times=SILICA_RAMAN_TIMES,
+    uncertainty='published fractions run from about 0.15 to 0.25; one damped oscillator for a broad, structured '
+                'spectrum: right near the 13.2 THz peak to some 10 %, too weak below about 5 THz and without the '
+                'shoulder at 15 THz',
+    reference='fraction: Stolen et al., J. Opt. Soc. Am. B 6, 1159 (1989); times: Blow and Wood, IEEE J. Quantum '
+              'Electron. 25, 2665 (1989)'))
 
 SILICA = Material(
     name='silica',

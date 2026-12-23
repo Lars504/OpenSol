@@ -5,7 +5,9 @@
 # channel exactly by its coefficient vector; channels given by separate wavelengths are compared with 1e-12 relative.
 # Response of order n at channel k: P_k = eps0 2^(1-n) sum over ordered signed source tuples chi(n) : E..E,
 # E_{-m} = conj(E_m). The tensors are symmetric in their source indices (tensors.symmetrize_sources), so one term per
-# multiset of signed sources carries factor 2^(1-n) x (number of orderings).
+# multiset of signed sources carries factor 2^(1-n) x (number of orderings). A Raman part (MediumTensor.raman) depends
+# on the frequencies too: its value per term is the mean over the joint permutations of indices and frequencies (raman.py
+# header), added to the tensor's in the term's `components`, which every consumer reads (sources, tangent, adjoint).
 import itertools
 import math
 import re
@@ -61,11 +63,13 @@ class Channel:
 @dataclass(frozen=True, eq=False)
 class MediumTensor:
     """chi(n) of one medium in model axes [(m/V)^(n-1)], source indices symmetrised; process_scales = ((process,
-    real factor), ...) multiplying the factor of that process's terms (per-process chi3, e.g. THG)."""
+    real factor), ...) multiplying the factor of that process's terms (per-process chi3, e.g. THG); raman = a chi(3)
+    medium's raman.RamanResponse (beside the instantaneous `tensor`) or None."""
     name: str
     order: int
     tensor: np.ndarray
     process_scales: tuple = ()
+    raman: object = None
 
     @classmethod
     def from_tensor(cls, name, order, tensor, process_scales=()):
@@ -89,6 +93,7 @@ class MixingTerm:
     kerr: bool                # chi(3) |E_m|^2 E_target (operator term in the pump-depleted mode)
     components: tuple         # ((i, (j, ..), value), ...) non-zero entries the target / source channels carry
     exact: bool               # frequency matched by the coefficient vectors (else within FREQUENCY_MATCH_RTOL)
+    parts: tuple = None       # (instantaneous, Raman) entries whose sum `components` is; None: no Raman part
 
 
 @dataclass(frozen=True)
@@ -271,6 +276,26 @@ def _active_components(tensor, target_components, source_components):
     return tuple(entries)
 
 
+def _with_raman(prompt, raman):
+    """Sum of two entry tuples of _active_components (one entry per index set)."""
+    total = {(i, js): complex(value) for i, js, value in prompt}
+    for i, js, value in raman:
+        total[i, js] = total.get((i, js), 0.0) + value
+    return tuple((i, js, value) for (i, js), value in total.items())
+
+
+def instantaneous_terms(terms):
+    """The MixingTerms without their Raman part (terms without one unchanged, terms of nothing else left out): what
+    absorbs two photons and so makes carriers."""
+    return tuple(term if term.parts is None else replace(term, components=term.parts[0], parts=None)
+                 for term in terms if term.parts is None or term.parts[0])
+
+
+def raman_terms(terms):
+    """The Raman parts of MixingTerms as terms of their own."""
+    return tuple(replace(term, components=term.parts[1], parts=None) for term in terms if term.parts is not None)
+
+
 def source_text(channels, sources):
     """'p + p', 'p - s', 'p + s - i' of a source multiset (conjugated sources subtracted)."""
     plain = [channels[index].name for index, conjugate in sources if not conjugate]
@@ -300,6 +325,9 @@ def build_mixing_table(channels, media):
                 counts[source] = counts.get(source, 0) + 1
             orderings = math.factorial(order) // math.prod(math.factorial(count) for count in counts.values())
             source_components = [channels[index].components for index, _ in sources]
+            raman_tensor = None
+            if medium.raman is not None and [conjugate for _, conjugate in sources] == [False, False, True]:
+                raman_tensor = medium.raman.term_tensor(*(channels[index].omega for index, _ in sources))
             landed = False
             for target, channel in enumerate(channels):
                 exact = bool(np.array_equal(vector, coefficient_vectors[target]))
@@ -311,7 +339,11 @@ def build_mixing_table(channels, media):
                     continue
                 landed = True
                 process, kerr = _process_name(order, target, sources)
-                components = _active_components(medium.tensor, channel.components, source_components)
+                components, parts = _active_components(medium.tensor, channel.components, source_components), None
+                if raman_tensor is not None:
+                    delayed = _active_components(raman_tensor, channel.components, source_components)
+                    if delayed:
+                        components, parts = _with_raman(components, delayed), (components, delayed)
                 label = f'{process} {source_text(channels, sources)} -> {channel.name} (medium {medium.name})'
                 if not components:
                     dropped.append(f'{label}: no tensor component couples these polarisations')
@@ -322,8 +354,9 @@ def build_mixing_table(channels, media):
                     continue
                 terms.append(MixingTerm(process=process, order=order, target=target, sources=tuple(sources),
                                         factor=factor, medium=medium.name, kerr=kerr, components=components,
-                                        exact=exact))
-            if not landed and _active_components(medium.tensor, (0, 1, 2), source_components):
+                                        exact=exact, parts=parts))
+            if not landed and any(_active_components(tensor, (0, 1, 2), source_components)
+                                  for tensor in (medium.tensor, raman_tensor) if tensor is not None):
                 off_set_count += 1
                 if len(off_set) < 5:
                     wavelength_nm = 2.0 * math.pi * C0 / omega * 1e9
@@ -405,6 +438,7 @@ def describe_mixing(table, terms=None, max_components=3):
         strongest = sorted(term.components, key=lambda entry: -abs(entry[2]))[:max_components]
         names = ', '.join('chi_' + _AXIS_LETTERS[i] + ''.join(_AXIS_LETTERS[j] for j in js) for i, js, _ in strongest)
         more = f' (+{len(term.components) - len(strongest)} more)' if len(term.components) > len(strongest) else ''
+        more += ' with Raman part' if term.parts is not None else ''
         lines.append(f'{term.process} {source_text(table.channels, term.sources)} -> '
                      f'{table.channels[term.target].name}, chi{term.order} medium {term.medium}, factor '
                      f'{term.factor:g}, {names}{more}')

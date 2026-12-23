@@ -111,7 +111,8 @@ forms, integrator, Newton; interaction_picture: the shared Runge-Kutta step and 
 - The integrator holds the detuning (sweep at the step midpoint, thermal at the step start) inside the exact linear
   step: second order in the sweep rate, which the error estimate does not see; keep d zeta / d tau << 1 (a soliton-step
   sweep at 1e-3 .. 1e-2 is fine) or cap max_step. Raman and shock act on the circular round trip (h_R must decay
-  within 2 pi / D1); shock factors 1 + tau_s mu D1 must stay > 0 on the grid (raises).
+  within 2 pi / D1; h_R and the silica data are `core.raman`, shared with physics/nlfd); shock factors
+  1 + tau_s mu D1 must stay > 0 on the grid (raises).
 
 ## Self-tests
 - `circuit.selftests` holds `check_circuit_*(add)`, `circuit.selftests_lle` the `check_circuit_lle_*(add)` of the comb

@@ -34,13 +34,14 @@ from ..em.definition_design import design_region_feature
 from ..em.definition_fdfd import EM_FDFD_EZ, EM_FDFD_HZ, direct_solver_issues, fdfd_assembly_ops
 from ..em.definition_feature_validation import bloch_period_line_issues, conducting_sheet_line_issues
 from ..em.library_nonlinear import (MATERIAL_CHOICE, check_library_data, validated_library_values, with_library_chi2,
-                                    with_library_chi3)
+                                    with_library_chi3, with_library_raman)
 from ..em.materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from ..em.memory_estimates import ASSEMBLY_PHASE, fdfd_memory_estimate
 from ..em.placement import PERMITTIVITY_SLOTS
 from .adjoint import ADJOINT_MAX_PRODUCTS
 from .continuation import SWEEP_BUFFERS
 from .definition_continuation import POWER_SWEEP, sweep_values, sweep_work
+from .definition_raman import RAMAN_NEEDS_INDEX, RAMAN_PARAMS, instantaneous_chi3, raman_issues, raman_response
 from .definition_sheets import SHEET_NONLINEARITY, SURFACE_CHI2, sheet_mixing_tensors
 from .iteration import (ANDERSON_GRAM_CHUNK, GMRES_MAX_ITERATIONS, GMRES_RESTART, ITERATION_METHODS,
                         NEWTON_BUFFERS)
@@ -199,13 +200,15 @@ def _media_tensors(vctx_values, physics_spec, channels, spec):
         values = vctx_values(CHI3_MEDIUM_PARAMS, raw)
         if values is not None and channels:
             try:
-                values = with_library_chi3(spec, feature.selection, values)
-                tensor = chi3_tensor(values, medium_reference_omega(values, channels))
+                values = with_library_raman(spec, feature.selection, with_library_chi3(spec, feature.selection, values))
+                omega = medium_reference_omega(values, channels)
+                tensor, raman = chi3_tensor(values, omega), chi3_raman(values, omega)
             except ValueError:
                 continue
             n0 = (values['background_index'] if values['strength'] == 'n2_beta'
                   and values['background_index'] is not None else 1.0)
-            media.append(MediumTensor.from_tensor(feature.name, 3, tensor * n0 ** 2, chi3_process_scales(values)))
+            medium = MediumTensor.from_tensor(feature.name, 3, tensor * n0 ** 2, chi3_process_scales(values))
+            media.append(medium if raman is None else replace(medium, raman=raman.scaled(n0 ** 2)))
     return media + sheet_mixing_tensors(vctx_values, physics_spec)   # the solver's order: media, then sheets
 
 
@@ -232,9 +235,16 @@ def chi3_xxxx(values, reference_omega, background_index=1.0):
 
 
 def chi3_tensor(values, reference_omega):
-    """(3, 3, 3, 3) chi(3) [m^2/V^2] in model axes (n2 / beta with n0 = 1: the solver scales by n0^2 per cell)."""
-    tensor = chi3_in_crystal_axes(values, chi3_xxxx(values, reference_omega))
+    """(3, 3, 3, 3) instantaneous chi(3) [m^2/V^2] in model axes (n2 / beta with n0 = 1: the solver scales by n0^2 per
+    cell)."""
+    tensor = chi3_in_crystal_axes(values, instantaneous_chi3(values, chi3_xxxx(values, reference_omega)))
     return tensor if values['tensor'] == 'isotropic' else rotate_tensor(tensor, _rotation(values))
+
+
+def chi3_raman(values, reference_omega):
+    """raman.RamanResponse beside chi3_tensor (same scale and axes) or None; ValueError for values that make none."""
+    return raman_response(values, chi3_xxxx(values, reference_omega), reference_omega,
+                          None if values['tensor'] == 'isotropic' else _rotation(values))
 
 
 def _rotation(values):
@@ -252,8 +262,10 @@ def _apply_chi3_medium(ctx, solver, feature_spec, values, selection):
     if values['strength'] == MATERIAL_CHOICE:
         check_library_data(ctx, feature_spec.selection, 3, _input_wavelengths(solver.channels))
         values = with_library_chi3(ctx.spec, feature_spec.selection, values)
+    values = with_library_raman(ctx.spec, feature_spec.selection, values)
     mask = ctx.domain_mask(selection.entities)
     reference_omega = medium_reference_omega(values, solver.channels)
+    raman = chi3_raman(values, reference_omega)
     background_index = values['background_index']
 
     def index_squared():
@@ -271,6 +283,8 @@ def _apply_chi3_medium(ctx, solver, feature_spec, values, selection):
                            process_scales=chi3_process_scales(values),
                            miller_reference_omega=reference_omega if values['miller_scaling'] else None,
                            carriers=carriers, carrier_index_squared=carrier_index_squared)
+    if raman is not None:
+        solver.set_raman_response(feature_spec.name, raman)
     return None
 
 
@@ -285,6 +299,7 @@ def _validate_chi3_medium(vctx, physics_spec, feature_spec, values):
     free carriers (warnings: no lifetime, no TPA)."""
     path = feature_path(physics_spec, feature_spec)
     channels, _ = _model_channels(physics_spec, vctx.parameters)
+    asked_raman = values['raman']
     values, issues = validated_library_values(
         vctx.spec, path, feature_spec.selection, values, 3, _input_wavelengths(channels or ()),
         rescaled=values['miller_scaling'], replaced={'background_index': None, 'reference_wavelength': None})
@@ -295,10 +310,11 @@ def _validate_chi3_medium(vctx, physics_spec, feature_spec, values):
     n0 = values['background_index']
     chi_xxxx = chi3_xxxx(values, omega, 1.0 if n0 is None else n0)
     try:
-        tensor = chi3_tensor(values, omega)
+        values = with_library_raman(vctx.spec, feature_spec.selection, values)
+        tensor, raman = chi3_tensor(values, omega), chi3_raman(values, omega)
     except ValueError as exc:
         return issues + [Issue('error', path, str(exc))]
-    if not abs(tensor).max() > 0.0:
+    if raman is None and not abs(tensor).max() > 0.0:
         return issues + [Issue('warning', path, 'chi3 is 0 (n2 = tpa_beta = 0, chi3_real = chi3_imag = 0, or ratios of '
                                                 '0): the medium couples nothing')]
     if values['strength'] == 'chi3':
@@ -320,6 +336,13 @@ def _validate_chi3_medium(vctx, physics_spec, feature_spec, values):
         process_text += (f"; Miller's rule relative to SPM at {wavelength_nm:.4g} nm (chi1 per channel evaluated at "
                          'build, the run log lists the scaled factors)')
     issues.append(Issue('info', path, f'{text}; {process_text}'))
+    if raman is not None:
+        settings = vctx.values(_SETTINGS, physics_spec.settings)
+        medium = replace(MediumTensor.from_tensor(feature_spec.name, 3, tensor, chi3_process_scales(values)),
+                         raman=raman)
+        issues.extend(raman_issues(vctx.spec, path, feature_spec.selection, asked_raman, values, channels, medium,
+                                   chi3_xxxx(values, omega).real,
+                                   settings is None or settings['coupling_mode'] == 'pump_depleted'))
     if values['tensor'] == GENERAL and kleinman_asymmetry(tensor) > 1e-12:
         issues.append(Issue('info', path, 'the chi3 components break Kleinman (full permutation) symmetry, i.e. '
                                           'chi_ijkl differs from chi_jikl: the power exchange identity (scalar '
@@ -851,9 +874,10 @@ CHI3_MEDIUM_PARAMS = (
                'nonlinear_absorption (pump_depleted).',
           tip='Two-photon absorption coefficient: silicon at 1550 nm about 8e-12 metres per watt.'),
     Param('background_index', 'float', None, label='Background index', unit='1', min=0.0, min_exclusive=True,
-          optional=True, visible_if=_N2_BETA + _FREE_CARRIERS,
+          optional=True, visible_if=_N2_BETA + _FREE_CARRIERS + RAMAN_NEEDS_INDEX,
           help='n0 of the n2 / beta conversion and the free-carrier permittivity; empty = Re sqrt(eps_r(omega_ref)) '
-               'per cell (poles included, once at build).',
+               'per cell (poles included, once at build). Required for strength chi3 with raman crystal (conversion of '
+               'raman_gain).',
           tip='Refractive index used to convert the Kerr index into chi3; leave empty to use the material index of '
               'each cell.'),
     Param('reference_wavelength', 'float', None, label='Reference wavelength', unit='m', min=0.0,
@@ -879,6 +903,7 @@ CHI3_MEDIUM_PARAMS = (
                '0 drops them.',
           tip='Multiplies the third-order susceptibility for four-wave mixing only; 1 uses the Kerr value.'),
     _miller_param('SPM at reference_wavelength (the n2 / tpa_beta process)'),
+    *RAMAN_PARAMS,
     Param('free_carriers', 'bool', False, label='Free carriers',
           help='Steady-state carriers from TPA (pump_depleted only; undepleted ignores them with a warning): N = '
                'carrier_lifetime G per cell, G = TPA power density of the SPM / XPM terms / (2 hbar omega) (no '
@@ -910,7 +935,8 @@ _CHI3_MEDIUM = FeatureType(
     description='Bulk chi3 of the selected domains (tensor rotated into model axes, n2 / beta scaled by n0^2 per '
                 'cell). Response (exp(+j omega t) phasors): THG P(3w) = (1/4) eps0 chi3 E^3, SPM P(w) = (3/4) eps0 '
                 'chi3 |E|^2 E, XPM P(w1) = (6/4) eps0 chi3 |E2|^2 E1, degenerate FWM P(2 wp - ws) = (3/4) eps0 chi3 '
-                'Ep^2 conj(Es). Undepleted keeps only THG / FWM-type terms feeding higher-rank channels; SPM / XPM '
+                'Ep^2 conj(Es). raman: delayed response of the lattice (stimulated Raman gain and loss, CARS). '
+                'Undepleted keeps only THG / FWM-type terms feeding higher-rank channels; SPM / XPM '
                 '(a channel on itself) need pump_depleted. Products at the cell centres as chi2_medium; overlapping '
                 'media add; 2D (per unit z length).',
     summary='Gives the selected region a third-order optical nonlinearity: Kerr effect, two-photon absorption, third '
@@ -1686,7 +1712,8 @@ def _channel_step_labels(raw_parts, parts) -> dict:
 
 def _scalar_outputs(settings_values, physics_spec):
     names = [f'power_exchange_{name}' for name in _channel_names(physics_spec) if is_identifier(name)]
-    return tuple(dict.fromkeys(names + ['power_exchange_imbalance', 'nonlinear_absorption',
+    return tuple(dict.fromkeys(names + ['power_exchange_imbalance', 'nonlinear_absorption', 'raman_absorption',
+                                        'raman_photon_imbalance',
                                         'free_carrier_absorption', 'peak_carrier_density', 'iterations', 'residual']))
 
 
@@ -1696,9 +1723,13 @@ _SCALAR_OUTPUTS_HELP = (
     '(depleted pump, pump_depleted only), 0 on inputs undepleted. power_exchange_imbalance (1): |sum_k W_k| / sum_k '
     '|W_k| over the whole mixing table, ~1e-12 for real Kleinman-symmetric tensors whatever the fields: an '
     'implementation check, not convergence (larger for general / non-Kleinman d, per-process or Miller factors, Im '
-    'chi3 and carriers, where the sum is the nonlinear loss). nonlinear_absorption (W/m): -sum_k W_k of every applied '
-    'mixing term of the media and sheets (TPA, incl. Im chi3 of FWM / THG; a non-symmetric tensor adds its imbalance; '
-    '0 undepleted). free_carrier_absorption (W/m): -W of the carrier '
+    'chi3 and carriers, where the sum is the nonlinear loss; the Raman heat is taken out of the sum). '
+    'nonlinear_absorption (W/m): -sum_k W_k of every applied mixing term of the media and sheets (TPA, incl. '
+    'Im chi3 of FWM / THG, and the Raman heat; a non-symmetric tensor adds its imbalance; '
+    '0 undepleted). raman_absorption (W/m): the share of it that stimulated Raman scattering '
+    'leaves in the lattice (0 undepleted or without raman); raman_photon_imbalance (1): |sum_k W_k / '
+    'omega_k| / sum_k |W_k / omega_k| of the Raman part, ~1e-12 (each scattered photon goes from one channel to '
+    'another): an implementation check. free_carrier_absorption (W/m): -W of the carrier '
     'polarisation over every channel (> 0 absorbs; also of carriers a semiconductor_em_free_carriers coupling '
     'brings). peak_carrier_density (1/m^3): the largest steady-state N of the media with free_carriers. '
     'iterations (1): sweeps or Newton steps of the last solve (1 undepleted, summed over continuation steps); '
@@ -1768,10 +1799,12 @@ def _selftest_cases():
     from .selftests_continuation import CONTINUATION_SELFTESTS
     from .selftests_feedback import FEEDBACK_SELFTESTS
     from .selftests_library import LIBRARY_SELFTESTS
+    from .selftests_raman import RAMAN_SELFTESTS
     from .selftests_sheets import SHEET_CPU_SELFTESTS, SHEET_GPU_SELFTESTS
     from .selftests_sheets_bloch import SHEET_BLOCH_SELFTESTS
     return (NLFD_CPU_SELFTESTS + NLFD_GPU_SELFTESTS + FEEDBACK_SELFTESTS + CASCADE_ADJOINT_SELFTESTS
             + SHEET_CPU_SELFTESTS + SHEET_GPU_SELFTESTS + SHEET_BLOCH_SELFTESTS + LIBRARY_SELFTESTS
+            + RAMAN_SELFTESTS
             + CONTINUATION_SELFTESTS
             + NLFD_BACKEND_SELFTESTS)
 
