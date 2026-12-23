@@ -12,7 +12,9 @@ owns the box volume V_i = int phi_i dV (lumped mass) and gives its neighbour j, 
 (exponential fitting, Scharfetter-Gummel). What leaves i enters j, so the amount is conserved exactly; a, b >= 0, so an
 implicit Euler step makes no over- or undershoot at any cell Peclet number |X|; the 1D convection-diffusion profile
 along a mesh line and the Boltzmann distribution c exp(z phi / V_T) = const of any nodal potential are exact. Large
-|X| acts like upwinding: extra diffusion along the flow of up to |u| h / 2, less where the flow follows mesh lines.
+|X| acts like upwinding: extra diffusion of up to |u . e| / 2 along every edge e with w != 0. On irregular triangles
+that spreads across the flow as well and converges slowly (first order); rows of right triangles along the flow
+(boundary layers of the mesh, uniform rectangles) have no weight on their diagonals and spread along the flow alone.
 
 G < 0 (an obtuse angle opposite an edge on a boundary or on a material interface): the diffusion and drift keep the
 formula (consistent, equilibrium still exact), the flow Q is taken upwind; sign guarantees are lost there
@@ -200,9 +202,11 @@ class SpeciesDomain:
         radius = ends[:, :, 0]
         return nodes, length / 6.0 * (2.0 * radius + radius[:, ::-1])
 
-    def nodal_facet_weights(self, facets) -> np.ndarray:
-        """(n_points,) int of phi_i over mesh edges."""
+    def nodal_facet_weights(self, facets, density=None) -> np.ndarray:
+        """(n_points,) int of phi_i (x a density per edge) over mesh edges."""
         nodes, weights = self.facet_trace(facets)
+        if density is not None:
+            weights = weights * density[:, None]
         return np.bincount(nodes.ravel(), weights=weights.ravel(), minlength=self.mesh.n_points)
 
     def drift_outflow(self, facets, potential) -> np.ndarray:

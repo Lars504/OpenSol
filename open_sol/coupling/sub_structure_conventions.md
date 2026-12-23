@@ -208,6 +208,7 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   electric_currents_transient 'temperature_rise', one value per element, same element mesh, initial transfer (heat's
   start state is the screened state of the transient). It hands over host float64 `system.centroid_values()`, not
   `temperature_rise()` (float32 T - T0). Self-tests `selftests_pyroelectric.py` (also the piezoelectric solids).
+- One-way couplings that hand values over element by element share the endpoint rules `index_terms.one_mesh_issues`.
 - Moisture (`definitions_moisture.py`): heat -> moisture_transport 'temperature' (absolute T per element, initial
   transfer) and moisture -> solids 'swelling_strain' (`solver.swelling_strain()` = beta C, added to alpha dT). Same
   element mesh; no piezoelectric solid. The swelling term is an initial transfer for nonlinear solids in time_dependent
@@ -217,6 +218,12 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   'temperature_state' (T and grad T, (1 + d, n)), linear solids -> 'initial_stress' (mean normal stress, once: the
   transform returns None after the first time step). Same element mesh, initial transfers, one-way; a solid that is
   itself coupled is refused in a time_dependent study (it is read before its couplings act). `selftests_migration.py`.
+- Dissolved species (`definitions_species.py`): laminar_flow -> species_transport 'velocity' (heat_fluid's
+  `FluidVelocity` transform, across meshes), electrostatics / electric_currents -> 'potential' (V at the mesh nodes from
+  `nodal_field()`; split nodes are refused, an element mean would lose the exact Boltzmann state) and electric_currents
+  -> 'electrode_current' ((n_edges,), `electrode_profile` per electrode reaction, NaN elsewhere so that a flux feature
+  beside the electrodes raises). The last two: one triangle mesh, initial transfers in time_dependent runs, one-way.
+  Self-test `selftests_species.py`; examples `multiphysics/species_*`.
 - Electrostriction (`definitions_electrostriction.py`; law and stress convention in
   `physics/potential/electrostriction.py`): a material writer of the solid's initial_stress_* like magnetostriction,
   with array transfer values (relaxable). Every writer of initial_stress_* keeps the base values it read first, so two

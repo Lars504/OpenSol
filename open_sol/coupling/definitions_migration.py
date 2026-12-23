@@ -9,12 +9,10 @@ import math
 import numpy as np
 
 from ..core.backend import to_host
-from ..core.constants import TENSOR_MESH
-from ..model.definition_helpers import is_axisymmetric, mesh_kind_of
-from ..model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue
+from ..model.schema import TIME_DEPENDENT_STUDY, CouplingType, Issue
 from .coupling_term import CouplingTerm
 from .definitions import CURRENTS_TYPE_NAME, HEAT_TYPE_NAME
-from .index_terms import after_source_step, physics_and_type
+from .index_terms import after_source_step, one_mesh_issues
 
 MIGRATION_TYPE_NAME = 'electromigration'   # = the type names of physics.migration and physics.mechanics (not imported)
 SOLID_TYPES = ('solid_mechanics', 'solid_mechanics_3d')
@@ -23,7 +21,6 @@ FIELD_COUPLING, TEMPERATURE_COUPLING = 'currents_migration_wind', 'heat_migratio
 STRESS_COUPLING = 'solid_migration_stress'
 _FIELD_SLOT, _TEMPERATURE_SLOT, _STRESS_SLOT = 'electric_field', 'temperature_state', 'initial_stress'
 _NORMAL_STRESSES = ('stress_xx', 'stress_yy', 'stress_zz')
-_GEOMETRY_SETTING = 'geometry'
 
 
 def _host(array) -> np.ndarray:
@@ -69,30 +66,6 @@ def _create(source_field, slot, transform, also_reads=()):
 
 
 # ---- validation (CPU) ----
-def _shared_issues(vctx, coupling_spec):
-    """Rules of every coupling here: no rectangular-cell mesh, the same planar / axisymmetric geometry, no optimization
-    study; None when an endpoint is unknown (reported there)."""
-    path, issues, flags = ('coupling', coupling_spec.name), [], []
-    for name in (coupling_spec.source, coupling_spec.target):
-        physics_spec, physics_type = physics_and_type(vctx, name)
-        if physics_type is None:
-            return None
-        if mesh_kind_of(vctx, physics_spec) == TENSOR_MESH:
-            issues.append(Issue('error', path, f"'{name}' runs on a rectangular-cell mesh: this coupling needs one "
-                                               'triangle or tetrahedron mesh for both physics'))
-        has_geometry = any(param.name == _GEOMETRY_SETTING for param in physics_type.settings)
-        settings = vctx.values(physics_type.settings, physics_spec.settings) if has_geometry else {}
-        if settings is None:   # reported at that physics
-            return issues
-        flags.append(is_axisymmetric(settings))
-    if flags[0] != flags[1]:
-        issues.append(Issue('error', path, f"exactly one of '{coupling_spec.source}' and '{coupling_spec.target}' is "
-                                           'axisymmetric: give both physics the same geometry'))
-    if vctx.spec.study.type == OPTIMIZATION_STUDY:
-        issues.append(Issue('error', path, 'this coupling has no adjoint: not in an optimization study'))
-    return issues
-
-
 def _feeds(vctx, coupling_spec):
     """Names of the other enabled couplings that change the source physics during a time-dependent run."""
     if vctx.spec.study.type != TIME_DEPENDENT_STUDY:
@@ -102,7 +75,7 @@ def _feeds(vctx, coupling_spec):
 
 def _validate_driver(vctx, coupling_spec, values):
     """The shared rules; warning when the source is itself coupled in a time-dependent run."""
-    issues = _shared_issues(vctx, coupling_spec)
+    issues = one_mesh_issues(vctx, coupling_spec, ('coupling', coupling_spec.name))
     if issues is None:
         return []
     feeds = _feeds(vctx, coupling_spec)
@@ -116,7 +89,7 @@ def _validate_driver(vctx, coupling_spec, values):
 
 def _validate_stress(vctx, coupling_spec, values):
     """The shared rules; error when the solid would be read before its own couplings acted."""
-    issues = _shared_issues(vctx, coupling_spec)
+    issues = one_mesh_issues(vctx, coupling_spec, ('coupling', coupling_spec.name))
     if issues is None:
         return []
     feeds = _feeds(vctx, coupling_spec)

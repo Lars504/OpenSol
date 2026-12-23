@@ -29,10 +29,10 @@ from ...fem.dofs import lagrange_dofs
 from ...fem.fixed_pattern import FixedPatternCsr
 from ...fem.renderer import FEMFieldRenderer
 from .renderer import CONCENTRATIONS, MAX_SPECIES, VELOCITIES, species_field_infos
-from .terms import BOUNDARY, STORAGE, SurfaceBinding
+from .terms import BOUNDARY, STORAGE, ElectrodeFlux, SurfaceBinding
 from .transport import SpeciesDomain, fitted_coefficients
 
-VELOCITY_SLOT, POTENTIAL_SLOT = 'velocity', 'potential'
+VELOCITY_SLOT, POTENTIAL_SLOT, CURRENT_SLOT = 'velocity', 'potential', 'electrode_current'
 _CORRECTION_WARNING = 0.05      # share of the volume flow the balance correction may change without a warning
 _NEGATIVE_SHARE = 1e-6          # undershoot below -share x largest concentration that is reported
 _EXCHANGE_SHARE = 1e-8          # of the one-way exchange between boxes: added to the scale of the balance, so that the
@@ -82,7 +82,7 @@ class SpeciesPhysics(PhysicsSolver):
         self.tolerance, self.max_iterations = float(tolerance), int(max_iterations)
         self.linear_solver = linear_solver
         self.material_schema = {}
-        self.slot_names = (VELOCITY_SLOT, POTENTIAL_SLOT)
+        self.slot_names = (VELOCITY_SLOT, POTENTIAL_SLOT, CURRENT_SLOT)
         self.runtime_warnings = []
         self.records = []
         self.terms = []
@@ -160,7 +160,9 @@ class SpeciesPhysics(PhysicsSolver):
 
     def inject_source(self, name: str, array) -> None:
         """'velocity': (3, n_elements) u per axis and 1 on the flowing elements (coupling FluidVelocity), 'potential':
-        (n_points,) nodal potential [V]; each replaces what features set."""
+        (n_points,) nodal potential [V]; each replaces what features set. 'electrode_current': (n_edges,) current
+        density [A/m^2] from the electrode into the electrolyte on the mesh edges of electrode reactions, NaN on all
+        others, for the coupled electrode_flux features."""
         if name == VELOCITY_SLOT:
             value = np.asarray(to_host(array), dtype=np.float64)
             if value.shape != (3, self.mesh.n_elements):
@@ -172,6 +174,8 @@ class SpeciesPhysics(PhysicsSolver):
                 self._transport_changed()
         elif name == POTENTIAL_SLOT:
             self.set_potential(array)
+        elif name == CURRENT_SLOT:
+            self._set_electrode_current(np.asarray(to_host(array), dtype=np.float64))
         else:
             raise ValueError(f"{self.label} accepts sources {', '.join(self.slot_names)}; got '{name}'")
 
@@ -266,6 +270,26 @@ class SpeciesPhysics(PhysicsSolver):
     def set_rate(self, term, value) -> None:
         """Rate of a ConstantTerm (time-dependent sources and fluxes)."""
         term.rate = float(value)
+        self._dirty = True
+
+    def set_electrode_density(self, term, density) -> None:
+        """Current density [A/m^2] of an ElectrodeFlux that is not coupled."""
+        term.set_density(density)
+        self._dirty = True
+
+    def _set_electrode_current(self, density) -> None:
+        self._require_built()
+        if density.shape != (self.mesh.n_edges,):
+            raise ValueError(f'{self.label}: the electrode current needs one value per mesh edge '
+                             f'({self.mesh.n_edges}), got shape {density.shape}')
+        for term in self.terms:
+            if isinstance(term, ElectrodeFlux) and term.coupled:
+                domain = self.domains[term.species[0]]
+                facets = self.surface_facets(term.name, term.species[0], term.facets)
+                if not np.isfinite(density[facets]).all():
+                    raise ValueError(f"{self.label}: electrode_flux '{term.name}' selects a surface where the coupled "
+                                     'electric currents have no electrode reaction: select the same faces or objects')
+                term.set_current(domain.nodal_facet_weights(facets, density[facets])[term.nodes])
         self._dirty = True
 
     def add_outflow(self, name, species, facets) -> _Outflow:

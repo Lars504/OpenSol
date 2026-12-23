@@ -1,0 +1,251 @@
+{
+  "title": "Trace ions in the double layer of a salt solution (Poisson-Boltzmann potential, analytic)",
+  "description": "A negatively charged surface in a salt solution attracts positive ions: `electrostatics` computes the potential the salt screens, `species_transport` the traces of two other ions in it. The ions gathered at the surface are checked against closed forms.\n\n### Model\n- `electrostatics`: 1 mmol/L of a salt with singly charged ions (nonlinear `electrolyte`), the left edge at the potential `phi_0`.\n- `species`: a singly (1) and a doubly charged (2) positive ion, so dilute that they do not change the potential; held at `c0` far from the surface, all else sealed.\n- Coupling `drift`: the potential at the mesh nodes into the species transport.\n\n### Analytic\n- Potential of the salt (Gouy-Chapman), with u = exp(|phi_0| / (2 V_T)) and the Debye length `L_D`.\n- Extra ions per surface area: 2 c0 L_D (u - 1) for the singly charged ion, 2 c0 L_D ((u^3 - 1)/3 + u - 1) for the doubly charged one.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `extra_single` | extra singly charged ions per area [mol/m^2] | 1e-2 (element size) |\n| `extra_double` | extra doubly charged ions per area [mol/m^2] | 1e-2 (element size) |\n\n### Notes\nDoubly charged ions gather far more strongly: the reason why a little calcium matters at charged membranes and sensor surfaces.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "T",
+      "expression": 298.15,
+      "description": "temperature [K]"
+    },
+    {
+      "name": "eps_w",
+      "expression": 80.0,
+      "description": "relative permittivity of water"
+    },
+    {
+      "name": "I_salt",
+      "expression": 0.001,
+      "description": "salt concentration [mol/L]"
+    },
+    {
+      "name": "L_D",
+      "expression": "sqrt(eps0_const*eps_w*kB_const*T/(2*e_const**2*NA_const*1000*I_salt))",
+      "description": "Debye length [m]"
+    },
+    {
+      "name": "L",
+      "expression": "10*L_D",
+      "description": "thickness of the liquid [m]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "L_D/20",
+      "description": "element size [m]"
+    },
+    {
+      "name": "W",
+      "expression": "2*dx_mesh",
+      "description": "width of the strip in the drawing [m]"
+    },
+    {
+      "name": "phi_0",
+      "expression": -0.05,
+      "description": "potential of the surface [V]"
+    },
+    {
+      "name": "c0",
+      "expression": 0.001,
+      "description": "concentration of both trace ions far from the surface [mol/m^3]"
+    },
+    {
+      "name": "D",
+      "expression": "1e-9",
+      "description": "diffusivity of the ions [m^2/s]; no effect at rest"
+    },
+    {
+      "name": "u_0",
+      "expression": "exp(abs(phi_0)*e_const/(2*kB_const*T))",
+      "description": "Boltzmann factor of half the surface potential"
+    }
+  ],
+  "domain": {
+    "size_x": "L",
+    "size_y": "W"
+  },
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {
+      "name": "water",
+      "library": null,
+      "properties": {
+        "eps_dc": "eps_w"
+      },
+      "dispersion": null,
+      "selection": [
+        "all"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {},
+      "features": [
+        {
+          "name": "salt",
+          "type": "electrolyte",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "concentrations": [
+              "I_salt",
+              "I_salt"
+            ],
+            "valences": [
+              1.0,
+              -1.0
+            ],
+            "temperature": "T",
+            "model": "nonlinear"
+          },
+          "enabled": true
+        },
+        {
+          "name": "surface",
+          "type": "voltage",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "voltage": "phi_0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "far_away",
+          "type": "voltage",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "voltage": 0.0
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    },
+    {
+      "name": "species",
+      "type": "species_transport",
+      "settings": {
+        "n_species": 2,
+        "temperature": "T"
+      },
+      "features": [
+        {
+          "name": "single",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "species": 1,
+            "diffusivity": "D",
+            "charge_number": 1,
+            "initial_concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "double",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "species": 2,
+            "diffusivity": "D",
+            "charge_number": 2,
+            "initial_concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "bulk_single",
+          "type": "concentration",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "species": 1,
+            "concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "bulk_double",
+          "type": "concentration",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "species": 2,
+            "concentration": "c0"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [
+    {
+      "name": "drift",
+      "type": "potential_species_drift",
+      "source": "electrostatics",
+      "target": "species",
+      "every": null,
+      "params": {},
+      "enabled": true
+    }
+  ],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh",
+      "mesher": "builtin"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto"
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "species.concentration_1",
+      "species.concentration_2",
+      "electrostatics.V"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "extra_single",
+      "expression": "(species_amount_1/W - c0*L)",
+      "selection": [],
+      "operation": "expression",
+      "reference": "2*c0*L_D*(u_0 - 1)",
+      "tolerance": 0.02
+    },
+    {
+      "name": "extra_double",
+      "expression": "(species_amount_2/W - c0*L)",
+      "selection": [],
+      "operation": "expression",
+      "reference": "2*c0*L_D*((u_0**3 - 1)/3 + u_0 - 1)",
+      "tolerance": 0.02
+    }
+  ],
+  "analytic_curves": []
+}

@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import FACES, TRIANGLE_MESH
+from ...core.constants import FACES, FARADAY, TRIANGLE_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate,
                                      host_real_lu_bytes, solver_item)
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, window_face_edges
@@ -22,15 +22,17 @@ from ...solvers.roles import SolverRole
 from .records import (AMOUNT, BINDING_UNITS, MEAN_CONCENTRATION, OCCUPANCY, AmountRecord, BindingRecord,
                       InflowRecord, PointRecord)
 from .renderer import ALL_FIELD_INFOS, MAX_SPECIES
-from .solver import POTENTIAL_SLOT, VELOCITY_SLOT, SpeciesPhysics
-from .terms import (BOUNDARY, FIRST_ORDER, KINETICS, PRODUCTION, SATURATING, SECOND_ORDER, ConstantTerm, Reaction,
-                    SurfaceBinding, SurfaceReaction)
+from .solver import CURRENT_SLOT, POTENTIAL_SLOT, VELOCITY_SLOT, SpeciesPhysics
+from .terms import (BOUNDARY, FIRST_ORDER, KINETICS, PRODUCTION, SATURATING, SECOND_ORDER, ConstantTerm,
+                    ElectrodeFlux, Reaction, SurfaceBinding, SurfaceReaction)
 
 TYPE_NAME = 'species_transport'
 SPECIES_FEATURE, CONCENTRATION_FEATURE, OUTFLOW_FEATURE = 'species', 'concentration', 'outflow'
 VELOCITY_FEATURE, POTENTIAL_FEATURE = 'velocity', 'electric_potential'
 REACTION_FEATURE, SURFACE_REACTION_FEATURE = 'reaction', 'surface_reaction'
-BINDING_FEATURE = 'surface_binding'
+BINDING_FEATURE, ELECTRODE_FEATURE = 'surface_binding', 'electrode_flux'
+COUPLED, GIVEN = 'coupled', 'given'   # current_source of electrode_flux
+ELECTRODE_COUPLING = 'currents_species_electrode'   # = coupling.definitions_species
 _GRIDS = (TRIANGLE_MESH,)
 _LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                           setting_choices={'back_end': ('auto', 'scipy_splu', 'cudss') + HOST_DIRECT_DOUBLE_BACK_ENDS})
@@ -189,6 +191,17 @@ def _apply_flux(ctx, solver, feature_spec, values, selection):
     return solver.add_record(InflowRecord(feature_spec.name, term.species, _whole(solver)))
 
 
+def _apply_electrode_flux(ctx, solver, feature_spec, values, selection):
+    coupled = values['current_source'] == COUPLED
+    term = solver.add_term(ElectrodeFlux(feature_spec.name, values['species'] - 1,
+                                         values['molecules'] / (values['electrons'] * FARADAY),
+                                         _facets(ctx, selection), coupled))
+    if not coupled:
+        _follow(ctx, solver, feature_spec, values['current_density'],
+                lambda density: solver.set_electrode_density(term, density))
+    return solver.add_record(InflowRecord(feature_spec.name, term.species, _whole(solver)))
+
+
 def _apply_surface_reaction(ctx, solver, feature_spec, values, selection):
     product = None if values['product'] is None else values['product'] - 1
     term = solver.add_term(SurfaceReaction(feature_spec.name, values['species'] - 1, product, _facets(ctx, selection)))
@@ -240,6 +253,20 @@ def _validate_surface_reaction(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, 'a backward rate needs a product: it is the rate at which the product turns '
                                            'back'))
     return issues
+
+
+def _validate_electrode_flux(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    if values['molecules'] == 0.0:
+        return [Issue('error', path, 'molecules is 0: the electrode reaction neither makes nor uses up the species')]
+    if values['current_source'] == GIVEN:
+        return [] if values['current_density'] is not None else [
+            Issue('error', path, 'give the current density at the electrode, or take it from an electric currents '
+                                 'physics (current_source)')]
+    if CURRENT_SLOT not in _written_slots(vctx, physics_spec):
+        return [Issue('error', path, 'the current density comes from an electric currents physics, but no coupling '
+                                     f'brings it: add {ELECTRODE_COUPLING}')]
+    return []
 
 
 def _validate_binding(vctx, physics_spec, feature_spec, values):
@@ -410,6 +437,35 @@ _FEATURES = (
                             f'function of t this gives a voltammogram, current = n F x the inflow. {_FLUX_RESULT}',
                 apply=_apply_surface_reaction, result=_record_result, validate=_validate_surface_reaction,
                 grids=_GRIDS),
+    FeatureType(ELECTRODE_FEATURE, 'Electrode reaction flux', 'boundary_condition', 'boundary',
+                params=(_SPECIES_PARAM,
+                        Param('current_source', 'choice', GIVEN, label='Current density', choices=(GIVEN, COUPLED),
+                              choice_labels=((GIVEN, 'Given value'), (COUPLED, 'From an electric currents physics')),
+                              help='coupled: i per mesh edge of the electrode_reaction of electric_currents on the '
+                                   f'same surface, by the coupling {ELECTRODE_COUPLING}.',
+                              tip='Type the current density, or take it from the electrode reactions of an electric '
+                                  'currents physics.'),
+                        Param('current_density', 'float', None, label='Current density', unit='A/m^2', optional=True,
+                              time_dependent=True, visible_if=(('current_source', (GIVEN,)),),
+                              help='i from the electrode into the solution [A/m^2], > 0 anodic (oxidation), < 0 '
+                                   'cathodic (reduction); may use t.',
+                              tip='Current per area that flows from the electrode into the liquid. Negative at a '
+                                  'cathode.'),
+                        Param('electrons', 'float', 1.0, label='Electrons per reaction', min=0.0, min_exclusive=True,
+                              help='n of N = s i / (n F).', tip='Electrons exchanged each time the reaction happens.'),
+                        Param('molecules', 'float', 1.0, label='Molecules set free by oxidation',
+                              help='s of N = s i / (n F): molecules of the species released per n electrons in the '
+                                   'anodic direction; < 0: consumed by oxidation (released by reduction).',
+                              tip='1 for the product of the oxidation, for example the metal ion of a dissolving '
+                                  'electrode; -1 for the molecule that is oxidised. With a cathodic current both '
+                                  'turn round.')),
+                result_kind='timeseries',
+                summary='Makes or uses up a species at an electrode in proportion to the electric current (Faraday).',
+                description='N = s i / (n F) [mol/(m^2 s)] into the solution. The current does not depend on the '
+                            'concentration here: one above the transport limit drives the concentration below 0 '
+                            '(reported). For a rate that follows the concentration use a surface reaction, for the '
+                            f'transport limit a held concentration of 0. {_FLUX_RESULT}',
+                apply=_apply_electrode_flux, result=_record_result, validate=_validate_electrode_flux, grids=_GRIDS),
     FeatureType(BINDING_FEATURE, 'Surface binding', 'boundary_condition', 'boundary',
                 params=(_SPECIES_PARAM,
                         Param('association_rate', 'float', None, label='Association rate constant',
@@ -468,7 +524,7 @@ _ANCHORS = {CONCENTRATION_FEATURE: 'species', OUTFLOW_FEATURE: 'species', SURFAC
             REACTION_FEATURE: 'reactant'}
 _SPECIES_NAMES = ('species', 'reactant', 'second_reactant', 'product')
 _PARAMS = {feature.name: feature.params for feature in _FEATURES}
-_FLUX_FEATURES = (CONCENTRATION_FEATURE, OUTFLOW_FEATURE, 'flux', SURFACE_REACTION_FEATURE)
+_FLUX_FEATURES = (CONCENTRATION_FEATURE, OUTFLOW_FEATURE, 'flux', SURFACE_REACTION_FEATURE, ELECTRODE_FEATURE)
 
 
 # ---- scalar outputs ----
@@ -696,11 +752,12 @@ _DESCRIPTION = (
     'div(-D grad c - z (D / V_T) c grad phi + u c) = R, V_T = R T / F, c in mol/m^3. Conservative box scheme with '
     'exponentially fitted (Scharfetter-Gummel) edge fluxes: the amount is conserved exactly, no over- or undershoot at '
     'any cell Peclet number on meshes without obtuse boundary angles; at a large one (scalar largest_cell_peclet) the '
-    'scheme spreads fronts along the flow by up to |u| h / 2, so refine across thin layers. The velocity is corrected '
-    'to conserve volume in every node box. Implicit Euler in time. The solution is dilute: the species change neither '
-    'the flow nor the density, diffusivities do not depend on concentration, and their charge does not change the '
-    'potential (no Poisson-Nernst-Planck, no electroneutrality condition). No partition between materials, no moving '
-    'mesh; triangles only.')
+    'scheme adds diffusion of up to |u| h / 2, on irregular triangles also across the flow: give walls with a thin '
+    'depleted layer under a flow boundary layers in the mesh (rows of flat elements), which have none across it. The '
+    'velocity is corrected to conserve volume in every node box. Implicit Euler in time. The solution is dilute: the '
+    'species change neither the flow nor the density, diffusivities do not depend on concentration, and their charge '
+    'does not change the potential (no Poisson-Nernst-Planck, no electroneutrality condition). No partition between '
+    'materials, no moving mesh; triangles only.')
 
 SPECIES_TRANSPORT = PhysicsType(
     name=TYPE_NAME,
@@ -718,7 +775,9 @@ SPECIES_TRANSPORT = PhysicsType(
     source_slots={VELOCITY_SLOT: ('m/s', 'One array (velocity per axis, then 1 on the flowing elements): each '
                                          'transfer replaces the velocity features.'),
                   POTENTIAL_SLOT: ('V', 'Electric potential per mesh node: each transfer replaces the '
-                                        'electric_potential features.')},
+                                        'electric_potential features.'),
+                  CURRENT_SLOT: ('A/m^2', 'Current density into the solution per mesh edge of the electrode '
+                                          'reactions, read by coupled electrode_flux features.')},
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 100.0}},
     create=_create,

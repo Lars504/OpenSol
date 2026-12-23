@@ -1,0 +1,291 @@
+{
+  "title": "Metal ions between a dissolving and a plating electrode (Faraday and Sand laws, analytic)",
+  "description": "A current through a metal salt solution dissolves metal at one electrode and deposits it at the other: `electric_currents` solves the current with the kinetics of both electrodes, `species_transport` the metal ions. The amount follows Faraday's law, the concentration at the electrodes the closed form of a constant flux.\n\n### Model\n- `currents`: solution of the conductivity `sigma_l`; `anode` (left) carries the current density `i_a`, `cathode` (right) is held at 0 V; both with Butler-Volmer kinetics.\n- `species`: metal ions with `n_el` electrons each. A salt in excess carries the current, so the ions move by diffusion alone (charge number 0).\n- Coupling `faraday`: the current density at both electrodes into the two `electrode_flux` features.\n- The constants are round numbers for illustration.\n\n### Analytic\n- Faraday: the anode releases i_a / (n F) per area and time, the cathode takes up the same.\n- While the two layers do not meet: concentration change at an electrode 2 i_a / (n F) sqrt(t / (pi D)) (Sand).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `released` | ions released at the anode per area and time [mol/(m^2 s)] | 1e-6 |\n| `at_anode`, `at_cathode` | concentration at the electrodes at the end [mol/m^3] | 5e-3 (time step, element size) |\n| `ions_kept` | total amount over the start amount | 1e-9 |\n\n### Probes tab\n`anode_probe`, `cathode_probe`: concentration at the electrodes over time with the dashed square-root curves.\n\n### Notes\nDouble `i_a`: the concentration at the cathode reaches 0 before the end. The current is given, not limited by the ions, so the result then falls below 0 and the run says so; `limiting_current_density` of the electrode reactions is the way to state a transport limit.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "2*mm",
+      "description": "distance between the electrodes [m]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "L/160",
+      "description": "element size [m]"
+    },
+    {
+      "name": "W",
+      "expression": "2*dx_mesh",
+      "description": "width of the strip in the drawing [m]"
+    },
+    {
+      "name": "sigma_l",
+      "expression": 10.0,
+      "description": "conductivity of the solution [S/m] (illustrative)"
+    },
+    {
+      "name": "i_a",
+      "expression": 100.0,
+      "description": "current density at the anode [A/m^2]"
+    },
+    {
+      "name": "n_el",
+      "expression": 2,
+      "description": "electrons per metal ion"
+    },
+    {
+      "name": "F_c",
+      "expression": "e_const*NA_const",
+      "description": "Faraday constant: charge per mole of electrons [C/mol]"
+    },
+    {
+      "name": "D",
+      "expression": "1e-9",
+      "description": "diffusivity of the metal ion [m^2/s]"
+    },
+    {
+      "name": "c0",
+      "expression": 100.0,
+      "description": "start concentration [mol/m^3], 0.1 mol/L"
+    },
+    {
+      "name": "t_end",
+      "expression": 20.0,
+      "description": "study duration [s]"
+    },
+    {
+      "name": "dt_step",
+      "expression": "t_end/200",
+      "description": "time step [s]"
+    },
+    {
+      "name": "dc_ref",
+      "expression": "2*i_a/(n_el*F_c)*sqrt(t_end/(pi*D))",
+      "description": "concentration change at the electrodes at the end [mol/m^3]"
+    }
+  ],
+  "domain": {
+    "size_x": "L",
+    "size_y": "W"
+  },
+  "geometry": [
+    {
+      "name": "at_left",
+      "kind": "point",
+      "params": {
+        "x": 0.0,
+        "y": "dx_mesh"
+      }
+    },
+    {
+      "name": "at_right",
+      "kind": "point",
+      "params": {
+        "x": "L",
+        "y": "dx_mesh"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "solution",
+      "library": null,
+      "properties": {
+        "sigma_dc": "sigma_l"
+      },
+      "dispersion": null,
+      "selection": [
+        "all"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents",
+      "settings": {},
+      "features": [
+        {
+          "name": "anode",
+          "type": "electrode_reaction",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "drive": "current",
+            "current": "i_a*W",
+            "exchange_current_density": 10.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "cathode",
+          "type": "electrode_reaction",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "voltage": 0.0,
+            "exchange_current_density": 10.0
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    },
+    {
+      "name": "species",
+      "type": "species_transport",
+      "settings": {
+        "time_step": "dt_step"
+      },
+      "features": [
+        {
+          "name": "metal_ion",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "diffusivity": "D",
+            "initial_concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "dissolving",
+          "type": "electrode_flux",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "current_source": "coupled",
+            "electrons": "n_el",
+            "molecules": 1.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "plating",
+          "type": "electrode_flux",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "current_source": "coupled",
+            "electrons": "n_el",
+            "molecules": 1.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "anode_probe",
+          "type": "concentration_probe",
+          "selection": [
+            "at_left"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "cathode_probe",
+          "type": "concentration_probe",
+          "selection": [
+            "at_right"
+          ],
+          "params": {},
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [
+    {
+      "name": "faraday",
+      "type": "currents_species_electrode",
+      "source": "currents",
+      "target": "species",
+      "every": null,
+      "params": {},
+      "enabled": true
+    }
+  ],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh",
+      "mesher": "builtin"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto"
+  },
+  "study": {
+    "type": "time_dependent",
+    "settings": {
+      "duration": "t_end",
+      "output_interval": "t_end/10"
+    },
+    "stored_fields": [
+      "species.concentration_1",
+      "currents.V"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "released",
+      "expression": "values/W",
+      "selection": [],
+      "operation": "last",
+      "source": "species.dissolving",
+      "reference": "i_a/(n_el*F_c)",
+      "tolerance": 1e-05
+    },
+    {
+      "name": "at_anode",
+      "expression": "values",
+      "selection": [],
+      "operation": "last",
+      "source": "species.anode_probe",
+      "reference": "c0 + dc_ref",
+      "tolerance": 0.005
+    },
+    {
+      "name": "at_cathode",
+      "expression": "values",
+      "selection": [],
+      "operation": "last",
+      "source": "species.cathode_probe",
+      "reference": "c0 - dc_ref",
+      "tolerance": 0.02
+    },
+    {
+      "name": "ions_kept",
+      "expression": "species_amount_1/(c0*L*W)",
+      "selection": [],
+      "operation": "expression",
+      "reference": "1",
+      "tolerance": 1e-07
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "sand_anode",
+      "target": "species.anode_probe",
+      "expression": "c0 + 2*i_a/(n_el*F_c)*sqrt(t/(pi*D))"
+    },
+    {
+      "name": "sand_cathode",
+      "target": "species.cathode_probe",
+      "expression": "c0 - 2*i_a/(n_el*F_c)*sqrt(t/(pi*D))"
+    }
+  ]
+}

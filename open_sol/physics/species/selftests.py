@@ -84,6 +84,8 @@ def _channel_features():
             FeatureSpec('drip', 'flux', ['y_hi'], {'species': 3, 'inward_flux': 1e-5}),
             FeatureSpec('catalyst', 'surface_reaction', ['y_lo'], {'species': 1, 'product': 3, 'forward_rate': 2e-4,
                                                                    'backward_rate': 5e-5}),
+            FeatureSpec('oxidation', 'electrode_flux', ['y_hi'], {'species': 2, 'current_density': '0.5*(1 + t)',
+                                                                  'electrons': 2, 'molecules': -1}),
             FeatureSpec('receptor', 'surface_binding', ['y_lo'], {'species': 2, 'association_rate': 2.0,
                                                                   'dissociation_rate': 0.1, 'site_density': 2e-4,
                                                                   'initial_occupancy': 0.3})]
@@ -145,6 +147,7 @@ def _check_channel(results_by_name):
              'reactant': _channel_spec(_changed('neutralise', second_reactant=None)),
              'two laws on a face': _channel_spec(_changed('drip', species=1) + [
                  FeatureSpec('cover', 'concentration', ['y_hi'], {'species': 1, 'concentration': 0.0})]),
+             'electrode without a current': _channel_spec(_changed('oxidation', current_source='coupled')),
              'closed steady state': _channel_spec(sealed, study=STATIONARY_STUDY)}
     checks.add('valid model', not [issue for issue in validate(_channel_spec(), registry) if issue.level == 'error'])
     for name, spec in wrong.items():
@@ -164,9 +167,10 @@ SPECIES_CASES = (
     SelfTestCase(
         name='species_all_terms', label='Dissolved species: balance, Jacobian and refusals with every term',
         description=('Three species in a channel with flow, drift, a second-order, a saturating and a surface '
-                     'reaction, surface binding, sources, fluxes, held and outflow surfaces, a few time steps: change '
-                     f'of each amount (dissolved and bound) = inflow + production (tolerance {_BALANCE_TOLERANCE:g}), '
-                     f'the Jacobian against central differences (tolerance {_JACOBIAN_TOLERANCE:g}), a step repeated from '
-                     'a stored state, and the errors of five wrong models.'),
+                     'reaction, surface binding, an electrode, sources, fluxes, held and outflow surfaces, a few time '
+                     f'steps: change of each amount (dissolved and bound) = inflow + production (tolerance '
+                     f'{_BALANCE_TOLERANCE:g}), the Jacobian against central differences (tolerance '
+                     f'{_JACOBIAN_TOLERANCE:g}), a step repeated from a stored state, and the errors of six wrong '
+                     'models.'),
         specs=no_runs, check=_check_channel),
 )

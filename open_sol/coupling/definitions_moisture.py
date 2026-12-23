@@ -7,13 +7,12 @@ Both run on one triangle / tetrahedron mesh. Swelling is an isotropic free strai
 state is not expressed. One-way: stress acts neither on the diffusion nor on the solubility."""
 import numpy as np
 
-from ..core.constants import TENSOR_MESH
-from ..model.definition_helpers import evaluates_to, is_axisymmetric, merged_materials, mesh_kind_of
-from ..model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue
+from ..model.definition_helpers import evaluates_to, merged_materials
+from ..model.schema import TIME_DEPENDENT_STUDY, CouplingType, Issue
 from ..physics.moisture.renderer import CONCENTRATION
 from .coupling_term import CouplingTerm
 from .definitions import HEAT_TYPE_NAME
-from .index_terms import after_source_step, physics_and_type
+from .index_terms import after_source_step, one_mesh_issues
 
 MOISTURE_TYPE_NAME = 'moisture_transport'          # = physics.moisture's and physics.mechanics' names (not imported)
 TEMPERATURE_COUPLING = 'heat_moisture_temperature'
@@ -22,7 +21,6 @@ LINEAR_SOLIDS = ('solid_mechanics', 'solid_mechanics_3d')
 NONLINEAR_SOLIDS = ('nonlinear_solid', 'nonlinear_solid_3d')
 _TEMPERATURE_SLOT, _SWELLING_SLOT = 'temperature', 'swelling_strain'
 _SWELLING_PROPERTY = 'moisture_swelling'
-_GEOMETRY_SETTING = 'geometry'
 
 
 def _absolute_temperature(temperature, heat, moisture):
@@ -56,38 +54,14 @@ def _create_swelling(ctx, coupling_spec, values, every):
                                           and ctx.study_type == TIME_DEPENDENT_STUDY))
 
 
-def _shared_issues(vctx, coupling_spec, path):
-    """Rules of both couplings: no rectangular-cell mesh, the same planar / axisymmetric geometry, no optimization
-    study; None when an endpoint is unknown (reported there)."""
-    issues, flags = [], []
-    for name in (coupling_spec.source, coupling_spec.target):
-        physics_spec, physics_type = physics_and_type(vctx, name)
-        if physics_type is None:
-            return None
-        if mesh_kind_of(vctx, physics_spec) == TENSOR_MESH:
-            issues.append(Issue('error', path, f"'{name}' runs on a rectangular-cell mesh: this coupling needs one "
-                                               'triangle or tetrahedron mesh for both physics'))
-        has_geometry = any(param.name == _GEOMETRY_SETTING for param in physics_type.settings)
-        settings = vctx.values(physics_type.settings, physics_spec.settings) if has_geometry else {}
-        if settings is None:   # reported at that physics
-            return issues
-        flags.append(is_axisymmetric(settings))
-    if flags[0] != flags[1]:
-        issues.append(Issue('error', path, f"exactly one of '{coupling_spec.source}' and '{coupling_spec.target}' is "
-                                           'axisymmetric: give both physics the same geometry'))
-    if vctx.spec.study.type == OPTIMIZATION_STUDY:
-        issues.append(Issue('error', path, 'this coupling has no adjoint: not in an optimization study'))
-    return issues
-
-
 def _validate_temperature(vctx, coupling_spec, values):
-    return _shared_issues(vctx, coupling_spec, ('coupling', coupling_spec.name)) or []
+    return one_mesh_issues(vctx, coupling_spec, ('coupling', coupling_spec.name)) or []
 
 
 def _validate_swelling(vctx, coupling_spec, values):
     """The shared rules; error for a piezoelectric solid; warning when no material swells."""
     path = ('coupling', coupling_spec.name)
-    issues = _shared_issues(vctx, coupling_spec, path)
+    issues = one_mesh_issues(vctx, coupling_spec, path)
     if issues is None:
         return []
     solid = vctx.spec.physics_by_name(coupling_spec.target)

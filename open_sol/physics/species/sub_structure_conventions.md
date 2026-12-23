@@ -9,6 +9,9 @@ header of `transport.py`, one step in the comment at the top of `solver.py`, rea
   (`ids[species, node]`, -1 where it cannot go). Bodies without a species feature are walls, never a small D.
 - Every exchange is an edge flux a c_i - b c_j that leaves one box and enters the other, every law acts on the box share
   of its node. Do not add a Galerkin term: the amount would no longer be conserved, nor c stay >= 0.
+- Thin layers beside a wall under a flow need boundary layers in the mesh (`MeshSpec.boundary_layers`): on irregular
+  triangles the fitted fluxes also spread across the flow and converge slowly (uptake 10 % high at 6 elements per
+  layer). A held 0 may not touch a held inlet: the flux between them grows without bound with refinement.
 - Potentials are nodal (mesh nodes): only then is the Boltzmann distribution exact. An element-wise field is no
   substitute.
 - `balanced_flow` changes the prescribed or coupled velocity, not the displayed one. Its open nodes are the held and
@@ -27,6 +30,8 @@ header of `transport.py`, one step in the comment at the top of `solver.py`, rea
   accepted step, so `gain` / `slope` may be called at any trial concentration. Sites are per feature: two species on one
   surface do not compete.
 - A held or outflow surface takes no other law of the same species (refused in validation per face, at build per edge).
+- `ElectrodeFlux` takes its current from a value or from the slot 'electrode_current' (coupling sub file); N = s i /
+  (n F), i > 0 from the electrode into the solution. Before the first transfer a coupled one raises.
 - A surface feature needs edges with the species on exactly one side: a surface inside its domain is refused.
 
 ## Time and steady state
@@ -41,5 +46,6 @@ header of `transport.py`, one step in the comment at the top of `solver.py`, rea
   tensor mesh or tetrahedra, no `reset_records` (a sweep rebuilds).
 
 ## Tests
-Analytic: `examples/fluid/species_*.json`. `selftests.py`: uniform concentration in a pipe flow (axisymmetric), balance,
-Jacobian, stored state and refusals with every term at once (extend `_channel_features` with a new term).
+Analytic: `examples/fluid/species_*.json`, coupled `examples/multiphysics/species_*.json`. `selftests.py`:
+uniform concentration in a pipe flow (axisymmetric), balance, Jacobian, stored state and refusals with every term at
+once (extend `_channel_features` with a new term).

@@ -1,8 +1,8 @@
-"""Nodal terms of the species balance beside transport: sources, volume reactions, inward fluxes, first-order surface
-reactions and binding to a limited number of surface sites. Each acts on the box shares `weights` (volume or surface
-per node, per radian if axisymmetric) of its `nodes` and gives the solution `gain(values)` [amount per time] of its
-species, values (k, q) the concentrations of its q species there. A volume or surface law is evaluated with the
-concentrations of its own node only (lumped), so the Jacobian has one small block per node."""
+"""Nodal terms of the species balance beside transport: sources, volume reactions, inward and electrode fluxes,
+first-order surface reactions and binding to a limited number of surface sites. Each acts on the box shares `weights`
+(volume or surface per node, per radian if axisymmetric) of its `nodes` and gives the solution `gain(values)` [amount
+per time] of its species, values (k, q) the concentrations of its q species there. A volume or surface law is evaluated
+with the concentrations of its own node only (lumped), so the Jacobian has one small block per node."""
 import math
 
 import numpy as np
@@ -61,6 +61,34 @@ class ConstantTerm(NodalTerm):
 
     def gain(self, values, dt) -> np.ndarray:
         return (self.rate * self.weights)[:, None]
+
+
+class ElectrodeFlux(NodalTerm):
+    """Inward flux s i / (n F) [mol/(m^2 s)] of a species that an electrode reaction of n electrons makes or uses up.
+    i [A/m^2] is the current density from the electrode into the electrolyte (> 0 anodic), s the molecules set free per
+    n electrons in the anodic direction (< 0: taken up). i is one number (set_density), or with `coupled` one value per
+    mesh edge that SpeciesPhysics integrates over the box shares (set_current)."""
+
+    kind = BOUNDARY
+
+    def __init__(self, name, species, molar_charge, facets, coupled):
+        """molar_charge: s / (n F) [mol/C]."""
+        super().__init__(name, (species,))
+        self.molar_charge, self.facets, self.coupled = float(molar_charge), facets, bool(coupled)
+        self.density = self.current = None   # [A/m^2], or per node int i dS over its box share [A per depth or radian]
+
+    def set_density(self, density) -> None:
+        self.density = float(density)
+
+    def set_current(self, current) -> None:
+        self.current = current
+
+    def gain(self, values, dt) -> np.ndarray:
+        current = self.current if self.coupled else self.density * self.weights
+        if current is None:
+            raise RuntimeError(f"electrode_flux '{self.name}' has no current density yet: a coupling must give it one "
+                               '(list the electric currents before the species physics)')
+        return (self.molar_charge * current)[:, None]
 
 
 class Reaction(NodalTerm):
