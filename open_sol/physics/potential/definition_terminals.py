@@ -490,25 +490,12 @@ def terminal_time_estimate(context, kind, *, element_mesh, unknowns, entries, st
     if drives:
         solves, solves_kind, _ = (1.0, 'exact', None) if stepping else context.static_solves()
         unit_solves = drives * (solves if operator_changes else 1.0)
-        parts.append(_extra_solves(context, unknowns, entries, stencil_entries, dimensions, held,
-                                   unit_solves + solves, solves_kind, stepping))
+        parts.append(te.kept_factor_solves(context, unknowns, entries, stencil_entries, dimensions, held,
+                                           unit_solves + solves, solves_kind, stepping))
     if columns:
-        parts.append(_extra_solves(context, unknowns, entries, stencil_entries, dimensions, held,
-                                   float(columns + (1 if element_mesh else 0)), 'exact', False))
+        parts.append(te.kept_factor_solves(context, unknowns, entries, stencil_entries, dimensions, held,
+                                           float(columns + (1 if element_mesh else 0)), 'exact', False))
     return te.combine(parts) if parts else None
-
-
-def _extra_solves(context, unknowns, entries, stencil_entries, dimensions, held, solves, solves_kind, per_step):
-    """context.solver_work of `solves` cold solves on the kept 'linear' factor / preconditioner (no factorisation)."""
-    linear = context.solvers.get('linear')
-    precision = linear.values.get('precision', 'double') if linear is not None else 'double'
-    condition, modes = context.jacobi_conditioning(held)
-    scale = float(entries) / float(stencil_entries)
-    return context.solver_work('linear', unknowns=float(unknowns), nnz=float(entries) * float(unknowns),
-                               value_bytes=4 if precision == 'single' else 8, dimensions=dimensions,
-                               solves=float(solves), solves_kind=solves_kind, factorizations=0.0, per_step=per_step,
-                               longest_axis=context.longest_axis(), jacobi_condition=condition,
-                               distinct_modes=modes, factor_scale=scale, solve_scale=scale)
 
 
 def drive_solve_text(drives, waveforms, element_mesh) -> str:

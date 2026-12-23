@@ -17,7 +17,9 @@ kind 'node' (terminals): port k is pin `<port>` against the common reference pin
 / infinity). Maxwell matrices become branch elements: to the reference C_k0 = sum_j C_kj, between ports
 C_ij(branch) = -C_ij (resistors R = 1 / G likewise). Branches within round-off of zero (|b| <= clamp_tolerance x the
 largest diagonal entry involved) are dropped; a more negative branch is non-physical and refused (model_check
-'warning': written as a negative element).
+'warning': written as a negative element). An open-circuit resistance matrix instead (V_i = sum_j R_ij I_j, I into the
+pins, e.g. thermal resistances between heat sources) is written as the 'pair' chains `<port>` -> ... -> `ref`: its
+inverse need not be a network of positive resistors.
 
 Element names are index based and deterministic (port k counts from 1, listed in the header comment): V<k> / R<k> /
 L<k> / H<k>_<j> / K<i>_<j> (pair), C<i>_0 / C<i>_<j> / R<i>_0 / R<i>_<j> (node); internal winding nodes are
@@ -112,7 +114,8 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
     kind 'pair': resistance [ohm] and / or inductance [H] (n, n), or impedance [ohm] (complex (n, n)) at `frequency`
     [Hz]: R = Re Z, L = Im Z / (2 pi f). Pins `<port>_p <port>_n` per port.
     kind 'node': capacitance [F] and / or conductance [S] Maxwell matrices (n, n), or admittance [S] (complex) at
-    `frequency`: G = Re Y, C = Im Y / (2 pi f). Pins `<port>` per port, then `ref`.
+    `frequency`: G = Re Y, C = Im Y / (2 pi f), or alone the open-circuit resistance [ohm] (n, n). Pins `<port>` per
+    port, then `ref`.
     per_length True: the matrices are per metre (H/m, ohm/m, F/m, S/m) and are multiplied by `length` [m] (required;
     stated in a comment line); per_length False refuses a length. frequency is required with impedance / admittance and
     otherwise only noted in a comment. comment: text (lines) written as '*' comment lines at the top.
@@ -142,6 +145,11 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
 
     pair_inputs = {'resistance': resistance, 'inductance': inductance, 'impedance': impedance}
     node_inputs = {'capacitance': capacitance, 'conductance': conductance, 'admittance': admittance}
+    if kind == 'node' and resistance is not None:   # the open-circuit form, on its own
+        if any(value is not None for value in node_inputs.values()):
+            raise ValueError(f"{label}: kind 'node' takes either the open-circuit resistance or capacitance / "
+                             'conductance / admittance, not both')
+        node_inputs['resistance'] = pair_inputs.pop('resistance')
     own, other = (pair_inputs, node_inputs) if kind == 'pair' else (node_inputs, pair_inputs)
     wrong = [key for key, value in other.items() if value is not None]
     if wrong:
@@ -205,6 +213,10 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
                                  f"{REFERENCE_PIN!r})")
         pins = ports + [REFERENCE_PIN]
         body = []
+        if resistance is not None:
+            body = _pair_elements(label, ports, _real_matrix(resistance, count, f'{label} resistance', scale), None,
+                                  symmetry_tolerance, clamp_tolerance, model_check,
+                                  ends=[(port, REFERENCE_PIN) for port in ports])
         for letter, matrix, what in (('C', capacitance, 'capacitance'), ('R', conductance, 'conductance')):
             if matrix is not None:
                 body += _node_elements(label, letter, ports, _symmetric(matrix, f'{label} {what}',
@@ -218,9 +230,11 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
     return '\n'.join(lines) + '\n'
 
 
-def _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, clamp_tolerance, model_check) -> list:
+def _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, clamp_tolerance, model_check,
+                   ends=None) -> list:
     """Element lines of the windings (module header chain), K lines last. An indefinite L with every self inductance
-    > 0 (the K factors need it) and a negative eigenvalue of R go to model_check.refuse."""
+    > 0 (the K factors need it) and a negative eigenvalue of R go to model_check.refuse. ends: the (first, last) node
+    of each chain (None: `<port>_p`, `<port>_n`)."""
     count = len(ports)
     if inductance is not None:
         inductance = _symmetric(inductance, f'{label} inductance', symmetry_tolerance)
@@ -264,7 +278,8 @@ def _pair_elements(label, ports, resistance, inductance, symmetry_tolerance, cla
         if not chain or (mutual_resistance and len(chain) == 1):
             raise ValueError(f"{label}: winding '{port}' has zero resistance and no inductance (a short: no element "
                              'to write)')
-        nodes = [f'{port}_p'] + [f'i{index}_{m + 1}' for m in range(len(chain) - 1)] + [f'{port}_n']
+        first, last = (f'{port}_p', f'{port}_n') if ends is None else ends[k]
+        nodes = [first] + [f'i{index}_{m + 1}' for m in range(len(chain) - 1)] + [last]
         for m, (element, value) in enumerate(chain):
             lines.append(f'{element} {nodes[m]} {nodes[m + 1]} {value}')
     if inductance is not None:

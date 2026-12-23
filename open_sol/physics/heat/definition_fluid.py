@@ -12,6 +12,7 @@ from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
 from . import definition as heat
 from .boundaries import HeatBoundaryConfig
+from .definition_thermal_network import NETWORK_FEATURES
 from .materials import THERMAL_SCHEMA
 from .renderer import HeatRenderer
 from .solver_fluid import STABILIZATIONS, HeatFluidPhysics
@@ -22,9 +23,11 @@ VELOCITY_FEATURE = 'velocity'
 VELOCITY_COUPLING = 'fluid_heat_fluid_velocity'   # = coupling/definitions_heat_fluid.VELOCITY_COUPLING (not imported)
 # heat features without a heat_fluid counterpart: the noise monitors (thermal_noise study), the adjoint design and
 # contact_layer (its dof copies are not wired into the convection operator; heat_fluid declares no scalar outputs),
-# thermoelectric_junction (the thermoelectric couplings target heat only)
+# thermoelectric_junction (the thermoelectric couplings target heat only), the thermal networks (convection is not
+# symmetric)
 _EXCLUDED_FEATURES = frozenset({'thermorefractive_noise', 'particle_noise', DESIGN_FEATURE, OBJECTIVE_FEATURE,
-                                heat.CONTACT_LAYER_FEATURE, heat.THERMOELECTRIC_JUNCTION_FEATURE})
+                                heat.CONTACT_LAYER_FEATURE, heat.THERMOELECTRIC_JUNCTION_FEATURE,
+                                *NETWORK_FEATURES})
 _KEPT_SETTINGS = ('time_mode', 'T0', 'time_step', 'geometry')
 _GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)
 _COMPONENTS = ('u_x', 'u_y', 'u_z')

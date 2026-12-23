@@ -1,0 +1,322 @@
+{
+  "title": "Thermal resistance matrix of two heaters on a bar (analytic)",
+  "description": "Thermal resistances between two heaters and a sensor region on a bar, from one solve per region, with the circuit file of the network, checked against the closed form of the heat equation along the bar.\n\n### Model\n- Bar 0 < x < `L` of conductivity `k_bar`, cross-section `H` x `depth`. The drawing is the upper half: `middle_plane` is a mirror plane, and the result counts both halves.\n- `cold_end` holds x = 0 at 300 K, `film_end` cools x = `L` with the coefficient `h_end`.\n- `heater_1` and `heater_2` are heat sources over the whole height; `sensor` is a heat source with Q = 0: a region whose temperature is only read.\n- `network` (thermal_resistance_matrix) with the depth of the bar.\n- Quadratic triangles hold the temperature exactly: it is a parabola inside a heater and a line elsewhere.\n\n### Analytic\nWith s = `L_end` = L + k_bar / h_end, m the centre and w the length of a region starting at a:\n- R_ij = (m_i - m_i m_j / s) / (k_bar H depth) for region i nearer to the cold end than j\n- R_ii = (a_i + w_i / 3 - m_i^2 / s) / (k_bar H depth)\n\n### Derived values tab\nThe rows of the `network` table (heater_1, heater_2, sensor) against these formulas, relative tolerance 1e-8 (measured 2e-13).\n\n### How to use the result\n`network.sub` in the run directory is a SPICE subcircuit: 1 A into a pin is 1 W in that region, 1 V is 1 K above the pin `ref`.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "4*mm",
+      "description": "length of the bar [m]"
+    },
+    {
+      "name": "H",
+      "expression": "0.4*mm",
+      "description": "full height of the bar [m]; the drawing is its upper half"
+    },
+    {
+      "name": "depth",
+      "expression": "0.5*mm",
+      "description": "depth of the bar perpendicular to the drawing [m]"
+    },
+    {
+      "name": "k_bar",
+      "expression": 10.0,
+      "description": "thermal conductivity [W/(m K)]"
+    },
+    {
+      "name": "h_end",
+      "expression": "2e4",
+      "description": "heat transfer coefficient at the right end [W/(m^2 K)]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "0.2*mm",
+      "description": "triangle size [m]"
+    },
+    {
+      "name": "a1",
+      "expression": "0.6*mm",
+      "description": "left edge of heater_1 [m]"
+    },
+    {
+      "name": "w1",
+      "expression": "0.4*mm",
+      "description": "length of heater_1 [m]"
+    },
+    {
+      "name": "a2",
+      "expression": "2.4*mm",
+      "description": "left edge of heater_2 [m]"
+    },
+    {
+      "name": "w2",
+      "expression": "0.8*mm",
+      "description": "length of heater_2 [m]"
+    },
+    {
+      "name": "a3",
+      "expression": "1.6*mm",
+      "description": "left edge of the sensor region [m]"
+    },
+    {
+      "name": "w3",
+      "expression": "0.2*mm",
+      "description": "length of the sensor region [m]"
+    },
+    {
+      "name": "g_bar",
+      "expression": "k_bar*H*depth",
+      "description": "conductivity times cross-section [W m/K]"
+    },
+    {
+      "name": "L_end",
+      "expression": "L + k_bar/h_end",
+      "description": "length of the bar with the film at its end as extra bar [m]"
+    },
+    {
+      "name": "m1",
+      "expression": "a1 + w1/2",
+      "description": "centre of heater_1 [m]"
+    },
+    {
+      "name": "m2",
+      "expression": "a2 + w2/2",
+      "description": "centre of heater_2 [m]"
+    },
+    {
+      "name": "m3",
+      "expression": "a3 + w3/2",
+      "description": "centre of the sensor [m]"
+    }
+  ],
+  "domain": {
+    "size_x": "L",
+    "size_y": "H/2"
+  },
+  "geometry": [
+    {
+      "name": "bar",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": "L",
+        "y1": "H/2"
+      }
+    },
+    {
+      "name": "heater_1",
+      "kind": "rectangle",
+      "params": {
+        "x0": "a1",
+        "y0": 0.0,
+        "x1": "a1 + w1",
+        "y1": "H/2"
+      }
+    },
+    {
+      "name": "heater_2",
+      "kind": "rectangle",
+      "params": {
+        "x0": "a2",
+        "y0": 0.0,
+        "x1": "a2 + w2",
+        "y1": "H/2"
+      }
+    },
+    {
+      "name": "sensor",
+      "kind": "rectangle",
+      "params": {
+        "x0": "a3",
+        "y0": 0.0,
+        "x1": "a3 + w3",
+        "y1": "H/2"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "bar_material",
+      "library": null,
+      "properties": {
+        "k": "k_bar"
+      },
+      "dispersion": null,
+      "selection": [
+        "bar",
+        "heater_1",
+        "heater_2",
+        "sensor"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {
+        "T0": 300.0
+      },
+      "features": [
+        {
+          "name": "cold_end",
+          "type": "temperature",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "temperature": 300.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "film_end",
+          "type": "convection",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "h": "h_end",
+            "T_ext": 300.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "middle_plane",
+          "type": "symmetry",
+          "selection": [
+            "y_lo"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "heater_1",
+          "type": "heat_source",
+          "selection": [
+            "heater_1"
+          ],
+          "params": {
+            "Q": 1000000000.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "heater_2",
+          "type": "heat_source",
+          "selection": [
+            "heater_2"
+          ],
+          "params": {
+            "Q": 500000000.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "sensor",
+          "type": "heat_source",
+          "selection": [
+            "sensor"
+          ],
+          "params": {
+            "Q": 0.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "network",
+          "type": "thermal_resistance_matrix",
+          "selection": [],
+          "params": {
+            "depth": "depth"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh"
+    }
+  ],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "heat.T"
+    ]
+  },
+  "derived_values": [
+    {
+      "name": "R_11",
+      "expression": "resistance",
+      "selection": [],
+      "operation": "at",
+      "source": "heat.network",
+      "at": 0,
+      "reference": "(a1 + w1/3 - m1**2/L_end)/g_bar",
+      "tolerance": 1e-08
+    },
+    {
+      "name": "R_12",
+      "expression": "resistance",
+      "selection": [],
+      "operation": "at",
+      "source": "heat.network",
+      "at": 1,
+      "reference": "(m1 - m1*m2/L_end)/g_bar",
+      "tolerance": 1e-08
+    },
+    {
+      "name": "R_13",
+      "expression": "resistance",
+      "selection": [],
+      "operation": "at",
+      "source": "heat.network",
+      "at": 2,
+      "reference": "(m1 - m1*m3/L_end)/g_bar",
+      "tolerance": 1e-08
+    },
+    {
+      "name": "R_21",
+      "expression": "resistance",
+      "selection": [],
+      "operation": "at",
+      "source": "heat.network",
+      "at": 3,
+      "reference": "(m1 - m1*m2/L_end)/g_bar",
+      "tolerance": 1e-08
+    },
+    {
+      "name": "R_22",
+      "expression": "resistance",
+      "selection": [],
+      "operation": "at",
+      "source": "heat.network",
+      "at": 4,
+      "reference": "(a2 + w2/3 - m2**2/L_end)/g_bar",
+      "tolerance": 1e-08
+    },
+    {
+      "name": "R_32",
+      "expression": "resistance",
+      "selection": [],
+      "operation": "at",
+      "source": "heat.network",
+      "at": 7,
+      "reference": "(m3 - m2*m3/L_end)/g_bar",
+      "tolerance": 1e-08
+    }
+  ]
+}

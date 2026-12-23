@@ -150,6 +150,16 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   ones); 'cudss_mixed' unmeasured (kappa ~ (L / h)^2 x the k contrast; tetrahedra: also 'cudss' on sliver-rich gmsh
   meshes); a 3D heat_source of x, y allocates one window-sized float32 temporary (`DiffusionSystem.add_masked`).
 
+## Thermal networks (`thermal_network.py`, `definition_thermal_network.py`)
+- `ThermalSystem` is the one place that reads a heat solver's matrix from outside (free unknowns, unit-power loads,
+  solves on the kept linear solver with its record put back): tensor and element solvers differ only there. A source's
+  load vector is also its temperature read-out, which makes R symmetric; a new read-out (a maximum, a point) is not
+  reciprocal and stays out of the exported network.
+- K/W needs the device measure: ThermalSystem.ring_measure (elements assemble per radian, tensor cells hold the whole
+  ring) x depth (planar only) x 2 per model mirror plane; 1 W covers a source and its images.
+- Any new term of a heat operator that is lagged or nonsymmetric (as surface-to-surface radiation, convection) must be
+  refused in `validate_network` and, for scripts, in `_refuse_nonlinear`.
+
 ## Thermal noise (`thermal_noise.py`, features thermorefractive_noise / particle_noise, study thermal_noise)
 - Method, operators, weightings and mirror / ghost handling: module docstring and the `_HarmonicDiffusionOperator`,
   `mode_pair_weighting` and `wall_ghost_cells` docstrings; heat's part in the study: the study description

@@ -48,6 +48,7 @@ from .boundaries import BCSide, HeatBoundaryConfig
 from .contact_layers import CONTACT_TOLERANCE, ContactLaw
 from .definition_contact_layers import (STAIRCASE_LIMIT, apply_tensor_contact_layer, contact_conductance,
                                         contact_layer_issues, follows_temperature)
+from .definition_thermal_network import NETWORK_FEATURE_TYPES, network_memory, network_time
 from .materials import THERMAL_PROPERTY_ARRAYS, THERMAL_SCHEMA
 from .renderer import HeatRenderer
 from .selftests import HEATED_SLAB_TEMPLATE_DESCRIPTION, HEATED_SLAB_TEMPLATE_SUMMARY, heated_slab_spec
@@ -1484,6 +1485,7 @@ def _memory_estimate(settings_values, mesh, context):
         n_dofs, entries = fem_time_system(mesh, order)
         if _peltier_coupled(context):
             estimate = combine([estimate, _peltier_memory(mesh, order)])
+        estimate = combine([estimate, network_memory(context.physics_spec, active_dofs(n_dofs, fraction))])
         return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state,
                                  active_dofs(n_dofs, fraction), FEM_UNKNOWNS_TEXTS[order], entries,
                                  sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept, phase=phase)
@@ -1515,7 +1517,7 @@ def _memory_estimate(settings_values, mesh, context):
         system = diffusion_system_estimate(window_cells, precision, cross_term=cross_term, transient=transient,
                                            azimuthal=azimuthal_order_of(settings_values) != 0, wrap=wrap, polar=polar,
                                            **solver_options)
-    parts = [fields, system]
+    parts = [fields, system, network_memory(context.physics_spec, window_cells)]
     row_entries = 7 if context.spec.is_3d else 9 if cross_term else 5
     if cudss:   # DiffusionDirectSolver factorises the kept A_solve
         parts.append(cudss_diffusion_estimate(window_cells, row_entries * window_cells,
@@ -1890,12 +1892,15 @@ def _time_estimate(settings_values, mesh, context):
         host = TimeItem(FEM_HOST_WORK_ITEM, 'solve', rhs.count, rhs.count_kind,
                         fem_solve_host_ops(mesh, order, transient), limit=rhs.limit, per_step=rhs.per_step,
                         counter=rhs.counter)
+        network = network_time(context, unknowns=active_dofs(unknowns, fraction), entries=entries,
+                               stencil_entries=7 if mesh.kind == TETRAHEDRON_MESH else 5,
+                               dimensions=3 if mesh.kind == TETRAHEDRON_MESH else 2, held=held)
         items = [host]
         if _peltier_coupled(context):   # the Peltier load beside every solve (and the element means it reads)
             _, ops = gradient_load_estimates(mesh, order, '')
             items.append(TimeItem(_PELTIER_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
                                   per_step=rhs.per_step, counter=rhs.counter))
-        return combine_time((estimate, TimeEstimate(tuple(items))))
+        return combine_time((estimate, TimeEstimate(tuple(items)), network or TimeEstimate()))
     optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
     if optimization is not None:   # refuses radiation and transient runs
         iterations = optimization
@@ -1911,7 +1916,10 @@ def _time_estimate(settings_values, mesh, context):
                                        diffusivity=diffusivity)
     if transient and _has_phase_change(context.physics_spec):
         return combine_time((estimate, TimeEstimate((_phase_newton_item(estimate, context.window_cells()),))))
-    return estimate
+    stencil = 7 if context.spec.is_3d else 9 if context.material_sets('k_xy') else 5
+    network = network_time(context, unknowns=context.window_cells(), entries=stencil, stencil_entries=stencil,
+                           dimensions=3 if context.spec.is_3d else 2, held=held)
+    return estimate if network is None else combine_time((estimate, network))
 
 
 def _phase_newton_item(estimate, window_cells):
@@ -2612,7 +2620,8 @@ _FEATURES = (
                                if feature.type in _RADIATING_FEATURES else
                                'the adjoint derivative of a face with a contact layer is not implemented'
                                if feature.type == CONTACT_LAYER_FEATURE else None),
-)
+) + NETWORK_FEATURE_TYPES
+
 
 def _scalar_outputs(settings_values, physics_spec):
     """<feature>_heat_flow / <feature>_temperature_jump of every enabled contact_layer and <feature>_peltier_heat /

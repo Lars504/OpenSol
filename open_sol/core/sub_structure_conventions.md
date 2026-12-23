@@ -796,6 +796,8 @@ A new accepted sync joins this list.
   parser: it writes `.subckt <name> <pins>` / `.ends <name>`, H elements naming 0 V V sense sources and K naming the
   L of the same subckt (circuit_netlist resolves those inside the instance). 'node'
   subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
+  An open-circuit resistance matrix goes in as 'node' with `resistance` (series chains to `ref`), never inverted to a
+  conductance matrix: its inverse can have negative branches though the network is passive.
   Non-passive matrices are written (negative elements, |K| > 1) once its `model_check=` is overridden: pass
   `model_check_of(solver.domain)`.
   `rename_subckt` swaps only the `.subckt` / `.ends` name of such text (the run-directory clash rule of
