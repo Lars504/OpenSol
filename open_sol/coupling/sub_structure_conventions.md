@@ -235,6 +235,15 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (`build_refusal_issues`), the transform / writer reports the overridden run. One-way; targets electric_currents,
   _ac (static strain, admittivity tensor) and _transient (per-axis sigma made a tensor by
   `piezoresistive.strained_conductivity`: the pi arrays are allocated only on a type whose optional schema lists them).
+- Conduction through a 3D contact (`definitions_contact_conduction.py`; law, signs and the runner coupling in
+  `physics/mechanics/contact_conduction.py`): solid_heat_contact / solid_currents_contact (nonlinear_solid_3d -> heat /
+  electric_currents on the same tetrahedra) hand a contact_pair's points to the target as a `fem.surface_links` term.
+  A hook coupling: `transfer_value` writes `target.system.set_link` and returns None, so nothing is relaxed or mixed;
+  one coupling per pair and target through the pseudo slot `contact_slot`. The target's create must call
+  `announce_contact_links`, else its finalize refuses a body held through the contact alone. Stationary: the solid is
+  listed before the target (validated). time_dependent: `initial_transfer` hands over the drawn state (pressure 0),
+  then every step uses the pressure of the previous one. The drawn clearance must not conduct in the target (checked
+  on the elements beside the paired faces at each transfer).
 - Stress effects in semiconductors (`definitions_semiconductor_stress.py`; laws, signs and transforms in
   `physics/semiconductor/stress_effects.py`): solid_semiconductor_stress (solid_mechanics -> drift_diffusion, one planar
   triangle mesh) is one CouplingGroup of up to three slots behind switches, so they share one crystal orientation. The

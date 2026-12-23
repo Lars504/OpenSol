@@ -182,9 +182,9 @@ class MortarContactPair3D:
             local = full.face_local_dofs(kept, elements=elements)
             columns = np.where(swapped[:, None], _SWAPPED_ORDER, _KEPT_ORDER)[:, :local.shape[1]]
             sides.append((kept, np.take_along_axis(local, columns, axis=1),
-                          np.take_along_axis(mesh.faces[kept].astype(np.int64), columns[:, :3], axis=1)))
-        (self.bound_slaves, self.slave_local, self.slave_corners) = sides[0]
-        (self.bound_masters, self.master_local, self.master_corners) = sides[1]
+                          np.take_along_axis(mesh.faces[kept].astype(np.int64), columns[:, :3], axis=1), elements))
+        (self.bound_slaves, self.slave_local, self.slave_corners, self.slave_elements) = sides[0]
+        (self.bound_masters, self.master_local, self.master_corners, self.master_elements) = sides[1]
         if np.intersect1d(self.slave_corners, self.master_corners).size:
             raise ValueError(f'{what}: slave and master share mesh nodes (touching bodies are welded); draw them with '
                              'a void clearance (elements of youngs_modulus 0) between them; contact_offset closes it')
@@ -588,15 +588,29 @@ class MortarContactPair3D:
 
     def contact_points(self) -> dict:
         """The integration points of the last converged state that see a master face: 'slave_face', 'master_face' (mesh
-        faces), 'slave_nodes', 'master_nodes' (n, 3) (the faces' corner nodes) with the barycentric coordinates
-        'slave_coordinates', 'master_coordinates' (n, 3) of the point and of its partner (the master's may lie slightly
-        off [0, 1] at a facet edge), 'weight' [m^2 of undeformed slave area], 'gap' [m] (contact_offset taken off),
-        'pressure' [Pa], 'position' (n, 3) [m]. A flux h(p) between the bodies integrates as sum weight h [u] over them,
-        which conserves it exactly."""
-        slave_face, xi, master_face, z, weights, opening, pressure, points = self._require_state()['points']
+        faces), 'slave_element', 'master_element' (the solid's element behind each), 'slave_nodes', 'master_nodes'
+        (n, 3) (the faces' corner nodes) with the barycentric coordinates 'slave_coordinates', 'master_coordinates'
+        (n, 3) of the point and of its partner (the master's may lie slightly off [0, 1] at a facet edge), 'weight'
+        [m^2 of undeformed slave area], 'gap' [m] (contact_offset taken off), 'pressure' [Pa], 'position' (n, 3) [m]. A
+        flux h(p) between the bodies integrates as sum weight h [u] over them, which conserves it exactly."""
+        return self._point_table(self._require_state()['points'])
+
+    def drawn_points(self) -> dict:
+        """contact_points() of the drawn geometry before the first solve, every pressure 0 (what presses the bodies is
+        not known yet): the start state other physics read. RuntimeError after a solve."""
+        if self.state is not None:
+            raise RuntimeError(f"contact pair '{self.name}': drawn_points is the state before the first solve")
+        n_vector = COMPONENTS * self.n_dofs
+        points = self._point_table(self.evaluate(np.zeros(n_vector), 0.0, n_vector)[2]['points'])
+        points['pressure'] = np.zeros_like(points['pressure'])
+        return points
+
+    def _point_table(self, record_points) -> dict:
+        slave_face, xi, master_face, z, weights, opening, pressure, points = record_points
         kept = np.flatnonzero(weights > 0.0)
         slave_face, master_face = slave_face[kept], master_face[kept]
         return {'slave_face': self.bound_slaves[slave_face], 'master_face': self.bound_masters[master_face],
+                'slave_element': self.slave_elements[slave_face], 'master_element': self.master_elements[master_face],
                 'slave_nodes': self.slave_corners[slave_face], 'master_nodes': self.master_corners[master_face],
                 'slave_coordinates': barycentric(xi[kept]), 'master_coordinates': barycentric(z[kept]),
                 'weight': weights[kept], 'gap': opening[kept], 'pressure': pressure[kept], 'position': points[kept]}

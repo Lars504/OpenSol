@@ -52,6 +52,8 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         self.point_sources = []        # (element, reference (3,), power)
         self.stretch = None            # fem.infinite_elements.InfiniteElementMap of an infinite-element layer, or None
         self.extra_terms = {}          # name -> constant CSR (n_dofs, n_dofs) added to every assembled operator
+        self.links = {}                # name -> surface_links.SurfaceLink, None until its first value (set_link)
+        self.assembled_links = {}      # the links of the last assembly: those `values` was solved with
         self._periodic_pairs = []      # (destination, source, sign) of add_periodic_pairs
         self.active = None             # bool per element of the last assembly
         self._active_dofs = None       # bool per full dof of the last assembly
@@ -132,6 +134,46 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             raise ValueError(f'{self.label()}: the point source lies outside the mesh')
         self.point_sources.append((int(element), np.asarray(reference, dtype=np.float64).reshape(3), float(power)))
 
+    def set_link(self, name, link) -> None:
+        """Add or replace the conductance `name` between facing surfaces (surface_links.SurfaceLink on `full`); None
+        announces one whose first value is still to come: assembling before it raises. A link equal to the current one
+        keeps the operator."""
+        current = self.links.get(name)
+        if link is not None and current is not None and link.same_as(current):
+            return
+        self.links[name] = link
+        self.operator_dirty = True
+
+    @property
+    def awaits_links(self) -> bool:
+        """True while an announced link has no value."""
+        return any(link is None for link in self.links.values())
+
+    def link_totals(self) -> tuple:
+        """(flow slave -> master [c u m], loss, conductance) of the last solve, summed over the assembled links."""
+        totals = [link.totals(self.values) for link in self.assembled_links.values()]
+        return tuple(float(sum(column)) for column in zip(*totals)) if totals else (0.0, 0.0, 0.0)
+
+    def restore_links(self, links) -> None:
+        """The assembled_links of a restored solution (reports read them); the next solve re-assembles if they are not
+        those of the current matrix."""
+        if any(links.get(name) is not link for name, link in self.assembled_links.items()):
+            self.operator_dirty = True
+        self.assembled_links = dict(links)
+
+    def _link_terms(self, kept, active_dofs) -> list:
+        """The kept operator terms of the links; zero row sums: no anchor, but two bodies they join count as one
+        region."""
+        for name, link in self.links.items():
+            if not active_dofs[link.dofs].all():
+                raise RuntimeError(f"{self.label()}: the surface conductance '{name}' joins an element that is not "
+                                   'solved')
+            if self.stretch is not None and self.stretch.layer[link.elements].any():
+                raise NotImplementedError(f"{self.label()}: the surface conductance '{name}' reaches the "
+                                          'infinite-element layer (keep it in the modelled region)')
+        return [kept.term(f'link {name}', (self.full, link), lambda link=link: link.matrix(self.full.n_dofs))
+                for name, link in self.links.items()]
+
     def add_periodic_pairs(self, destination, source, sign) -> None:
         """Tie full-mesh dofs u_destination = sign u_source (+1 periodic, -1 antiperiodic; fem.periodic_constraints):
         the free dofs solve on their class roots (P^T K P), fixed values propagate through the classes; every tied dof
@@ -185,6 +227,10 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         if tensor.shape != (mesh.n_elements, 3, 3):
             raise ValueError(f'{self.label()}: coefficient tensor has shape {tensor.shape}, expected '
                              f'({mesh.n_elements}, 3, 3)')
+        if self.links and self.awaits_links:
+            waiting = ', '.join(name for name, link in self.links.items() if link is None)
+            raise RuntimeError(f'{self.label()}: no contact state arrived yet through {waiting}: the solid it reads '
+                               'must be solved first (list it before this physics)')
         active = (np.einsum('mii->mi', tensor) > 0.0).any(axis=1) | (self.loss_coefficient > 0.0)
         if capacity_over_dt is not None:
             capacity_over_dt = np.broadcast_to(np.asarray(capacity_over_dt, dtype=np.float64), (mesh.n_elements,))
@@ -252,6 +298,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         sides = None if self.interface_split is None else self.interface_split.electrode_sides
         if sides is not None:   # the electrodes' own dofs under films (no element uses them)
             active_dofs[full.entity_count + sides.copies[active[sides.elements]]] = True
+        if self.links:
+            terms.extend(self._link_terms(kept, active_dofs))
+            self.assembled_links = dict(self.links)
         kept.drop_unused()
         terms.extend(self.extra_terms.values())   # owner terms (magnetic thin sheets): no anchors
         fixed_value, _ = self._fixed_values()

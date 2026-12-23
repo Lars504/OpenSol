@@ -16,7 +16,7 @@ from ...fem.elements3d import tetrahedron_geometry
 from ...fem.interface_layers import held_region_dofs
 from ...fem.mesh3d import PLANE_TOLERANCE, sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
-from .contact_layers import contact_layer_notes, contact_layer_warnings
+from .contact_layers import contact_layer_notes, contact_layer_warnings, film_heat_density
 from .electrolyte import ION_CONCENTRATION_FIELDS
 from .mhd import FORCE_FIELDS_3D, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM3D
 from .renderer import MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS
@@ -27,6 +27,8 @@ from .solver_fem import FEMPotentialMixin
 DIAGONAL_ARRAYS = {'currents': ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'),
                    'electrostatics': ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz')}
 _FLUX_Z_NAMES = {'currents': 'J_z', 'electrostatics': 'D_z'}
+# target_scalar_outputs of the contact conductance coupling (mechanics.contact_conduction)
+CURRENT_LINK_SCALARS = ('solid_contact_current', 'solid_contact_loss', 'solid_contact_conductance')
 
 
 @dataclass(eq=False)
@@ -68,8 +70,10 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
 
     def finalize(self) -> None:
         """Assemble (fails early on unanchored regions); warnings on sliver elements and on contact layers that lost
-        selected facets, notes on the outer-surface facets of their outlines."""
-        self.rebuild_operator()
+        selected facets, notes on the outer-surface facets of their outlines. The assembly is left to the first solve
+        while a contact conductance has not arrived (system.awaits_links)."""
+        if not self.system.awaits_links:
+            self.rebuild_operator()
         label = f"{self.spec.label} '{self.name}'"
         self.finalize_warnings = sliver_warnings(self.domain.mesh) + contact_layer_warnings(self.contact_layers, label)
         self.finalize_notes = contact_layer_notes(self.contact_layers, label)
@@ -156,7 +160,8 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
     def scalars(self) -> dict:
         """current_<feature> [A] or charge_<feature> [C] of every kept region, ionic_strength_ / debye_length_<feature>
         of every electrolyte (+ the MHD scalars of a motional drive: MotionalCurrentsFEM3D.scalars), electrostatics:
-        stored_energy [J]; {} before a solve."""
+        stored_energy [J]; with contact conductances CURRENT_LINK_SCALARS [A, W, S]: the current from the slave to the
+        master side, its loss and int h dA, summed over them; {} before a solve."""
         if not self.system.n_solves:
             return {}
         scalars = {**self._held_scalars(), **electrolyte_scalars(self.electrolytes)}
@@ -164,7 +169,30 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
             scalars.update(self.motional.scalars())
         if self.kind == 'electrostatics':
             scalars[STORED_ENERGY_SCALAR] = self.stored_energy()
+        if self.system.assembled_links:
+            scalars.update(zip(CURRENT_LINK_SCALARS, self.system.link_totals()))
         return scalars
+
+    def _film_heat(self, measure):
+        """The films' loss density plus that of the contact conductances, h [V]^2 half in the element on each side, so
+        the integral of q_joule stays V I."""
+        density = super()._film_heat(measure)
+        for link in self.system.assembled_links.values():
+            heat = film_heat_density(link.element_loss(self.system.values, self.domain.mesh.n_elements), measure,
+                                     f"{self.spec.label} '{self.name}'")
+            density = heat if density is None else density + heat
+        return density
+
+    def solution_state(self, materials=False) -> dict:
+        state = super().solution_state(materials)
+        if self.system.assembled_links:
+            state['links'] = dict(self.system.assembled_links)   # immutable: kept by reference
+        return state
+
+    def restore_solution(self, state) -> None:
+        super().restore_solution(state)
+        if 'links' in state:
+            self.system.restore_links(state['links'])
 
     def stored_energy(self) -> float:
         """1/2 int E . C E dV [J] of the last solve over the window's elements (_publish; without an infinite-element

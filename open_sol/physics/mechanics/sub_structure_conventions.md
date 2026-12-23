@@ -999,9 +999,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   angle, so keep it thin with friction. The faces are flat (no averaged normals): the facet sagitta h^2 / (8 R) must be
   small against the approach. A true overlap beyond the search margin is not seen (it can be the far side of a thin
   body); an offset larger than the drawn gap by more than the margin stops the solve.
-- Other physics read a pair through `contact_points()` (per integration point: slave / master mesh face, their corner
-  nodes and barycentric coordinates, weight, gap, pressure) and `nodal_state()`; both describe the last converged solve
-  of the run and are not part of `solution_state`.
+- Other physics read a pair through `contact_points()` (per integration point: slave / master mesh face and element,
+  their corner nodes and barycentric coordinates, weight, gap, pressure) and `nodal_state()`; both describe the last
+  converged solve of the run and are not part of `solution_state`. `drawn_points()` is the same table before the first
+  solve, pressure 0. Heat and current through a pair: `contact_conduction.py` (law, signs, limits in its header; its
+  coupling types: `coupling/definitions_contact_conduction.py`).
 
 ## Springs, interface layers, cohesive interfaces (`interface_terms.py`, `interface_solids.py`, `cohesive.py`, `definition_interface_layer.py`; triangles / tetrahedra)
 - Laws, signs and the constrained-film assumption: headers of interface_terms.py and cohesive.py. Side 0 = the

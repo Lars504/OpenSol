@@ -615,8 +615,8 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
   arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped, host_direct, explicit_kernels.
 - `open_sol/coupling/`: runner and couplings (cadence, hand-off, flush, protocol, change check, slots, EM loss
-  protocol, not a coupling: study-time drives, extension modules), registered coupling types, couplings across meshes,
-  additive source slots (`slot_sum`).
+  protocol, not a coupling: study-time drives, extension modules), registered coupling types (conduction through a 3D
+  contact), couplings across meshes, additive source slots (`slot_sum`).
 - `open_sol/physics/em/`: type catalogue, imports, FDTD and shared EM (engines, sources, boundaries, Bloch, TFSF,
   monitors, slab modes, mode ports, port sweeps), nonlinear / gain and phase-change media, harmonic FDTD, FDFD (ports,
   eigenfrequency, adjoint, design regions, conducting sheets, focused beams), cross-section modes, em_modes waveguide

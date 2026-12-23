@@ -1268,6 +1268,7 @@ def _make_create(kind):
             apply_contact_layers(ctx, physics_spec, physics, kind)   # dofs split before anything reads them
             return physics
         if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): element order, diagonal tensors
+            from ..mechanics.contact_conduction import announce_contact_links
             physics = FEMPotentialPhysics3D(ctx.domain, kind, order=element_order(values), linear_solver=linear_solver,
                                             **nonlinear)
             physics.set_mirror_faces(mirror_faces(ctx.spec))
@@ -1275,6 +1276,7 @@ def _make_create(kind):
                 physics.set_reaction_iteration(values['reaction_tolerance'], values['reaction_max_iterations'])
             apply_periodic_conditions(ctx, physics_spec, physics)   # ties before the face / electrode features
             apply_contact_layers(ctx, physics_spec, physics, kind)   # dofs split before anything reads them
+            announce_contact_links(ctx.spec, physics_spec.name, physics)
             return physics
         if ctx.spec.is_3d:
             if kind != 'electrostatics':

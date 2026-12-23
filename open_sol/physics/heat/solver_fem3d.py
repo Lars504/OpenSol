@@ -14,6 +14,8 @@ from .renderer import FEM_FIELD_INFOS
 from .solver import ANCHOR_TEXT, REMEDY_TEXT
 from .solver_fem import FEMHeatMixin
 
+HEAT_LINK_SCALARS = ('solid_contact_heat_flow', 'solid_contact_conductance')   # target_scalar_outputs of the coupling
+
 
 class FEMHeatPhysics3D(FEMHeatMixin, FEMDiffusionPhysicsBase3D):
     """Heat on a fem.domain3d.TetrahedronDomain: the rise T - T0 by Lagrange elements of `order` (2 quadratic, 1
@@ -35,6 +37,31 @@ class FEMHeatPhysics3D(FEMHeatMixin, FEMDiffusionPhysicsBase3D):
         sliver elements."""
         super().finalize()
         self.finalize_warnings = sliver_warnings(self.domain.mesh)
+
+    def rebuild_operator(self) -> None:
+        """Re-assemble; left to the first step while a contact conductance has not arrived (system.awaits_links: bodies
+        joined by it alone would look unanchored)."""
+        if not self.system.awaits_links:
+            super().rebuild_operator()
+
+    def scalars(self) -> dict:
+        """HEAT_LINK_SCALARS of the last solve [W, W/K] with contact conductances (mechanics.contact_conduction): the
+        heat flow from the slave to the master side and int h dA, summed over them; {} otherwise."""
+        if not (self.system.n_solves and self.system.assembled_links):
+            return {}
+        flow, _, conductance = self.system.link_totals()
+        return dict(zip(HEAT_LINK_SCALARS, (flow, conductance)))
+
+    def solution_state(self, materials=False) -> dict:
+        state = super().solution_state(materials)
+        if self.system.assembled_links:
+            state['links'] = dict(self.system.assembled_links)   # immutable: kept by reference
+        return state
+
+    def restore_solution(self, state) -> None:
+        super().restore_solution(state)
+        if 'links' in state:
+            self.system.restore_links(state['links'])
 
     def renderer(self):
         return LagrangeSampleRenderer(self, 'heat', FEM_FIELD_INFOS, self._time_label)

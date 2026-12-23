@@ -1391,8 +1391,11 @@ def _create_heat(ctx, physics_spec, values):
                               time_step=time_step, axisymmetric=is_axisymmetric(values),
                               linear_solver=solvers['linear'])
     if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): discretization order, diagonal k
-        return FEMHeatPhysics3D(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
+        from ..mechanics.contact_conduction import announce_contact_links
+        heat = FEMHeatPhysics3D(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
                                 time_step=time_step, linear_solver=solvers['linear'])
+        announce_contact_links(ctx.spec, physics_spec.name, heat)
+        return heat
     return HeatPhysics(ctx.domain, bcs=HeatBoundaryConfig(), T0=values['T0'], time_mode=time_mode,
                        time_step=time_step,
                        axisymmetric=is_axisymmetric(values), azimuthal_order=azimuthal_order_of(values),

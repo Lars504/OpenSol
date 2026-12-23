@@ -413,6 +413,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `extra_terms` (name -> constant full-numbering CSR) are added to every assembled operator after the kept terms
   (owner surface terms such as magnetic thin sheets: no anchor checks, no slot map; changing one needs
   `operator_dirty`).
+- `set_link(name, SurfaceLink)` (`surface_links.py`; 3D only) adds a conductance between facing surfaces without
+  shared nodes, given at paired points. It joins the kept terms before the anchor check: two bodies it joins are one
+  region, a link of zero conductance joins nothing, and only another pairing changes the pattern. `set_link(name,
+  None)` announces one whose value comes later: `assemble` raises until then, and a finalize that assembles must ask
+  `awaits_links` first. Reports read `assembled_links` (those `values` was solved with), never `links` (maybe newer).
 - Both dims: `add_fixed_dofs` / `set_fixed_dofs` take FULL-mesh ids (2D maps them onto the active dof map per
   assembly, inactive ones skipped; a set takes a new sequence and wins shared dofs).
 - `add_periodic_pairs` (both dims; full-mesh ids; electrodes: `periodic_constraints.electrode_pairs`): the fixed
