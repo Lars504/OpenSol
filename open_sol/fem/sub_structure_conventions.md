@@ -560,7 +560,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Reduced F = (F_xx, F_xy, F_yx, F_yy, F_zz) rows (module header): the material models (mechanics constitutive.py)
   take and return that order, P (n_points, 5) and A (n_points, 5, 5); a new kinematic term edits `_operator` and
   `deformation` together. Points are numbered group by group (`_element_groups` order), so material history arrays
-  are tied to one assembler: rebuild both together.
+  are tied to one assembler: rebuild both together. `element_volumes()` (2D and 3D) = the quadrature volume per mesh
+  element (axisymmetric: the whole ring), 0 outside the solid.
 - Extra block groups (contact edges) share the solid's FixedPatternCsr: their dofs must be solid-map dofs, and
   `add_blocks` indexes them after the element groups; `members=` adds blocks for some rows of a group only
   (`FixedPatternCsr.add(elements=)`, one bincount). G is rebuilt per call, never cached. `set_extra_groups`

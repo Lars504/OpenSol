@@ -1,19 +1,20 @@
 """Nonlinear 3D solid on tetrahedron meshes (type nonlinear_solid_3d, definition_nonlinear_solid3d.py): the 2D
 nonlinear_solid.NonlinearSolidPhysics (its Newton, step halving, augmented-Lagrangian rounds, quasi-static / Newmark /
 generalised-alpha marching and commit) on vector Lagrange P1 / P2 tetrahedra with the full F (constitutive.py, 9 rows):
-linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity, Norton / Garofalo creep; frictionless rigid-plane contact on
-mesh faces (contact3d.py); total-Lagrangian kernels in fem.finite_strain3d on one fixed block pattern. Holds, free set,
-rigid-motion check, tangent factors and reactions by system_fem3d.ElasticFEMSystem3D on the full-mesh map (state,
-outputs and probes on that map; dofs of no solid element are neither free nor loaded). Host numpy."""
+linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity, Norton / Garofalo creep, a law per element group with thermal
+strain (material_points.py); frictionless rigid-plane contact on mesh faces (contact3d.py); total-Lagrangian kernels in
+fem.finite_strain3d on one fixed block pattern. Holds, free set, rigid-motion check, tangent factors and reactions by
+system_fem3d.ElasticFEMSystem3D on the full-mesh map (state, outputs and probes on that map; dofs of no solid element
+are neither free nor loaded). Host numpy."""
 # Differences from 2D beyond the dimension: loads are consistent face / body vectors of fem.elasticity3d on the faces /
 # elements beside the solid; a singular or failed tangent factorisation (ArithmeticError / RuntimeError of the
 # factor) becomes a Newton failure (step cut) by _SingularTangent, not an abort; the free-dof solve of a zero right-hand
 # side is 0 without a factorisation (the initial acceleration of a solid at rest). Factor reuse: linear_elastic
-# without contact has a Jacobian fixed by the increment length alone (dt dynamic; the load ramp stationary /
-# quasi-static), so the system solves on its held factor (one back substitution) while the key
-# (static or dt within REUSE_RTOL) equals the one of its last factorisation and the factor is still held (_tangent_held:
-# any K_ff solve, mass solve or release clears it). No mean dilatation / F-bar: P1 locks for J2, creep and nearly
-# incompressible hyperelastic models (definition warnings); P2 is the default.
+# everywhere without contact, thermal strain included (a load), has a Jacobian fixed by the increment length alone (dt
+# dynamic; the load ramp stationary / quasi-static), so the system solves on its held factor (one back substitution)
+# while the key (static or dt within REUSE_RTOL) equals the one of its last factorisation and the factor is still held
+# (_tangent_held: any K_ff solve, mass solve or release clears it). No mean dilatation / F-bar: P1 locks for J2, creep
+# and nearly incompressible hyperelastic models (definition warnings); P2 is the default.
 import math
 
 import numpy as np
@@ -58,8 +59,12 @@ FIELD_INFOS_3D = {info.name: info for info in (
     FieldInfo('strain_xy', 'Strain xy', unit='1', signed=True, cmap='RdBu_r'),
     FieldInfo('equivalent_plastic_strain', 'Equivalent plastic strain', unit='1', cmap='inferno'),
     FieldInfo('equivalent_creep_strain', 'Equivalent creep strain', unit='1', cmap='inferno'),
+    FieldInfo('equivalent_inelastic_strain', 'Equivalent inelastic strain', unit='1', cmap='inferno'),
+    FieldInfo('inelastic_work_density', 'Inelastic work density', unit='J/m^3', cmap='inferno'),
+    FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r'),
 )}
 NODAL_OUTPUTS_3D = ('u_abs', 'u_x', 'u_y', 'u_z', 'v_x', 'v_y', 'v_z')
+ELEMENT_OUTPUTS_3D = tuple(name for name in FIELD_INFOS_3D if name not in NODAL_OUTPUTS_3D)
 _PAIRS_3D = {'xx': (0, 0), 'yy': (1, 1), 'zz': (2, 2), 'yz': (1, 2), 'xz': (0, 2), 'xy': (0, 1)}
 _AXES = ('x', 'y', 'z')
 
@@ -106,20 +111,25 @@ class _NonlinearSystem3D(ElasticFEMSystem3D):
 class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     """See the module docstring. Features: hold_faces (prescribed u_x / u_y / u_z as callables of t, None = free),
     add_traction (nominal, per reference area, fixed direction, on mesh faces), add_body_force (per reference volume),
-    add_contact (RigidPlaneContact3D on mesh faces), add_probe_at; reaction(region) of a SupportRegion [N].
-    material_parameters: the model's own constants (constitutive.Parameters names, plain numbers)."""
+    add_contact (RigidPlaneContact3D on mesh faces), add_probe_at and the 2D add_material_model,
+    add_temperature_change, add_average; reaction(region) of a SupportRegion [N]. material_parameters,
+    temperature_factors, reference_temperature: as in 2D."""
+
+    element_outputs = ELEMENT_OUTPUTS_3D
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, discretization='quadratic',
                  stepping=False, time_integration='quasi_static', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,
                  rayleigh_beta=0.0, load_steps=1, tolerance=1e-8, max_iterations=25, max_cuts=6,
-                 contact_iterations=20, contact_tolerance=1e-4, linear_solver=None):
+                 contact_iterations=20, contact_tolerance=1e-4, linear_solver=None, reference_temperature=293.15,
+                 temperature_factors=None):
         super().__init__(domain, material_model=material_model, material_parameters=material_parameters,
                          geometry='planar', discretization=discretization, stepping=stepping,
                          time_integration=time_integration, time_step=time_step, rho_infinity=rho_infinity,
                          rayleigh_alpha=rayleigh_alpha, rayleigh_beta=rayleigh_beta, load_steps=load_steps,
                          tolerance=tolerance, max_iterations=max_iterations, max_cuts=max_cuts,
                          contact_iterations=contact_iterations, contact_tolerance=contact_tolerance,
-                         linear_solver=linear_solver)
+                         linear_solver=linear_solver, reference_temperature=reference_temperature,
+                         temperature_factors=temperature_factors)
 
     def _label(self):
         return f"nonlinear solid 3D '{self.name}'"
@@ -144,6 +154,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self._body_forces = []    # (host bool element mask, (f_x(t), f_y(t), f_z(t))) [N/m^3]
         self.contacts = []
         self.probes = []          # (FieldProbe, element, reference coordinates (3,))
+        self._prepare_materials(domain.n_elements)
         self._assembler = None
         self._dirty = True
         self._solved = False
@@ -154,8 +165,6 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
 
     def renderer(self):
         return LagrangeSampleRenderer(self, self.name, FIELD_INFOS_3D, self._time_label)
-
-    # --- features --------------------------------------------------------------
 
     def hold_faces(self, faces, u_x=None, u_y=None, u_z=None) -> np.ndarray:
         """Hold u_x / u_y / u_z [m] (callables of t or numbers; None = free) on every dof of mesh faces (later holds
@@ -243,29 +252,19 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
             raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every solid element')
         safe_poisson = np.where(solid, poisson, 0.0)
         shear = np.where(solid, youngs / (2.0 * (1.0 + safe_poisson)), 0.0)
-        self._check_softening(shear[solid])
         lame = np.where(solid, youngs * safe_poisson / ((1.0 + safe_poisson) * (1.0 - 2.0 * safe_poisson)), 0.0)
         system = self.system
         system.assemble(isotropic_matrix_3d(lame, shear), solid, defer_operator=True)
         system._factor_key = None
-        system.linear_solver.positive_definite = not self._maybe_indefinite()
         full = system.full
-        for contact in self.contacts:
-            contact.bind(full, solid, float(youngs[solid].max()))
+        self._solid, self._youngs_max = solid, float(youngs[solid].max())
+        self._bind_contacts()
         assembler = FiniteStrainAssembler3D(full, solid, free=system.free,
                                             extra_groups=[contact.local for contact in self.contacts])
         self._assembler = assembler
-        elements = assembler.point_elements()
-        self._parameters = constitutive.Parameters(youngs_modulus=youngs[elements], poisson_ratio=poisson[elements],
-                                                   **self._model_constants)
-        self._history = constitutive.initial_history(self.material_model, assembler.n_points)
-        self._shown_history = self._history
-        n_vector = assembler.n_vector
-        self._u = np.zeros(n_vector)
-        self._v = np.zeros(n_vector)
-        self._a = None
-        self._deformation = assembler.deformation(self._u)
-        self._cauchy = np.zeros((assembler.n_points, 3, 3))
+        self._assign_materials(youngs, poisson)
+        system.linear_solver.positive_definite = not self._maybe_indefinite()
+        self._reference_state()
         self._elastic_stiffness()
         self._loads = []   # (unit load vector, its factor t -> float): _external
         units = np.eye(COMPONENTS)
@@ -291,8 +290,14 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
             self._density = np.where(solid, rho, 0.0)
             self._dynamic_matrices()   # the 2D one: mass and Rayleigh damping on the assembler's pattern
         self._internal0 = self._contact0 = self._external0 = None
-        self._outputs = None
         self._dirty = False
+
+    def _bind_contacts(self) -> None:
+        for contact in self.contacts:
+            contact.bind(self.system.full, self._solid, self._youngs_max)
+
+    def _contacts_rebound(self) -> None:
+        """The faces of a rigid plane do not change: the pattern and its matrices stay."""
 
     # --- solves --------------------------------------------------------------------
 
@@ -303,14 +308,14 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         finally:
             self._step_length = None
 
-    def _newton(self, displacement, t, external, history_dt, dynamic, motion_scale):
+    def _newton(self, displacement, t, external, material, dynamic, motion_scale):
         """NonlinearSolidPhysics._newton with the factor-reuse key set (module header) and a failed tangent
         factorisation as _NotConverged."""
         system = self.system
-        constant = self.material_model == 'linear_elastic' and not self.contacts
+        constant = self._elastic is not None and not self.contacts   # a thermal strain is a load, not a stiffness
         system.reuse_key = None if not constant else (0.0 if dynamic is None else self._step_length)
         try:
-            return super()._newton(displacement, t, external, history_dt, dynamic, motion_scale)
+            return super()._newton(displacement, t, external, material, dynamic, motion_scale)
         except _SingularTangent as exc:
             raise _NotConverged(str(exc)) from None
         finally:
@@ -337,24 +342,15 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         outputs['u_abs'] = np.sqrt(np.einsum('nc,nc->n', self._u.reshape(-1, COMPONENTS),
                                              self._u.reshape(-1, COMPONENTS)))
         stress = assembler.element_means(self._cauchy)
-        strain = assembler.element_means(self._strains(self._deformation))
+        strain = assembler.element_means(self._points.strains(self._deformation))
         for suffix, (i, j) in _PAIRS_3D.items():
             outputs[f'stress_{suffix}'] = stress[:, i, j]
             outputs[f'strain_{suffix}'] = strain[:, i, j]
         outputs['von_mises'] = assembler.element_means(constitutive.von_mises(self._cauchy))
         outputs['pressure'] = -np.trace(stress, axis1=1, axis2=2) / 3.0
-        for name in ('equivalent_plastic_strain', 'equivalent_creep_strain'):
-            history = self._shown_history.get(name)
-            outputs[name] = (np.zeros(self.domain.n_elements) if history is None
-                             else assembler.element_means(history))
+        self._add_material_outputs(outputs)
         self._outputs = outputs
         return outputs
-
-    def _strains(self, deformation) -> np.ndarray:
-        """(N, 3, 3) strains of the points: Green-Lagrange (hyperelastic models), else sym(F - I) (tensor shear)."""
-        if self.material_model in constitutive.HYPERELASTIC:
-            return constitutive.green_lagrange_3d(deformation)
-        return constitutive.small_strain(deformation)
 
     def lagrange_field(self, component) -> tuple:
         """(DofMap3D, host values): nodal outputs on the full-mesh P1 / P2 map, element outputs on the P0 map."""
@@ -372,6 +368,8 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     fem_field = lagrange_field
 
     def _record_probes(self, t, replace_same_time):
+        if self._averages and self._assembler is not None:
+            self._record_averages(t, replace_same_time)
         if not self.probes or self._assembler is None:
             return
         for probe, element, reference in self.probes:

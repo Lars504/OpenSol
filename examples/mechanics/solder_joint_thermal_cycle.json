@@ -1,0 +1,83 @@
+{
+  "title": "Solder joint between silicon and copper through a temperature cycle (creep, thermal strain)",
+  "description": "A thin creeping solder layer between a silicon part and a copper part through one and a half temperature cycles: a material law per domain (`material_model` feature), thermal strain and an Arrhenius temperature factor of the creep rate in the nonlinear solid. Not run yet: the expected values below are hand estimates.\n\n### Model\n- Right half of a stack in plane strain (symmetry roller on `x_lo`, free end on `x_hi`): copper 0.5 mm, solder 0.1 mm, silicon 0.3 mm thick, half width 2 mm. The copper sits on a flat stiff plate (roller on `y_lo`), so the stack does not bow.\n- Physics `stack`: `linear_elastic` is the default law; the feature `solder_law` gives the domain `joint` the `garofalo_creep` law, rate A f(T) sinh(q / sigma_ref)^n with f(T) = exp(Q_R (1/T_a - 1/T)).\n- **The solder constants are round illustrative numbers, not data of an alloy.** Replace them by a fit for your alloy, process and temperature range before using a result. Silicon and copper: rounded room-temperature handbook values, silicon as an isotropic average.\n- Feature `cycle` (temperature_change): dT = -dT_c (1 - cos(2 pi t / period)) / 2 below the stress-free temperature 398.15 K (125 C), so 25 C at the cold end. One cycle takes 600 s; the run ends at the second cold end.\n- P2 triangles of 0.05 mm, 60 quasi-static steps of 15 s. Expected run time: a minute or so on a CPU (a guess).\n\n### Hand estimates\n- Silicon far from the free end, thin soft joint neglected: both elastic parts share one strain eps_xx, no net force: eps = sum(t E' (1 + nu) alpha) / sum(t E') dT with E' = E / (1 - nu^2) for plane strain, sigma_Si = E'_Si (eps - (1 + nu) alpha_Si dT) = about -190 MPa cold (parameter `sigma_si_ref`). The joint's own force changes this by a few percent.\n- Solder stress: the joint must follow a strain of roughly 1e-3 per half cycle, a rate near 5e-6 1/s; the law then gives q = sigma_ref asinh((rate / (A f))^(1/n)), about 23 MPa cold and 8 MPa hot.\n- Solder strain: at least about 1e-3 per half cycle in the middle of the joint, more towards the free end, where copper and silicon shear it. Inelastic work density per cycle = stress x strain, of the order of 0.01 - 1 MJ/m^3.\n\n### What to look at\n- `solder_work` (timeseries): the mean inelastic work density of the joint rises in every cycle. `work_per_cycle` is its growth from t = 300 s to 900 s, the number fatigue life models of solder joints take.\n- `solder_strain`, `solder_stress`: accumulated creep strain and mean von Mises stress of the joint; the stress is highest at the cold end, where creep is slow.\n- Fields `stack.equivalent_creep_strain` and `stack.inelastic_work_density`: largest at the free end of the joint. The corner values grow with a finer mesh (a stress singularity), the mean over the joint does not.\n\n### Derived values tab\n| Value | Meaning | Expected |\n|---|---|---|\n| `sigma_si` | sigma_xx in the silicon at the symmetry axis, cold end | `sigma_si_ref` within about 10 % |\n| `work_cold_1`, `work_cold_2` | mean work density of the joint at the two cold ends | the second is larger |\n| `work_per_cycle` | their difference | 0.01 - 1 MJ/m^3 |\n\n### Notes\nTo take the temperature from a heat physics instead, add one with the coupling heat_solid_thermal_strain, set its T0 to the same stress-free temperature and disable `cycle`.",
+  "version": 1,
+  "parameters": [
+    {"name": "W_half", "expression": "2*mm", "description": "half width of the stack [m]"},
+    {"name": "t_cu", "expression": "0.5*mm", "description": "copper thickness [m]"},
+    {"name": "t_joint", "expression": "0.1*mm", "description": "solder thickness [m]"},
+    {"name": "t_si", "expression": "0.3*mm", "description": "silicon thickness [m]"},
+    {"name": "E_si", "expression": 165000000000.0, "description": "silicon Young's modulus, isotropic average [Pa]"},
+    {"name": "nu_si", "expression": 0.22, "description": "silicon Poisson ratio"},
+    {"name": "a_si", "expression": 2.6e-06, "description": "silicon thermal expansion [1/K]"},
+    {"name": "E_cu", "expression": 120000000000.0, "description": "copper Young's modulus [Pa]"},
+    {"name": "nu_cu", "expression": 0.34, "description": "copper Poisson ratio"},
+    {"name": "a_cu", "expression": 1.7e-05, "description": "copper thermal expansion [1/K]"},
+    {"name": "E_so", "expression": 45000000000.0, "description": "solder Young's modulus [Pa]; illustrative"},
+    {"name": "nu_so", "expression": 0.36, "description": "solder Poisson ratio; illustrative"},
+    {"name": "a_so", "expression": 2.1e-05, "description": "solder thermal expansion [1/K]; illustrative"},
+    {"name": "A_so", "expression": 1e-06, "description": "creep coefficient at T_a [1/s]; illustrative"},
+    {"name": "n_so", "expression": 5, "description": "creep exponent; illustrative"},
+    {"name": "sigma_ref", "expression": "20*1e6", "description": "stress scale of the creep law [Pa]; illustrative"},
+    {"name": "Q_R", "expression": 7000, "description": "activation energy / gas constant of creep [K]; illustrative"},
+    {"name": "T_a", "expression": 298.15, "description": "temperature at which creep_rate_factor is 1 [K]"},
+    {"name": "T_free", "expression": 398.15, "description": "stress-free temperature, the hot end of the cycle [K]"},
+    {"name": "dT_c", "expression": 100, "description": "temperature swing [K]"},
+    {"name": "period", "expression": 600, "description": "cycle time [s]"},
+    {"name": "dt_c", "expression": "period/40", "description": "time step [s]"},
+    {"name": "h_mesh", "expression": "t_joint/2", "description": "uniform triangle size [m]"},
+    {"name": "Ep_si", "expression": "E_si/(1 - nu_si**2)", "description": "plane-strain modulus of silicon [Pa]"},
+    {"name": "Ep_cu", "expression": "E_cu/(1 - nu_cu**2)", "description": "plane-strain modulus of copper [Pa]"},
+    {"name": "a_common", "expression": "(t_si*Ep_si*(1 + nu_si)*a_si + t_cu*Ep_cu*(1 + nu_cu)*a_cu)/(t_si*Ep_si + t_cu*Ep_cu)", "description": "common in-plane expansion of silicon and copper, joint neglected [1/K]"},
+    {"name": "sigma_si_ref", "expression": "-Ep_si*(a_common - (1 + nu_si)*a_si)*dT_c", "description": "estimated silicon stress at the cold end [Pa]"}
+  ],
+  "domain": {"size_x": "W_half", "size_y": "t_cu + t_joint + t_si"},
+  "geometry": [
+    {"name": "chip", "kind": "rectangle", "params": {"x0": 0, "y0": "t_cu + t_joint", "x1": "W_half", "y1": "t_cu + t_joint + t_si"}},
+    {"name": "joint", "kind": "rectangle", "params": {"x0": 0, "y0": "t_cu", "x1": "W_half", "y1": "t_cu + t_joint"}},
+    {"name": "chip_axis", "kind": "point", "params": {"x": 0, "y": "t_cu + t_joint + t_si/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "copper", "library": null, "properties": {"youngs_modulus": "E_cu", "poisson_ratio": "nu_cu", "alpha": "a_cu"},
+     "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": null, "properties": {"youngs_modulus": "E_si", "poisson_ratio": "nu_si", "alpha": "a_si"},
+     "dispersion": null, "selection": ["chip"]},
+    {"name": "solder", "library": null, "properties": {"youngs_modulus": "E_so", "poisson_ratio": "nu_so", "alpha": "a_so"},
+     "dispersion": null, "selection": ["joint"]}
+  ],
+  "physics": [
+    {
+      "name": "stack",
+      "type": "nonlinear_solid",
+      "settings": {"discretization": "quadratic", "material_model": "linear_elastic", "reference_temperature": "T_free",
+                   "time_integration": "quasi_static", "time_step": "dt_c"},
+      "features": [
+        {"name": "symmetry", "type": "roller", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "plate", "type": "roller", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "solder_law", "type": "material_model", "selection": ["joint"], "params": {"material_model": "garofalo_creep", "creep_coefficient": "A_so", "creep_exponent": "n_so", "creep_reference_stress": "sigma_ref", "creep_rate_factor": "exp(Q_R*(1/T_a - 1/T))"}, "enabled": true},
+        {"name": "cycle", "type": "temperature_change", "selection": ["all"], "params": {"delta_T": "-dT_c", "time_factor": "0.5*(1 - cos(2*pi*t/period))"}, "enabled": true},
+        {"name": "solder_work", "type": "solid_average", "selection": ["joint"], "params": {"component": "inelastic_work_density"}, "enabled": true},
+        {"name": "solder_strain", "type": "solid_average", "selection": ["joint"], "params": {"component": "equivalent_creep_strain"}, "enabled": true},
+        {"name": "solder_stress", "type": "solid_average", "selection": ["joint"], "params": {"component": "von_mises"}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "time_dependent", "settings": {"duration": "1.5*period", "output_interval": "period/8"},
+            "stored_fields": ["stack.u_abs", "stack.u_x", "stack.stress_xx", "stack.von_mises",
+                              "stack.equivalent_creep_strain", "stack.inelastic_work_density", "stack.temperature_rise"],
+            "sweep": null},
+  "derived_values": [
+    {"name": "sigma_si", "expression": "stack_stress_xx", "selection": [], "operation": "at", "point": "chip_axis",
+     "reference": "sigma_si_ref", "tolerance": 0.1},
+    {"name": "work_cold_1", "expression": "values", "selection": [], "operation": "at", "source": "stack.solder_work",
+     "at": "period/2"},
+    {"name": "work_cold_2", "expression": "values", "selection": [], "operation": "last", "source": "stack.solder_work"},
+    {"name": "work_per_cycle", "expression": "work_cold_2 - work_cold_1", "selection": [], "operation": "expression"}
+  ]
+}

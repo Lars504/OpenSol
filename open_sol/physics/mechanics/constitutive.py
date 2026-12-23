@@ -11,7 +11,8 @@ strain, von Mises with linear isotropic and kinematic hardening: radial return, 
 garofalo_creep (small strain, deviatoric creep rate A q^n / A sinh(q / sigma_ref)^n: backward Euler, consistent
 tangent). Small-strain models are geometrically linear (eps = sym grad u, P := sigma); the hyperelastic ones are total
 Lagrangian at any strain, their tangent by complex-step differentiation of the analytic P(F) (one complex evaluation
-per component: exact to round-off)."""
+per component: exact to round-off). LAWS holds one Law per model (its constants, history arrays, response function);
+material_points.py assigns laws to points and adds thermal strain and temperature-dependent constants."""
 # Small-strain kinematics: eps = sym(F - I) with eps_zz = F_zz - 1 (0 in plane strain, u_r / R hoop), eps_xz = eps_yz
 # = 0, so sigma is the 3D state (plane strain sigma_zz from the model). Tangents C_iJkL at the five index pairs (C has
 # minor symmetry, so dP / dH = C). J2 (Simo-Hughes box 3.1): xi = s_trial - beta, f = |xi| - sqrt(2/3) (sigma_y + H_i
@@ -20,7 +21,23 @@ per component: exact to round-off)."""
 # equivalent creep increment d solves d = dt f(q_trial - 3 G d) (scalar Newton from 0: r is concave and increasing, so
 # the iterates rise monotonically to the root); s = (q / q_trial) s_trial; C = K 1 (x) 1 + 2 G theta I_dev + 2 G 3 G
 # (d / q_trial - c) n (x) n, theta = q / q_trial, c = dt f' / (1 + 3 G dt f').
+# Inelastic work per volume (history inelastic_work, int sigma : d eps_in): J2 adds (sigma_y + H_i (alpha + d alpha /
+# 2)) d alpha + (beta_0 + beta_1) / 2 : d eps_p, exact along a radial path whatever elastic part the step starts with
+# (with kinematic hardening it is the plastic work, stored part included, not the heat); creep adds q d, the stress at
+# the end of the step (first order in dt, as the step itself).
+# Constants that depend on temperature (Parameters.varying): the point's end-of-step values. sigma_y and H_i then need
+# nothing else; the back stress is a state only through the plastic strain (Prager: beta = 2/3 H_k eps_p), so a varying
+# H_k recomputes it from eps_p (kept incrementally, a closed temperature cycle would leave a spurious back stress).
+# A new law: a response function (deformation, parameters, history, step) -> (P, A, trial history, Cauchy) with a
+# SYMMETRIC consistent tangent, FloatingPointError on a local failure (a step cut), a LAWS entry, and its Params in
+# definition_material_laws (LAW_CONSTANT_PARAMS, law_constants). deformation is already free of thermal strain,
+# step a LawStep. `equivalent` names the history array of its accumulated equivalent inelastic strain and it keeps
+# 'inelastic_work'.
 import math
+from dataclasses import dataclass, field
+from functools import partial
+from types import MappingProxyType
+from typing import Callable
 
 import numpy as np
 
@@ -28,14 +45,17 @@ REDUCED = 5   # F_xx, F_xy, F_yx, F_yy, F_zz
 FULL = 9      # F_iJ at 3 i + J (3D)
 PAIRS = ((0, 0), (0, 1), (1, 0), (1, 1), (2, 2))
 FULL_PAIRS = tuple((i, j) for i in range(3) for j in range(3))
-MODELS = ('linear_elastic', 'neo_hookean', 'mooney_rivlin', 'j2_plasticity', 'norton_creep', 'garofalo_creep')
-HYPERELASTIC = ('neo_hookean', 'mooney_rivlin')
-CREEP = ('norton_creep', 'garofalo_creep')
-SMALL_STRAIN = ('linear_elastic', 'j2_plasticity') + CREEP
 COMPLEX_STEP = 1e-30
 COMPLEX_STEP_POINTS = 65_536   # points per slice of the 3D complex-step tangent (9 complex evaluations per slice)
 CREEP_TOLERANCE = 1e-12      # relative residual of the scalar creep Newton (on the increment)
 CREEP_MAX_ITERATIONS = 60
+SOFTENING_CONSEQUENCE = ('the softening law is used as given: where H_iso + H_kin is negative the plastic strain '
+                         'localises in a band one element wide, so the load after the peak and the strains depend on '
+                         'the mesh; the solve stops where the yield stress is used up or Newton finds no equilibrium '
+                         '(follow the softening branch with prescribed displacements)')
+MOONEY_CONSEQUENCE = ('the energy is used as given (small-strain shear modulus 2 (c10 + c01)): with a negative '
+                      'constant it is not polyconvex, so at large strain the material can soften and turn unstable and '
+                      'the solution may be one of several; trust it only within the strain range of the fit')
 
 
 class _Layout:
@@ -51,6 +71,7 @@ class _Layout:
         self.deviatoric = symmetric - self.one_one / 3.0
         self.rows = np.array([i for i, _ in pairs])
         self.columns = np.array([j for _, j in pairs])
+        self.diagonal = np.flatnonzero(self.identity)   # xx, yy, zz
 
 
 _LAYOUTS = {REDUCED: _Layout(PAIRS), FULL: _Layout(FULL_PAIRS)}
@@ -118,56 +139,133 @@ def _elastic_tangent(bulk, shear, count, layout) -> np.ndarray:
 class Parameters:
     """Per-point material parameters (arrays (N,) or numbers): youngs_modulus, poisson_ratio and the model's own
     (yield_stress, isotropic_hardening, kinematic_hardening; c10, c01, bulk_modulus; creep_coefficient,
-    creep_exponent, creep_reference_stress)."""
+    creep_exponent, creep_reference_stress); varying: names of the constants whose values follow the temperature."""
+
+    varying = frozenset()
 
     def __init__(self, **values):
         self.__dict__.update(values)
 
 
+@dataclass(frozen=True)
+class LawStep:
+    """One increment as a law sees it at its points: its length [s] (0: no creep, the elastic response) and the
+    absolute temperature [K] at its start and end ((N,) arrays or numbers; None: unknown, no law may read it)."""
+    time_step: float = 0.0
+    temperature_start: object = None
+    temperature_end: object = None
+
+
+@dataclass(frozen=True)
+class Law:
+    """A material model: respond(deformation, parameters, history, step) -> (P (N, k), A (N, k, k), trial history,
+    Cauchy (N, 3, 3)); constants: the Parameters it reads besides youngs_modulus / poisson_ratio; history: ((array
+    name, shape per point), ...), all 0 at rest; equivalent: the history array of its accumulated equivalent inelastic
+    strain ('' = none); finite: total Lagrangian at any strain (else small strain); factors: {constant: name of the
+    temperature factor that may multiply it}; check(constants, refuse): ValueError for constants out of range,
+    refuse(message, consequence) for those that can still be computed; elastic_constants: E and nu give its stress."""
+    respond: Callable
+    constants: tuple = ()
+    history: tuple = ()
+    equivalent: str = ''
+    finite: bool = False
+    factors: MappingProxyType = field(default_factory=lambda: MappingProxyType({}))
+    check: Callable | None = None
+    elastic_constants: bool = True
+
+
 def initial_history(model, count) -> dict:
-    """Committed history of `count` points at rest: plastic / creep strain (N, 3, 3), equivalent plastic / creep
-    strain (N,), back stress (N, 3, 3) (only what the model keeps)."""
-    if model == 'j2_plasticity':
-        return {'plastic_strain': np.zeros((count, 3, 3)), 'equivalent_plastic_strain': np.zeros(count),
-                'back_stress': np.zeros((count, 3, 3))}
-    if model in CREEP:
-        return {'creep_strain': np.zeros((count, 3, 3)), 'equivalent_creep_strain': np.zeros(count)}
-    return {}
+    """Committed history of `count` points at rest (Law.history: plastic / creep strain (N, 3, 3), equivalent plastic /
+    creep strain (N,), back stress (N, 3, 3), inelastic work [J/m^3] (N,); only what the model keeps)."""
+    return {name: np.zeros((count,) + shape) for name, shape in LAWS[model].history}
 
 
 def evaluate(model, deformation, parameters, history, time_step) -> tuple:
     """(P (N, k), A (N, k, k), trial history, Cauchy stress (N, 3, 3)) of `model` at F rows (N, k), k = 5 (reduced
-    2D) or 9 (full 3D), from the committed history; time_step [s] (creep: 0 = no creep, the elastic response)."""
-    if model not in MODELS:
+    2D) or 9 (full 3D), from the committed history; time_step [s] (creep: 0 = no creep, the elastic response) or a
+    LawStep. Without thermal strain (material_points.MaterialGroup adds it)."""
+    law = LAWS.get(model)
+    if law is None:
         raise ValueError(f"material model must be one of {', '.join(MODELS)}, got {model!r}")
+    step = time_step if isinstance(time_step, LawStep) else LawStep(time_step)
+    return law.respond(deformation, parameters, history, step)
+
+
+def checked_constants(model, values, refuse) -> dict:
+    """The constants of `model` picked from values as floats; ValueError for a missing, non-finite or out-of-range one,
+    refuse(message, consequence) for softening (hardening < 0) and a negative Mooney-Rivlin constant."""
+    law = LAWS.get(model)
+    if law is None:
+        raise ValueError(f"material_model must be one of {', '.join(MODELS)}, got {model!r}")
+    missing = [name for name in law.constants if values.get(name) is None]
+    if missing:
+        raise ValueError(f"material_model {model} needs {', '.join(missing)}")
+    constants = {name: float(values[name]) for name in law.constants}
+    infinite = [name for name in law.constants if not math.isfinite(constants[name])]
+    if infinite:
+        raise ValueError(f"material_model {model} needs finite {', '.join(infinite)}")
+    if law.check is not None:
+        law.check(constants, refuse)
+    return constants
+
+
+def _linear_elastic_law(deformation, parameters, history, step) -> tuple:
     layout = _layout(deformation)
-    if model in HYPERELASTIC and layout.size == FULL:
-        stress_function = _neo_hookean_3d if model == 'neo_hookean' else _mooney_rivlin_3d
-        first, tangent = _complex_step_3d(stress_function, deformation, parameters)
+    bulk, shear = _small_strain_moduli(parameters)
+    stress = linear_elastic_stress(deformation, parameters)
+    return _pairs(stress, layout), _elastic_tangent(bulk, shear, len(stress), layout), {}, stress
+
+
+def _hyperelastic_law(reduced_stress, full_stress, deformation, parameters, history, step) -> tuple:
+    if _layout(deformation).size == FULL:
+        first, tangent = _complex_step_3d(full_stress, deformation, parameters)
         return first, tangent, {}, _cauchy_3d(deformation, first)
-    if model in HYPERELASTIC:
-        stress_function = _neo_hookean if model == 'neo_hookean' else _mooney_rivlin
-        first, tangent = _complex_step(stress_function, deformation, parameters)
-        return first, tangent, {}, _cauchy(deformation, first)
-    bulk, shear = _small_strain_moduli(model, parameters)
-    if model == 'linear_elastic':
-        stress = linear_elastic_stress(deformation, parameters)
-        return _pairs(stress, layout), _elastic_tangent(bulk, shear, len(stress), layout), {}, stress
-    strain = small_strain(deformation)
-    if model == 'j2_plasticity':
-        return _j2_return(strain, bulk, shear, parameters, history, layout)
-    return _creep_return(model, strain, bulk, shear, parameters, history, time_step, layout)
+    first, tangent = _complex_step(reduced_stress, deformation, parameters)
+    return first, tangent, {}, _cauchy(deformation, first)
+
+
+def _j2_law(deformation, parameters, history, step) -> tuple:
+    layout = _layout(deformation)
+    return _j2_return(small_strain(deformation), *_small_strain_moduli(parameters), parameters, history, layout)
+
+
+def _creep_law(model, deformation, parameters, history, step) -> tuple:
+    layout = _layout(deformation)
+    return _creep_return(model, small_strain(deformation), *_small_strain_moduli(parameters), parameters, history,
+                         step.time_step, layout)
+
+
+def _check_mooney(constants, refuse) -> None:
+    if not (constants['c10'] + constants['c01'] > 0.0 and constants['bulk_modulus'] > 0.0):
+        raise ValueError('mooney_rivlin needs c10 + c01 > 0 and bulk_modulus > 0')
+    if min(constants['c10'], constants['c01']) < 0.0:
+        refuse('mooney_rivlin needs c10, c01 >= 0', MOONEY_CONSEQUENCE)
+
+
+def _check_j2(constants, refuse) -> None:
+    if not constants['yield_stress'] > 0.0:
+        raise ValueError('j2_plasticity needs yield_stress > 0')
+    if min(constants['isotropic_hardening'], constants['kinematic_hardening']) < 0.0:
+        refuse('j2_plasticity needs hardening moduli >= 0', SOFTENING_CONSEQUENCE)
+
+
+def _check_creep(constants, refuse) -> None:
+    if not (constants['creep_coefficient'] >= 0.0 and constants['creep_exponent'] >= 1.0):
+        raise ValueError('creep needs creep_coefficient >= 0 and creep_exponent >= 1 (below 1 the rate has an '
+                         'infinite slope at zero stress and the backward-Euler return does not converge)')
+    if 'creep_reference_stress' in constants and not constants['creep_reference_stress'] > 0.0:
+        raise ValueError('garofalo_creep needs creep_reference_stress > 0')
 
 
 def linear_elastic_stress(deformation, parameters) -> np.ndarray:
     """(N, 3, 3) sigma = K tr(eps) I + 2 G dev(eps) of linear_elastic at F rows (N, 5 | 9), without its tangent."""
     strain = small_strain(deformation)
-    bulk, shear = _small_strain_moduli('linear_elastic', parameters)
+    bulk, shear = _small_strain_moduli(parameters)
     return (np.broadcast_to(bulk, len(strain))[:, None, None] * np.trace(strain, axis1=1, axis2=2)[:, None, None]
             * np.eye(3) + 2.0 * np.broadcast_to(shear, len(strain))[:, None, None] * _deviator(strain))
 
 
-def _small_strain_moduli(model, parameters) -> tuple:
+def _small_strain_moduli(parameters) -> tuple:
     return lame(parameters.youngs_modulus, parameters.poisson_ratio)
 
 
@@ -379,7 +477,10 @@ def _j2_return(strain, bulk, shear, parameters, history, layout) -> tuple:
     kinematic = np.broadcast_to(np.asarray(parameters.kinematic_hardening, dtype=np.float64), count)
     plastic = history['plastic_strain']
     alpha = history['equivalent_plastic_strain']
-    back = history['back_stress']
+    if 'kinematic_hardening' in parameters.varying:
+        back = (2.0 / 3.0 * kinematic)[:, None, None] * plastic
+    else:
+        back = history['back_stress']
     elastic = strain - plastic
     volumetric = np.trace(elastic, axis1=1, axis2=2)
     trial_deviator = 2.0 * shear[:, None, None] * _deviator(elastic)
@@ -398,9 +499,14 @@ def _j2_return(strain, bulk, shear, parameters, history, layout) -> tuple:
     direction = relative / safe_norm[:, None, None]
     deviator = trial_deviator - (2.0 * shear * increment)[:, None, None] * direction
     stress = bulk[:, None, None] * volumetric[:, None, None] * np.eye(3) + deviator
+    equivalent = math.sqrt(2.0 / 3.0) * increment
+    # int beta : d eps_p over the step with beta linear along `direction` (header)
+    back_work = increment * (np.einsum('nij,nij->n', back, direction) + kinematic * increment / 3.0)
     trial = {'plastic_strain': plastic + increment[:, None, None] * direction,
-             'equivalent_plastic_strain': alpha + math.sqrt(2.0 / 3.0) * increment,
-             'back_stress': back + (2.0 / 3.0 * kinematic * increment)[:, None, None] * direction}
+             'equivalent_plastic_strain': alpha + equivalent,
+             'back_stress': back + (2.0 / 3.0 * kinematic * increment)[:, None, None] * direction,
+             'inelastic_work': (history['inelastic_work'] + (yield_stress + isotropic * (alpha + 0.5 * equivalent))
+                                * equivalent + back_work)}
     theta = np.where(yielding, 1.0 - 2.0 * shear * increment / safe_norm, 1.0)
     theta_bar = np.where(yielding, 1.0 / (1.0 + hardening / (3.0 * shear)) - (1.0 - theta), 0.0)
     direction_pairs = _pairs(direction, layout)
@@ -471,7 +577,8 @@ def _creep_return(model, strain, bulk, shear, parameters, history, time_step, la
     stress = bulk[:, None, None] * volumetric[:, None, None] * np.eye(3) + deviator
     flow = 1.5 * trial_deviator / safe_stress[:, None, None]   # 3/2 s / q
     trial = {'creep_strain': creep + increment[:, None, None] * flow,
-             'equivalent_creep_strain': equivalent + increment}
+             'equivalent_creep_strain': equivalent + increment,
+             'inelastic_work': history['inelastic_work'] + (trial_stress - 3.0 * shear * increment) * increment}
     extra = np.where(active, 3.0 * shear * (increment / safe_stress - slope_term), 0.0)
     direction_pairs = _pairs(direction, layout)
     tangent = (bulk[:, None, None] * layout.one_one + (2.0 * shear * theta)[:, None, None] * layout.deviatoric
@@ -489,3 +596,33 @@ def _restricted(value, mask, count):
 def von_mises(stress) -> np.ndarray:
     """(N,) sqrt(3/2) |dev sigma| of (N, 3, 3) stresses."""
     return math.sqrt(1.5) * _norm(_deviator(stress))
+
+
+# ---- the laws by name (setting material_model) ----
+_CREEP_HISTORY = (('creep_strain', (3, 3)), ('equivalent_creep_strain', ()), ('inelastic_work', ()))
+_CREEP_FACTORS = MappingProxyType({'creep_coefficient': 'creep_rate_factor'})
+LAWS = MappingProxyType({
+    'linear_elastic': Law(_linear_elastic_law),
+    'neo_hookean': Law(partial(_hyperelastic_law, _neo_hookean, _neo_hookean_3d), finite=True),
+    'mooney_rivlin': Law(partial(_hyperelastic_law, _mooney_rivlin, _mooney_rivlin_3d),
+                         constants=('c10', 'c01', 'bulk_modulus'), finite=True, check=_check_mooney,
+                         elastic_constants=False),
+    'j2_plasticity': Law(
+        _j2_law, constants=('yield_stress', 'isotropic_hardening', 'kinematic_hardening'),
+        history=(('plastic_strain', (3, 3)), ('equivalent_plastic_strain', ()), ('back_stress', (3, 3)),
+                 ('inelastic_work', ())),
+        equivalent='equivalent_plastic_strain', check=_check_j2,
+        factors=MappingProxyType({'yield_stress': 'yield_stress_factor', 'isotropic_hardening': 'hardening_factor',
+                                  'kinematic_hardening': 'hardening_factor'})),
+    'norton_creep': Law(partial(_creep_law, 'norton_creep'), constants=('creep_coefficient', 'creep_exponent'),
+                        history=_CREEP_HISTORY, equivalent='equivalent_creep_strain', factors=_CREEP_FACTORS,
+                        check=_check_creep),
+    'garofalo_creep': Law(
+        partial(_creep_law, 'garofalo_creep'),
+        constants=('creep_coefficient', 'creep_exponent', 'creep_reference_stress'), history=_CREEP_HISTORY,
+        equivalent='equivalent_creep_strain', factors=_CREEP_FACTORS, check=_check_creep),
+})
+MODELS = tuple(LAWS)
+HYPERELASTIC = tuple(name for name, law in LAWS.items() if law.finite)
+CREEP = ('norton_creep', 'garofalo_creep')
+SMALL_STRAIN = tuple(name for name, law in LAWS.items() if not law.finite)

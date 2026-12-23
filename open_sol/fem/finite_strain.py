@@ -147,6 +147,14 @@ class FiniteStrainAssembler:
             result[self.dofs.elements[positions]] = np.einsum('mq,mq...->m...', share, local)
         return result
 
+    def element_volumes(self) -> np.ndarray:
+        """(n_elements of the mesh,) reference volume of the solid elements (planar: m^2 per m of depth; axisymmetric:
+        whole rings, m^3), 0 elsewhere."""
+        result = np.zeros(self.dofs.mesh.n_elements)
+        for positions, _, _, weights, _, _, _ in self.groups:
+            result[self.dofs.elements[positions]] = weights.sum(axis=1)
+        return result
+
     def set_extra_groups(self, extra_groups) -> None:
         """Rebuild only the pattern with other extra groups (contact candidates changed); the point data stay. Data
         arrays of the old pattern (mass, damping) are invalid afterwards: the caller recomputes them."""

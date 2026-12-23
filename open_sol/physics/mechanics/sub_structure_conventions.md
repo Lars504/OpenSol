@@ -661,23 +661,47 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
   ~1 % against alpha).
 
-## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, definition_nonlinear_solid.py, definition_contact.py)
+## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `material_points.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, definition_nonlinear_solid.py, definition_material_laws.py, definition_contact.py)
 - Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes; 3D is
   the type nonlinear_solid_3d, last bullets):
-  one material model per physics (`constitutive.MODELS`), its constants are physics settings, E / nu / rho material
-  properties. Plasticity and creep are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are
+  a material law per domain (`constitutive.LAWS`): the physics settings give the law of every element no
+  `material_model` feature names (the last feature wins); the constants are Params of settings and feature
+  (definition_material_laws), E / nu / rho / alpha material properties. Plasticity and creep are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are
   total Lagrangian. Equations, sign conventions and the generalised-alpha residual: module headers.
 - Material models take reduced F rows (fem sub file "Total-Lagrangian kernels") and return (P, A, trial history,
   Cauchy); history is committed only by `_commit`, so a failed or cut increment never touches it. A new model returns
   a symmetric A (the 'linear' factor is the symmetric one) or the factorisation must change; it raises
   FloatingPointError on a local failure (Newton turns it into a step cut), never returns NaN.
+- A new law = one `constitutive.Law` entry (respond, constants, history layout, equivalent strain, finite, factors,
+  check) + its Params in `definition_material_laws` (LAW_CONSTANT_PARAMS with visible_if, choice label, `law_constants`,
+  the help's formula). `respond(F rows, Parameters, history, LawStep)`: LawStep has dt and the point temperatures [K] at
+  the start and end of the step; a new constant is a field of `Parameters`; every inelastic law keeps
+  `inelastic_work` [J/m^3] in its history (the solid_average feature reads it). A law without E / nu sets
+  elastic_constants False. Nothing in the solver, the assembler or the features names a law.
+- `MaterialPoints` dispatches by group (points of one law with one set of constants); history = a tuple of one dict per
+  group. One group runs without gather / scatter; keep it so. `linear_elastic` there means EVERY group (the kept-K path).
+- Temperature: `TemperatureInput` = temperature_change features (delta_T x factor(t)) + the coupled slot temperature_rise,
+  dT per element above the stress-free state. Small-strain laws subtract alpha_i dT from the diagonal strain;
+  hyperelastic laws split F = F_e diag(1 + alpha_i dT) (P and A pulled back in `MaterialGroup.respond`, so a law never
+  sees the thermal part). Temperature factors multiply constants (`Law.factors`: constant -> factor name) at the END
+  temperature, once per increment; T = reference_temperature + dT, so heat's T0 must equal it
+  (`stress_free_temperature_issues`, build backstop `check_stress_free_temperature`). The factor Params are kind 'str'
+  because of the name T: nothing tracks a swept or renamed parameter inside them.
+- Stationary with a slot that changed after a solve starts again from the reference state (the answer depends on the last
+  temperature only). time_dependent: the slot of the last tick, linear over the step, one step behind heat;
+  heat_solid_thermal_strain is an initial transfer for these targets only.
+- Laws of both kinematics in one body share the weak form int P : grad du; a small-strain law is not objective, so
+  `_commit` warns above ROTATION_LIMIT in a mixed body.
+- `strain_*` outputs are total (thermal part included), `inelastic_work_density` counts the energy stored by kinematic
+  hardening. No heat comes back from plastic work.
 - Time functions: features hand callables of t evaluated at the END of each step (`_time_function`, Param
   time_dependent), never follow_time setters (those set start-of-step values, wrong for an implicit step).
 - Stationary: everything at t is ramped over load_steps (load factor scales loads, held values and plane motions);
   creep is inactive there. time_dependent: dt_limit = time_step; history and creep advance with t; dynamics adds
   M / Rayleigh C; `_march` halves an increment up to max_cuts deep (work counter step_cuts).
 - The deformation history cannot survive a re-assembly: `materials_changed` after a solve and `_assemble` after a
-  solve raise. A sweep must rebuild the physics; a state- or time-dependent E / nu / rho is refused this way.
+  solve raise, except for a change of alpha alone (secant: it counts from the next increment on). A sweep must
+  rebuild the physics; a state- or time-dependent E / nu / rho is refused this way.
 - Contact: `RigidPlaneContact` (feature rigid_contact: plane, disc or bore, moving) and `MortarContactPair`
   (contact_pair: segment-to-segment mortar between two bodies of the physics, multipliers at slave nodes), both with
   optional Coulomb friction, share one protocol (contact.py header: bind, groups, evaluate -> (force, tangent, record),
@@ -716,8 +740,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   segment. Make the smaller (or more finely meshed) surface the slave.
 - linear_elastic (2D and 3D) keeps K per pattern (`_elastic`, set by `_elastic_stiffness` in `_assemble` and at every
   pattern rebuild, before `_dynamic_matrices`): f_int = K u, tangent = K + contact blocks, and `_newton` returns no point
-  values (`_commit` evaluates F and sigma once). A state-dependent term added to linear_elastic (thermal strain,
-  follower load) must leave this path or add its own force and tangent.
+  values (`_commit` evaluates F and sigma once). Thermal strain stays on it: f_int = K u - f_th, f_th assembled once per
+  increment (`MaterialStep.thermal_force`), no part in the Jacobian. A term that changes the Jacobian (follower load,
+  E of T) must leave this path.
 - Newton (`_newton`): the force scale keeps the first residual of the solve (rigid motion before contact has a
   round-off external force), the solve also ends when the update falls below ROUND_OFF_STEP x the mesh extent (stiff
   penalty contact has a round-off residual floor above tolerance x scale: tolerance 1e-9 is the practical floor with

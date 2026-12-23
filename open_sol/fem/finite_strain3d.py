@@ -163,6 +163,13 @@ class FiniteStrainAssembler3D:
         result[self.elements] = np.einsum('q,mq...->m...', share, local)
         return result
 
+    def element_volumes(self) -> np.ndarray:
+        """(n_elements of the mesh,) volume [m^3] of the solid elements, 0 elsewhere."""
+        result = np.zeros(self.dofs.mesh.n_elements)
+        for chunk, (_, weights) in zip(self.chunks, self._geometry):
+            result[chunk] = weights.sum(axis=1)
+        return result
+
     def add_blocks(self, data, extra_index, blocks, members=None) -> None:
         """data += blocks (k, 3 r, 3 r) of extra group `extra_index` (constructor extra_groups order); members: the k
         rows of the group they belong to (None: all of them)."""

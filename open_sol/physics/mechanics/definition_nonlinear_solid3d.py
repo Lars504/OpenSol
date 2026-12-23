@@ -15,19 +15,22 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, cg_solver_i
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-from .constitutive import CREEP
+from .constitutive import CREEP, FULL
 from .contact import CONTACT_METHODS
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE, _solid_fraction
 from .definition_common import (background_context, material_issues, plain_value, solid_study, support_result,
                                 union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
+from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, law_constants, law_issues,
+                                       linear_elastic_only, material_features, temperature_factors, used_laws)
 from .definition_methods import linear_back_end
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
-                                         _contact_features, _contact_rounds, _linear_elastic, _time_function)
+                                         SOURCE_SLOT_DOCS, _contact_features, _contact_rounds, _time_function,
+                                         group_point_items)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
-from .nonlinear_solid3d import FIELD_INFOS_3D, NonlinearSolid3DPhysics
+from .nonlinear_solid3d import ELEMENT_OUTPUTS_3D, FIELD_INFOS_3D, NonlinearSolid3DPhysics
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_3D_TYPE_NAME = 'nonlinear_solid_3d'
@@ -226,6 +229,7 @@ _FEATURES = (
                             'on the solid, N; gap m; pressure Pa, the corner pressure recovered from the nodal '
                             'forces; contact_area the active lumped area, m^2) with the same extras.',
                 apply=_apply_contact, result=_contact_result, validate=_validate_contact, grids=(TETRAHEDRON_MESH,)),
+    *material_features(TETRAHEDRON_MESH, FIELD_INFOS_3D, ELEMENT_OUTPUTS_3D),
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
                 params=(Param('component', 'choice', 'u_abs', label='Quantity', choices=tuple(FIELD_INFOS_3D),
                               choice_labels=tuple((name, info.label) for name, info in FIELD_INFOS_3D.items()),
@@ -242,9 +246,10 @@ _FEATURES = (
 
 
 # ---- validation ----
-def _locking_issues(vctx, path, model, order, settings_values) -> list:
-    """P1: a warning for the models that lock on linear tetrahedra; P2: a nearly incompressible hyperelastic material
-    (bulk / shear above _LOCKING_RATIO) warns, J2 / creep note the isochoric flow."""
+def _locking_issues(vctx, path, model, order, values) -> list:
+    """One law with its constants `values`. P1: a warning for the models that lock on linear tetrahedra; P2: a nearly
+    incompressible hyperelastic material (bulk / shear above _LOCKING_RATIO) warns, J2 / creep note the isochoric
+    flow."""
     if order == 1 and model != 'linear_elastic':
         return [Issue('warning', path, f'{model} on linear (P1) tetrahedra locks (isochoric plastic / creep flow, '
                                        'near incompressibility: no mean dilatation here); use quadratic')]
@@ -254,9 +259,9 @@ def _locking_issues(vctx, path, model, order, settings_values) -> list:
         return [Issue('info', path, f'{model} on quadratic tetrahedra: fully developed isochoric flow can still lock '
                                     'mildly (stresses too high); refine where the flow localises')]
     if model == 'mooney_rivlin':
-        c10 = plain_value(settings_values.get('c10'), vctx.parameters)
-        c01 = plain_value(settings_values.get('c01'), vctx.parameters)
-        kappa = plain_value(settings_values.get('kappa'), vctx.parameters)
+        c10 = plain_value(values.get('c10'), vctx.parameters)
+        c01 = plain_value(values.get('c01'), vctx.parameters)
+        kappa = plain_value(values.get('kappa'), vctx.parameters)
         if None not in (c10, c01, kappa) and c10 + c01 > 0.0 and kappa / (2.0 * (c10 + c01)) > _LOCKING_RATIO:
             return [Issue('warning', path, f'mooney_rivlin: kappa / mu = {kappa / (2.0 * (c10 + c01)):.3g} > '
                                            f'{_LOCKING_RATIO:g}: nearly incompressible, tetrahedra lock (no mixed '
@@ -279,7 +284,6 @@ def _validate(vctx, physics_spec, settings_values):
     does not read."""
     vctx = background_context(vctx, physics_spec)
     path = ('physics', physics_spec.name)
-    model = settings_values.get('material_model')
     order = element_order(settings_values)
     issues = []
     if not any(feature.enabled and feature.type in _SUPPORT_FEATURES for feature in physics_spec.features):
@@ -305,13 +309,14 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('info', path, f'time_integration {time_integration} is read only by a '
                                               f'{TIME_DEPENDENT_STUDY} study (this one solves a load-stepped '
                                               'equilibrium)'))
-        if model in CREEP:
-            issues.append(Issue('info', path, f'{model}: creep advances only in a {TIME_DEPENDENT_STUDY} study; a '
-                                              'stationary solve gives the elastic response'))
-    if model == 'mooney_rivlin':
-        issues.append(Issue('info', path, 'mooney_rivlin: its stress comes from c10, c01 and kappa; youngs_modulus '
-                                          'only marks the solid elements and scales the contact penalty'))
-    issues.extend(_locking_issues(vctx, path, model, order, settings_values))
+    issues.extend(law_issues(vctx, physics_spec, settings_values, path))
+    judged = set()
+    for model, values, feature in used_laws(physics_spec, settings_values):
+        if model in judged and model != 'mooney_rivlin':   # its constants decide, the others lock alike
+            continue
+        judged.add(model)
+        issues.extend(_locking_issues(vctx, path if feature is None else feature_path(physics_spec, feature), model,
+                                      order, values))
     return issues
 
 
@@ -320,19 +325,16 @@ def _create(ctx, physics_spec, values):
     """NonlinearSolid3DPhysics with the build's 'linear' sparse_direct runtime; stepping in a time_dependent study (a
     background physics of StudySpec.solved_physics solves stationary)."""
     stepping = solid_study(ctx.spec, physics_spec.name) == TIME_DEPENDENT_STUDY
-    constants = {'yield_stress': values['yield_stress'], 'isotropic_hardening': values['isotropic_hardening'],
-                 'kinematic_hardening': values['kinematic_hardening'], 'c10': values['c10'], 'c01': values['c01'],
-                 'bulk_modulus': values['kappa'], 'creep_coefficient': values['creep_coefficient'],
-                 'creep_exponent': values['creep_exponent'],
-                 'creep_reference_stress': values['creep_reference_stress']}
     return NonlinearSolid3DPhysics(
-        ctx.domain, material_model=values['material_model'], material_parameters=constants,
+        ctx.domain, material_model=values['material_model'], material_parameters=law_constants(values),
         discretization=values['discretization'], stepping=stepping, time_integration=values['time_integration'],
         time_step=values['time_step'], rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
         rayleigh_beta=values['rayleigh_beta'], load_steps=values['load_steps'], tolerance=values['tolerance'],
         max_iterations=values['max_iterations'], max_cuts=values['max_cuts'],
         contact_iterations=values['contact_iterations'], contact_tolerance=values['contact_tolerance'],
-        linear_solver=ctx.solvers(physics_spec.name).get('linear'))
+        linear_solver=ctx.solvers(physics_spec.name).get('linear'),
+        reference_temperature=values['reference_temperature'],
+        temperature_factors=temperature_factors(values, ctx.parameters))
 
 
 # ---- estimates ----
@@ -366,7 +368,8 @@ def _memory_estimate(settings_values, mesh, context):
                   ('nonlinear solid 3D: element block scatter slots (host int32)',
                    INT32_BYTES * width * width * elements),
                   ('nonlinear solid 3D: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
-    if _linear_elastic(settings_values):
+    host_items.extend(group_point_items(context.physics_spec, settings_values, FULL, points))
+    if linear_elastic_only(context.physics_spec, settings_values):
         host_items.append(('nonlinear solid 3D: kept elastic stiffness values (host float64)',
                            FLOAT64_BYTES * entries))
     if _dynamic(context, settings_values):
@@ -402,7 +405,7 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
     _, entries, elements, points = _counts(settings_values, mesh, context.spec)
     ops = (te.HostStream(FEM_ASSEMBLY_BYTES_PER_COO * (3 * _NODES_PER_ELEMENT[order]) ** 2 * elements),
            te.PythonCalls(FEM_ASSEMBLY_CALLS))
-    if _linear_elastic(settings_values):
+    if linear_elastic_only(context.physics_spec, settings_values):
         ops += _tangent_ops(order, entries, elements, points)
     return te.TimeEstimate((te.TimeItem('stiffness, tangent pattern and reference state', 'setup', 1.0, 'exact', ops),))
 
@@ -417,7 +420,7 @@ def _time_estimate(settings_values, mesh, context):
     unknowns, entries, elements, points = _counts(settings_values, mesh, context.spec)
     stepping = context.spec.study.type == TIME_DEPENDENT_STUDY
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
-    elastic = _linear_elastic(settings_values)
+    elastic = linear_elastic_only(context.physics_spec, settings_values)
     linear = elastic and not _contact_features(context)   # NonlinearSolid3DPhysics._newton: the reuse key of one factor
     solves = increments * (1 if linear else _NEWTON_ITERATIONS_GUESS
                            * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1))
@@ -448,26 +451,33 @@ NONLINEAR_SOLID_3D = PhysicsType(
     default_instance_name='structure',
     group='structural',
     dimensions=(3,),
-    summary='Large deformation, plasticity, creep, contact with a rigid plane and dynamics with inertia of a 3D solid '
-            'on a tetrahedron mesh.',
-    description='3D nonlinear solid on tetrahedra, P1 / P2 (straight elements): one material model (material_model: '
-                'linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic and kinematic hardening, '
-                'Norton / Garofalo creep) on the full deformation gradient, total-Lagrangian Newton with the '
-                'consistent tangent on one fixed sparse pattern and recursive halving of failed increments; frictionless contact '
-                'of faces with rigid moving planes (penalty or augmented Lagrangian); stationary: load_steps '
-                'increments; time_dependent: quasi-static steps (history, creep) or implicit dynamics with the '
-                'consistent mass and Rayleigh damping (Newmark average acceleration, generalized-alpha). Outputs: u '
-                '(nodal), v (dynamics), Cauchy stress, von Mises, pressure, strain (Green-Lagrange for the '
-                'hyperelastic models, sym(F - I) otherwise; tensor shear components) and the equivalent plastic / '
-                'creep strain per element. No mean dilatation or mixed formulation: linear tetrahedra lock in '
-                'plastic, creep and nearly incompressible deformation (quadratic is the default). Not here: friction, '
-                'self-contact, follower loads, thermal strain, couplings and curved (P2 geometry) elements '
-                '(solid_mechanics_3d covers the linear small-strain studies, its geometric_nonlinearity the elastic '
-                'large-deflection statics).',
+    summary='Large deformation, plasticity, creep, thermal expansion, contact with a rigid plane and dynamics with '
+            'inertia of a 3D solid on a tetrahedron mesh.',
+    description='3D nonlinear solid on tetrahedra, P1 / P2 (straight elements): a material law per domain (setting '
+                'material_model for all, feature material_model for some: linear elastic, neo-Hookean, Mooney-Rivlin, '
+                'J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo creep) on the full '
+                'deformation gradient, thermal strain alpha dT and temperature factors of the yield stress, hardening '
+                'and creep rate (temperature_change features, heat_solid_thermal_strain), total-Lagrangian Newton '
+                'with the consistent tangent on one fixed sparse pattern and recursive halving of failed increments; '
+                'frictionless contact of faces with rigid moving planes (penalty or augmented Lagrangian); '
+                'stationary: load_steps increments; time_dependent: quasi-static steps (history, creep) or implicit '
+                'dynamics with the consistent mass and Rayleigh damping (Newmark average acceleration, '
+                'generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, '
+                'pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) otherwise; tensor shear '
+                'components, thermal part included), the equivalent plastic / creep / inelastic strain, the inelastic '
+                'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
+                'the stored part counts) and the temperature change per element. A coupled time_dependent run uses '
+                'the temperature of the heat physics one step earlier (first order in the time step). No mean '
+                'dilatation or mixed formulation: linear tetrahedra lock in plastic, creep and nearly incompressible '
+                'deformation (quadratic is the default). Not here: friction, self-contact, follower loads, '
+                'anisotropic elasticity, a youngs_modulus of the temperature, the heat of plastic work and curved (P2 '
+                'geometry) elements (solid_mechanics_3d covers the linear small-strain studies, its '
+                'geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS_3D,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
-    material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES),
+    material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
+    source_slots=SOURCE_SLOT_DOCS,
     output_fields=tuple(FIELD_INFOS_3D.values()),
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},

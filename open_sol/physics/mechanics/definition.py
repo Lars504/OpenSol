@@ -36,8 +36,8 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICA
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
-from . import (definition3d, definition_beam, definition_frame, definition_nonlinear_solid, definition_plate,
-               definition_shell)
+from . import (definition3d, definition_beam, definition_frame, definition_nonlinear_solid,
+               definition_nonlinear_solid3d, definition_plate, definition_shell)
 from .coupling import make_temperature_rise_transform
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
@@ -72,6 +72,7 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
                                    split_eigen_items, split_linear_items)
+from .definition_material_laws import stress_free_temperature_issues
 from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_OUTPUTS_ITEM,
                                  GUIDED_ASSEMBLY_ITEM, HARMONIC_FACTORS_ITEM, HARMONIC_RHS_ITEM, HARMONIC_SOLVE_ITEM,
                                  HARMONIC_STENCILS_ITEM, HARMONIC_TERMS_ITEM, K_SIGMA_ITEM, K_SIGMA_SUM_ITEM,
@@ -2704,6 +2705,11 @@ SOLID_MECHANICS = PhysicsType(
 
 
 # ---- coupling: heat -> solid thermal strain ----
+_NONLINEAR_SOLIDS = (definition_nonlinear_solid.NONLINEAR_SOLID_TYPE_NAME,
+                     definition_nonlinear_solid3d.NONLINEAR_SOLID_3D_TYPE_NAME)
+HEAT_REFERENCE_TEMPERATURE = 293.15   # heat's T0 default
+
+
 def _writes_thermal_strain(vctx, coupling_spec):
     """One overwriting writer of temperature_rise (model.validate's writer rule rejects a second one)."""
     return {'temperature_rise': ''}
@@ -2711,16 +2717,24 @@ def _writes_thermal_strain(vctx, coupling_spec):
 
 def _create_thermal_strain(ctx, coupling_spec, values, every):
     """CouplingTerm of heat T into temperature_rise (the transform reads the heat rise in solve precision; 2D or 3D
-    buffer of the material grid's shape)."""
+    buffer of the material grid's shape). A nonlinear solid needs the rise at the start of its first step (initial
+    transfer) and refuses temperature-dependent constants counted from another temperature than heat's T0."""
+    nonlinear = {physics.name: physics.type for physics in ctx.spec.physics}[coupling_spec.target] in _NONLINEAR_SOLIDS
+    if nonlinear:
+        ctx.sim.physics[coupling_spec.target].check_stress_free_temperature(
+            ctx.sim.physics[coupling_spec.source].T0, f"'{coupling_spec.source}'")
     return CouplingTerm(coupling_spec.source, 'T', coupling_spec.target, 'temperature_rise',
                         make_temperature_rise_transform(tuple(ctx.domain.materials.shape), ctx.xp), every=every,
                         name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every))
 
 
 def _validate_thermal_strain(vctx, coupling_spec, values):
-    """Info when no selected material sets a thermal expansion (the writer rule is model.validate's)."""
+    """Info when no selected material sets a thermal expansion (the writer rule is model.validate's); error for a
+    nonlinear solid whose temperature-dependent constants count T from another temperature than heat's T0."""
     path = ('coupling', coupling_spec.name)
     issues = []
+    if {physics.name: physics.type for physics in vctx.spec.physics}.get(coupling_spec.target) in _NONLINEAR_SOLIDS:
+        issues = stress_free_temperature_issues(vctx, coupling_spec, HEAT_REFERENCE_TEMPERATURE, path)
     expands = False
     for material, properties, _ in merged_materials(vctx):
         if properties is None:   # reported at the material: may expand
@@ -2737,7 +2751,7 @@ def _validate_thermal_strain(vctx, coupling_spec, values):
 
 HEAT_SOLID_THERMAL_STRAIN = CouplingType(
     THERMAL_STRAIN_COUPLING, 'Thermal expansion (heat -> solid mechanics)', HEAT_TYPE_NAME,
-    (SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME),
+    (SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME, *_NONLINEAR_SOLIDS),
     summary='Lets the solid expand with the temperature of the heat physics, causing thermal strain and stress. The '
             "heat physics' reference temperature is the stress-free temperature.",
     description='Thermal strain: each transfer writes dT = T - T0 of the heat physics (T0 = the stress-free '
@@ -2747,7 +2761,11 @@ HEAT_SOLID_THERMAL_STRAIN = CouplingType(
                 'after the heat solve; time_dependent: after each heat step. One writer of the slot (a second, or a '
                 'field_transfer to temperature_rise, is a validation error); temperature_change features add to it. '
                 f'2D optics: with {STRAIN_OPTIC_COUPLING} deformation on, heat_em_thermo_optic on the same EM physics '
-                'drops its (1 + alpha dT) factor (the strain supplies the deformation).',
+                'drops its (1 + alpha dT) factor (the strain supplies the deformation). '
+                f"A {' or '.join(_NONLINEAR_SOLIDS)} takes the same rise as the thermal strain of its material laws and "
+                'as the temperature of their temperature factors (its reference_temperature must equal T0 then); it '
+                "also reads heat's start state before the first step. In a time_dependent run a tick uses the rise of "
+                'the previous one, interpolated over the step.',
     create=_create_thermal_strain,
     validate=_validate_thermal_strain,
     writes=_writes_thermal_strain,

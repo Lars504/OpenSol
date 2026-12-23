@@ -1,0 +1,294 @@
+"""Quadrature points of a nonlinear solid with several materials (nonlinear_solid.py, nonlinear_solid3d.py):
+MaterialGroup (the points of one material law with its constants and temperature factors), MaterialPoints (all groups of
+a mesh: the dispatch of deformation rows to the laws of constitutive.LAWS, thermal strain, history arrays, outputs) and
+TemperatureInput (the temperature rise per element: coupled values and features of t). Host numpy."""
+# Kinematics. Every law has its stress as the work conjugate P of grad u on the undeformed body: P = dW / dF of the
+# hyperelastic laws, P = sigma(sym grad u) of the small-strain ones, so one weak form int P : grad du dV holds for a
+# body of both kinds, with continuous tractions P N across their interface and a symmetric tangent. A small-strain law
+# is not objective: a rotation theta gives it a spurious strain (theta^2 / 2 of a rigid rotation), so a mixture is sound
+# where the small-strain bodies turn little; MaterialPoints.small_strain_rotation measures it.
+# Thermal strain e_i = alpha_i dT (axes x, y, z of the drawing; axisymmetric: z = hoop; dT above the stress-free
+# temperature, secant alpha), dT per mesh element. Small-strain laws see sym(F - I) - diag(e), as solid_mechanics.
+# Hyperelastic laws: F = F_e F_th, F_th = diag(theta_i), theta_i = 1 + e_i, energy per volume of the freely expanded
+# body: P = J_th P_e F_th^-T, A_iJkL = J_th A_e,iJkL / (theta_J theta_L), sigma = P_e F_e^T / J_e. A free body then
+# takes F = F_th with no stress at any dT.
+# Temperature factors: constant(T) = constant x factor(T), T = reference temperature + dT of the point at the END of the
+# step (backward Euler, as the laws' own updates). Evaluated once per increment, not per Newton iteration.
+import math
+
+import numpy as np
+
+from . import constitutive
+from .constitutive import LAWS, LawStep, Parameters
+
+ROTATION_LIMIT = 0.05   # [rad] of a small-strain body beside a hyperelastic one; spurious strain theta^2 / 2 ~ 1.3e-3
+POSITIVE_FACTORS = ('yield_stress_factor',)   # > 0 at every temperature met; the other factors >= 0
+
+
+class MaterialGroup:
+    """The points of one law: rows (index array into the mesh's points, None = all of them), elements (mesh element per
+    point), youngs_modulus / poisson_ratio per point, constants {name: number} and factors {factor name: callable of T
+    [K] (array -> array or number)}."""
+
+    def __init__(self, model, rows, elements, youngs_modulus, poisson_ratio, constants, factors, label):
+        self.model, self.law = model, LAWS[model]
+        self.rows, self.elements = rows, elements
+        self.count = len(elements)
+        self.constants = dict(constants)
+        self.label = label
+        self.factors = {name: function for name, function in (factors or {}).items()
+                        if function is not None and name in self.law.factors.values()}
+        self._moduli = {'youngs_modulus': youngs_modulus, 'poisson_ratio': poisson_ratio}
+        self.parameters = Parameters(**self._moduli, **self.constants)   # without factors
+
+    def parameters_at(self, temperature) -> Parameters:
+        """The constants at the points' temperature [K] ((N,) array or number); ValueError for a factor out of range."""
+        if not self.factors:
+            return self.parameters
+        values, scaled = dict(self.constants), set()
+        for constant, factor_name in self.law.factors.items():
+            function = self.factors.get(factor_name)
+            if function is None:
+                continue
+            factor = np.asarray(function(temperature), dtype=np.float64)
+            low = float(factor.min()) if factor.size else 1.0   # a NaN passes min, and fails both tests below
+            if not np.all(np.isfinite(factor)) or low < 0.0 or (low == 0.0 and factor_name in POSITIVE_FACTORS):
+                bound = '> 0' if factor_name in POSITIVE_FACTORS else '>= 0'
+                raise ValueError(f'{self.label}: {factor_name} of {self.model} must be finite and {bound}, got '
+                                 f'{low:.6g} for temperatures {float(np.min(temperature)):.6g} to '
+                                 f'{float(np.max(temperature)):.6g} K')
+            values[constant] = values[constant] * factor
+            scaled.add(constant)
+        parameters = Parameters(**self._moduli, **values, varying=frozenset(scaled))
+        self.check_softening(parameters)
+        return parameters
+
+    def check_softening(self, parameters=None) -> None:
+        """ValueError when the hardening moduli sum to -3 G or less at a point: the plastic return has no solution."""
+        if self.model != 'j2_plasticity' or not self.count:
+            return
+        parameters = self.parameters if parameters is None else parameters
+        total = np.asarray(parameters.isotropic_hardening + parameters.kinematic_hardening)
+        if float(total.min()) >= 0.0:
+            return
+        _, shear = constitutive.lame(parameters.youngs_modulus, parameters.poisson_ratio)
+        if not float((3.0 * shear + total).min()) > 0.0:
+            raise ValueError(f'{self.label}: isotropic_hardening + kinematic_hardening = {float(total.min()):g} Pa '
+                             f'must lie above -3 G = {-3.0 * float(np.min(shear)):g} Pa')
+
+    def respond(self, deformation, history, prepared) -> tuple:
+        """(P, A, trial history, Cauchy) at the group's own deformation rows (module header); prepared: its entry of a
+        MaterialStep."""
+        parameters, step, strain = prepared
+        if strain is None:
+            return self.law.respond(deformation, parameters, history, step)
+        layout = constitutive._layout(deformation)
+        if not self.law.finite:
+            mechanical = deformation.copy()
+            mechanical[:, layout.diagonal] -= strain
+            return self.law.respond(mechanical, parameters, history, step)
+        stretch = 1.0 + strain
+        if not np.all(stretch > 0.0):
+            raise ValueError(f'{self.label}: a thermal strain alpha dT <= -1 leaves no material')
+        columns = stretch[:, layout.columns]                 # theta_J of the pair (i, J)
+        volume = stretch[:, 0] * stretch[:, 1] * stretch[:, 2]
+        first, tangent, trial, cauchy = self.law.respond(deformation / columns, parameters, history, step)
+        pulled = volume[:, None] / columns
+        return first * pulled, tangent * pulled[:, :, None] / columns[:, None, :], trial, cauchy
+
+
+class MaterialStep:
+    """One increment for every group: entries (Parameters at the end temperature, LawStep, thermal strain (N, 3) or
+    None) in group order; rise_end: the temperature rise [K] per mesh element at its end (None: no temperature input);
+    expands: a thermal strain acts; thermal_force: int G^T C e dV over the elastic-constant groups [N], set by the
+    owner when it expands."""
+
+    def __init__(self, entries, rise_end, expands):
+        self.entries, self.rise_end, self.expands = entries, rise_end, expands
+        self.thermal_force = None
+
+
+class MaterialPoints:
+    """Every quadrature point of a solid by material group. History = a tuple of one dict per group (Law.history arrays
+    over the group's points)."""
+
+    def __init__(self, groups, n_points, reference_temperature):
+        self.groups = tuple(groups)
+        self.n_points = int(n_points)
+        self.reference_temperature = float(reference_temperature)
+        self.linear_elastic = all(group.model == 'linear_elastic' for group in self.groups)
+        kinds = {group.law.finite for group in self.groups}
+        self.mixed_kinematics = len(kinds) > 1
+
+    # ---- one increment ----
+    def step(self, time_step, rise_start=None, rise_end=None, expansion=None) -> MaterialStep:
+        """The increment's data: rise_* the temperature rise [K] per mesh element at its start / end (None: no
+        temperature input), expansion (n_elements, 3) the coefficients alpha_x, _y, _z [1/K] (None: no expansion)."""
+        strain = None if rise_end is None or expansion is None else expansion * rise_end[:, None]
+        if strain is not None and not strain.any():
+            strain = None
+        entries = []
+        for group in self.groups:
+            start, end = (self.reference_temperature if rise is None else self.reference_temperature
+                          + rise[group.elements] for rise in (rise_start, rise_end))
+            entries.append((group.parameters_at(end), LawStep(time_step, start, end),
+                            None if strain is None else strain[group.elements]))
+        return MaterialStep(entries, rise_end, strain is not None)
+
+    def initial_history(self) -> tuple:
+        return tuple(constitutive.initial_history(group.model, group.count) for group in self.groups)
+
+    def evaluate(self, deformation, history, step) -> tuple:
+        """(P (N, k), A (N, k, k), trial history, Cauchy (N, 3, 3)) of every point at F rows (N, k)."""
+        if len(self.groups) == 1:
+            first, tangent, trial, cauchy = self.groups[0].respond(deformation, history[0], step.entries[0])
+            return first, tangent, (trial,), cauchy
+        size = deformation.shape[1]
+        first = np.empty((self.n_points, size))
+        tangent = np.empty((self.n_points, size, size))
+        cauchy = np.empty((self.n_points, 3, 3))
+        trials = []
+        for group, committed, entry in zip(self.groups, history, step.entries):
+            rows = group.rows
+            first[rows], tangent[rows], trial, cauchy[rows] = group.respond(deformation[rows], committed, entry)
+            trials.append(trial)
+        return first, tangent, tuple(trials), cauchy
+
+    def elastic_stress(self, deformation, step) -> np.ndarray:
+        """(N, 3, 3) stress of a solid that is linear_elastic everywhere, without its tangent."""
+        stress = np.empty((self.n_points, 3, 3))
+        for group, (parameters, _, strain) in zip(self.groups, step.entries):
+            rows = slice(None) if group.rows is None else group.rows
+            local = deformation[rows]
+            if strain is not None:
+                local = local.copy()
+                local[:, constitutive._layout(local).diagonal] -= strain
+            stress[rows] = constitutive.linear_elastic_stress(local, parameters)
+        return stress
+
+    def thermal_stress(self, size, step) -> np.ndarray:
+        """(N, size) entries C e of the thermal strain at the pairs of the F layout: the stress that would hold it
+        back elastically (0 at the points of a law without E and nu). The load int G^T C e dV of a linear_elastic
+        solid and the force scale of Newton for every other."""
+        first = np.zeros((self.n_points, size))
+        for group, (parameters, _, strain) in zip(self.groups, step.entries):
+            if strain is None or not group.law.elastic_constants:
+                continue
+            rows = slice(None) if group.rows is None else group.rows
+            deformation = constitutive.identity(size, group.count)
+            layout = constitutive._layout(deformation)
+            deformation[:, layout.diagonal] += strain
+            first[rows] = constitutive._pairs(constitutive.linear_elastic_stress(deformation, parameters), layout)
+        return first
+
+    # ---- outputs ----
+    def strains(self, deformation) -> np.ndarray:
+        """(N, 3, 3) total strains (thermal part included): Green-Lagrange at the points of the hyperelastic laws, else
+        sym(F - I) (tensor shear)."""
+        strain = np.empty((self.n_points, 3, 3))
+        for group in self.groups:
+            rows = slice(None) if group.rows is None else group.rows
+            local = deformation[rows]
+            if not group.law.finite:
+                strain[rows] = constitutive.small_strain(local)
+            elif local.shape[1] == constitutive.FULL:
+                strain[rows] = constitutive.green_lagrange_3d(local)
+            else:
+                planar = local[:, :4].reshape(-1, 2, 2)
+                values = np.zeros((group.count, 3, 3))
+                values[:, :2, :2] = 0.5 * (np.swapaxes(planar, 1, 2) @ planar - np.eye(2))
+                values[:, 2, 2] = 0.5 * (local[:, 4] ** 2 - 1.0)
+                strain[rows] = values
+        return strain
+
+    def history_values(self, history, name):
+        """(N,) scalar history array `name` over all points (0 where a law does not keep it), None when no law keeps
+        it; 'equivalent_inelastic_strain': each law's own accumulated inelastic strain (Law.equivalent)."""
+        result = None
+        for group, arrays in zip(self.groups, history):
+            values = arrays.get(group.law.equivalent if name == 'equivalent_inelastic_strain' else name)
+            if values is None:
+                continue
+            if group.rows is None:
+                return values
+            if result is None:
+                result = np.zeros(self.n_points)
+            result[group.rows] = values
+        return result
+
+    def small_strain_rotation(self, deformation) -> float:
+        """Largest infinitesimal rotation [rad] of the points of small-strain laws."""
+        largest = 0.0
+        for group in self.groups:
+            if group.law.finite or not group.count:
+                continue
+            local = deformation if group.rows is None else deformation[group.rows]
+            if local.shape[1] == constitutive.FULL:
+                squares = sum((0.5 * (local[:, 3 * i + j] - local[:, 3 * j + i])) ** 2
+                              for i, j in ((0, 1), (0, 2), (1, 2)))
+                largest = max(largest, math.sqrt(float(squares.max())))
+            else:
+                largest = max(largest, 0.5 * float(np.abs(local[:, 2] - local[:, 1]).max()))
+        return largest
+
+
+class TemperatureInput:
+    """Temperature rise dT [K] above the stress-free temperature per mesh element: features (each a value per element x
+    a function of t, summed) plus the coupled slot. The slot's values arrive between steps: within a step the coupled
+    part goes linearly from the value the last step ended at to the slot's, so a halved step sees its share."""
+
+    def __init__(self, n_elements):
+        self.n_elements = int(n_elements)
+        self._features = []       # (values per element, function of t or None)
+        self._coupled = None      # the slot (n_elements,), None before the first transfer
+        self._committed = None    # the coupled part the last accepted step ended at (None = 0)
+        self._window = None       # (start, end) of the running step
+
+    @property
+    def active(self) -> bool:
+        return bool(self._features) or self._coupled is not None
+
+    def add(self, values, function=None) -> None:
+        self._features.append((np.asarray(values, dtype=np.float64), function))
+
+    def set_coupled(self, values) -> bool:
+        """Replace the slot by per-element values; True when they changed. ValueError for another size or a non-finite
+        value."""
+        values = np.array(values, dtype=np.float64).reshape(-1)
+        if values.size != self.n_elements:
+            raise ValueError(f'temperature_rise has {values.size} values, expected one per element ({self.n_elements})')
+        if not np.all(np.isfinite(values)):
+            raise ValueError('temperature_rise holds non-finite values')
+        if self._coupled is None:
+            changed = bool(values.any())
+        else:
+            changed = not np.array_equal(values, self._coupled)
+        self._coupled = values
+        return changed
+
+    def open_step(self, start, end) -> None:
+        self._window = (float(start), float(end))
+
+    def close_step(self) -> None:
+        """The running step was accepted: later steps start from the slot's present value."""
+        self._committed, self._window = self._coupled, None
+
+    def reset(self) -> None:
+        self._committed = self._window = None
+
+    def rise(self, t):
+        """(n_elements,) dT at t inside the running step (no step: the slot's value), None without any input."""
+        if not self.active:
+            return None
+        total = np.zeros(self.n_elements)
+        for values, function in self._features:
+            total += values if function is None else values * float(function(t))
+        if self._coupled is not None:
+            share = 1.0
+            if self._window is not None:
+                start, end = self._window
+                share = min(max((t - start) / (end - start), 0.0), 1.0)
+            total += share * self._coupled
+            if share < 1.0 and self._committed is not None:
+                total += (1.0 - share) * self._committed
+        return total

@@ -18,16 +18,19 @@ from ...model.expressions import Expression, evaluate_scalar
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-from .constitutive import CREEP, HYPERELASTIC, MODELS
+from .constitutive import HYPERELASTIC, REDUCED
 from .definition_common import (DENSITY_PARAM, background_context, material_issues, plain_value,
                                 solid_study, support_result, union_masks)
 from .definition_contact import CONTACT_FEATURES
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
+from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, LAW_SETTINGS, law_constants,
+                                       law_issues, linear_elastic_only, material_features, temperature_factors,
+                                       used_laws)
 from .definition_methods import linear_back_end
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
-from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, FIELD_INFOS, MOONEY_CONSEQUENCE, SOFTENING_CONSEQUENCE,
-                              TIME_INTEGRATIONS, NonlinearSolidPhysics)
+from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, SOURCE_SLOTS, TIME_INTEGRATIONS,
+                              NonlinearSolidPhysics)
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 from .solver_common import SupportRegion
 
@@ -56,9 +59,6 @@ NONLINEAR_SOLID_LINEAR_ROLE = SolverRole('spd', 'sparse_direct', precisions=('do
                                          setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                          auto_back_ends={TRIANGLE_MESH: 'cudss'}, direct_components=2)
 
-_J2 = (('material_model', ('j2_plasticity',)),)
-_MOONEY = (('material_model', ('mooney_rivlin',)),)
-_CREEP_VISIBLE = (('material_model', CREEP),)
 _DYNAMIC_VISIBLE = (('time_integration', DYNAMIC_INTEGRATIONS),)
 
 _SETTINGS = (
@@ -70,55 +70,7 @@ _SETTINGS = (
         'forces are per metre of depth.', 'Forces and support reactions are those of the whole ring, in newtons.',
         axis_text='u_r = 0 is held there automatically when x_lo is at r = 0'),
     DISCRETIZATION_PARAM,
-    Param('material_model', 'choice', 'linear_elastic', label='Material model', choices=MODELS,
-          choice_labels=(('linear_elastic', 'Linear elastic'), ('neo_hookean', 'Neo-Hookean (compressible)'),
-                         ('mooney_rivlin', 'Mooney-Rivlin'), ('j2_plasticity', 'J2 plasticity'),
-                         ('norton_creep', 'Norton creep'), ('garofalo_creep', 'Garofalo creep')),
-          help='One model for every solid element of this physics. linear_elastic, j2_plasticity and the creep models '
-               'are small strain (geometrically linear: eps = sym grad u, stress = sigma(eps)); neo_hookean (mu = G, '
-               'lambda = K - 2G/3 of youngs_modulus / poisson_ratio: P = mu (F - F^-T) + lambda ln J F^-T) and '
-               'mooney_rivlin (W = c10 (I1b - 3) + c01 (I2b - 3) + kappa / 2 (J - 1)^2, its own constants) are total '
-               'Lagrangian at any strain. j2_plasticity: von Mises yield, linear isotropic and kinematic hardening, '
-               'radial return with the consistent tangent (uniaxial: sigma = yield_stress + (H_iso + H_kin) eps_p). '
-               'norton_creep: deviatoric creep rate A q^n (q von Mises), garofalo_creep: A sinh(q / sigma_ref)^n; '
-               'backward Euler, creep only advances in a time_dependent study (stationary: the elastic response). '
-               'youngs_modulus > 0 marks the solid elements in every model (and sets the contact penalty scale; '
-               'elements of youngs_modulus 0 are void, e.g. the clearance between two contacting bodies).',
-          tip='How the material responds: elastic, rubber-like at large strain, metal plasticity, or creep.'),
-    Param('yield_stress', 'float', 250e6, label='Yield stress', unit='Pa', min=0.0, min_exclusive=True,
-          visible_if=_J2, help='Initial uniaxial yield stress sigma_y (j2_plasticity).',
-          tip='Uniaxial stress at which the material starts to yield.'),
-    Param('isotropic_hardening', 'float', 0.0, label='Isotropic hardening modulus', unit='Pa',
-          soft_min=0.0, soft_consequence=SOFTENING_CONSEQUENCE,
-          visible_if=_J2, help='H_iso: the yield stress grows by H_iso x equivalent plastic strain (j2_plasticity; '
-                               'negative: softening, H_iso + H_kin > -3 G).',
-          tip='How fast the yield stress grows with plastic strain.'),
-    Param('kinematic_hardening', 'float', 0.0, label='Kinematic hardening modulus', unit='Pa',
-          soft_min=0.0, soft_consequence=SOFTENING_CONSEQUENCE,
-          visible_if=_J2, help='H_kin: the yield surface centre (back stress) moves by 2/3 H_kin x the plastic strain '
-                               'increment (Bauschinger effect; j2_plasticity).',
-          tip='How far the yield surface shifts with plastic strain (reverse yielding sooner).'),
-    Param('c10', 'float', 0.4e6, label='C10', unit='Pa', visible_if=_MOONEY,
-          soft_min=0.0, soft_consequence=MOONEY_CONSEQUENCE,
-          help='Mooney-Rivlin C10 (small-strain shear modulus 2 (c10 + c01) > 0).',
-          tip='First Mooney-Rivlin constant.'),
-    Param('c01', 'float', 0.1e6, label='C01', unit='Pa', visible_if=_MOONEY,
-          soft_min=0.0, soft_consequence=MOONEY_CONSEQUENCE,
-          help='Mooney-Rivlin C01.', tip='Second Mooney-Rivlin constant.'),
-    Param('kappa', 'float', 1e9, label='Bulk modulus', unit='Pa', min=0.0, min_exclusive=True, visible_if=_MOONEY,
-          help='Mooney-Rivlin volumetric penalty kappa (U = kappa / 2 (J - 1)^2); >~ 1000 (c10 + c01) is nearly '
-               'incompressible: P1 elements lock there, use quadratic.',
-          tip='Resistance to volume change of the Mooney-Rivlin material.'),
-    Param('creep_coefficient', 'float', 0.0, label='Creep coefficient', unit='1/(s Pa^n)', min=0.0,
-          visible_if=_CREEP_VISIBLE,
-          help='A of the creep rate: norton_creep A q^n [1/(s Pa^n)], garofalo_creep A sinh(q / sigma_ref)^n [1/s].',
-          tip='Scale of the creep strain rate.'),
-    Param('creep_exponent', 'float', 1.0, label='Creep exponent', unit='1', min=1.0, visible_if=_CREEP_VISIBLE,
-          help='n of the creep rate (>= 1: below 1 the rate has an infinite slope at zero stress, where the implicit '
-               'creep update does not converge).', tip='Stress exponent of the creep rate.'),
-    Param('creep_reference_stress', 'float', 100e6, label='Creep reference stress', unit='Pa', min=0.0,
-          min_exclusive=True, visible_if=(('material_model', ('garofalo_creep',)),),
-          help='sigma_ref of garofalo_creep.', tip='Stress scale of the Garofalo (sinh) creep law.'),
+    *LAW_SETTINGS,
     Param('time_integration', 'choice', 'quasi_static', label='Time integration', choices=TIME_INTEGRATIONS,
           choice_labels=(('quasi_static', 'Quasi-static (no inertia)'), ('newmark', 'Newmark (average acceleration)'),
                          ('generalized_alpha', 'Generalized-alpha')),
@@ -177,6 +129,14 @@ _RHO_PARAM = replace(
     help='Mass density (consistent mass). nonlinear_solid reads it in its dynamic time integrations only (newmark, '
          'generalized_alpha), where every solid element needs rho > 0. Typical: steel 7850, aluminium 2700.',
     tip='Mass density, used by the dynamic time integrations.')
+
+
+SOURCE_SLOT_DOCS = {
+    'temperature_rise': ('K', 'Coupled temperature above the stress-free state (heat_solid_thermal_strain: heat T - '
+                              'T0), one value per element, added to the temperature_change features'),
+}
+if tuple(SOURCE_SLOT_DOCS) != SOURCE_SLOTS:
+    raise AssertionError('SOURCE_SLOT_DOCS must describe nonlinear_solid.SOURCE_SLOTS')
 
 
 # ---- runtime helpers ----
@@ -299,6 +259,7 @@ _FEATURES = (
                             'expressions of t evaluated at the end of each step. Several add.',
                 apply=_apply_body_force, grids=(TRIANGLE_MESH,)),
     *CONTACT_FEATURES,
+    *material_features(TRIANGLE_MESH, FIELD_INFOS, ELEMENT_OUTPUTS),
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
                 params=(Param('component', 'choice', 'u_abs', label='Quantity', choices=tuple(FIELD_INFOS),
                               choice_labels=tuple((name, info.label) for name, info in FIELD_INFOS.items()),
@@ -317,7 +278,6 @@ def _validate(vctx, physics_spec, settings_values):
     """Supports, stiff materials, densities of the dynamic schemes, settings a study does not read."""
     vctx = background_context(vctx, physics_spec)
     path = ('physics', physics_spec.name)
-    model = settings_values.get('material_model')
     issues = []
     if not any(feature.enabled and feature.type in _SUPPORT_FEATURES for feature in physics_spec.features):
         issues.append(Issue('error', path, 'no support (fixed, roller or displacement): the solid can move as a rigid '
@@ -341,15 +301,11 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('info', path, f'time_integration {time_integration} is read only by a '
                                               f'{TIME_DEPENDENT_STUDY} study (this one solves a load-stepped '
                                               'equilibrium)'))
-        if model in CREEP:
-            issues.append(Issue('info', path, f'{model}: creep advances only in a {TIME_DEPENDENT_STUDY} study; a '
-                                              'stationary solve gives the elastic response'))
-    if model == 'mooney_rivlin':
-        issues.append(Issue('info', path, 'mooney_rivlin: its stress comes from c10, c01 and kappa; youngs_modulus '
-                                          'only marks the solid elements and scales the contact penalty'))
-    if model in HYPERELASTIC and element_order(settings_values) == 1:
-        issues.append(Issue('info', path, f'{model} on linear (P1) triangles locks in nearly incompressible '
-                                          'deformation; quadratic is more accurate'))
+    issues.extend(law_issues(vctx, physics_spec, settings_values, path))
+    finite = sorted({model for model, _, _ in used_laws(physics_spec, settings_values) if model in HYPERELASTIC})
+    if finite and element_order(settings_values) == 1:
+        issues.append(Issue('info', path, f'{", ".join(finite)} on linear (P1) triangles locks in nearly '
+                                          'incompressible deformation; quadratic is more accurate'))
     return issues
 
 
@@ -358,20 +314,17 @@ def _create(ctx, physics_spec, values):
     """NonlinearSolidPhysics with the build's 'linear' sparse_direct runtime; stepping in a time_dependent study (a
     background physics of StudySpec.solved_physics solves stationary)."""
     stepping = solid_study(ctx.spec, physics_spec.name) == TIME_DEPENDENT_STUDY
-    constants = {'yield_stress': values['yield_stress'], 'isotropic_hardening': values['isotropic_hardening'],
-                 'kinematic_hardening': values['kinematic_hardening'], 'c10': values['c10'], 'c01': values['c01'],
-                 'bulk_modulus': values['kappa'], 'creep_coefficient': values['creep_coefficient'],
-                 'creep_exponent': values['creep_exponent'],
-                 'creep_reference_stress': values['creep_reference_stress']}
     return NonlinearSolidPhysics(
-        ctx.domain, material_model=values['material_model'], material_parameters=constants,
+        ctx.domain, material_model=values['material_model'], material_parameters=law_constants(values),
         geometry=values['geometry'], discretization=values['discretization'], stepping=stepping,
         time_integration=values['time_integration'], time_step=values['time_step'],
         rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
         rayleigh_beta=values['rayleigh_beta'], load_steps=values['load_steps'], tolerance=values['tolerance'],
         max_iterations=values['max_iterations'], max_cuts=values['max_cuts'],
         contact_iterations=values['contact_iterations'], contact_tolerance=values['contact_tolerance'],
-        linear_solver=ctx.solvers(physics_spec.name).get('linear'))
+        linear_solver=ctx.solvers(physics_spec.name).get('linear'),
+        reference_temperature=values['reference_temperature'],
+        temperature_factors=temperature_factors(values, ctx.parameters))
 
 
 # ---- estimates ----
@@ -405,9 +358,13 @@ def _contact_rounds(context) -> bool:
                for feature in _contact_features(context))
 
 
-def _linear_elastic(settings_values) -> bool:
-    """linear_elastic: the runtime keeps K and does no element work per iteration."""
-    return settings_values.get('material_model', 'linear_elastic') == 'linear_elastic'
+def group_point_items(physics_spec, settings_values, columns, points) -> list:
+    """Host items of the per-group copies of F, P, A and the stress (`columns` F columns) of a solid with several
+    material laws; one law runs without them."""
+    if len(used_laws(physics_spec, settings_values)) == 1:
+        return []
+    return [('nonlinear solid: point data gathered per material law (host)',
+             FLOAT64_BYTES * (2 * columns + columns * columns + 9) * points)]
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -423,7 +380,8 @@ def _memory_estimate(settings_values, mesh, context):
     host_items = [('nonlinear solid: tangent pattern, data and free-dof copy (host CSR)',
                    3 * FLOAT64_CSR_ENTRY_BYTES * entries),
                   ('nonlinear solid: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
-    if _linear_elastic(settings_values):
+    host_items.extend(group_point_items(context.physics_spec, settings_values, REDUCED, points))
+    if linear_elastic_only(context.physics_spec, settings_values):
         host_items.append(('nonlinear solid: kept elastic stiffness values (host float64)', FLOAT64_BYTES * entries))
     if dynamic:
         host_items.append(('nonlinear solid: mass and damping matrices (host CSR)',
@@ -458,7 +416,7 @@ def _time_estimate(settings_values, mesh, context):
     stepping = _stepping(context, settings_values)
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
     iterations = increments * _NEWTON_ITERATIONS_GUESS * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1)
-    elastic = _linear_elastic(settings_values)
+    elastic = linear_elastic_only(context.physics_spec, settings_values)
     iteration_bytes = (_ELASTIC_ENTRY_PASSES * FLOAT64_CSR_ENTRY_BYTES * entries if elastic
                        else _POINT_STREAM_BYTES * points + 2 * FLOAT64_BYTES * entries)
     items = [te.TimeItem('nonlinear solid: Newton assembly (material model, internal force, tangent)', 'iteration',
@@ -485,7 +443,7 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
     _, _, elements, points = _counts(settings_values, mesh, context.spec)
     block_entries = (6 * element_order(settings_values)) ** 2 * elements
     stream_bytes = _BUILD_ASSEMBLIES * FEM_ASSEMBLY_BYTES_PER_COO * block_entries
-    if _linear_elastic(settings_values):
+    if linear_elastic_only(context.physics_spec, settings_values):
         stream_bytes += _POINT_STREAM_BYTES * points
     ops = (te.HostStream(stream_bytes), te.PythonCalls(_BUILD_ASSEMBLIES * FEM_ASSEMBLY_CALLS + _POINT_CALLS))
     return te.TimeEstimate((te.TimeItem('stiffness, tangent pattern and reference state', 'setup', 1.0, 'exact', ops),))
@@ -502,25 +460,32 @@ NONLINEAR_SOLID = PhysicsType(
     group='structural',
     spaces_2d=('planar', 'axisymmetric'),
     space_settings=AXISYMMETRIC_SPACE_SETTINGS,
-    summary='Large deformation, plasticity, creep, contact with friction (rigid obstacles, other bodies) and dynamics '
-            'with inertia of a 2D solid (plane strain or axisymmetric) on a triangle mesh.',
-    description='2D nonlinear solid (plane strain or axisymmetric (r, z)) on triangles, P1 / P2: one material model '
-                '(material_model: linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic and '
-                'kinematic hardening, Norton / Garofalo creep), total-Lagrangian Newton with the consistent tangent '
-                'on one fixed sparse pattern and recursive halving of failed increments; contact (penalty or '
-                'augmented Lagrangian, optional Coulomb friction) with rigid moving planes, discs and bores '
-                '(rigid_contact) and between bodies of the physics (contact_pair: mortar, bodies apart by a void '
-                'clearance); stationary: load_steps increments; '
-                'time_dependent: quasi-static steps (history, creep) or implicit dynamics with the consistent mass and '
-                'Rayleigh damping (Newmark average acceleration, generalized-alpha). Outputs: u (nodal), v (dynamics), '
-                'Cauchy stress, von Mises, pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) '
-                'otherwise) and the equivalent plastic / creep strain per element. Not here: plane stress, '
-                'self-contact, polygon obstacles, follower loads, thermal strain and couplings (solid_mechanics covers the linear '
-                'small-strain studies, its geometric_nonlinearity the elastic large-deflection statics).',
+    summary='Large deformation, plasticity, creep, thermal expansion, contact with friction (rigid obstacles, other '
+            'bodies) and dynamics with inertia of a 2D solid (plane strain or axisymmetric) on a triangle mesh.',
+    description='2D nonlinear solid (plane strain or axisymmetric (r, z)) on triangles, P1 / P2: a material law per '
+                'domain (setting material_model for all, feature material_model for some: linear elastic, '
+                'neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo '
+                'creep), thermal strain alpha dT and temperature factors of the yield stress, hardening and creep '
+                'rate (temperature_change features, heat_solid_thermal_strain), total-Lagrangian Newton with the '
+                'consistent tangent on one fixed sparse pattern and recursive halving of failed increments; contact '
+                '(penalty or augmented Lagrangian, optional Coulomb friction) with rigid moving planes, discs and '
+                'bores (rigid_contact) and between bodies of the physics (contact_pair: mortar, bodies apart by a '
+                'void clearance); stationary: load_steps increments; time_dependent: quasi-static steps (history, '
+                'creep) or implicit dynamics with the consistent mass and Rayleigh damping (Newmark average '
+                'acceleration, generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, '
+                'pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) '
+                'otherwise; thermal part included), the equivalent plastic / creep / inelastic strain, the inelastic '
+                'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
+                'the stored part counts) and the temperature change per element. A coupled time_dependent run uses '
+                'the temperature of the heat physics one step earlier (first order in the time step). Not here: plane '
+                'stress, self-contact, polygon obstacles, follower loads, anisotropic elasticity, a youngs_modulus of '
+                'the temperature and the heat of plastic work (solid_mechanics covers the linear small-strain '
+                'studies, its geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
-    material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES),
+    material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
+    source_slots=SOURCE_SLOT_DOCS,
     output_fields=tuple(FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
@@ -539,7 +504,8 @@ NONLINEAR_SOLID = PhysicsType(
 def _selftest_cases():
     from .selftests_contact import CONTACT_CASES
     from .selftests_nonlinear_solid import NONLINEAR_SOLID_CASES
-    return NONLINEAR_SOLID_CASES + CONTACT_CASES
+    from .selftests_nonlinear_thermal import NONLINEAR_THERMAL_CASES
+    return NONLINEAR_SOLID_CASES + CONTACT_CASES + NONLINEAR_THERMAL_CASES
 
 
 def register(registry):
