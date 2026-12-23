@@ -63,6 +63,25 @@ class ThermalResistanceSpec:
 
 
 @dataclass
+class ThermalPinsSpec:
+    """Pins of a thermal network that belong to a component: `temperature`, the region whose temperature it has (the
+    core of the guide), and `heat`, the one its heat enters (the heater), None for a component without heat of its
+    own."""
+    component: str
+    temperature: str
+    heat: str | None = None
+
+
+@dataclass
+class ThermalNetworkSpec:
+    """Thermal resistances from a heat model: `file` is the SPICE subcircuit its monitors thermal_resistance_matrix and
+    thermal_impedance write (1 A = 1 W, 1 V = 1 K, last pin ref: the chip). It gives the value thermal_resistance of the
+    components with a heat pin and the resistances between all components listed (temperature.read_network)."""
+    file: str
+    parts: list = field(default_factory=list)               # ThermalPinsSpec
+
+
+@dataclass
 class AnalysisSpec:
     """Which analysis runs, and the settings of both (parameter tables: components.COMMON_SETTINGS, SPECTRUM_SETTINGS,
     LINK_SETTINGS); each dict holds only what differs from the defaults."""
@@ -144,6 +163,7 @@ class CircuitSpec:
     external_ports: list = field(default_factory=list)      # ExternalPortSpec
     analysis: AnalysisSpec = field(default_factory=AnalysisSpec)
     thermal_resistances: list | None = None                 # ThermalResistanceSpec
+    thermal_network: ThermalNetworkSpec | None = None
     variation: VariationSpec | None = None                  # used by run_variation only
 
     source_folder = ''                                      # no annotation: neither a field nor saved
@@ -166,8 +186,8 @@ class CircuitSpec:
         return f'{stem}_{number}'
 
     def rename_instance(self, old, new):
-        """Rename an instance and every connection, external port, parameter (a receiver's pattern), thermal resistance
-        and entry of the variation that names it."""
+        """Rename an instance and every connection, external port, parameter (a receiver's pattern), thermal resistance,
+        thermal pin and entry of the variation that names it."""
         from .components import COMPONENT_TYPES
         item = self.instance(old)
         if old != new and any(other.name == new for other in self.instances):
@@ -188,6 +208,8 @@ class CircuitSpec:
                     other.parameters[name] = new
         for heat in self.thermal_resistances or ():
             heat.first, heat.second = (new if name == old else name for name in (heat.first, heat.second))
+        for pins in self.thermal_network.parts if self.thermal_network is not None else ():
+            pins.component = new if pins.component == old else pins.component
         if self.variation is not None:
             for varied in self.variation.parameters:
                 varied.name = renamed(varied.name) if '.' in varied.name else varied.name
@@ -199,7 +221,7 @@ class CircuitSpec:
                         setattr(measure, end, new)
 
     def remove_instance(self, name):
-        """Delete an instance with its connections, external ports, thermal resistances and varied values."""
+        """Delete an instance with its connections, external ports, thermal resistances and pins, and varied values."""
         self.instances.remove(self.instance(name))
         self.connections = [item for item in self.connections
                             if name not in (item.first.partition('.')[0], item.second.partition('.')[0])]
@@ -207,6 +229,8 @@ class CircuitSpec:
         if self.thermal_resistances is not None:
             self.thermal_resistances = [item for item in self.thermal_resistances
                                         if name not in (item.first, item.second)]
+        if self.thermal_network is not None:
+            self.thermal_network.parts = [item for item in self.thermal_network.parts if item.component != name]
         if self.variation is not None:
             self.variation.parameters = [item for item in self.variation.parameters
                                          if not item.name.startswith(f'{name}.')]
@@ -240,6 +264,7 @@ def _plain(value):
 _ITEMS = {(CircuitSpec, 'parameters'): ParameterSpec, (CircuitSpec, 'instances'): InstanceSpec,
           (CircuitSpec, 'connections'): ConnectionSpec, (CircuitSpec, 'external_ports'): ExternalPortSpec,
           (CircuitSpec, 'thermal_resistances'): ThermalResistanceSpec,
+          (ThermalNetworkSpec, 'parts'): ThermalPinsSpec,
           (VariationSpec, 'parameters'): VariedValueSpec, (VariationSpec, 'measures'): MeasureSpec,
           (VariationSpec, 'corners'): CornerSpec}                             # lists of dataclasses
 
@@ -267,15 +292,15 @@ def _read(cls, data, where):
                 raise ValueError(f'{place}: expected a list, got {type(value).__name__}')
             value = ([_read(_ITEMS[cls, name], item, f'{place}[{index}]') for index, item in enumerate(value)]
                      if (cls, name) in _ITEMS else copy.deepcopy(value))
-        elif kinds[0] in (AnalysisSpec, VariationSpec):
+        elif kinds[0] in (AnalysisSpec, ThermalNetworkSpec, VariationSpec):
             value = _read(kinds[0], value, place)
         elif expected is float:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f'{place}: expected a number, got {value!r}')
             value = float(value)
-        elif expected in (str, dict):
-            if not isinstance(value, expected):
-                raise ValueError(f'{place}: expected {"text" if expected is str else "an object"}, got {value!r}')
+        elif expected in (str, dict) or kinds == (str, type(None)):
+            if not isinstance(value, kinds[0]):
+                raise ValueError(f'{place}: expected {"text" if kinds[0] is str else "an object"}, got {value!r}')
             value = copy.deepcopy(value)
         elif expected in (bool, int):
             if type(value) is not expected:
@@ -301,7 +326,8 @@ def load_circuit(path) -> CircuitSpec:
 
 def save_circuit(circuit, path):
     """Write the circuit as JSON; the file is replaced only once the whole text is written. File names inside stay as
-    they are: a circuit saved into another folder needs its S-parameter files there too. Returns the Path."""
+    they are: a circuit saved into another folder needs its S-parameter and thermal network files there too.
+    Returns the Path."""
     path = Path(path)
     try:
         text = json.dumps(circuit.to_dict(), indent=2, ensure_ascii=False, allow_nan=False) + '\n'

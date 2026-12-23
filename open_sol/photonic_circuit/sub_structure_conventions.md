@@ -34,7 +34,7 @@ choice of heater powers in `tuning`.
   from a dict resolves them against the working folder unless it is set.
 - None is not written (`_plain`): an optional key needs the default None, and files without it read as before.
 - `InstanceSpec.x, y` are places on the drawing, `chip_position` [m] is the place on the chip; nothing converts them.
-- web keeps `chip_position`, `thermal_resistances` and `variation` of a file but does not show or edit them: problems
+- web keeps `chip_position`, `thermal_resistances`, `thermal_network` and `variation` of a file but does not show or edit them: problems
   there are reported at paths it knows (an instance), and renaming a parameter there does not reach their expressions.
 - examples/ holds models only (examples_validate reads every JSON file there): no circuit files in it.
 
@@ -86,6 +86,10 @@ choice of heater powers in `tuning`.
 - A component type follows the temperature by its `ComponentType.temperature` (a `parts.TemperatureResponse`) and gets
   the params of its slopes; defaults 0, so that files without them give the same bits. A type with `heat_power` needs
   `thermal_resistance` too.
+- `thermal_network` (the .sub export of the heat monitors): `check_network` writes R_ii into `checked.values`, so
+  variation, tuning and reports see it as a given value; R_ij join the listed ones. A resistance given in two places is
+  an error, never an override. The heat pin (heater) and the temperature pin (guide core) differ, so R_ij and R_ji are
+  two entries of the file, averaged as a listed pair is.
 - An index change leaves the group index alone, as the voltage laws of the modulators do: the thermal phase is the same
   at all wavelengths, and `tuning` may add whole turns without a change of the spectrum.
 - No temperature response: couplers, splitters, reflectors, fibre, S-parameter files, and the Mach-Zehnder modulator,

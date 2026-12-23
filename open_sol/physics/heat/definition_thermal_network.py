@@ -293,7 +293,8 @@ _PORTS_TEXT = (
     'number or a function of t: uniform), and the temperature is read with the same weight (uniform: the mean), so the '
     'matrix is symmetric (reciprocity). Rise = above the held and external temperatures, whatever their values: the '
     'sources and levels of the solve do not enter. A source and its images behind mirror planes are one port, 1 W in '
-    'all of them together. Point sources and boundary fluxes are no ports. ')
+    'all of them together. Point sources and boundary fluxes are no ports. A photonic circuit file reads the '
+    'exported subcircuit under its key thermal_network. ')
 
 RESISTANCE_FEATURE_TYPE = FeatureType(
     RESISTANCE_FEATURE, 'Thermal resistance matrix', 'monitor', None, params=(_DEPTH,), result_kind='table',

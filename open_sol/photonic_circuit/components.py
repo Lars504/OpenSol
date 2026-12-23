@@ -384,7 +384,8 @@ COMMON_SETTINGS = (
     Param('thermal_crosstalk', 'choice', NO_CROSSTALK, 'Heat between parts', choices=(NO_CROSSTALK, SUBSTRATE),
           choice_labels=((NO_CROSSTALK, 'Only where given'), (SUBSTRATE, 'Through the substrate')),
           tip='How a heater warms the other parts.\n\n'
-              "- Only where given: by the thermal resistances listed in the circuit file, else not at all.\n"
+              '- Only where given: by the thermal resistances or the thermal network in the circuit file, else not at '
+              'all.\n'
               '- Through the substrate: by the distance between the places on the chip (chip_position in the circuit '
               'file). Each heater counts as a point, so parts must be further apart than the heaters are long. '
               'Listed resistances still go first.'),

@@ -304,3 +304,60 @@ def check_circuit_temperature_variation(checks):
     checks.add('rename', renamed.thermal_resistances[0].second == 'heater' and not _paths(renamed))
     renamed.remove_instance('heater')
     checks.add('remove', renamed.thermal_resistances == [])
+
+
+# ---- a thermal network from a heat model ----
+def check_circuit_temperature_network_file(checks):
+    """The exported networks of a heat model (resistances, RC) against the same resistances typed in, with heater and
+    core as different pins; renaming, removing, tuning, problems."""
+    import tempfile
+    from pathlib import Path
+
+    from ..core.circuit_export import lumped_subckt
+    from ..core.foster_network import FosterNetwork
+    from . import run, tune_heaters
+    from .document import CircuitSpec, ThermalNetworkSpec, ThermalPinsSpec
+    pins = ('heater_1', 'core_1', 'heater_2', 'core_2')
+    gains = np.array([[60.0, 20.0, 1.0], [35.0, 20.0, 1.0], [-1.0, 20.0, 50.0], [-1.0, 20.5, 30.0]])
+    resistance = gains @ gains.T
+    own, mutual = (resistance[1, 0], resistance[3, 2]), 0.5 * (resistance[1, 2] + resistance[3, 0])
+    typed = _pairs(_interferometer(_heated(0.012, own[0]), _heated(0.002, own[1])), ('arm_1', 'arm_2', mutual))
+    with tempfile.TemporaryDirectory() as folder:
+        Path(folder, 'steady.sub').write_text(lumped_subckt('steady', pins, 'node', resistance=resistance))
+        Path(folder, 'rc.sub').write_text(FosterNetwork(pins, gains, np.array([1e-6, 1e-4, 1e-3])).subckt('rc', 'text'))
+        Path(folder, 'no.sub').write_text('.subckt no a b\nR1 a b 1\n.ends no\n')
+
+        def circuit(file='steady.sub', first=('core_1', 'heater_1'), second=('core_2', 'heater_2'), **more):
+            spec = _interferometer({'heat_power': 0.012, **more}, {'heat_power': 0.002})
+            spec.thermal_network = ThermalNetworkSpec(file, [ThermalPinsSpec('arm_1', *first),
+                                                             ThermalPinsSpec('arm_2', *second)])
+            spec.source_folder = folder
+            return spec
+        expected = run(typed)
+        for name in ('steady.sub', 'rc.sub'):
+            result = run(circuit(name))
+            _close(checks, f'spectrum_{name[:-4]}', result.transmission('right', 'left'),
+                   expected.transmission('right', 'left'), _EXACT)
+            _close(checks, f'temperature_{name[:-4]}', result.temperature.parts['arm_2'].temperature,
+                   expected.temperature.parts['arm_2'].temperature, _EXACT)
+        plain, tuned = (tune_heaters(item, {'arm_1': 0.4, 'arm_2': 0.0}) for item in (typed, circuit()))
+        powers = [[item.instance(name).parameters['heat_power'] for name in ('arm_1', 'arm_2')] for item in (tuned, plain)]
+        _close(checks, 'tuned', np.array(powers[0]), np.array(powers[1]), _EXACT)
+        changed = circuit()
+        checks.add('round_trip', CircuitSpec.from_dict(json.loads(json.dumps(changed.to_dict()))).to_dict()
+                   == changed.to_dict() and 'thermal_network' not in typed.to_dict())
+        changed.rename_instance('arm_2', 'other')
+        checks.add('rename', changed.thermal_network.parts[1].component == 'other' and not _paths(changed))
+        changed.remove_instance('other')
+        checks.add('remove', [item.component for item in changed.thermal_network.parts] == ['arm_1'])
+        arm = ('instances', 'arm_1')
+        for name, spec, path in (
+                ('value_twice', circuit(thermal_resistance=1000.0), arm),
+                ('pair_twice', _pairs(circuit(), ('arm_2', 'arm_1', 10.0)), ('instances', 'arm_2')),
+                ('no_pin', circuit(first=('core_9', 'heater_1')), arm),
+                ('heater_twice', circuit(second=('core_2', 'heater_1')), ('instances', 'arm_2')),
+                ('no_heat_pin', circuit(first=('core_1',)), arm),
+                ('no_reference_pin', circuit('no.sub'), ('analysis',)),
+                ('no_file', circuit('missing.sub'), ('analysis',))):
+            found = _paths(spec)
+            checks.add(f'refused_{name}', any(item[:len(path)] == path for item in found), value=str(sorted(found)))

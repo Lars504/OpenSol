@@ -1426,6 +1426,17 @@ ANALYTIC_SELFTEST_CASES = (
         check=_photonic_circuit_check('check_circuit_temperature_variation', 'selftests_temperature'),
         max_wall_time=30.0),
     SelfTestCase(
+        name='photonic_circuit_temperature_network_file',
+        label='Photonic circuits: thermal resistances from the file of a heat model',
+        description='CPU checks of photonic_circuit.temperature.check_network (no model run): an interferometer with '
+                    'two heaters whose resistances come from an exported network (resistances, RC network; heater and '
+                    'core as different pins) against the same numbers typed in: spectrum, temperatures and tuned '
+                    'powers (1e-8), renaming and removing a part, contradicting and missing data. error = number of '
+                    'failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_temperature_network_file', 'selftests_temperature'),
+        max_wall_time=20.0),
+    SelfTestCase(
         name='photonic_circuit_feedback_laser',
         label='Photonic circuits: laser that reacts to light, by itself',
         description='CPU checks of photonic_circuit.laser_dynamics and feedback (no model run): without an echo the '

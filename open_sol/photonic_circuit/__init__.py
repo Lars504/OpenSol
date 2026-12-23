@@ -21,8 +21,8 @@ validation, spectrum, link; tuning (heater powers for given phases); variation (
 spectra at once), measures (the numbers read from them)."""
 from .components import COMPONENT_TYPES, ComponentType, PortInfo, catalogue, port_dict
 from .document import (AnalysisSpec, CircuitSpec, ConnectionSpec, ExternalPortSpec, InstanceSpec, MeasureSpec,
-                       ThermalResistanceSpec, VariationSpec, VariedValueSpec, as_circuit, load_circuit,
-                       save_circuit)
+                       ThermalNetworkSpec, ThermalPinsSpec, ThermalResistanceSpec, VariationSpec, VariedValueSpec,
+                       as_circuit, load_circuit, save_circuit)
 from .link import LinkResult, run_link
 from .spectrum import SpectrumResult, run_spectrum
 from .temperature import TemperatureReport, substrate_resistance
@@ -32,9 +32,9 @@ from .variation import VariationResult, check_variation, run_variation
 
 __all__ = ['AnalysisSpec', 'COMPONENT_TYPES', 'CheckedCircuit', 'CircuitError', 'CircuitSpec', 'ComponentType',
            'ConnectionSpec', 'ExternalPortSpec', 'InstanceSpec', 'LinkResult', 'MeasureSpec', 'PortInfo',
-           'SpectrumResult', 'TemperatureReport', 'ThermalResistanceSpec', 'VariationResult', 'VariationSpec',
-           'VariedValueSpec', 'as_circuit', 'catalogue', 'check_circuit', 'check_variation', 'issue_dict',
-           'load_circuit', 'port_dict', 'run', 'run_link', 'run_spectrum', 'run_variation', 'save_circuit',
+           'SpectrumResult', 'TemperatureReport', 'ThermalNetworkSpec', 'ThermalPinsSpec', 'ThermalResistanceSpec',
+           'VariationResult', 'VariationSpec', 'VariedValueSpec', 'as_circuit', 'catalogue', 'check_circuit',
+           'check_variation', 'issue_dict', 'load_circuit', 'port_dict', 'run', 'run_link', 'run_spectrum', 'run_variation', 'save_circuit',
            'substrate_resistance', 'tune_heaters']
 
 

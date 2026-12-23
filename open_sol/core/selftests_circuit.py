@@ -364,7 +364,7 @@ def check_foster_network(add):
     from .foster_network import FosterNetwork
 
     tau = np.array([0.0, 2e-6, 3e-4, 1e-2])
-    gains = np.array([[0.1, 1.0, 3.0, 5.0], [0.0, -0.5, 1.0, 5.5], [0.2, 0.0, -0.3, 2.0]])   # mutual parts of both signs
+    gains = np.array([[0.1, 1.0, 3.0, 5.0], [0.0, -0.5, 1.0, 5.5], [0.2, 0.0, -0.3, 2.0]])   # mutual: both signs
     frequencies = np.array([0.0, 20.0, 1e3, 1e5])
     modal = 1.0 / (1.0 + 2j * math.pi * frequencies[:, None] * tau)
     for ports in (1, 3):                                            # the RC chain and the modal form

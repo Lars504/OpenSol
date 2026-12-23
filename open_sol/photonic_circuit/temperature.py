@@ -4,9 +4,10 @@ Heat conduction is linear (conductivities taken constant), so with heats P_j [W]
     T_i = T_chip + R_ii P_i + sum_j R_ij P_j,
 T_chip the setting chip_temperature, R_ii its value thermal_resistance [K/W]. The heat between two components,
 R_ij = R_ji (reciprocity), is
-  - an entry of CircuitSpec.thermal_resistances, measured or simulated. From a heat model of OpenSol: one run per
-    heater with 1 W in it and the bottom of the substrate at a fixed temperature; the rise at the guide of every other
-    component is its R_ij, at its own guide R_ii, a row of the matrix per run (a sweep over the heaters);
+  - from CircuitSpec.thermal_network, the exported network of a heat model of OpenSol with the heaters and the cores of
+    the guides as its heat sources (monitor thermal_resistance_matrix): 1 W into the heat pin of j warms the temperature
+    pin of i by R_ij, and R_ii is the value thermal_resistance;
+  - an entry of CircuitSpec.thermal_resistances, measured or simulated;
   - with thermal_crosstalk 'substrate': a point source on the substrate (substrate_resistance), at the distance of the
     two chip_positions;
   - else 0.
@@ -19,14 +20,18 @@ The values of a component at T_i follow from those at reference_temperature by i
 (variation), by the same lines; both leave a circuit alone in which no component has a change per kelvin or a heat."""
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
+from ..core.circuit_export import terminal_resistances
 from ..model.expressions import ExpressionError, error_message, evaluate_scalar
 from .components import CHIP_TEMPERATURE, COMPONENT_TYPES, SUBSTRATE
+from .parts import table_path
 
 _FAR_FROM_REFERENCE = 100.0              # K: from here on the changes per kelvin are reported as doubtful (a choice)
 _ONE_SIDED = 0.05                        # relative difference of R_ij and R_ji that is reported (a choice)
+_NEGATIVE_NOISE = 1e-6                   # share of the largest resistance: a negative one below it is round-off
 _NEAR = 0.5                              # distance over thickness that parts the two series of substrate_resistance
 _POWERS, _WAVES = 14, 25                 # their terms, for round-off: (1/16)^14 and exp(-51 pi / 4)
 
@@ -70,9 +75,86 @@ def chip_place(checked, name, why):
 
 
 # ---- the given resistances ----
+def read_network(path) -> tuple:
+    """(pins, R (n, n) [K/W]) of a thermal network file, kept until the file changes."""
+    status = path.stat()
+    return _read_network(str(path), status.st_mtime_ns, status.st_size)
+
+
+@lru_cache(maxsize=32)
+def _read_network(path, modified, size) -> tuple:
+    with open(path, encoding='utf-8') as file:
+        return terminal_resistances(file.read(), path)
+
+
+def check_network(checked) -> dict:
+    """Fill the thermal_resistance of the components from circuit.thermal_network; returns {(first, second): K/W}, 1 W
+    in the second warms the first."""
+    network, found = checked.circuit.thermal_network, {}
+    if network is None:
+        return found
+    types = {item.name: COMPONENT_TYPES.get(item.type) for item in checked.circuit.instances}
+    try:
+        pins, resistance = read_network(table_path(network.file, checked.circuit.source_folder))
+    except (ValueError, OSError) as error:
+        checked.add('error', ('analysis',), f'thermal network: {error}')
+        return found
+    places, listed, heated = {pin.lower(): index for index, pin in enumerate(pins)}, set(), {}
+
+    def problem(name, text):
+        checked.add('error', ('instances', name) if name in types else ('analysis',), f'thermal network, {name!r}: '
+                    f'{text}')
+
+    parts = []
+    for item in network.parts:
+        name, wrong = item.component, [pin for pin in (item.temperature, item.heat)
+                                       if pin is not None and pin.lower() not in places]
+        if name not in types:
+            problem(name, 'there is no such component')
+        elif types[name] is None:                                             # reported at the component
+            continue
+        elif types[name].temperature is None:
+            problem(name, 'is a component whose temperature does not matter')
+        elif name in listed:
+            problem(name, 'is given twice')
+        elif wrong:
+            problem(name, f'the file has no pin {wrong[0]!r}; there are {", ".join(pins)}')
+        elif item.heat is not None and all(param.name != 'heat_power' for param in types[name].params):
+            problem(name, 'has no heat of its own: leave its heat pin out')
+        elif item.heat is not None and item.heat.lower() in heated:
+            problem(name, f'its heat pin {item.heat!r} belongs to {heated[item.heat.lower()]!r} already')
+        else:
+            if item.heat is not None:
+                heated[item.heat.lower()] = name
+            parts.append(item)
+        listed.add(name)
+    least = -_NEGATIVE_NOISE * float(np.max(np.abs(resistance)))
+    for item in parts:
+        for other in parts:
+            if other.heat is None:
+                continue
+            value = float(resistance[places[item.temperature.lower()], places[other.heat.lower()]])
+            if value < least:
+                problem(item.component, f'heat in {other.heat!r} cools {item.temperature!r} ({value:.3g} K/W): this is '
+                                        'no thermal network')
+            elif item is not other:
+                found[item.component, other.component] = max(value, 0.0)
+            elif item.component in checked.values:
+                values = checked.values[item.component]
+                if values['thermal_resistance'] is not None:
+                    problem(item.component, 'its thermal_resistance is given as a value too: leave one of them out')
+                elif value <= 0.0:
+                    problem(item.component, f'heat in {item.heat!r} does not warm {item.temperature!r}')
+                else:
+                    values['thermal_resistance'] = value
+    return found
+
+
 def check_resistances(checked):
-    """Fill checked.resistances {(first, second): K/W}, one entry per pair, from circuit.thermal_resistances."""
-    types, found = {item.name: item.type for item in checked.circuit.instances}, {}
+    """Fill checked.resistances {(first, second): K/W}, one entry per pair, from circuit.thermal_network and
+    circuit.thermal_resistances."""
+    types, found = {item.name: item.type for item in checked.circuit.instances}, check_network(checked)
+    from_file = {frozenset(pair) for pair in found}
     for item in checked.circuit.thermal_resistances or ():
         pair = item.first, item.second
         value, problem = None, None
@@ -85,6 +167,8 @@ def check_resistances(checked):
             problem = f'{cold[0]!r} is a component whose temperature does not matter'
         elif pair[0] == pair[1]:
             problem = 'the rise by its own heat is its value thermal_resistance'
+        elif frozenset(pair) in from_file:
+            problem = 'the thermal network gives it already'
         elif pair in found:
             problem = 'is given twice'
         else:

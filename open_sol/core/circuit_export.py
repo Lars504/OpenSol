@@ -45,6 +45,31 @@ def spice_name(name, what='name') -> str:
     return token
 
 
+def terminal_resistances(text, label='network') -> tuple:
+    """(pins, R (n, n) [ohm]) of the first `.subckt` of a netlist text whose last pin is REFERENCE_PIN: the DC voltages
+    of the pins against ref for 1 A into each pin, the others open (capacitors open, inductors shorted). ValueError
+    without such a subcircuit, or with diodes, switches or transistors in it."""
+    from .circuit_mna import CircuitSystem
+    from .circuit_netlist import parse_netlist
+    cards = (line.split() for line in text.splitlines())
+    header = next((tokens[1:] for tokens in cards if tokens and tokens[0].lower() == '.subckt'), None)
+    if header is None or len(header) < 3 or header[-1].lower() != REFERENCE_PIN:
+        raise ValueError(f'{label}: needs a line .subckt <name> <pins> {REFERENCE_PIN}, as the exported networks '
+                         'have it')
+    name, pins = header[0], tuple(header[1:-1])
+    drives = ''.join(f'Idrive{k} 0 pin{k} 0\n' for k in range(len(pins)))
+    nodes = ' '.join(f'pin{k}' for k in range(len(pins)))
+    system = CircuitSystem(parse_netlist(f'{text}\n{drives}Xnetwork {nodes} 0 {name}\n', label), label)
+    operator, sources = system.harmonic_operator(0.0)
+    columns = {element.name.lower(): k for k, element in enumerate(system.sources)}
+    chosen = [columns[f'idrive{k}'] for k in range(len(pins))]
+    try:
+        voltages = np.linalg.solve(operator.real, -sources[:, chosen])
+    except np.linalg.LinAlgError:
+        raise ValueError(f'{label}: a pin has no path to {REFERENCE_PIN} at zero frequency') from None
+    return pins, voltages[[system.index(f'pin{k}') for k in range(len(pins))]]
+
+
 def port_tokens(label, port_names, reference) -> list:
     """spice_name of every port; ValueError (starting with label) without ports, for two names that give one token
     (case-insensitive) and, with a reference pin, for the ground names and `ref`."""

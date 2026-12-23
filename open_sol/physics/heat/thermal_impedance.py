@@ -125,7 +125,7 @@ class _ShiftedSolver:
 
 
 def reduce_model(stiffness, capacity, loads, static, solve, shortest_time, tolerance) -> tuple:
-    """(time constants, gains (n, m) with gains gains^T = loads^T static, shortest time, error, solves) of host symmetric
+    """(time constants, gains (n, m) with gains gains^T = loads^T static, shortest time, error, solves) of host
     matrices, loads (size, n), static = K^-1 loads and solve(s, loads) = (K + s C)^-1 loads (module header);
     shortest_time 0: AUTO_DECADES x the slowest time constant."""
     projection = _Projection(stiffness, capacity, loads)
