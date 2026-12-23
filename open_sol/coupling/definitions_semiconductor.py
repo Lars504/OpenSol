@@ -3,7 +3,8 @@ photogeneration) and semiconductor_em_plasma_dispersion (free carriers -> EM ind
 heat the self-heating pair semiconductor_heat_dissipation (Joule + recombination heat, a 'sum' contributor) and
 heat_semiconductor_temperature (local lattice temperature); discovered and registered by definitions.register."""
 from ..model.definition_helpers import evaluates_to, merged_materials
-from ..model.schema import CouplingType, Issue, Param
+from ..model.schema import (TIME_DEPENDENT_STUDY, CouplingType, Issue, Param, effective_coupling_every,
+                            valid_every)
 from ..physics.semiconductor.couplings import (PLASMA_ELECTRON_COEFFICIENT, PLASMA_HOLE_COEFFICIENT,
                                                PLASMA_HOLE_EXPONENT, make_generation_transform, make_plasma_transform)
 from ..physics.semiconductor.solver import DEFAULT_MAXIMUM_TEMPERATURE, LATTICE_TEMPERATURE_SLOT
@@ -40,9 +41,9 @@ def _create_plasma(ctx, coupling_spec, values, every):
 
 def _create_dissipation(ctx, coupling_spec, values, every):
     """'sum' contributor into volumetric_power: DriftDiffusionPhysics.heat_density of the last solve ('V' is any field
-    of it: the term transfers after each solve)."""
+    of it: the term transfers after each solve); a transient source gives the mean heat since the last transfer."""
     escape, peltier = float(values['radiative_escape']), bool(values['peltier_heat'])
-    ctx.sim.physics[coupling_spec.source].enable_heat_source(peltier)
+    ctx.sim.physics[coupling_spec.source].enable_heat_source(peltier, escape)
     return CouplingTerm(coupling_spec.source, 'V', coupling_spec.target, 'volumetric_power',
                         lambda potential, source, target: source.heat_density(escape, peltier), every=every,
                         name=coupling_spec.name, contribution='sum')
@@ -64,17 +65,17 @@ def _partner_missing(vctx, coupling_spec, partner_type) -> bool:
 
 
 def _validate_dissipation(vctx, coupling_spec, values):
-    """Errors: carriers integrated in time (their stored energy is not in the heat), Peltier heat without N_c, N_v;
-    warning: light turned into carriers whose absorbed power no em_heat_joule brings into the same heat physics; info:
-    the way back (heat_semiconductor_temperature) is missing."""
+    """Errors: carriers integrated in time whose heat a second coupling takes or a transfer more frequent than the heat
+    steps replaces, Peltier heat without N_c, N_v; warning: light turned into carriers whose absorbed
+    power no em_heat_joule brings into the same heat physics; info: the way back (heat_semiconductor_temperature) is
+    missing."""
     path = ('coupling', coupling_spec.name)
     source_spec, _ = physics_and_type(vctx, coupling_spec.source)
     if source_spec is None:
         return []
     issues = []
-    if source_steps_in_time(vctx, source_spec):
-        issues.append(Issue('error', path, f"'{source_spec.name}' has time_stepping 'transient': the heat is the "
-                                           "steady energy balance of the carriers; use 'quasi_static'"))
+    if vctx.study_type == TIME_DEPENDENT_STUDY and source_steps_in_time(vctx, source_spec):
+        issues.extend(_transient_heat_issues(vctx, coupling_spec, source_spec))
     if values['peltier_heat']:
         for material, properties, _ in merged_materials(vctx):
             if properties is None or not evaluates_to(properties.get('n_intrinsic'), vctx.parameters,
@@ -98,6 +99,25 @@ def _validate_dissipation(vctx, coupling_spec, values):
         issues.append(Issue('info', path, f"one way: '{coupling_spec.source}' does not see the temperature of "
                                           f"'{coupling_spec.target}'; add a {TEMPERATURE_TYPE_NAME} coupling back for "
                                           'self-heating'))
+    return issues
+
+
+def _transient_heat_issues(vctx, coupling_spec, source_spec) -> list:
+    """Errors of the heat of a transient (time_stepping), which each transfer takes as the mean since the last one: a
+    second reader, or transfers more frequent than the heat steps (only the last one before a step would count)."""
+    path = ('coupling', coupling_spec.name)
+    issues = []
+    if any(other.enabled and other.name != coupling_spec.name and other.type == DISSIPATION_TYPE_NAME
+           and other.source == coupling_spec.source for other in vctx.spec.couplings):
+        issues.append(Issue('error', path, f"'{source_spec.name}' has time_stepping 'transient' and sends its heat "
+                                           'through several couplings: each transfer takes the energy since the last '
+                                           'one, so only one can read it'))
+    target_spec, _ = physics_and_type(vctx, coupling_spec.target)
+    every = None if target_spec is None else effective_coupling_every(coupling_spec, source_spec, target_spec)
+    if every is not None and valid_every(target_spec.every) and every < target_spec.every:
+        issues.append(Issue('error', path, f"every = {every} is below the every = {target_spec.every} of "
+                                           f"'{target_spec.name}': the heat of the transfers between two of its steps "
+                                           f'would be lost; leave every empty or set it to {target_spec.every}'))
     return issues
 
 
@@ -240,7 +260,12 @@ SEMICONDUCTOR_HEAT_DISSIPATION = CouplingType(
                 'dissipated_power, terminal_power; a run warning when they differ), minus the light a light_emission '
                 'feature sends out (photon energy per photon). Light absorbed as generation: '
                 'this holds the electrical part only, em_heat_joule adds the absorbed optical power. Gate and '
-                'displacement currents carry none (time_stepping quasi_static only). ' + HEAT_SOURCE_SUM_TEXT
+                "displacement currents carry none. time_stepping 'transient': the mean H of the steps since the last "
+                'transfer (their energy reaches heat whole); sum(H) = sum(I V) - the power the carriers and the field '
+                'store, with peltier_heat also the reversible -k T (3/2 - eta) dn/dt of carriers that accumulate '
+                '(without their heat capacity 3/2 k n dT/dt, ~1e-4 of the lattice at 1e25 1/m^3). An every > 1 of a '
+                'transient heat physics (its step of many carrier steps) gives it the power of the same window; every '
+                '1 the power of the step before. ' + HEAT_SOURCE_SUM_TEXT
                 + ' Self-heating = this + heat_semiconductor_temperature in a stationary study (lower relaxation when '
                 'the loop oscillates); drift_diffusion needs temperature_laws and every semiconductor material '
                 'band_gap, varshni_a, varshni_b, mobility_n_exponent, mobility_p_exponent, dos_conduction, '
@@ -262,9 +287,10 @@ HEAT_SEMICONDUCTOR_TEMPERATURE = CouplingType(
                 'temperature then only sets the scaling and the start). Needs temperature_laws (validation error). '
                 'Local V_T, n_i, gap, N_c, N_v and mobilities, and the thermal-diffusion currents (Seebeck effect): '
                 'J_n = mu_n n (grad E_Fn + k (5/2 - eta_n) grad T), J_p = mu_p p (grad E_Fp - k (5/2 - eta_p) grad T). '
-                'Not with thermionic_emission, schottky_contact, nonlocal_band_to_band_tunneling or time_stepping '
-                'transient. Time-dependent heat: the carriers are re-solved steady at each step '
-                '(quasi_static). frequency_response: isothermal small signal at the background temperature.',
+                'Not with nonlocal_band_to_band_tunneling or a quantum correction. Time-dependent heat: quasi_static '
+                "re-solves the steady carriers at each new T; 'transient' moves T linearly from the last value that "
+                'arrived to the new one over the next coupling interval (one interval of lag, first order in it; the '
+                'carrier history is kept). frequency_response: isothermal small signal at the background temperature.',
     create=_create_temperature, validate=_validate_temperature, writes=_writes_temperature, mesh_transfer='field')
 
 

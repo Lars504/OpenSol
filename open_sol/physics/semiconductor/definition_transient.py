@@ -44,9 +44,10 @@ TRANSIENT_SETTINGS = (
                'stored carriers S = n - N_D+ (p - N_A-; ionisation instantaneous, as the small-signal M), Poisson '
                'quasi-static (algebraic), integrated from the steady state at the study start by time_scheme with '
                'adaptive internal steps (time_tolerance) of at most time_step, landing on time_step multiples and on '
-               'the waveform corners (switch, rise and pulse ends, where the history restarts). Contact currents then '
-               'include the displacement current (transient_current); stationary and frequency_response studies '
-               'ignore the setting.',
+               'the waveform corners (switch, rise and pulse ends, where the history restarts). A coupled lattice '
+               'temperature moves linearly over a coupling interval without a restart (one interval of lag). Contact '
+               'currents then include the displacement current (transient_current); stationary and frequency_response '
+               'studies ignore the setting.',
           tip='Quasi-static re-solves the steady state at each time; transient follows the carriers in time (charge '
               'storage, recovery, dielectric relaxation).'),
     Param('time_step', 'float', 1e-9, label='Largest time step', unit='s', min=0.0, min_exclusive=True,

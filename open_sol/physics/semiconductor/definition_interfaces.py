@@ -34,6 +34,8 @@ THERMIONIC_FEATURE = FeatureType(
                 'level, with the exact Jacobian (Fermi-Dirac degeneracy included). The face resistance V_T / (q v n_2) '
                 'replaces the drift-diffusion of the two half cells next to the face, so those cells should be thin '
                 'against the bulk resistance (D / h >> v). Faces touching an ohmic contact keep Scharfetter-Gummel. '
+                'A coupled lattice temperature (heat): the flux of each direction at the temperature of the side it '
+                'leaves; the 300 K band edges decide which faces are interfaces. '
                 "Needs band_model 'band_edges' (validation error otherwise); tensor meshes (2D and 3D) only: on "
                 'triangles a node sits on the interface (no face across it). No tunnelling through the barrier.',
     apply=_apply_thermionic, grids=(TENSOR_MESH,))

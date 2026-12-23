@@ -173,7 +173,10 @@ def schottky_feature(contact_result, ac_voltage_param):
                     "changes < 1e-7); no frequency_response with them. Needs band_model 'band_edges'; tensor meshes; "
                     'a later contact or gate takes shared cells. No Fermi-Dirac supply below the metal Fermi level '
                     '(field emission), no spike at heterointerfaces. Result as ohmic_contact (table, current_<name> '
-                    "scalar). time_stepping 'transient': the voltage follows its waveform (as ohmic_contact); not "
+                    "scalar). A coupled lattice temperature (heat): Phi_B is a constant energy, the metal has the "
+                    'temperature of the held cell, and each flux direction A* T^2 exp(-(E_top - E_F) / kT) the one of '
+                    'the side it leaves (barrier factors: the held cell). '
+                    "time_stepping 'transient': the voltage follows its waveform (as ohmic_contact); not "
                     "with image_force_lowering or tunneling_mass (lagged, validation error). drive 'circuit': the "
                     'voltage comes from the external_circuit (as ohmic_contact).',
         apply=apply, result=contact_result, validate=validate_terminal_drive, memory_estimate=_schottky_memory,

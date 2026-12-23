@@ -167,7 +167,8 @@ class NonlocalBandToBand:
 
 class SchottkyBarriers:
     """Lagged factors exp(dPhi / V_T) (1 + delta) of the Schottky contact faces (per carrier, multiplying the
-    thermionic coefficient of both flux directions: detailed balance holds): image-force lowering dPhi = sqrt(q E /
+    thermionic coefficient of both flux directions: detailed balance holds; V_T = k T / q of the held cell, also with a
+    local temperature): image-force lowering dPhi = sqrt(q E /
     (4 pi eps)) of the barrier-supporting face field E (electrons: psi rising into the semiconductor; holes falling), eps
     = poisson_conductance face_distance / face_length; thermionic-field emission delta (tunnelling.transmission_factor)
     through the band edge from the held cell centre along the face axis into the free semiconductor (at most
@@ -192,7 +193,9 @@ class SchottkyBarriers:
     def factors(self, core, state):
         """((2, m) factors (electrons, holes) per Schottky face, warning texts) of scaled `state`."""
         u = state[:, 0]
-        vt = core.vt
+        vt = core.vt   # scaling voltage of u; `thermal` = k T / q of each face's metal side
+        tau = core.statistics.tau
+        thermal = np.full(self.held.size, vt) if tau is None else vt * tau[self.held]
         faces = self.faces
         factor = np.ones((2, faces.size))
         rise = u[self.free] - u[self.held]
@@ -201,14 +204,14 @@ class SchottkyBarriers:
         for carrier, sign in ((0, 1.0), (1, -1.0)):
             field = vt * np.maximum(sign * rise, 0.0) / distance
             lowering = np.sqrt(ELEMENTARY_CHARGE * field / (4.0 * math.pi * permittivity))
-            factor[carrier] = np.where(self.image, np.exp(lowering / vt), 1.0)
+            factor[carrier] = np.where(self.image, np.exp(lowering / thermal), 1.0)
         warnings = []
         if not self.groups:
             return factor, warnings
         psi = u * vt
-        theta_n, theta_p = core.statistics.band_n, core.statistics.band_p
+        edge_n, edge_p = core.statistics.edge_shifts()
         free_cells = core.semiconductor & ~core.contact_cells
-        gap = -vt * (theta_n + theta_p)
+        gap = -vt * (edge_n + edge_p)
         for selected, axis, direction, steps, prefactor in self.groups:
             held = self.held[selected]
             cells, inside = axis_lines(core.shape, held, axis, direction, steps)
@@ -217,16 +220,17 @@ class SchottkyBarriers:
             valid = np.repeat(np.logical_and.accumulate(usable, axis=1)[:, 1:], 2, axis=1)
             width = cell_widths(core, axis)
             permittivity = core.site_permittivity[axis]
-            # electrons: E_c = -psi - V_T theta_n, barrier Phi_B; holes: -E_v = psi - V_T theta_p, barrier E_g - Phi_B
-            for carrier, sign, offset, height in ((0, -1.0, -vt * theta_n, self.barrier[selected]),
-                                                  (1, 1.0, -vt * theta_p, gap[held] - self.barrier[selected])):
+            # electrons: E_c = -psi - V_T edge_n, barrier Phi_B; holes: -E_v = psi - V_T edge_p, barrier E_g - Phi_B
+            for carrier, sign, offset, height in ((0, -1.0, -vt * edge_n, self.barrier[selected]),
+                                                  (1, 1.0, -vt * edge_p, gap[held] - self.barrier[selected])):
                 start, end, length = segment_profile(cells, psi, offset, sign, width, permittivity)
                 top = start[:, 0]
                 lowest = np.min(np.where(valid, end, np.inf), axis=1)
                 lowest = np.minimum(top, np.where(np.isfinite(lowest), lowest, top))
                 fermi = top - height
                 bottom = np.maximum(lowest, fermi)
-                delta, share = transmission_factor(start, end, length, valid, top, bottom, vt, prefactor)
+                delta, share = transmission_factor(start, end, length, valid, top, bottom, thermal[selected],
+                                                   prefactor)
                 factor[carrier, selected] *= 1.0 + delta
                 if np.any((fermi > lowest) & (share > TRUNCATION_SHARE)):
                     warnings.append(f"{core.label()}: schottky_contact thermionic-field emission of the "

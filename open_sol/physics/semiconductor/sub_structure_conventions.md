@@ -83,6 +83,11 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   (`_schottky_offset`): the override, `_carrier_fluxes` and the Jacobian then treat them like any thermionic face; the
   lagged image-force / thermionic-field factors only rescale those coefficients (`_apply_schottky_factor`), and
   `contact_current_gross` adds the two thermionic flux directions of those faces.
+- Thermionic faces at a local temperature: each flux direction takes A* T^2, N(T) and kT of the site it leaves (the
+  coefficients get a (2, faces) shape), so detailed balance holds only at equal T; the barrier Phi_B is a constant
+  energy, the barrier factors take kT of the held cell in both directions. Which faces are heterointerfaces is decided
+  by the 300 K edges (`_material_edges`): at a local T the edges of any two cells differ. The energy a carrier drops at
+  the barrier is already in `heat_power` (the quasi-Fermi step of that face); adding a barrier heat counts it twice.
 - The tunnelling kernels (tunneling.py) write h as 2 pi HBAR: `constants.HBAR` is the rounded CODATA value, 6e-10 off
   PLANCK / 2 pi, so a rate mixing both misses its closed form (kane_limit, in HBAR) by that.
 - Non-local band-to-band tunnelling enters `_coupled_system` as lagged per-site sources (`_lagged_sources`, (n, 2)
@@ -109,6 +114,11 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   coefficients: a model sets them in `properties`.
 - Heat (`heat_power`): formed from the same face fluxes and site sources as the continuity rows, so its sum is sum(I V)
   exactly. Any new flux or carrier source must join it, or `heat_density`'s balance warning fires.
+- Heat in a transient: per accepted step sum(heat) = sum(V I_conduction) - `storage_power` (-q sum(phi_n dS_n - phi_p
+  dS_p), exact by summation by parts; the displacement power is the field's, reversible). `solver._after_transient_step`
+  integrates the heat (trapezoid; rectangle after a restart, where the power jumps) and `heat_density` hands out the
+  mean since its last call and empties it: one reader per transfer window (`enable_heat_source` counts them, validation
+  refuses a second coupling and an `every` below the heat's). With Peltier heat `storage_heat` belongs to it.
 - Small-signal AC (`small_signal.py`, frequency_response study): J is `_coupled_system` of the converged state in
   `newton_layout` (a new Newton term reaches AC for free; extend `_check_jacobian`, the AC is only as right as J), M is
   the carrier storage area * charge_fraction * (1 - dN_D+ / dn) on free carrier rows (Poisson quasi-static). Terminal
@@ -130,7 +140,9 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   rows of the contact sites, displacement = the SAME discrete time derivative (the stage's c and history weights)
   applied to the area x Poisson reaction of each terminal's held sites. Any other derivative (a finite difference of
   `gate_charge`) breaks Kirchhoff by the time error; the sum over terminals is zero to the Newton tolerance because
-  it equals D of the free charge from both sides. Contact cells hold equilibrium, so they store nothing. The residual
+  it equals D of the free charge from both sides. Contact cells hold equilibrium, so they store nothing while T is
+  constant; with a local temperature their densities follow T and D(S) of them joins the conduction current
+  (`_held_storage`; `_record` and `_close_circuit` alike). The residual
   (`TransientRecord.kirchhoff`, current_sum) divides by the largest current part of the run, never per step: near a
   zero crossing, or where a terminal's conduction and displacement cancel (dielectric relaxation), a step's currents
   are at the contact currents' round-off floor.
@@ -184,6 +196,11 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - An input change outside the waveforms during a transient (materials, the coupled generation slot) re-reads
   `set_inputs` and restarts the history from the current state (`_advance_transient`); `reset_records` starts the
   transient again from a stationary solve at the next step time.
+- The coupled lattice temperature does not restart it: a new T is reached linearly over the last coupling interval
+  (`TemperatureRamp`, inputs re-set per stage by the `before_stage` hook), so carriers never see a jump. This is sound
+  because S is the conserved quantity: D(S) across two temperatures contains dS/dT. It needs a fixed density scale
+  (`core.held_scale`): the history is stored in it. Anything else that moves in time may use the hook only if it is
+  continuous and leaves the scale and the pinned set alone.
 - The transient stages call `_newton` directly, never `solve`, so the lagged terms (`_lagged_terms`: surface_mobility,
   Schottky image-force / thermionic-field factors, non-local band-to-band sources) are not re-solved per stage:
   `TransientIntegrator.restart` raises and `definition._transient_lagged_issues` refuses them with time_stepping
@@ -243,6 +260,8 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   control) where they compare with closed forms; a perturbed start state is not a solved one (free Poisson rows
   unsatisfied), so its record and the first two steps (BDF1, BDF2: their derivatives reach it) are excluded from the
   Kirchhoff check.
+- Moving temperature (`selftests_self_heating_transient.py`): host systems plus one coupled tensor bar; not covered:
+  triangles, a driving circuit, TR-BDF2, radiative escape and Peltier heat with a temperature that moves, mirror planes.
 - Not covered: gates on triangles, and the EM couplings on triangles (sized per element by `materials.shape`) in a model
   run. Tetrahedra: gates only on the host system (selftests_tetrahedra MOS), no model run with gates, field generation
   or surface mobility, and no gmsh / swept-prism mesh (the self-tests use Kuhn splits).

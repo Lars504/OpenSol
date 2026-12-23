@@ -33,6 +33,11 @@ Arora, Masetti) and field-dependent (Caughey-Thomas high-field) mobilities, the 
 #   S = c (n_lo tau_lo B(-d_n) - n_hi tau_hi B(d_n)),   d_n = D(u + tau theta_n) / tau_f + D ln N_c300 + D g_n,
 #   S = c (p_lo tau_lo B(d_p) - p_hi tau_hi B(-d_p)),   d_p = D(u - tau theta_p) / tau_f - D ln N_v300 - D g_p
 # (D: hi - lo), so offset_n / _p hold ln N_c300 / ln N_v300 and shift_n / _p = tau theta.
+# Thermionic faces (DriftDiffusionCore._thermionic_sides) take the temperature of the side the carriers leave, electrons
+#   S = v(T_lo) n_lo e^min(a_lo, 0) - v(T_hi) n_hi e^min(-a_hi, 0),
+#   a_side = D(u + tau theta_n) / tau_side + D ln N_c300 + D g_n,   v(T) = A* T^2 / (q N_c(T)) (N_c of the barrier
+# side's material), i.e. A* T_side^2 exp(-(E_top - E_Fn,side) / kT_side) each way; holes with -(E_v). A Schottky metal
+# is a site at the equilibrium u = -Phi_B / V_T - tau theta_n of its own T (Phi_B a constant energy).
 import math
 from dataclasses import dataclass
 
@@ -211,6 +216,11 @@ class CarrierStatistics:
             self.offset_n = np.where(self.semiconductor, self.log_dos_n - growth, 0.0)
             self.offset_p = np.where(self.semiconductor, self.log_dos_p - growth, 0.0)
             self.shift_n, self.shift_p = self.tau * self.band_n, self.tau * self.band_p
+
+    def edge_shifts(self) -> tuple:
+        """(E_c, E_v) offsets per site in units of V_T, E_c = -q psi - q V_T s_n, E_v = -q psi + q V_T s_p: theta, or
+        tau theta with a local temperature."""
+        return (self.band_n, self.band_p) if self.tau is None else (self.shift_n, self.shift_p)
 
     @property
     def trivial(self) -> bool:

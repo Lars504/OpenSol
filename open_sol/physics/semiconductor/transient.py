@@ -12,6 +12,12 @@ reactions, as the small-signal analysis, so Kirchhoff holds at every step)."""
 # D to the Poisson reaction of its held sites (the D flux out of them minus their charge), and the conduction current is
 # the carrier-row reaction of its sites: their sum over all terminals is D of minus the free charge plus D of the free
 # charge, 0 up to the Newton tolerance and round-off.
+# Lattice temperature that moves (before_stage sets the core's inputs of each stage time): the history needs no restart.
+# S is what the continuity equation conserves, so D(S) of densities taken at different temperatures is still the rate of
+# the carriers that arrived (dS/dT is in it: S has no other memory of T), and the coefficients of F are those of the
+# stage. The held cells of a contact then change their charge too (n_i(T), the metal equilibrium of a Schottky contact):
+# D(S) of them is conduction current from the metal and joins the terminal's electron and hole currents, which closes
+# Kirchhoff's sum again.
 # Local error (carriers of the free rows only: the potential is algebraic and may jump with a voltage step): BDF1
 # dt^2 [x_n+1, x_n, x_n-1] (divided difference), BDF2 (1 + omega)^2 / (omega (1 + 2 omega)) dt^3 [x_n+1, ..., x_n-2],
 # TR-BDF2 2 k dt (S'_n / gamma - S'_g / (gamma (1 - gamma)) + S'_n+1 / (1 - gamma)) / dS/dx (Bank et al. 1985), k =
@@ -198,6 +204,9 @@ class TransientIntegrator:
         self.last_error = 0.0
         self._circuit_failure = ''   # message of the last circuit stage that did not converge
         self.on_step = None        # callback(t) after each accepted step (probes)
+        # callback(t) before each stage is solved at time t: sets the core's inputs there (a lattice temperature that
+        # moves; continuous in time, the same density scale: core.held_scale). None: constant inputs
+        self.before_stage = None
 
     # --- set-up ---------------------------------------------------------------------------------
 
@@ -406,6 +415,8 @@ class TransientIntegrator:
         the guess (a _Point; None: extrapolated) and from the last state. With a circuit the stage is closed by the
         circuit's of `coefficients`."""
         core = self.core
+        if self.before_stage is not None:
+            self.before_stage(t)
         voltages, generation = self.inputs(t)
         if self.drive is not None:
             voltages = np.array(voltages, dtype=np.float64)
@@ -432,7 +443,8 @@ class TransientIntegrator:
             if not converged:
                 converged, state = core._newton(latest.state, targets, scaled_generation)
             if converged and self.drive is not None:
-                closed = self._close_circuit(coefficients, state, voltages, scaled_generation, c, reaction_history)
+                closed = self._close_circuit(coefficients, state, voltages, scaled_generation, c, history,
+                                             reaction_history)
                 converged = closed is not None
                 if converged:
                     state, voltages = closed
@@ -447,16 +459,32 @@ class TransientIntegrator:
         point.reaction_rate = c * point.reactions + reaction_history
         return point, voltages, generation, None
 
-    def _close_circuit(self, coefficients, state, voltages, generation, c, reaction_history):
+    def _held_storage(self, rate):
+        """(electron, hole) storage rates D(S) of the held cells per contact (scaled) with a local lattice temperature
+        (their densities follow it), None otherwise (constant: exactly 0)."""
+        core = self.core
+        if core.site_temperature is None or rate is None:
+            return None
+        held, contacts = self._held, len(core.contact_names)
+        return tuple(np.bincount(self._terminal[held], rate[held, k], self._terminal_count())[:contacts]
+                     for k in (0, 1))
+
+    def _close_circuit(self, coefficients, state, voltages, generation, c, history, reaction_history):
         """(state, voltages) of the stage whose device and circuit agree (CircuitDrive.solve_stage), None when they do
         not converge; core.time_term is the stage's."""
         core, contacts = self.core, len(self.core.contact_names)
         charge = ELEMENTARY_CHARGE * core.scale
+        held = None
+        if core.site_temperature is not None:   # held densities depend on T only, not on the voltages
+            stored, _ = core.carrier_storage(state[:, 1], state[:, 2], core._carrier_terms(state[:, 1], state[:, 2]))
+            held = self._held_storage(c * stored + history)
 
         def currents_of(solved):
             poisson, electron, hole = self._reactions(solved, generation)
             currents = charge * (c * poisson + reaction_history)
             currents[:contacts] += charge * (hole - electron)
+            if held is not None:
+                currents[:contacts] += charge * (held[1] - held[0])
             return currents
 
         def newton(start, applied):
@@ -556,10 +584,14 @@ class TransientIntegrator:
 
     def _record(self, point, reaction_rate) -> None:
         """Terminal currents of an accepted point: conduction = the carrier-row reactions of the contact sites (-q C_s
-        R_n, +q C_s R_p), displacement = q C_s D(Poisson reaction)."""
+        R_n, +q C_s R_p; with a local temperature + the storage D(S) of their held cells), displacement = q C_s
+        D(Poisson reaction)."""
         core = self.core
         charge = ELEMENTARY_CHARGE * core.scale
         electron, hole = point.carrier_reactions
+        held = self._held_storage(point.rate)
+        if held is not None:
+            electron, hole = electron + held[0], hole + held[1]
         contacts = len(core.contact_names)
         displacement = charge * np.asarray(reaction_rate, dtype=np.float64)
         contact_values = np.stack([-charge * electron, charge * hole, displacement[:contacts]], axis=1)

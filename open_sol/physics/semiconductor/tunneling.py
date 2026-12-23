@@ -114,14 +114,14 @@ def transmission_factor(start, end, length, valid, top, bottom, thermal, prefact
     t_top T e^-t dt (t = (E - bottom) / kT, t_top = (top - bottom) / kT), i.e. the tunnelling current below the top
     relative to the thermionic one over it (Boltzmann supply above `bottom`). Substitution t = t_top - s^2 (smooth at
     the top), GAUSS_NODES Gauss-Legendre nodes in s. bottom share: the integrand at the lowest node over its largest
-    (truncation diagnostic). top, bottom [eV] per barrier; thermal = k T / q [V]; prefactor: kappa_prefactor
-    of the tunnelling mass, scalar or per barrier."""
+    (truncation diagnostic). top, bottom [eV] per barrier; thermal = k T / q [V] and prefactor (kappa_prefactor
+    of the tunnelling mass): scalar or per barrier."""
     nodes, weights = gauss_legendre()
     prefactor = np.reshape(np.broadcast_to(np.asarray(prefactor, dtype=np.float64), np.shape(top)), (-1, 1))
     t_top = np.clip((top - bottom) / thermal, 0.0, _EXP_LIMIT)
     reach = np.sqrt(t_top)[:, None]
     s = 0.5 * reach * (nodes[None, :] + 1.0)                      # (n, Q), ascending: s -> reach is the bottom
-    energy = top[:, None] - thermal * s * s
+    energy = top[:, None] - np.reshape(thermal, (-1, 1)) * s * s
     transmission = barrier_transmission(start[:, None, :], end[:, None, :], length[:, None, :], valid[:, None, :],
                                         energy, prefactor)
     integrand = 2.0 * s * transmission * np.exp(s * s)

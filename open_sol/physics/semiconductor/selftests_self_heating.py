@@ -363,14 +363,10 @@ def _refusals():
 
     def law_twice(spec, physics, properties):
         properties['mobility_n'] = f'0.135 * (300 / {_HEAT}_T)**2.4'
-
-    def transient(spec, physics, properties):
-        physics.settings['time_stepping'] = 'transient'
     return {'laws_off': (_changed(laws_off), 'temperature_laws is off'),
             'no_varshni': (_changed(no_varshni), 'sets no varshni_a'),
             'no_densities': (_changed(no_densities), 'sets no dos_conduction'),
-            'law_twice': (_changed(law_twice), 'scales it again'),
-            'transient': (_changed(transient), "'quasi_static'")}
+            'law_twice': (_changed(law_twice), 'scales it again')}
 
 
 def _check_refusals(_results_by_name):
@@ -434,7 +430,7 @@ SELF_HEATING_SELFTEST_CASES = (
         name='semiconductor_self_heating_validation',
         label='Self-heating: refused models',
         description=('Validation only: the resistor model has no error; the coupled temperature with temperature_laws '
-                     'off, without a Varshni coefficient or a density of states, with a mobility that already is an '
-                     'expression of heat_T, and with time_stepping transient each give their error.'),
+                     'off, without a Varshni coefficient or a density of states, and with a mobility that already is '
+                     'an expression of heat_T each give their error.'),
         specs=no_runs, check=_check_refusals),
 )

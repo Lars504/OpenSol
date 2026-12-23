@@ -387,7 +387,7 @@ def _scalar_outputs(settings_values, physics_spec):
             continue
         seen.add(feature.name)
         names.append(f'{prefix}{feature.name}')
-    if settings_values.get('temperature_laws') and not steps_in_time(settings_values):
+    if settings_values.get('temperature_laws'):
         names.extend(THERMAL_SCALARS)
     names.extend(light_scalar_names(physics_spec))
     return tuple(names)
@@ -398,11 +398,12 @@ _SCALAR_OUTPUTS_HELP = (
     "charge_<gate> (C/m) per enabled gate: its free charge, as its table result; geometry 'axisymmetric': whole-ring "
     'A and C. Under a mirror plane of the model (a symmetry feature of any physics, an EM bc_<face> symmetric / '
     "antisymmetric) the unfolded structure's: x 2 per mirror plane the contact's or gate's held cells reach. With "
-    'temperature_laws (time_stepping quasi_static) also lattice_temperature_max (K, hottest semiconductor cell of the '
+    'temperature_laws also lattice_temperature_max (K, hottest semiconductor cell of the '
     'last solve), dissipated_power (W/m; W when axisymmetric or 3D: Joule + recombination heat, radiative included, '
     'integrated over the semiconductor; without the light a light_emission sends out) and terminal_power (the sum of I '
-    'V over the contacts): equal in steady state (energy balance; light makes up the difference), x 2 per mirror '
-    'plane. With a light_emission feature '
+    'V over the contacts; time_stepping transient: displacement currents and gates included, the difference is what '
+    'the carriers and the field store): equal in steady state (energy balance; light makes up the difference), x 2 per '
+    'mirror plane. With a light_emission feature '
     'light_power_<feature> (W, output over the device length; laser and LED), modal_gain_<feature> (1/m; laser and '
     'amplifier) and quantum_efficiency_<feature> (q x emitted photons / injected current). Example '
     'derived value {"name": "I_anode", "expression": "semiconductor_current_anode"}; a sweep of a contact voltage '
@@ -480,14 +481,14 @@ def lattice_temperature_couplings(vctx, physics_name) -> list:
 # material properties temperature_laws scales (an expression of the temperature would apply the law twice)
 _SCALED_PROPERTIES = ('n_intrinsic', 'mobility_n', 'mobility_p', 'dos_conduction', 'dos_valence', 'band_gap',
                       'electron_affinity')
-_UNIFORM_TEMPERATURE_FEATURES = (THERMIONIC_FEATURE_TYPE, SCHOTTKY_FEATURE_TYPE, NONLOCAL_TUNNELING_FEATURE.name)
+_UNIFORM_TEMPERATURE_FEATURES = (NONLOCAL_TUNNELING_FEATURE.name,)
 
 
 def _temperature_issues(vctx, physics_spec, settings_values, path):
     """temperature_laws and the coupled lattice temperature: errors for a semiconductor material without the law
     coefficients (with the coupling also N_c, N_v), for a scaled property that is itself an expression of a temperature,
-    and for a coupled temperature without the laws, in a transient or beside a feature of one uniform temperature
-    (_checked_lattice_temperature / _inject_lattice_temperature raise the same)."""
+    and for a coupled temperature without the laws or beside a feature of one uniform temperature
+    (_inject_lattice_temperature / _checked_lattice_temperature raise the same)."""
     laws = bool(settings_values['temperature_laws'])
     couplings = lattice_temperature_couplings(vctx, physics_spec.name)
     issues = []
@@ -498,16 +499,11 @@ def _temperature_issues(vctx, physics_spec, settings_values, path):
                                 f"'{physics_spec.name}' gets a local lattice temperature but its setting "
                                 'temperature_laws is off: the intrinsic density, band gap and mobilities would keep '
                                 'their 300 K values; turn temperature_laws on'))
-        if steps_in_time(settings_values):
-            issues.append(Issue('error', coupling_path,
-                                "a coupled lattice temperature needs time_stepping 'quasi_static': carriers settle in "
-                                'ps to us, the lattice in us to s, and every new temperature would restart the carrier '
-                                "time integration; 'quasi_static' re-solves the steady carriers at each heat step"))
         uniform = sorted({feature.type for feature in physics_spec.features
                           if feature.enabled and feature.type in _UNIFORM_TEMPERATURE_FEATURES})
         if uniform:
             issues.append(Issue('error', coupling_path,
-                                f"{', '.join(uniform)} of '{physics_spec.name}' take one uniform temperature and "
+                                f"{', '.join(uniform)} of '{physics_spec.name}' takes one uniform temperature and "
                                 'cannot follow a coupled lattice temperature; disable them or the coupling'))
     if not laws:
         return issues
@@ -1014,7 +1010,8 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     items = [(f'element fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
               len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * elements)]
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * system.coupled_coo)
-    per_element = _TRIANGLE_HOST_ARRAYS_PER_ELEMENT + system.element_field * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT
+    per_element = (_TRIANGLE_HOST_ARRAYS_PER_ELEMENT + system.element_field * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT
+                   + _MOVING_TEMPERATURE_HOST_ARRAYS * _temperature_moves(settings_values, context))
     inputs_item = ('nodal and element arrays (float64)',
                    FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes + per_element * elements))
     return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (nodes, 'mesh nodes'), True,
@@ -1095,6 +1092,7 @@ def _memory_estimate(settings_values, mesh, context):
     inputs_item = ('state, inputs and face arrays (float64)',
                    (_SOLVE_HOST_ARRAYS + 8 * (dimensions - 2)
                     + _THERMAL_HOST_ARRAYS * bool(settings_values['temperature_laws'])
+                    + _MOVING_TEMPERATURE_HOST_ARRAYS * _temperature_moves(settings_values, context)
                     + QUANTUM_HOST_ARRAYS * quantum) * FLOAT64_BYTES * window_cells)
     # cuDSS Poisson: the 5-point (3D: 7-point) window system; host LU: dense 3 x 3 cell blocks, ~9 entries per scalar
     # fill entry of the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell (3D: the n^(4/3) curve)
@@ -1136,10 +1134,16 @@ _COUPLED_NEWTON_NUMPY_CALLS = 285
 _FERMI_DIRAC_NUMPY_CALLS = 160
 _IONIZATION_NUMPY_CALLS = 30
 _LOCAL_TEMPERATURE_NUMPY_CALLS = 16   # with a coupled lattice temperature (tau factors, 1 / tau_f; a uniform one: 0)
+# transient with a coupled lattice temperature, per Newton iteration: the inputs of each stage time (set_inputs ~200
+# calls) and the heat of each accepted step (~100) over NEWTON_ITERATIONS_PER_STAGE_GUESS (counted roughly: a guess)
+_MOVING_TEMPERATURE_NUMPY_CALLS = 100
 _FLOAT32_SMALLEST = 1.1754944e-38   # smallest normal float32: a smaller n_intrinsic underflows the MaterialGrid
 _POISSON_NEWTON_NUMPY_CALLS = 75
 _SOLVE_HOST_ARRAYS = 44             # float64 window arrays of set_inputs / outputs per solve (the memory estimate's)
 _THERMAL_HOST_ARRAYS = 16           # more with temperature_laws: coefficients, scaled values, tau and its face means
+# more in a transient with a coupled lattice temperature: the kept material inputs (9 + up to 17 optional arrays), the
+# generation, the ramp's temperatures and the heat summed per step
+_MOVING_TEMPERATURE_HOST_ARRAYS = 32
 # run-time item labels (_time_estimate's Newton parts prefix theirs '<part>: '; the solve method names them)
 _EQUILIBRIUM_NEWTON, _NEWTON, _NEWTON_RAMP, _NEWTON_RE_SOLVE = ('equilibrium Newton', 'Newton', 'Newton ramp',
                                                                 'Newton re-solve')
@@ -1189,6 +1193,14 @@ def _counted(estimate, counter, plan_share, factorized_share=1.0):
         elif plan_share > 0.0:
             items.append(replace(item, counter_scale=plan_share))
     return replace(estimate, items=tuple(items))
+
+
+def _temperature_moves(settings_values, context) -> bool:
+    """Whether the lattice temperature changes inside the carrier time steps: time_stepping 'transient' in a
+    time_dependent study with temperature_laws and a coupling into the physics (heat or another one: an upper bound)."""
+    return (bool(settings_values['temperature_laws']) and is_transient(settings_values, context.spec.study.type)
+            and any(coupling.enabled and coupling.target == context.physics_spec.name
+                    for coupling in context.spec.couplings))
 
 
 def _model_numpy_calls(settings_values) -> int:
@@ -1320,7 +1332,9 @@ def _time_estimate(settings_values, mesh, context):
         parts += [_newton_part(context, _NEWTON_RAMP, system, components, float(cold), float(cold_chord),
                                ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
                   _newton_part(context, NEWTON_TRANSIENT, system, components, iterations, chord_steps,
-                               stage_steps * newton_limit, True, (), plans=False, extra_calls=extra_calls),
+                               stage_steps * newton_limit, True, (), plans=False,
+                               extra_calls=extra_calls + (_MOVING_TEMPERATURE_NUMPY_CALLS
+                                                          * _temperature_moves(settings_values, context))),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),)),
                   transient_dt_limit(settings_values)]
     elif per_step:   # newton_iterations then counts the cold and the per-step iterations together: no counter
@@ -1394,7 +1408,8 @@ _DESCRIPTION = (
     'mirror planes (a half device: fields unfold, contact currents and gate charges reaching the plane count twice). '
     'At least one ohmic or schottky_contact (metal barrier: thermionic emission, optional image-force lowering and '
     'thermionic-field emission); contact cells hold their equilibrium (neutral, or the metal barrier) also in a '
-    'transient: no contact charge storage, so the displacement current of a contact is that of its held face. '
+    'transient: no contact charge storage (a coupled lattice temperature that moves changes their densities: this '
+    'charge joins the conduction current), so the displacement current of a contact is that of its held face. '
     'Recombination: SRH (mid-gap trap) + radiative + Auger features; generation: generation features + the coupled '
     'slot. Each solve continues from the last solution, ramping voltages (max_bias_step) and generation, the first '
     'from equilibrium; a failed step is halved, a solve that cannot converge raises. Outputs: J = Jn + Jp (face '
@@ -1427,7 +1442,10 @@ _DESCRIPTION = (
     'it. Self-heating: the couplings semiconductor_heat_dissipation (heat source) and heat_semiconductor_temperature '
     '(local lattice temperature: V_T, n_i, gap and mobilities per cell, thermal diffusion J_n = mu_n (n grad E_c + '
     'grad(n k T) - n k T grad ln N_c300), i.e. thermopowers -+(k / q)(5/2 - eta), exact Scharfetter-Gummel form), '
-    'iterated by a stationary study. frequency_response: the isothermal small signal at the temperature heat computes '
+    'iterated by a stationary study; Schottky contacts and thermionic_emission faces take the temperature of each '
+    "side. In a time_dependent study time_stepping 'transient' keeps its history: the temperature moves linearly from "
+    'the last value heat delivered to the new one over the next coupling interval, and heat gets the mean power of '
+    'the steps. frequency_response: the isothermal small signal at the temperature heat computes '
     'as the background; it refuses the dissipation coupling (it feeds nothing back into the background). '
     "Time: time_stepping 'quasi_static' (default) re-solves the steady state in a time_dependent study when an input "
     "changed; 'transient' integrates carrier continuity d(n - N_D+)/dt, d(p - N_A-)/dt (Poisson quasi-static, "
@@ -1754,6 +1772,7 @@ def _selftest_cases():
     from .selftests_library_materials import LIBRARY_MATERIAL_SELFTEST_CASES
     from .selftests_light_emission import LIGHT_EMISSION_SELFTEST_CASES
     from .selftests_self_heating import SELF_HEATING_SELFTEST_CASES
+    from .selftests_self_heating_transient import MOVING_TEMPERATURE_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     from .selftests_surface_mobility import SURFACE_MOBILITY_SELFTEST_CASES
@@ -1764,8 +1783,8 @@ def _selftest_cases():
             + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
             + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES
             + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
-            + SELF_HEATING_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES + LIGHT_EMISSION_SELFTEST_CASES
-            + DENSITY_GRADIENT_SELFTEST_CASES)
+            + SELF_HEATING_SELFTEST_CASES + MOVING_TEMPERATURE_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES
+            + LIGHT_EMISSION_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES)
 
 
 def register(registry):

@@ -243,6 +243,10 @@ class DriftDiffusionCore:
         self.temperature_laws = False
         self.lattice_temperature = None
         self.site_temperature = None
+        # a transient whose lattice temperature moves keeps the density scale of its start (set_inputs would take a new
+        # one once n_i(T) exceeds the doping, and the scaled history would no longer fit); None: the set_inputs rule
+        self.held_scale = None
+        self._material_edges = None   # (E_c, E_v) / V_T per site at 300 K (thermionic_emission at a local temperature)
         self.absolute_bands = False
         self.face_slope = None   # 1 / tau_f per face (None: uniform temperature)
         # density-gradient quantum correction: its density_gradient.QuantumModel (None: off, set before set_inputs), the
@@ -272,6 +276,12 @@ class DriftDiffusionCore:
         temperature laws (thermal_models) at `temperature`, the local lattice temperature per site [K] (None: the
         uniform reference_temperature)."""
         self.site_temperature = temperature
+        self._material_edges = None
+        if temperature is not None and self.thermionic_features and self.models.band_model == BAND_EDGES:
+            # material steps: the T-dependent edges differ between any two cells of a graded temperature
+            affinity, gap = (site_values.get(name) for name in ('electron_affinity', 'band_gap'))
+            if affinity is not None and gap is not None:   # None: band_parameters raises below
+                self._material_edges = (-affinity / self.vt, -(affinity + gap) / self.vt)
         if self.temperature_laws:
             check_law_values(site_values, semiconductor, self.label)
             site_values = scaled_band_values(site_values, semiconductor,
@@ -300,9 +310,7 @@ class DriftDiffusionCore:
         if not np.all(np.isfinite(selected) & (selected > 0.0)):
             raise ValueError(f'{self.label()}: the lattice temperature must be finite and > 0 K in every semiconductor '
                              'cell')
-        for name, active in (('thermionic_emission', self.thermionic_features),
-                             ('schottky_contact', self.schottky_contacts),
-                             ('nonlocal_band_to_band_tunneling', self.nonlocal_tunneling_features),
+        for name, active in (('nonlocal_band_to_band_tunneling', self.nonlocal_tunneling_features),
                              ('the density-gradient correction', self.quantum_model)):
             if active:
                 raise ValueError(f'{self.label()}: {name} takes one uniform temperature, no coupled lattice '
@@ -333,7 +341,8 @@ class DriftDiffusionCore:
         self.donors = np.where(semiconductor, self.donors, 0.0)
         self.acceptors = np.where(semiconductor, self.acceptors, 0.0)
         self.doping = self.donors - self.acceptors
-        self.scale = float(max(np.max(self.donors), np.max(self.acceptors), np.max(self.n_intrinsic)))
+        self.scale = (float(max(np.max(self.donors), np.max(self.acceptors), np.max(self.n_intrinsic)))
+                      if self.held_scale is None else self.held_scale)
         self.statistics = CarrierStatistics(self.models, self.bands, self.donors, self.acceptors, semiconductor,
                                             self.scale, self.label)
         u_neutral, n_neutral, p_neutral = self.statistics.neutral()
@@ -842,7 +851,7 @@ class DriftDiffusionCore:
         flux_p = c_p * shape_p
         # thermionic emission replaces the SG term on heterointerface faces (fluxes here, derivatives below)
         thermionic = (None if self._thermionic is None
-                      else self._thermionic_override(n, p, d_n, d_p, flux_n, flux_p))
+                      else self._thermionic_override(u, n, p, d_n, d_p, flux_n, flux_p))
         recombination, dr_dn, dr_dp = self._recombination(n, p, terms=terms)
         source = area * (recombination - generation)
 
@@ -893,11 +902,11 @@ class DriftDiffusionCore:
             dp_dplo = dp_dplo + k_p * terms.lam_p[lo]
             dp_dphi = dp_dphi - k_p * terms.lam_p[hi]
         if thermionic is not None:   # d_n: + g_n,hi - g_n,lo; d_p: - (g_p,hi - g_p,lo) (lam = dg / d carrier)
-            (faces_n, n_lower, n_upper, n_slope), (faces_p, p_lower, p_upper, p_slope) = thermionic
+            (faces_n, n_lower, n_upper, n_du, n_slope), (faces_p, p_lower, p_upper, p_du, p_slope) = thermionic
             dn_dnlo, dn_dnhi, dn_duhi = (np.array(values, dtype=np.float64) for values in (dn_dnlo, dn_dnhi, dn_duhi))
             dp_dplo, dp_dphi, dp_duhi = (np.array(values, dtype=np.float64) for values in (dp_dplo, dp_dphi, dp_duhi))
-            dn_dnlo[faces_n], dn_dnhi[faces_n], dn_duhi[faces_n] = n_lower, n_upper, n_slope
-            dp_dplo[faces_p], dp_dphi[faces_p], dp_duhi[faces_p] = p_lower, p_upper, p_slope
+            dn_dnlo[faces_n], dn_dnhi[faces_n], dn_duhi[faces_n] = n_lower, n_upper, n_du
+            dp_dplo[faces_p], dp_dphi[faces_p], dp_duhi[faces_p] = p_lower, p_upper, p_du
             if terms is not None and terms.lam_n is not None:
                 dn_dnlo[faces_n] -= n_slope * terms.lam_n[lo[faces_n]]
                 dn_dnhi[faces_n] += n_slope * terms.lam_n[hi[faces_n]]
@@ -1226,11 +1235,13 @@ class DriftDiffusionCore:
     def _prepare_thermionic(self):
         """Per carrier (faces, c) of thermionic_emission and the Schottky contact faces (None without either):
         heterointerface faces between two free semiconductor sites of the features whose band edge steps (|d theta| >
-        _THERMIONIC_MIN_STEP: a heterointerface for that carrier), c = v face_length with the Richardson velocity v = A*
-        T^2 / (q N) of the barrier side (the higher band edge for the carrier: smaller theta_n / theta_p, the
-        carrier_models conventions); faces touching a contact keep Scharfetter-Gummel, except the Schottky faces
-        (_prepare_schottky) appended after them. ValueError off tensor meshes, without band_model band_edges or (for
-        thermionic_emission) without any heterointerface face."""
+        _THERMIONIC_MIN_STEP: a heterointerface for that carrier; with a local temperature the 300 K edges of the
+        materials decide, since the edges at T differ between any two cells), c = v face_length with the Richardson
+        velocity v = A* T^2 / (q N) of the barrier side (the higher band edge for the carrier: smaller theta_n /
+        theta_p, the carrier_models conventions), per flux direction with a local temperature (_richardson_face); faces
+        touching a contact keep Scharfetter-Gummel, except the Schottky faces (_prepare_schottky) appended after them.
+        ValueError off tensor meshes, without band_model band_edges or (for thermionic_emission) without any
+        heterointerface face."""
         self._thermionic = self._thermionic_base = None
         has_schottky = self.schottky_cells is not None and bool(np.any(self.schottky_cells))
         if not (self.thermionic_features or has_schottky):
@@ -1244,29 +1255,42 @@ class DriftDiffusionCore:
                              '(the band offsets and N_c / N_v of each material)')
         lo, hi = self.face_lo, self.face_hi
         free = self.semiconductor & ~self.contact_cells
-        temperature = self.vt * ELEMENTARY_CHARGE / K_B
-        parts = [(np.zeros(0, dtype=np.int64), np.zeros(0)), (np.zeros(0, dtype=np.int64), np.zeros(0))]
+        none = np.zeros(0, dtype=np.int64)
+        parts = [(none, self._richardson_face(none, none, none, self.bands[name])) for name in ('dos_n', 'dos_p')]
         if self.thermionic_features:
             richardson = np.zeros((2, self.n_cells))
             for mask, richardson_n, richardson_p in self.thermionic_features:
                 richardson[:, mask] = np.array([[richardson_n], [richardson_p]])
             candidate = free[lo] & free[hi] & (richardson[0, lo] > 0.0) & (richardson[0, hi] > 0.0)
-            for carrier, band, dos in ((0, self.statistics.band_n, self.bands['dos_n']),
-                                       (1, self.statistics.band_p, self.bands['dos_p'])):
+            bands = (self.statistics.band_n, self.statistics.band_p)
+            if self._material_edges is not None:   # theta_n / _p up to a constant: -E_c, E_v
+                bands = (-self._material_edges[0], self._material_edges[1])
+            for carrier, band, dos in ((0, bands[0], self.bands['dos_n']), (1, bands[1], self.bands['dos_p'])):
                 step = band[hi] - band[lo]
                 faces = np.flatnonzero(candidate & (np.abs(step) > _THERMIONIC_MIN_STEP))
                 barrier = np.where(step[faces] < 0.0, hi[faces], lo[faces])
-                velocity = richardson[carrier, barrier] * temperature ** 2 / (ELEMENTARY_CHARGE * dos[barrier])
-                parts[carrier] = (faces, velocity * self.face_length[faces])
+                parts[carrier] = (faces, self._richardson_face(faces, barrier, richardson[carrier, barrier], dos))
             if not any(faces.size for faces, _ in parts):
                 raise ValueError(f'{self.label()}: thermionic_emission finds no heterointerface (a band edge step '
                                  'between two free semiconductor cells of its selection, contacts excluded)')
         if has_schottky:
-            self._thermionic_base = self._prepare_schottky(parts, free, temperature)
+            self._thermionic_base = self._prepare_schottky(parts, free)
         else:
             self._thermionic_base = parts
             self._schottky = self._schottky_log = None
         self._apply_schottky_factor()
+
+    def _richardson_face(self, faces, barrier, richardson, dos):
+        """c = v face_length [m^3/s; m^2/s per unit length] of thermionic faces, v = A* T^2 / (q N(T)) with N the
+        density of states `dos` of the site `barrier` per face. With a local temperature (2, faces): the flux leaving
+        the lower / upper site at that site's own T (N(T) = N_300 (T / 300 K)^1.5 of the barrier side's material)."""
+        area = self.face_length[faces]
+        if self.site_temperature is None:
+            velocity = richardson * self.reference_temperature ** 2 / (ELEMENTARY_CHARGE * dos[barrier])
+            return velocity * area
+        temperature = self.site_temperature
+        sides = np.stack([temperature[self.face_lo[faces]], temperature[self.face_hi[faces]]])
+        return richardson * np.sqrt(sides) * temperature[barrier] ** 1.5 / (ELEMENTARY_CHARGE * dos[barrier]) * area
 
     def set_schottky(self, index, barrier_height, richardson_n, richardson_p, image_force=False, tunneling_mass=None,
                      tunneling_length=3e-8):
@@ -1289,9 +1313,10 @@ class DriftDiffusionCore:
         self._inputs_ready = False
 
     def _schottky_equilibrium(self):
-        """Hold the Schottky contact cells at the metal equilibrium of their barrier (u = -Phi_B / V_T - theta_n, n and
-        p of statistics.equilibrium there; _targets, pinning and the equilibrium start are then unchanged); sets
-        schottky_cells. ValueError without band_model band_edges; Phi_B >= E_g is refused (model_check)."""
+        """Hold the Schottky contact cells at the metal equilibrium of their barrier (u = -Phi_B / V_T - theta_n, tau
+        theta_n with a local temperature: E_c - E_F = Phi_B at every T; n and p of statistics.equilibrium there;
+        _targets, pinning and the equilibrium start are then unchanged); sets schottky_cells. ValueError without
+        band_model band_edges; Phi_B >= E_g is refused (model_check)."""
         self.schottky_cells = np.zeros(self.n_cells, dtype=bool)
         if not self.schottky_contacts:
             return
@@ -1302,7 +1327,8 @@ class DriftDiffusionCore:
         for index, values in self.schottky_contacts.items():
             barrier[self.contact_cells & (self.contact_index == index)] = values[0]
         cells = np.isfinite(barrier)
-        gap = -self.vt * (self.statistics.band_n + self.statistics.band_p)
+        edge_n, edge_p = self.statistics.edge_shifts()
+        gap = -self.vt * (edge_n + edge_p)
         if np.any(barrier[cells] >= gap[cells]):
             self.model_check.refuse(
                 f'{self.label()}: a schottky_contact barrier height must be below the band gap of its cells (the hole '
@@ -1311,15 +1337,16 @@ class DriftDiffusionCore:
                 "(far too high with statistics 'boltzmann'), there is no hole barrier and no hole tunnelling, "
                 'and the solve may not converge')
         self.schottky_cells = cells
-        u = np.where(cells, -np.where(cells, barrier, 0.0) / self.vt - self.statistics.band_n, self.u_equilibrium)
+        u = np.where(cells, -np.where(cells, barrier, 0.0) / self.vt - edge_n, self.u_equilibrium)
         electrons, holes, _, _ = self.statistics.equilibrium(u)
         self.u_equilibrium = u
         self.n_equilibrium = np.where(cells, electrons * self.scale, self.n_equilibrium)
         self.p_equilibrium = np.where(cells, holes * self.scale, self.p_equilibrium)
 
-    def _prepare_schottky(self, parts, free, temperature):
+    def _prepare_schottky(self, parts, free):
         """parts with the Schottky faces (one Schottky-held, one free semiconductor site) appended per carrier, c = A*
-        T^2 / (q N_c / N_v of the held cell) face_length (times the lagged factor, _apply_schottky_factor); sets the
+        T^2 / (q N_c / N_v of the held cell) face_length (_richardson_face; times the lagged factor,
+        _apply_schottky_factor); sets the
         factor evaluator and keeps the lagged ln factors when the faces did not change. ValueError without such a
         face."""
         held, lo, hi = self.schottky_cells, self.face_lo, self.face_hi
@@ -1336,9 +1363,9 @@ class DriftDiffusionCore:
         extended = []
         for (hetero, coefficient), richardson, dos in ((parts[0], richardson_n, self.bands['dos_n']),
                                                        (parts[1], richardson_p, self.bands['dos_p'])):
-            velocity = richardson * temperature ** 2 / (ELEMENTARY_CHARGE * dos[held_site])
             extended.append((np.concatenate([hetero, faces]),
-                             np.concatenate([coefficient, velocity * self.face_length[faces]])))
+                             np.concatenate([coefficient, self._richardson_face(faces, held_site, richardson, dos)],
+                                            axis=-1)))
         previous = self._schottky
         self._schottky = SchottkyBarriers(self, faces, held_site, free_site, barrier, image > 0.0, mass, length)
         if (previous is None or self._schottky_log is None or not np.array_equal(previous.faces, faces)
@@ -1433,22 +1460,43 @@ class DriftDiffusionCore:
         area = np.where(self.cell_area > 0.0, self.cell_area, 1.0)
         return sources[:, 0] / area, sources[:, 1] / area
 
-    def _thermionic_override(self, n, p, d_n, d_p, flux_n, flux_p):
+    def _thermionic_override(self, u, n, p, d_n, d_p, flux_n, flux_p):
         """Write the thermionic-emission face terms into flux_n / flux_p (scaled or physical carriers alike: linear in
-        them) on the thermionic faces; returns per carrier (faces, dS/dlo, dS/dhi, dS/dd) with d the SG argument (the
-        electron d_n, the hole d_p). Electrons: S = c (n_lo e^min(a, 0) - n_hi e^min(-a, 0)), a = d_n (n_hi / n_lo =
-        e^a at a flat quasi-Fermi level, as the SG term); holes the same in p with a = -d_p."""
-        lo, hi = self.face_lo, self.face_hi
+        them) on the thermionic faces; returns per carrier (faces, dS/dlo, dS/dhi, dS/du_hi, dS/dg) with g added to the
+        SG argument (the electron d_n, the hole d_p). Electrons: S = c (n_lo e^min(a, 0) - n_hi e^min(-a, 0)), a = d_n
+        (n_hi / n_lo = e^a at a flat quasi-Fermi level, as the SG term); holes the same in p with a = -d_p. Local
+        temperature: each direction with the c and the a of the side it leaves (_thermionic_sides), so it is A* T^2
+        exp(-(E_top - E_F) / kT) of that side."""
         parts = []
-        for (faces, coefficient), carriers, argument, flux, sign in (
-                (self._thermionic[0], n, d_n, flux_n, 1.0), (self._thermionic[1], p, d_p, flux_p, -1.0)):
-            a = sign * argument[faces]
-            forward, backward = np.exp(np.minimum(a, 0.0)), np.exp(np.minimum(-a, 0.0))
-            lower, upper = carriers[lo[faces]], carriers[hi[faces]]
-            flux[faces] = coefficient * (lower * forward - upper * backward)
-            slope = coefficient * np.where(a < 0.0, lower * forward, upper * backward)   # dS / da
-            parts.append((faces, coefficient * forward, -coefficient * backward, sign * slope))
+        for carrier, (carriers, argument, flux, sign) in enumerate(((n, d_n, flux_n, 1.0), (p, d_p, flux_p, -1.0))):
+            faces, forward, backward, a, inverse = self._thermionic_sides(carrier, u, argument)
+            lower, upper = carriers[self.face_lo[faces]], carriers[self.face_hi[faces]]
+            flux[faces] = forward * lower - backward * upper
+            rising, falling = np.where(a[0] < 0.0, forward * lower, 0.0), np.where(a[1] < 0.0, 0.0, backward * upper)
+            slope = rising + falling   # dS / da of a common shift of both arguments
+            along = slope if inverse is None else rising * inverse[0] + falling * inverse[1]   # dS / d(sign u_hi)
+            parts.append((faces, forward, -backward, sign * along, sign * slope))
         return tuple(parts)
+
+    def _thermionic_sides(self, carrier, u, argument):
+        """(faces, c_lo e^min(a_lo, 0), c_hi e^min(-a_hi, 0), (a_lo, a_hi), (1 / tau_lo, 1 / tau_hi)) of the thermionic
+        faces of `carrier` (0 electrons, 1 holes) for its SG argument per face: a = d_n or -d_p, the same for both sides
+        and 1 / tau None at a uniform temperature. Local temperature: the SG argument divides the band edge difference D
+        = -+ d(E_c, E_v) / V_T by the face mean tau_f, a_side = a + D (1 / tau_side - 1 / tau_f) by the temperature of
+        the side the carriers leave."""
+        faces, coefficient = self._thermionic[carrier]
+        a = argument[faces] if carrier == 0 else -argument[faces]
+        if self.site_temperature is None:
+            forward, backward = np.exp(np.minimum(a, 0.0)), np.exp(np.minimum(-a, 0.0))
+            return faces, coefficient * forward, coefficient * backward, (a, a), None
+        lo, hi = self.face_lo[faces], self.face_hi[faces]
+        statistics = self.statistics
+        edge = u + statistics.shift_n if carrier == 0 else statistics.shift_p - u
+        step, slope = edge[hi] - edge[lo], self.face_slope[faces]
+        inverse = (1.0 / statistics.tau[lo], 1.0 / statistics.tau[hi])
+        a_lo, a_hi = (a + step * (value - slope) for value in inverse)
+        return (faces, coefficient[0] * np.exp(np.minimum(a_lo, 0.0)), coefficient[1] * np.exp(np.minimum(-a_hi, 0.0)),
+                (a_lo, a_hi), inverse)
 
     def _prepare_trap_tunneling(self):
         """Site / face data of trap_assisted_tunneling (None without): the free semiconductor sites of the features
@@ -1743,7 +1791,7 @@ class DriftDiffusionCore:
         c_n, c_p, _, _ = self._face_coefficients(u)
         flux_n, flux_p = c_n * (n_lo * bn_minus - n_hi * bn_plus), c_p * (p_lo * bp_plus - p_hi * bp_minus)
         if self._thermionic is not None:
-            self._thermionic_override(n, p, d_n, d_p, flux_n, flux_p)
+            self._thermionic_override(u, n, p, d_n, d_p, flux_n, flux_p)
         return flux_n, flux_p
 
     def _carrier_terms(self, n, p, potentials=None):
@@ -2061,6 +2109,31 @@ class DriftDiffusionCore:
                                              + flux_p * (carried_p[lo] + carried_p[hi])), cells)
         return ELEMENTARY_CHARGE * heat, light
 
+    def storage_power(self, rate):
+        """(power [W/m; W], its magnitude scale) that the carriers and the field take up in the last state's transient
+        step, rate = dS/dt (N, 2) of it (scaled, carrier_storage): -q sum(phi_n dS_n/dt - phi_p dS_p/dt). Summation by
+        parts with the continuity rows dS/dt + F = 0: sum(heat_power) = sum(V I) over the contacts' conduction currents
+        (storage of the held cells included) - storage_power exactly (the free energy: reversible, 0 over a cycle)."""
+        state = self._require_state()
+        terms = self._full_terms(state[:, 1], state[:, 2])
+        phi_n, phi_p = (phi * self.vt for phi in self.statistics.quasi_fermi(state[:, 0], terms))
+        parts_n, parts_p = phi_n * rate[:, 0], phi_p * rate[:, 1]
+        charge = ELEMENTARY_CHARGE * self.scale
+        return (charge * float(np.sum(parts_p) - np.sum(parts_n)),
+                charge * float(np.sum(np.abs(parts_n)) + np.sum(np.abs(parts_p))))
+
+    def storage_heat(self, rate):
+        """Reversible heat [W/m; W] per site of the carriers that accumulate at rate dS/dt (N, 2) (scaled): each brings
+        k T (5/2 - eta) with the Peltier heat and keeps the internal energy k T (3/2 - eta) above its Fermi level,
+        H = -k T (3/2 - eta_n) dS_n/dt - k T (3/2 - eta_p) dS_p/dt (Boltzmann carriers; belongs to
+        heat_power(peltier=True)). Left out: the carriers' heat capacity 3/2 k n dT/dt and the ionisation energy of the
+        dopants."""
+        state = self._require_state()
+        terms = self._full_terms(state[:, 1], state[:, 2])
+        thermal = self.vt * (1.0 if self.statistics.tau is None else self.statistics.tau)
+        heat = thermal * ((1.5 - terms.eta_n) * rate[:, 0] + (1.5 - terms.eta_p) * rate[:, 1])
+        return -ELEMENTARY_CHARGE * self.scale * np.where(self.semiconductor, heat, 0.0)
+
     def terminal_power(self):
         """(sum(I V) over the ohmic contacts, its round-off scale) [W/m per unit z length; W of the ring / in 3D] of the
         last state: the power the contacts deliver, and the gross contact currents x the largest voltage difference."""
@@ -2088,16 +2161,15 @@ class DriftDiffusionCore:
         gross_p = np.abs(c_p[boundary]) * (p_lo * bp_plus + p_hi * bp_minus)
         if self._thermionic is not None:   # Schottky faces: the two thermionic flux directions
             selected = np.flatnonzero(boundary)
-            for (faces, coefficient), gross, carriers, argument, sign in (
-                    (self._thermionic[0], gross_n, n, d_n, 1.0), (self._thermionic[1], gross_p, p, d_p, -1.0)):
+            for carrier, (gross, carriers, argument) in enumerate(((gross_n, n, d_n), (gross_p, p, d_p))):
+                faces, forward, backward, _, _ = self._thermionic_sides(carrier, state[:, 0], argument)
                 position = np.full(boundary.size, -1)
                 position[faces] = np.arange(faces.size)
                 hit = position[selected] >= 0
-                face = faces[position[selected[hit]]]
-                a = sign * argument[face]
-                gross[hit] = np.abs(coefficient[position[face]]) * (
-                    carriers[self.face_lo[face]] * np.exp(np.minimum(a, 0.0))
-                    + carriers[self.face_hi[face]] * np.exp(np.minimum(-a, 0.0)))
+                chosen = position[selected[hit]]
+                face = faces[chosen]
+                gross[hit] = (forward[chosen] * carriers[self.face_lo[face]]
+                              + backward[chosen] * carriers[self.face_hi[face]])
         recombination, _, _ = self._recombination(state[:, 1], state[:, 2], terms=terms)
         volume = np.sum(self.cell_area[member] * (np.abs(recombination[member]) * self.scale
                                                   + np.abs(self.generation[member])))

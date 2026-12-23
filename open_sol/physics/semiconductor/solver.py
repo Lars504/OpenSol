@@ -52,10 +52,12 @@ OPTIONAL_SEMICONDUCTOR_SCHEMA = {name: (OPTIONAL_ARRAY_DEFAULTS.get(name, 0.0), 
 GENERATION_SLOT = 'generation'
 LATTICE_TEMPERATURE_SLOT = 'lattice_temperature'   # [K], absolute (heat T); no state field, None until written
 DEFAULT_MAXIMUM_TEMPERATURE = 1000.0   # K: a coupled lattice temperature above it raises (thermal runaway)
-# scalars of temperature_laws (quasi_static): the hottest semiconductor cell, the heat of the last solve, sum(I V)
+# scalars of temperature_laws: the hottest semiconductor cell, the heat of the last solve or step, sum(I V)
 THERMAL_SCALARS = ('lattice_temperature_max', 'dissipated_power', 'terminal_power')
 _BALANCE_TOLERANCE = 1e-2        # heat + light against sum(I V): relative, plus
 _BALANCE_ROUND_OFF = 1e-7        # this x the gross contact currents x the voltage span (near-equilibrium cancellation)
+_BALANCE_TEXT = ('the heat of the semiconductor does not match the electrical power of its contacts (sum of current x '
+                 'voltage); tighten the drift_diffusion tolerance')
 CONTACT_CURRENT_PREFIX = 'current_'   # scalar current_<contact> [A/m; A when axisymmetric] (E5)
 GATE_CHARGE_PREFIX = 'charge_'        # scalar charge_<gate> [C/m; C when axisymmetric] (E5)
 # scalars <prefix><light_emission feature>: prefix -> key of light_report (light_scalar_prefixes: those of a mode)
@@ -129,6 +131,27 @@ class GateRegion:
     """Runtime object of a gate feature; its live voltage is gate_voltage(region)."""
     name: str
     index: int
+
+
+@dataclass(eq=False)
+class TemperatureRamp:
+    """Lattice temperature [K] (window / per element, float64) of a running transient: `before` at `start` [s], linear
+    in time to `after` at `end`, then constant."""
+    start: float
+    end: float
+    before: np.ndarray
+    after: np.ndarray
+
+    def share(self, t) -> float:
+        """0 at start ... 1 from end on."""
+        if t >= self.end:
+            return 1.0
+        return max((t - self.start) / (self.end - self.start), 0.0)
+
+    def at(self, share):
+        if share <= 0.0 or share >= 1.0:
+            return self.before if share <= 0.0 else self.after
+        return self.before + share * (self.after - self.before)
 
 
 @dataclass(eq=False)
@@ -206,6 +229,18 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.temperature_laws = bool(temperature_laws)
         self.lattice_temperature = None
         self.maximum_temperature = DEFAULT_MAXIMUM_TEMPERATURE   # K (the coupling's parameter)
+        # running transient: the TemperatureRamp to the last temperature that arrived (None: constant), its share the
+        # system's inputs hold, the time of the last arrival and the (materials, generation) of the last set_inputs
+        self._temperature_ramp = None
+        self._ramp_share = None
+        self._temperature_time = None
+        self._ramp_inputs = None
+        # self-heating coupling (enable_heat_source): (radiative_escape, peltier) per reader; transient: heat [J/m; J]
+        # per site since _heat_start [s] up to _heat_time, and the heat power of the step that ended there
+        self._heat_readers = []
+        self._heat_energy = None
+        self._heat_power = None
+        self._heat_start = self._heat_time = 0.0
         # the build's 'linear' sparse_direct solver (ctx.solvers); a back_end choice (scripts) makes a private one,
         # whose counters work_counters then reports
         self._owns_linear_solver = not isinstance(linear_solver, SparseDirectSolver)
@@ -343,18 +378,53 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._dirty = True
 
     def _inject_lattice_temperature(self, array) -> None:
-        """Lattice temperature [K] of the next solves (full grid / per element); an unchanged one keeps the solution.
-        RuntimeError with time_stepping 'transient' or without temperature_laws (validation refuses both)."""
-        if self.transient or not self.temperature_laws:
-            raise RuntimeError(f"drift_diffusion '{self.name}': a coupled lattice temperature needs temperature_laws "
-                               "and time_stepping 'quasi_static'")
+        """Lattice temperature [K] of the next solves (full grid / per element); an unchanged one keeps the solution. In
+        a running transient the carriers' temperature moves to it (_start_ramp) without a restart. RuntimeError without
+        temperature_laws (validation refuses it)."""
+        if not self.temperature_laws:
+            raise RuntimeError(f"drift_diffusion '{self.name}': a coupled lattice temperature needs temperature_laws")
         values = np.array(to_host(array), dtype=np.float32)
         if values.shape != tuple(self.grid_shape):
             raise ValueError(f"drift_diffusion '{self.name}': lattice_temperature must have the shape "
                              f'{tuple(self.grid_shape)}, got {values.shape}')
-        if self.lattice_temperature is None or not np.array_equal(values, self.lattice_temperature):
+        if self.integrator is not None:
+            self.lattice_temperature = values
+            self._start_ramp()
+        elif self.lattice_temperature is None or not np.array_equal(values, self.lattice_temperature):
             self.lattice_temperature = values
             self._dirty = True
+
+    def _start_ramp(self) -> None:
+        """A temperature arrived at the time the carriers have reached: from now on it moves linearly from its value
+        there to the new one, over the time since the previous arrival (one coupling interval), so it lags the heat
+        solver by about one interval, never leaves the range of the temperatures that arrived and never jumps (a jump of
+        the contact potentials would drive a displacement current that no device has)."""
+        system, now = self.system, self.integrator.t
+        n_intrinsic = np.asarray(to_host(self.domain.materials.n_intrinsic[self.window]), dtype=np.float64).ravel()
+        after = self._lattice_window(n_intrinsic)
+        ramp, interval = self._temperature_ramp, now - self._temperature_time
+        if interval <= 0.0:   # a second arrival at the same time replaces the first
+            interval = self.time_step if ramp is None or ramp.end <= now else ramp.end - now
+        before = system.lattice_temperature   # of the last accepted stage
+        if before is None:
+            before = np.full(after.shape, self.temperature)
+        if system.held_scale is None:
+            system.held_scale = system.scale
+        unchanged = np.array_equal(before, after)
+        self._temperature_ramp = None if unchanged else TemperatureRamp(now, now + interval, before, after)
+        self._ramp_share = 0.0
+        self._temperature_time = now
+
+    def _apply_ramp(self, t) -> None:
+        """The system's inputs at the lattice temperature of time t (TransientIntegrator.before_stage)."""
+        ramp = self._temperature_ramp
+        if ramp is None:
+            return
+        share = ramp.share(t)
+        if share != self._ramp_share:
+            self.system.lattice_temperature = ramp.at(share)
+            self.system.set_inputs(*self._ramp_inputs, self.thermal_voltage)
+            self._ramp_share = share
 
     def _lattice_window(self, n_intrinsic):
         """The coupled lattice temperature as system.set_inputs takes it (flat window float64), None without one;
@@ -811,6 +881,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
         if self.integrator is None or self.n_solves == 0:
             if not self._finalized:
                 self.finalize()
+            if len(self._heat_readers) > 1:
+                raise RuntimeError(f"drift_diffusion '{self.name}': the heat of a transient goes to one "
+                                   'semiconductor_heat_dissipation coupling (each transfer takes the energy since the '
+                                   'last one)')
+            self.integrator = None
+            self._forget_ramp()
             if system.circuit_drive is not None:
                 system.circuit_drive.time = float(t_start)   # the sources' values there, as the waveforms
             self._apply_waveforms(t_start)
@@ -820,7 +896,13 @@ class DriftDiffusionPhysics(PhysicsSolver):
             self.integrator = TransientIntegrator(
                 system, self._transient_inputs, self.time_scheme, self.time_tolerance, self.absolute_density,
                 self.initial_time_step, self.time_step, self._transient_breakpoints())
-            self.integrator.on_step = self._record_probes
+            self.integrator.on_step = self._after_transient_step
+            if self.temperature_laws:
+                self.integrator.before_stage = self._apply_ramp
+                if system.site_temperature is not None:
+                    system.held_scale = system.scale
+            self._temperature_time = self._heat_start = self._heat_time = t_start
+            self._heat_energy = self._heat_power = None
             self.integrator.start(t_start)
             self._record_probes(t_start)
         elif self._dirty:
@@ -840,6 +922,38 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.n_solves += 1
         self._dirty = False
         self._solve_seconds += time.perf_counter() - start
+
+    def _after_transient_step(self, t) -> None:
+        """After each accepted step: the probes, and with a self-heating coupling the heat of the step added to the
+        energy since the last transfer: trapezoid of the powers at its ends, the power at its end for the first step
+        after a (re)start (its start is before an input jump)."""
+        self._record_probes(t)
+        if not self._heat_readers:
+            return
+        power = self._transient_heat(*self._heat_readers[0])
+        mean = power
+        if self._heat_power is not None and len(self.integrator.history) > 2:
+            mean = 0.5 * (self._heat_power + power)
+        energy = (t - self._heat_time) * mean
+        self._heat_energy = energy if self._heat_energy is None else self._heat_energy + energy
+        self._heat_power, self._heat_time = power, t
+
+    def _transient_heat(self, radiative_escape, peltier):
+        """Heat [W/m; W] per site of the last accepted step: system.heat_power, with peltier also the reversible heat of
+        the carriers that accumulate (system.storage_heat)."""
+        heat, _ = self.system.heat_power(radiative_escape, peltier)
+        return heat + self.system.storage_heat(self.integrator.history[-1].rate) if peltier else heat
+
+    def _transient_power(self) -> tuple:
+        """(conduction, conduction + displacement) power sum(I V) of the contacts (and the gates) into the device at the
+        last accepted step [W/m; W], drawn half."""
+        record, contacts = self.integrator.record, len(self.system.contact_names)
+        voltages = self.system._converged['voltages']
+        currents = record.contacts[-1]
+        conduction = float(np.dot(currents[:, 0] + currents[:, 1], voltages[:contacts]))
+        displacement = (float(np.dot(currents[:, 2], voltages[:contacts]))
+                        + float(np.dot(record.gates[-1], voltages[contacts:])))
+        return conduction, conduction + displacement
 
     def transient_terminal(self, name):
         """(times [s], total, conduction, displacement, electron, hole currents [current_unit] into the device through
@@ -1037,12 +1151,18 @@ class DriftDiffusionPhysics(PhysicsSolver):
         at the next step's time; the probe samples are cleared."""
         self._dirty = True
         self.integrator = None
+        self._forget_ramp()
         self._generation_factors = None
         if self.circuit is not None:
             self.circuit.reset()
         for probe in self.probes:
             probe.times.clear()
             probe.values.clear()
+
+    def _forget_ramp(self) -> None:
+        """No running transient: the next solve takes the last lattice temperature whole, on its own density scale."""
+        self._temperature_ramp = self._ramp_share = self._temperature_time = self._ramp_inputs = None
+        self.system.held_scale = None
 
     def set_mirror_faces(self, faces) -> None:
         """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature
@@ -1119,13 +1239,13 @@ class DriftDiffusionPhysics(PhysicsSolver):
             values = {f'{CONTACT_CURRENT_PREFIX}{region.name}': float(sum(self.contact_currents(region)))
                       for region in self.contacts}
         values.update({f'{GATE_CHARGE_PREFIX}{region.name}': float(self.gate_charge(region)) for region in self.gates})
-        if self.temperature_laws and not self.transient:
+        if self.temperature_laws:
             local = self.system.site_temperature
             hottest = (self.temperature if local is None else float(np.max(local[self.system.semiconductor])))
             heat, _ = self.system.heat_power()
             factor = touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces else 1.0
-            values.update(zip(THERMAL_SCALARS, (hottest, factor * float(np.sum(heat)),
-                                                factor * self.system.terminal_power()[0])))
+            delivered = self.system.terminal_power()[0] if self.integrator is None else self._transient_power()[1]
+            values.update(zip(THERMAL_SCALARS, (hottest, factor * float(np.sum(heat)), factor * delivered)))
         if self.system.light is not None:
             report = self.light_report()
             values.update({f'{prefix}{self.light_name}': float(report[LIGHT_SCALARS[prefix]])
@@ -1134,26 +1254,57 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     # --- self-heating ---------------------------------------------------------------------------------------------
 
-    def enable_heat_source(self, peltier) -> None:
-        """heat_density will be read (the self-heating coupling); peltier: with the Peltier part, which needs N_c, N_v
-        in every semiconductor cell (carrier_models: thermopower)."""
+    def enable_heat_source(self, peltier, radiative_escape=0.0) -> None:
+        """heat_density(radiative_escape, peltier) will be read (the self-heating coupling); peltier: with the Peltier
+        part, which needs N_c, N_v in every semiconductor cell (carrier_models: thermopower). A transient sums the heat
+        of its steps for one reader."""
         self.system.absolute_bands = self.system.absolute_bands or bool(peltier)
+        self._heat_readers.append((float(radiative_escape), bool(peltier)))
         self._dirty = True
 
     def heat_density(self, radiative_escape=0.0, peltier=True):
         """Heat [W/m^3] of the last solve (system.heat_power) as a full-grid / per-element float32 array of xp (0 in the
         PML ring). Its integral + the escaping light against sum(I V): a runtime warning when they differ (a solve that
-        is not converged, or terms outside the balance)."""
+        is not converged, or terms outside the balance). Transient: the mean heat since the last call (energy over
+        time: a heat solver that holds it over its step takes up exactly the energy of the carriers' steps), None when
+        no step was taken since; RuntimeError unless enable_heat_source announced these options."""
         self._require_solve('heat source')
+        if self.integrator is not None:
+            return self._mean_heat_density((float(radiative_escape), bool(peltier)))
         heat, light = self.system.heat_power(radiative_escape, peltier)
         delivered, scale = self.system.terminal_power()
         total = float(np.sum(heat)) + light
         if not abs(total - delivered) <= _BALANCE_TOLERANCE * abs(delivered) + _BALANCE_ROUND_OFF * scale:
-            text = ('the heat of the semiconductor does not match the electrical power of its contacts (sum of '
-                    'current x voltage); tighten the drift_diffusion tolerance')
-            if text not in self.runtime_warnings:
-                self.runtime_warnings.append(text)
+            self._warn_balance()
         return self._heat_field(heat)
+
+    def _warn_balance(self) -> None:
+        if _BALANCE_TEXT not in self.runtime_warnings:
+            self.runtime_warnings.append(_BALANCE_TEXT)
+
+    def _mean_heat_density(self, options):
+        """heat_density of a running transient. The balance of its last step: heat + light = sum(I V) of the conduction
+        currents - the power the carriers and the field store (system.storage_power)."""
+        if self._heat_readers != [options]:
+            raise RuntimeError(f"drift_diffusion '{self.name}': the heat of a transient is summed for the one reader "
+                               f'enable_heat_source announced ({self._heat_readers or "none"}), not for {options}')
+        if self._heat_energy is None:
+            return None
+        mean = self._heat_energy / (self._heat_time - self._heat_start)
+        self._heat_energy, self._heat_start = None, self._heat_time
+        history = self.integrator.history
+        if history[-1].rate is not None and len(history) > 1:
+            heat, light = self.system.heat_power(options[0])
+            stored, stored_scale = self.system.storage_power(history[-1].rate)
+            delivered = self._transient_power()[0]
+            _, scale = self.system.terminal_power()
+            # Newton leaves up to its tolerance of the carriers open, per step
+            carriers = self.system.storage_power(history[-1].stored)[1] / (history[-1].t - history[-2].t)
+            allowed = (_BALANCE_TOLERANCE * max(abs(delivered), stored_scale) + _BALANCE_ROUND_OFF * scale
+                       + self.system.tolerance * carriers)
+            if not abs(float(np.sum(heat)) + light - delivered + stored) <= allowed:
+                self._warn_balance()
+        return self._heat_field(mean)
 
     def _heat_field(self, site_heat):
         """Site heat [W/m; W] -> W/m^3 on the full grid."""
@@ -1243,10 +1394,18 @@ class DriftDiffusionPhysics(PhysicsSolver):
         # float32 window copies to the host, summed there in float64 (no device float64 temporaries beside a kept factor)
         generation = (to_host(self.fields['generation'][window]).astype(np.float64)
                       + to_host(self.fields['generation_ext'][window]).astype(np.float64))
-        self.system.lattice_temperature = self._lattice_window(host_materials['n_intrinsic'])
         self._prepare_light()
-        self.system.set_inputs(host_materials, generation.ravel(), self.thermal_voltage)
+        self._set_inputs_at_temperature(host_materials, generation.ravel())
         self._set_circuit_scale()
+
+    def _set_inputs_at_temperature(self, host_materials, generation) -> None:
+        """system.set_inputs at the coupled lattice temperature: the last one that arrived, in a running transient the
+        one the carriers are at (_apply_ramp). A transient keeps the host inputs for the stages of its ramps."""
+        if self.integrator is None:
+            self.system.lattice_temperature = self._lattice_window(host_materials['n_intrinsic'])
+        if self.transient and self.temperature_laws:
+            self._ramp_inputs = (host_materials, generation)
+        self.system.set_inputs(host_materials, generation, self.thermal_voltage)
 
     def _write_outputs(self) -> None:
         """The output fields of the system's last state (window, edge-extended into the PML ring)."""

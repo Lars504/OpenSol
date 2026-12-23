@@ -180,8 +180,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         generation = (np.asarray(to_host(self.fields['generation']), dtype=np.float64)
                       + np.asarray(to_host(self.fields['generation_ext']), dtype=np.float64))
         self._semiconductor_elements = host_materials['n_intrinsic'] > 0.0
-        self.system.lattice_temperature = self._lattice_window(host_materials['n_intrinsic'])
-        self.system.set_inputs(host_materials, generation, self.thermal_voltage)
+        self._set_inputs_at_temperature(host_materials, generation)
         self._set_circuit_scale()
 
     def _heat_field(self, site_heat):
