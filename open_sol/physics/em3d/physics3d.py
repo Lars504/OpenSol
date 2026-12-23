@@ -15,10 +15,11 @@ from ...core.solver_base import PhysicsSolver
 from ...solvers.explicit_kernels import SPECTRUM_PRECISIONS
 from ..em import _make_temporal, _pole_label, _pole_step_term, _resolve_frequencies, _resolve_frequency
 from ..em.materials import DrudePole, LorentzPole, material_state
-from ..em.monitors import dft_sample_interval
+from ..em.monitors import NONLINEAR_HARMONIC_ORDER, dft_sample_interval
 from .boundaries3d import AXES, solver_boundary_config_3d
 from .conformal_pec3d import STABILITY_BAND_CELLS, build_conformal_pec_3d
 from .engine3d import COMPONENT_AXES, MAX_MATERIAL_IDS, FDTDEngine3D
+from .gain3d import GainRegion3D
 from .gaussian_beam3d import (BEAM_PROFILES, MIRROR_BEAM_CONSEQUENCE, PERIODIC_BEAM_CONSEQUENCE, BeamSource3D,
                               beam_frame, mirror_issue)
 from .harmonic3d import HarmonicAccumulator3D
@@ -27,6 +28,7 @@ from .layered_near_to_far3d import LayeredNearToFar3D
 from .mode_ports3d import (MODE_DIRECTIONS, ModeMonitor3D, ModeSource3D, axis_permittivity, port_axes, port_span)
 from .monitors3d import DFTPlane3D, FluxBox3D, PlaneFlux3D, point_probe
 from .near_to_far3d import NearToFar3D
+from .nonlinear3d import NonlinearMedia3D
 from .renderer3d import EMRenderer3D
 from .sources3d import DIPOLE_ORIENTATIONS, DipoleSource3D, nearest_face
 from .subpixel_smoothing3d import SubpixelSmoothing3D
@@ -250,13 +252,23 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         conformal_note = self._conformal_pec_note()
         if conformal_note is not None:
             self.finalize_warnings.append(conformal_note)
-        issue = self.engine.stability_issue(self._pole_terms())
+        nonlinear = self.engine.nonlinear
+        if nonlinear is not None and nonlinear.lowers_index and self._conformal_regions:
+            model_check_of(self.domain).refuse(
+                'em_fdtd_3d: a nonlinear medium that lowers its index (n2 < 0, free-carrier index change) with '
+                'conformal conductors: the time-step floor of the cut faces is set for the linear permittivity; '
+                'switch conformal_boundaries off',
+                'the run is stable only while no strong field meets the conductor inside the medium',
+                key='nonlinear conformal')
+        issue = self.engine.stability_issue(self._pole_terms()
+                                            + [(gain.region, gain.pole_term) for gain in self.engine.gain_media])
         if issue is not None:
             labels = ', '.join(_pole_label(pole) for pole, _, _ in self.dispersive_regions)
             raise ValueError(issue + (f' (poles: {labels})' if labels else ''))
         if self.engine.n_step == 0:
             spectral = [monitor for monitor in self.monitors if hasattr(monitor, 'update')]
-            interval = dft_sample_interval(self.engine.dt, self.sources, [monitor.frequencies for monitor in spectral])
+            interval = dft_sample_interval(self.engine.dt, self.sources, [monitor.frequencies for monitor in spectral],
+                                           1 if nonlinear is None else NONLINEAR_HARMONIC_ORDER)
             for monitor in spectral:
                 monitor.sample_interval = interval
 
@@ -316,6 +328,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
     def _refresh_materials(self):
         """Rebuild the material index and recalibrate the sources; returns a note per array newly re-quantised."""
         engine = self.engine
+        if engine.nonlinear is not None:
+            engine.nonlinear.pole_term = max((term for _, term in self._pole_terms()), default=0.0)
         engine.rebuild_materials()
         refuse_tensor_faces(self)
         self.port_mode_solves = {}   # ports on equal layers share a mode solve per omega (this round only)
@@ -355,7 +369,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
     def solution_state(self, materials=False):
         """Host copies of what the renderer reads outside the harmonic phasors: the six Yee components as stored (fp16
         stored units under half_storage, full grid: centring reads the lo rows), the absorbed-power windows on their
-        loss box (pole work deposited first) and the engine time; materials: eps_r too."""
+        loss box (pole work deposited first), the carrier densities and level populations of the media and the engine
+        time; materials: eps_r too."""
         engine = self.engine
         engine.deposit_pole_work()
         # after an optimization evaluation the fields are 0: None instead of six zero grids per snapshot
@@ -364,6 +379,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         if self.design is not None:
             state['design'] = [(region.density.copy(), region.map.projection_beta) for region in self.design.regions]
             state['sensitivity'] = self.design.sensitivity
+        state['media'] = [host_copy(array) for array in self._rendered_media_arrays()]
         state['time'] = float(engine.time)
         state['q_box'] = engine.q_box
         state['q_accum'] = None if engine.q_accum is None else host_copy(engine.q_accum)
@@ -393,6 +409,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
             for region, (density, beta) in zip(self.design.regions, state['design']):
                 region.density = density.copy()
                 region.map.projection_beta = beta
+        for array, values in zip(self._rendered_media_arrays(), state['media'], strict=True):
+            write_host_into(array, values)
         engine.time = state['time']
         if (state['q_accum'] is None) != (engine.q_accum is None):
             raise RuntimeError('em_fdtd_3d restore_solution: absorbed-power accumulation was switched on or off '
@@ -416,6 +434,12 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
             write_host_into(self.domain.materials.eps_r, state['eps_r'])
             for name, values in state.get('design_eps', {}).items():
                 write_host_into(getattr(self.domain.materials, name), values)
+
+    def _rendered_media_arrays(self):
+        """The state arrays behind carrier_density and population_inversion."""
+        nonlinear = self.engine.nonlinear
+        densities = [nonlinear.density] if nonlinear is not None and nonlinear.carriers else []
+        return densities + [level for gain in self.engine.gain_media for level in gain.populations[1:3]]
 
     # ---- frequency_domain study (harmonic FDTD) ----
     def attach_harmonic(self, frequencies):
@@ -485,6 +509,9 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         """ValueError for a model no design region can follow."""
         self._require_single('a design region')
         self._require_cartesian('a design region')
+        if self.engine.nonlinear is not None or self.engine.gain_media:
+            raise ValueError('em_fdtd_3d: a design region cannot be combined with a nonlinear or gain medium: the '
+                             'adjoint gradient knows linear media only')
         if self.engine.park_arrays:
             raise ValueError('a design region needs its material arrays on the device (park_arrays: none)')
         if self.engine.subpixel_smoothing is not None:
@@ -546,6 +573,26 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         """Drude / Lorentz pole on the cropped bool mask of window (the permittivity arrays are its background)."""
         self.engine.add_pole(pole, window, mask)
         self.dispersive_regions.append((pole, window, mask))
+
+    def add_nonlinear(self, mask, **parameters):
+        """Kerr / two-photon / free-carrier medium on a full-grid bool cell mask (nonlinear3d; later ones win where they
+        overlap); parameters n2, tpa_beta, carrier_lifetime, fca_cross_section, fcd_coefficient, pump_wavelength (SI,
+        as the 2D engines)."""
+        engine = self.engine
+        medium = engine.nonlinear if engine.nonlinear is not None else NonlinearMedia3D(engine)
+        medium.add(engine, mask, **parameters)
+        if medium.regions:   # an empty selection adds nothing
+            medium.dispersive_regions = self.dispersive_regions
+            engine.nonlinear = medium
+            self._materials_dirty = True
+
+    def add_gain(self, mask, **parameters):
+        """Four-level gain medium on a full-grid bool cell mask (gain3d; overlapping ones are two species); parameters
+        of GainRegion3D (SI, as the 2D engines)."""
+        gain = GainRegion3D(self.engine, mask, **parameters)
+        if gain.region is not None:
+            self.engine.gain_media.append(gain)
+            self._materials_dirty = True
 
     def add_pec(self, window, mask):
         """PEC cells on a cropped bool mask (faces between two PEC cells are pinned)."""

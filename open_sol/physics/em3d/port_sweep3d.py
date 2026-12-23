@@ -19,7 +19,8 @@ __all__ = ['DEFAULT_SOURCE_CELLS', 'PortSweep3D', 'mode_signs', 'reset_engine', 
 
 def reset_engine(engine) -> None:
     """The FDTD state of a just built engine: every field, CPML and pole array and the absorption windows zeroed in
-    place, time and step count 0; materials, coefficients and step graphs stay."""
+    place, nonlinear and gain media back to their initial state, time and step count 0; materials, coefficients and
+    step graphs stay."""
     for field_set in (engine.fields, engine.fields.imag):
         if field_set is None:
             continue
@@ -36,6 +37,8 @@ def reset_engine(engine) -> None:
         arrays += list(region.work or ())
         for array in arrays:
             array.fill(0)
+    for medium in (*(() if engine.nonlinear is None else (engine.nonlinear,)), *engine.gain_media):
+        medium.reset()
     engine.host_last_q_accum()   # nothing in flight into the window dropped next
     engine.last_q_accum, engine.last_q_accum_time = None, 0.0
     if engine.q_accum is not None:

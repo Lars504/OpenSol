@@ -19,6 +19,9 @@ poles on region boxes and the J.E loss accounting (q_accum) of the EM loss proto
 # E^n (+ their E^n work half), E Yee with the fused E CPML (+ the off-diagonal part of turned crystals on their box,
 # tensor_update3d), pole corrections, E sources at t + dt/2, E mirror rows, loss accounting
 # (pole E^{n+1} work half, ohmic sigma E^2), monitors at t + dt (E at t + dt, H at t + dt/2).
+# Nonlinear and gain media (nonlinear3d, gain3d; none: no array, no launch): E^n kept and gain P stepped before the E
+# update, gain corrections with the poles, the implicit Kerr / TPA solve after every other E increment and the mirror
+# rows (written again after it), level populations from the final E.
 # Bloch k != 0 on a periodic axis (symmetry 2.8, as 2D A6): F(x + L) = F(x) e^{-j k L}, L = the meshed period; a second,
 # imaginary set fields.imag (own CPML psi and pole states) steps with the same kernels, the wraps mix the two
 # (kernels3d _WRAP_LOAD); walls / mirrors act on both, sources drive the real set only, DFT monitors add j ph F_im;
@@ -292,9 +295,10 @@ class FDTDEngine3D:
         self.n_step = 0
         # J.E accounting (EM loss protocol): q_accum [J/m^3] over the current window and the last completed window (a
         # host float32 array, pinned on the gpu and filled by an async copy: read only through host_last_q_accum by a
-        # render, the end-of-run merge and snapshots), both on the loss box q_box (origin, shape: the bounding box of the sigma_e > 0 cells and the pole region windows,
-        # grown, never shrunk, when a rebuild or a new pole reaches outside it; allocated at the first enable), the box
-        # of the sigma_e > 0 cells (refreshed per rebuild) and pending pole work
+        # render, the end-of-run merge and snapshots), both on the loss box q_box (origin, shape: the bounding box of
+        # _loss_boxes: sigma_e > 0 cells, pole region windows, two-photon absorbers; grown, never shrunk, when a
+        # rebuild or a new pole reaches outside it; allocated at the first enable), the box of the sigma_e > 0 cells
+        # (refreshed per rebuild) and pending pole work
         self._enable_q_accum = False
         self.q_accum = None
         self.q_box = None
@@ -326,6 +330,10 @@ class FDTDEngine3D:
         # design_index3d.DesignIndex3D of the design regions (set_design_regions): own ids, refreshed by refresh_design
         self.design_index = None
         self._first_design_id = 0
+        # nonlinear3d.NonlinearMedia3D (its cell coefficients refreshed by every rebuild_materials), None without a
+        # nonlinear medium; gain3d.GainRegion3D of every gain medium
+        self.nonlinear = None
+        self.gain_media = []
         self._no_face_id = xp.zeros((1, 1, 1), dtype=np.uint16)
         self._no_face_table = xp.zeros(3, dtype=DTYPE)
         # (face cells int64, H components int32, (n, 4) weight - 1 float32, grid, block, int32 count)
@@ -407,8 +415,8 @@ class FDTDEngine3D:
     def rebuild_materials(self):
         """Material index + tables (material_index3d: continuous values re-quantised to fit the uint16 index, errors
         in quantisation_errors), PEC regions and pec walls, the subpixel face overrides, the off-diagonal update of
-        turned crystals, then the ohmic loss box (the
-        pole corrections read the new index and tables directly). Parked arrays are read chunk by chunk from the
+        turned crystals, the cell coefficients of nonlinear media, then the ohmic loss box (the pole corrections
+        read the new index and tables directly). Parked arrays are read chunk by chunk from the
         host; after the first build the park_arrays go to the host and the field arrays are allocated. The cells of
         set_design_regions take their own ids after the others (design_index3d)."""
         materials = self.domain.materials
@@ -453,6 +461,8 @@ class FDTDEngine3D:
             if self.subpixel_smoothing.quantisation_error is not None:
                 self.quantisation_errors['subpixel-smoothed face eps'] = self.subpixel_smoothing.quantisation_error
         self.tensor_update = TensorUpdate3D.build(self, self.tensor_update)
+        for medium in (*(() if self.nonlinear is None else (self.nonlinear,)), *self.gain_media):
+            medium.refresh(self)
         if self._enable_q_accum:
             self._refresh_ohmic_box()
         del arrays
@@ -642,6 +652,10 @@ class FDTDEngine3D:
             self._pole_drive(region)
             if accumulate:
                 self._pole_work(region)
+        for gain in self.gain_media:
+            gain.drive(self)
+        if self.nonlinear is not None:
+            self.nonlinear.begin(self)
         e_tables = (self.table_eps_x, self.table_eps_y, self.table_eps_z, self.table_sigma)
         # the probe launch (None without probes) joins the key and the kept inputs (replaced when its table grows)
         self._fixed_block(('e', *map(id, e_tables), id(face_args[0]), id(face_args[1]), int(face_args[2]),
@@ -650,18 +664,16 @@ class FDTDEngine3D:
                           lambda: self._e_block(sets, face_args, probe_launch))
         for region in self.pole_regions:
             self._pole_correct(region)
+        for gain in self.gain_media:
+            gain.correct(self)
         for source in sources:
             source.inject(fields, t + 0.5 * self.dt)
-        for field_set, _, _, _ in sets:
-            for name, index in self._mirror_e_zero:
-                half_bits(getattr(field_set, name))[index] = 0
-            for name, ghost, inner in self._mirror_e_images:   # in place: no temporary per step
-                component = getattr(field_set, name)
-                if component.dtype == np.float16:   # sign-bit flip = exact negation, no cupy float16 kernel
-                    bits = half_bits(component)
-                    self.xp.bitwise_xor(bits[inner], np.uint16(0x8000), out=bits[ghost])
-                else:
-                    self.xp.negative(component[inner], out=component[ghost])
+        self._write_mirror_e(sets)
+        if self.nonlinear is not None:
+            self.nonlinear.solve(self, accumulate)
+            self._write_mirror_e(sets)
+        for gain in self.gain_media:
+            gain.update_populations(self)
         if accumulate:
             self._accumulate_e_new()
         self.time = t + self.dt
@@ -676,6 +688,19 @@ class FDTDEngine3D:
                     monitor.update(fields, self.time)
             elif not getattr(monitor, 'recorded_by_rows', False):
                 monitor.record(fields, self.time)
+
+    def _write_mirror_e(self, sets):
+        """The E rows of the mirror faces of every field set (module header)."""
+        for field_set, _, _, _ in sets:
+            for name, index in self._mirror_e_zero:
+                half_bits(getattr(field_set, name))[index] = 0
+            for name, ghost, inner in self._mirror_e_images:   # in place: no temporary per step
+                component = getattr(field_set, name)
+                if component.dtype == np.float16:   # sign-bit flip = exact negation, no cupy float16 kernel
+                    bits = half_bits(component)
+                    self.xp.bitwise_xor(bits[inner], np.uint16(0x8000), out=bits[ghost])
+                else:
+                    self.xp.negative(component[inner], out=component[ghost])
 
     def _take_probe_launch(self, monitors):
         """This step's probe_rows launch over the FieldProbes among monitors (gpu: taken over at their first step, the
@@ -695,11 +720,12 @@ class FDTDEngine3D:
 
     def _probes_need_resample(self, sources, t_half) -> bool:
         """Whether this step's probe record (end of the E graph) may be stale: a probe reads E and an eager write after
-        the graph may have changed it (pole corrections, E mirror rows, a source; a DipoleSource3D only while
+        the graph may have changed it (pole corrections, media, E mirror rows, a source; a DipoleSource3D only while
         DTYPE(temporal(t_half)) != 0: at 0 its add leaves every value equal)."""
         if self._probe_rows.components.isdisjoint(_E_PROBE_COMPONENTS):
             return False
-        if self.pole_regions or self._mirror_e_zero or self._mirror_e_images:
+        if (self.pole_regions or self._mirror_e_zero or self._mirror_e_images or self.nonlinear is not None
+                or self.gain_media):
             return True
         from .sources3d import DipoleSource3D   # it imports this module
         return not all(type(source) is DipoleSource3D and DTYPE(source.temporal(t_half)) == 0 for source in sources)
@@ -787,13 +813,17 @@ class FDTDEngine3D:
                 pole_drive_3d(grid, block, (*polarisations, *steps, *e_fields, *geometry, damping, restoring, drive,
                                             np.int32(1)))
 
+    def pole_correct_arguments(self, region):
+        """Material, share and box arguments of pole_correct_3d for a _PoleRegion (between its states and scale)."""
+        return (self.material_id, self.table_eps_x, self.table_eps_y, self.table_eps_z, self.table_sigma,
+                *self._face_args(), *self.shares[0], *self.shares[1], *self.shares[2], *region.box_ints,
+                *self._ints, *self._periodic_ints, self._dt32)
+
     def _pole_correct(self, region):
         """E^{n+1} -= cb J^{n+1/2} (Drude), -= (cb / dt) (P^{n+1} - P^n) (Lorentz) after the Yee + CPML update: one
         kernels3d pole_correct_3d launch per pole (cb of the live material index, cells with a zero state skipped)."""
         grid, block = region.launch
-        materials = (self.material_id, self.table_eps_x, self.table_eps_y, self.table_eps_z, self.table_sigma,
-                     *self._face_args(), *self.shares[0], *self.shares[1], *self.shares[2], *region.box_ints,
-                     *self._ints, *self._periodic_ints, self._dt32)
+        materials = self.pole_correct_arguments(region)
         inverse_dt = DTYPE(1.0 / self.dt)
         for field_set, drude, lorentz in self._pole_sets(region):
             e_fields = (field_set.ex, field_set.ey, field_set.ez)
@@ -846,12 +876,15 @@ class FDTDEngine3D:
         self._fit_q_box()
 
     def _loss_boxes(self):
-        """[(origin, shape)] of what accumulates into q_accum: the ohmic box and every pole region window."""
+        """[(origin, shape)] of what accumulates into q_accum: the ohmic box, every pole region window and the box of
+        the nonlinear media with two-photon absorption."""
         boxes = [(tuple(cells.start for cells in region.window),
                   tuple(cells.stop - cells.start for cells in region.window)) for region in self.pole_regions]
         if self._ohmic_box is not None:
             box_ints = tuple(int(value) for value in self._ohmic_box[0])
             boxes.append((box_ints[:3], box_ints[3:]))
+        if self.nonlinear is not None and self.nonlinear.loss_box() is not None:
+            boxes.append(self.nonlinear.loss_box())
         return [(origin, shape) for origin, shape in boxes if all(count > 0 for count in shape)]
 
     def _fit_q_box(self):

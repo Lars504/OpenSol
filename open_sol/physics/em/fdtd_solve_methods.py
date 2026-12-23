@@ -148,6 +148,11 @@ _HZ_MEDIA_SYMBOL = (r'E', 'with H_z out of the plane, each in-plane component is
                           'own value (E_x^2 on the E_x faces, not E_x^2 + E_y^2): exact for a field along one axis, an '
                           'approximation dropping the cross terms when both components are present. A face half '
                           'inside the medium gets half its response')
+# em3d nonlinear3d / gain3d: |E|^2 and the populations per cell, all three components together
+_3D_MEDIA_SYMBOL = (r'E', 'in 3D all three components together: E^2 stands for E_x^2 + E_y^2 + E_z^2 in the middle of '
+                          'a cell (each face adds half its value), and a face takes the response of its two cells by '
+                          'their volumes. The levels and carriers belong to the cells. There is no chi2 term in 3D')
+_3D_NONLINEAR_SOLVE = (r'E^{n+1}', 'the unknown: solved in two passes over the medium, each a Newton step per face')
 # solvers/fdtd_gain (its notes above _polarization_update): four-level two-electron gain medium, the Lorentz pole form
 # driven by the population difference, explicit rate equations from the old populations
 _GAIN_EQUATION = (r'\frac{\partial^{2} P}{\partial t^{2}} + \gamma \frac{\partial P}{\partial t} + \omega_{a}^{2} P &= '
@@ -251,15 +256,14 @@ def _absorbed_teaching(polarisation, poles, media) -> dict:
     """equation / symbols of the absorbed-power step (_ABSORBED_SUM notes): `polarisation` 'ez' / 'hz' / '3d', poles
     booked, media = the _MEDIA_TEXTS present ('nonlinear', 'gain')."""
     nonlinear = 'nonlinear' in media
-    if polarisation == '3d':
-        if nonlinear or 'gain' in media:
-            raise ValueError('fdtd absorbed-power teaching: nonlinear / gain media are 2D only')
-        terms, lines, symbols = ((_ABSORBED_POLES_3D, [_ABSORBED_POLES_3D_LINE], _ABSORBED_POLES_3D_SYMBOLS)
-                                 if poles else ('', [], ()))
-    else:
-        terms = (_ABSORBED_POLES_2D if poles else '') + (_ABSORBED_NONLINEAR if nonlinear else '')
-        lines = [_ABSORBED_POLES_2D_LINE] * bool(poles) + [_ABSORBED_NONLINEAR_LINE] * nonlinear
-        symbols = ((_ABSORBED_POLES_2D_SYMBOLS if poles else ()) + (_ABSORBED_NONLINEAR_SYMBOLS if nonlinear else ()))
+    pole_term, pole_line, pole_symbols = (
+        (_ABSORBED_POLES_3D, _ABSORBED_POLES_3D_LINE, _ABSORBED_POLES_3D_SYMBOLS) if polarisation == '3d' else
+        (_ABSORBED_POLES_2D, _ABSORBED_POLES_2D_LINE, _ABSORBED_POLES_2D_SYMBOLS))
+    if nonlinear:   # its symbols explain E^n too
+        pole_symbols = tuple(entry for entry in pole_symbols if entry[0] != r'E^{n}')
+    terms = (pole_term if poles else '') + (_ABSORBED_NONLINEAR if nonlinear else '')
+    lines = [pole_line] * bool(poles) + [_ABSORBED_NONLINEAR_LINE] * nonlinear
+    symbols = (pole_symbols if poles else ()) + (_ABSORBED_NONLINEAR_SYMBOLS if nonlinear else ())
     equation = r' \\ '.join([_ABSORBED_SUM + terms + r' \right) \Delta t'] + lines)
     return dict(equation=equation, symbols=_ABSORBED_COMMON_SYMBOLS + symbols)
 
@@ -323,9 +327,12 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
             equation=r' \\ '.join(([_POLES_EQUATION] if poles else [])
                                   + ([_NONLINEAR_EQUATION] if 'nonlinear' in media else [])
                                   + ([_GAIN_EQUATION] if 'gain' in media else [])),
-            symbols=((_POLES_SYMBOLS if poles else ()) + (_NONLINEAR_SYMBOLS if 'nonlinear' in media else ())
+            symbols=((_POLES_SYMBOLS if poles else ())
+                     + ((*_NONLINEAR_SYMBOLS[:-1], _3D_NONLINEAR_SOLVE if three_d else _NONLINEAR_SYMBOLS[-1])
+                        if 'nonlinear' in media else ())
                      + (_GAIN_SYMBOLS if 'gain' in media else ())
-                     + ((_HZ_MEDIA_SYMBOL,) if media and polarisation == 'hz' else ())),
+                     + ((_HZ_MEDIA_SYMBOL,) if media and polarisation == 'hz' else
+                        (_3D_MEDIA_SYMBOL,) if media and three_d else ())),
             diagram=_poles_diagram(context) if poles else ''))
     if absorbing:
         thinnest, thickest = min(absorbing.values()), max(absorbing.values())

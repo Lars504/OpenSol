@@ -551,18 +551,24 @@ class TensorUpdate3D:
         if bool((near & (engine.table_sigma[engine.material_id[grid_box]] > 0)).any()):
             raise ValueError('em_fdtd_3d: a conducting material (sigma_e) lies in or touches cells with off-diagonal '
                              f'permittivity{advice}')
-        for region in engine.pole_regions:
-            overlap = [slice(max(part.start, cells.start), min(part.stop, cells.stop))
-                       for part, cells in zip(grid_box, region.window)]
-            if any(part.stop <= part.start for part in overlap):
-                continue
-            own = near[tuple(slice(part.start - start.start, part.stop - start.start)
-                             for part, start in zip(overlap, grid_box))]
-            mask = region.mask[tuple(slice(part.start - cells.start, part.stop - cells.start)
-                                     for part, cells in zip(overlap, region.window))]
-            if bool((own & mask).any()):
-                raise ValueError('em_fdtd_3d: a dispersive material (Drude / Lorentz poles) lies in or touches cells '
-                                 f'with off-diagonal permittivity{advice}')
+        if any(self._overlaps(grid_box, near, region.window, region.mask) for region in engine.pole_regions):
+            raise ValueError('em_fdtd_3d: a dispersive material (Drude / Lorentz poles) lies in or touches cells '
+                             f'with off-diagonal permittivity{advice}')
+
+    def touches(self, engine, window, mask) -> bool:
+        """Whether a cell of the bool mask cropped to window is a tensor cell or shares a face with one (host sync)."""
+        return self._overlaps(*self._neighbourhood(engine), window, mask)
+
+    @staticmethod
+    def _overlaps(grid_box, near, window, mask) -> bool:
+        overlap = [slice(max(part.start, cells.start), min(part.stop, cells.stop))
+                   for part, cells in zip(grid_box, window)]
+        if any(part.stop <= part.start for part in overlap):
+            return False
+        own, other = (values[tuple(slice(part.start - cells.start, part.stop - cells.start)
+                                   for part, cells in zip(overlap, box))]
+                      for values, box in ((near, grid_box), (mask, window)))
+        return bool((own & other).any())
 
     @staticmethod
     def _check_mirrors(engine, used, found):

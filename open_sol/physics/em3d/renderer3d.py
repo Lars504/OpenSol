@@ -6,7 +6,7 @@ import numpy as np
 from ...core.constants import DTYPE
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY
-from ..em.renderer import _MODULUS_FIELD_INFOS
+from ..em.renderer import _CARRIER_DENSITY_INFO, _INVERSION_INFO, _MODULUS_FIELD_INFOS
 from .harmonic3d import COMPONENTS
 
 _AXES = ('x', 'y', 'z')
@@ -95,6 +95,8 @@ class EMRenderer3D(YeeRenderer3D):
         **_MODULUS_FIELD_INFOS,
         'eps_r': FieldInfo('eps_r', 'Relative permittivity (eps_zz)', unit='1', cmap='YlOrBr'),   # the E_z array
         'absorbed_power': FieldInfo('absorbed_power', 'Absorbed power density', unit='W/m^3', cmap='magma'),
+        'carrier_density': _CARRIER_DENSITY_INFO,
+        'population_inversion': _INVERSION_INFO,
         **_harmonic_infos(),
         **_DESIGN_FIELD_INFOS,
     }
@@ -120,6 +122,8 @@ class EMRenderer3D(YeeRenderer3D):
             values = self.domain.materials.device_array('eps_r', window)   # parked: only the window moves
         elif component == 'absorbed_power':
             values = self._absorbed_power(window)
+        elif component in ('carrier_density', 'population_inversion'):
+            values = self._media_field(component, window)
         elif component == 'h_abs':
             values = self.xp.sqrt(sum(self._centre(name, cut) ** 2 for name in ('hx', 'hy', 'hz')))
         else:
@@ -139,6 +143,24 @@ class EMRenderer3D(YeeRenderer3D):
             values[region.host_mask] = region.physical_density()
             items.append((region, values))
         return BoxValues(items).painted(window, self.xp)
+
+    def _media_field(self, component, window):
+        """Free-carrier density of the nonlinear media (nonlinear3d) or N2 - N1 summed over the gain media (gain3d),
+        [1/m^3]; zeros without one."""
+        engine = self.em.engine
+        if component == 'carrier_density':
+            nonlinear = engine.nonlinear
+            boxes = [(nonlinear.box, nonlinear.density)] if nonlinear is not None and nonlinear.carriers else []
+        else:
+            boxes = [(gain.region.box, gain.inversion()) for gain in engine.gain_media]
+        out = self.xp.zeros(tuple(cells.stop - cells.start for cells in window if isinstance(cells, slice)),
+                            dtype=DTYPE)
+        for box, values in boxes:
+            region = (tuple(cells.start for cells in box), tuple(cells.stop - cells.start for cells in box))
+            target, source = engine._box_overlap(region, window)
+            if target is not None:
+                out[target] += values[source].astype(DTYPE)
+        return out
 
     def _absorbed_power(self, window):
         """Mean absorbed power density [W/m^3] of the current window, else the last completed one, else zeros."""

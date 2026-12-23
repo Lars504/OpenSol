@@ -56,7 +56,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   only the pole states (+ face work while accumulating) and a uint8 membership box one row longer per axis: the
   face weights (`kernels3d.pole_face_weights`) and cb are computed in `pole_drive_3d` / `pole_correct_3d` (one launch
   per pole and field set; checked against the stored path by em3d_pole_kernels, the only Lorentz case).
-- Losses: q_accum and the last window live on the loss box `engine.q_box` (ohmic box union pole windows, grown never
+- Losses: q_accum and the last window live on the loss box `engine.q_box` (ohmic box union pole windows union the box
+  of two-photon media, grown never
   shrunk by `_fit_q_box`, which every rebuild, enable and add_pole call); the last window is a host (pinned) copy
   filled asynchronously per window reset, read only through `host_last_q_accum` (the event wait), as the 2D engines.
   Readers go through `q_selection` / `q_grid` (full-grid copies: state()['q_accum'], take_absorbed_power), never
@@ -556,6 +557,24 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Self-tests `selftests_fem_design3d` (refresh vs assembly, adjoint vs central differences for port power and field
   intensity, filter chain rule, ascent, two kept wavelengths, refusals). Not built: em_eme_3d design regions, a Bloch-
   phase design (needs the transposed solve), the beam-envelope adjoint, design of sigma_e / poles / mu.
+
+## Nonlinear and gain media (nonlinear3d, gain3d, definition_nonlinear3d)
+- Equations, factors, the conserved energy and the time-step rule: headers of `nonlinear3d` and `gain3d`. Parameters and
+  factors come from the 2D modules (`nonlinear_cell_coefficients`, `gain_coupling`, `definition_nonlinear._params` /
+  `_gain_params`): change them there. Unlike 2D, |E|^2, carriers and populations are cell values shared by the three
+  components, and the polarisation P is stored (never rebuilt from E^n: that would make the iteration error drift).
+- `NonlinearMedia3D.solve` stays the last E correction of a step: a new writer of E goes before it in
+  `engine.advance` (else P no longer belongs to E), and the mirror rows are written before and after it.
+- One box holds all nonlinear media (one cell below their union): two far-apart media pay for the cells between them.
+  Its arrays are rewritten in place (step graphs hold them); cell arrays at a mirror ghost copy the inner row
+  (`mirror_cell_rows`).
+- A run that starts from a field instead of zero calls `polarize` after writing E. New state arrays join `reset`
+  (`port_sweep3d.reset_engine`) and, when rendered, `EMPhysics3D._rendered_media_arrays`.
+- Every medium starts with `check_medium` and calls `check_crystal` in its refresh (build twins of
+  `definition_nonlinear3d._medium_issues`). The run-time checks (finite field, index drop, STRENGTH_LIMIT) run every
+  CHECK_STEPS steps: a run shorter than that is not checked.
+- Not built: second-order response, crystal anisotropy of chi3, Raman, media in cylindrical sectors, their adjoint,
+  numba twins (the cpu runs the numpy ones).
 
 ## Inverse design in the time domain (fdtd_adjoint3d, design_index3d, definition_design3d)
 - Equations, signs, volumes and what the gradient leaves out: `fdtd_adjoint3d` header. One evaluation = one forward

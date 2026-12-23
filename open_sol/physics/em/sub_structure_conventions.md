@@ -276,7 +276,8 @@ type's vocabulary and refusals are in its help texts and validation.
   frequency-domain answers belong in em_fdfd on triangles.
 
 ## Nonlinear and gain media (C5; solvers/fdtd_nonlinear, solvers/fdtd_gain, definition_nonlinear)
-- Domain features `nonlinear_medium` / `gain_medium` of em_fdtd_ez / _hz only, not material properties (allocated on
+- Domain features `nonlinear_medium` / `gain_medium` of em_fdtd_ez / _hz (em_fdtd_3d has its own kernels on the same
+  parameters and coefficient functions: em3d sub file), not material properties (allocated on
   their selection's bounding box); Bloch k != 0 and the double stepper are refused, frequency_domain studies too
   (model_check overrides: a spectrum valid only for this pulse amplitude). Kernel
   physics: the module headers and `_correction_kernel`; step order: `update_e` / `_e_media_after` (nonlinear `correct` stays the

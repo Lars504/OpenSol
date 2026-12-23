@@ -34,6 +34,7 @@ from ..em.monitors import box_dft_batch_bytes
 from .boundaries3d import AXES, FACE_TYPES_3D, BoundaryConfig3D, cpml_psi_bytes
 from .definition_beam3d import BEAM_FEATURES
 from .definition_design3d import FDTD_DESIGN_FEATURES, design_pulse_counts, has_design, optimization_issues
+from .definition_nonlinear3d import NONLINEAR_FEATURES_3D, NONLINEAR_LAUNCHES_3D
 from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_corners, box_edge_issues,
                                    box_face_spectra_memory, domain_sizes, face_types, flux_box_sharers,
                                    nearest_window_edge, open_plane_features, plane_cells, plane_edge_message,
@@ -61,7 +62,8 @@ _FIELD_LAUNCH_WEIGHT = 3
 _FEATURE_LAUNCHES = {'flux_plane': 5, 'flux_box': 30, 'far_field': 30, 'mode_monitor': 5, 'mode_source': 3,
                      'plane_wave_source': 10, 'dft_plane': 4, 'pec_domain': 0, 'gaussian_beam_source': 3,
                      'focused_beam_source': 3, 'sparameters': 3,   # sparameters: one port source at a time
-                     'design_region': 3, 'shape_region': 3, 'adjoint_objective': 3}   # design spectra, adjoint source
+                     'design_region': 3, 'shape_region': 3, 'adjoint_objective': 3,   # design spectra, adjoint source
+                     **NONLINEAR_LAUNCHES_3D}
 _DEFAULT_FEATURE_LAUNCHES = 2
 _POLE_LAUNCHES = 2                     # per field set with poles: one drive + one correction kernel per pole (three
                                        # components each, kernels3d pole section; one pole assumed)
@@ -583,7 +585,7 @@ _FEATURES = (
                 apply=_apply_pec, validate=_validate_pec, memory_estimate=_pec_memory),
 # plane wave, mode ports, far field (definition_sources3d); beams (_beam3d); the ports of a port_sweep study; inverse
 # design (_design3d)
-) + SOURCE_FEATURES + BEAM_FEATURES + (SPARAMETER_FEATURE,) + FDTD_DESIGN_FEATURES
+) + SOURCE_FEATURES + BEAM_FEATURES + (SPARAMETER_FEATURE,) + FDTD_DESIGN_FEATURES + NONLINEAR_FEATURES_3D
 
 
 # ---- physics validation and memory ----
@@ -906,13 +908,15 @@ EM_FDTD_3D = PhysicsType(
                  'stored as a uint16 material index (see eps_r); lossless crystals at any angle by eps_xy / eps_xz / '
                  'eps_yz or a crystal entry with refractive_index (what they cannot be combined with: see eps_xy). '
                  'Magneto-optic media (gyration) and complex off-diagonal terms: em_fdfd_3d on a tetrahedra mesh. '
+                 'nonlinear_medium (Kerr, two-photon absorption, free carriers) and gain_medium (four-level) as in 2D. '
                  'Periodic faces take an optional Bloch k (a second, '
                  'imaginary field set). Outputs the raw components, e_abs, e_intensity, h_abs (cell centres), eps_r '
-                 '(the eps_zz array) and absorbed_power, shown as z cut planes. Couplings: heat_em_thermo_optic (index '
-                 'slots of the allocated permittivity arrays), electrostatics_em_pockels and '
-                 'solid_em_strain_optic_3d (all three), em_heat_joule into 3D heat. Memory ~26 B per cell plus '
-                 '12 B of material arrays (+8 B with eps_xx / eps_yy, +4 B with sigma_m; in host memory after the '
-                 'index build on a gpu model run whose em materials are constants or x / y / z expressions and that '
+                 '(the eps_zz array), absorbed_power, carrier_density and population_inversion, shown as z cut '
+                 'planes. Couplings: heat_em_thermo_optic (index slots of the allocated permittivity arrays), '
+                 'electrostatics_em_pockels and solid_em_strain_optic_3d (all three), em_heat_joule into 3D heat. '
+                 'Memory ~26 B per cell plus 12 B of material arrays (+8 B with eps_xx / eps_yy, +4 B with sigma_m; '
+                 'in host memory after the index build on a gpu model run whose em materials are constants or '
+                 'x / y / z expressions and that '
                  "no coupling writes), +4 B per cell of the lossy cells' bounding box tracking absorption (+4 B "
                  'host). A stepper solver with precision half_storage stores fp16 '
                  'fields (14 B per cell; gpu and '
@@ -981,6 +985,7 @@ def _selftest_cases():
     from .selftests_layered_far_field3d import LAYERED_FAR_FIELD_3D_CASES
     from .selftests_materials import MATERIAL_CASES
     from .selftests_mirror3d import MIRROR_3D_CASES
+    from .selftests_nonlinear3d import NONLINEAR_3D_CASES
     from .selftests_port_sweep3d import PORT_SWEEP_3D_CASES
     from .selftests_resonance3d import RESONANCE_3D_CASES
     from .selftests_sheets3d import SHEETS_3D_CASES
@@ -994,7 +999,7 @@ def _selftest_cases():
             *LAYERED_FAR_FIELD_3D_CASES,
             *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *FEM_ENVELOPE_3D_CASES, *FEM_NONLINEAR_3D_CASES,
             *FEM_MIXING_3D_CASES, *FEM_ABSORPTION_3D_CASES, *FEM_FLOQUET_3D_CASES, *FEM_TENSOR_3D_CASES,
-            *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES, *FDTD_TENSOR_3D_CASES)
+            *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES, *FDTD_TENSOR_3D_CASES, *NONLINEAR_3D_CASES)
 
 
 def register(registry):
