@@ -24,7 +24,8 @@ generalised-alpha with Rayleigh damping: plate_shell_dynamics) studies. Host num
 # B A^-1 B, the shear stiffness that of the stack, the rotary inertia that about the neutral plane, and film stress,
 # thermal strain and voltages load the plate by their moment, f = -int B^T M_i dA; edges free in the plane but for the
 # given prestress: laminate.py says when that is exact). Not here: membrane action (no in-plane dofs; the prestress is
-# given, not solved; large deflection: the shell type), plate on elastic foundation, P2 / MITC6 elements.
+# given, not solved; large deflection: the shell type), plate on elastic foundation, P2 / MITC6 elements. A fluid film
+# between the plate and a fixed wall (plate_film.py) replaces the static solve by a coupled one.
 import math
 import time
 from dataclasses import dataclass
@@ -41,9 +42,10 @@ from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, LayerStack, curvature_fit
+from .plate_film import FILM_FIELD_INFOS, FILM_IGNORED, PlateFilm
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
                                    check_structure_poisson, energy_monitor, host_solve, host_superlu,
-                                   record_energy_monitors, restrict, time_callable)
+                                   record_energy_monitors, restrict, time_callable, validated_check)
 from .plate_shell_dynamics import energies as state_energies
 
 COMPONENTS = 3            # w, beta_x, beta_y per node
@@ -215,6 +217,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._coupled = CoupledLoads(COUPLED_LOAD_SLOTS, COMPONENTS, domain.n_elements)
         self.probes = []          # (FieldProbe, node)
         self.energy_monitors = []
+        self.film = None          # plate_film.PlateFilm of the fluid_film features (fluid_film())
         self.eigen_solve = self.buckling_solve = None
         self.selected_resonance = self.selected_buckling_mode = None
         self.time = 0.0
@@ -264,8 +267,10 @@ class MindlinPlatePhysics(PhysicsSolver):
         t + dt (quasi_static: the static solve at t + dt), probes and energy monitors sampled at the end."""
         t = 0.0 if t is None else float(t)
         if dt is None or not math.isfinite(dt) or not self.stepping:
-            quasi_static_step(t, dt, self._dirty or self._coupled.changed or self.layers.changed or not self._solved,
-                              lambda: self._static_solve(t), self._record_probes)
+            changed = self._dirty or self._coupled.changed or self.layers.changed or not self._solved
+            if self.film is not None and self.stepping and self._solved:
+                changed = False   # the flush after a time run: the film has no step to take (never its steady state)
+            quasi_static_step(t, dt, changed, lambda: self._static_solve(t), self._record_probes)
             return
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a time step needs dt > 0, got {dt}')
@@ -275,7 +280,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         if self.dynamic:
             self._dynamic_step(t, end)
         else:
-            self._static_solve(end)
+            self._static_solve(end, float(dt))
         self.time = end
         self.n_time_steps += 1
         self._solved = True
@@ -283,6 +288,8 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     def renderer(self):
         infos = {**FIELD_INFOS, **LAYER_FIELD_INFOS} if self.layers else FIELD_INFOS
+        if self.film is not None:
+            infos = {**infos, **FILM_FIELD_INFOS}
         return FEMFieldRenderer(self, self.name, infos, self._time_label)
 
     def _time_label(self):
@@ -296,9 +303,10 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     def work_counters(self) -> dict:
         factorizations = self.n_static_factorizations + (self.dynamics.n_factorizations if self.dynamics else 0)
+        film = {} if self.film is None else {'film_newton_iterations': self.film.n_iterations}
         return {'static_solves': self.n_static_solves, 'eigen_solves': self.n_eigen_solves,
                 'buckling_solves': self.n_buckling_solves, 'time_steps': self.n_time_steps,
-                'factorizations': factorizations}
+                'factorizations': factorizations, **film}
 
     def scalars(self) -> dict:
         """kinetic_energy, strain_energy, total_energy [J] of the time state (the last stationary solve or time step;
@@ -318,7 +326,8 @@ class MindlinPlatePhysics(PhysicsSolver):
         return {'u': self._u.copy(), 'v': self._v.copy(), 'a': None if self._a is None else self._a.copy(),
                 'loads0': None if self._loads0 is None else self._loads0.copy(), 'reaction': self._reaction.copy(),
                 'time': self.time, 'shown': self._shown.copy(), 'shown_v': self._shown_v.copy(),
-                'coupled': self._coupled.state(), 'layers': self._layer_state()}
+                'coupled': self._coupled.state(), 'layers': self._layer_state(),
+                'film': None if self.film is None else self.film.state()}
 
     def _layer_state(self):
         """Host copies of the injected temperature and the initial-stress values and load (None without layers)."""
@@ -344,8 +353,19 @@ class MindlinPlatePhysics(PhysicsSolver):
             self.layers.injected, self.layers.changed = layers['injected'], False
             self._conditions, self._initial_load = layers['conditions'], layers['initial_load']
             self._shown_conditions = layers['shown']
+        if self.film is not None and state['film'] is not None:
+            self.film.restore(state['film'])
 
     # --- features --------------------------------------------------------------
+
+    def fluid_film(self) -> PlateFilm:
+        """The fluid film between the plate and a fixed wall (plate_film.py), created by the first film feature."""
+        if self.film is None:
+            if self.dynamic:
+                raise ValueError(f'{self._label()}: a fluid film needs time_integration quasi_static: the inertia of '
+                                 'the fluid is not modelled')
+            self.film = PlateFilm(self)
+        return self.film
 
     def add_layer(self, layer):
         """A laminate.Layer on top of those added before (module header)."""
@@ -417,9 +437,9 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._a = None
 
     def add_probe(self, node, component) -> FieldProbe:
-        if component not in FIELD_INFOS and component not in LAYER_FIELD_INFOS:   # the latter refused without layers
-            raise ValueError(f"plate probe component {component!r} is not one of "
-                             f"{', '.join((*FIELD_INFOS, *LAYER_FIELD_INFOS))}")
+        known = (*FIELD_INFOS, *LAYER_FIELD_INFOS, *FILM_FIELD_INFOS)   # the latter two refused without layers / film
+        if component not in known:
+            raise ValueError(f"plate probe component {component!r} is not one of {', '.join(known)}")
         probe = FieldProbe(int(node), 0, component)
         self.probes.append((probe, int(node)))
         return probe
@@ -516,6 +536,8 @@ class MindlinPlatePhysics(PhysicsSolver):
         used[corners.ravel()] = True
         self._unused = np.repeat(~used, COMPONENTS)   # off-plate nodes: held at 0 (no element touches them)
         self._static_factor = None
+        if self.film is not None:
+            self.film.bound = False
         if self.dynamics is not None:
             if np.any(~(self._surface_density > 0.0)):
                 raise ValueError(f'{self._label()}: dynamics ({self.time_integration}) needs rho > 0 on every plate '
@@ -579,11 +601,19 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     # --- solves -------------------------------------------------------------------
 
-    def _static_solve(self, t=0.0):
-        """K u = f(t) with the supports held (one kept factor of K_ff: quasi-static steps reuse it); reactions."""
+    def _static_solve(self, t=0.0, dt=None):
+        """K u = f(t) with the supports held (one kept factor of K_ff: quasi-static steps reuse it); reactions. With a
+        fluid film the coupled solve of plate_film (dt: the step that ends at t, None stationary)."""
         if self._dirty:
             self._assemble()
         loads = self._external(t)
+        if self.film is not None:
+            if not self.film.bound:
+                self._check_rigid_motions()
+                self.film.bind(self.stiffness, self._free())
+            solution = self.film.solve(loads, t, dt, self._u)
+            self._take_static(solution, loads + self.film.load)
+            return
         free = self._free()
         if self._static_factor is None:
             self._check_rigid_motions()
@@ -594,6 +624,10 @@ class MindlinPlatePhysics(PhysicsSolver):
             self.n_static_factorizations += 1
         solution = np.zeros(self.n_dofs)
         solution[free] = host_solve(self._static_factor, loads[free], self._label())
+        self._take_static(solution, loads)
+
+    def _take_static(self, solution, loads):
+        """The static state `solution` under every load on the plate: state, reactions, shown fields."""
         self._u = solution
         self._v = np.zeros(self.n_dofs)
         self._a = None
@@ -624,6 +658,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         """PlateEigenSolve of the n_resonances modes nearest target_frequency (shift-invert eigsh of K - omega^2 M on
         the free dofs); mode 1 shown."""
         import scipy.sparse.linalg
+        self._leave_out_film('natural frequencies')
         if self._dirty:
             self._assemble()
         if np.any(~(self._surface_density > 0.0)):
@@ -658,6 +693,12 @@ class MindlinPlatePhysics(PhysicsSolver):
         self.select_resonance(1)
         return self.eigen_solve
 
+    def _leave_out_film(self, what):
+        """Refusal (overridable) of a solve that does not see the fluid film."""
+        if self.film is not None:
+            validated_check(self.domain).refuse(f'{self._label()}: the {what} do not include the fluid film',
+                                                FILM_IGNORED)
+
     def select_resonance(self, number):
         if self.eigen_solve is None or not 1 <= int(number) <= len(self.eigen_solve.resonances):
             raise ValueError(f'{self._label()}: no resonance {number}')
@@ -672,6 +713,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         import scipy.sparse.linalg
 
         from ...fem.line_fem import _equilibration, _scaled
+        self._leave_out_film('buckling loads')
         count = int(n_modes)
         if count < 1:
             raise ValueError(f'{self._label()}: n_modes must be >= 1, got {n_modes!r}')
@@ -783,6 +825,8 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     def _element_output(self, component) -> np.ndarray:
         """(n_elements,) values of a field, 0 off the plate."""
+        if component in FILM_FIELD_INFOS:
+            return self.film.element_output(component)
         if component not in LAYER_FIELD_INFOS:
             return self._ensure_outputs()[component]
         if self._layer_outputs is None:
@@ -835,7 +879,8 @@ class MindlinPlatePhysics(PhysicsSolver):
     def fem_field(self, component) -> tuple:
         """(P0 DofMap, per-element values) of a component."""
         from ...fem.dofs import lagrange_dofs
-        if component not in FIELD_INFOS and not (self.layers and component in LAYER_FIELD_INFOS):
+        if (component not in FIELD_INFOS and not (self.layers and component in LAYER_FIELD_INFOS)
+                and not (self.film is not None and component in FILM_FIELD_INFOS)):
             raise ValueError(f"{self._label()} has no field '{component}'")
         if self._element_map is None:
             self._element_map = lagrange_dofs(self.domain.mesh, 0)
@@ -849,6 +894,10 @@ class MindlinPlatePhysics(PhysicsSolver):
             return float(self._shown[COMPONENTS * node + index])
         if component == 'velocity_w':
             return float(self._shown_v[COMPONENTS * node])
+        if component in FILM_FIELD_INFOS:
+            if self.film is None:
+                raise ValueError(f"{self._label()}: '{component}' needs a fluid_film")
+            return self.film.value_at_node(node, component)
         corners = self.domain.mesh.triangles[self.elements][:, :3]
         touching = np.flatnonzero(np.any(corners == node, axis=1))
         if not touching.size:
@@ -858,5 +907,7 @@ class MindlinPlatePhysics(PhysicsSolver):
     def _record_probes(self, t, replace_same_time):
         for probe, node in self.probes:
             probe.record_value(np.float32(self.value_at_node(node, probe.field_component)), t, replace_same_time)
+        if self.film is not None:
+            self.film.record(t, replace_same_time)
         if self.energy_monitors:
             record_energy_monitors(self.energy_monitors, self.energies(), t, replace_same_time)

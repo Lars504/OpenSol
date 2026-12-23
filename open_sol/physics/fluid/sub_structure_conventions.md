@@ -261,3 +261,5 @@ and docstrings; settings: their help texts.
   triangles would be a separate float64 FEM path (Taylor-Hood P2 / P1, Picard or Newton, one LU per iteration on one
   pattern: cuDSS plan reuse), worth it only for a steady model whose march time or float32 bias the LBM cannot meet;
   transient flow stays LBM.
+- Fluid-structure interaction on triangles exists only for thin gaps: the lubrication film of the plate type
+  (`physics/mechanics/plate_film.py`). One with a flow around a deforming body needs that FEM flow first.

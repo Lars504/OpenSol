@@ -656,7 +656,8 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   acceleration, centrifugal and Coriolis loads, random vibration and shock from superposed modes,
   process steps (deposit, etch, release),
   frame (2D / 3D), plate (Mindlin), shell (flat facets on flat / cylindrical surfaces, large
-  deflection), layered sections of both (film stress, thermal strain, piezoelectric layers), thermoelastic damping,
+  deflection), layered sections of both (film stress, thermal strain, piezoelectric layers), fluid film under a plate
+  (two-way fluid-structure interaction: micropumps, valves), thermoelastic damping,
   fatigue life (cycle counting, life laws),
   mechanical bath (quantum
   features, mode numbering), viscoelastic moduli and the

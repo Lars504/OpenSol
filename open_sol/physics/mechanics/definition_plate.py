@@ -20,6 +20,7 @@ from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, solid_study
 from .definition_laminate import (TEMPERATURE_SLOT_DOC, in_plane_note, layer_features, layer_memory_items,
                                   layer_time_items, layers_carry_mass, stack_issues, stack_kwargs, stack_settings)
+from .definition_plate_film import FILM_FEATURE_TYPES, film_issues, film_memory_items, film_time_items
 from .definition_structural_dynamics import (ENERGY_SCALARS_HELP, TIME_FACTOR_PARAM, dynamics_kwargs,
                                              energy_monitor_feature, energy_scalar_outputs, initial_values_feature,
                                              mass_issues, node_values, selected_nodes, steps_in_time, time_function,
@@ -27,9 +28,10 @@ from .definition_structural_dynamics import (ENERGY_SCALARS_HELP, TIME_FACTOR_PA
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .plate import FIELD_INFOS, SUPPORT_KINDS, MindlinPlatePhysics
+from .plate_film import FILM_FIELD_INFOS
 
 PLATE_TYPE_NAME = 'plate'
-_ALL_FIELDS = {**FIELD_INFOS, **LAYER_FIELD_INFOS}
+_ALL_FIELDS = {**FIELD_INFOS, **LAYER_FIELD_INFOS, **FILM_FIELD_INFOS}
 _ENTRIES_PER_NODE = 63          # 3 dofs x 3 dofs x ~7 neighbouring nodes
 _PYTHON_CALLS = 120             # assembly and outputs (guess)
 _PRESTRESS = ('prestress_n_xx', 'prestress_n_yy', 'prestress_n_xy')
@@ -167,12 +169,14 @@ _FEATURES = tuple(
                 params=(Param('component', 'choice', 'w', label='Quantity', choices=tuple(_ALL_FIELDS),
                               choice_labels=tuple((name, info.label) for name, info in _ALL_FIELDS.items()),
                               help='w, rotations and velocity: the nodal value; moments, shear and layer stresses '
-                                   '(these need layer features): the mean over the elements at the node.',
+                                   '(these need layer features): the mean over the elements at the node. film_*: need '
+                                   'a fluid_film; the pressure is the nodal value.',
                               tip='Which quantity to record.'),),
                 result_kind='timeseries', summary='Records a plate quantity at a point.',
                 description="Result 'timeseries': one sample per stationary solve or time step at the point's mesh "
                             'node.',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=(TRIANGLE_MESH,)),
+    *FILM_FEATURE_TYPES,
     *layer_features('plate'),
     energy_monitor_feature('plate'),
     resonance_table_feature((TRIANGLE_MESH,)),
@@ -214,6 +218,7 @@ def _validate(vctx, physics_spec, settings_values):
         issues.extend(mass_issues(vctx, settings_values, 'plate'))
     issues.extend(stack_issues(vctx, physics_spec, settings_values, 'plate_probe'))
     issues.extend(in_plane_note(vctx, physics_spec))
+    issues.extend(film_issues(vctx, physics_spec, settings_values))
     return issues
 
 
@@ -242,7 +247,7 @@ def _memory_estimate(settings_values, mesh, context):
     items = (('plate: K, M, K_sigma (C, effective) and their free-dof copies (host CSR)',
               matrices * FLOAT64_CSR_ENTRY_BYTES * entries),
              ('plate: SuperLU factors (host heuristic)', (6 if stepping else 3) * host_real_lu_bytes(unknowns, 2)),
-             *layer_memory_items('plate', context.physics_spec, mesh))
+             *film_memory_items(context.physics_spec, mesh), *layer_memory_items('plate', context.physics_spec, mesh))
     return MemoryEstimate.from_items(host_items=items)
 
 
@@ -255,6 +260,7 @@ def _time_estimate(settings_values, mesh, context):
     items = (te.TimeItem('plate: assembly', 'setup', 1.0, 'guess',
                          (te.HostStream(40 * FLOAT64_CSR_ENTRY_BYTES * _ENTRIES_PER_NODE * int(mesh.n_nodes)),
                           te.PythonCalls(_PYTHON_CALLS))),
+             *film_time_items(context.physics_spec, mesh, stepping),
              *layer_time_items('plate', context.physics_spec, mesh))
     if stepping:
         step_items, dt_limit = time_step_items('plate', unknowns, 3.0, settings_values, True)
@@ -284,7 +290,9 @@ PLATE = PhysicsType(
                 'forces Q_x, Q_y (N / m); scalars kinetic, strain and total energy. Layered '
                 'sections (layer features: films, plies, piezoelectric sheets with film stress and thermal expansion) '
                 'bend the plate as a stack whose edges move freely in the plane, with the stiffness D - B A^-1 B '
-                '(exact for symmetric stacks and for layers of one Poisson ratio) and stresses per layer. Not here: '
+                '(exact for symmetric stacks and for layers of one Poisson ratio) and stresses per layer. A fluid_film '
+                'between the plate and a fixed wall couples the plate to a flowing liquid (micropumps, valves, flow '
+                'sensors). Not here: '
                 'membrane (in-plane) '
                 'action and curved shells (the shell type), a prestress solved from in-plane loads, elastic '
                 'foundations, higher-order elements.',
@@ -292,7 +300,7 @@ PLATE = PhysicsType(
     features=_FEATURES,
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
-    output_fields=tuple(_ALL_FIELDS.values()),   # the layer stresses only with layer features (renderer)
+    output_fields=tuple(_ALL_FIELDS.values()),   # layer stresses, film fields: only with their features (renderer)
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
@@ -310,7 +318,8 @@ PLATE = PhysicsType(
 
 def _selftest_cases():
     from .selftests_plate import PLATE_CASES
-    return PLATE_CASES
+    from .selftests_plate_film import PLATE_FILM_CASES
+    return PLATE_CASES + PLATE_FILM_CASES
 
 
 def register(registry):

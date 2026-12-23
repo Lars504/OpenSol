@@ -501,7 +501,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Params and checks: `model/definition_gas_film.py` (gas state, etch holes; shared with the membrane), film models, the
   triangle feature and slide_film_damping: `definition_gas_film.py`. A new choice Param goes into its `_CHOICES`.
 - Not built: films in a driven membrane, plate or shell, a moving counter wall (two solids facing each other), pressure
-  in front of comb-finger tips.
+  in front of comb-finger tips. An incompressible film with finite gap changes under a plate (stationary, quasi-static):
+  section "Fluid film under a plate".
 
 ## SolidMechanics3DPhysics / ElasticSystem3D (solid_mechanics_3d)
 - Matrix-free (no CSR): `kernels3d.BrickKernels` products, every CG step a `FusedBrickIteration` and the gpu check
@@ -1082,6 +1083,22 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   coupled_force_* scalars. A new slot goes into the solver's COUPLED_LOAD_SLOTS and the definition's _SLOT_DOCS.
 - Its eigen solve shares the beam's resonance_table feature (`definition_beam.resonance_table_feature`): a change of
   either eigen-solve record (frequency, omega, info target_frequency) changes both.
+
+## Fluid film under a plate (`plate_film.py`, `definition_plate_film.py`; features of the plate type)
+- Two-way fluid-structure interaction for micropumps, valves and flow sensors: incompressible Reynolds film, gap
+  h = g0 + s w (s = +1 film below, -1 above), one Newton system with the plate; equations, signs, ports and scaling:
+  module header. Not `fem/squeeze_film.py` (compressible, linearised about a fixed gap, harmonic).
+- Pressures are relative to the other side of the plate; a load on the plate stays the `pressure` feature. Port flows
+  are consistent nodal residuals, so they balance the volume change to the Newton tolerance: keep one mass matrix for
+  the pressure load and the volume (another quadrature breaks that and the power balance).
+- `MindlinPlatePhysics._static_solve` hands over to `PlateFilm.solve` when `film` is set; no kept factor then (every
+  Newton iteration factors plate and film), so layer_charge leaves out its linear capacitance. `film.bound` is dropped
+  by every re-assembly; port volumes and the last deflection survive it. The end-of-run flush never re-solves.
+- quasi_static starts from the drawn gap, not from initial_values. newmark / generalized_alpha are errors, not
+  overridable: the added mass of the liquid is not modelled and usually exceeds the plate's.
+- Not built: contact (a closing gap ends the run; a valve that closes is the port's `valve`), inertia of the fluid,
+  compressible film, films on both sides, a film under the shell or membrane types, flow around bodies in a wide
+  channel (no FEM flow in the project: `physics/fluid/sub_structure_conventions.md`, "Triangles / cuDSS").
 
 ## Shell (type shell; `shell.py`, `definition_shell.py`; flat facets on a mapped surface)
 - The 2D triangle mesh is a parameter domain mapped onto the surface (`surface_points` / `surface_frames`: 'flat', a
