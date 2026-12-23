@@ -61,7 +61,10 @@ def solve_static_profile(space, law, density, surface_tension, potential=0.0, *,
     if not (density > 0.0 and surface_tension >= 0.0):
         raise ValueError(f'{name}: need a density > 0 and a surface tension >= 0, got {density!r}, {surface_tension!r}')
     solver = SparseDirectSolver(backend='cpu') if solver is None else solver
-    potential = space.at_quadrature(potential).astype(np.float64)
+    potential = space.at_quadrature(potential)
+    if np.iscomplexobj(potential):
+        raise ValueError(f'{name}: the static potential must be real (a phasor drives LinearFilm, not the film at rest)')
+    potential = potential.astype(np.float64)
     measure = space.load(1.0)                                              # c: c^T h = volume
     held = volume is not None
     shared = held and np.ndim(volume) == 0                                 # one mu_0 for every part

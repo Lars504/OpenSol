@@ -35,7 +35,8 @@ from functools import cached_property
 import numpy as np
 
 SYMMETRY_TOLERANCE = 1e-12     # x the largest entry of a pair of blocks (_mirrored)
-NULL_TOLERANCE = 1e-12         # row sums of K against those of |K|, row by row, for a constant to be a null vector
+NULL_TOLERANCE = 1e-10         # row sums of K against those of |K|, row by row, for a constant to be a null vector
+                               # (their roundoff grows as the squared aspect ratio of an element: 1e-12 at 100)
 _ROW_FACTORS = {'phi': -1.0}   # r_e of the module header (every other equation: -j)
 
 

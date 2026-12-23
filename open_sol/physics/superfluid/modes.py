@@ -154,8 +154,8 @@ class _Search:
         if self.sigma == 0.0:
             if (system.right_null & ~system.volume_conserved).any() or not (system.hermitian or system.real):
                 raise ValueError(f'{self.label}: with damping or a helium reservoir the modes need a target frequency > 0')
-            pins = [system.slices['phi'].start + int(np.argmax(system.phi_parts == part))
-                    for part in np.flatnonzero(system.right_null)]
+            pins = np.array([system.slices['phi'].start + int(np.argmax(system.phi_parts == part))
+                             for part in np.flatnonzero(system.right_null)], dtype=np.int64)      # empty at order m >= 1
             entries = np.full(len(pins), float(np.abs(system.stiffness.diagonal()).mean()))
             matrices.append(scipy.sparse.csr_matrix((entries, (pins, pins)), shape=system.stiffness.shape))
             coefficients.append(1.0)
@@ -310,8 +310,8 @@ def _mode(system, omega, vector) -> FilmMode:
     eta, phi = values.pop('eta'), values.pop('phi')
     surface = 0.5 * float(np.vdot(eta, film.restoring_matrix @ eta).real)
     kinetic = 0.5 * float(np.vdot(phi, film.flux_stiffness @ phi).real)
-    moving = slice(0, system.slices['eta'].stop)          # phi^ and eta: the film's own energy
-    own = np.asarray(vector)[moving] * factor
-    total = 0.25 * float(np.vdot(own, system.stiffness[moving][:, moving] @ own).real)
+    own = np.asarray(vector) * factor
+    own[system.slices['eta'].stop:] = 0.0               # phi^ and eta only: the film's own energy
+    total = 0.25 * float(np.vdot(own, system.stiffness @ own).real)
     return FilmMode(omega=complex(omega), eta=eta, phi_amplitude=phi, surface_energy=surface, kinetic_energy=kinetic,
                     total_energy=total, residual=float(np.linalg.norm(left - right) / size), extra=values)
