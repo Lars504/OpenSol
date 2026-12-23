@@ -131,6 +131,53 @@ def _check_operator(_):
     return scaled_worst_result(errors, tolerances, **details)
 
 
+# ---- solid_fem3d_bloch_loose_piece: a block with a void beside it in the period (CPU, no model) ----
+# The cell and material A above; the solid fills cubes of the x period named by their index, the rest is void. A block
+# of two cubes that touches x_lo opposite the void (0, 1), stands free inside (1, 2) or is cut in two by the periodic
+# faces (0, 3) is one free body in the periodic medium: 6 rigid motions at any k and the same frequencies, to round-off
+# (the Kuhn cubes are the same everywhere). The full bar continues into its image: 3 translations and the turn about x
+# at k = 0, nothing at k != 0.
+_BLOCKS = {'inside': (1, 2), 'opposite a void': (0, 1), 'cut by the faces': (0, 3)}
+
+
+def _block_system(cubes, wavenumber):
+    """(assembled ElasticFEMSystem3D, mass CSR) of the solid in the given cubes of the x period, no supports."""
+    from ...fem.elasticity3d import isotropic_matrix_3d
+    from ...fem.mesh3d import structured_box_mesh
+    from .bloch3d import bloch_cell_3d
+    from .system_fem3d import ElasticFEMSystem3D
+    edges_x = np.linspace(0.0, _CELL_PERIOD, int(round(_CELL_PERIOD / _CELL_STEP)) + 1)
+    mesh = structured_box_mesh(edges_x, edges_x[:2], edges_x[:2])
+    system = ElasticFEMSystem3D(mesh, 2, lambda: 'Bloch loose piece self-test')
+    system.bloch = bloch_cell_3d(system.full, (True, False, False), (wavenumber, 0.0, 0.0))
+    system.rigid_motions_allowed = True
+    solid = np.isin(np.floor(mesh.centroids()[:, 0] / _CELL_STEP), cubes)
+    lame_lambda, mu = _lame(*_CELL_A[:2])
+    count = mesh.n_elements
+    system.assemble(isotropic_matrix_3d(np.full(count, lame_lambda), np.full(count, mu)) * solid[:, None, None], solid)
+    return system, system.mass(np.where(solid, _CELL_A[2], 0.0))
+
+
+def _check_loose_piece(_):
+    from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
+    from .modal import solve_modes
+    target = 2.0 * math.pi * 0.25 * math.sqrt(_CELL_A[0] / _CELL_A[2]) / (4.0 * _CELL_STEP)   # half the bar's f_L
+    counts, bands = {}, {}
+    for name, cubes in _BLOCKS.items():
+        system, mass = _block_system(cubes, _CELL_K)
+        counts[name] = system.n_rigid_motions
+        solve = solve_modes(system.operator, mass, None, target, _CELL_MODES, 3, ArpackShiftInvertSolver(),
+                            prolongation=_cell_prolongation(system), rigid_motions=system.n_rigid_motions)
+        bands[name] = sorted(resonance.frequency for resonance in solve.resonances)
+    for name, wavenumber in (('bar, k = 0', 0.0), ('bar, k', _CELL_K)):
+        counts[name] = _block_system((0, 1, 2, 3), wavenumber)[0].n_rigid_motions
+    passed = counts == {**dict.fromkeys(_BLOCKS, 6), 'bar, k = 0': 4, 'bar, k': 0}
+    errors = {name: _band_error(bands[name], bands['inside']) for name in _BLOCKS if name != 'inside'}
+    tolerances = dict.fromkeys(errors, _BAND_TOLERANCE)
+    errors['rigid_counts'], tolerances['rigid_counts'] = (0.0 if passed else math.inf), 1.0
+    return scaled_worst_result(errors, tolerances, rigid=counts, bands_Hz=bands)
+
+
 # ---- solid_fem3d_bloch_bulk_bands: all-periodic cells, a plane wave along x (isotropic, gamma, piezo) ----
 # A 1 x 0.25 x 0.25 um cell of 125 nm Kuhn cubes (P2), every axis periodic, bloch_kx = 0.4 pi / a: the three lowest
 # bands are the bulk plane waves exp(-j k x) (the folded ones lie above 1.6 pi / a), rho omega^2 = the eigenvalues of
@@ -540,6 +587,14 @@ BLOCH_FEM_3D_CASES = (
                      'refused at k = 0, counted as 1 motion when allowed, none at k != 0). measured = error = the worst '
                      'deviation in tolerance units, tolerance 1.'),
         specs=dict, check=_check_operator),
+    SelfTestCase(
+        name='solid_fem3d_bloch_loose_piece', label='Solid mechanics 3D on tetrahedra: a Bloch cell with voids',
+        description=('ElasticFEMSystem3D directly (no model run, P2, 4 x 1 x 1 cubes), periodic along x at k = 0.3 pi '
+                     '/ a: a block of two cubes standing free in the cell, touching x_lo opposite a void, or cut in '
+                     f'two by the periodic faces has the same {_CELL_MODES} frequencies (relative {_BAND_TOLERANCE:g}) '
+                     'and 6 rigid motions; the bar through the cell has 4 at k = 0 and none at k. measured = error = '
+                     'the worst deviation in tolerance units, tolerance 1.'),
+        specs=dict, check=_check_loose_piece, max_wall_time=60.0),
     SelfTestCase(
         name='solid_fem3d_bloch_relaxed_prestress',
         label='Solid mechanics 3D on tetrahedra: relaxed prestress of a free Bloch cell (phase-1 static state)',

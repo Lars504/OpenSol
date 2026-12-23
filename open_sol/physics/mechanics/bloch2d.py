@@ -1,27 +1,27 @@
 """Bloch / Floquet unit cells of the 2D solid (solid_mechanics, periodic_x / periodic_y): the periodic identification of
 the tensor mesh's Q1 corner nodes or of a triangle Lagrange map as a bloch3d.BlochCell3D (z never periodic), and the
-rigid translations a periodic solid region keeps. Host numpy (scipy inside functions)."""
+free rigid motions of a body in the plane. Host numpy."""
 # The phase convention is bloch3d's (fem.dofs.bloch_master_map): u(x + L) = u(x) e^{-j k L} with exp(+j omega t), every
 # component of a node (u_x, u_y, the guided u_z amplitude, phi) shares the node's master and phase, K_r = P^H K P and
-# M_r = P^H M P (complex Hermitian; real when every k L is a multiple of pi). A solid region that wraps through a
-# periodic side cannot rotate (u_y(x + L) = u_y(x) forbids w L); at a trivial phase (every periodic phase 1) it keeps
-# the translations its held dofs leave free, at any other phase none. A region that touches no periodic partner keeps
-# the ordinary rules of its system.
+# M_r = P^H M P (complex Hermitian; real when every k L is a multiple of pi). Ties between solid and solid only, bodies
+# and their rigid motions: bloch3d header.
 import numpy as np
 
 from ...fem.dofs import bloch_master_map, bloch_masters
 from .bloch3d import BlochCell3D
 
 AXES_2D = ('x', 'y')
+_RANK_TOLERANCE = 1e-9
 
 
-def _cell(master, phase, periodic, wavenumbers) -> BlochCell3D:
+def _cell(master, phase, periodic, wavenumbers, extents) -> BlochCell3D:
     """BlochCell3D of 2D masters (phase within 1e-15 of real made real by bloch_master_map; float64 when real)."""
     if not np.any(np.asarray(phase).imag):
         phase = np.ascontiguousarray(np.asarray(phase).real)
     trivial = bool(np.all(phase == 1.0))
     return BlochCell3D(master=master, phase=phase, wavenumbers=(*wavenumbers, 0.0), periodic=(*periodic, False),
-                       trivial=trivial)
+                       trivial=trivial, extents=tuple(float(extents[axis]) if axis < 2 and periodic[axis] else 1.0
+                                                      for axis in range(3)))
 
 
 def _checked(periodic, wavenumbers) -> tuple:
@@ -51,53 +51,30 @@ def tensor_bloch_cell(node_shape, extents, periodic, wavenumbers) -> BlochCell3D
         return partners
     master, phase = bloch_master_map(nodes.size, tuple(float(value) for value in extents),
                                      {axis: wavenumbers[axis] for axis in range(2) if periodic[axis]}, partners_of)
-    return _cell(master, phase, periodic, wavenumbers)
+    return _cell(master, phase, periodic, wavenumbers, extents)
 
 
 def triangle_bloch_cell(dofs, periodic, wavenumbers) -> BlochCell3D:
-    """BlochCell3D of a triangle Lagrange DofMap (fem.dofs.bloch_masters: L = the node extent along the axis);
-    ValueError when the two sides of a periodic axis are meshed differently or the map's elements do not reach both
-    sides alike."""
+    """BlochCell3D of a Lagrange DofMap of every triangle (fem.dofs.bloch_masters: L = the node extent along the axis;
+    a solid's own map: BlochCell3D.on_solid_map); ValueError when the two sides of a periodic axis are meshed
+    differently."""
     periodic, wavenumbers = _checked(periodic, wavenumbers)
     master, phase = bloch_masters(dofs, {axis: wavenumbers[axis] for axis in range(2) if periodic[axis]})
-    return _cell(master, phase, periodic, wavenumbers)
+    points = dofs.mesh.points
+    return _cell(master, phase, periodic, wavenumbers, points.max(axis=0) - points.min(axis=0))
 
 
-def joined_regions(labels, master) -> np.ndarray:
-    """Region label per dof / node after joining the regions of periodic partners (labels int (n,), < 0 = no region;
-    returned labels are 0-based compact, -1 kept)."""
-    import scipy.sparse
-    from scipy.sparse.csgraph import connected_components
-    labels = np.asarray(labels, dtype=np.int64)
-    inside = labels >= 0
-    if not inside.any():
-        return labels.copy()
-    names, compact = np.unique(labels[inside], return_inverse=True)
-    region = np.full(labels.size, -1, dtype=np.int64)
-    region[inside] = compact
-    moved = np.flatnonzero((master != np.arange(master.size)) & inside)
-    moved = moved[region[master[moved]] >= 0]
-    graph = scipy.sparse.coo_matrix((np.ones(moved.size, dtype=np.int8), (region[moved], region[master[moved]])),
-                                    shape=(names.size, names.size))
-    _, joined = connected_components(graph, directed=False)
-    region[inside] = joined[region[inside]]
-    return region
-
-
-def wrapping_regions(region, master) -> np.ndarray:
-    """Bool per region (0 .. region.max()) that holds a dof / node standing for another (it wraps through a side)."""
-    count = int(region.max()) + 1 if region.size and region.max() >= 0 else 0
-    moved = (master != np.arange(master.size)) & (region >= 0)
-    return np.bincount(region[moved], minlength=count) > 0
-
-
-def free_translations(region, held, wraps) -> np.ndarray:
-    """Free translation components per wrapping region of a trivial-phase cell: the components (u_x, u_y; 2 columns of
-    held (n, c) bool) no member dof holds (0 for a region that does not wrap)."""
-    count = wraps.size
-    free = np.zeros(count, dtype=np.int64)
-    inside = region >= 0
-    for component in range(2):
-        held_any = np.bincount(region[inside & held[:, component]], minlength=count) > 0
-        free += (~held_any).astype(np.int64)
-    return np.where(wraps, free, 0)
+def planar_free_motions(held_x, held_y, winds) -> int:
+    """Free rigid motions (0 - 3: two translations and the rotation) of a body whose u_x is held at the points held_x
+    (n, 2) and u_y at held_y (m, 2); winds: it continues into its own image, which excludes the rotation."""
+    at = np.concatenate([held_x, held_y])
+    rows = np.zeros((len(at) + 1, 3))
+    rows[-1, 2] = float(winds)
+    if len(at):
+        relative = at - at.mean(axis=0)
+        relative /= float(np.abs(relative).max()) or 1.0
+        n_x = len(held_x)
+        rows[:n_x, 0], rows[:n_x, 2] = 1.0, -relative[:n_x, 1]
+        rows[n_x:-1, 1], rows[n_x:-1, 2] = 1.0, relative[n_x:, 0]
+    singular = np.linalg.svd(rows, compute_uv=False)
+    return 3 - int(np.count_nonzero(singular > _RANK_TOLERANCE * max(singular[0], 1e-300)))

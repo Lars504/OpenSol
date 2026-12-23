@@ -286,14 +286,15 @@ class ElasticSystem(ElasticSystemBase):
     (PCGSolver on the CSR) or a direct factor of A_solve (sparse_direct, made by the first solve after an assembly) and
     the reaction / gradient post-processing; the physics supplies coefficients and loads. axisymmetric (set before
     prepare): (r, z) ring weights and the hoop terms. `bloch` (bloch2d BlochCell3D over the window nodes, set by the
-    physics) makes the rigid-mode check periodic; with `rigid_motions_allowed` the free translations of a
-    trivial-phase cell are counted in n_rigid_motions instead of refused."""
+    physics) makes the rigid-mode check periodic; with `rigid_motions_allowed` the free rigid motions of a cell are
+    counted in n_rigid_motions instead of refused."""
 
     axisymmetric = False
     accepts_direct = True
     bloch = None                    # bloch3d.BlochCell3D of the periodic window sides (bloch2d.tensor_bloch_cell)
-    rigid_motions_allowed = False   # a Bloch cell about a target > 0: its free translations are counted
+    rigid_motions_allowed = False   # a Bloch cell about a target > 0: its free rigid motions are counted
     n_rigid_motions = 0             # free rigid motions of the last assembly (rigid_motions_allowed only)
+    bodies = None                   # bloch3d.PeriodicBodies of a Bloch cell (set by the rigid-mode check)
 
     # --- allocation -----------------------------------------------------------
 
@@ -486,6 +487,7 @@ class ElasticSystem(ElasticSystemBase):
         held = self.held.ravel()
         unconnected = (data[diagonal_positions] <= 0) & ~held   # dofs of nodes touching no solid element
         fixed = held | unconnected
+        self.tie_solid(solid_elements)
         self._check_rigid_modes(solid_elements)
         fixed_values = xp.where(held, self.held_values.ravel(), 0.0).astype(dtype, copy=False)
 
@@ -576,13 +578,19 @@ class ElasticSystem(ElasticSystemBase):
             xp.where(invertible, -block_xy / safe_determinant, 0.0),
             xp.where(invertible, block_xx / safe_determinant, 1.0 / block_yy)))
 
+    def tie_solid(self, solid_elements) -> None:
+        """A Bloch cell's displacement ties between the nodes of solid elements only (BlochCell3D.between_solid)."""
+        if self.bloch is not None:
+            solid = np.pad(np.asarray(to_host(solid_elements), dtype=bool), 1)
+            nodes = solid[:-1, :-1] | solid[1:, :-1] | solid[:-1, 1:] | solid[1:, 1:]
+            self.bloch = self.bloch.between_solid(nodes.reshape(-1))
+
     def _check_rigid_modes(self, solid_elements):
         """Raise ValueError when a solid region (elements with stiffness, joined through shared corners) admits a
         rigid motion: no held u_x, no held u_y, or held u_x nodes on one horizontal line and held u_y nodes on one
         vertical line (rotation free); axisymmetric: no held u_z (= u_y) only (u_r strains the hoop). A Bloch cell
-        (`bloch`): regions join through periodic partners; a wrapping region is stable at a non-trivial phase and keeps
-        its unheld translations at a trivial one (counted with rigid_motions_allowed, else refused). Skipped while the
-        solid and held sets are unchanged."""
+        (`bloch`): regions join through periodic partners (_periodic_stable). Skipped while the solid and held sets are
+        unchanged."""
         xp = self.xp
         signature = (solid_elements.copy(), self.held.copy())
         cached = self._rigid_signature
@@ -630,31 +638,39 @@ class ElasticSystem(ElasticSystemBase):
                     f'm (from the window corner): {reason}. Hold every solid region with Fixed, Roller or '
                     'Displacement supports on outer faces or a Fixed (domain) region, e.g. rollers on x_lo and y_lo, '
                     'or give the material around it stiffness so that it joins a held region'
-                    + ('; a free Bloch cell (every periodic phase 1, e.g. bloch_k 0) solves only about an '
-                       'eigenfrequency target_frequency > 0, where its rigid modes are dropped.'
+                    + ('; a Bloch cell with free rigid motions (every periodic phase 1, e.g. bloch_k 0, or a piece '
+                       'that does not continue into the neighbouring cells) solves only about an eigenfrequency '
+                       'target_frequency > 0, where its rigid modes are dropped.'
                        if self.bloch is not None else '.'))
         self._rigid_signature = signature
 
     def _periodic_stable(self, node_region, stable):
-        """Stable flags per region of a Bloch cell (regions joined through periodic partners, node_region 0-based, -1
-        off the solid): a wrapping group is stable at a non-trivial phase; at a trivial one its unheld translations are
-        counted (rigid_motions_allowed) or leave it unstable; a group that does not wrap keeps the ordinary flags."""
-        from .bloch2d import free_translations, joined_regions, wrapping_regions
-        bloch = self.bloch
-        group = joined_regions(node_region, bloch.master)
-        wraps = wrapping_regions(group, bloch.master)
-        region_group = np.full(stable.size, -1, dtype=np.int64)
-        region_group[node_region[node_region >= 0]] = group[node_region >= 0]
-        ordinary = np.bincount(region_group, weights=(~stable).astype(np.float64), minlength=wraps.size) == 0
-        if bloch.trivial:
-            free = free_translations(group, to_host(self.held).reshape(-1, 2), wraps)
-            if self.rigid_motions_allowed:
-                self.n_rigid_motions = int(free.sum())
-                free[:] = 0
-            group_stable = np.where(wraps, free == 0, ordinary)
-        else:
-            group_stable = wraps | ordinary
-        return group_stable[region_group]
+        """Stable flags per region of a Bloch cell (node_region 0-based, -1 off the solid): those of its body, the
+        regions joined through the ties (bloch3d header), whose free rigid motions are counted (rigid_motions_allowed)
+        or leave it unstable."""
+        from .bloch2d import planar_free_motions
+        from .bloch3d import periodic_bodies
+        x_nodes, y_nodes = (np.concatenate(([0.0], np.cumsum(widths))) for widths in (self.dx_window, self.dy_window))
+        points = np.stack(np.meshgrid(x_nodes, y_nodes, indexing='ij'), axis=-1).reshape(-1, 2)
+        self.bodies = bodies = periodic_bodies(node_region, self.bloch, points)
+        points = points + bodies.offset
+        n_bodies = bodies.locked.size
+        held = np.asarray(to_host(self.held)).reshape(-1, 2) & (bodies.body >= 0)[:, None]
+        at = []   # per component the held points of every body
+        for component in range(2):
+            nodes = np.flatnonzero(held[:, component])
+            nodes = nodes[np.argsort(bodies.body[nodes], kind='stable')]
+            counts = np.bincount(bodies.body[nodes], minlength=n_bodies)
+            at.append(np.split(points[nodes], np.cumsum(counts)[:-1]))
+        free = np.array([0 if bodies.locked[body] else
+                         planar_free_motions(at[0][body], at[1][body], bool(len(bodies.windings[body])))
+                         for body in range(n_bodies)])
+        if self.rigid_motions_allowed:
+            self.n_rigid_motions = int(free.sum())
+            return np.ones_like(stable)
+        region_body = np.zeros(stable.size, dtype=np.int64)
+        region_body[node_region[node_region >= 0]] = bodies.body[node_region >= 0]
+        return free[region_body] == 0
 
     # --- solve ----------------------------------------------------------------
 

@@ -17,7 +17,7 @@ from ...fem.assembly import pattern_sum
 from ...fem.elasticity3d import COMPONENTS, assemble_elastic_mass_3d, assemble_elastic_stiffness_3d
 from ...fem.mesh3d import window_faces
 from ...fem.dofs import bloch_prolongation
-from .bloch3d import bloch_cell_3d
+from .bloch3d import bloch_cell_3d, periodic_bodies
 from .pml3d import ring_only_dofs
 from .system3d import RIGID_RANK_TOLERANCE, rigid_motion_text
 from .system_fem import DirectElasticSystem, factor_text
@@ -188,6 +188,8 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         active = np.zeros(self.n_dofs, dtype=bool)
         active[full.element_dofs[solid].ravel()] = True
         self.active = active
+        if self.bloch is not None:
+            self.bloch = self.bloch.between_solid(active)
         if self.connectors:
             self._place_connectors(np.where(active, np.arange(self.n_dofs), -1), full.dof_points(),
                                    self.held & active[:, None])
@@ -253,7 +255,7 @@ class ElasticFEMSystem3D(DirectElasticSystem):
             return (self.prolongation, None) if self.connectors else None
         if self._periodic_static is None:
             self._require_assembled()
-            cell = bloch_cell_3d(self.full, self.bloch.periodic, (0.0, 0.0, 0.0))
+            cell = bloch_cell_3d(self.full, self.bloch.periodic, (0.0, 0.0, 0.0)).between_solid(self.active)
             columns, prolongation = bloch_prolongation(*cell.vector_masters(COMPONENTS), self.free)
             kept = np.ones(columns.size, dtype=bool)
             kept[self._gauge_columns(cell, columns)] = False
@@ -268,9 +270,8 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         import scipy.linalg
         column_of = np.full(COMPONENTS * self.n_dofs, -1, dtype=np.int64)
         column_of[columns] = np.arange(columns.size)
-        points = self.full.dof_points()
         pins = []
-        for members, null_basis, centroid, scale in self._rigid_regions(self.held & self.active[:, None], cell):
+        for members, null_basis, centroid, scale, points in self._rigid_regions(self.held & self.active[:, None], cell):
             count = null_basis.shape[1]
             if not count:
                 continue
@@ -351,19 +352,16 @@ class ElasticFEMSystem3D(DirectElasticSystem):
     def _rigid_regions(self, held, bloch):
         """Per solid region (solid elements joined through shared dofs and the periodic partners of bloch): (member
         scalar dofs, null basis (6, r) of its free rigid motions (t, w) at the scaled points (x - centroid) / scale,
-        centroid, scale); the 6 x 6 Gram matrix of the rows (e_a, x~ x e_a) at its held dofs plus the rows the periodic
-        axes exclude (bloch3d.rigid_rows) and those of springs to ground and of prescribed connector motions (bonded
-        interface layers and rigid connectors join regions); r = 0:
-        none free, a region without any support or periodic axis: all 6."""
+        centroid, scale, x (n_dofs, 3): with the pieces of a region moved together across the periodic faces); the
+        6 x 6 Gram matrix of the rows (e_a, x~ x e_a) at its held dofs plus w x g = 0 of its windings g (bloch3d header)
+        and the rows of springs to ground and of prescribed connector motions (bonded interface layers and rigid
+        connectors join regions); r = 0: none free, a region without any support or winding: all 6."""
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
         full = self.full
         local = full.element_dofs[self.solid]
         first = np.broadcast_to(local[:, :1], local.shape).ravel()   # every element dof joined to its first dof
         second = local.ravel()
-        if bloch is not None:   # a region continues across its periodic faces
-            first = np.concatenate([first, np.arange(self.n_dofs)])
-            second = np.concatenate([second, bloch.master])
         if self.surface_terms:
             joined = [term.joined_dofs() for term in self.surface_terms]
             first = np.concatenate([first, *(pair[0] for pair in joined)])
@@ -374,7 +372,11 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, second)), shape=(self.n_dofs, self.n_dofs))
         _, labels = connected_components(graph, directed=False)
         points = full.dof_points()
-        periodic_rows = np.zeros((0, 6)) if bloch is None else bloch.rigid_rows()
+        bodies = None
+        if bloch is not None:   # a region continues across its periodic faces
+            bodies = periodic_bodies(np.where(self.active, labels, -1), bloch, points)
+            labels, points = bodies.body, points + bodies.offset
+            springs = [(anchor, at + bodies.offset[anchor], along) for anchor, at, along in springs]
         active = np.flatnonzero(self.active)   # node indices per region (one sort, no full pass per region)
         region_of = labels[active]
         order = np.argsort(region_of, kind='stable')
@@ -389,14 +391,20 @@ class ElasticFEMSystem3D(DirectElasticSystem):
             position = points[node] if node.size else points[members]
             centroid = position.mean(axis=0)
             scale = float(np.sqrt(np.mean(np.sum((position - centroid) ** 2, axis=1)))) or 1.0
-            if node.size == 0 and not (periodic_rows.size or guides) and not any(len(along) for _, along in spring):
-                yield members, np.eye(6), centroid, scale
+            windings = np.zeros((0, 3)) if bodies is None else bodies.windings[labels[members[0]]]
+            if bodies is not None and bodies.locked[labels[members[0]]]:
+                yield members, np.zeros((6, 0)), centroid, scale, points
+                continue
+            if node.size == 0 and not (len(windings) or guides) and not any(len(along) for _, along in spring):
+                yield members, np.eye(6), centroid, scale, points
                 continue
             relative = (points[node] - centroid) / scale
             rows = np.zeros((node.size, 6))
             rows[np.arange(node.size), component] = 1.0
             rows[:, 3:] = np.cross(relative, np.eye(3)[component])   # u_a = t_a + omega . (x x e_a)
-            rows = np.concatenate([rows, math.sqrt(max(node.size, 1)) * periodic_rows])   # comparable weight
+            for winding in windings:   # w x g = 0, comparable weight
+                turning = np.cross(np.eye(3), winding / np.linalg.norm(winding)).T
+                rows = np.concatenate([rows, math.sqrt(max(node.size, 1)) * np.hstack([np.zeros((3, 3)), turning])])
             if spring:
                 rows = np.concatenate([rows, *(np.hstack([along, np.cross((at - centroid) / scale, along)])
                                                for at, along in spring)])
@@ -405,32 +413,29 @@ class ElasticFEMSystem3D(DirectElasticSystem):
                                                for connector in guides)])
             eigenvalues, eigenvectors = np.linalg.eigh(rows.T @ rows)
             threshold = RIGID_RANK_TOLERANCE * eigenvalues[-1]
-            yield members, eigenvectors[:, eigenvalues <= threshold], centroid, scale
+            yield members, eigenvectors[:, eigenvalues <= threshold], centroid, scale, points
 
     def _check_rigid_modes(self, held):
-        """ValueError for a solid region (_rigid_regions) whose held dofs, with the rows the periodic axes exclude,
-        leave a rigid motion free; a Bloch phase != 1 admits none. With rigid_motions_allowed the free motions are
-        counted in n_rigid_motions instead."""
+        """ValueError for a solid region (_rigid_regions) whose held dofs and windings leave a rigid motion free. With
+        rigid_motions_allowed the free motions are counted in n_rigid_motions instead."""
         self.n_rigid_motions = 0
         bloch = self.bloch
-        if bloch is not None and not bloch.trivial:
-            return
-        points = self.full.dof_points()
         extent = float(np.max(np.array(self.mesh.window[3:]) - np.array(self.mesh.window[:3])))
-        for members, null_basis, centroid, scale in self._rigid_regions(held, bloch):
+        for members, null_basis, centroid, scale, points in self._rigid_regions(held, bloch):
             if not null_basis.shape[1]:
                 continue
             if self.rigid_motions_allowed:
                 self.n_rigid_motions += null_basis.shape[1]
                 continue
-            if not held[members].any() and bloch is None and null_basis.shape[1] == 6:
+            if not held[members].any() and null_basis.shape[1] == 6:
                 reason = 'it has no support at all'
             else:
                 reason = (f'{null_basis.shape[1]} rigid motion(s) stay free, e.g. '
                           + rigid_motion_text(null_basis, centroid, scale, extent))
             low, high = points[members].min(axis=0), points[members].max(axis=0)
             where = ', '.join(f'{axis} {low[index]:.4g} .. {high[index]:.4g} m' for index, axis in enumerate('xyz'))
-            remedy = ('; a free Bloch cell (every periodic phase 1, e.g. k = 0) solves only about an eigenfrequency '
+            remedy = ('; a Bloch cell with free rigid motions (every periodic phase 1, e.g. k = 0, or a piece that '
+                      'does not continue into the neighbouring cells) solves only about an eigenfrequency '
                       'target_frequency > 0, where its rigid modes are dropped' if bloch is not None else
                       '; a free body (free-free) solves only for its vibration modes in an eigenfrequency study with '
                       'target_frequency > 0, where its rigid-body modes are dropped, or in a frequency response')

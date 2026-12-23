@@ -333,8 +333,13 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 ## Bloch cells, 2D (`bloch2d.py`, `definition_bloch2d.py`; settings periodic_x / _y, bloch_kx / _ky)
 - One machinery with the tetrahedra cells: a 2D cell is a `bloch3d.BlochCell3D` with z never periodic (convention and
   rigid-motion rules: bloch2d / bloch3d headers). Every interleaved layout (plane strain 2, guided 3, piezo 3) takes
-  `vector_masters(components)` and P = `fem.dofs.bloch_prolongation`. Tensor cells are built once in prepare
-  (`tensor_bloch_cell`); triangles rebuild `bloch` on the solid map at every assembly (`ElasticFEMSystem.periodic`).
+  `vector_masters(components)` (piezo: `potential=True`) and P = `fem.dofs.bloch_prolongation`. Tensor cells are built
+  once in prepare (`tensor_bloch_cell`); triangles rebuild `bloch` at every assembly (`ElasticFEMSystem.periodic`).
+- Every assembly narrows the displacement ties to pairs of solid dofs (`BlochCell3D.between_solid` / `on_solid_map`):
+  `bloch_prolongation` holds a dof whose image is not free, so a solid face opposite a void, a free surface, would
+  silently be clamped. Any new user of the ties takes `system.bloch` after the assembly, never a fresh cell.
+- Rigid motions go by body (`periodic_bodies`: pieces joined through the ties, their windings), not by the phase of the
+  cell: an island keeps all of them at any k.
 - Which studies / settings run: periodic_x help text and `bloch_issues_2d`. Why the gaps stay: tensor statics (the PCG
   has no P), frequency_response except piezoelectric triangles (HarmonicSystem's output rows assume no column map; those
   put P in the PiezoSystem's own map), prestress / generalized plane strain / axisymmetric (no periodic prestate /
@@ -715,10 +720,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   feature whitelist `_COMPATIBLE` and `_refused` keep them out. A new kind of load needs an entry there.
 - Averages are over the box (`mesh.window`), voids included, and are nodal work `load . (E x)`, never sums over element
   volumes: only that is exact on curved elements and equals the mean stress.
-- `bloch3d.rigid_rows` takes the rotations of a periodic cell as excluded, whether or not the solid continues across the
-  faces: a loose piece leaves K singular. `EffectiveCell._check_pieces` finds such pieces and a solid that meets a
-  periodic face opposite a void (`bloch_prolongation` holds it at 0 there); the modes and the prestress state of a Bloch
-  cell have neither check.
+- A piece that does not continue into the neighbouring cells along two directions can turn:
+  `EffectiveCell._check_pieces` refuses it (`bloch3d.periodic_bodies`; the modes count its rigid motions instead).
 - The exported file has the material's property names; shear expansion has none and is left out with a warning.
 - Not built: triangles (a plane cell gives only part of C: draw a slice one or two elements thick, periodic along it),
   piezoelectric constants, viscoelastic or temperature-dependent cells.

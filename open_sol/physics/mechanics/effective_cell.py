@@ -169,49 +169,24 @@ class EffectiveCell:
         solver._loads_dirty = False
 
     def _check_pieces(self) -> None:
-        """ValueError for a solid that meets a periodic face opposite a void (the assembly would clamp it there) and for
-        a piece without support that does not continue into its images along two directions: it can turn, which the
-        gauge pins of a periodic cell do not see (bloch3d.rigid_rows)."""
+        """ValueError for a piece without support that does not continue into its images along two directions: it can
+        turn, so its share of the stiffness is that of a loose part."""
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
-        system, active = self.solver.system, self.solver.system.active
-        master, points = system.bloch.master, system.full.dof_points()
-        moved = np.flatnonzero(master != np.arange(master.size))
-        opposite = moved[active[moved] != active[master[moved]]]
-        if opposite.size:
-            where = ', '.join(f'{value:.4g}' for value in points[opposite[0]])
-            raise ValueError(f'{self.label}: at ({where}) m the solid touches a periodic face opposite a void: shift '
-                             'the cell so that the structure continues across its periodic faces, or keep it off them')
+        from .bloch3d import periodic_bodies
+        system = self.solver.system
         local = system.full.element_dofs[system.solid]
         first, second = np.broadcast_to(local[:, :1], local.shape).ravel(), local.ravel()
         pieces = connected_components(coo_matrix((np.ones(first.size, dtype=np.int8), (first, second)),
-                                                 shape=(master.size, master.size)), directed=False)[1]
-        window = np.asarray(self.solver.domain.mesh.window, dtype=np.float64)
-        moved = moved[active[moved]]
-        steps = np.rint((points[moved] - points[master[moved]]) / (window[3:] - window[:3])).astype(np.int64)
-        joints = np.unique(np.column_stack([pieces[moved], pieces[master[moved]], steps]), axis=0)
-        neighbours = {}
-        for piece, other, *step in joints.tolist():   # `piece` moved by -step continues `other`
-            neighbours.setdefault(piece, []).append((other, np.array(step)))
-            neighbours.setdefault(other, []).append((piece, -np.array(step)))
-        held = set(pieces[system.held.any(axis=1) & active].tolist())
-        place = {}   # piece -> periods it is moved by to join its region in one connected body
-        for start in np.unique(pieces[active]).tolist():
-            if start in place:
-                continue
-            place[start], queue, loops, supported = np.zeros(3, dtype=np.int64), [start], [np.zeros(3)], False
-            while queue:
-                piece = queue.pop()
-                supported = supported or piece in held
-                for other, step in neighbours.get(piece, ()):
-                    target = place[piece] + step
-                    if other not in place:
-                        place[other] = target
-                        queue.append(other)
-                    elif (target != place[other]).any():
-                        loops.append(target - place[other])
-            if not supported and np.linalg.matrix_rank(np.unique(np.array(loops), axis=0)) < 2:
-                where = ', '.join(f'{value:.4g}' for value in points[pieces == start].mean(axis=0))
+                                                 shape=(system.n_dofs, system.n_dofs)), directed=False)[1]
+        points = system.full.dof_points()
+        bodies = periodic_bodies(np.where(system.active, pieces, -1), system.bloch, points)
+        supported = np.zeros(bodies.locked.size, dtype=bool)
+        supported[bodies.body[system.held.any(axis=1) & system.active]] = True
+        for body in np.flatnonzero(~supported):
+            directions = bodies.windings[body] / np.asarray(system.bloch.extents)
+            if len(directions) < 2 or np.linalg.matrix_rank(directions) < 2:
+                where = ', '.join(f'{value:.4g}' for value in points[bodies.body == body].mean(axis=0))
                 raise ValueError(f'{self.label}: the piece of the solid around ({where}) m does not continue into the '
                                  'neighbouring cells along two directions, so it can turn freely: give the filling '
                                  'around it a (soft) material, remove it, or for a layer of separate pillars choose '

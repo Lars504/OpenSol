@@ -365,6 +365,7 @@ class ElasticFEMSystem(DirectElasticSystem):
         self.n_solves = 0                        # static solves (coupling revision counter)
         self.rigid_motions_allowed = False       # free body (modes about a target > 0, frequency response): counted
         self.n_rigid_motions = 0                 # free rigid motions of the last assembly (rigid_motions_allowed only)
+        self.bodies = None                       # bloch3d.PeriodicBodies of the last assembly of a Bloch cell
         x0, y0, x1, y1 = mesh.window
         self._window = (x0, y0, x1, y1)
         self._tolerance = 1e-9 * max(x1 - x0, y1 - y0)
@@ -481,7 +482,7 @@ class ElasticFEMSystem(DirectElasticSystem):
         if self.periodic is not None:
             from .bloch2d import triangle_bloch_cell
             try:
-                self.bloch = triangle_bloch_cell(self.dofs, *self.periodic)
+                self.bloch = triangle_bloch_cell(self.full_dofs, *self.periodic).on_solid_map(self.dofs.global_ids)
             except ValueError as exc:
                 raise ValueError(f'{self.label()}: {exc}') from None
         self.operator = self.stiffness(coefficients)
@@ -617,9 +618,10 @@ class ElasticFEMSystem(DirectElasticSystem):
         planar the rank of the (1, 0), (0, 1), (-y, x) rows at its held dofs must be 3, axisymmetric it needs a held
         u_z (u_r strains the hoop); azimuthal order 1: the (U_r, U_z, U_phi) rows of the lateral translation (1, 0, -1)
         and the tilt (z, -r, -z) need rank 2, order >= 2 has no rigid motion. A Bloch cell (`bloch`): regions join
-        through periodic partners; a wrapping one cannot rotate and keeps no motion at a non-trivial phase, its unheld
-        translations at a trivial one. Springs of the surface terms support like holds, bonded layers join their two
-        regions. With rigid_motions_allowed the free motions are counted in n_rigid_motions."""
+        through periodic partners (`bodies`, bloch3d header); one that continues into its own image cannot rotate and
+        keeps no motion where that image has a phase != 1, else its unheld translations. Springs of the surface terms
+        support like holds, bonded layers join their two regions. With rigid_motions_allowed the free motions are
+        counted in n_rigid_motions."""
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
 
@@ -639,13 +641,12 @@ class ElasticFEMSystem(DirectElasticSystem):
         graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, second)),
                            shape=(dofs.n_dofs, dofs.n_dofs))
         n_regions, labels = connected_components(graph, directed=False)
-        wraps = None
-        if self.bloch is not None:   # a region continues across its periodic sides
-            from .bloch2d import joined_regions, wrapping_regions
-            labels = joined_regions(labels, self.bloch.master)
-            n_regions = int(labels.max()) + 1
-            wraps = wrapping_regions(labels, self.bloch.master)
         points = dofs.dof_points()
+        self.bodies = bodies = None
+        if self.bloch is not None:   # a region continues across its periodic sides
+            from .bloch3d import periodic_bodies
+            self.bodies = bodies = periodic_bodies(labels, self.bloch, points)
+            labels, n_regions, points = bodies.body, len(bodies.windings), points + bodies.offset
         scale = max(self._window[2] - self._window[0], self._window[3] - self._window[1])
         remedy = ('; a free body (free-free) solves only for its vibration modes in an eigenfrequency study with '
                   'target_frequency > 0 (triangle mesh), where its rigid-body modes are dropped, or in a frequency '
@@ -654,11 +655,13 @@ class ElasticFEMSystem(DirectElasticSystem):
         order = np.argsort(labels, kind='stable')
         groups = np.split(order, np.cumsum(np.bincount(labels, minlength=n_regions))[:-1])
         springs = [rows for rows in (term.support_rows() for term in self.surface_terms) if rows is not None]
+        if bodies is not None:
+            springs = [(anchor, at + bodies.offset[anchor], along) for anchor, at, along in springs]
         for region, members in enumerate(groups):
             where = self._region_text(points[members])
-            if wraps is not None and wraps[region]:
-                if not self.bloch.trivial:
-                    continue
+            if bodies is not None and bodies.locked[region]:
+                continue
+            if bodies is not None and len(bodies.windings[region]):
                 free = [name for component, name in enumerate('xy') if not held[members, component].any()]
                 if not free:
                     continue

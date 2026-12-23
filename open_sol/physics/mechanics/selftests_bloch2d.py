@@ -296,6 +296,48 @@ def _check_saw(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
+# ---- solid_bloch_loose_piece_2d: a block with a void beside it in the period ----
+# Cell 1 x 0.5 um, periodic along x at k = pi / (2 L), a 0.5 x 0.25 um block in a void: free inside the cell, touching
+# x_lo opposite the void, or cut in two by the periodic sides: one free body, so the same frequencies. Runs tensor
+# (cells L / 8: equal grids, round-off), piezo (tensor, YZ lithium niobate; the potential is periodic through the void)
+# and triangles (another mesh each: P2 h L / 16, discretisation error, 9e-6).
+_PIECES = {'inside': ((0.25, 0.75),), 'opposite': ((0.0, 0.5),), 'cut': ((0.0, 0.25), (0.75, 1.0))}
+_PIECE_RUNS = {   # run: (mesh kind, cells per period, tolerance)
+    'tensor': (TENSOR_MESH, 8, 1e-6), 'piezo': (TENSOR_MESH, 8, 1e-6), 'triangles': (TRIANGLE_MESH, 16, 1e-4)}
+_PIECE_MODES = 3
+
+
+def _piece_specs():
+    """{run place: ModelSpec}; the target lies below the first elastic mode, the rigid ones are dropped."""
+    specs = {}
+    for run, (kind, cells, _) in _PIECE_RUNS.items():
+        for place, parts in _PIECES.items():
+            names = [f'part_{index}' for index in range(len(parts))]
+            geometry = [GeometrySpec(name, 'rectangle', {'x0': low * _SLAB_PERIOD, 'x1': high * _SLAB_PERIOD,
+                                                         'y0': 0.125 * UM, 'y1': 0.375 * UM})
+                        for name, (low, high) in zip(names, parts)]
+            material = (MaterialSpec('yz_ln', dispersion=[lithium_niobate_entry(YZ_EULER, plane='sagittal')],
+                                     selection=names) if run == 'piezo' else _medium(names))
+            specs[f'{run} {place}'] = _cell_spec(
+                f'Self-test: 2D Bloch cell with a void ({run}, {place})', (_SLAB_PERIOD, 0.5 * UM), kind,
+                _SLAB_PERIOD / cells, {'periodic_x': True, 'bloch_kx': _SLAB_K, 'piezoelectric': run == 'piezo',
+                                     'target_frequency': 2e9},
+                count=_PIECE_MODES, materials=[material], geometry=geometry)
+    return specs
+
+
+def _check_piece(results_by_name):
+    errors, tolerances = {}, {}
+    bands = {name: _table_frequencies(results) for name, results in results_by_name.items()}
+    for run, (_, _, tolerance) in _PIECE_RUNS.items():
+        for place in ('opposite', 'cut'):
+            name = f'{run} {place}'
+            full = len(bands[f'{run} inside']) == _PIECE_MODES
+            errors[name] = _band_error(bands[name], bands[f'{run} inside']) if full else math.inf
+            tolerances[name] = tolerance
+    return scaled_worst_result(errors, tolerances, bands_Hz=bands)
+
+
 # ---- solid_bloch_static_2d: a plain periodic cell (every bloch_k 0) in the stationary study, triangles ----
 # 1 x 2 um cell, periodic along x, Fixed bottom, free or loaded top; an off-centre disc and a point only shape the
 # mesh (P2, h 0.25 um, unstructured). Periodicity forces the mean eps_xx = 0, so the homogeneous cell is in uniaxial
@@ -480,6 +522,14 @@ BLOCH_2D_CASES = (
                      '1.02 v_free] with a relative gap in (0.1 %, 5 %). measured = error = the worst deviation in '
                      'tolerance units, tolerance 1.'),
         specs=lambda: {run: _saw_spec(run) for run in _SAW_RUNS}, check=_check_saw),
+    SelfTestCase(
+        name='solid_bloch_loose_piece_2d', label='Solid mechanics 2D: a Bloch cell with voids',
+        description=('eigenfrequency study of a 1 x 0.5 um cell, periodic along x at k = pi / (2 a), with a 0.5 x 0.25 '
+                     'um block in a void: free inside, touching x_lo opposite the void, or cut in two by the periodic '
+                     f'sides, it has the same {_PIECE_MODES} frequencies: rectangular cells elastic and piezoelectric '
+                     f"(relative {_PIECE_RUNS['tensor'][2]:g}), triangles ({_PIECE_RUNS['triangles'][2]:g}, other "
+                     'meshes). measured = error = the worst deviation in tolerance units, tolerance 1.'),
+        specs=_piece_specs, check=_check_piece),
     SelfTestCase(
         name='solid_bloch_static_2d', label='Solid mechanics 2D: plain periodic cell, stationary (triangles)',
         description=('stationary study of solid_mechanics on P2 triangles (h 0.25 um, an off-centre disc and a point '

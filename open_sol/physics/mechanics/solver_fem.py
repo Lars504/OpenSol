@@ -1107,9 +1107,13 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
 
     def _guided_rigid_motions(self) -> int:
         """Free rigid motions of the guided pencil: none at k_z > 0; at k_z = 0 the plane ones the assembly counted
-        plus a z translation per solid region (joined through its elements) without a held u_z."""
+        plus a z translation per solid region (joined through its elements; a Bloch cell: per body) without a held
+        u_z."""
         if self.axial_wavenumber > 0.0:
             return 0
+        if self.system.bodies is not None:
+            return self.system.n_rigid_motions + self.system.bodies.free_scalar_translations(
+                self._held_axial[self.system.dofs.global_ids])
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
         dofs = self.system.dofs

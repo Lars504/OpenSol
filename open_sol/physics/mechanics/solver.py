@@ -546,7 +546,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
                                            system.dy_window)
             piezo = self._piezo_system
             prolongation = (None if bloch is None else
-                            bloch_prolongation(*bloch.vector_masters(PIEZO_COMPONENTS), piezo.free)[1])
+                            bloch_prolongation(*bloch.vector_masters(PIEZO_COMPONENTS, potential=True),
+                                               piezo.free)[1])
             return (piezo.modal_pencil(self.modal_mass, self.eigen_solver, prolongation=prolongation,
                                        bloch_text=bloch_text, rigid_motions=system.n_rigid_motions), piezo.expanded)
         if self._harmonic_operators is None:   # host float64 K / M, never the solve-precision device CSR
@@ -587,6 +588,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
                              'poisson_ratio); a material sets c_ij entries')
         self._lame = (lame_lambda, mu)
         self._solid = solid
+        self.system.tie_solid(solid)
         if self.axial_wavenumber == 0.0:
             self.system._check_rigid_modes(solid)
             if self.system.bloch is None:   # a Bloch cell counts its free u_z translation (_guided_pencil)
@@ -632,16 +634,16 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
                                                    conjugate=system.bloch is not None)
 
     def _guided_bloch_rigid_motions(self, free) -> int:
-        """Free rigid motions of a guided Bloch cell: none at k_z > 0 or a non-trivial phase; at k_z = 0 and phase 1 the
-        plane translations counted by the assembly check plus a free u_z translation (no u_z held); refused (ValueError)
-        without a target > 0."""
+        """Free rigid motions of a guided Bloch cell: none at k_z > 0; at k_z = 0 the plane ones counted by the assembly
+        check plus the u_z translation of every body without a held u_z; refused (ValueError) without a target > 0."""
         system = self.system
-        if self.axial_wavenumber or not system.bloch.trivial:
+        if self.axial_wavenumber:
             return 0
-        count = system.n_rigid_motions + int(not bool(to_host(self._held_axial).any()))
+        count = system.n_rigid_motions + system.bodies.free_scalar_translations(
+            np.asarray(to_host(self._held_axial)).reshape(-1))
         if count and not self.target_frequency > 0.0:
-            raise ValueError(f'{system.label()}: a guided Bloch cell at axial_wavenumber 0 and a trivial phase keeps '
-                             f'{count} rigid translation(s): set target_frequency > 0, a bloch_k != 0, '
+            raise ValueError(f'{system.label()}: a guided Bloch cell at axial_wavenumber 0 keeps {count} free rigid '
+                             'motion(s): set target_frequency > 0, a bloch_k != 0, '
                              'axial_wavenumber > 0 or supports')
         return count
 

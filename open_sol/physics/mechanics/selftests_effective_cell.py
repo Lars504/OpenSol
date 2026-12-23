@@ -176,8 +176,15 @@ def _check_inclusion(_):
     table = pillar.result()
     checks.add_relative('pillar: c33 = E / 9', table['c33'], float32_value(_INCLUSION[0]) / 9.0, _EXACT_TOLERANCE)
     checks.add_raises('pillar: free to turn', lambda: _solved_cell(_EDGES, alone, 'layer, uniform traction'))
-    checks.add_raises('solid opposite a void', lambda: _solved_cell(_EDGES, [
-        (lambda at: at[:, 0] > _UM, _isotropic_values(*_INCLUSION))], 'periodic'))
+    # a plate across x, two cells thick, on one periodic face opposite a void or cut in two by it: plane stress
+    youngs, poisson = (float32_value(value) for value in _INCLUSION[:2])
+    for name, inside in (('opposite a void', lambda at: at[:, 0] > _UM),
+                         ('cut by the face', lambda at: np.abs(at[:, 0] - 1.5 * _UM) > 0.5 * _UM)):
+        plate = _solved_cell(_EDGES, [(inside, _isotropic_values(*_INCLUSION))], 'periodic').stiffness
+        exact = np.zeros((6, 6))
+        exact[1:3, 1:3] = 2.0 / 3.0 * youngs / (1.0 - poisson ** 2) * np.array([[1.0, poisson], [poisson, 1.0]])
+        exact[3, 3] = youngs / (3.0 * (1.0 + poisson))
+        checks.add_error(f'plate {name}', max_relative_error(plate, exact), _EXACT_TOLERANCE)
     checks.add('pillar: lower bound 0', not pillar.reuss.any())
     # sheets (nu = 0) with voids between them: plane stress along them, nothing across
     sheets = _solved_cell(_EDGES, [(_middle([2]), alone[0][1])], 'periodic').result()
@@ -278,8 +285,9 @@ EFFECTIVE_CELL_CASES = (
         description=('A stiff block in a soft matrix: the expansion follows exactly from the stiffness (two-phase '
                      'identity of Levin), and the stiffness rises from the Reuss average over uniform traction, '
                      'periodic and uniform displacement to the Voigt average. A pillar in a void: c33 = E times its '
-                     'share; refused where it can turn, as is a solid that meets a periodic face opposite a void. '
-                     'Sheets with voids between them: no stiffness across, no material file.'),
+                     'share; refused where it can turn. A plate on a periodic face opposite a void, or cut in two by '
+                     'the face: its plane-stress stiffness. Sheets with voids between them: no stiffness across, no '
+                     'material file.'),
         specs=no_runs, check=_check_inclusion, max_wall_time=60.0),
     SelfTestCase(
         name='effective_cell_model', label='Effective material: model feature and refusals',

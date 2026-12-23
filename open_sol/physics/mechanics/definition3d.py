@@ -300,10 +300,11 @@ def _periodic_params():
               'u and phi on hi = on lo times exp(-j k L) (k its bloch_k, L the mesh extent along it, exp(+j omega t)). '
               'The faces must be meshed alike node for node (the builtin mesher does; gmsh writes periodic surfaces); '
               'supports and electrodes stay off them. Modes of P^H K P, P^H M P (complex Hermitian; real when every k '
-              'L is a multiple of pi), shown as real part (phase 0) and u_abs = |u|; no electrode tables. Every '
-              'bloch_k 0: a free cell keeps its rigid translations (and the rotation about a single periodic axis): '
-              'set target_frequency > 0 (drops them) or hold it; piezoelectric then needs a ground electrode (k != 0: '
-              'none).'),
+              'L is a multiple of pi), shown as real part (phase 0) and u_abs = |u|; no electrode tables. A solid '
+              'that meets one of the faces opposite a void has a free surface there. Every bloch_k 0: a free cell '
+              'keeps its rigid translations (and the rotation about a single periodic axis; a piece that does not '
+              'reach the next cell every rigid motion, at any bloch_k): set target_frequency > 0 (drops them) or hold '
+              'it; bloch_k 0 and piezoelectric needs a ground electrode (k != 0: none).'),
         tip=(f'Makes the {axis} faces periodic: the model is one cell of an infinite periodic structure, such as a '
              'phononic crystal or a wiring layer.\n\nOnly on a tetrahedron mesh, for an eigenfrequency study or the '
              'effective material of a cell.')) for axis in _AXES)
