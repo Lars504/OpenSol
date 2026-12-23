@@ -113,6 +113,7 @@ from .definition_electromechanical import (electromechanical_coupling_feature, p
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_reduced_model import reduced_model_features
 from .definition_rotating_frame import frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .modal import EXTRA_EIGENVALUES
@@ -2586,6 +2587,7 @@ _FEATURES = (
     *fatigue_features(TRIANGLE_MESH, 2, _BOTH_GRIDS),
     *frame_features(TRIANGLE_MESH, 2),
     *modal_response_features(TRIANGLE_MESH, 2),
+    *reduced_model_features(TRIANGLE_MESH, 2),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
                                          'piezoelectric modes with temperature_physics)'),
@@ -2838,6 +2840,7 @@ def _selftest_cases(registry):
     from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_CASES
     from .selftests_interface_layers import INTERFACE_LAYER_CASES
     from .selftests_modal_response import FRAME_MODAL_CASES_2D
+    from .selftests_reduced_model import REDUCED_MODEL_CASES_2D
     from .selftests_dynamics import DYNAMICS_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
@@ -2852,6 +2855,7 @@ def _selftest_cases(registry):
             + ELECTROSTATIC_BIAS_CASES
             + INTERFACE_LAYER_CASES
             + FRAME_MODAL_CASES_2D
+            + REDUCED_MODEL_CASES_2D
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

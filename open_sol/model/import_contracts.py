@@ -301,10 +301,11 @@ CONTRACTS = (
              'only itself and core: envelopes of open_sol.laser and transmissions of open_sol.circuit are handed to it '
              'as arrays or functions (its selftests module uses both as references)', importers=tree('photonic_link'),
              only=tree('photonic_link', 'core'), skip=SELFTEST_MODULES),
-    Contract('photonic_link_module_level', 'open_sol.photonic_link imports only core.constants, core.model_check '
-             '(standard library only) and itself at module level (core.kernels, which imports the backend, and scipy '
-             'inside functions)', importers=tree('photonic_link'), scope='module',
-             only=('core.constants', 'core.model_check') + tree('photonic_link'), skip=SELFTEST_MODULES),
+    Contract('photonic_link_module_level', 'open_sol.photonic_link imports only core.constants, core.model_check, '
+             'core.verilog_a_text (standard library only) and itself at module level (core.kernels, which imports the '
+             'backend, and scipy inside functions)', importers=tree('photonic_link'), scope='module',
+             only=('core.constants', 'core.model_check', 'core.verilog_a_text') + tree('photonic_link'),
+             skip=SELFTEST_MODULES),
     Contract('photonic_link_importers', 'open_sol.photonic_link is imported by no package module but photonic_circuit '
              'and selftests modules', importers=('*',), never=tree('photonic_link'),
              skip=tree('photonic_link', 'photonic_circuit') + SELFTEST_MODULES),

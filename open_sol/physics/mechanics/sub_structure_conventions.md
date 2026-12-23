@@ -666,6 +666,25 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   (`ModalResult.current` compares the solve object); a renderer lists them only with their feature
   (`shown_modal_fields`).
 
+## Reduced models (features reduced_model, component_reduction; `reduced_model.py`, `reduced_model_export.py`, `craig_bampton.py`, `definition_reduced_model.py`; FEM solids)
+- Equations, signs and the scaling of the circuit files: file headers. Both work on the undamped real modes and the
+  pencil the modes were solved with (`_pencil_stiffness(with_loads=True)`, piezoelectric `pencil_operator`), so
+  stress_stiffening, geometric_nonlinearity and a constant-voltage transducer come in through it alone.
+- Computed when the result is read and kept per eigenfrequency solve; the static columns cost one factorisation then,
+  which no study estimate counts.
+- The left-out modes enter as K^-1 b minus the kept modes' share, never as "the high modes": any subset of modes is
+  exact at rest. `left_out_frequency` is a weighted mean, not the lowest left-out mode.
+- theta_i is both the charge of mode i at 0 V and the modal force per volt. Whatever scales one (depth, mirror images:
+  `field.scale` x `_duffing_depth()`) scales the other, the masses and the capacitance, or the port turns active.
+- A `loads` input and a prestressed solid or one with process steps exclude each other: the loads are then the static
+  state (component_reduction then leaves its load vector out).
+- The files hold only what `core.circuit_netlist` and `photonic_link.selftests_verilog_a.VerilogModule` read: these two
+  are the only check of the text, no circuit simulator is. Element names start with the kind letter and stay unique
+  without case; pins are fixed names (p, n, acceleration, loads, u<k>_<axis>).
+- Craig-Bampton interfaces are rigid. Nothing here reads the matrices back: a frame joint (x, y, z, rx, ry, rz) has the
+  same dofs, except that the interface centre must sit on the joint. An interface may not touch a held node (at a mirror
+  plane its free rotation would be wrong).
+
 ## Linear buckling (study linear_buckling, `buckling.py`, `definition_buckling.py`; triangles and tetrahedra)
 - `FEMSolidCommon.solve_buckling` runs `solve_static_state(True)` (whatever stress_stiffening says) and reads K_sigma
   from `_prestress[1]`, so the kept prestress is the buckling one afterwards (an eigen pencil would read the same).

@@ -84,6 +84,7 @@ from .definition_electromechanical import (electromechanical_coupling_feature, p
                                           transducer_feature)
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_reduced_model import reduced_model_features
 from .definition_rotating_frame import frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
@@ -2538,6 +2539,7 @@ _FEATURES = (
     *fatigue_features(TETRAHEDRON_MESH, 3, _GRIDS),
     *frame_features(TETRAHEDRON_MESH, 3),
     *modal_response_features(TETRAHEDRON_MESH, 3),
+    *reduced_model_features(TETRAHEDRON_MESH, 3),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     SLIDE_FILM_FEATURE,
@@ -2719,6 +2721,7 @@ def _selftest_cases():
     from .selftests_piezo_fem3d import PIEZO_FEM_3D_CASES
     from .selftests_piezo_triangles import PIEZO_PML_3D_CASES
     from .selftests_modal_response import FRAME_MODAL_CASES_3D
+    from .selftests_reduced_model import REDUCED_MODEL_CASES_3D
     from .selftests_pml3d import PML_3D_CASES
     from .selftests_ports3d import PORTS_3D_CASES
     from .selftests_prestress_modes import PRESTRESS_3D_CASES
@@ -2739,6 +2742,7 @@ def _selftest_cases():
             + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES
             + ELECTROMECHANICAL_3D_CASES
             + FRAME_MODAL_CASES_3D
+            + REDUCED_MODEL_CASES_3D
             + PIEZO_PML_3D_CASES)
 
 
