@@ -8,6 +8,7 @@ import numpy as np
 
 from ...core.model_check import ERROR
 from .hysteresis import JA_PARAMETERS
+from .london import LONDON_ARRAY
 from .magnet_law import MAGNET_ARRAYS
 
 # mu_dc = 1 by default: every cell takes part in the solve (vacuum), unlike sigma_dc = 0 of electric_currents.
@@ -29,11 +30,12 @@ USE_LIBRARY_CURVE_PROPERTY = 'use_library_curve'
 # magnetic_fields_ac: the electric_currents arrays sigma_dc_xx / _yy (same names and default, so a sigma_dc(heat_T)
 # update reaches both) and the imaginary relative permeability (mu = mu_dc - j mu_dc_loss); the electrostatics
 # permittivity arrays eps_dc_xx / _yy (same names and default 1; read only with the setting displacement_current, then
-# allocated when a material sets eps_dc; displacement.py).
+# allocated when a material sets eps_dc; displacement.py); the London depth [m] of a superconductor (0: none; read only
+# with the setting superconductivity; london.py).
 CONDUCTIVITY_ARRAYS = frozenset({'sigma_dc_xx', 'sigma_dc_yy'})
 PERMITTIVITY_ARRAYS = ('eps_dc_xx', 'eps_dc_yy')
 MAGNETIC_AC_SCHEMA = {**MAGNETIC_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0}
-OPTIONAL_MAGNETIC_AC_SCHEMA = {'mu_dc_loss': (0.0, ('mu_dc_loss',)),
+OPTIONAL_MAGNETIC_AC_SCHEMA = {**{name: (0.0, (name,)) for name in ('mu_dc_loss', LONDON_ARRAY)},
                                **{name: (1.0, ('eps_dc',)) for name in PERMITTIVITY_ARRAYS}}
 
 # Material property -> MaterialGrid arrays it writes (isotropic entries first, components override).

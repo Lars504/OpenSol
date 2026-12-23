@@ -5,6 +5,8 @@ magnetic_fields_ac coil.
 The physics lives in the solvers (inductance_matrix / impedance_matrix / add_lamination) and homogenization.py. The
 matrix features also write a SPICE subcircuit of the windings (core.circuit_export.lumped_subckt kind 'pair', through
 model.definition_helpers.subckt_export)."""
+import math
+
 from ...core.circuit_export import lumped_subckt
 from ...core.model_check import model_check_of
 from ...model.definition_helpers import (EXPORT_CLASH_NOTE, MatrixMarker, apply_matrix_marker, subckt_export,
@@ -60,7 +62,8 @@ def _inductance_result_3d(session, solver, marker, feature_spec, options):
 
 
 def _impedance_result(solver, marker, feature_spec, per_length):
-    """Table [coil_i, coil_j, resistance, inductance] of Z = R + j omega L, the full matrices and the subcircuit
+    """Table [coil_i, coil_j, resistance, inductance] of Z = R + j omega L (superconductivity on: + kinetic_inductance
+    and kinetic_fraction = L_k,ij / L_ij), the full matrices and the subcircuit
     (per_length: the per-metre matrices times the feature's length)."""
     names, matrix = solver.impedance_matrix()
     omega = solver.omega
@@ -70,6 +73,13 @@ def _impedance_result(solver, marker, feature_spec, per_length):
     result = {'kind': 'table', 'columns': ['coil_i', 'coil_j', 'resistance', 'inductance'], 'units': units,
               'rows': rows, 'names': list(names), 'resistance': matrix.real.tolist(),
               'inductance': (matrix.imag / omega).tolist(), 'frequency': solver.frequency}
+    kinetic = getattr(solver, 'kinetic_inductance', None)
+    if kinetic is not None:
+        result['columns'] += ['kinetic_inductance', 'kinetic_fraction']
+        units += [units[3], '1']
+        for k, row in enumerate(rows):   # a mutual inductance of 0 has no fraction
+            row += [float(kinetic.flat[k]), float(kinetic.flat[k]) / row[3] if row[3] else math.nan]
+        result['kinetic_inductance'] = kinetic.tolist()
     length = float(marker.values['length']) if per_length else None
     comment = (f'{feature_spec.name}: impedance matrix Z = R + j omega L of {solver.type_label} at '
                f'{solver.frequency:.12g} Hz' + (f' (planar: per-metre matrices x {length:.12g} m, no end effects)'
@@ -167,7 +177,10 @@ def impedance_matrix_feature(grids, planar) -> FeatureType:
                 'the frequency, from one extra solve per device.',
         description=_MATRIX_DESCRIPTION + ' Z_ij = V_i / I_j: resistance Re Z, inductance Im Z / omega (planar 2D: '
                     'per metre of length). Stranded windings include their resistance on the diagonal (litz: its '
-                    'skin impedance); voltage-driven solid conductors are refused (drive them by current).'
+                    'skin impedance); voltage-driven solid conductors are refused (drive them by current). With '
+                    'superconductivity also kinetic_inductance: the part of L_ij that the kinetic energy of the '
+                    'supercurrents holds, L_k,ij = Re int mu0 lambda^2 J_i . J_j* dV at unit currents (the geometric '
+                    'part is the difference; the subcircuit takes the total L), and kinetic_fraction = L_k,ij / L_ij.'
                     + _SUBCKT_TEXT.format(network=network),
         apply=_apply_length_marker if planar else apply_matrix_marker,
         result=_impedance_result_2d if planar else _impedance_result_3d,

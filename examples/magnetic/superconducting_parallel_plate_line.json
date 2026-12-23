@@ -1,0 +1,389 @@
+{
+ "title": "Superconducting parallel-plate line: London screening and kinetic inductance against temperature (magnetic fields AC, analytic)",
+ "description": "Two superconducting plates carry opposite currents: the field dies out inside them over the London depth, and the inertia of the carriers adds a kinetic inductance that grows towards the critical temperature.\n\n### Model\n- Planar AC magnetic fields on triangles with the setting superconductivity on: the material property London penetration depth gives the supercurrent J_s = -A / (mu0 lambda^2) (local gauge); no normal current (sigma_dc unset), so nothing dissipates and the 5 GHz do not matter.\n- `strip` and `ground` are solid-conductor coils with +I0 and -I0, thickness d = 200 nm, vacuum gap h = 200 nm between them. Outside the pair the field is zero.\n- Symmetry on the left and right faces: the 50 nm wide window is a slice of a line much wider than h (no fringing fields). Each symmetry face doubles the width the coil values refer to: W = 4 w_d = 200 nm.\n- Two-fluid depth lambda(T) = lambda_0 / sqrt(1 - (T / T_c)^4). lambda_0 = 90 nm and T_c = 9.2 K are illustrative; put in the values of your film.\n- Sweep over the temperature, about a second per value on the CPU.\n\n### Analytic\nIn a plate of thickness d carrying the current K per width on its inner face, H = K sinh(s / lambda) / sinh(d / lambda) and J = K cosh(s / lambda) / (lambda sinh(d / lambda)), s from the outer face. Per metre of length, x = d / lambda:\n- loop inductance L = mu0 (h + 2 lambda coth x) / W,\n- its kinetic part L_k = mu0 lambda (coth x + x / sinh^2 x) / W for both plates together; kinetic fraction alpha = L_k / L,\n- a resonator made of this line has f ~ L^(-1/2): shift f(T) / f(T = 0) - 1 = sqrt(L(0) / L(T)) - 1.\n\n### Derived values tab\n| Value | Meaning | Tolerance |\n|---|---|---|\n| `L_loop` | inductance of strip plus ground (go and return in series) | 1e-5 |\n| `alpha` | `kinetic_fraction` of the stored energy | 1e-5 |\n| `L_k_loop` | L_k,11 + L_k,22 - 2 L_k,12 of the impedance matrix `zmatrix` | 1e-5 |\n| `L_matrix` | the same combination of its total inductances | 1e-5 |\n| `f_shift` | shift of the resonance from T = 0 | 1e-3 (a small difference) |\n\n### Plots\n- Sweep tab: `L_loop`, `alpha` and `f_shift` versus T with the dashed formulas.\n- Line profile (last temperature): `J_profile` (one value per triangle, within 4 %) and `B_profile` across both plates.\n\nFor films thinner than their London depth without a drive use a thin_layer (example superconducting_stripline_film_thickness).",
+ "version": 1,
+ "parameters": [
+  {
+   "name": "T",
+   "expression": 4.2,
+   "description": "temperature [K]; swept"
+  },
+  {
+   "name": "T_c",
+   "expression": 9.2,
+   "description": "critical temperature [K] (illustrative)"
+  },
+  {
+   "name": "lambda_0",
+   "expression": "90*nm",
+   "description": "London depth at T = 0 [m] (illustrative)"
+  },
+  {
+   "name": "lam",
+   "expression": "lambda_0/sqrt(1 - (T/T_c)**4)",
+   "description": "two-fluid London depth at T [m]"
+  },
+  {
+   "name": "d",
+   "expression": "200*nm",
+   "description": "plate thickness [m]"
+  },
+  {
+   "name": "h",
+   "expression": "200*nm",
+   "description": "vacuum gap between the plates [m]"
+  },
+  {
+   "name": "g",
+   "expression": "50*nm",
+   "description": "vacuum margin outside the pair [m]"
+  },
+  {
+   "name": "w_d",
+   "expression": "50*nm",
+   "description": "drawn width [m]"
+  },
+  {
+   "name": "m_mirror",
+   "expression": 4,
+   "description": "mirror factor of the left and right symmetry faces (x 2 each)"
+  },
+  {
+   "name": "W",
+   "expression": "m_mirror*w_d",
+   "description": "strip width the coil values refer to [m]"
+  },
+  {
+   "name": "I0",
+   "expression": 0.001,
+   "description": "peak current of the drawn slice [A]"
+  },
+  {
+   "name": "h_el",
+   "expression": "12.5*nm",
+   "description": "triangle size [m]"
+  },
+  {
+   "name": "y_1",
+   "expression": "g",
+   "description": "lower face of the ground plate [m]"
+  },
+  {
+   "name": "y_2",
+   "expression": "y_1 + d",
+   "description": "its upper face [m]"
+  },
+  {
+   "name": "y_3",
+   "expression": "y_2 + h",
+   "description": "lower face of the strip [m]"
+  },
+  {
+   "name": "y_4",
+   "expression": "y_3 + d",
+   "description": "its upper face [m]"
+  },
+  {
+   "name": "L_y",
+   "expression": "y_4 + g",
+   "description": "domain height [m]"
+  },
+  {
+   "name": "x_t",
+   "expression": "d/lam",
+   "description": "plate thickness in London depths"
+  },
+  {
+   "name": "L_exact",
+   "expression": "mu0_const*(h + 2*lam*cosh(x_t)/sinh(x_t))/W",
+   "description": "loop inductance [H/m]"
+  },
+  {
+   "name": "L_k_exact",
+   "expression": "mu0_const*lam*(cosh(x_t)/sinh(x_t) + x_t/sinh(x_t)**2)/W",
+   "description": "its kinetic part [H/m]"
+  },
+  {
+   "name": "L_cold",
+   "expression": "mu0_const*(h + 2*lambda_0*cosh(d/lambda_0)/sinh(d/lambda_0))/W",
+   "description": "loop inductance at T = 0 [H/m]"
+  }
+ ],
+ "domain": {
+  "size_x": "w_d",
+  "size_y": "L_y"
+ },
+ "geometry": [
+  {
+   "name": "ground",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": "y_1",
+    "x1": "w_d",
+    "y1": "y_2"
+   }
+  },
+  {
+   "name": "strip",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": "y_3",
+    "x1": "w_d",
+    "y1": "y_4"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "superconductor",
+   "library": null,
+   "properties": {
+    "london_depth": "lam"
+   },
+   "dispersion": null,
+   "selection": [
+    "ground",
+    "strip"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "magnetic",
+   "type": "magnetic_fields_ac",
+   "settings": {
+    "frequency": "5*GHz",
+    "superconductivity": true
+   },
+   "features": [
+    {
+     "name": "reference",
+     "type": "magnetic_insulation",
+     "selection": [
+      "y_lo"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "slice",
+     "type": "symmetry",
+     "selection": [
+      "x_lo",
+      "x_hi",
+      "y_hi"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "strip",
+     "type": "coil",
+     "selection": [
+      "strip"
+     ],
+     "params": {
+      "conductor": "solid",
+      "drive": "current",
+      "current": "I0"
+     },
+     "enabled": true
+    },
+    {
+     "name": "ground",
+     "type": "coil",
+     "selection": [
+      "ground"
+     ],
+     "params": {
+      "conductor": "solid",
+      "drive": "current",
+      "current": "-I0"
+     },
+     "enabled": true
+    },
+    {
+     "name": "zmatrix",
+     "type": "impedance_matrix",
+     "selection": [],
+     "params": {},
+     "enabled": true
+    }
+   ],
+   "every": 1
+  }
+ ],
+ "couplings": [],
+ "meshes": [
+  {
+   "name": "triangles",
+   "kind": "triangles",
+   "mode": "uniform",
+   "dx": "h_el"
+  }
+ ],
+ "solvers": [],
+ "solver_defaults": {
+  "backend": "cpu"
+ },
+ "study": {
+  "type": "stationary",
+  "settings": {},
+  "stored_fields": [
+   "magnetic.J_total_abs",
+   "magnetic.B_abs"
+  ],
+  "sweep": {
+   "parameter": "T",
+   "values": [
+    2.0,
+    4.2,
+    6.0,
+    7.5,
+    8.5
+   ]
+  }
+ },
+ "derived_values": [
+  {
+   "name": "L_loop",
+   "expression": "magnetic_strip_inductance + magnetic_ground_inductance",
+   "selection": [],
+   "operation": "mean",
+   "reference": "L_exact",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "alpha",
+   "expression": "magnetic_kinetic_fraction",
+   "selection": [],
+   "operation": "mean",
+   "reference": "L_k_exact/L_exact",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "L_11",
+   "expression": "inductance",
+   "selection": [],
+   "operation": "at",
+   "source": "magnetic.zmatrix",
+   "at": 0
+  },
+  {
+   "name": "L_12",
+   "expression": "inductance",
+   "selection": [],
+   "operation": "at",
+   "source": "magnetic.zmatrix",
+   "at": 1
+  },
+  {
+   "name": "L_22",
+   "expression": "inductance",
+   "selection": [],
+   "operation": "at",
+   "source": "magnetic.zmatrix",
+   "at": 3
+  },
+  {
+   "name": "L_k_11",
+   "expression": "kinetic_inductance",
+   "selection": [],
+   "operation": "at",
+   "source": "magnetic.zmatrix",
+   "at": 0
+  },
+  {
+   "name": "L_k_12",
+   "expression": "kinetic_inductance",
+   "selection": [],
+   "operation": "at",
+   "source": "magnetic.zmatrix",
+   "at": 1
+  },
+  {
+   "name": "L_k_22",
+   "expression": "kinetic_inductance",
+   "selection": [],
+   "operation": "at",
+   "source": "magnetic.zmatrix",
+   "at": 3
+  },
+  {
+   "name": "L_matrix",
+   "expression": "L_11 + L_22 - 2*L_12",
+   "selection": [],
+   "operation": "mean",
+   "reference": "L_exact",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "L_k_loop",
+   "expression": "L_k_11 + L_k_22 - 2*L_k_12",
+   "selection": [],
+   "operation": "mean",
+   "reference": "L_k_exact",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "f_shift",
+   "expression": "sqrt(L_cold/L_loop) - 1",
+   "selection": [],
+   "operation": "mean",
+   "reference": "sqrt(L_cold/L_exact) - 1",
+   "tolerance": 0.001
+  }
+ ],
+ "analytic_curves": [
+  {
+   "name": "L_loop_vs_T",
+   "target": "sweep",
+   "series": "L_loop",
+   "expression": "L_exact",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "alpha_vs_T",
+   "target": "sweep",
+   "series": "alpha",
+   "expression": "L_k_exact/L_exact",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "f_shift_vs_T",
+   "target": "sweep",
+   "series": "f_shift",
+   "expression": "sqrt(L_cold/L_exact) - 1",
+   "tolerance": 0.001
+  },
+  {
+   "name": "J_profile",
+   "target": "line",
+   "expression": "I0/w_d/(lam*sinh(x_t))*where(abs(y - (y_1 + y_2)/2) < d/2, cosh((y - y_1)/lam), where(abs(y - (y_3 + y_4)/2) < d/2, cosh((y_4 - y)/lam), 0))",
+   "tolerance": 0.04,
+   "line": [
+    "w_d/2",
+    0.0,
+    "w_d/2",
+    "L_y"
+   ],
+   "field": "magnetic.J_total_abs"
+  },
+  {
+   "name": "B_profile",
+   "target": "line",
+   "expression": "mu0_const*I0/w_d*where(y < y_1, 0, where(y < y_2, sinh((y - y_1)/lam)/sinh(x_t), where(y < y_3, 1, where(y < y_4, sinh((y_4 - y)/lam)/sinh(x_t), 0))))",
+   "tolerance": 0.001,
+   "line": [
+    "w_d/2",
+    0.0,
+    "w_d/2",
+    "L_y"
+   ],
+   "field": "magnetic.B_abs"
+  }
+ ]
+}

@@ -748,6 +748,18 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   insulators) < 1e-6 everywhere: no effect. Memory: `displacement_memory_items` (FLOAT64 + COMPLEX128 per component
   per item); 3D conductor couplings complex.
 
+## London superconductors (setting `superconductivity`; `london.py`, `definition_london.py`; magnetic_fields_ac on triangles)
+- The London term is an admittivity -j S / omega, S = 1 / (mu0 lambda^2), of the elements with `london_depth`: use
+  `_FEMHostSystem.admittivity` / `conduction` for currents, `sigma_eddy` only for losses (the normal fluid). With
+  sigma_dc = 0 the solve is the static London solution at any frequency; magnetostatics has no such term.
+- `energy` stays the magnetic energy: L |I|^2 / 4 = energy + kinetic_energy. A thin layer's a^H K a holds both parts;
+  `kinetic_blocks` gives the carriers' and `_publish` subtracts it.
+- `kinetic_inductance` exists only after `impedance_matrix` with the setting on; it follows Z's mirror rule (coil i's own
+  factor), not window_mirror_factor.
+- A superconductor without a coil carries the zero-fluxoid current that closes at infinity / around the ring; an open
+  strip is a solid coil of current 0. A film with a drive is a meshed solid coil: a thin_layer takes no coil.
+- No relation to `sc_*` / `superconductor.py` (E-J power law of the H formulation: vortex state, ac losses).
+
 ## magnetic_fields_transient (MagneticTransientFEMPhysics, planar or axisymmetric triangles; hysteresis, saturation)
 - Own step loop (not `quasi_static_step`): fields, probes and terminal values belong to t + dt; dt None / inf only
   samples the probes. dt_limit = time_step. time_scheme 'backward_euler' or variable-step 'bdf2'

@@ -1,0 +1,359 @@
+{
+ "title": "Stripline between two superconducting films: kinetic inductance and loss against the film thickness (magnetic fields AC, analytic)",
+ "description": "A strip between two thin superconducting films that carry its return current: the thinner the films, the larger their kinetic inductance. The films are thin layers, so nothing as thin as 5 nm is meshed.\n\n### Model\n- Planar AC magnetic fields on triangles, setting superconductivity on.\n- `strip`: solid-conductor coil, t = 100 nm thick, h = 300 nm from each film, London depth 90 nm, no loss, current I0.\n- `film_lower`: thin_layer on the bottom face, thickness d, London depth 200 nm, backing symmetry (no field below it).\n- `film_upper`: the same thin_layer drawn inside, on the outline of the vacuum rectangle `above`; the top face is a symmetry face, so no field above it either.\n- Each film carries half of the strip's return current. Their conductivity sigma_1 = 1e7 S/m is the normal fluid of a warm film and gives the loss.\n- Symmetry on the left and right faces: a slice of a line much wider than h; the coil values refer to the width W = 4 w_d.\n- 100 GHz, so that omega mu0 sigma_1 lambda^2 = 0.32 is not small. All film constants are illustrative.\n- Sweep over the film thickness 5 nm - 1 um, well under a second per value on the CPU.\n\n### Analytic\nThe film's surface impedance is Z_s = (j omega mu0 / gamma) coth(gamma d), gamma^2 = 1 / lambda^2 + j omega mu0 sigma_1, here with gamma = p + j q in real arithmetic; each half of the strip adds mu0 lambda_s coth(t / 2 lambda_s) and each gap mu0 h; the two sides are in parallel:\n- L = (mu0 h + mu0 lambda_s coth(t / 2 lambda_s) + Im Z_s / omega) / 2 W, R = Re Z_s / 2 W.\n- Thin and lossless: Im Z_s / omega -> mu0 lambda^2 / d, the kinetic sheet inductance (`L_film_thin` curve).\n- The films' kinetic energy follows from their loss: both are integrals of |E|^2, L_k,film = R / (mu0 lambda^2 sigma_1 omega^2). With the strip's kinetic part, alpha = L_k / L.\n\n### Derived values tab\n| Value | Meaning | Tolerance |\n|---|---|---|\n| `L_line` | inductance of the stripline | 1e-5 |\n| `R_line` | its resistance (all in the films) | 1e-5 |\n| `P_lower`, `P_upper` | loss scalars of the two thin layers (counting the mirror image across the top face) | 1e-5 |\n| `alpha` | `kinetic_fraction` | 1e-5 |\n| `L_film` | inductance per square of one film | 1e-5 |\n\n### Sweep tab\n`L_film` versus d with the exact formula and the thin-film limit (not checked), `alpha` and `R_line`.\n\nIn a photon detector the change of the film's kinetic inductance dL_k / L_k shifts the resonance by -alpha / 2 dL_k / L_k; core.superconducting_film has the change per quasiparticle, per absorbed photon and with a bias current.",
+ "version": 1,
+ "parameters": [
+  {
+   "name": "d",
+   "expression": "20*nm",
+   "description": "film thickness [m]; swept"
+  },
+  {
+   "name": "lam",
+   "expression": "200*nm",
+   "description": "London depth of the film [m] (illustrative)"
+  },
+  {
+   "name": "sigma_1",
+   "expression": 10000000.0,
+   "description": "normal-fluid conductivity of the film [S/m] (illustrative)"
+  },
+  {
+   "name": "lam_s",
+   "expression": "90*nm",
+   "description": "London depth of the strip [m] (illustrative)"
+  },
+  {
+   "name": "t_s",
+   "expression": "100*nm",
+   "description": "strip thickness [m]"
+  },
+  {
+   "name": "h",
+   "expression": "300*nm",
+   "description": "gap between the strip and each film [m]"
+  },
+  {
+   "name": "g",
+   "expression": "50*nm",
+   "description": "vacuum above the upper film [m]"
+  },
+  {
+   "name": "f",
+   "expression": "100*GHz",
+   "description": "frequency [Hz]"
+  },
+  {
+   "name": "omega",
+   "expression": "2*pi*f",
+   "description": "angular frequency [rad/s]"
+  },
+  {
+   "name": "w_d",
+   "expression": "50*nm",
+   "description": "drawn width [m]"
+  },
+  {
+   "name": "m_mirror",
+   "expression": 4,
+   "description": "mirror factor of the left and right symmetry faces (x 2 each)"
+  },
+  {
+   "name": "W",
+   "expression": "m_mirror*w_d",
+   "description": "strip width the coil values refer to [m]"
+  },
+  {
+   "name": "I0",
+   "expression": 0.001,
+   "description": "peak current of the drawn slice [A]"
+  },
+  {
+   "name": "h_el",
+   "expression": "12.5*nm",
+   "description": "triangle size [m]"
+  },
+  {
+   "name": "L_y",
+   "expression": "2*h + t_s + g",
+   "description": "domain height [m]"
+  },
+  {
+   "name": "a_g",
+   "expression": "1/lam**2",
+   "description": "Re gamma^2 [1/m^2]"
+  },
+  {
+   "name": "b_g",
+   "expression": "omega*mu0_const*sigma_1",
+   "description": "Im gamma^2 [1/m^2]"
+  },
+  {
+   "name": "m_g",
+   "expression": "sqrt(a_g**2 + b_g**2)",
+   "description": "|gamma|^2 [1/m^2]"
+  },
+  {
+   "name": "p_g",
+   "expression": "sqrt((m_g + a_g)/2)",
+   "description": "Re gamma [1/m]"
+  },
+  {
+   "name": "q_g",
+   "expression": "b_g/(2*p_g)",
+   "description": "Im gamma [1/m]"
+  },
+  {
+   "name": "S_g",
+   "expression": "sinh(2*p_g*d)/(cosh(2*p_g*d) - cos(2*q_g*d))",
+   "description": "Re coth(gamma d)"
+  },
+  {
+   "name": "N_g",
+   "expression": "sin(2*q_g*d)/(cosh(2*p_g*d) - cos(2*q_g*d))",
+   "description": "-Im coth(gamma d)"
+  },
+  {
+   "name": "R_s",
+   "expression": "omega*mu0_const*(p_g*N_g + q_g*S_g)/m_g",
+   "description": "Re Z_s of the film [Ohm per square]"
+  },
+  {
+   "name": "L_s",
+   "expression": "mu0_const*(p_g*S_g - q_g*N_g)/m_g",
+   "description": "Im Z_s / omega [H per square]"
+  },
+  {
+   "name": "x_s",
+   "expression": "t_s/(2*lam_s)",
+   "description": "half the strip thickness in London depths"
+  },
+  {
+   "name": "L_exact",
+   "expression": "(mu0_const*h + mu0_const*lam_s*cosh(x_s)/sinh(x_s) + L_s)/(2*W)",
+   "description": "line inductance [H/m]"
+  },
+  {
+   "name": "L_k_exact",
+   "expression": "(mu0_const*lam_s/2*(cosh(x_s)/sinh(x_s) + x_s/sinh(x_s)**2) + R_s/(mu0_const*lam**2*sigma_1*omega**2))/(2*W)",
+   "description": "its kinetic part [H/m]"
+  }
+ ],
+ "domain": {
+  "size_x": "w_d",
+  "size_y": "L_y"
+ },
+ "geometry": [
+  {
+   "name": "strip",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": "h",
+    "x1": "w_d",
+    "y1": "h + t_s"
+   }
+  },
+  {
+   "name": "above",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": "2*h + t_s",
+    "x1": "w_d",
+    "y1": "L_y"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "superconductor",
+   "library": null,
+   "properties": {
+    "london_depth": "lam_s"
+   },
+   "dispersion": null,
+   "selection": [
+    "strip"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "magnetic",
+   "type": "magnetic_fields_ac",
+   "settings": {
+    "frequency": "f",
+    "superconductivity": true
+   },
+   "features": [
+    {
+     "name": "slice",
+     "type": "symmetry",
+     "selection": [
+      "x_lo",
+      "x_hi",
+      "y_hi"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "film_lower",
+     "type": "thin_layer",
+     "selection": [
+      "y_lo"
+     ],
+     "params": {
+      "thickness": "d",
+      "conductivity": "sigma_1",
+      "london_depth": "lam",
+      "backing": "symmetry"
+     },
+     "enabled": true
+    },
+    {
+     "name": "film_upper",
+     "type": "thin_layer",
+     "selection": [
+      "above"
+     ],
+     "params": {
+      "thickness": "d",
+      "conductivity": "sigma_1",
+      "london_depth": "lam"
+     },
+     "enabled": true
+    },
+    {
+     "name": "strip",
+     "type": "coil",
+     "selection": [
+      "strip"
+     ],
+     "params": {
+      "conductor": "solid",
+      "drive": "current",
+      "current": "I0"
+     },
+     "enabled": true
+    }
+   ],
+   "every": 1
+  }
+ ],
+ "couplings": [],
+ "meshes": [
+  {
+   "name": "triangles",
+   "kind": "triangles",
+   "mode": "uniform",
+   "dx": "h_el"
+  }
+ ],
+ "solvers": [],
+ "solver_defaults": {
+  "backend": "cpu"
+ },
+ "study": {
+  "type": "stationary",
+  "settings": {},
+  "stored_fields": [
+   "magnetic.B_abs",
+   "magnetic.J_total_abs"
+  ],
+  "sweep": {
+   "parameter": "d",
+   "values": [
+    5e-09,
+    1e-08,
+    2e-08,
+    5e-08,
+    1e-07,
+    2e-07,
+    5e-07,
+    1e-06
+   ]
+  }
+ },
+ "derived_values": [
+  {
+   "name": "L_line",
+   "expression": "magnetic_strip_inductance",
+   "selection": [],
+   "operation": "mean",
+   "reference": "L_exact",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "R_line",
+   "expression": "magnetic_strip_resistance",
+   "selection": [],
+   "operation": "mean",
+   "reference": "R_s/(2*W)",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "P_lower",
+   "expression": "magnetic_film_lower_loss",
+   "selection": [],
+   "operation": "mean",
+   "reference": "2*0.5*(m_mirror*I0/2)**2*R_s/W",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "P_upper",
+   "expression": "magnetic_film_upper_loss",
+   "selection": [],
+   "operation": "mean",
+   "reference": "2*0.5*(m_mirror*I0/2)**2*R_s/W",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "alpha",
+   "expression": "magnetic_kinetic_fraction",
+   "selection": [],
+   "operation": "mean",
+   "reference": "L_k_exact/L_exact",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "L_film",
+   "expression": "2*L_line*W - mu0_const*h - mu0_const*lam_s*cosh(x_s)/sinh(x_s)",
+   "selection": [],
+   "operation": "mean",
+   "reference": "L_s",
+   "tolerance": 1e-05
+  }
+ ],
+ "analytic_curves": [
+  {
+   "name": "L_film_vs_d",
+   "target": "sweep",
+   "series": "L_film",
+   "expression": "L_s",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "L_film_thin",
+   "target": "sweep",
+   "series": "L_film",
+   "expression": "mu0_const*lam**2/d"
+  },
+  {
+   "name": "R_line_vs_d",
+   "target": "sweep",
+   "series": "R_line",
+   "expression": "R_s/(2*W)",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "alpha_vs_d",
+   "target": "sweep",
+   "series": "alpha",
+   "expression": "L_k_exact/L_exact",
+   "tolerance": 1e-05
+  }
+ ]
+}

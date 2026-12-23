@@ -10,7 +10,9 @@ Open space beyond window faces (set_bem_exterior): it carries no current and no 
 the real symmetric one of magnetostatics at every frequency (built once), planar closed at a return distance R
 (system_fem header, closed exterior): A = 0 at R, where a net current returns. The operator stays complex symmetric and
 the net current, induced, circuit- or voltage-driven, is an outcome of the solve. Axisymmetric: the block of A_phi on
-rings (per radian) as it is, ring currents close on themselves (no net current, no R; energy of all space)."""
+rings (per radian) as it is, ring currents close on themselves (no net current, no R; energy of all space).
+Superconductors (setting superconductivity, london.py): the real London term S A, S = 1 / (mu0 lambda^2), joins the eddy
+term of the elements with london_depth and of thin layers; their kinetic energy is counted beside the magnetic one."""
 import math
 from dataclasses import dataclass, replace
 
@@ -37,6 +39,7 @@ from .displacement import absolute_permittivity, out_of_plane_permittivity, perm
 from .fields import AC_FIELD_NAMES
 from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
                              litz_resistance_factor, litz_winding)
+from .london import LONDON_ARRAY, kinetic_scalars, layer_stiffness, london_stiffnesses, refuse_superconductors
 from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
                         PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_conductivity, check_magnetic_loss,
                         check_vacuum_layer)
@@ -47,8 +50,8 @@ from .solver import REMEDY_TEXT
 from .solver_fem import DISCRETIZATIONS, NET_CURRENT_TOLERANCE, ElementFields, TriangleMagneticBase, _host
 from .system_fem import CENTROID, MagneticFEMSystem, exterior_return_distance
 from .thin_layers import (LAYER_BACKINGS, ImpedanceBoundary, ThinGap, ThinLayer, blocks_matrix, extended_constraints,
-                          gap_matrix, impedance_blocks, interface_edges, layer_blocks, split_blocks, split_sheet_dofs,
-                          surface_heat, surface_loss_and_energy, window_edge_sides)
+                          gap_matrix, impedance_blocks, interface_edges, kinetic_blocks, layer_blocks, split_blocks,
+                          split_sheet_dofs, surface_heat, surface_loss_and_energy, window_edge_sides)
 
 NODAL_FIELDS = ('A_re', 'A_im', 'A_abs', 'B_x_re', 'B_x_im', 'B_y_re', 'B_y_im', 'B_abs')   # fem_field: nodal values
 
@@ -99,7 +102,8 @@ class _FEMHostSystem:
     full window load g (current evaluation), per-element complex reluctivities (nu_xy: the off-diagonal entry of a
     small-signal tensor, None without one), conductivities (raw and eddy: 0 in held and stranded elements), the held
     mask (held regions and impedance-boundary conductors: no field there) and the absolute permittivity eps0 eps_dc of
-    the elements carrying displacement current (the eddy elements; None with displacement_current off)."""
+    the elements carrying displacement current (the eddy elements; None with displacement_current off); london: the
+    London stiffness 1 / (mu0 lambda^2) of the superconducting eddy elements (0 elsewhere; None without any)."""
     free: np.ndarray
     fixed: np.ndarray
     fixed_values: np.ndarray
@@ -114,10 +118,19 @@ class _FEMHostSystem:
     sigma_eddy: np.ndarray
     held: np.ndarray
     permittivity: np.ndarray | None = None
+    london: np.ndarray | None = None
 
     def admittivity(self, omega) -> np.ndarray:
-        """sigma_eddy + j omega eps0 eps_dc per element (sigma_eddy itself without displacement current)."""
-        return self.sigma_eddy if self.permittivity is None else self.sigma_eddy + 1j * omega * self.permittivity
+        """sigma_eddy + j omega eps0 eps_dc - j S / omega per element (sigma_eddy itself without the last two)."""
+        return _admittivity(omega, self.conduction(omega), self.permittivity)
+
+    def conduction(self, omega) -> np.ndarray:
+        """The part of it that moves charge carriers: sigma_eddy - j S / omega."""
+        return self.sigma_eddy if self.london is None else self.sigma_eddy - 1j / omega * self.london
+
+
+def _admittivity(omega, conduction, permittivity):
+    return conduction if permittivity is None else conduction + 1j * omega * permittivity
 
 
 class MagneticACFEMPhysics(TriangleMagneticBase):
@@ -133,7 +146,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def __init__(self, domain, frequency: float, axisymmetric: bool = False, discretization: str = 'quadratic',
                  host_solver=None, nonlinearity: str = 'none', bias_physics=None, nonlinear_tolerance: float = 1e-6,
-                 nonlinear_max_iterations: int = 50, nonlinear_relaxation: float = 0.5, displacement: bool = False):
+                 nonlinear_max_iterations: int = 50, nonlinear_relaxation: float = 0.5, displacement: bool = False,
+                 superconductivity: bool = False):
         if domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f'{self.type_label}: MagneticACFEMPhysics needs a triangle mesh (fem TriangleDomain); a '
                              'tensor grid uses MagneticACPhysics')
@@ -144,6 +158,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self.frequency = float(frequency)
         self.omega = 2.0 * math.pi * self.frequency
         self.displacement = bool(displacement)   # sigma + j omega eps0 eps_dc in the eddy elements
+        self.superconductivity = bool(superconductivity)   # the London term of the elements with london_depth
         self._axisymmetric = bool(axisymmetric)
         self.order = DISCRETIZATIONS[discretization]
         self._owns_host_solver = host_solver is None
@@ -193,6 +208,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._power = 0.0            # int B* . nu B dV of the active elements (per radian when axisymmetric)
         self._eddy_power = 0.0       # int q_eddy dV (per radian)
         self._electric_energy = 0.0  # (1/4) int eps0 eps_dc |E|^2 dV (per radian), displacement_current only
+        self._kinetic_energy = 0.0   # of the supercurrents (per radian), thin layers included; superconductivity only
+        self.kinetic_inductance = None   # (n, n) of the last impedance_matrix, superconductivity only
         self._n_harmonic_solves = 0
         self._kept_curl = None       # (nu_xx, nu_yy, nu_xy, free dofs, curl CSR) of the last host build
         self._bh_curves = []         # (host bool element mask, saturation.BHCurve) of effective_curve, later wins
@@ -238,7 +255,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         names = set(names)
         if names & (PERMEABILITY_ARRAYS | CONDUCTIVITY_ARRAYS
                     | {'mu_dc_loss', SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}) or (
-                        self.displacement and not names.isdisjoint(PERMITTIVITY_ARRAYS)):
+                        self.displacement and not names.isdisjoint(PERMITTIVITY_ARRAYS)) or (
+                            self.superconductivity and LONDON_ARRAY in names):
             self._host_dirty = True
         if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
@@ -434,9 +452,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def scalars(self) -> dict:
         """energy [J/m, J] (with the energy inside thin layers, gaps and impedance conductors), eddy_loss /
-        magnetic_loss [W/m, W] (time averages, volume elements only; displacement_current: electric_energy [J/m, J])
-        of the window times window_mirror_factor (its images on the model mirror planes; energy with a BEM
-        exterior: with the field outside, planar out to return_distance, of the scattered field beside an external
+        magnetic_loss [W/m, W] (time averages, volume elements only; displacement_current: electric_energy [J/m, J];
+        superconductivity: london.KINETIC_SCALARS, the kinetic energy not in energy) of the window times
+        window_mirror_factor (its images on the model mirror planes; energy with a BEM exterior: with the field
+        outside, planar out to return_distance, of the scattered field beside an external
         field), exterior_current_re / _im [A] with a planar BEM exterior (the net current that returns at
         return_distance, all image planes unfolded), per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and
         per core_loss region <name>_loss [W/m, W]; with moving conductors mechanical_power [W/m, W] (the time average of
@@ -445,11 +464,13 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         if self._n_harmonic_solves == 0:
             return {}
         ring = self._ring() * self.window_mirror_factor
-        surface_energy = sum(energy for _, energy in self._surface_values.values())
+        surface_energy = sum(energy for _, energy in self._surface_values.values())   # magnetic
         values = {'energy': 0.25 * ring * self._power.real + ring * (surface_energy + self._exterior_energy),
                   'eddy_loss': ring * self._eddy_power, 'magnetic_loss': 0.5 * self.omega * ring * self._power.imag}
         if self.displacement:
             values['electric_energy'] = ring * self._electric_energy
+        if self.superconductivity:
+            values.update(kinetic_scalars(ring * self._kinetic_energy, values['energy']))
         if self.bem_faces and not self._axisymmetric:
             current = 2 ** len(self.system.exterior.planes) * self._exterior_current   # 0 beside an odd plane
             values['exterior_current_re'], values['exterior_current_im'] = current.real, current.imag
@@ -619,7 +640,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         """(coil names, complex Z [n, n]) by superposition on the kept factor, as MagneticACPhysics.impedance_matrix
         (fixed dofs at 0, unit current per coil; circuit-driven coils count as current-driven, voltage-driven solid
         conductors are refused). With a planar BEM exterior each unit current returns at return_distance: the entries of
-        coils with a net current grow with its logarithm, combinations of zero net current do not depend on it."""
+        coils with a net current grow with its logarithm, combinations of zero net current do not depend on it.
+        superconductivity: also sets kinetic_inductance, the symmetric (n, n) part of Im Z / omega the carriers' kinetic
+        energy holds (london.py; same units and mirror rule as Z)."""
         if self._n_harmonic_solves == 0 or self._host_dirty or self.system.operator_dirty:
             raise RuntimeError(f'{self._label()}: the impedance matrix needs a solve of the current model first')
         host = self._host
@@ -640,6 +663,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         count = self.domain.mesh.n_elements
         rows = {conductor.name: k for k, conductor in enumerate(host.conductors)}
         impedance = np.empty((len(coils), len(coils)), dtype=np.complex128)
+        supercurrents = []   # per driven coil: sqrt(S dV) E / omega on the superconductors' points
         for j, driven in enumerate(coils):
             conductors = tuple(replace(conductor, value=complex(conductor.name == driven.name), row_offset=0.0)
                                for conductor in host.conductors)
@@ -651,8 +675,13 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             solution = self._factor.solve(matrix, rhs, self._operator_revision)
             potential = np.zeros(system.dofs.n_dofs, dtype=np.complex128)
             potential[host.free] = solution[:n_free]
-            integrals = element_integrals(system.blocks, quadrature_values(system.blocks, potential), count)
+            point_potential = quadrature_values(system.blocks, potential)
+            integrals = element_integrals(system.blocks, point_potential, count)
             current = 1.0 if stranded else driven.mirror_factor
+            if host.london is not None:
+                supercurrents.append(self._superconductor_field(point_potential, {
+                    coil.name: complex(solution[n_free + rows[coil.name]]) for coil in coils
+                    if coil.conductor == 'solid'}) / current)
             for i, coil in enumerate(coils):
                 if coil.conductor == 'solid':
                     voltage = ring * complex(solution[n_free + rows[coil.name]])
@@ -661,7 +690,28 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                     resistance = self._stranded_resistance(coil) if i == j else 0.0
                     voltage = coil.mirror_factor * (resistance + 1j * self.omega * linkage)
                 impedance[i, j] = voltage / current
+        if self.superconductivity:
+            # energy of the drawn part per unit unfolded currents, times the images that belong to coil i as in Z
+            field = np.array(supercurrents) if supercurrents else np.zeros((len(coils), 0))
+            factors = np.array([[coil.mirror_factor] for coil in coils])
+            self.kinetic_inductance = ring * factors * np.real(field @ field.conj().T)
         return tuple(coil.name for coil in coils), impedance
+
+    def _superconductor_field(self, point_potential, drives) -> np.ndarray:
+        """sqrt(S dV) E / omega at the quadrature points of the superconducting elements (one vector), E = v / r - j
+        omega A of the coil voltages drives {solid coil name: v}: |.|^2 sums to int S |E|^2 dV / omega^2."""
+        london = self._host.london
+        drive = np.zeros(london.size, dtype=np.complex128)
+        for coil in self.coils:
+            if coil.name in drives:
+                drive[coil.elements] = drives[coil.name]
+        parts = []
+        for block, potential, applied in zip(self.system.blocks, point_potential,
+                                             self._point_values(drive, int(self._axisymmetric))):
+            rows = london[block.elements] > 0.0
+            scale = np.sqrt(london[block.elements[rows]][:, None] * block.weights[rows]) / self.omega
+            parts.append((scale * (applied[rows] - 1j * self.omega * potential[rows])).ravel())
+        return np.concatenate(parts)
 
     def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
         """core_loss feature (core_loss.CoreLossParameters) on the masked window elements: its density, integrated on
@@ -673,10 +723,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         return region
 
     def add_thin_layer(self, name: str, edges, outer_faces=(), thickness: float = 1e-4, sigma: float = 0.0,
-                       mu_r: float = 1.0, backing: str = 'insulation') -> ThinLayer:
+                       mu_r: float = 1.0, backing: str = 'insulation', london_depth: float = 0.0) -> ThinLayer:
         """Conducting / magnetic sheet of `thickness` [m], sigma [S/m], mu_r on mesh edges (object outlines: interior
         edges get doubled dofs and the exact 1D two-port, edges on the window boundary are dropped) and on whole outer
-        faces (one-sided, `backing` behind: 'insulation' A = 0, 'symmetry' H_t = 0; the face becomes natural)."""
+        faces (one-sided, `backing` behind: 'insulation' A = 0, 'symmetry' H_t = 0; the face becomes natural).
+        london_depth [m] > 0: a superconducting film (needs superconductivity and mu_r = 1), sigma its normal fluid."""
         if backing not in LAYER_BACKINGS:
             raise ValueError(f"thin layer '{name}': backing must be one of {', '.join(LAYER_BACKINGS)}, got "
                              f'{backing!r}')
@@ -686,7 +737,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             raise ValueError(f"thin layer '{name}' selects no interior or outer-face edge of the window")
         if not (float(thickness) > 0.0 and float(mu_r) > 0.0 and float(sigma) >= 0.0):
             raise ValueError(f"thin layer '{name}': thickness > 0, mu_r > 0 and sigma >= 0 needed")
-        return self._add_layer(ThinLayer(name, interior, outer, float(thickness), float(sigma), float(mu_r), backing))
+        stiffness = layer_stiffness(name, london_depth, mu_r, self.superconductivity)
+        return self._add_layer(ThinLayer(name, interior, outer, float(thickness), float(sigma), float(mu_r), backing,
+                                         stiffness))
 
     def add_thin_gap(self, name: str, edges, thickness: float, mu_r: float = 1.0) -> ThinGap:
         """Thin low-permeability gap (thickness [m], mu_r) on interior mesh edges (line objects): B_n continuous, the
@@ -1134,11 +1187,15 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                                                                 litz, self._label(), model_check_of(self.domain))
         eddy = system.window_elements & ~(held | stranded | excluded | laminated)   # eddy (and displacement) current
         sigma_eddy = np.where(eddy, sigma, 0.0)
+        london = self._london_stiffness(stranded, held | excluded, laminated, sigma)
         eps = self._permittivity() if self.displacement else None
         infinite = system.infinite
         if infinite is not None:   # the layer is lossless air: no conductor, mu_dc = 1, no magnetic loss
             beyond = (infinite.layer | infinite.outside) & system.window_elements
             self._check_layer_conductors(beyond & (sigma != 0.0))
+            if london is not None:
+                refuse_superconductors(beyond & (london > 0.0), 'the infinite-element layer or beyond it, which is '
+                                       'empty space', self._label())
             layer = infinite.layer & system.window_elements
             check_vacuum_layer(1.0 / (MU0 * np.stack((nu_xx[layer], nu_yy[layer]))), self._label(),
                                model_check_of(self.domain), system.external_field is not None)
@@ -1153,7 +1210,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         permittivity = None
         if self.displacement:   # eps0 eps_dc of every eddy element, vacuum (unset eps_dc = 1) included
             permittivity = absolute_permittivity(np.where(eddy, 1.0 if eps is None else eps, 0.0))
-        admittivity = sigma_eddy if permittivity is None else sigma_eddy + 1j * self.omega * permittivity
+        admittivity = _admittivity(self.omega, sigma_eddy if london is None else sigma_eddy - 1j / self.omega * london,
+                                   permittivity)
         motion = self._motion_matrix(blocks, sigma_eddy, held | excluded, stranded | laminated, n_dofs)
         n_rows = sum(1 for coil in self.coils
                      if coil.conductor == 'solid' and coil.drive in ('current', CIRCUIT_DRIVE))
@@ -1202,9 +1260,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             if coil.conductor != 'solid':
                 continue
             conducting = np.where(coil.elements, admittivity, 0.0)   # complex with the displacement current
-            if not (coil.elements & (sigma_eddy > 0.0)).any():
+            conducts = sigma_eddy > 0.0 if london is None else (sigma_eddy > 0.0) | (london > 0.0)
+            if not (coil.elements & conducts).any():
                 raise ValueError(f"{self._label()}: solid conductor '{coil.name}' has no conducting free element "
-                                 '(sigma_dc > 0)')
+                                 '(sigma_dc > 0, or london_depth > 0 with superconductivity on)')
             radius_power = int(self._axisymmetric)   # E = v / r - j omega A_phi axisymmetric
             if self._axisymmetric:
                 corners = self.domain.mesh.points[self.domain.mesh.triangles[conducting != 0.0]][..., 0]
@@ -1226,11 +1285,38 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             loads[coil.name] = load
         self._host = _FEMHostSystem(free, fixed, fixed_values, system.reduce_free(rows[:, free].tocsr()),
                                     system.restrict_free(rows[:, fixed] @ fixed_values), tuple(conductors), loads,
-                                    nu_xx, nu_yy, nu_xy, sigma, sigma_eddy, held | excluded, permittivity)
+                                    nu_xx, nu_yy, nu_xy, sigma, sigma_eddy, held | excluded, permittivity, london)
         self._operator_revision += 1
         self._host_dirty = False
         if self.circuit is not None:
             self.circuit.operator_changed()
+
+    def _london_stiffness(self, stranded, unsolved, laminated, sigma):
+        """Per-element London stiffness of the eddy elements (london.london_stiffnesses; None without a superconductor
+        or with superconductivity off). Refused: a superconductor under a stranded winding (overridable), a laminated
+        core, a moving conductor or an impedance-boundary conductor."""
+        if not self.superconductivity:
+            return None
+        window = self.system.window_elements
+        london = london_stiffnesses(self.domain.materials, lambda name: _host(getattr(self.domain.materials, name)),
+                                    window, self._label())
+        if london is None or not london.any():
+            return None
+        carrying = london > 0.0
+        if self._surface is not None:
+            refuse_superconductors(carrying & self._surface.excluded, 'an impedance_boundary conductor (draw a film as '
+                                   'a thin_layer with london_depth)', self._label())
+        refuse_superconductors(carrying & laminated, 'a laminated core or litz winding', self._label())
+        for region in self.moving:
+            refuse_superconductors(carrying & region.mask, f"moving conductor '{region.name}'", self._label())
+        if (carrying & stranded).any():
+            model_check_of(self.domain).refuse(
+                f'{self._label()}: a superconductor (london_depth > 0) lies in a stranded coil, whose current density '
+                'is prescribed: make it a solid coil',
+                'the winding carries its uniform current density without screening, its kinetic inductance is left '
+                'out and its resistance is that of sigma_dc (0 where unset)',
+                key=f'{self._label()}: superconductor in a stranded coil')
+        return np.where(stranded | unsolved, 0.0, london)
 
     def _check_layer_conductors(self, conducting) -> None:
         """The overridable refusal of a conducting infinite-element layer (soil, sea water; conducting: host bool, the
@@ -1383,7 +1469,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             record_outputs(self._still_parts, self._potential,
                            [field_E[part.index][part.rows] for part in self._still_parts], self._axisymmetric,
                            self._ring(), phasor=True)
-        q_eddy, q_magnetic, w_mag, power, w_el = [], [], [], [], []
+        q_eddy, q_magnetic, w_mag, power, w_el, w_kinetic = [], [], [], [], [], []
         for block, block_flux, block_E, block_conduction in zip(blocks, flux, field_E, conduction_E):
             elements = block.elements
             weight = active[elements][:, None]
@@ -1400,19 +1486,22 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             q_eddy.append(0.5 * host.sigma_eddy[elements][:, None] * np.abs(block_conduction) ** 2)
             if host.permittivity is not None:
                 w_el.append(0.25 * host.permittivity[elements][:, None] * np.abs(block_E) ** 2)
+            if host.london is not None:   # S |E|^2 / (4 omega^2) = mu0 lambda^2 |J_s|^2 / 4
+                w_kinetic.append(0.25 / self.omega ** 2 * host.london[elements][:, None] * np.abs(block_E) ** 2)
             q_magnetic.append(0.5 * self.omega * weight * imag_part)
             w_mag.append(0.25 * weight * real_part)
             power.append(weight * (real_part + 1j * imag_part))
         self._power = complex(quadrature_integral(blocks, power))
         self._eddy_power = quadrature_integral(blocks, q_eddy)
         self._electric_energy = quadrature_integral(blocks, w_el) if w_el else 0.0
+        self._kinetic_energy = quadrature_integral(blocks, w_kinetic) if w_kinetic else 0.0
         self._element_potential_integrals = element_integrals(blocks, point_potential, count)
         safe = np.where(self._measure > 0.0, self._measure, 1.0)
         mean_flux = element_integrals(blocks, flux, count) / safe[:, None]
         mean_flux *= shown[:, None]
         mean_E = element_integrals(blocks, field_E, count) / safe
-        J_conduction = shown * host.sigma_eddy * (mean_E if conduction_E is field_E
-                                                  else element_integrals(blocks, conduction_E, count) / safe)
+        J_conduction = shown * host.conduction(self.omega) * (
+            mean_E if conduction_E is field_E else element_integrals(blocks, conduction_E, count) / safe)
         local_values = self.values[system.full.element_dofs]
         split = None if self._surface is None else self._surface.split
         if split is not None:   # each element's own side of a sheet (the full map shows the window side)
@@ -1440,6 +1529,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._surface_values = {}
         for layer in self._layers:
             loss, energy = surface_loss_and_energy(self._surface_matrices[layer.name], self._potential, self.omega)
+            if isinstance(layer, ThinLayer) and layer.stiffness:   # energy holds the carriers' too
+                kinetic = self._layer_kinetic_energy(layer)
+                self._kinetic_energy += kinetic
+                energy -= kinetic
             self._surface_values[layer.name] = (None if isinstance(layer, ThinGap) else loss, energy)
         if self._surface_blocks:   # per radian / per m over per radian / per m measures: W/m^3
             heat = surface_heat(self._surface_blocks, self._potential, self.omega, count)
@@ -1452,6 +1545,13 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             quadratic, self._exterior_current = system.closed_exterior_outcome(self._potential)
             self._exterior_energy = 0.25 * quadratic
             self._warn_net_current(J_total)
+
+    def _layer_kinetic_energy(self, layer) -> float:
+        """Time-averaged kinetic energy [J/m; J / rad] of a superconducting thin layer in the last solve."""
+        parts = kinetic_blocks(self.system.dofs, self._surface.split, layer, self.omega, self._axisymmetric)
+        potential = [self._potential[part.local] for part in parts]
+        return 0.25 * sum(float(np.einsum('ki,kij,kj->', values.conj(), part.blocks, values).real)
+                          for part, values in zip(parts, potential))
 
     def _warn_net_current(self, density) -> None:
         """One warning when the drawn model carries a net current through a BEM exterior (it returns at return_distance,

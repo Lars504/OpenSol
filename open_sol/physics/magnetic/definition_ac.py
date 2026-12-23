@@ -35,6 +35,8 @@ from .ac_nonlinear import AC_NONLINEARITIES, EFFECTIVE_CURVE, NO_NONLINEARITY, S
 from .circuit import CIRCUIT_DRIVE, COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_curie import CURIE_PARAMS
+from .definition_london import (LAYER_LONDON_PARAM, LONDON_MATERIAL_PARAM, SUPERCONDUCTIVITY_PARAM,
+                                kinetic_scalar_names, london_issues, london_memory_items, sets_london_depth)
 from .displacement import DISPLACEMENT_SETTING, ELECTRICALLY_SMALL, NO_EFFECT_RATIO
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_motion2d import (lu_factor_scale, lu_not_estimated, motion_term_features,
@@ -45,6 +47,7 @@ from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CU
                                         _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
                                         _anisotropic_saturation, _apply_current_source, _curve_material_issues,
                                         validate_magnetic_common)
+from .london import LONDON_ARRAY, SUPERCONDUCTIVITY_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
                         NEGATIVE_LOSS_CONSEQUENCE, OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
 from .bem_exterior import BEM_EXTERIOR_AC_2D, enabled_exterior, exterior_build_time, exterior_solve_text
@@ -149,7 +152,8 @@ DISPLACEMENT_PARAM = Param(
         'Turn it on for weakly conducting or strongly polarisable materials at high frequency, for example biological '
         'tissue, wet materials or ferrites, where the material permittivity matters. Leave it off for metals at '
         'ordinary frequencies.')
-_SETTINGS = (_GEOMETRY_PARAM, _FREQUENCY_PARAM, DISCRETIZATION_PARAM, *AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM)
+_SETTINGS = (_GEOMETRY_PARAM, _FREQUENCY_PARAM, DISCRETIZATION_PARAM, *AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM,
+             SUPERCONDUCTIVITY_PARAM)
 
 
 # ---- material vocabulary ----
@@ -200,6 +204,7 @@ _MATERIAL_PROPERTIES = (
     # kind, unit and bounds as the electrostatics eps_dc (min 1)
     static_permittivity_param('eps_dc', 'Static relative permittivity', MAGNETIC_PROPERTY_ARRAYS['eps_dc'],
                               _EPS_DC_HELP, _EPS_DC_TIP),
+    LONDON_MATERIAL_PARAM,
     *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 
@@ -231,8 +236,11 @@ _THIN_LAYER_DESCRIPTION = (
     '(doubled nodes along the sheet) coupled by nu gamma [[coth, -csch], [-csch, coth]](gamma d), so A jumps by the '
     'eddy current the sheet carries and H_t by its tangential flux; exact for every d / delta while the sheet is thin '
     'against its radius of curvature and the field scale along it. sigma = 0: a magnetic sheet carrying the '
-    'tangential flux mu0 mu_r d H_t. On an outer face the sheet is one-sided with backing behind it: insulation (A = 0 '
-    'behind, a conducting wall) or symmetry (H_t = 0 behind, the sheet is the half of one twice as thick on a mirror '
+    'tangential flux mu0 mu_r d H_t. london_depth lambda > 0 (setting superconductivity): a superconducting film, '
+    'gamma^2 = 1 / lambda^2 + j omega mu0 sigma, any d / lambda; the energy column is its magnetic energy, the '
+    "carriers' part joins kinetic_energy. On an outer face the sheet is one-sided with backing behind it: insulation "
+    '(A = 0 behind, a conducting wall) or symmetry (H_t = 0 behind, the sheet is the half of one twice as thick on a '
+    'mirror '
     'plane); the face must have no other condition. The material drawn under the line is not reduced by d. A sheet '
     'may not touch fixed_potential regions, impedance_boundary conductors, coils or a bem_exterior face; '
     'open sheet ends close on the single-valued nodes (a crack tip). Result table [feature, loss, energy] (time '
@@ -269,8 +277,12 @@ _SCALARS_HELP = (
     'impedance_boundary <feature>_loss (its loss, not in eddy_loss but in the heat of magnetic_heat_induction; its '
     'energy is in energy); with displacement_current electric_energy: time-averaged (1/4) int eps0 eps_dc |E|^2 dV '
     'over the cells / elements carrying the displacement current (not in energy; eddy_loss unchanged: real eps_dc is '
-    'lossless); with moving_conductor features (triangles) mechanical_power: the time average of int v . (J x B) dV '
-    'over them (the field\'s work rate on them; eddy_loss and q_eddy hold their full sigma_dc |E + v x B|^2 / 2) and '
+    'lossless); with superconductivity kinetic_energy: the supercurrent carriers\' time-averaged energy, int mu0 '
+    'lambda^2 |J_s|^2 / 4 dV with the films of thin_layer features (not in energy), and kinetic_fraction = '
+    'kinetic_energy / '
+    '(energy + kinetic_energy); with moving_conductor features (triangles) mechanical_power: the time average of '
+    'int v . (J x B) dV over them (the field\'s work rate on them; eddy_loss and q_eddy hold their full sigma_dc |E + '
+    'v x B|^2 / 2) and '
     'per feature <feature>_power, _loss, _force_x / _force_y / _torque_z (axisymmetric _force_z) and _axis_torque '
     '(rotation); ' + CORE_LOSS_SCALARS_HELP
     + ' (W/m planar, W axisymmetric, unfolded).')
@@ -279,7 +291,9 @@ _PHYSICS_DESCRIPTION = (
     '(mu0 (mu_dc - j mu_dc_loss)), phasors exp(+j omega t) of peak amplitude; planar A_z or axisymmetric psi = r A_phi '
     'as in magnetostatics (setting geometry). B from the complex face fluxes; J_conduction = sigma_dc E, E = -j omega '
     'A (+ v of solid conductors); q_eddy, q_magnetic and w_mag are time averages. Setting displacement_current: '
-    'sigma_dc + j omega eps0 eps_dc in the eddy term (J_total includes the displacement current). Outer faces '
+    'sigma_dc + j omega eps0 eps_dc in the eddy term (J_total includes the displacement current). Setting '
+    'superconductivity (triangles): materials and thin layers with a London depth carry a supercurrent (then part of '
+    'J_conduction; q_eddy is the normal current only), kinetic inductance included. Outer faces '
     'default to magnetic insulation; open space beyond them: bem_exterior (triangle meshes, no air mesh) or '
     'infinite_elements (triangle meshes). No remanence (a permanent magnet is static: magnetostatics). Tensor mesh: '
     'one complex host SuperLU factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries '
@@ -322,7 +336,8 @@ def _apply_thin_layer(ctx, solver, feature_spec, values, selection):
     edges = ctx.boundary_edges(list(selection.objects)) if selection.objects else ()
     return solver.add_thin_layer(feature_spec.name, edges, outer_faces=tuple(selection.outer_faces),
                                  thickness=values['thickness'], sigma=values['conductivity'],
-                                 mu_r=values['relative_permeability'], backing=values['backing'])
+                                 mu_r=values['relative_permeability'], backing=values['backing'],
+                                 london_depth=values[LONDON_ARRAY])
 
 
 def _apply_impedance_boundary(ctx, solver, feature_spec, values, selection):
@@ -354,7 +369,8 @@ def _material_issues(vctx, physics_spec, path, nonlinearity=NO_NONLINEARITY):
         return issues
     any_conductor = False
     for material, properties, _ in selected_material_data(vctx.spec):   # unresolved ones: reported at the material
-        any_conductor = any_conductor or conducts(properties, vctx.parameters, 'sigma_dc')
+        any_conductor = (any_conductor or conducts(properties, vctx.parameters, 'sigma_dc')
+                         or sets_london_depth(properties, vctx.parameters))
         if any(evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0)
                for name in REMANENCE_ARRAYS):
             issues.append(Issue('warning', ('material', material.name),
@@ -612,6 +628,9 @@ def _validate_ac(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = validate_magnetic_common(vctx, physics_spec, settings_values, MAGNETIC_AC_TYPE_NAME)
     issues.extend(displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_TYPE_NAME, False))
+    issues.extend(london_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_TYPE_NAME))
+    if settings_values.get(SUPERCONDUCTIVITY_SETTING) and not on_triangles(vctx, physics_spec):
+        issues.append(Issue('error', path, SUPERCONDUCTIVITY_TRIANGLES_TEXT))
     issues.extend(_solver_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_material_issues(vctx, physics_spec, path, settings_values.get('ac_nonlinearity', NO_NONLINEARITY)))
     issues.extend(nonlinear_setting_issues(vctx, physics_spec, settings_values, MAGNETOSTATICS_TYPE_NAME))
@@ -619,6 +638,10 @@ def _validate_ac(vctx, physics_spec, settings_values):
 
 
 # ---- physics factory callbacks ----
+SUPERCONDUCTIVITY_TRIANGLES_TEXT = ('superconductivity needs a triangle mesh (the rectangular-cell solver has no '
+                                    'London term): mesh with triangles')
+
+
 def _create(ctx, physics_spec, values):
     """MagneticACPhysics (tensor) or MagneticACFEMPhysics (triangles, the discretization order) with the model mirror
     faces (core.mirror.mirror_faces, this physics' signs)."""
@@ -628,8 +651,11 @@ def _create(ctx, physics_spec, values):
         from .solver_ac_fem import MagneticACFEMPhysics   # lazy: no solver code at definition import time
         solver = MagneticACFEMPhysics(ctx.domain, values['frequency'], axisymmetric=is_axisymmetric(values),
                                       discretization=values[DISCRETIZATION_SETTING], host_solver=host_solver,
-                                      displacement=bool(values[DISPLACEMENT_SETTING]), **nonlinear)
+                                      displacement=bool(values[DISPLACEMENT_SETTING]),
+                                      superconductivity=bool(values[SUPERCONDUCTIVITY_SETTING]), **nonlinear)
     else:
+        if values[SUPERCONDUCTIVITY_SETTING]:
+            raise ValueError(f"physics '{physics_spec.name}': {SUPERCONDUCTIVITY_TRIANGLES_TEXT}")
         from .solver_ac import MagneticACPhysics   # lazy: no solver code at definition import time
         solver = MagneticACPhysics(ctx.domain, values['frequency'], axisymmetric=is_axisymmetric(values),
                                    host_solver=host_solver, displacement=bool(values[DISPLACEMENT_SETTING]),
@@ -842,6 +868,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
                   _FEM_POINT_VALUES * points * COMPLEX128_BYTES * elements)
     built_items += nonlinear_memory_items(settings_values, context, elements, 2)
     built_items += displacement_memory_items(settings_values, elements, 1)
+    built_items += london_memory_items(settings_values, elements, 1)
     built_items += moving_memory_items(context.physics_spec, mesh, order, is_axisymmetric(settings_values), False)
     cudss = _cudss_items(context, unknowns, entries, symmetric=not moving)
     exterior = exterior_solve_text(context.physics_spec)
@@ -1050,8 +1077,9 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
         te.TimeItem('curl matrix assembly', 'build', 1.0, 'exact',
                     element_term_ops(kind='stiffness', value_bytes=COMPLEX128_BYTES, **term)),
         te.TimeItem('eddy-current mass assembly', 'build', 1.0, 'exact',   # complex admittivity: displacement current
-                    element_term_ops(kind='mass', value_bytes=(COMPLEX128_BYTES if settings_values.get(
-                        DISPLACEMENT_SETTING) else FLOAT64_BYTES), **term))))
+                    element_term_ops(kind='mass', value_bytes=(COMPLEX128_BYTES if any(
+                        settings_values.get(name) for name in (DISPLACEMENT_SETTING, SUPERCONDUCTIVITY_SETTING))
+                        else FLOAT64_BYTES), **term))))
     return te.combine((window, exterior_build_time(settings_values, mesh, context, shapes, complex_operator=True)))
 
 
@@ -1071,9 +1099,10 @@ def displacement_memory_items(settings_values, items, components) -> tuple:
 
 def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current, exterior_current_re / _im with a
-    planar bem_exterior), then <coil>_<key> per enabled coil, <feature>_loss per enabled thin_layer /
-    impedance_boundary feature, <feature>_loss per core_loss."""
-    names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values)]
+    planar bem_exterior; KINETIC_SCALARS with superconductivity), then <coil>_<key> per enabled coil, <feature>_loss
+    per enabled thin_layer / impedance_boundary feature, <feature>_loss per core_loss."""
+    names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values),
+             *kinetic_scalar_names(settings_values)]
     if enabled_exterior(physics_spec) and not is_axisymmetric(settings_values):
         names += ['exterior_current_re', 'exterior_current_im']
     for feature in physics_spec.features:
@@ -1107,8 +1136,9 @@ _FEATURES = (
                               choice_labels=(('stranded', 'Stranded winding'), ('solid', 'Solid conductor')),
                               help="'stranded': many thin turns, uniform J = turns I / area, no eddy currents (the "
                                    "cells' sigma_dc only sets the coil resistance); 'solid': one massive conductor "
-                                   '(cells need sigma_dc > 0), J = sigma_dc (v - j omega A) / r with the applied field '
-                                   'v uniform over it, skin and proximity effects included.',
+                                   '(cells need sigma_dc or london_depth > 0), J = sigma_dc (v - j omega A) / r with '
+                                   'the '
+                                   'applied field v uniform over it, skin and proximity effects included.',
                               tip='- Stranded winding: many thin turns, the current is spread evenly.\n'
                                   '- Solid conductor: one massive bar or ring; the current redistributes by the skin '
                                   'and proximity effects.'),
@@ -1161,6 +1191,7 @@ _FEATURES = (
                               help='sigma of the sheet; 0: a purely magnetic sheet.',
                               tip='Electrical conductivity of the sheet; 0 for a magnetic foil that carries no '
                                   'current.\n\nCopper 5.8e7, aluminium 3.8e7, steel about 1e6.'),
+                        LAYER_LONDON_PARAM,
                         Param('relative_permeability', 'float', 1.0, label='Relative permeability', unit='1',
                               min=0.0, min_exclusive=True,
                               help='mu_r of the sheet (real).',

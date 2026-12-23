@@ -13,6 +13,10 @@ tetrahedron faces of the Nedelec A types (ThinGap3D). Host numpy, scipy inside f
 #   j omega sigma int |A|^2 through the thickness, so the sheet loss is (omega / 2) Im(a^H K a) and its energy
 #   Re(a^H K a) / 4, exact for the discrete traces. The tangential term nu d int dA/ds dv/ds of the sheet itself is left
 #   out (it is the thin gap's term: O(d / h) for a sheet in air).
+# - Superconducting film (London, london.py): stiffness S = 1 / (mu0 lambda^2) joins the eddy term, gamma^2 = mu (j
+#   omega sigma + S). Then Re(a^H K a) / 4 holds the magnetic energy and the carriers' kinetic energy S int |A|^2 / 4
+#   with
+#   int |A|^2 = Im(a^H K a) / (omega sigma), read at a vanishing sigma for a lossless film (kinetic_blocks).
 # - Outer faces: one side; 'insulation' backing A = 0 behind (nu gamma coth), 'symmetry' backing H_t = 0 behind (the
 #   Schur complement nu gamma tanh).
 # - Thin gap of thickness d and mu_r: B_n continuous (A single-valued), the scalar potential jumps by H_n d, so its
@@ -36,6 +40,7 @@ from ...core.model_check import model_check_of
 from ...fem.assembly import append_blocks
 from ...fem.interface_layers import (edge_local_dofs, edge_positions, edge_trace_mass, edge_trace_rule, split_dof_map,
                                      split_interface)
+from .london import MIN_LOSS_SHARE
 
 SERIES_LIMIT = 1e-3        # |gamma d| below which gamma coth / gamma csch / gamma tanh use their Taylor series
 ASYMPTOTIC_LIMIT = 40.0    # Re(gamma d) above which coth = tanh = 1 and csch = 2 exp(-gamma d) (no overflow)
@@ -43,9 +48,10 @@ LAYER_BACKINGS = ('insulation', 'symmetry')   # an outer-face layer: A = 0 or H_
 
 
 # ---- 1D through-thickness coefficients ----
-def propagation_constant(omega, sigma, mu_r) -> complex:
-    """gamma = sqrt(j omega mu0 mu_r sigma) = (1 + j) / delta [1/m] (0 for sigma = 0)."""
-    return cmath.sqrt(1j * float(omega) * MU0 * float(mu_r) * float(sigma))
+def propagation_constant(omega, sigma, mu_r, stiffness=0.0) -> complex:
+    """gamma = sqrt(j omega mu0 mu_r sigma) = (1 + j) / delta [1/m] (0 for sigma = 0); a superconductor's London
+    stiffness S [1/(H m)] adds mu0 mu_r S to gamma^2."""
+    return cmath.sqrt(MU0 * float(mu_r) * complex(float(stiffness), float(omega) * float(sigma)))
 
 
 def skin_depth(omega, sigma, mu_r) -> float:
@@ -54,16 +60,16 @@ def skin_depth(omega, sigma, mu_r) -> float:
     return math.inf if product <= 0.0 else math.sqrt(2.0 / product)
 
 
-def layer_admittances(omega, sigma, mu_r, thickness) -> tuple:
+def layer_admittances(omega, sigma, mu_r, thickness, stiffness=0.0) -> tuple:
     """(nu gamma coth(gamma d), nu gamma csch(gamma d)) [1/H] of a sheet, nu = 1 / (mu0 mu_r): the self and mutual
     terms of its two-port; series below SERIES_LIMIT (static limit nu / d, nu / d), asymptotic above
-    ASYMPTOTIC_LIMIT."""
+    ASYMPTOTIC_LIMIT. stiffness: propagation_constant."""
     thickness = float(thickness)
     if not (math.isfinite(thickness) and thickness > 0.0 and float(mu_r) > 0.0 and float(sigma) >= 0.0):
         raise ValueError(f'thin layer: thickness > 0, mu_r > 0 and sigma >= 0 needed, got d = {thickness!r}, mu_r = '
                          f'{mu_r!r}, sigma = {sigma!r}')
     reluctivity = 1.0 / (MU0 * float(mu_r))
-    gamma = propagation_constant(omega, sigma, mu_r)
+    gamma = propagation_constant(omega, sigma, mu_r, stiffness)
     x = gamma * thickness
     if abs(x) < SERIES_LIMIT:
         square = x * x
@@ -76,16 +82,16 @@ def layer_admittances(omega, sigma, mu_r, thickness) -> tuple:
     return reluctivity * own, reluctivity * mutual
 
 
-def backed_admittance(omega, sigma, mu_r, thickness, backing) -> complex:
+def backed_admittance(omega, sigma, mu_r, thickness, backing, stiffness=0.0) -> complex:
     """One-sided sheet on an outer face: 'insulation' (A = 0 behind) nu gamma coth(gamma d); 'symmetry' (H_t = 0
     behind) nu gamma tanh(gamma d) (0 for sigma = 0)."""
     if backing not in LAYER_BACKINGS:
         raise ValueError(f"thin layer backing must be one of {', '.join(LAYER_BACKINGS)}, got {backing!r}")
-    own, _ = layer_admittances(omega, sigma, mu_r, thickness)
+    own, _ = layer_admittances(omega, sigma, mu_r, thickness, stiffness)
     if backing == 'insulation':
         return own
     reluctivity = 1.0 / (MU0 * float(mu_r))
-    gamma = propagation_constant(omega, sigma, mu_r)
+    gamma = propagation_constant(omega, sigma, mu_r, stiffness)
     x = gamma * float(thickness)
     if abs(x) < SERIES_LIMIT:
         square = x * x
@@ -105,7 +111,8 @@ def surface_admittance(omega, sigma, mu_r) -> complex:
 @dataclass(frozen=True, eq=False)
 class ThinLayer:
     """Conducting / magnetic sheet: interior mesh edges (two window elements: doubled dofs) and outer-face edges (one
-    window element, `backing` behind), thickness [m], sigma [S/m], mu_r."""
+    window element, `backing` behind), thickness [m], sigma [S/m], mu_r, London stiffness 1 / (mu0 lambda^2) [1/(H m)]
+    of a superconducting film (0: normal)."""
     name: str
     edges: np.ndarray
     outer_edges: np.ndarray
@@ -113,6 +120,7 @@ class ThinLayer:
     sigma: float
     mu_r: float
     backing: str = 'insulation'
+    stiffness: float = 0.0
 
 
 @dataclass(frozen=True, eq=False)
@@ -325,7 +333,7 @@ def layer_blocks(dofs, split, layer, omega, axisymmetric) -> list:
     element_dofs = dofs.element_dofs if split is None else split.element_dofs
     parts = []
     if layer.edges.size:
-        own, mutual = layer_admittances(omega, layer.sigma, layer.mu_r, layer.thickness)
+        own, mutual = layer_admittances(omega, layer.sigma, layer.mu_r, layer.thickness, layer.stiffness)
         mass = edge_trace_mass(dofs, layer.edges, axisymmetric)
         first = edge_local_dofs(dofs, element_dofs, layer.edges, edge_positions(dofs, layer.edges, 0))
         second = edge_local_dofs(dofs, element_dofs, layer.edges, edge_positions(dofs, layer.edges, 1))
@@ -335,7 +343,8 @@ def layer_blocks(dofs, split, layer, omega, axisymmetric) -> list:
         parts.append(SurfaceBlocks(np.concatenate([first, second], axis=1), block,
                                    dofs.mesh.edge_elements[layer.edges].astype(np.int64)))
     if layer.outer_edges.size:
-        backed = backed_admittance(omega, layer.sigma, layer.mu_r, layer.thickness, layer.backing)
+        backed = backed_admittance(omega, layer.sigma, layer.mu_r, layer.thickness, layer.backing,
+                                   layer.stiffness)
         positions = _one_side_positions(dofs, layer.outer_edges)
         local = edge_local_dofs(dofs, element_dofs, layer.outer_edges, positions)
         element = dofs.elements[positions].astype(np.int64)
@@ -343,6 +352,14 @@ def layer_blocks(dofs, split, layer, omega, axisymmetric) -> list:
                                                                     axisymmetric).astype(np.complex128),
                                    np.stack([element, element], axis=1)))
     return parts
+
+
+def kinetic_blocks(dofs, split, layer, omega, axisymmetric) -> list:
+    """SurfaceBlocks with real blocks S int phi_i phi_j through the thickness of a superconducting ThinLayer: a^H K a /
+    4 is the kinetic energy of its supercurrent (module header)."""
+    sigma = max(layer.sigma, MIN_LOSS_SHARE * layer.stiffness / float(omega))
+    parts = layer_blocks(dofs, split, replace(layer, sigma=sigma), omega, axisymmetric)
+    return [replace(part, blocks=layer.stiffness / (float(omega) * sigma) * part.blocks.imag) for part in parts]
 
 
 def gap_matrix(dofs, element_dofs, n_dofs, gap, axisymmetric, axis_tolerance) -> object:
