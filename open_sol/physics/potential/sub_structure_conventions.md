@@ -505,7 +505,8 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
   memory estimate books its host block and, on cuDSS, its own transient phase `MATRIX_SOLVE_PHASE`; the time estimate
   adds one solve per terminal). Z is `principal_pivot` of that Y, never `impedance_matrix()` (a second block solve).
   0 Hz: real conductance / resistance only (no 1 / omega split). 2D planar matrices are whole-slab values (x
-  thickness, like the terminal results); the subcircuit exports them per length with the thickness as its length (no
+  thickness, like the terminal results; the result names its `thickness`, which photonic_link.line_from_fields divides
+  by); the subcircuit exports them per length with the thickness as its length (no
   separate length setting).
 - External circuits use the port protocol `circuit_ports(host)` / `circuit_solve(rhs)` and the solver attribute
   `circuit` (n_rows, drives, operator_changed, solve_harmonic / solve_stationary); circuit-driven terminals need an

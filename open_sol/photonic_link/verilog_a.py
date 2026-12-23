@@ -1,6 +1,7 @@
 """Verilog-A modules of photonic parts for a circuit simulator (text only, host numpy; scipy for tables): a phase or
-electro-absorption section, a microring modulator, a photodiode and an ideal coupler, written from the objects and
-voltage laws of open_sol.photonic_link. A Mach-Zehnder is two couplers and two sections in the netlist.
+electro-absorption section, the same with a travelling-wave electrode, a microring modulator, a photodiode and an ideal
+coupler, written from the objects and voltage laws of open_sol.photonic_link. A Mach-Zehnder is two couplers and two
+sections in the netlist.
 
     section = link.phase_section_from_modes(bias, n_eff, 2e-3, 1.55e-6, loss_db_per_m=loss)
     text = link.phase_section_verilog_a('shifter', section, bias, capacitance=link.voltage_table(bias, farad),
@@ -16,7 +17,18 @@ frequency of the circuit. Unidirectional: optical inputs draw no current, output
 
 Electrical port p, n (sign of the voltage: that of the laws) with junction voltage vj behind the series resistance:
     I = ddt(Q(vj)) + leakage(vj),   Q = integral of C dv      (never C ddt(v), which does not conserve charge)
-A first-order `response` of the object becomes a pole behind vj; any other response is refused.
+A first-order `response` of the object becomes a pole behind vj, a rational.RationalResponse its poles; any other
+response is refused.
+
+Travelling-wave electrode (electrode_section_verilog_a): no ladder of line sections, whose number would follow the
+highest frequency and whose resistance would not follow the skin effect, but two rational fits of the terminated line
+seen from its input: the mean voltage along the light per volt at the port, on which the laws act, and the input
+admittance, which draws the current of the port (its termination included, down to dc). Real poles and pairs p = -a +- j
+w, |p| = q, residue u + j v, with nodes X scaled to volts:
+    X' / a = drive - X,  out = r / a X;    X1' / q = (-a X1 + w X2) / q + 2 drive,  X2' / q = (-w X1 - a X2) / q,
+    out = (u X1 + v X2) / q
+It holds up to the frequency and within the error named in the header, for one bias: the junction in the line is linear,
+only the optical laws are not.
 
 Laws of the voltage are those of module modulators. Coefficients are written as they are. A function is sampled at
 `voltages` and written as monotone cubic pieces (if / else): the same curve as voltage_table at the same voltages; for
@@ -32,7 +44,7 @@ not below the voltage tolerance of the simulator:
     A_out = A_in - b,    A_drop = sqrt(drop / external) b
 
 Not written: group delay, wavelength dependence of a section, noise, self-heating, forward conduction of a junction
-(beyond a leakage law), travelling-wave electrodes, scaling with length (export the section of the other length)."""
+(beyond a leakage law), scaling with length (export the section of the other length)."""
 import math
 import re
 from dataclasses import dataclass
@@ -41,6 +53,7 @@ import numpy as np
 
 from ..core.model_check import SCRIPT_STRICT
 from .modulators import law_values
+from .rational import RationalResponse
 from .signals import not_negative, positive, real_waveform
 
 _HALF_DECIBEL = 0.05 * math.log(10.0)    # field exponent per dB of power loss
@@ -249,9 +262,10 @@ def _electrical_port(plus, minus, voltages, points, capacitance, series_resistan
 
 
 def _pole(response, capacitance, series_resistance, points, model_check):
-    """Bandwidth [Hz] of a first-order response, None without one; ValueError for any other response."""
-    if response is None:
-        return None
+    """Bandwidth [Hz] of a first-order response, None without one, a RationalResponse as it is; ValueError for any other
+    response."""
+    if response is None or isinstance(response, RationalResponse):
+        return response
     frequencies = np.geomspace(1e6, 1e13, 29)
     values = np.broadcast_to(np.asarray(response(frequencies), dtype=np.complex128), frequencies.shape)
     middle = np.argmin(np.abs(np.abs(values) - 0.7))        # nearest to the bandwidth
@@ -259,8 +273,10 @@ def _pole(response, capacitance, series_resistance, points, model_check):
         bandwidth = float((1j * frequencies[middle] / (1.0 / values[middle] - 1.0)).real)
     if not (math.isfinite(bandwidth) and bandwidth > 0.0
             and np.max(np.abs(values * (1.0 + 1j * frequencies / bandwidth) - 1.0)) < 1e-6):
-        raise ValueError('verilog_a: only a first-order response (signals.first_order) can be written: give the part '
-                         'response=None (dataclasses.replace) and put the filter into the circuit')
+        raise ValueError('verilog_a: only a first-order response (signals.first_order) and a RationalResponse can be '
+                         'written: fit another one (rational_response), write a travelling-wave electrode with '
+                         'electrode_section_verilog_a, or give the part response=None (dataclasses.replace) and put '
+                         'the filter into the circuit')
     charging = 2.0 * math.pi * float(series_resistance) * law_values(capacitance, points)
     if (1.0 - _SAME_POLE) * np.min(charging) <= 1.0 / bandwidth <= (1.0 + _SAME_POLE) * np.max(charging):
         model_check.refuse(f'verilog_a: the response of the part ({bandwidth:.4g} Hz) is the bandwidth of the series '
@@ -269,14 +285,42 @@ def _pole(response, capacitance, series_resistance, points, model_check):
     return bandwidth
 
 
+def _rational_lines(prefix, response, drive) -> tuple:
+    """(lines, nodes, expression) of a RationalResponse of the variable `drive` (module header)."""
+    lines, nodes, terms = [], [], [f'{_number(response.constant)}*{drive}'] if response.constant != 0.0 else []
+    for index, (pole, residue) in enumerate(response.sections(), start=1):
+        size = abs(pole)
+        if pole.imag == 0.0:
+            node = f'{prefix}{index}'
+            nodes.append(node)
+            lines.append(f'I({node}) <+ V({node}) - {drive} + ddt({_number(1.0 / size)}*V({node}));')
+            terms.append(f'{_number(residue.real / size)}*V({node})')
+            continue
+        first, second = f'{prefix}{index}a', f'{prefix}{index}b'
+        nodes += [first, second]
+        damping, turn = _number(-pole.real / size), _number(pole.imag / size)
+        lines += [f'I({first}) <+ ddt({_number(1.0 / size)}*V({first})) + {damping}*V({first}) - {turn}*V({second}) '
+                  f'- 2.0*{drive};',
+                  f'I({second}) <+ ddt({_number(1.0 / size)}*V({second})) + {turn}*V({first}) + {damping}*V({second});']
+        terms += [f'{_number(residue.real / size)}*V({first})', f'{_number(residue.imag / size)}*V({second})']
+    return lines, nodes, ' + '.join(terms)
+
+
 def _voltage_side(port, bandwidth, laws, voltages) -> tuple:
     """(lines up to the assigned `laws` of the part, internal nodes, parameters, header notes) of a port whose laws act
-    behind a pole of `bandwidth` (None: at the junction voltage)."""
+    behind a pole of `bandwidth` (None: at the junction voltage; a RationalResponse: behind its poles)."""
     every = {**port.laws, **laws}
     notes = [law.note for law in every.values() if law.note]
     warning = [_RANGE_WARNING] if any(law.limited for law in every.values()) else []
     if bandwidth is None:
         return (port.head + _law_lines(every, 'vj', voltages) + port.contributions, port.internal,
+                port.parameters + warning, notes)
+    if isinstance(bandwidth, RationalResponse):
+        lines, nodes, expression = _rational_lines('wave', bandwidth, 'vj')
+        notes.append(f'the laws act on the voltage behind {bandwidth.poles.size} poles, off by at most '
+                     f'{bandwidth.error:.2g} up to {bandwidth.highest:.4g} Hz, and {bandwidth.delay:.4g} s later')
+        return (port.head + _law_lines(port.laws, 'vj', voltages) + port.contributions + lines
+                + [f'vs = {expression};'] + _law_lines(laws, 'vs', voltages), port.internal + nodes,
                 port.parameters + warning, notes)
     pole = ['I(slow) <+ V(slow) - vj + ddt(V(slow)/(6.283185307179586*bandwidth));', 'vs = V(slow);']
     parameter = ('real', 'bandwidth', _number(bandwidth), '(0:inf)', 'Hz, half electrical power behind the junction')
@@ -301,7 +345,37 @@ def phase_section_verilog_a(name, section, voltages=None, capacitance=0.0, serie
     bandwidth = _pole(section.response, capacitance, series_resistance, points, check)
     laws = {'phase': _written_law('phase [rad]', section.phase, voltages, points, tolerance, check),
             'loss': _written_law('loss [dB]', section.loss_db, voltages, points, tolerance, check, hold=True)}
-    lines, internal, parameters, notes = _voltage_side(port, bandwidth, laws, voltages)
+    return _phase_section_text(name, *_voltage_side(port, bandwidth, laws, voltages))
+
+
+def electrode_section_verilog_a(name, section, electrode, voltages=None, highest=None, fit_tolerance=0.02,
+                                most_poles=12, tolerance=1e-3) -> str:
+    """Verilog-A text of a PhaseSection under a travelling-wave electrode (travelling_wave.Electrode), seen from the
+    input of the electrode: ports and parameters of phase_section_verilog_a without a series resistance; the source with
+    its impedance belongs into the circuit (source_impedance is not read), the termination and the loads of the line
+    are in the module. section.response must be None: the electrode takes its place, and the laws are those of the
+    voltage of the junction. highest [Hz], fit_tolerance (over the largest value), most_poles: of the two fits
+    (Electrode.port_fit), refused above the tolerance; voltages, tolerance as in phase_section_verilog_a."""
+    if section.response is not None:
+        raise ValueError('electrode_section_verilog_a: the section must have response=None (dataclasses.replace): the '
+                         'electrode is written in its place')
+    check = section.model_check
+    voltages, points = _voltage_range(voltages)
+    section.transmission(points)                                        # refuses gain and non-finite laws
+    seen, admittance = electrode.port_fit(highest, fit_tolerance, most_poles)
+    draw, nodes, current = _rational_lines('line', admittance, 'vj')
+    port = _Port('p', ['vj = V(p, n);', *draw], {}, [f'I(p, n) <+ {current};'], nodes, [])
+    laws = {'phase': _written_law('phase [rad]', section.phase, voltages, points, tolerance, check),
+            'loss': _written_law('loss [dB]', section.loss_db, voltages, points, tolerance, check, hold=True)}
+    lines, internal, parameters, notes = _voltage_side(port, seen, laws, voltages)
+    notes = [f'electrode of {electrode.length:.6g} m seen from its input, termination included; linear, one bias',
+             f'input admittance: {admittance.poles.size} poles, off by at most {admittance.error:.2g} S up to '
+             f'{admittance.highest:.4g} Hz, passive at the checked frequencies'] + notes
+    return _phase_section_text(name, lines, internal, parameters, notes)
+
+
+def _phase_section_text(name, lines, internal, parameters, notes) -> str:
+    """Module of a phase section whose `lines` assign phase and loss."""
     lines = lines + [
         'phase = phase + phase_offset;',
         f'gain = exp(-{_HALF_DECIBEL!r}*loss);',

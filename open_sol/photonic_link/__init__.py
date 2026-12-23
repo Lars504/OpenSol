@@ -24,20 +24,41 @@ open_sol.photonic_circuit solves the same parts as a circuit with light in both 
     noisy = detected.signal + receiver.draw_noise(received, step, repeats=100)
     link.count_errors(noisy, symbols, samples, estimate.levels, skip=2)                   # errors, bits, lower, upper
     link.eye_diagram(noisy, samples, estimate.levels).histogram
+
+Travelling-wave modulator, from the cross-section of its electrode to the eye. One planar model holds the metals and
+dielectrics (whole cross-section, no symmetry plane between unlike conductors) with two uncoupled physics on one mesh,
+swept over the frequency f of both: magnetic_fields_ac 'magnetic' with a solid coil, drive current, per conductor and an
+impedance_matrix 'Z', the metal skin resolved by the mesh; electric_currents_ac 'currents' with a terminal of the same
+name per conductor and an admittance_matrix 'Y'.
+
+    line = link.line_from_fields(results.sweep_result('magnetic', 'Z'), results.sweep_result('currents', 'Y'),
+                                 signal='s', ground=('g1', 'g2'))
+    line = line.loaded(link.series_junction(resistance, capacitance, fill=0.9, period=200e-6))   # [ohm m], [F/m]
+    line.characteristic_impedance(f), line.index(f), line.loss_db_per_m(f), line.s_parameters(f, length)
+    electrode = link.Electrode(line, length, group_index, source_impedance=50.0, termination=45.0)
+    electrode.bandwidth(), electrode.longest(50e9)                        # 3 dB electro-optic [Hz], [m]
+    arm = link.phase_section_from_modes(bias, n_eff, 0.9 * length, wavelength, response=electrode.time_response())
+    source = electrode.dc_transfer * drive                 # drive: open-circuit voltage of the source
+    text = link.electrode_section_verilog_a('travelling', dataclasses.replace(arm, response=None), electrode, bias)
 """
 from .eye import (BitErrorCount, BitErrorEstimate, EyeDiagram, EyeLevels, count_errors, estimate_ber, eye_diagram,
                   eye_levels, find_delay, sensitivity)
+from .line_extraction import inductance_from_vacuum, line_from_fields, loop_admittance, loop_impedance
 from .modulators import (MachZehnder, PhaseSection, RingModulator, RingResponse, continuous_wave,
                          phase_section_from_modes, ring_modulator, voltage_table)
 from .propagation import apply_transmission, fibre, fibre_transmission, resample
+from .rational import RationalResponse, rational_response
 from .receiver import DetectedSignal, Receiver, resistor_noise
-from .signals import (PRBS_TAPS, bessel_thomson, drive_waveform, filtered, first_order, prbs, second_order,
-                      symbols_from_bits)
-from .verilog_a import coupler_verilog_a, phase_section_verilog_a, photodiode_verilog_a, ring_modulator_verilog_a
+from .signals import (PRBS_TAPS, BandLimitedResponse, bessel_thomson, drive_waveform, filtered, first_order, prbs,
+                      second_order, symbols_from_bits, tabulated_response)
+from .travelling_wave import (Electrode, ShuntLoad, TransmissionLine, line_from_wave, series_junction,
+                              tabulated_load)
+from .verilog_a import (coupler_verilog_a, electrode_section_verilog_a, phase_section_verilog_a, photodiode_verilog_a,
+                        ring_modulator_verilog_a)
 
 __all__ = [
     'prbs', 'PRBS_TAPS', 'symbols_from_bits', 'drive_waveform', 'filtered', 'first_order', 'second_order',
-    'bessel_thomson',
+    'bessel_thomson', 'tabulated_response', 'BandLimitedResponse',
     'continuous_wave', 'PhaseSection', 'phase_section_from_modes', 'MachZehnder', 'RingModulator', 'RingResponse',
     'ring_modulator',
     'voltage_table',
@@ -45,5 +66,9 @@ __all__ = [
     'Receiver', 'DetectedSignal', 'resistor_noise',
     'find_delay', 'eye_levels', 'EyeLevels', 'eye_diagram', 'EyeDiagram', 'estimate_ber', 'BitErrorEstimate',
     'count_errors', 'BitErrorCount', 'sensitivity',
-    'phase_section_verilog_a', 'ring_modulator_verilog_a', 'photodiode_verilog_a', 'coupler_verilog_a',
+    'TransmissionLine', 'ShuntLoad', 'series_junction', 'tabulated_load', 'line_from_wave', 'Electrode',
+    'line_from_fields', 'loop_impedance', 'loop_admittance', 'inductance_from_vacuum',
+    'rational_response', 'RationalResponse',
+    'phase_section_verilog_a', 'electrode_section_verilog_a', 'ring_modulator_verilog_a', 'photodiode_verilog_a',
+    'coupler_verilog_a',
 ]

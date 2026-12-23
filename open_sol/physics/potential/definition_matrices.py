@@ -70,8 +70,8 @@ def node_subckt_export(feature_name, names, *, model_check, capacitance=None, co
 # ---- admittance_matrix of electric_currents_ac ----
 def _admittance_result(session, solver, marker, feature_spec, options):
     """PotentialACFEMPhysics.admittance_matrix as a table [terminal_i, terminal_j, conductance, capacitance (+
-    resistance, reactance with a ground)] plus the full matrices, the frequency and the subcircuit export; 0 Hz: the
-    real conductance (and resistance) only."""
+    resistance, reactance with a ground)] plus the full matrices, the frequency, the thickness [m] of a
+    planar model and the subcircuit export; 0 Hz: the real conductance (and resistance) only."""
     names, admittance = solver.admittance_matrix()
     stationary = solver.omega == 0.0
     if stationary:
@@ -85,6 +85,8 @@ def _admittance_result(session, solver, marker, feature_spec, options):
     result = matrix_tables(names, parts)
     result['frequency'] = solver.frequency
     planar = solver.dimensions == 2 and not solver.axisymmetric
+    if planar:
+        result['thickness'] = float(solver.thickness)      # [m]: the matrices over it are per metre of line
     comment = (f"{feature_spec.name}: Maxwell admittance of the terminals of electric_currents_ac; pin "
                f"{REFERENCE_PIN} = the grounds" + (' (DC conductance, 0 Hz)' if stationary else ''))
     result.update(node_subckt_export(
@@ -173,8 +175,9 @@ _ADMITTANCE_DESCRIPTION = (
     'a ground also the impedance matrix Z = Y^-1 (V = Z I, open-circuit: every terminal current-driven): resistance '
     'Re Z, reactance Im Z [Ohm]; without a ground Y is singular (rows sum to 0) and Z is left out. 0 Hz (stationary '
     'DC conduction): the conductance (and resistance) only, the permittivity is not part of the operator. Result: a '
-    'table of (terminal_i, terminal_j) rows plus names, frequency and the full matrices (keys conductance, '
-    'capacitance, resistance, reactance), and a SPICE subcircuit (export_file <feature>.sub, written into the run '
+    'table of (terminal_i, terminal_j) rows plus names, frequency, thickness (2D planar) and the full matrices '
+    '(keys conductance, capacitance, resistance, reactance), and a SPICE subcircuit (export_file '
+    '<feature>.sub, written into the run '
     f'directory, {EXPORT_CLASH_NOTE}; export_text): pins = the terminals then ref (the grounds), branch capacitors '
     'C and resistors R = 1 / G of the Maxwell matrices (to ref the row sums, between terminals -Y_ij). 2D planar: '
     'the per-length matrices '

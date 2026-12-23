@@ -24,7 +24,9 @@ Fabry-Perot and distributed-feedback lasers and optical amplifiers.
 Optical links: `open_sol.photonic_link` runs a bit pattern through a transmitter, fibre and receiver in the time domain,
 for scripts: a laser waveform or continuous-wave source, phase, Mach-Zehnder and microring modulators with voltage laws
 from a simulation, any S-parameter block, a photodetector with its noise, then eye diagram and bit error rate (two or
-four levels; estimated and counted). `phase_section_verilog_a`, `ring_modulator_verilog_a`, `photodiode_verilog_a` and
+four levels; estimated and counted). Travelling-wave electrodes: impedance, index and loss of the microwave line from the
+solved cross-section, junction loading, electro-optic response and bandwidth, and the same response in the eye.
+`phase_section_verilog_a`, `electrode_section_verilog_a`, `ring_modulator_verilog_a`, `photodiode_verilog_a` and
 `coupler_verilog_a` write the parts as Verilog-A modules for a circuit simulator.
 Photonic circuits: a JSON file of lasers, modulators, guides, couplers, rings, reflectors, S-parameter files and
 receivers with their connections, run by `api.run_circuit` or `python -m open_sol circuit FILE` as a spectrum (S matrix
@@ -129,6 +131,8 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
 | The same from Python, results as arrays | `open_sol.api`: `template`, `load` / `save`, `check`, `run` -> `Results` (parameter sweeps: `examples/multiphysics/tfln_ring_thermo_optic.py`) |
 | S-parameters of a KLayout / gdsfactory cell | `open_sol.api`: `simulate_cell` (`layout_cell_model`: its model) |
 | Photonic circuits: spectrum, or data link with reflections | `open_sol.api`: `run_circuit`, `check_circuit`, `photonic_component_catalogue`; CLI `circuit` |
+| Fast approximate model of a parameter study: yield, sensitivity, optimum | `open_sol.api`: `Results.surrogate`, `fit_surrogate`, `save_surrogate` / `load_surrogate` |
+| Best parameters of a model in few runs (Bayesian optimisation) | `open_sol.api`: `optimize_parameters` |
 | Custom loops over a built model (solver steps the studies do not offer) | `open_sol.build(spec)` -> Session (`physics`, `runner.couplings`, `field`, `derived_values`) |
 | EM scripts without a model file, direct solver access | `open_sol.Simulation` (quickstart 3) |
 | Interactive editing and plots | `python -m open_sol.web` (browser; `python -m open_sol.gui`: the Qt GUI being retired) |

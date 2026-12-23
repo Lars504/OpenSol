@@ -7,10 +7,17 @@ padded away. A record that does not close on itself (laser light with phase nois
 the filters around symbol 0: the analysis takes `skip` for that.
 
 A response is a function H(frequency >= 0 [Hz]) -> complex, exp(+j omega t): a causal pole is 1 / (1 + j f / B). None is
-a flat response. Two in series: lambda f: first(f) * second(f)."""
+a flat response. Two in series: lambda f: first(f) * second(f).
+
+A BandLimitedResponse is known up to a highest frequency only (tabulated_response, travelling_wave.Electrode.
+time_response): `filtered` refuses a waveform with more than `outside` of its output power beyond. A product written as
+a lambda loses that check."""
 import math
+from dataclasses import dataclass
 
 import numpy as np
+
+from ..core.model_check import SCRIPT_STRICT
 
 # x^p + x^q + ... + 1 as b[n] = b[n - p] xor b[n - q] ...: the maximal-length polynomials of ITU-T O.150 (7, 9, 11,
 # 15, 23, 31) and the one of the IEEE 802.3 test pattern PRBS13Q (13). No output inversion.
@@ -19,6 +26,9 @@ _LONGEST_DEFAULT = 2 ** 23
 # bit pair (first bit is the high one) of each of the four levels, and as it is its own inverse the level of each pair
 GRAY = np.array([0, 1, 3, 2])
 _BESSEL_CUTOFF = 2.113917674904216       # |105 / (105 + 105 s + 45 s^2 + 10 s^3 + s^4)|^2 = 1/2 at s = j times this
+_CAUSAL_POINTS = 2048                    # frequencies of the causality check, at least
+_CAUSAL_GUARD = 6                        # its time samples before t = 0 that the taper of the band smears into
+_ANTICAUSAL_SHARE = 1e-2                 # largest share of the energy before t = 0 (chosen, not calibrated)
 
 
 def positive(name, value, unit='') -> float:
@@ -142,6 +152,99 @@ def bessel_thomson(bandwidth):
     return response
 
 
+@dataclass(frozen=True, eq=False)
+class BandLimitedResponse:
+    """A response `function` trusted up to `highest` [Hz] (module header)."""
+    function: object
+    highest: float
+    outside: float = 1e-3
+    model_check: object = SCRIPT_STRICT
+
+    def __call__(self, frequency):
+        return self.function(frequency)
+
+    def check_band(self, frequency, spectrum, values) -> None:
+        """Refuse a drive spectrum (..., n) that leaves more than `outside` of the output power (that at 0 Hz left out)
+        beyond `highest`; the response counts there with at least its value at `highest` (tables end in 0)."""
+        end = abs(complex(self.function(np.asarray(self.highest))))
+        weight = np.where(frequency > self.highest, np.maximum(np.abs(values), end), np.abs(values))
+        power = np.abs(spectrum * weight) ** 2
+        power = power.reshape(-1, power.shape[-1]).sum(axis=0)
+        total = float(np.sum(power[1:]))
+        lost = float(np.sum(power[1:][frequency[1:] > self.highest])) / total if total > 0.0 else 0.0
+        if lost > self.outside:
+            self.model_check.refuse(
+                f'{lost:.3g} of the power of the filtered waveform lies beyond {self.highest * 1e-9:.6g} GHz, where '
+                'the response is not known: give it up to a higher frequency, or a waveform with slower edges',
+                'the continuation of the response beyond its table shapes the edges of the signal')
+
+
+def anticausal_share(response, highest, advance=0.0, memory=0.0) -> float:
+    """Share of the energy of the impulse response of `response`, tapered to 0 at `highest` [Hz], that lies before t =
+    -advance [s]: about 0 for a causal one, near 1 for one of the exp(-i omega t) convention. memory [s]: how long it
+    rings; more than 1024 / highest needs it (else the end of the ringing counts as early). The last 3 / highest before
+    that time are not counted (the taper smears into them), so a response shorter than that always passes."""
+    highest = positive('highest', highest, 'Hz')
+    points = max(_CAUSAL_POINTS, math.ceil(8.0 * highest * (not_negative('memory', memory, 's') + abs(advance))))
+    if points > _LONGEST_DEFAULT:
+        raise ValueError(f'anticausal_share: a memory of {memory:.4g} s needs {points} frequencies up to '
+                         f'{highest:.4g} Hz')
+    points = 2 ** math.ceil(math.log2(points))
+    frequency = np.linspace(0.0, highest, points + 1)
+    values = np.asarray(response(frequency)) * np.exp(-2j * math.pi * advance * frequency)
+    energy = np.fft.irfft(values * np.cos(0.5 * math.pi / highest * frequency) ** 2, 2 * points) ** 2
+    return float(np.sum(energy[points:2 * points - _CAUSAL_GUARD]) / np.sum(energy))
+
+
+def require_causal(response, highest, advance=0.0, memory=0.0, model_check=SCRIPT_STRICT) -> None:
+    """Refuse a response with an anticausal_share above _ANTICAUSAL_SHARE."""
+    share = anticausal_share(response, highest, advance, memory)
+    if not share <= _ANTICAUSAL_SHARE:
+        model_check.refuse(
+            f'the response is not causal: {share:.3g} of the energy of its impulse response comes before the drive. It '
+            'follows exp(-i omega t) (conjugate it: here exp(+j omega t)), its phase is referred to a later time (give '
+            'that lead), or its table is inconsistent', 'the output of the filter starts before its input')
+
+
+def tabulated_response(frequency, values, advance=0.0, outside=1e-3, model_check=SCRIPT_STRICT) -> BandLimitedResponse:
+    """Response through measured or computed complex values (n >= 8,) at ascending frequencies (n,) [Hz], normalised by
+    its value at 0 Hz: a cubic spline of the values without their mean delay, 0 beyond the table. A table that starts
+    above 0 Hz is continued to 0 with the magnitude of its first point: start it far below the bandwidth. advance [s]:
+    lead allowed by the causality check, e.g. the optical transit time of a phase referred to the light."""
+    from scipy.interpolate import CubicSpline
+    table, values = np.asarray(frequency, dtype=np.float64), np.asarray(values, dtype=np.complex128)
+    if (table.ndim != 1 or table.size < 8 or values.shape != table.shape or not np.all(np.isfinite(table))
+            or not np.all(np.isfinite(values)) or table[0] < 0.0 or np.any(np.diff(table) <= 0.0)):
+        raise ValueError('tabulated_response: needs at least 8 ascending frequencies >= 0 and one finite value for '
+                         'each')
+    products = values[1:] * values[:-1].conj()
+    weights = np.abs(products)
+    if not np.any(weights) or values[0] == 0.0:
+        raise ValueError('tabulated_response: the first value and some neighbouring ones must not be 0')
+    slope = float(np.sum(weights * np.angle(products)) / np.sum(weights * np.diff(table)))          # [rad / Hz]
+    if table[0] > 0.0:
+        residual = values * np.exp(-1j * slope * table)
+        offset = float(np.angle(residual[0] * (1.0 if residual[0].real >= 0.0 else -1.0)))
+        if abs(offset) > 0.25 * math.pi:
+            model_check.refuse(f'tabulated_response: at the first frequency {table[0]:.4g} Hz the phase is still '
+                               f'{offset:.3g} rad away from that of a response real at 0 Hz: start the table lower',
+                               'the low frequencies of the signal get a wrong phase')
+        first = math.copysign(abs(values[0]), residual[0].real)
+        table, values = np.insert(table, 0, 0.0), np.insert(values, 0, first)
+    if abs(values[0].imag) > 1e-6 * abs(values[0]):
+        raise ValueError(f'tabulated_response: the value at 0 Hz must be real, got {values[0]!r}')
+    spline = CubicSpline(table, values * np.exp(-1j * slope * table) / values[0].real)
+    highest = float(table[-1])
+
+    def function(frequency):
+        frequency = np.asarray(frequency, dtype=np.float64)
+        inside = np.minimum(frequency, highest)
+        found = np.where(frequency <= highest, spline(inside) * np.exp(1j * slope * inside), 0.0)
+        return np.where(frequency == 0.0, 1.0, found)
+    require_causal(function, highest, advance, 4.0 * abs(slope) / (2.0 * math.pi), model_check)
+    return BandLimitedResponse(function, highest, outside, model_check)
+
+
 def response_values(response, size, time_step) -> np.ndarray:
     """H at the frequencies of np.fft.rfft of `size` samples; ones for None."""
     frequency = np.fft.rfftfreq(size, positive('time_step', time_step, 's'))
@@ -162,4 +265,7 @@ def filtered(signal, time_step, response) -> np.ndarray:
     if response is None:
         return signal
     size = signal.shape[-1]
-    return np.fft.irfft(np.fft.rfft(signal) * response_values(response, size, time_step), size)
+    spectrum, values = np.fft.rfft(signal), response_values(response, size, time_step)
+    if isinstance(response, BandLimitedResponse):
+        response.check_band(np.fft.rfftfreq(size, time_step), spectrum, values)
+    return np.fft.irfft(spectrum * values, size)

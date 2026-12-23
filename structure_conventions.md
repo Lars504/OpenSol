@@ -72,6 +72,7 @@ open_sol/
 ├── laser/           # semiconductor lasers on plain numbers or a gain map: rate equations (light-current curve,
 │                    # modulation, noise, chirp) and a travelling-wave model (facets, gratings, amplifiers); core only
 ├── photonic_link/   # optical links in the time domain on plain arrays: bit patterns, modulators, S-parameter blocks,
+│                    # travelling-wave electrodes (line parameters from field results, electro-optic response),
 │                    # fibre, noisy receiver, eye diagram and bit error rate, Verilog-A export; scripting API only;
 │                    # core only
 ├── photonic_circuit/ # saved photonic circuits (JSON): component catalogue, validation, spectrum over wavelength and
@@ -688,8 +689,8 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   Session reads, shared periodic / infinite-element / bem_exterior / force_calculation features (feature scalars merged by the Session), display reduction, ring angle of derived values,
   validation, worker, progress stages, run_study, reused sweep builds,
   studies (incl. quantum noise and the quantum seam units), physics drives, snapshot solutions, solution feedback,
-  parity sectors, mesh refinement levels, parameter estimation, run-time estimate rules, solve flow, solve methods,
-  solve flow teaching); registry / templates / describe; import contracts.
+  parity sectors, mesh refinement levels, parameter estimation, surrogates of parameter studies, run-time
+  estimate rules, solve flow, solve methods, solve flow teaching); registry / templates / describe; import contracts.
 - `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
   series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/circuit/`: units (rad/s, drive rates, geometries), signs and frames (Kerr vs envelope gamma), what raises,
@@ -706,7 +707,7 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - `open_sol/laser/`: time-loop forms, the OpticalWaveform interface (exp(+j omega t), reference frequency), definitions
   of S, Gamma and the spontaneous factor, what raises, self-tests.
 - `open_sol/photonic_link/`: repeating waveforms and `skip`, where each noise enters, inputs from simulations,
-  Verilog-A export, what raises, self-tests.
+  travelling-wave electrodes and their extraction from cross-sections, Verilog-A export, what raises, self-tests.
 - `open_sol/photonic_circuit/`: file rules, issues and their paths, adding a component, what lasers and modulators leave
   out, link solver, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.

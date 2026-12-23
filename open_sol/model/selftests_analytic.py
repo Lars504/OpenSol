@@ -7,19 +7,19 @@ circuit.selftests and circuit.selftests_lle; sparameter_format and circuit_spara
 circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run from thin_film.selftests), of
 the quantum wells (quantum_well_*, run from quantum_well.selftests), of the dispersive library materials
 (library_dispersive_materials, run from materials.selftests), of the laser package (laser_*, run from
-laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests and
-selftests_verilog_a), of the photonic circuits (photonic_circuit_*, run from photonic_circuit.selftests), of the
-circuit view of the web GUI (web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*,
-run from core.selftests_circuit)."""
+laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests,
+selftests_verilog_a and selftests_travelling_wave), of the photonic circuits (photonic_circuit_*, run from
+photonic_circuit.selftests), of the circuit view of the web GUI (web_circuit_*, run from web.selftests) and of
+the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
 import copy
 import math
 
 import numpy as np
 
 from .schema import STATIONARY_STUDY, SelfTestCase
-from .selftest_helpers import SubChecks
-from .spec import (DerivedCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec,
-                   ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
+from .selftest_helpers import SubChecks, cpu_defaults
+from .spec import (DerivedCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
+                   ModelSpec, ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
 
 _SINE_X = np.linspace(0.0, 2.0, 401)                 # abscissa of the sine curve (h = 5e-3)
 _CALCULUS_RTOL = 1e-4                                # second-order gradient / trapezoid at h = 5e-3: ~1e-5
@@ -401,6 +401,51 @@ def _photonic_link_check(name, module='selftests'):
         return checks.result()
     check.__name__ = f'_{name}'
     return check
+
+
+# photonic_link_line_from_fields: copper coax (core, bore, outside of the shield [m]) in a lossy dielectric; the
+# skin depth, 1.5 and 0.5 um, is at least two elements
+_COAX_RADII, _COAX_BOX, _COAX_ELEMENT = (2e-6, 4.6e-6, 6e-6), 13e-6, 0.25e-6
+_COAX_COPPER, _COAX_FILLING = 5.8e7, (4.0, 0.08)     # S/m; eps_dc, eps_dc_loss
+_COAX_FREQUENCIES = [2e9, 2e10]                      # Hz
+
+
+def _coaxial_section_spec():
+    """The coax as magnetic_fields_ac with impedance_matrix 'Z' and electric_currents_ac with admittance_matrix 'Y' on
+    one mesh of P2 triangles, swept over f."""
+    core, bore, back = _COAX_RADII
+
+    def circle(name, radius):
+        return GeometrySpec(name, 'circle', {'cx': 0.5 * _COAX_BOX, 'cy': 0.5 * _COAX_BOX, 'r': radius})
+    conductors = ('core', 'shield')
+    settings = {'discretization': 'quadratic', 'frequency': 'f'}
+    return ModelSpec(
+        title='Self-test: line parameters of a coaxial cross-section',
+        parameters=[ParameterSpec('f', _COAX_FREQUENCIES[0], 'frequency [Hz]')],
+        domain=DomainSpec(size_x=_COAX_BOX, size_y=_COAX_BOX),
+        geometry=[circle('can', back), circle('bore', bore), circle('core', core),
+                  GeometrySpec('shield', 'difference', {'base': 'can', 'subtract': ['bore']})],
+        materials=[MaterialSpec('dielectric', properties=dict(zip(('eps_dc', 'eps_dc_loss'), _COAX_FILLING)),
+                                selection=['all']),
+                   MaterialSpec('copper', properties={'sigma_dc': _COAX_COPPER}, selection=list(conductors))],
+        physics=[
+            PhysicsSpec('magnetic', 'magnetic_fields_ac', settings=dict(settings), features=[
+                *(FeatureSpec(name, 'coil', [name], {'conductor': 'solid', 'drive': 'current', 'current': 1.0})
+                  for name in conductors), FeatureSpec('Z', 'impedance_matrix', [], {})]),
+            PhysicsSpec('currents', 'electric_currents_ac', settings={**settings, 'thickness': 2.0}, features=[
+                *(FeatureSpec(name, 'terminal', [name], {'drive': 'voltage', 'voltage': float(name == 'core')})
+                  for name in conductors), FeatureSpec('Y', 'admittance_matrix', [], {})])],
+        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_COAX_ELEMENT)],
+        solver_defaults=cpu_defaults(),
+        study=StudySpec(type=STATIONARY_STUDY, sweep=SweepSpec('f', list(_COAX_FREQUENCIES))))
+
+
+def _check_line_from_fields(results_by_name):
+    from ..photonic_link.selftests_travelling_wave import check_link_coaxial_section
+    results, checks = results_by_name['run'], SubChecks()
+    check_link_coaxial_section(checks, results.sweep_result('magnetic', 'Z'), results.sweep_result('currents', 'Y'),
+                               *_COAX_RADII, _COAX_COPPER, *_COAX_FILLING)
+    return checks.result()
 
 
 def _web_check(name):
@@ -1110,6 +1155,73 @@ ANALYTIC_SELFTEST_CASES = (
         specs=lambda: {},
         check=_photonic_link_check('check_link_verilog_a_ring', 'selftests_verilog_a'),
         max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_link_electrode',
+        label='Travelling-wave electrode: electro-optic response and bandwidth',
+        description='CPU checks of photonic_link.travelling_wave (no model run): propagation, impedance, index and '
+                    'loss of a distortionless line; matched line with velocity mismatch |sin x / x|, x = omega (n_RF - '
+                    'n_g) L / 2c, its 3 dB electro-optic bandwidth at x = 1.39156 and the length for it; loss alone '
+                    '(1 - e^(-a L)) / (a L), S21 = -6.41 dB at that bandwidth; open, shorted, mismatched and inductive ends '
+                    'with a loaded lossy line against the quadrature of the two line waves along the light (1e-9). '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_electrode', 'selftests_travelling_wave'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_link_loaded_line',
+        label='Travelling-wave electrode: line loaded by junctions',
+        description='CPU checks of photonic_link.travelling_wave (no model run): S parameters of a line with a series '
+                    'R C load once per period against the product of the chain matrices of 40 and 80 sections (1e-9), '
+                    'the mean junction voltage along the light against the sum over the sections (second order in the '
+                    'period), the continuous load against 4000 sections (1e-4), a tabulated load, refusals. error = '
+                    'number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_loaded_line', 'selftests_travelling_wave'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_link_electrode_in_time',
+        label='Travelling-wave electrode: filter of a phase section',
+        description='CPU checks of photonic_link (no model run): a phase section behind a matched lossless electrode '
+                    'slower and faster than the light gives the moving average of the drive over the walk-off time '
+                    '(1e-9); a drive beyond the band of the line table and a table of the other sign convention are '
+                    'refused; a tabulated second-order response against its formula (1e-3). error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_electrode_in_time', 'selftests_travelling_wave'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_link_electrode_verilog_a',
+        label='Travelling-wave electrode: rational fit and Verilog-A text',
+        description='CPU checks of photonic_link.rational and electrode_section_verilog_a (no model run, no circuit '
+                    'simulator): the fit finds the two poles of a second-order response; port transfer and input '
+                    'admittance of a loaded electrode within the stated error, the admittance passive up to 10 THz; '
+                    'the written text, read by the evaluator of photonic_link_verilog_a_parts, against the fits at DC '
+                    '(1e-9) and at three frequencies (1e-5); refusals. error = number of failed sub-checks, tolerance '
+                    '0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_electrode_verilog_a', 'selftests_travelling_wave'),
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='photonic_link_line_matrices',
+        label='Travelling-wave electrode: conductor matrices to one mode',
+        description='CPU checks of photonic_link.line_extraction (no model run): coplanar and differential modes of '
+                    'three conductors from impedance and admittance matrices, with a connected and a floating shield '
+                    '(1e-9), index and dielectric loss of a line from two capacitances, refusals. error = number of '
+                    'failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_link_check('check_link_line_matrices', 'selftests_travelling_wave'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_link_line_from_fields',
+        label='Travelling-wave electrode: line parameters of a solved coaxial cross-section',
+        description='magnetic_fields_ac (impedance_matrix) and electric_currents_ac (admittance_matrix, thickness 2 m) '
+                    f'of one copper coax on P2 triangles of {_COAX_ELEMENT * 1e6:g} um at 2 and 20 GHz, reduced by '
+                    'photonic_link.line_from_fields: R and L against the Bessel functions of core and shield plus mu0 '
+                    '/ 2 pi ln(b / a), G and C against 2 pi eps / ln(b / a), gamma and Z_c (1e-2: chords of the '
+                    'circles 0.3 %). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {'run': _coaxial_section_spec()},
+        check=_check_line_from_fields,
+        max_wall_time=120.0),
     SelfTestCase(
         name='photonic_circuit_file',
         label='Photonic circuits: file, problems and their places',

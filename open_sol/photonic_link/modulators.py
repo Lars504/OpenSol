@@ -94,8 +94,9 @@ def law_values(law, voltage) -> np.ndarray:
 @dataclass(frozen=True, eq=False)
 class PhaseSection:
     """A section whose phase [rad] and power loss [dB] follow the voltage (laws, module header) behind an electrical
-    response. Alone it is a phase modulator, with a loss that depends on the voltage an electro-absorption modulator
-    with chirp."""
+    response (signals: a pole, a table, or that of a travelling-wave electrode, travelling_wave.Electrode.
+    time_response, with the voltage at low frequency as drive). Alone it is a phase modulator, with a loss that depends
+    on the voltage an electro-absorption modulator with chirp."""
     phase: object
     loss_db: object = 0.0
     response: object = None
