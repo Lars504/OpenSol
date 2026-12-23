@@ -21,7 +21,6 @@ from .carrier_models import (BAND_EDGES, CAUGHEY_THOMAS, CHYNOWETH, DOPING_MOBIL
                              impact_coefficients, ionization_rate, saturation_factor, trap_tunneling_factor,
                              trap_tunneling_field, tunneling_field_factor)
 from .density_gradient import QUANTUM_FIELDS, DensityGradient
-from .light_emission import PhotonBorder
 from .nonlocal_tunneling import NonlocalBandToBand, SchottkyBarriers
 from .thermal_models import (REFERENCE_TEMPERATURE, check_law_values, mobility_ratio, reciprocal_log_mean,
                              scaled_band_values)
@@ -499,7 +498,7 @@ class DriftDiffusionCore:
                                     end_generation)
         except ContinuationFailed as exc:
             if self.light is not None and self._converged is not None:   # the photons of the state that is kept
-                self.light.photons = float(self._converged.get('photons', 0.0))
+                self.light.restore(self._converged.get('photons'))
             raise RuntimeError(f'{self.label()}: Newton did not converge ({exc}); try a smaller max_bias_step, a '
                                f'larger max_iterations (Newton iteration limit), a finer mesh near junctions or a smaller generation '
                                f'rate') from None
@@ -528,7 +527,8 @@ class DriftDiffusionCore:
 
     def converged_state(self):
         """Copy of the last converged state {'psi', 'n', 'p', 'generation'} (per site, physical) + 'voltages' (contacts
-        then gates) + 'photons' (per metre of the mode; with `light` only), or None before a solve."""
+        then gates) + 'photons' (per metre of the mode, travelling_light: per plane; with `light` only), or None before
+        a solve."""
         return None if self._converged is None else {key: value.copy() for key, value in self._converged.items()}
 
     def seed_converged_state(self, converged) -> bool:
@@ -729,19 +729,25 @@ class DriftDiffusionCore:
         return converged, state
 
     def _photon_border(self, values, chord, column, row, diagonal):
-        """(light_emission.PhotonBorder, chord) of the photon row (row, column b, diagonal) beside the Jacobian `values`
-        whose factor is `chord` (None or gone: factorised again)."""
-        response = None if chord is None else self._chord_solve(chord, column)
-        if response is None:
-            response, chord = self._linear_solve(values, self.newton_layout, self.pinned.ravel(), column, COMPONENTS)
-        return PhotonBorder(row, np.asarray(response, dtype=np.float64).ravel(), diagonal), chord
+        """(light.border, chord) of the photon rows (light.photon_system: row, column b, diagonal; several unknowns: a
+        column each) beside the Jacobian `values` whose factor is `chord` (None or gone: factorised again)."""
+        columns = column.reshape(column.shape[0], -1)
+        responses = np.empty(columns.shape, order='F')
+        for index in range(columns.shape[1]):
+            response = None if chord is None else self._chord_solve(chord, columns[:, index])
+            if response is None:
+                response, chord = self._linear_solve(values, self.newton_layout, self.pinned.ravel(),
+                                                     columns[:, index], COMPONENTS)
+            responses[:, index] = np.ravel(response)
+        return self.light.border(row, responses.reshape(column.shape), diagonal), chord
 
     def _newton_iterations(self, state, targets, generation, max_iterations=None):
         """(converged, state) of Newton on the coupled system from `state`: log-damped potential updates, carrier
         updates n exp(dn / n) when negative (floored); converged when max |du| and max |dn| / (n + n_i) (p likewise)
         over the free unknowns are <= tolerance (n_i: carrier_error_floor, below it for a minority carrier); a non-finite
         system or update is not converged. Chord steps (the last factor, no Jacobian) once an update is <= _CHORD_START.
-        A laser's photons are one more unknown (bordered row, light_emission header; |ds| / s joins the error).
+        A laser's photons are one more unknown (bordered row, light_emission header; |ds| / s joins the error), light
+        that travels along a 3D device several (travelling_light).
         max_iterations: None = max_newton_iterations. The quantum potentials of the density-gradient correction start at
         lambda(n) and take log-damped updates as u (|dlambda| n / (n + n_i) joins the error); the state is u, n, p."""
         laser = self.light if self.light is not None and self.light.solved else None
@@ -784,7 +790,7 @@ class DriftDiffusionCore:
             self.newton_iterations += 1
             self.chord_steps += int(chord_step)
             delta = delta.reshape(self.n_cells, self.components)
-            if not (np.all(np.isfinite(delta)) and math.isfinite(sigma)):
+            if not (np.all(np.isfinite(delta)) and np.all(np.isfinite(sigma))):
                 if chord_step:
                     chord = None
                     continue
@@ -800,7 +806,7 @@ class DriftDiffusionCore:
                 potential_delta = delta[:, COMPONENTS:] / potential_scale
                 error = max(error, quantum.update_error(potential_delta, state, error_floor))
             if laser is not None:
-                error = max(error, abs(sigma))
+                error = max(error, float(np.max(np.abs(sigma))))
             if log is not None:
                 log.add(stream, iteration, error)
             if chord_step:

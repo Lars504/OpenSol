@@ -44,8 +44,8 @@ from .definition_density_gradient import (EQUILIBRIUM_ITERATIONS_GUESS, QUANTUM_
 from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
                                           TUNNELING_FEATURE)
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
-from .definition_light_emission import (LIGHT_FEATURE, has_laser, light_memory_items, light_method_step,
-                                        light_numpy_calls, light_scalar_names, photon_solves)
+from .definition_light_emission import (LIGHT_FEATURE, LIGHT_PROFILE, light_memory_items, light_method_step,
+                                        light_numpy_calls, light_scalar_names, photon_columns, photon_solves)
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
 from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
                                    lagged_tunneling, schottky_feature, tunneling_issues)
@@ -404,8 +404,10 @@ _SCALAR_OUTPUTS_HELP = (
     'V over the contacts; time_stepping transient: displacement currents and gates included, the difference is what '
     'the carriers and the field store): equal in steady state (energy balance; light makes up the difference), x 2 per '
     'mirror plane. With a light_emission feature '
-    'light_power_<feature> (W, output over the device length; laser and LED), modal_gain_<feature> (1/m; laser and '
-    'amplifier) and quantum_efficiency_<feature> (q x emitted photons / injected current). Example '
+    'light_power_<feature> (W, output over the device length; laser and LED, also an amplifier with travelling light), '
+    'modal_gain_<feature> (1/m; laser and '
+    'amplifier), quantum_efficiency_<feature> (q x emitted photons / injected current) and, with travelling light, '
+    'amplifier_gain_<feature> (output / input power). Example '
     'derived value {"name": "I_anode", "expression": "semiconductor_current_anode"}; a sweep of a contact voltage '
     'gives the I-V curve (with reuse_build each point continues from the previous state).')
 
@@ -796,7 +798,7 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
     poisson_unknowns / _entries (cuDSS cold start), superlu_label / _bytes and factor_entries (host LU)."""
     host_items = [coo_item, inputs_item] + transient_memory_items(settings_values, context.spec.study.type, sites[0])
     circuit_items = circuit_memory_items(context.physics_spec, context.spec.study.type, sizes['unknowns'])
-    light_items = light_memory_items(context.physics_spec, sites[0])
+    light_items = light_memory_items(context.physics_spec, sites[0], context.mesh)
     host_items += circuit_items + light_items
     groups = {'run_items': [], 'transient_items': [], 'external_items': [], 'external_extra': 0}
     labels = {'poisson': [], 'factor': [], 'solve': [], 'assembled': [coo_item[0]], 'inputs': [inputs_item[0]]}
@@ -900,7 +902,8 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                    'its own, smaller matrix.',
                    role='linear', terms=('newton',),
                    creates=(tuple(labels['inputs']) + tuple(labels['poisson'])
-                            + (() if has_laser(context.physics_spec) else tuple(labels['photons']))),
+                            + (() if photon_columns(context.physics_spec, context.mesh)
+                               else tuple(labels['photons']))),
                    also_work=equilibrium_work,
                    equation=(r'-\nabla \cdot \left( \varepsilon \nabla \psi \right) = q \left( n_{i} '
                              r'\mathrm{e}^{-\psi / V_{T}} - n_{i} \mathrm{e}^{\psi / V_{T}} + N \right)'),
@@ -931,7 +934,8 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
         *((transient_method_step(settings_values),) if transient else ()),
         *((circuit_method_step(driven_terminals(context.physics_spec), labels['circuit']),)
           if labels['circuit'] else ()),
-        *((light_method_step(labels['photons']),) if has_laser(context.physics_spec) else ()),
+        *((light_method_step(labels['photons'], context.physics_spec, context.mesh),)
+          if photon_columns(context.physics_spec, context.mesh) else ()),
         MethodStep('assemble', 'Turn the equations into one matrix (Scharfetter-Gummel)',
                    f'Poisson\'s equation and the electron and hole currents link the {per_site} unknowns of each of '
                    f'the {int(count):,} {where} to their neighbours: one matrix of {unknowns:,} rows, rebuilt at every '
@@ -1297,9 +1301,10 @@ def _time_estimate(settings_values, mesh, context):
         newton_counter = ()   # it does not count the response solves
         ramp_limit = max(rounds, 2 * ramp_limit)
     re_solve_counts = (NEWTON_ITERATIONS_PER_STEP_GUESS, CHORD_STEPS_PER_STEP_GUESS)
-    if has_laser(context.physics_spec):   # one more solve on every factor (the photon row)
-        cold, cold_chord = photon_solves(cold, cold_chord)
-        re_solve_counts = photon_solves(*re_solve_counts)
+    photons = photon_columns(context.physics_spec, mesh)
+    if photons:   # as many more solves on every factor (the photon rows)
+        cold, cold_chord = photon_solves(cold, cold_chord, photons)
+        re_solve_counts = photon_solves(*re_solve_counts, photons)
         newton_counter = ()
     host_values = _SOLVE_HOST_ARRAYS * cells
     if mesh.kind != TENSOR_MESH:   # nodal + element arrays (the memory estimate's)
@@ -1424,7 +1429,8 @@ _DESCRIPTION = (
     'instantaneous, Poisson quasi-static) driven by the ac_voltage of a contact or gate, one complex LU per frequency '
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
     'Light: light_emission makes selected layers an LED, an optical amplifier or a laser (spontaneous and stimulated '
-    'emission with a gain law or table, one guided mode, tensor meshes). '
+    'emission with a gain law or table, one guided mode, tensor meshes; in 3D also with the light changing along the '
+    'device, in 3D and axisymmetric models a resonator laser). '
     'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
     'meshes). Quantum confinement: quantum_correction density_gradient adds quantum potentials to the band edges next '
     'to insulators and in thin layers (outputs Lambda_n, Lambda_p; tensor meshes; fully coupled, also in the '
@@ -1716,6 +1722,7 @@ def _features():
         schottky_feature(_contact_result, _AC_VOLTAGE_PARAM),
         NONLOCAL_TUNNELING_FEATURE,
         LIGHT_FEATURE,
+        LIGHT_PROFILE,
     ) + circuit_features()
 
 
@@ -1771,6 +1778,7 @@ def _selftest_cases():
     from .selftests_interfaces import INTERFACE_SELFTEST_CASES
     from .selftests_library_materials import LIBRARY_MATERIAL_SELFTEST_CASES
     from .selftests_light_emission import LIGHT_EMISSION_SELFTEST_CASES
+    from .selftests_light_emission_3d import LIGHT_EMISSION_3D_SELFTEST_CASES
     from .selftests_self_heating import SELF_HEATING_SELFTEST_CASES
     from .selftests_self_heating_transient import MOVING_TEMPERATURE_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
@@ -1784,7 +1792,7 @@ def _selftest_cases():
             + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES
             + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
             + SELF_HEATING_SELFTEST_CASES + MOVING_TEMPERATURE_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES
-            + LIGHT_EMISSION_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES)
+            + LIGHT_EMISSION_SELFTEST_CASES + LIGHT_EMISSION_3D_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES)
 
 
 def register(registry):

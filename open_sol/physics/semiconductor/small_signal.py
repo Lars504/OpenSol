@@ -109,6 +109,9 @@ class SmallSignalAnalysis:
         self.contact_ac, self.gate_ac = contact_ac, gate_ac
         # light: the photon row of a laser at the DC state and the output power [W] per scaled change (amplifier: none)
         light = core.light
+        if light is not None and light.travelling:
+            raise ValueError(f"{core.label()}: the small-signal analysis has no delay of the light along the device: "
+                             "use longitudinal 'uniform' for the light_emission")
         self._photons = self._light_gradient = None
         if light is not None and light.solved:
             _, row, column, diagonal = light.photon_system(state)

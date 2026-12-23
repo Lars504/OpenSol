@@ -164,8 +164,17 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   them, and every caller of `_newton` must leave `light.photons` with the state it accepts (`_newton` puts them back
   when it fails; `_converged['photons']` for a warm start). A laser's photon balance is a bordered row, not an unknown
   of `newton_layout`: whoever solves with J itself (`CircuitDrive.linearise`, `SmallSignalAnalysis`) corrects its
-  solutions with a `PhotonBorder`, or the light stands still in that response. It is a steady state:
-  `TransientIntegrator.restart` refuses a laser.
+  solutions with the light's `border` (`_photon_border`), or the light stands still in that response. It is a steady
+  state: `TransientIntegrator.restart` refuses a laser.
+- Light in volumes (3D, (r, z)): `LightEmission.set_volumes(path)` sets depth 1 and `span` = `length` = the light path
+  of the whole device (mirror images included); the photon unknown stays per metre of path and the profile is path x the
+  normalised distribution [1/m^3], so a device uniform along the light gives the planar numbers x length. A new mode sum
+  over cell sizes divides by `span`. A resonator has a `quality_factor` and no `reflectivities` (None): no facet powers.
+- Light along a 3D device (`travelling_light.TravellingLight`, `light.travelling`): `photons` is an array (plane means,
+  then both waves on the faces), replaced and never written into, because `_newton` puts a reference back; several
+  bordered rows (`WaveBorder`). `light.solved` is then true for an amplifier too. The profile is normalised in every
+  plane, and `lengthwise` = 2 separates the mirror image along the light from those across it (`images`). No transient
+  and no small signal: a new analysis must refuse `light.travelling` or carry its rows.
 - Light powers and rates of `LightEmission.report` are the whole device's (x length, x mirror images; also
   `SmallSignalPoint.output_power`), contact currents stay per metre. `heat_power` subtracts photon energy x photons that
   leave, so with light dissipated_power = terminal_power - light; `radiative_escape` acts outside the active cells.
@@ -271,6 +280,10 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - Light emission (`selftests_light_emission.py`): a 1D diode with Boltzmann statistics, whose uniform N makes current,
   threshold and slope closed forms; not covered: mirror planes, axisymmetric and 3D LEDs, the frequency at which the
   response of a laser falls, coupled heat, a mode_intensity expression.
+- Light in 3D (`selftests_light_emission_3d.py`): that diode extruded along the light, and a layer pumped by a uniform
+  generation with N-linear recombination (gain and saturation in closed form); not covered: a mode_intensity expression,
+  mirror planes across the uniform light, light along x or y, a resonator solved in (r, z) or 3D, an external circuit
+  with travelling light.
 - Density gradient (`selftests_density_gradient.py`): 1D host systems on scipy_splu; not covered: ramps between two
   contacts with a current, penetration in the Jacobian case, axisymmetric meshes, masses fitted to a
   Schroedinger-Poisson solution, the cuDSS / MUMPS / PARDISO factors with 4 or 5 unknowns per cell.

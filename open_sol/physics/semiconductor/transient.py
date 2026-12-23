@@ -224,8 +224,9 @@ class TransientIntegrator:
         inputs, materials or scale may have changed; the state stays)."""
         core = self.core
         if core.light is not None and core.light.solved:   # its photon balance has no time derivative
-            raise ValueError(f"{core.label()}: the photons of a light_emission of mode 'laser' have no transient "
-                             "equation: use time_stepping 'quasi_static' or a frequency_response study")
+            raise ValueError(f"{core.label()}: the photons of a light_emission of mode 'laser' or with longitudinal "
+                             "'travelling' have no transient equation: use time_stepping 'quasi_static' or "
+                             "(longitudinal 'uniform') a frequency_response study")
         lagged = [name for name, _ in core._lagged_terms()]
         if lagged:   # the stages call _newton directly: the lagged terms of solve() would stay frozen
             raise ValueError(f"{core.label()}: transient time stepping does not update the lagged terms "

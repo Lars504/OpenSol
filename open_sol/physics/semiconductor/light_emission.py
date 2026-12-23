@@ -1,7 +1,8 @@
 """Light emission in the active region of a drift-diffusion device: spontaneous emission (LED), stimulated emission into
 one guided mode of a given optical power (amplifier) or of a power that the carriers and the photons find together
 (laser: the photon balance of the cavity is one bordered row of the Newton system). LightEmission is held as
-DriftDiffusionCore.light; gain laws and radiative rates are functions of the carrier density. Host numpy float64."""
+DriftDiffusionCore.light (travelling_light.TravellingLight: light that changes along a 3D device); gain laws and
+radiative rates are functions of the carrier density. Host numpy float64."""
 # Carriers. The density of the gain law is N = sqrt(n p) of a site: N = n = p in a neutral active layer, and with
 # Boltzmann statistics a function of the quasi-Fermi separation dF = q (phi_p - phi_n) alone (n p = n_i^2 e^(dF / kT)),
 # so the material is transparent at one separation wherever n and p differ. n and p are the bulk densities of the well
@@ -23,6 +24,11 @@ DriftDiffusionCore.light; gain laws and radiative rates are functions of the car
 # one more solve on the factor of J per factorisation. The small-signal row is c x + (d + j omega / v_g) sigma = 0.
 # Mirror planes: a window of 1 / m of the device holds 1 / m of the mode: site weights m phi_i A_i, and per-metre totals
 # are m x the window's.
+# Cells that are volumes V_i (3D, (r, z): set_volumes): the light path of the whole device has the length L, s stays the
+# mean number of photons per metre of it (s L photons in the cavity) and phi = L x the normalised distribution psi
+# [1/m^3] of the photons, so A_i -> V_i / L above and a device that is uniform along the light gives the planar numbers.
+# A resonance has no mirrors: alpha_m = omega / (Q v_g) of its quality factor, L drops out of every power. Photon energy
+# is where eps |E|^2 is: psi = n^2 |E|^2 / integral, with v_g = c / n_g of the active material.
 import math
 
 import numpy as np
@@ -184,14 +190,17 @@ class LightEmission:
     mode), AMPLIFIER (guided power `power` [W] given) or LASER. wavelength [m] in vacuum; length [m] of the device along
     the light; extraction: share of the spontaneous photons that leave as light; gain, emission: laws of the density
     (evaluate); emission None: the material's radiative coefficient. AMPLIFIER / LASER: group_index, internal_loss
-    alpha_i [1/m], confinement (None: from the profile). LASER: power reflectivities (R_1, R_2), spontaneous_factor
-    beta: share of the spontaneous photons emitted into the mode.
+    alpha_i [1/m], confinement (None: from the profile). LASER: power reflectivities (R_1, R_2) or, instead of them, the
+    quality_factor of the empty resonator without the internal loss, spontaneous_factor beta: share of the spontaneous
+    photons emitted into the mode.
     intensity (flat window array [1/m^2], None: uniform over the active region, which needs a confinement), multiplicity
-    m (2 per mirror plane) and depth [m] (length; 1 where cell volumes are 3D) are set before prepare."""
+    m (2 per mirror plane) and depth [m] (length; 1 where cell volumes are 3D: set_volumes) are set before prepare."""
+
+    travelling = False               # the light has one power all along the device (TravellingLight: a power per plane)
 
     def __init__(self, label, mode, mask, wavelength, *, length=1.0, extraction=1.0, gain=None, emission=None,
                  group_index=None, internal_loss=0.0, reflectivities=None, spontaneous_factor=0.0, power=0.0,
-                 confinement=None):
+                 confinement=None, quality_factor=None):
         self.label = label
         if mode not in LIGHT_MODES:
             raise ValueError(f'{label}: mode must be one of {LIGHT_MODES}, got {mode!r}')
@@ -201,11 +210,14 @@ class LightEmission:
         self.mode, self.solved, self.guided = mode, mode == LASER, mode != LED
         self.mask = np.asarray(mask, dtype=bool).ravel().copy()
         self.photon_energy = PLANCK * C0 / (wavelength * ELEMENTARY_CHARGE)   # eV
+        self.wavelength = float(wavelength)
         self.length = self.depth = float(length)
+        self.span = 1.0                  # metres of the light path the cell sizes hold (planar 2D: per metre)
         self.extraction = float(extraction)
         self.gain, self.emission = gain, emission
         self.group_velocity, self.internal_loss, self.mirror_loss = 0.0, 0.0, 0.0
         self.reflectivities, self.spontaneous_factor, self.power = None, 0.0, 0.0
+        self.quality_factor = None
         self.confinement = None
         self.intensity, self.multiplicity = None, 1.0
         self.photons = 0.0               # s [1/m] of the state (the last accepted Newton state)
@@ -225,15 +237,32 @@ class LightEmission:
         if mode == AMPLIFIER:
             self.set_power(power)
             return
-        if reflectivities is None or not all(0.0 < value <= 1.0 for value in reflectivities) \
+        if not 0.0 <= spontaneous_factor <= 1.0:
+            raise ValueError(f'{label}: spontaneous_factor must be in 0..1, got {spontaneous_factor}')
+        self.spontaneous_factor = float(spontaneous_factor)
+        if quality_factor is not None:
+            if not _positive(quality_factor):
+                raise ValueError(f'{label}: quality_factor must be > 0, got {quality_factor}')
+            self.quality_factor = float(quality_factor)
+        elif reflectivities is None or not all(0.0 < value <= 1.0 for value in reflectivities) \
                 or not reflectivities[0] * reflectivities[1] < 1.0:
             raise ValueError(f'{label}: a laser needs two mirror reflectivities in 0..1 (> 0), one of them < 1, '
                              f'got {reflectivities}')
-        if not 0.0 <= spontaneous_factor <= 1.0:
-            raise ValueError(f'{label}: spontaneous_factor must be in 0..1, got {spontaneous_factor}')
-        self.reflectivities = tuple(float(value) for value in reflectivities)
-        self.mirror_loss = -math.log(self.reflectivities[0] * self.reflectivities[1]) / (2.0 * self.length)
-        self.spontaneous_factor = float(spontaneous_factor)
+        else:
+            self.reflectivities = tuple(float(value) for value in reflectivities)
+        self.mirror_loss = self._mirror_loss()
+
+    def _mirror_loss(self) -> float:
+        """alpha_m [1/m]: the light that leaves the cavity per metre of travel."""
+        if self.quality_factor is not None:
+            return 2.0 * math.pi * C0 / (self.wavelength * self.group_velocity * self.quality_factor)
+        return -math.log(self.reflectivities[0] * self.reflectivities[1]) / (2.0 * self.length)
+
+    def set_volumes(self, path) -> None:
+        """The cell sizes are volumes of the whole device, `path` [m] long along the light (mirror images included)."""
+        self.depth, self.span, self.length = 1.0, float(path), float(path)
+        if self.mode == LASER:
+            self.mirror_loss = self._mirror_loss()
 
     @property
     def total_loss(self) -> float:
@@ -277,19 +306,19 @@ class LightEmission:
             if self.confinement is None:
                 raise ValueError(f'{self.label}: a mode profile that is uniform over the active region needs its '
                                  'confinement')
-            self.profile = np.full(sites.size, self.confinement / (images * float(np.sum(self.area))))
+            self.profile = np.full(sites.size, self.confinement * self.span / (images * float(np.sum(self.area))))
             spread = np.zeros(core.n_cells)
             spread[sites] = self.area
         else:
             intensity = np.asarray(self.intensity, dtype=np.float64)
             self.profile = intensity[sites]
-            overlap = images * float(np.sum(self.profile * self.area))
+            overlap = images * float(np.sum(self.profile * self.area)) / self.span
             if not overlap > 0.0:
                 raise ValueError(f'{self.label}: the mode profile is 0 in the whole active region')
             if self.confinement is not None:
                 self.profile = self.profile * (self.confinement / overlap)
             spread = intensity * core.cell_area
-        self.weights = images * self.profile * self.area   # sum = the confinement factor
+        self.weights = images * self.profile * self.area / self.span   # sum = the confinement factor
         self.loss_share = spread / float(np.sum(spread))   # where the internal loss heats (sum 1 over the window)
 
     def _check_transparency(self, core) -> None:
@@ -322,9 +351,25 @@ class LightEmission:
 
     # --- photons beside the solve ---------------------------------------------------------------------------------
 
+    border = PhotonBorder            # elimination of the photon rows beside the Jacobian (its photon_system)
+
+    @property
+    def lit(self) -> bool:
+        return self.photons > 0.0
+
+    def site_photons(self):
+        """Photons per metre of the light path at the active sites (one number: the same everywhere)."""
+        return self.photons
+
+    def restore(self, photons) -> None:
+        """Photons of a kept state (converged_state 'photons'; None: dark)."""
+        self.photons = 0.0 if photons is None or np.ndim(photons) else float(photons)
+
     def start(self, core, state, photons=None) -> None:
         """Photons beside the scaled start `state` of a continuation: `photons` of an earlier solve, else of a dark
         cavity; an amplifier ramps from them to its power."""
+        if np.ndim(photons):   # kept by light that travels along the device
+            photons = None
         if self.mode == AMPLIFIER:
             first = 0.0 if photons is None else float(photons)
             self._ramp = (first, self.power / self.power_per_photon)
@@ -372,9 +417,9 @@ class LightEmission:
         rate = coefficient * excess[sites]
         rate_dn = coefficient * slopes[0][sites] + slope * dn * excess[sites]
         rate_dp = coefficient * slopes[1][sites] + slope * dp * excess[sites]
-        if self.guided and self.photons > 0.0:
+        if self.guided and self.lit:
             gain, gain_slope = self.gain.evaluate(density)
-            flux = self.group_velocity * self.photons * self.profile
+            flux = self.group_velocity * self.site_photons() * self.profile
             rate = rate + flux * gain
             rate_dn = rate_dn + flux * gain_slope * dn
             rate_dp = rate_dp + flux * gain_slope * dp
@@ -388,7 +433,7 @@ class LightEmission:
         product = n * p
         coefficient, slope = self._coefficient(np.sqrt(product))
         source = (self.spontaneous_factor * self.multiplicity / self.group_velocity
-                  * float(np.sum(self.area * coefficient * product)))
+                  * float(np.sum(self.area * coefficient * product)) / self.span)
         return source + _SEED * self.total_loss, coefficient, slope, product
 
     def photon_residual(self, state) -> float:
@@ -406,7 +451,8 @@ class LightEmission:
         source, coefficient, slope, product = self._mode_source(n, p)
         photons, size = self.photons, state.size
         columns = state.shape[1]
-        into_mode = self.spontaneous_factor * self.multiplicity * self.area / (self.group_velocity * photons)
+        into_mode = (self.spontaneous_factor * self.multiplicity * self.area
+                     / (self.group_velocity * photons * self.span))
         # dF per dn / n: d ln N = dn / (2 n), n p and B n p follow
         per_log = -(0.5 * density * (self.weights * gain_slope + into_mode * slope * product)
                     + into_mode * coefficient * product)
@@ -447,7 +493,7 @@ class LightEmission:
             return spontaneous, np.zeros(n.size), np.zeros(n.size), np.zeros(n.size)
         gain, _ = self.gain.evaluate(density)
         return (spontaneous, self.spontaneous_factor * self.area * coefficient * n * p,
-                self.area * self.group_velocity * self.photons * self.profile * gain, gain)
+                self.area * self.group_velocity * self.site_photons() * self.profile * gain, gain)
 
     def light_leaving(self, core, state, terms):
         """Photon energy per second that leaves each site as light [eV / s per metre, in 3D and (r, z) eV / s] in the
@@ -458,9 +504,13 @@ class LightEmission:
         leaving = np.zeros(core.n_cells)
         leaving[self.sites] = stimulated + into_mode + self.extraction * (spontaneous - into_mode)
         if self.guided and self.internal_loss > 0.0:
-            absorbed = self.group_velocity * self.internal_loss * self.photons / self.multiplicity
-            leaving -= absorbed * self.loss_share
+            leaving -= self._absorbed()
         return self.photon_energy * leaving
+
+    def _absorbed(self):
+        """Photons per second the internal loss takes from the mode, per window cell (drawn window)."""
+        return (self.group_velocity * self.internal_loss * self.photons * self.span / self.multiplicity
+                * self.loss_share)
 
     def report(self, core, state) -> dict:
         """Totals of the whole device (mirror images included) for a converged scaled state: rates [1/s] over the depth,
@@ -487,15 +537,21 @@ class LightEmission:
             return {**values, 'output_power': extracted}
         gain, _ = self.gain.evaluate(density)
         modal = float(self.weights @ gain)
-        values.update(confinement=float(np.sum(self.weights)), modal_gain=modal, photons_per_length=self.photons,
-                      mode_power=self.power_per_photon * self.photons)
+        values.update(confinement=float(np.sum(self.weights)), modal_gain=modal)
+        return {**values, **self._mode_report(modal)}
+
+    def _mode_report(self, modal) -> dict:
+        """report()'s photons and powers of the guided mode at the modal gain [1/m]."""
+        values = {'photons_per_length': self.photons, 'mode_power': self.power_per_photon * self.photons}
         if self.mode == AMPLIFIER:
             net = modal - self.internal_loss
             return {**values, 'net_gain': net, 'added_power': net * values['mode_power'] * self.length}
         output = self.power_per_photon * self.mirror_loss * self.photons * self.length
+        values.update(threshold_gain=self.total_loss, output_power=output)
+        if self.reflectivities is None:   # a resonator: its light leaves in every direction
+            return values
         left, right = self.facet_shares()
-        return {**values, 'threshold_gain': self.total_loss, 'output_power': output, 'output_power_left': left * output,
-                'output_power_right': right * output}
+        return {**values, 'output_power_left': left * output, 'output_power_right': right * output}
 
     def facet_shares(self):
         """Shares of the output power through the facets of R_1 and R_2 (two counter-running waves in the cavity):

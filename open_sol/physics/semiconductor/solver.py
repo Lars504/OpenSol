@@ -22,11 +22,12 @@ from .carrier_models import OPTIONAL_ARRAY_DEFAULTS, OPTIONAL_ARRAYS, CarrierMod
 from .circuit_drive import CircuitDrive
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .drift_diffusion_3d import DriftDiffusionSystem3D
-from .light_emission import AMPLIFIER, LED, LightEmission, mode_axis
+from .light_emission import AMPLIFIER, LASER, LED, LightEmission, mode_axis
 from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS,
                        SemiconductorRenderer, SemiconductorRenderer3D)
 from .small_signal import SmallSignalAnalysis
 from .transient import TIME_SCHEMES, TransientIntegrator
+from .travelling_light import TravellingLight
 
 # MaterialGrid arrays of the drift-diffusion vocabulary (eps_dc_xx / _yy / _zz shared with electrostatics, same
 # default; eps_dc_zz read only by a 3D model, 2D ignores it as electrostatics does).
@@ -62,7 +63,7 @@ CONTACT_CURRENT_PREFIX = 'current_'   # scalar current_<contact> [A/m; A when ax
 GATE_CHARGE_PREFIX = 'charge_'        # scalar charge_<gate> [C/m; C when axisymmetric] (E5)
 # scalars <prefix><light_emission feature>: prefix -> key of light_report (light_scalar_prefixes: those of a mode)
 LIGHT_SCALARS = {'light_power_': 'output_power', 'modal_gain_': 'modal_gain',
-                 'quantum_efficiency_': 'internal_quantum_efficiency'}
+                 'quantum_efficiency_': 'internal_quantum_efficiency', 'amplifier_gain_': 'amplifier_gain'}
 SOLVED_FIELDS = tuple(name for name in SEMICONDUCTOR_FIELD_INFOS if not name.startswith('generation'))
 SOLVED_FIELDS_3D = SOLVED_FIELDS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS)
 TIME_STEPPING_MODES = ('quasi_static', 'transient')
@@ -70,10 +71,12 @@ PROBE_COMPONENTS = {'V': 'V', 'N': '1/m^3', 'P': '1/m^3'}   # transient_probe qu
 _SMALLER_MODEL = 'coarsen the mesh or shrink the domain'
 
 
-def light_scalar_prefixes(mode) -> tuple:
-    """LIGHT_SCALARS prefixes a light_emission of `mode` reports: an LED has no mode gain, an amplifier no output."""
-    absent = {LED: 'modal_gain_', AMPLIFIER: 'light_power_'}.get(mode)
-    return tuple(prefix for prefix in LIGHT_SCALARS if prefix != absent)
+def light_scalar_prefixes(mode, travelling=False) -> tuple:
+    """LIGHT_SCALARS prefixes a light_emission of `mode` reports: an LED has no mode gain, an amplifier an output and a
+    gain (output / input power) only when its light travels along the device."""
+    absent = {LED: ('modal_gain_', 'amplifier_gain_'), LASER: ('amplifier_gain_',),
+              AMPLIFIER: () if travelling else ('light_power_', 'amplifier_gain_')}[mode]
+    return tuple(prefix for prefix in LIGHT_SCALARS if prefix not in absent)
 
 
 def _is_number(value) -> bool:
@@ -217,6 +220,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._generation_ac = None
         self.light_name = None        # the light_emission feature (its LightEmission: system.light)
         self._light_profile = None    # its mode profile: ((centre, widths) or None, window intensity or None)
+        self._light_axis = 2          # axis its light travels along (3D)
         self.axisymmetric = bool(axisymmetric)   # (r, z): x = r from the window's x_lo edge; Session ring-weights on it
         self.material_schema = dict(SEMICONDUCTOR_SCHEMA)
         self.temperature = float(temperature)
@@ -606,31 +610,46 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.system.set_nonlocal_tunneling(mask_window.ravel(), axis_index, reduced_mass, prefactor_scale, max_length)
         self._dirty = True
 
-    def set_light_emission(self, name, mask, mode, wavelength, *, gaussian=None, intensity=None, **options) -> str:
+    def set_light_emission(self, name, mask, mode, wavelength, *, gaussian=None, intensity=None, light_axis='z',
+                           travelling=False, **options) -> str:
         """The active region of the device (light_emission.LightEmission: mode, wavelength [m] and its keyword options;
         one per physics) on the free semiconductor cells under mask; returns the name. Profile of the guided mode of an
-        amplifier or laser: gaussian ((x, y) centre, (w_x, w_y) e^-2 half-widths of the intensity [m]; a width None:
-        uniform along that axis over the window), intensity (scalar or full-grid array >= 0 in any unit, normalised over
-        the window and its mirror images), neither: uniform over the active region (needs the option confinement).
-        ValueError for a guided mode in an axisymmetric or 3D model: the light travels along z."""
+        amplifier or laser: gaussian (centre, e^-2 half-widths of the intensity [m], both per axis of the model; a width
+        None: uniform along that axis over the window), intensity (scalar or full-grid array >= 0 in any unit,
+        normalised over the window and its mirror images; a resonance in 3D or (r, z): index^2 |E|^2), neither: uniform
+        over the active region (needs the option confinement). 3D: light_axis = the axis from facet to facet, the
+        device is as long as the window along it (option length unused); travelling: two waves along it whose powers
+        change from plane to plane (travelling_light.TravellingLight; intensity is then normalised per plane).
+        Axisymmetric: a laser with a quality_factor only. ValueError for what a mesh or geometry cannot hold."""
         label = f"drift_diffusion '{self.name}': light_emission '{name}'"
         if not self.system.supports_light_emission:
             raise ValueError(f'{label} works on tensor meshes only')
         if self.system.light is not None:
             raise ValueError(f'{label}: a device has one light_emission feature (several domains can be selected)')
         active = self._host_window_mask(mask, 'light_emission').ravel()
-        light = LightEmission(label, mode, active, wavelength, **options)
-        volumes = self.current_unit == 'A'
-        if light.guided and volumes:
-            raise ValueError(f'{label}: a guided mode travels along z, normal to a planar 2D cross-section; an '
-                             "axisymmetric or 3D model takes mode 'led' only")
+        if travelling and self.dimensions != 3:
+            raise ValueError(f'{label}: light that changes along the device needs a 3D model; in a 2D cross-section it '
+                             'has one power along z')
+        light = (TravellingLight if travelling else LightEmission)(label, mode, active, wavelength, **options)
+        if light.guided and self.axisymmetric and light.quality_factor is None:
+            raise ValueError(f'{label}: a guided mode travels along z, normal to a planar 2D cross-section, or along '
+                             "an axis of a 3D model; an axisymmetric model takes mode 'led' or a laser with a "
+                             'quality_factor')
+        if light_axis not in ('x', 'y', 'z'):
+            raise ValueError(f"{label}: light_axis must be 'x', 'y' or 'z', got {light_axis!r}")
+        self._light_axis = 'xyz'.index(light_axis)
         if gaussian is not None and intensity is not None:
             raise ValueError(f'{label}: give a gaussian or an intensity profile, not both')
-        if volumes:   # cell volumes hold the whole device
+        if self.current_unit == 'A':   # cell volumes hold the whole device
             light.depth = 1.0
         if gaussian is not None:
             centre, widths = gaussian
-            for axis, value, width in zip('xy', centre, widths):
+            if not len(centre) == len(widths) == self.dimensions:
+                raise ValueError(f'{label}: a gaussian needs a centre and a half-width (or None) for each of the '
+                                 f'{self.dimensions} axes of the model')
+            if travelling and widths[self._light_axis] is not None:
+                raise ValueError(f'{label}: light that travels along {light_axis} has no half-width along it')
+            for axis, value, width in zip('xyz', centre, widths):
                 if width is not None and not (math.isfinite(width) and width > 0.0 and value is not None
                                               and math.isfinite(value)):
                     raise ValueError(f'{label}: the mode needs a half-width > 0 m and a centre along {axis}, got '
@@ -657,22 +676,54 @@ class DriftDiffusionPhysics(PhysicsSolver):
             return
         faces = self.mirror_faces
         light.multiplicity = touch_factor(faces, faces) if faces else 1.0
+        window_edges = [np.asarray(edges, dtype=np.float64)[window.start:window.stop + 1]
+                        for edges, window in zip(self.domain.cell_edges(), self.window)]
+        axis_images = [2.0 ** sum(face[0] == axis for face in faces) for axis in 'xyz'[:len(window_edges)]]
+        volumes = self.current_unit == 'A'
+        if light.guided and volumes:
+            axis = self._light_axis if self.dimensions == 3 else 1   # (r, z): the rotation axis
+            widths = np.diff(window_edges[axis])
+            if light.travelling:
+                along = [1] * self.dimensions
+                along[axis] = -1
+                plane = np.broadcast_to(np.arange(widths.size).reshape(along), self.window_shape).ravel()
+                light.set_planes(plane, widths, tuple(f"{'xyz'[axis]}_{side}" in faces for side in ('lo', 'hi')))
+            else:
+                facets = light.reflectivities
+                if axis_images[axis] > 1.0 and facets is not None and (axis_images[axis] > 2.0
+                                                                       or facets[0] != facets[1]):
+                    raise ValueError(f'{light.label}: a mirror plane across the light path needs a device that is the '
+                                     'same from both ends: one mirror plane and two equal reflectivities')
+                light.set_volumes(axis_images[axis] * float(np.sum(widths)))
         gaussian, intensity = self._light_profile
         if gaussian is not None:
-            parts = []
-            for axis, centre, width, window, edges in zip('xy', *gaussian, self.window, self.domain.cell_edges()):
-                images = 2.0 ** sum(face[0] == axis for face in faces)
-                parts.append(mode_axis(np.asarray(edges, dtype=np.float64)[window.start:window.stop + 1], centre, width,
-                                       images))
-            light.intensity = np.multiply.outer(*parts).ravel()
+            parts = [mode_axis(edges, centre, width, images)
+                     for centre, width, edges, images in zip(*gaussian, window_edges, axis_images)]
+            profile = parts[0]
+            for part in parts[1:]:
+                profile = np.multiply.outer(profile, part)
+            profile = profile.ravel()
+            if volumes and self.axisymmetric:   # normalised over the rings of the window
+                profile = profile / (light.multiplicity * float(profile @ self.system.cell_area))
+            light.intensity = light.span * profile if volumes else profile
         elif intensity is not None:
-            light.intensity = intensity / (light.multiplicity * float(intensity @ self.system.cell_area))
+            if light.travelling:   # integral 1 over every plane (its images across the light included)
+                section = self.system.cell_area / widths[plane]
+                total = light.multiplicity / light.lengthwise * np.bincount(plane, intensity * section, widths.size)
+                if not np.all(total > 0.0):
+                    raise ValueError(f'{light.label}: the mode intensity is 0 in a whole plane of cells across the '
+                                     'light axis: light that travels along the device needs a mode in every plane')
+                light.intensity = intensity / total[plane]
+            else:
+                light.intensity = (intensity * light.span
+                                   / (light.multiplicity * float(intensity @ self.system.cell_area)))
 
     def light_report(self) -> dict:
         """LightEmission.report of the last solve (the whole device, mirror images included; powers and rates over its
         length) + injected_current [A] (the sum of the currents that flow in through the contacts), voltage [V] (their
         largest difference), internal_quantum_efficiency = q (spontaneous + stimulated rate) / injected current and
-        wall_plug_efficiency = output power / sum(I V), both 0 without a current."""
+        wall_plug_efficiency = output power (an amplifier with an input: the added power) / sum(I V), both 0 without a
+        current."""
         self._require_solve(self.light_name)
         system, light = self.system, self.system.light
         values = light.report(system, system._state)
@@ -683,11 +734,22 @@ class DriftDiffusionPhysics(PhysicsSolver):
         photons = ELEMENTARY_CHARGE * (values['spontaneous_rate'] + values['stimulated_rate'])
         voltages = [self.contact_voltage(region) for region in self.contacts]
         delivered = light.depth * sum(current * voltage for current, voltage in zip(currents, voltages))
-        output = values.get('output_power', 0.0)
+        output = values['added_power'] if 'input_power' in values else values.get('output_power', 0.0)
         values.update(injected_current=light.depth * injected, voltage=max(voltages) - min(voltages),
                       internal_quantum_efficiency=photons / (light.depth * injected) if flows else 0.0,
                       wall_plug_efficiency=output / delivered if flows and delivered > 0.0 else 0.0)
         return values
+
+    def light_along(self) -> dict:
+        """TravellingLight.along of the last solve + position [m]: the centres of the planes along the light axis (the
+        drawn device), light_axis its name."""
+        self._require_solve(self.light_name)
+        light = self.system.light
+        if light is None or not light.travelling:
+            raise ValueError(f"drift_diffusion '{self.name}': no light_emission with longitudinal 'travelling'")
+        window = self.window[self._light_axis]
+        centres = np.asarray(self.domain.cell_centers()[self._light_axis], dtype=np.float64)[window]
+        return {'position': centres, 'light_axis': 'xyz'[self._light_axis], **light.along(self.system._state)}
 
     @property
     def runtime_warnings(self) -> list:
@@ -1249,7 +1311,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         if self.system.light is not None:
             report = self.light_report()
             values.update({f'{prefix}{self.light_name}': float(report[LIGHT_SCALARS[prefix]])
-                           for prefix in light_scalar_prefixes(self.system.light.mode)})
+                           for prefix in light_scalar_prefixes(self.system.light.mode, self.system.light.travelling)})
         return values
 
     # --- self-heating ---------------------------------------------------------------------------------------------
