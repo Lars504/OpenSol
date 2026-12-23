@@ -65,8 +65,9 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - On an outline or a 3D solid a face is free unless the element beside it belongs to a film object, a material with solid
   data (`definition_common.is_solid`), an `uncoated_solid` object or the ring outside the window. Elements whose final material
   is in `definition_common.EMPTY_MATERIALS` (a hole painted as vacuum) are taken out of film and uncoated objects, so hole
-  walls are coated. Faces on the window sides never carry film; a film ends there, free. A planar film ignores materials: cut
-  its holes out of the coated object (a difference).
+  walls are coated. Faces on the window sides never carry film; a film ends there, free. A flat film (planar, 1D) follows
+  the selected objects only: an empty material on them does not cut it and gives one warning (`FlatFilmPhysics._warn_empty`);
+  cut its holes out of the coated object (a difference).
 - Mirror planes (`core.mirror`, 3D type): the free edge on the plane is the even wave, the only one found. The drawn film is
   1 / `solver.mirror_factor` (2 per plane) of the whole: masses are of the whole film (multiply by it, once, where a mode's
   `effective_mass` is read), areas, volumes and the optical pull per amplitude of the drawn part.

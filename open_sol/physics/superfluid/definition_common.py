@@ -209,18 +209,27 @@ def is_solid(properties) -> bool:
     return any(properties.get(name) is not None for name in _SOLID_PROPERTIES)
 
 
+def empty_regions(ctx) -> list:
+    """(name, bool per element) of every material of the model that is vacuum or gas (EMPTY_MATERIALS)."""
+    libraries = {material.name: material.library for material in ctx.spec.materials}
+    return [(region.name, region.mask) for region in ctx.material_regions
+            if not is_solid(region.properties)
+            and (libraries.get(region.name) or region.name.lower()) in EMPTY_MATERIALS]
+
+
 def substrate_masks(ctx) -> tuple:
     """(solids, empty, others) from the materials: bool per element where the material is a solid, bool per element where it
     is vacuum or gas (EMPTY_MATERIALS), and (name, bool per element) of each material that says neither."""
     shape = ctx.domain.materials.shape
     solids, empty, others = ctx.xp.zeros(shape, dtype=bool), ctx.xp.zeros(shape, dtype=bool), []
-    libraries = {material.name: material.library for material in ctx.spec.materials}
+    vacant = empty_regions(ctx)
+    for _, mask in vacant:
+        empty |= mask
+    names = {name for name, _ in vacant}
     for region in ctx.material_regions:
         if is_solid(region.properties):
             solids |= region.mask
-        elif (libraries.get(region.name) or region.name.lower()) in EMPTY_MATERIALS:
-            empty |= region.mask
-        else:
+        elif region.name not in names:
             others.append((region.name, region.mask))
     return solids, empty, others
 

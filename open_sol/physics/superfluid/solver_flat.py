@@ -15,18 +15,35 @@ UP_DIRECTIONS = (OUT_OF_PLANE, 'x', 'y')      # what gravity points against
 
 
 class FlatFilmPhysics(SuperfluidFilmBase):
-    """A flat film; up_direction: out_of_plane (a horizontal surface, one height) or an axis of the drawing (a wall)."""
+    """A flat film; up_direction: out_of_plane (a horizontal surface, one height) or an axis of the drawing (a wall);
+    empty: (material name, bool per element) of the vacuum and gases of the model, which do not cut the film (a warning)."""
 
-    def __init__(self, domain, *, up_direction=OUT_OF_PLANE, **settings):
+    def __init__(self, domain, *, up_direction=OUT_OF_PLANE, empty=(), **settings):
         if up_direction not in UP_DIRECTIONS:
             raise ValueError(f"superfluid film: up_direction must be {', '.join(UP_DIRECTIONS)}, got {up_direction!r}")
         self.up_direction = up_direction
+        self._empty = tuple(empty)
         super().__init__(domain, **settings)
 
     def _height(self, points):
         if self.up_direction == OUT_OF_PLANE:
             return 0.0
         return points[..., 'xy'.index(self.up_direction)]
+
+    def _warn_empty(self) -> None:
+        """One warning where vacuum or a gas is painted over coated objects: the film goes on across that place."""
+        coated = np.zeros(self.n_grid_elements, dtype=bool)
+        coated[self.static_space.element_entities] = True
+        covered = []
+        for material, mask in self._empty:
+            place = self._window_values(mask).astype(bool) & coated
+            covered += [f"'{material}' in the objects of '{name}'" for name, region, _ in self._regions
+                        if (region & place).any()]
+        if covered:
+            self.finalize_warnings.append(
+                f"vacuum or gas lies on coated objects (material {', '.join(covered)}), but the film goes on across that "
+                'place: a flat film follows the selected objects, not their materials. For a hole, cut it out with a '
+                "difference object; for an object without film, leave it out of the film feature's selection")
 
 
 class PlanarFilmPhysics(FlatFilmPhysics):
@@ -47,6 +64,7 @@ class PlanarFilmPhysics(FlatFilmPhysics):
         return planar_film_space(self.mesh, coated, order=self.order)
 
     def _film_ready(self) -> None:
+        self._warn_empty()
         elements = self.static_space.element_entities
         corners = self.mesh.points[self.mesh.triangles[elements]]                               # (m, 3, 2)
         sides = corners - np.roll(corners, 1, axis=1)
@@ -118,6 +136,7 @@ class LineFilmPhysics(FlatFilmPhysics):
         return line_film_space(self.edges, self.region_mask, order=self.order)
 
     def _film_ready(self) -> None:
+        self._warn_empty()
         cells = self.static_space.element_entities
         self.element_sizes = self.static_space.edge_lengths
         self.display = (cells, np.arange(len(cells)))

@@ -9,8 +9,9 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
 from .definition_3d import SURFACE_FILM
 from .definition_axisymmetric import AXISYMMETRIC_FILM
 from .definition_common import (COMMON_SETTINGS, FILM_GRIDS, FILM_TYPE_NAME, LOAD_FEATURES, MATERIAL_PROPERTIES,
-                                PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES, factor_size_issues, film_feature,
-                                film_validation, held_edge_feature, scalar_names, scalars_help, solver_settings)
+                                PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES, empty_regions, factor_size_issues,
+                                film_feature, film_validation, held_edge_feature, scalar_names, scalars_help,
+                                solver_settings)
 from .definition_estimates import memory_estimate, time_estimate
 from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
                                 topic_slots, topic_studies)
@@ -32,7 +33,8 @@ FEATURES = (
         description='The film lies on the selected objects (planar triangles; cells of a 1D model): the drawing shows the '
                     'coated surface from above, the material of an object is the solid under the film. Touching objects '
                     'share one film; its thickness steps smoothly where the solid changes. Where the film ends no helium '
-                    'crosses.'),
+                    'crosses. Vacuum, air or helium_4 painted on a coated object does not cut the film (the run warns): '
+                    'cut a hole out with a difference object, or leave the object out of the selection.'),
     held_edge_feature(allow_interior=True), *LOAD_FEATURES, *RESULT_FEATURES, PROFILE_FEATURE,
     *topic_features(FILM_TYPE_NAME))
 
@@ -41,7 +43,8 @@ def _create(ctx, physics_spec, values):
     """PlanarFilmPhysics on triangles, LineFilmPhysics in a 1D model."""
     from .solver_flat import LineFilmPhysics, PlanarFilmPhysics
     family = PlanarFilmPhysics if ctx.domain.grid_kind == TRIANGLE_MESH else LineFilmPhysics
-    solver = family(ctx.domain, up_direction=values['up_direction'], **solver_settings(ctx, physics_spec, values))
+    solver = family(ctx.domain, up_direction=values['up_direction'], empty=empty_regions(ctx),
+                    **solver_settings(ctx, physics_spec, values))
     return set_up_topics(ctx, solver, physics_spec, values)
 
 
