@@ -32,6 +32,7 @@ PHOTOELASTIC_P11_PARAM = optional_material_param(
     'photoelastic_p11', 'Photoelastic coefficient p11', '1', ('photoelastic_p11',),
     help_text='Strain-optic coefficient p11 of an isotropic or cubic material (axes along x, y, z): Delta(1/n^2)_ii = '
               'p11 e_ii + p12 (e_jj + e_kk) of the elastic strain. Read only by solid_em_strain_optic, '
+              'solid_em_strain_optic_3d (its crystal angles turn the axes; formulas from stress-optic C1 / C2 there), '
               'acoustics_em_acousto_optic (into em_fdfd_hz: shear term (p11 - p12) / 2) and optomechanical_coupling '
               '(shear: photoelastic_p44). Unset = 0. Typical: silica 0.121, silicon -0.094. With the elastic_waves '
               'tensor entries (photoelastic_p16 .. _p66; a crystal entry also sets p11 / p12) it is p_11 of the '

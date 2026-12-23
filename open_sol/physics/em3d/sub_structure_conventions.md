@@ -19,8 +19,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Probes (gpu): FieldProbes are recorded at the end of the E block; a new eager E-side writer after it (source,
   pole, mirror row) joins `_probes_need_resample`.
 - Materials: eps_r (= eps_zz), sigma_e, mu_r always; eps_xx / eps_yy / sigma_m only when a material sets them
-  (`optional_material_schema`) or an electrostatics_em_pockels coupling writes them (eps_xx / eps_yy,
-  `CouplingType.target_material_arrays`): never assume them (`engine.material_arrays`, `physics.permittivity_arrays`,
+  (`optional_material_schema`) or an electrostatics_em_pockels / solid_em_strain_optic_3d coupling writes them (eps_xx /
+  eps_yy, `CouplingType.target_material_arrays`): never assume them (`engine.material_arrays`, `physics.permittivity_arrays`,
   `axis_permittivity`). The uint16 index (`material_index3d` header: re-quantisation of > 65534 values, error in
   `engine.quantisation_errors`, ~10 full-grid passes per continuous array per material change) is rebuilt only at
   finalize and after a material change (dirty flag in `step`).
@@ -261,9 +261,13 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   through `_gyrotropic(context)`. Never test reciprocity of S there: S(g) = S(-g)^T. New code assuming A^T = A reads
   `system.symmetric`, not the boundary conditions.
 - `TensorMaterials3D.added` returns a NEW mass array: the energy blocks W may be a view of the diagonal ones.
-- Couplings (heat_em_thermo_optic, electrostatics_em_pockels) write the diagonal arrays only; the off-diagonal terms
-  carry no dispersion. Complex off-diagonal values exist only at script level (`FEMMaterial3D.eps_off_diagonal` /
-  `gyration`, `tensor_materials`): material arrays are real, their loss is sigma_e.
+- Couplings write the diagonal arrays; only solid_em_strain_optic_3d adds off-diagonal changes, through the
+  `SHEAR_SHIFT_SLOTS` of `inject_source`. They are kept apart from the materials' own (`TensorMaterials3D.coupled`;
+  `drawn_names` / `drawn` leave them out): a mirror plane mirrors the strain too, so `mirror_refusal` looks at the drawn
+  entries only, and `refuse_tensor_face` warns for small coupled ones, refuses above `COUPLED_FACE_LIMIT`. They belong
+  to `solution_state`. The off-diagonal terms carry no dispersion. Complex off-diagonal values exist only at
+  script level (`FEMMaterial3D.eps_off_diagonal` / `gyration`, `tensor_materials`): material arrays are real, their loss
+  is sigma_e.
 - Self-tests `selftests_fem_tensor3d`: blocks vs direct quadrature, plane waves vs the 2 x 2 closed form, losses and
   indicator, crystal entry and refusals.
 

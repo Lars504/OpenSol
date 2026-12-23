@@ -103,7 +103,7 @@ def _strain_optic_coupling_type(em_types):
                     'dispersive materials: see heat_em_thermo_optic). Plane strain is exact for '
                     'a cross-section (em_modes); an in-plane EM target gets a validation info. Stationary: after the '
                     'solid solve; frequency_domain / mode_analysis: once after the background solve. Source '
-                    f'solid_mechanics only ({SOLID_3D_TYPE_NAME}: not modelled).',
+                    f'solid_mechanics only ({SOLID_3D_TYPE_NAME}: solid_em_strain_optic_3d).',
         create=_create_strain_optic,
         validate=_validate_strain_optic,
         writes=writes_index_slots)

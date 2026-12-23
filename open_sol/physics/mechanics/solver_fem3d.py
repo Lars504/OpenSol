@@ -668,6 +668,26 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                 stress[:, row] = np.where(self._solid, _host(getattr(materials, name)), 0.0)
         return stress if stress.any() else None
 
+    def initial_elastic_strain(self):
+        """Host (n_elements, 6) Voigt strain C^-1 sigma0 (engineering shear) that holds the initial stress, 0 without
+        one (cached, read-only): the part of the elastic strain the elastic_strain_* outputs leave out (they are the
+        strain since the initial state). None without an initial stress or before the first assembly."""
+        initial = self._initial_stress()
+        if initial is None or self._stiffness is None:
+            return None
+
+        def compute():
+            strain = np.zeros_like(initial)
+            stressed = np.flatnonzero(np.any(initial != 0.0, axis=1))
+            stiffness = self._stiffness[stressed]
+            spectrum = np.linalg.eigvalsh(stiffness)
+            if not np.all(spectrum[:, 0] > 1e-9 * spectrum[:, -1]):   # the mixed formulation without a bulk modulus
+                raise ValueError(f'{self._label()}: an initial stress in a material without a bulk stiffness has no '
+                                 'elastic strain')
+            strain[stressed] = np.linalg.solve(stiffness, initial[stressed][:, :, None])[:, :, 0]
+            return strain
+        return self._host_input('initial_elastic_strain', compute)
+
     def inject_source(self, name: str, array) -> None:
         """Write a coupled slot: one value per element (this mesh's own: same-mesh couplings)."""
         if name not in self.source_slots:

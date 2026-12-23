@@ -7,7 +7,9 @@ attached boundary terms, S matrices per frequency) and FEMRenderer3D (point samp
 # element masks (their elements and every dof they touch drop out). Subpixel smoothing and conformal boundaries do not
 # apply (schema: element meshes follow the outlines; gmsh conforms to the 3D objects, sheets and CAD solids).
 # Off-diagonal permittivity (fem_tensor3d.TENSOR_ARRAYS, real, no dispersion; allocated only when a material sets them):
-# _element_tensors, read beside the diagonal at every assembly.
+# _element_tensors, read beside the diagonal at every assembly. A coupling may add changes to the symmetric entries
+# (slots SHEAR_SHIFT_SLOTS: solid_em_strain_optic_3d); they are kept apart from the materials' own arrays
+# (_coupled_shear), since mirror planes and port faces judge the two differently (fem_tensor3d header).
 # Driven records: per solved omega the DrivenSolve3D outputs without the column solutions (S matrix, source powers,
 # outgoing waves of the sources column, term extras), kept for the feature results of every wavelength; the column
 # solutions of the last solve only (the shown field; snapshots keep host copies through solution_state).
@@ -53,7 +55,7 @@ from .fem_nonlinear3d import (HarmonicGeneration3D, NonlinearMedium3D, Nonlinear
                               boundary_config_issue, harmonic_wavelength)
 from .fem_indicator3d import nedelec_error_indicator
 from .fem_mixing3d import NonlinearMixing3D
-from .fem_tensor3d import GYRATION_ARRAYS_3D, SHEAR_ARRAYS, TENSOR_ARRAYS, tensor_materials
+from .fem_tensor3d import GYRATION_ARRAYS_3D, SHEAR_ARRAYS, SHEAR_SHIFT_SLOTS, TENSOR_ARRAYS, tensor_materials
 from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
 from .renderer_fem3d import FEMRenderer3D
 
@@ -85,6 +87,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.boundary_config = boundary_config
         self.pec_masks = []            # run-backend bool (n_elements,) PEC element masks
         self.dispersive_regions = []   # [(pole, None, run-backend bool (n_elements,) mask)]
+        self._coupled_shear = {}       # SHEAR_ARRAYS name -> host float32 (n_elements,) change by a coupling
         self.finalize_warnings = []
         self.runtime_warnings = []     # the study logs entries appended during a run (driven size warnings)
         self.eigen_solve = None
@@ -162,6 +165,25 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         """Unit of J of the adjoint objectives: 'W' (port power), 'V^2/m^2' (field intensity); '' when mixed."""
         units = {OBJECTIVE_UNITS_3D[item.quantity] for item in self.objectives}
         return units.pop() if len(units) == 1 else ('W' if not units else '')
+
+    def inject_source(self, name, array):
+        """The permittivity slots of EM3DSlots.inject_source and the shear slots (SHEAR_SHIFT_SLOTS: eps_xy_shift, ..):
+        the change of a symmetric off-diagonal entry per element, copied, replacing the slot's last one."""
+        shear = SHEAR_SHIFT_SLOTS.get(name)
+        if shear is None:
+            super().inject_source(name, array)
+            return
+        values = np.array(to_host(array), dtype=np.float32)
+        if values.shape != (self.domain.n_elements,):
+            raise ValueError(f"em_fdfd_3d: slot '{name}' needs one value per element ({self.domain.n_elements},), got "
+                             f'shape {values.shape}')
+        self._coupled_shear[shear] = values
+        self.materials_changed((shear,))
+
+    def coupled_shear(self) -> dict:
+        """{'eps_xy' | 'eps_xz' | 'eps_yz': host float32 (n_elements,)} changes the shear slots hold (read-only by
+        convention; {} without a coupling into them)."""
+        return dict(self._coupled_shear)
 
     def materials_changed(self, names):
         if not set(MATERIAL_ARRAYS + TENSOR_ARRAYS).isdisjoint(names):
@@ -623,6 +645,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
                  'sensitivity': self._sensitivity}   # a frozen EpsSensitivity of host arrays: shared, never written
         if materials:
             state['materials'] = material_solution_state(self, (*self.permittivity_arrays, 'sigma_e'))
+            state['coupled_shear'] = {name: values.copy() for name, values in self._coupled_shear.items()}
         return state
 
     def restore_solution(self, state):
@@ -643,6 +666,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.state_revision += 1
         if 'materials' in state:
             restore_material_solution(self, state['materials'])
+            self._coupled_shear = {name: values.copy() for name, values in state.get('coupled_shear', {}).items()}
 
     # ---- inverse design (fem_design3d, fem_adjoint3d; optimization study: solver_hooks.DesignAdjointSolver) ----
     def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
@@ -734,8 +758,8 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         return pec
 
     def _element_tensors(self, omega):
-        """fem_tensor3d.TensorMaterials3D of the allocated off-diagonal arrays (the same at every omega), None without
-        an allocated array or a non-zero value."""
+        """fem_tensor3d.TensorMaterials3D of the allocated off-diagonal arrays and the coupled changes (the same at
+        every omega), None without either or a non-zero value."""
         materials = self.domain.materials
         allocated = materials.property_names()
 
@@ -748,6 +772,12 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
                     values[:, column] = to_host(getattr(materials, name))
             return values
         shear, gyration = columns(SHEAR_ARRAYS), columns(GYRATION_ARRAYS_3D)
-        if shear is None and gyration is None:
+        coupled = None
+        if self._coupled_shear:
+            coupled = np.zeros((self.domain.n_elements, 3))
+            for column, name in enumerate(SHEAR_ARRAYS):
+                if name in self._coupled_shear:
+                    coupled[:, column] = self._coupled_shear[name]
+        if shear is None and gyration is None and coupled is None:
             return None
-        return tensor_materials(shear, gyration, self._pec_elements())
+        return tensor_materials(shear, gyration, self._pec_elements(), coupled)

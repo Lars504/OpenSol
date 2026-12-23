@@ -25,6 +25,10 @@ beside the diagonal element materials only for the elements that have them; the 
 # Mirror planes (symmetric / antisymmetric faces, normal a): the image of a tensor is R eps R, so entries holding a
 # once (xy, xz for a = x) must vanish; g is an axial vector: its component along a keeps its sign, the others flip, so
 # only g parallel to a is the drawn structure's own image.
+# Coupled entries (TensorMaterials3D.coupled: the shear strain of solid_em_strain_optic_3d) are no part of a drawn
+# crystal: across a mirror plane of the model the strain is mirrored too, so they change sign as the image needs and the
+# plane stays exact. They are small (|s_ij| / eps ~ 1e-3 at a strain of 1e-3), so a port or far-field face, whose waves
+# know a diagonal medium, reports them and refuses only above COUPLED_FACE_LIMIT.
 from dataclasses import dataclass
 
 import numpy as np
@@ -38,6 +42,10 @@ SHEAR_ARRAYS = ('eps_xy', 'eps_xz', 'eps_yz')        # symmetric entries, fem.as
 GYRATION_ARRAYS_3D = tuple(GYRATION_PROPERTY_NAMES)   # g_x, g_y, g_z
 TENSOR_ARRAYS = SHEAR_ARRAYS + GYRATION_ARRAYS_3D     # MaterialGrid arrays, allocated when a material sets them
 _SHEAR_PAIRS = ((0, 1), (0, 2), (1, 2))
+# source slots of FEMResonancePhysics3D that add a coupled change to a symmetric entry (not in the type's source_slots:
+# only a coupling that computes them knows them)
+SHEAR_SHIFT_SLOTS = {f'{name}_shift': name for name in SHEAR_ARRAYS}
+COUPLED_FACE_LIMIT = 0.01   # |s_ij| / sqrt(eps_ii eps_jj): polarisation mixing left out at a face, amplitude ~ this
 _TENSOR_CONSEQUENCE = ('the diagonal of the permittivity tensor is used there and the off-diagonal terms and the '
                        'gyration are left out')
 
@@ -45,10 +53,12 @@ _TENSOR_CONSEQUENCE = ('the diagonal of the permittivity tensor is used there an
 @dataclass(frozen=True, eq=False)
 class TensorMaterials3D:
     """Off-diagonal relative permittivity of some mesh elements (module header): elements (k,) int64 ascending, shear
-    (k, 3) = (s_xy, s_xz, s_yz) or None, gyration (k, 3) = (g_x, g_y, g_z) or None (both real or complex)."""
+    (k, 3) = (s_xy, s_xz, s_yz) or None, gyration (k, 3) = (g_x, g_y, g_z) or None (both real or complex); coupled:
+    (k, 3) the part of shear a coupling added (None: all of it is the materials' own; module header)."""
     elements: np.ndarray
     shear: object = None
     gyration: object = None
+    coupled: object = None
 
     @property
     def gyrotropic(self) -> bool:
@@ -137,16 +147,41 @@ class TensorMaterials3D:
 
     def set_names(self) -> tuple:
         """TENSOR_ARRAYS names with a non-zero value."""
+        return self._names(self.shear)
+
+    def drawn_names(self) -> tuple:
+        """TENSOR_ARRAYS names with a non-zero value of the materials' own (without the coupled part)."""
+        return self._names(self._drawn_shear())
+
+    def _drawn_shear(self):
+        """(k, 3) shear of the materials alone (coupled float64 as it was added: exact zeros where they have none)."""
+        if self.shear is None or self.coupled is None:
+            return self.shear
+        return np.where(self.shear == self.coupled, 0.0, self.shear - self.coupled)
+
+    def drawn(self, rows) -> np.ndarray:
+        """Bool per row of `rows`: the materials themselves have off-diagonal terms there."""
+        found = np.zeros(len(rows), dtype=bool)
+        for values in (self._drawn_shear(), self.gyration):
+            if values is not None:
+                found |= np.any(values[rows] != 0.0, axis=1)
+        return found
+
+    def _names(self, shear) -> tuple:
         names = []
-        for arrays, values in ((SHEAR_ARRAYS, self.shear), (GYRATION_ARRAYS_3D, self.gyration)):
+        for arrays, values in ((SHEAR_ARRAYS, shear), (GYRATION_ARRAYS_3D, self.gyration)):
             if values is not None:
                 names += [name for column, name in enumerate(arrays) if np.any(values[:, column] != 0.0)]
         return tuple(names)
 
 
-def tensor_materials(shear, gyration, pec):
-    """TensorMaterials3D of per-element values over the whole mesh (shear / gyration (n_elements, 3) or None), None when
-    every value outside the PEC elements (bool (n_elements,)) is 0; ValueError for a non-finite value."""
+def tensor_materials(shear, gyration, pec, coupled=None):
+    """TensorMaterials3D of per-element values over the whole mesh (shear / gyration (n_elements, 3) or None; coupled:
+    (n_elements, 3) added to shear by a coupling), None when every value outside the PEC elements (bool (n_elements,))
+    is 0; ValueError for a non-finite value."""
+    if coupled is not None:
+        coupled = np.asarray(coupled, dtype=np.float64)
+        shear = coupled if shear is None else np.asarray(shear) + coupled
     live = ~np.asarray(pec, dtype=bool)
     used = np.zeros(live.size, dtype=bool)
     parts = []
@@ -165,7 +200,8 @@ def tensor_materials(shear, gyration, pec):
     elements = np.flatnonzero(used)
     if not elements.size:
         return None
-    return TensorMaterials3D(elements, *(None if values is None else values[elements] for values in parts))
+    return TensorMaterials3D(elements, *(None if values is None else values[elements] for values in parts),
+                             coupled=None if coupled is None or parts[0] is None else coupled[elements])
 
 
 def broken_mirrors(names, face_types) -> dict:
@@ -203,20 +239,37 @@ def face_types_of(boundary_config) -> dict:
 
 
 def tensor_face_problem(fem, elements, omega) -> str:
-    """'' when none of `elements` (the live owners of a port or far-field face) has off-diagonal terms at omega, else a
-    text for the refusal of that face (its modes / plane waves know diagonal media only)."""
+    """'' when none of `elements` (the live owners of a port or far-field face) is of a material with off-diagonal terms
+    at omega (a coupled part apart), else a text for the refusal of that face (its modes / plane waves know diagonal
+    media only)."""
     tensors = fem.element_tensors(omega)
     if tensors is None or not len(elements):
         return ''
-    found, _ = tensors.positions(elements)
-    if not found.size:
+    found, rows = tensors.positions(elements)
+    drawn = int(np.count_nonzero(tensors.drawn(rows)))
+    if not drawn:
         return ''
-    return (f'{found.size / len(elements):.0%} of its triangles touch a medium with off-diagonal permittivity or a '
-            f"gyration ({', '.join(tensors.set_names())})")
+    return (f'{drawn / len(elements):.0%} of its triangles touch a medium with off-diagonal permittivity or a '
+            f"gyration ({', '.join(tensors.drawn_names())})")
+
+
+def coupled_shear_ratio(fem, elements, omega) -> float:
+    """Largest |s_ij| / sqrt(|eps_ii eps_jj|) of the coupled off-diagonal changes of `elements` at omega, 0.0 without
+    any."""
+    tensors = fem.element_tensors(omega)
+    if tensors is None or tensors.coupled is None or not len(elements):
+        return 0.0
+    found, rows = tensors.positions(elements)
+    if not found.size:
+        return 0.0
+    eps = np.abs(np.asarray(fem.element_materials(omega)[0])[np.asarray(elements, dtype=np.int64)[found]])
+    scale = np.stack([np.sqrt(np.maximum(eps[:, i] * eps[:, j], 1e-30)) for i, j in _SHEAR_PAIRS], axis=1)
+    return float((np.abs(tensors.coupled[rows]) / scale).max())
 
 
 def refuse_tensor_face(check, fem, elements, omega, what, key) -> None:
-    """model_check refusal of a face (what: its text) on a medium with off-diagonal terms (tensor_face_problem)."""
+    """model_check refusal of a face (what: its text) on a medium with off-diagonal terms (tensor_face_problem) or
+    large coupled ones; small coupled ones are a warning (module header)."""
     problem = tensor_face_problem(fem, elements, omega)
     if problem:
         check.refuse(f'{what}: {problem}; end that material at least one element before the face (a layer of the same '
@@ -224,3 +277,14 @@ def refuse_tensor_face(check, fem, elements, omega, what, key) -> None:
                      'face', f'{_TENSOR_CONSEQUENCE}, so the waves there are not the medium\'s own: part of every '
                              'wave is reflected and converted at the face, and amplitudes are off by about that share',
                      key=key)
+    ratio = coupled_shear_ratio(fem, elements, omega)
+    if ratio <= 0.0:
+        return
+    message = (f'{what}: a coupled strain gives its medium off-diagonal permittivity changes up to {ratio:.2g} of the '
+               'diagonal')
+    consequence = ('the waves of the face are those of the diagonal permittivity, so about that share of an amplitude '
+                   'is reflected or converted there')
+    if ratio > COUPLED_FACE_LIMIT:
+        check.refuse(f'{message}; move the face away from the stressed region', consequence, key=(key, 'coupled'))
+    else:
+        check.warn(message, consequence, key=(key, 'coupled'))

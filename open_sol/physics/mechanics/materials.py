@@ -125,7 +125,8 @@ OPTIONAL_PRESTRESS_SCHEMA_3D = {name: (0.0, (name,)) for name in PRESTRESS_ARRAY
 PRESTRESS_NAMES = frozenset(PRESTRESS_ARRAYS_3D)
 # Density (shared with heat / elastic_waves): only the eigenfrequency solves (2D and 3D) read it (consistent mass).
 DENSITY_SCHEMA = {'rho': 0.0}
-# Shear photoelastic coefficient: only the optomechanical g0 overlap reads it; NaN = unset = (p11 - p12) / 2. 2D: always
+# Shear photoelastic coefficient: read by the optomechanical g0 overlap and solid_em_strain_optic_3d; NaN = unset =
+# (p11 - p12) / 2. 2D: always
 # allocated; 3D: optional (allocated when a material sets it; absent = isotropic everywhere).
 SHEAR_PHOTOELASTIC_SCHEMA = {'photoelastic_p44': float('nan')}
 OPTIONAL_SHEAR_PHOTOELASTIC_SCHEMA = {'photoelastic_p44': (float('nan'), ('photoelastic_p44',))}

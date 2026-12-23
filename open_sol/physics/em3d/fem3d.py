@@ -477,7 +477,7 @@ class FEMPhysics3D:
         eps, inverse_mu, pec = self.element_materials(omega)
         tensors = self.element_tensors(omega)   # None: diagonal materials only
         if tensors is not None:
-            refusal = mirror_refusal(tensors.set_names(), face_types_of(self.boundary_config))
+            refusal = mirror_refusal(tensors.drawn_names(), face_types_of(self.boundary_config))
             if refusal is not None:
                 model_check_of(self).refuse(*refusal, key='tensor permittivity mirror')
         in_pml = ~mesh.window_elements() if self.pml.active else np.zeros(mesh.n_elements, dtype=bool)

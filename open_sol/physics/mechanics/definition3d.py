@@ -2577,7 +2577,9 @@ SOLID_MECHANICS_3D = PhysicsType(
                 'setting formulation); optomechanics: '
                 'em_fdfd_bor optics, optomechanical_coupling samples the modes on rings about the BOR axis (whole '
                 'body), or em_fdfd_3d optics on any mesh, sampled at its 3D interfaces and volume points (symmetry '
-                'faces allowed where the optics mirror them; piezoelectric and periodic axes off). The strain-optic and optical-force couplings are 2D only.',
+                'faces allowed where the optics mirror them; piezoelectric and periodic axes off). '
+                'solid_em_strain_optic_3d: the stress-induced index change of the 3D optical types; the optical force '
+                'on the solid is 2D only.',
     settings=(DISCRETIZATION_PARAM, FORMULATION_PARAM, _TARGET_FREQUENCY_PARAM, STRESS_STIFFENING_PARAM,
               *GEOMETRIC_NONLINEARITY_PARAMS, _PIEZOELECTRIC_PARAM, _ELECTRODE_EDGE_SIZE_PARAM, *_periodic_params(),
               *_pml_params(), *DYNAMICS_PARAMS),

@@ -448,8 +448,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - pcg preconditioner 'multigrid' (opt-in): design and known weakness in the `multigrid3d.py` header, the fallback guard
   in `_guarded_solve`. Self-tests `solid_3d_multigrid` and `solid_3d_multigrid_void` fail on a fallback, so the guard
   cannot hide a weak cycle.
-- No strain-optic / optical-force coupling in 3D: em_fdtd_3d's uint16 material index cannot hold three continuous
-  permittivity components.
+- No optical-force coupling into the 3D solid. Strain-optic in 3D: `strain_optic3d.py` (law, strain definition, cell
+  map; its header) behind solid_em_strain_optic_3d. The strain it uses is elastic_strain_* + `initial_elastic_strain()`
+  (C^-1 sigma0, tetrahedra): the elastic_strain_* outputs alone leave out the strain that holds an initial stress. The
+  2D solid_em_strain_optic reads the outputs, so it does not see the initial stress itself, only its relaxation.
 
 ## Triangle meshes (`solver_fem.py`, `system_fem.py`, fem/elasticity.py)
 - solid_mechanics dispatches on the mesh kind (`_create_solid` -> SolidMechanicsFEMPhysics); shared with tetrahedra:
@@ -939,8 +941,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   is rebuilt per value. A follower's changed held value wins over a later overlapping hold of another feature.
 
 ## Couplings and optics hooks
-- heat_solid_thermal_strain, solid_em_strain_optic and em_solid_optical_force: formulas, writers and limits in their
-  CouplingType descriptions (definition.py, coupling/definitions_mechanics.py).
+- heat_solid_thermal_strain, solid_em_strain_optic(_3d) and em_solid_optical_force: formulas, writers and limits in
+  their CouplingType descriptions (definition.py, coupling/definitions_mechanics.py, definitions_strain_optic3d.py).
+- `crystal_photoelastic_tensor` gives p in the axes of the entry's plane, as the stiffness ('full' in 3D models:
+  FULL_AXES); a new reader of p never picks the axes itself.
 - `material_params.py`: Params used verbatim by elastic_waves (edit the help there). `strain_optic_index_shift` is
   public (acousto-optic reuses it); `photoelastic_tensor_index_shift` / `photoelastic_shear_permittivity_shift` and
   their rows serve only acoustics: the solid coupling stays isotropic and writes no eps_xy.

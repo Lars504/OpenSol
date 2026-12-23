@@ -161,19 +161,20 @@ _DESCRIPTION = (
 
 
 def crystal_photoelastic_tensor(material):
-    """(6, 6) Voigt p in model axes of a spec material's crystal entry (materials.crystal_tensors); None without an
-    entry or photoelastic data, or when the material sets a photoelastic_* property itself (user values win:
-    isotropic). ValueError for a malformed entry."""
+    """(6, 6) Voigt p in model axes of a spec material's crystal entry (materials.crystal_tensors; the axes of its
+    plane, as its stiffness: 'full' in 3D models); None without an entry or photoelastic data, or when the material sets
+    a photoelastic_* property itself (user values win: isotropic). ValueError for a malformed entry."""
     from ...materials import crystal_entry
-    from ...materials.crystal_tensors import entry_settings, model_optical_tensors
+    from ...materials.crystal_tensors import (FULL_AXES, FULL_PLANE, SAGITTAL_AXES, entry_settings,
+                                              model_optical_tensors)
     properties = material.properties if isinstance(material.properties, dict) else {}
     if any(name.startswith('photoelastic_') and value is not None for name, value in properties.items()):
         return None
     entry = crystal_entry(material.dispersion)
     if entry is None:
         return None
-    crystal, euler_deg, _ = entry_settings(entry)
-    return model_optical_tensors(crystal, euler_deg)[0]
+    crystal, euler_deg, plane = entry_settings(entry)
+    return model_optical_tensors(crystal, euler_deg, FULL_AXES if plane == FULL_PLANE else SAGITTAL_AXES)[0]
 
 
 def _crystal_regions(ctx):

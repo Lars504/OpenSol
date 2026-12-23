@@ -117,15 +117,17 @@ DENSITY_PARAM = _material_property(
               'Typical: silica 2200, silicon 2329, gold 19300.',
     tip='Mass density. Solid mechanics uses it only in eigenfrequency, optomechanics and frequency response '
         'studies.\n\nTypical: silica 2200, silicon 2329, gold 19300.')
-# solid_mechanics and solid_mechanics_3d (optional array there): read by the optomechanical_coupling overlap alone
-# (the strain-optic couplings are diagonal).
+# solid_mechanics and solid_mechanics_3d (optional array there): read by the optomechanical_coupling overlap and
+# solid_em_strain_optic_3d (the 2D strain-optic coupling is diagonal).
 PHOTOELASTIC_P44_PARAM = _material_property(
     'photoelastic_p44', 'Photoelastic coefficient p44', '1',
     help_text='Shear strain-optic coefficient: Delta(1/n^2)_xy = p44 x 2 strain_xy (Voigt; cubic axes along x, y, '
-              'z). Read only by optomechanical_coupling (the strain-optic couplings have no shear term). Unset = the '
-              'isotropic (p11 - p12) / 2 per cell. Typical: silicon -0.051, silica -0.075.',
-    tip='How strongly shearing the material changes its refractive index; only the optomechanical coupling uses '
-        'it.\n\nEmpty takes the isotropic value from the other two coefficients. Typical: silicon -0.051.')
+              'z). Read only by optomechanical_coupling and solid_em_strain_optic_3d (whose crystal angles need it; '
+              'the 2D solid_em_strain_optic has no shear term). Unset = the isotropic (p11 - p12) / 2 per cell. '
+              'Typical: silicon -0.051, silica -0.075.',
+    tip='How strongly shearing the material changes its refractive index; only the optomechanical coupling '
+        'and the 3D strain-optic coupling use it.\n\nEmpty takes the isotropic value from the other two coefficients. '
+        'Typical: silicon -0.051.')
 # 2D solid_mechanics with piezoelectric on (kind, unit, bounds and flags as elastic_waves' piezo_e* and electrostatics'
 # eps_dc*: the registry rule; the arrays are shared).
 _VOIGT_PAIRS = {'1': 'xx', '2': 'yy', '3': 'zz', '4': 'yz', '5': 'xz', '6': 'xy'}

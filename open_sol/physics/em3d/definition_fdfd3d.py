@@ -241,7 +241,9 @@ _SHEAR_HELP = (
     'n_o^2) c_i c_j. A "crystal" dispersion entry with plane "full" and refractive_index sets all six entries from the '
     'Euler angles. em_fdfd_3d on a tetrahedra mesh only (tensor mesh and em_fdtd_3d: refused): full 3 x 3 tensor per '
     'element in the mass matrix and, stretched, in the PML shell; the matrix stays complex symmetric (S = S^T). No '
-    'dispersion; heat_em_thermo_optic and electrostatics_em_pockels change the diagonal only. Refused where a feature '
+    'dispersion; heat_em_thermo_optic and electrostatics_em_pockels change the diagonal only, solid_em_strain_optic_3d '
+    'also adds the shear changes of a strained solid to these entries (kept apart: no material has to set them, mirror '
+    'faces stay allowed, port and far_field faces in a strained medium warn). Refused where a feature '
     'knows diagonal media only: wave_port, periodic_port and far_field faces lying in the material, design_region '
     'objects made of it, symmetric / antisymmetric faces normal to {first} or {second}, optomechanical_coupling. '
     'Allocated only when a material sets it.')
@@ -275,6 +277,7 @@ _FEM_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES + tuple(
     for name in GYRATION_ARRAYS_3D)
 _FEM_OPTIONAL_MATERIAL_SCHEMA = {**_OPTIONAL_MATERIAL_SCHEMA, **{name: (0.0, (name,)) for name in TENSOR_ARRAYS}}
 _TENSOR_FACE_FEATURES = {WAVE_PORT: 'wave port', PERIODIC_PORT: 'periodic port', FAR_FIELD: 'far field'}
+_STRAIN_OPTIC_3D_COUPLING = 'solid_em_strain_optic_3d'   # = coupling.definitions_strain_optic3d (not imported)
 TENSOR_ASSEMBLY_SHARE = 0.5   # off-diagonal terms: share of the assembly time added (uncalibrated)
 
 
@@ -355,10 +358,18 @@ def _gyrotropic(context) -> bool:
 
 def _tensor_host_items(context, n_elements) -> tuple:
     """Host values of the off-diagonal terms (fem_tensor3d.TensorMaterials3D: up to six float64 and an index per
-    element, an upper figure: every element), () without any."""
-    if not any(context.material_sets(name) for name in TENSOR_ARRAYS):
+    element, an upper figure: every element) and of the coupled shear changes (solid_em_strain_optic_3d: three float32
+    kept, three more float64 per element while assembling), () without any."""
+    name = context.physics_spec.name
+    coupled = any(coupling.enabled and coupling.type == _STRAIN_OPTIC_3D_COUPLING and coupling.target == name
+                  for coupling in context.spec.couplings)
+    if not coupled and not any(context.material_sets(name) for name in TENSOR_ARRAYS):
         return ()
-    return (('off-diagonal permittivity and gyration per element (upper figure)', n_elements * 7 * FLOAT64_BYTES),)
+    items = (('off-diagonal permittivity and gyration per element (upper figure)', n_elements * 7 * FLOAT64_BYTES),)
+    if coupled:
+        items += (('coupled off-diagonal permittivity changes per element',
+                   n_elements * 3 * (FLOAT32_BYTES + FLOAT64_BYTES)),)
+    return items
 
 
 # ---- features ----
@@ -1547,7 +1558,8 @@ _DESCRIPTION = (
     'the 3D factor grows ~ n^(4/3), n = E unknowns (~3 per cell; a solver size rule warns above 1e6 and refuses 4e6); '
     'the device holds the eigen solve only: the 48 B per cell of resonance fields and (GPU, uncoupled, constant '
     'materials) the material arrays stay on the host. heat_em_thermo_optic writes eps_r (+ eps_xx / eps_yy), '
-    'electrostatics_em_pockels all three, '
+    'electrostatics_em_pockels all three, solid_em_strain_optic_3d all three and, on tetrahedra, the off-diagonal '
+    'changes too, '
     "as a background coupling. 'tetrahedra' mesh (finite elements): Nedelec edge elements (discretization), one "
     'material value per element, cpml faces as a PML shell of pml_cells x the maximum element size meshed with the '
     'window (complex stretch tensor), the same eigen solve (sparse mass), outputs sampled at points (cut planes on a '

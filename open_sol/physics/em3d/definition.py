@@ -223,7 +223,8 @@ _INDEX_TEXT = ('em_fdtd_3d stores materials as a uint16 index of distinct (eps_x
                'every material change.')
 _COMPONENT_TEXT = ('Setting any of eps_xx, eps_yy, eps_zz (or dndT_xx / _yy / _zz) on any material allocates the '
                    'eps_xx and eps_yy arrays (8 B per cell; else E_x, E_y read eps_r) and makes heat_em_thermo_optic '
-                   'write all three; an electrostatics_em_pockels coupling into the physics always does.')
+                   'write all three; an electrostatics_em_pockels or solid_em_strain_optic_3d coupling into '
+                   'the physics always does.')
 _MATERIAL_HELPS = {   # shared by em_fdfd_3d (definition_fdfd3d imports _MATERIAL_PROPERTIES)
     'eps_r': ('n^2 of a lossless dielectric, seen by every E component unless eps_xx / eps_yy / eps_zz override it '
               '(stored in the eps_r array, which holds eps_zz). Each E face takes the width-weighted mean of its two '
@@ -890,8 +891,8 @@ EM_FDTD_3D = PhysicsType(
                  'stored as a uint16 material index (see eps_r). Periodic faces take an optional Bloch k (a second, '
                  'imaginary field set). Outputs the raw components, e_abs, e_intensity, h_abs (cell centres), eps_r '
                  '(the eps_zz array) and absorbed_power, shown as z cut planes. Couplings: heat_em_thermo_optic (index '
-                 'slots of the allocated permittivity arrays), electrostatics_em_pockels (all three), em_heat_joule '
-                 'into 3D heat. Memory ~26 B per cell plus '
+                 'slots of the allocated permittivity arrays), electrostatics_em_pockels and '
+                 'solid_em_strain_optic_3d (all three), em_heat_joule into 3D heat. Memory ~26 B per cell plus '
                  '12 B of material arrays (+8 B with eps_xx / eps_yy, +4 B with sigma_m; in host memory after the '
                  'index build on a gpu model run whose em materials are constants or x / y / z expressions and that '
                  "no coupling writes), +4 B per cell of the lossy cells' bounding box tracking absorption (+4 B "
