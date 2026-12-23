@@ -1,0 +1,82 @@
+{
+  "title": "Thermometer: temperature noise, detection limit and Allan deviation (thermal_noise study, analytic)",
+  "description": "How small a temperature change can a sensor see? The heat physics computes the temperature fluctuations of a small slab, two sensor features combine them with the responsivity and the noise of an amplifier.\n\n### Model\n- Slab of thickness `L_x` between two faces held at `T_ref`; `noise` gives the one-sided power spectral density of its mean temperature S_T(f) [K^2/Hz] (as in `thermal_noise_slab.json`).\n- The sensor reads the mean temperature with `R_T` volts per kelvin. The derived curve `slab_noise` turns S_T into volts: R_T^2 S_T [V^2/Hz].\n- Amplifier noise (illustrative numbers): white amplitude `e_n`, 1/f level `h_flicker`, random walk level `h_drift`.\n- `sensor` (Noise-equivalent input): the noise-equivalent temperature versus frequency [K/sqrt(Hz)] and the detection limit at 3 standard deviations in the band `f_1` .. `f_2`.\n- `allan` (Allan deviation): scatter of readings averaged over a time tau.\n\n### Analytic\n- S_T(f) = 4 k_B T0^2 (sinh(b L) - sin(b L)) / (L^2 Ly Lz 2 pi f C b (cosh(b L) + cos(b L))), b = sqrt(pi f C / k); plateau S_0 = k_B T0^2 L / (3 k Ly Lz)\n- Band (far below the first relaxation rate, 13 kHz): variance (S_0 + e_n^2 / R_T^2)(f_2 - f_1) + (h_flicker ln(f_2 / f_1) + h_drift (1 / f_1 - 1 / f_2)) / R_T^2\n- Allan variance: the temperature is a sum of relaxation processes, so for tau above their longest time tau_1 = L^2 / (pi^2 D) it is S_0 / (2 tau) - 3 var(T) tau_1^2 pi^4 / (120 tau^2), plus e_n^2 / (2 tau) + 2 ln2 h_flicker + (2 pi^2 / 3) h_drift tau over R_T^2\n- Best averaging time sqrt(3 (S_0 R_T^2 + e_n^2) / (4 pi^2 h_drift)): longer averaging makes the reading worse, the drift wins.\n\n### Expected agreement\n`nei_1e3`, `detection_limit`, `allan_curve`, `allan_best`: < 1e-5 (cell size, interpolation between the 20 frequencies per decade); `best_time`: < 1e-3 (the minimum is flat).",
+  "version": 2,
+  "parameters": [
+    {"name": "T_ref", "expression": 300.0, "description": "uniform temperature T0 [K]"},
+    {"name": "k_th", "expression": 1.38, "description": "thermal conductivity [W/(m K)]"},
+    {"name": "C_vol", "expression": "2200*746", "description": "volumetric heat capacity rho cp [J/(m^3 K)]"},
+    {"name": "L_x", "expression": "10*um", "description": "slab thickness between the held faces [m]"},
+    {"name": "dx_mesh", "expression": "50*nm", "description": "cell size [m]; 200 cells"},
+    {"name": "L_y", "expression": "2*dx_mesh", "description": "slab height [m]; 2 cells, insulated"},
+    {"name": "L_z", "expression": "100*um", "description": "slab length out of the plane [m]"},
+    {"name": "R_T", "expression": 1e-3, "description": "responsivity of the thermometer [V/K] (illustrative)"},
+    {"name": "e_n", "expression": 1e-9, "description": "white noise amplitude of the amplifier [V/sqrt(Hz)] (illustrative)"},
+    {"name": "h_flicker", "expression": 1e-17, "description": "1/f noise level: density at 1 Hz [V^2/Hz] (illustrative)"},
+    {"name": "h_drift", "expression": 1e-18, "description": "random walk level: density at 1 Hz [V^2/Hz] (illustrative)"},
+    {"name": "f_1", "expression": 10.0, "description": "lowest frequency of the detection band [Hz]"},
+    {"name": "f_2", "expression": 100.0, "description": "highest frequency of the detection band [Hz]"},
+    {"name": "S_0", "expression": "kB_const*T_ref**2*L_x/(3*k_th*L_y*L_z)", "description": "low-frequency plateau of S_T [K^2/Hz]"},
+    {"name": "var_T", "expression": "kB_const*T_ref**2/(C_vol*L_x*L_y*L_z)", "description": "variance of the mean temperature [K^2]"},
+    {"name": "tau_1", "expression": "L_x**2*C_vol/(pi**2*k_th)", "description": "longest relaxation time [s]"},
+    {"name": "S_white", "expression": "S_0 + (e_n/R_T)**2", "description": "white noise at the input [K^2/Hz]"},
+    {"name": "tau_best", "expression": "sqrt(3*S_white*R_T**2/(4*pi**2*h_drift))", "description": "averaging time of the smallest Allan deviation [s]"},
+    {"name": "b_1e3", "expression": "sqrt(pi*1e3*C_vol/k_th)", "description": "b of S_T at 1 kHz [1/m]"},
+    {"name": "S_1e3", "expression": "4*kB_const*T_ref**2/(L_x**2*L_y*L_z)*(sinh(b_1e3*L_x) - sin(b_1e3*L_x))/(2*pi*1e3*C_vol*b_1e3*(cosh(b_1e3*L_x) + cos(b_1e3*L_x)))", "description": "S_T at 1 kHz [K^2/Hz]"}
+  ],
+  "domain": {"size_x": "L_x", "size_y": "L_y"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "silica_like", "library": null, "properties": {"k": "k_th", "rho": "C_vol/746", "cp": 746.0},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"T0": "T_ref"},
+      "features": [
+        {"name": "held_faces", "type": "temperature", "selection": ["x_lo", "x_hi"],
+         "params": {"temperature": "T_ref"}, "enabled": true},
+        {"name": "noise", "type": "thermorefractive_noise", "selection": ["all"],
+         "params": {"weighting": "expression", "weight": "1/(L_x*L_y*L_z)", "axial_wavenumber": 0.0,
+                    "axial_profile": "uniform", "interaction_length": "L_z"}, "enabled": true},
+        {"name": "sensor", "type": "noise_equivalent_input", "selection": [],
+         "params": {"responsivity": "R_T", "input_unit": "K", "output_unit": "V", "noise_curves": ["slab_noise"],
+                    "white_amplitude": "e_n", "flicker_level": "h_flicker", "random_walk_level": "h_drift",
+                    "measurement": "bandwidth", "band_min": "f_1", "band_max": "f_2", "sigma_multiple": 3.0},
+         "enabled": true},
+        {"name": "allan", "type": "allan_deviation", "selection": [],
+         "params": {"sensor": "heat.sensor", "time_min": 1e-3, "time_max": 3.0, "points": 71}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_mesh"},
+  "study": {"type": "thermal_noise",
+            "settings": {"frequency_start": 0.01, "frequency_stop": 1e7, "n_frequencies": 181, "log_spacing": true},
+            "stored_fields": [], "sweep": null},
+  "solver_defaults": {"backend": "cpu"},
+  "derived_values": [
+    {"name": "nei_1e3", "expression": "noise_equivalent_input", "operation": "at", "at": 1e3, "source": "heat.sensor",
+     "reference": "sqrt(S_1e3 + (e_n**2 + h_flicker/1e3 + h_drift/1e6)/R_T**2)", "tolerance": 1e-4},
+    {"name": "detection_limit", "expression": "detection_limit", "operation": "last", "source": "heat.sensor",
+     "reference": "3*sqrt(S_white*(f_2 - f_1) + (h_flicker*log(f_2/f_1) + h_drift*(1/f_1 - 1/f_2))/R_T**2)",
+     "tolerance": 1e-4},
+    {"name": "allan_best", "expression": "minimum_deviation", "operation": "last", "source": "heat.allan",
+     "reference": "sqrt(S_white/tau_best + 2*log(2)*h_flicker/R_T**2)", "tolerance": 1e-4},
+    {"name": "best_time", "expression": "minimum_time", "operation": "last", "source": "heat.allan",
+     "reference": "tau_best", "tolerance": 1e-2}
+  ],
+  "analytic_curves": [
+    {"name": "allan_curve", "target": "heat.allan", "series": "allan_deviation",
+     "expression": "sqrt(S_white/(2*x) - 3*var_T*tau_1**2*pi**4/(120*x**2) + (2*log(2)*h_flicker + 2*pi**2/3*h_drift*x)/R_T**2)",
+     "tolerance": 1e-4}
+  ],
+  "derived_curves": [
+    {"name": "slab_noise", "inputs": {"S": "heat.noise:psd"}, "expression": "S*R_T**2", "label": "slab noise",
+     "unit": "V^2/Hz", "log_x": true, "log_y": true}
+  ]
+}

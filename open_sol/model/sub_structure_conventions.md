@@ -66,6 +66,18 @@ templates, describe. Current state, no changelog.
   every consumer (summaries, sweeps, series, references, parity-sector recomputes) takes it unchanged. Figures of merit
   (stored energy, Purcell, n_eff, perturbative shift) are recipes over the operations (describe
   DerivedValueSpec.expression), no own code.
+- Shared features (`Registry.register_shared_feature`): a FeatureType every physics type has, for a result computed only
+  from other results of the run; no apply, no selection, every mesh kind. `describe` lists them once ('Features of every
+  physics type', topic = the feature name), not under each type. The model holds them on one physics by convention only.
+- Sensor figures (`definition_sensor.py`, numerics and conventions `core/sensor_noise.py`): `noise_equivalent_input` and
+  `allan_deviation` read spectra only as derived curves over 'Hz' and numbers as derived values, evaluated on the
+  session's own spec (`_SensorReads`), so a result of another physics needs no code here: give it x_unit 'Hz' and true
+  `series_units`. What they read must not read a sensor feature again (refused in validate and at the read).
+  `app_state.document.results_inputs` keeps those curves and values among the inputs of a run (an edit outdates the
+  results): a new Param of such a feature that names a post-processing item joins it. Terms known at every frequency use
+  closed forms, a table its power-law continuation, whose share of the variance is limited, never ignored.
+- Typed references: `schema.reference_names(spec, ref_kind)` is the one list of names a 'ref' / 'names' Param may hold
+  (validate, both GUIs); a new REF_KINDS entry also needs its `_map_refs` call in the matching rename of `spec.py`.
 - Interface selections (`interface_sampling.py`; SelectionSpec kind 'interface' + side, 2D only): a derived value whose
   selection is exactly one interface selection reduces one-sided outline samples (INTERFACE_VARIABLES shadow
   parameters; mirror images reflect normal_* / tangent_* too). Line curves with `AnalyticCurveSpec.interface` sample host FieldData through

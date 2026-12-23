@@ -46,7 +46,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DER
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
                      effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
                      fill_defaults, get_registry, memory_check_level, output_field_names, param_visible,
-                     physics_scalar_outputs, refusal_issue, restricted_feature_precisions, short_repr,
+                     physics_scalar_outputs, reference_names, refusal_issue, restricted_feature_precisions, short_repr,
                      soft_range_problem, solver_backend, solver_grid, solver_misfit, state_field_names,
                      subpixel_smoothing_physics, valid_every)
 from .spec import OUTER_FACES, OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
@@ -2986,15 +2986,13 @@ class _Validator:
         return f"depends on parameter '{min(failed)}', which has an error" if failed else None
 
     def _reference_problem(self, param, raw):
-        """Message when a 'ref' / 'names' value names a material, geometry, physics or parameter that does not exist."""
+        """Message when a 'ref' / 'names' value names an item of its ref_kind that does not exist."""
         if not param.ref_kind or param.kind not in ('ref', 'names') or raw is None or raw == '':
             return None
-        known = {'material': self.spec.materials, 'geometry': self.spec.geometry, 'physics': self.spec.physics,
-                 'parameter': self.spec.parameters}[param.ref_kind]
-        known_names = [item.name for item in known]
+        known_names = reference_names(self.spec, param.ref_kind)
         missing = [name for name in ([raw] if param.kind == 'ref' else raw) if name not in known_names]
         if missing:
-            return (f"unknown {param.ref_kind} {', '.join(repr(name) for name in missing)}; "
+            return (f"unknown {param.ref_kind.replace('_', ' ')} {', '.join(repr(name) for name in missing)}; "
                     f"valid: {_name_list(known_names)}")
         return None
 

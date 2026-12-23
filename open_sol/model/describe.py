@@ -44,7 +44,8 @@ _PARAM_LEGEND = (   # spec notes 'Param lines'; also atop every topic view that 
     'checked only then; writes = the material arrays set. Material properties may use x, y and physics fields and '
     'write the array of their own name unless marked "no x, y", "no fields" or "writes ...". Consecutive params '
     'differing only in name and label share one line.')
-_PARAM_SECTIONS = ('geometry', 'materials', 'mesh', 'solvers', 'physics_types', 'coupling_types', 'study_types')
+_PARAM_SECTIONS = ('geometry', 'materials', 'mesh', 'solvers', 'shared_features', 'physics_types', 'coupling_types',
+                   'study_types')
 _SPEC_CLASS_PLACES = {'list': 'items of {owner}.{field}', 'one': '{owner}.{field}',
                       'optional': '{owner}.{field} (or null)'}   # _NESTED_FIELDS arity -> where the class sits
 
@@ -2022,11 +2023,13 @@ def _topic_groups(registry):
     """[(header rule text, topic names)] in reference order: a fixed topic names itself, a registry group gets a
     rule (the header prints the rules, so a new group appears there without an edit)."""
     physics_types = _sorted_by_name(registry.physics_types())
+    shared_names = [feature.name for feature in registry.shared_features()]
     return [
         *[(topic, [topic]) for topic in _LEADING_TOPICS],
+        *[(name, [name]) for name in shared_names],
         ('each physics type name', [physics_type.name for physics_type in physics_types]),
         ('`<physics>.<feature>`', [f'{physics_type.name}.{feature.name}' for physics_type in physics_types
-                                   for feature in physics_type.features]),
+                                   for feature in physics_type.features if feature.name not in shared_names]),
         ('each coupling type name', [coupling_type.name
                                      for coupling_type in _sorted_by_name(registry.coupling_types())]),
         ('each study type name', [study_type.name for study_type in _sorted_by_name(registry.study_types())]),
@@ -2100,6 +2103,7 @@ def _reference(registry, sections=None):
     else the set of top-level keys to build ('results' without its selftests list unless 'selftests' is in it: that
     list imports every selftests module)."""
     physics_types = _sorted_by_name(registry.physics_types())
+    shared_features = registry.shared_features()   # those of every physics type: documented once
     builders = {
         'spec': _spec_section,
         'expressions': lambda: _expressions_section(physics_types),
@@ -2107,13 +2111,15 @@ def _reference(registry, sections=None):
         'materials': lambda: _materials_section(registry),
         'mesh': lambda: _mesh_section(physics_types),
         'solvers': lambda: _solvers_section(registry, physics_types),
-        'physics_types': lambda: {physics_type.name: _physics_entry(physics_type) for physics_type in physics_types},
+        'shared_features': lambda: {feature.name: _feature_entry(feature) for feature in shared_features},
+        'physics_types': lambda: {physics_type.name: _physics_entry(physics_type, shared_features)
+                                  for physics_type in physics_types},
         'coupling_types': lambda: {coupling_type.name: _coupling_entry(coupling_type)
                                    for coupling_type in _sorted_by_name(registry.coupling_types())},
         'study_types': lambda: {study_type.name: _study_entry(study_type)
                                 for study_type in _sorted_by_name(registry.study_types())},
         'templates': lambda: _templates_section(registry),
-        'results': lambda: _results_section(registry, physics_types,
+        'results': lambda: _results_section(registry, physics_types, shared_features,
                                             with_selftests=sections is None or _SELFTESTS_TOPIC in sections),
     }
     return {key: build() for key, build in builders.items() if sections is None or key in sections}
@@ -2125,6 +2131,8 @@ def _topic_sections(registry, topic) -> set:
         return {topic}
     if topic in ('results', _SELFTESTS_TOPIC):
         return {'results', _SELFTESTS_TOPIC}
+    if any(feature.name == topic for feature in registry.shared_features()):
+        return {'shared_features', 'results'}
     if any(physics_type.name == topic for physics_type in registry.physics_types()):
         return {'physics_types'}
     if '.' in topic:   # '<physics>.<feature>': the feature entry and its result kind's keys
@@ -2140,21 +2148,28 @@ def _topic_view(reference, topic):
         return {topic: reference[topic]}
     if topic == _SELFTESTS_TOPIC:
         return {_SELFTESTS_TOPIC: reference['results']['selftests']}
-    physics_types = reference['physics_types']
+    if topic in reference.get('shared_features', {}):
+        return {'shared_features': {topic: _with_result_keys(reference['shared_features'][topic], reference)}}
+    physics_types = reference.get('physics_types', {})   # absent for a coupling / study topic (_topic_sections)
     if topic in physics_types:
         return {'physics_types': {topic: physics_types[topic]}}
     physics_name, _, feature_name = topic.partition('.')
     features = physics_types[physics_name]['features'] if physics_name in physics_types else {}
     if feature_name in features:
-        feature_entry = dict(features[feature_name])
-        result_kind = feature_entry['result_kind']
-        if result_kind is not None:
-            feature_entry['result_keys'] = reference['results']['result_kinds'][result_kind]['keys']
+        feature_entry = _with_result_keys(features[feature_name], reference)
         return {'physics_types': {physics_name: {'features': {feature_name: feature_entry}}}}
     for key in ('coupling_types', 'study_types'):
         if topic in reference[key]:
             return {key: {topic: reference[key][topic]}}
     return None
+
+
+def _with_result_keys(feature_entry, reference):
+    """Copy of a feature entry with its result kind's keys inlined as 'result_keys' (a feature topic)."""
+    result_kind = feature_entry['result_kind']
+    if result_kind is None:
+        return dict(feature_entry)
+    return {**feature_entry, 'result_keys': reference['results']['result_kinds'][result_kind]['keys']}
 
 
 def _spec_classes():
@@ -2607,8 +2622,9 @@ def _solvers_section(registry, physics_types):
     }
 
 
-def _physics_entry(physics_type):
+def _physics_entry(physics_type, shared_features):
     primary = primary_field_info(physics_type.output_fields)
+    shared_names = [feature.name for feature in shared_features]
     return {
         'name': physics_type.name, 'label': physics_type.label, 'description': physics_type.description,
         'default_instance_name': physics_type.default_instance_name,
@@ -2626,7 +2642,8 @@ def _physics_entry(physics_type):
         'scalar_outputs': physics_type.scalar_outputs_help or None,
         'source_slots': [{'name': slot, 'unit': unit, 'meaning': meaning}
                          for slot, (unit, meaning) in physics_type.source_slots.items()],
-        'features': {feature.name: _feature_entry(feature) for feature in physics_type.features},
+        'features': {feature.name: _feature_entry(feature) for feature in physics_type.features
+                     if feature.name not in shared_names},
     }
 
 
@@ -2677,11 +2694,13 @@ def _templates_section(registry):
     }
 
 
-def _results_section(registry, physics_types, with_selftests=True):
-    producers = {kind: [] for kind in RESULT_KINDS}
+def _results_section(registry, physics_types, shared_features, with_selftests=True):
+    producers = {kind: [f'<any physics>.{feature.name}' for feature in shared_features if feature.result_kind == kind]
+                 for kind in RESULT_KINDS}
+    shared_names = [feature.name for feature in shared_features]
     for physics_type in physics_types:
         for feature in physics_type.features:
-            if feature.result_kind in producers:
+            if feature.result_kind in producers and feature.name not in shared_names:
                 producers[feature.result_kind].append(f'{physics_type.name}.{feature.name}')
     return {
         'about': 'The user runs the commands; every command writes report files, which agents read instead of '
@@ -2882,6 +2901,12 @@ def _view_blocks(view, shared=None, template_index=False, legend=False):
                     'name.']]
         for text, key in shared.items():
             blocks += [[f'#### `{key}`'], [text]]
+    if 'shared_features' in view:
+        blocks += [['## Features of every physics type'],
+                   ['They read results of the run and nothing of the physics that holds them: add them to any one '
+                    'physics of the model (FeatureSpec without a selection).']]
+        for feature in view['shared_features'].values():
+            blocks += _feature_blocks('<any physics>', feature, shared)
     for physics_name, entry in view.get('physics_types', {}).items():
         if 'name' in entry:
             blocks += _physics_blocks(entry, shared)
@@ -3015,7 +3040,7 @@ def _physics_blocks(entry, shared):
                f"- Backends {_names_text(entry['backends'])}; mesh kinds {_names_text(entry['grids'])}; refinement "
                f"indicator fields {_names_text(entry['indicator_fields'])}; dispersion poles "
                f"{'used' if entry['uses_dispersion'] else 'not used'}",
-               f"- Features: {_names_text(entry['features'])}"],
+               f"- Features: {_names_text(entry['features'])}, and the features of every physics type"],
               ['### Settings (PhysicsSpec.settings)'], _params_lines(entry['settings'], shared),
               ['### Material properties (MaterialSpec.properties)'],
               _params_lines(entry['material_properties'], shared, material=True),

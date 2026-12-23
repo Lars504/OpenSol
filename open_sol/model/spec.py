@@ -8,8 +8,8 @@ from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from ..core.constants import FACES, FACES_3D
 from .expressions import (ExpressionError, compile_expression, is_identifier, is_reserved_name,
                           rename_in_expression, reserved_name_message)
-from .schema import (INTERFACE_VARIABLES, MESH_PARAMS, TIME_DEPENDENT_STUDY, known_physics, output_field_names,
-                     scalar_output_names, state_field_names)
+from .schema import (INTERFACE_VARIABLES, MESH_PARAMS, TIME_DEPENDENT_STUDY, get_registry, known_physics,
+                     output_field_names, scalar_output_names, state_field_names)
 
 # version 2 adds DomainSpec.size_z and the geometry z params (3D); version 1 files load unchanged (read as version 2)
 SPEC_VERSION = 2
@@ -712,7 +712,7 @@ class ModelSpec:
 
     def rename_derived_value(self, old, new):
         """Rename a derived value and its references (later derived-value expressions, the adaptation target, the
-        estimation targets, the parameter study's limits, 'sweep' analytic-curve series)."""
+        estimation targets, the parameter study's limits, 'sweep' analytic-curve series, typed 'derived_value' refs)."""
         derived = self.derived_value(old)
         if new == old:
             return
@@ -736,10 +736,12 @@ class ModelSpec:
         for output in self._app_outputs('value'):
             if output.source == old:
                 output.source = new
+        for values, params in self._typed_param_dicts(get_registry()):
+            _map_refs(values, params, 'derived_value', old, new)
 
     def rename_derived_curve(self, old, new):
         """Rename a derived curve and its references: derived values sourced from it (the source and the curve name in
-        their expressions) and estimation curve sources."""
+        their expressions), estimation curve sources and typed 'derived_curve' refs."""
         curve = self.derived_curve(old)
         if new == old:
             return
@@ -755,6 +757,8 @@ class ModelSpec:
         for output in self._app_outputs('curve'):
             if output.source == old:
                 output.source = new
+        for values, params in self._typed_param_dicts(get_registry()):
+            _map_refs(values, params, 'derived_curve', old, new)
 
     def rename_mesh(self, old, new):
         """Rename a mesh and its references (PhysicsSpec.mesh, AdaptationSpec.meshes)."""
@@ -848,6 +852,8 @@ class ModelSpec:
         for values, params in self._typed_param_dicts(registry):
             _rename_typed(values, params, _STATE_EXPRESSION_KINDS, rename)
             _map_refs(values, params, 'physics', old, new)
+            for feature in physics.features:
+                _map_refs(values, params, 'feature', f'{old}.{feature.name}', f'{new}.{feature.name}')
 
     def rename_parameter(self, old, new, registry):
         """Rename a parameter in every numeric expression (str/choice values are never touched); curve variables and
@@ -962,7 +968,7 @@ class ModelSpec:
 
     def rename_result_key(self, old_key, new_key):
         """Replace the feature result key 'physics.feature' old_key by new_key in derived value sources, analytic
-        curve targets and derived curve inputs (a renamed feature)."""
+        curve targets, derived curve inputs and typed 'feature' refs (a renamed feature)."""
         for derived in self.derived_values:
             if derived.source == old_key:
                 derived.source = new_key
@@ -980,6 +986,8 @@ class ModelSpec:
         for output in self._app_outputs('curve'):
             if output.source == old_key:
                 output.source = new_key
+        for values, params in self._typed_param_dicts(get_registry()):
+            _map_refs(values, params, 'feature', old_key, new_key)
 
     def _app_outputs(self, kind) -> list:
         """The AppOutputSpecs of that kind ('value' | 'field' | 'curve'; [] without an app)."""

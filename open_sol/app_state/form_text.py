@@ -12,7 +12,7 @@ from ..model.analytic import split_curve_input
 from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier, referenced_names
 from ..model.geometry import (GEOMETRY_KINDS, boundary_entities, domain_entities, interface_entities, line_entities,
                               point_entities)
-from ..model.schema import check_value, model_check_level, soft_range_problem
+from ..model.schema import check_value, model_check_level, reference_names, soft_range_problem
 
 NO_VALUE = '–'                   # text of a missing / non-finite number
 SELECTION_KIND_LABELS = (('domain', 'Domain'), ('boundary', 'Boundary'), ('point', 'Point'), ('line', 'Line'),
@@ -320,10 +320,7 @@ class FormContext:
 
     def reference_names(self, ref_kind):
         """Node names a 'ref' / 'names' param of `ref_kind` may point to (spec order, exclusions removed)."""
-        spec = self.document.spec
-        nodes = {'material': spec.materials, 'geometry': spec.geometry, 'physics': spec.physics,
-                 'parameter': spec.parameters}.get(ref_kind, ())
-        return [node.name for node in nodes if node.name not in self.exclude_names]
+        return [name for name in reference_names(self.document.spec, ref_kind) if name not in self.exclude_names]
 
 
 # ---- selections ----

@@ -29,7 +29,7 @@ from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression
 PARAM_KINDS = ('float', 'int', 'bool', 'choice', 'str', 'expression', 'ref', 'float_list', 'points', 'names',
                'table')
 _BOUNDED_KINDS = ('float', 'int', 'float_list', 'points', 'table')   # kinds whose numbers min / max bound
-REF_KINDS = ('material', 'geometry', 'physics', 'parameter')
+REF_KINDS = ('material', 'geometry', 'physics', 'parameter', 'derived_value', 'derived_curve', 'feature')
 FEATURE_CATEGORIES = ('source', 'probe', 'monitor', 'boundary_condition', 'domain_condition')
 SELECTION_KINDS = ('domain', 'boundary', 'point', 'line', 'interface')
 INTERFACE_SIDES = ('inside', 'outside')   # SelectionSpec.side of an 'interface' selection (igor 1.8)
@@ -1040,6 +1040,7 @@ class Registry:
         self._couplings = {}
         self._studies = {}
         self._solver_types = {}
+        self._shared_features = []
         self._templates = {}
         self._selftests = {}
         self._selftest_loaders = []
@@ -1084,6 +1085,22 @@ class Registry:
                         raise ValueError(f"PhysicsType '{physics_type.name}': default solver '{solver_type.name}' of "
                                          f"role '{role}' does not fill that role for {solver_role.operator} operators")
         self._add(self._physics, physics_type, PhysicsType)
+
+    def register_shared_feature(self, feature_type):
+        """Add a FeatureType to every physics type registered so far: one that only reads results of the run and so
+        belongs to no physics (model.definition_sensor, registered after every physics type). describe lists it once."""
+        if not isinstance(feature_type, FeatureType):
+            raise TypeError(f'expected a FeatureType, got {type(feature_type).__name__}')
+        if feature_type.apply is not None or feature_type.selection_kind is not None:
+            raise ValueError(f"shared feature '{feature_type.name}': only a feature without apply and selection fits "
+                             'every physics type')
+        self._shared_features.append(feature_type)
+        self._physics = {name: replace(physics_type, features=(*physics_type.features, feature_type))
+                         for name, physics_type in self._physics.items()}
+
+    def shared_features(self):
+        """The FeatureTypes of register_shared_feature, which every physics type has."""
+        return list(self._shared_features)
 
     def register_coupling(self, coupling_type):
         self._add(self._couplings, coupling_type, CouplingType)
@@ -1198,16 +1215,26 @@ def get_registry():
 
 
 def _definition_module_names():
-    """Built-in studies, the solver types, every physics/<pkg>/definition.py that exists, then the coupling
-    definitions."""
+    """Built-in studies, the solver types, every physics/<pkg>/definition.py that exists, the coupling definitions, then
+    the shared features (they join every physics type)."""
     names = [f'{_ROOT_PACKAGE}.model.study', f'{_ROOT_PACKAGE}.solvers.definition']
     physics_package = importlib.import_module(f'{_ROOT_PACKAGE}.physics')
     for module_info in sorted(pkgutil.iter_modules(physics_package.__path__), key=lambda info: info.name):
         candidate = f'{physics_package.__name__}.{module_info.name}.definition'
         if module_info.ispkg and importlib.util.find_spec(candidate) is not None:
             names.append(candidate)
-    names.append(f'{_ROOT_PACKAGE}.coupling.definitions')
+    names += [f'{_ROOT_PACKAGE}.coupling.definitions', f'{_ROOT_PACKAGE}.model.definition_sensor']
     return names
+
+
+def reference_names(spec, ref_kind) -> list:
+    """Names a 'ref' / 'names' Param of ref_kind (REF_KINDS) may hold, in spec order ('feature': 'physics.feature')."""
+    if ref_kind == 'feature':
+        return [f'{physics.name}.{feature.name}' for physics in spec.physics for feature in physics.features]
+    nodes = {'material': spec.materials, 'geometry': spec.geometry, 'physics': spec.physics,
+             'parameter': spec.parameters, 'derived_value': spec.derived_values,
+             'derived_curve': spec.derived_curves}[ref_kind]
+    return [node.name for node in nodes]
 
 
 def state_field_names(spec, registry):

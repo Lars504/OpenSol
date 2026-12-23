@@ -13,6 +13,7 @@ from ..core.renderer import primary_field_info
 from ..io.model_io import load_model, save_model
 from ..materials import REGISTRY as MATERIAL_LIBRARY, effective_material_data
 from ..model.analytic import CURVE_RESULT_KINDS
+from ..model.definition_sensor import NOISE_FEATURE
 from ..model.expressions import RESERVED_NAMES, error_message, evaluate_parameters, is_identifier
 from ..model.geometry import (GEOMETRY_KINDS, Z_PARAM_NAMES, domain_extent, domain_size_z, resolve_geometry,
                               z_param_set)
@@ -1120,7 +1121,8 @@ class ModelDocument(SpecEstimates):
             'derived_curve': lambda spec: spec.rename_derived_curve(old_name, new_name),
         }
         rename = spec_renames.get(kind) or (lambda spec: _rename_unreferenced(spec, path, new_name))
-        section = 'all' if kind in _REFERENCED_KINDS or kind == 'feature' else _SECTION_OF_KIND[kind]
+        section = ('all' if kind in _REFERENCED_KINDS or kind in ('feature', 'derived', 'derived_curve')
+                   else _SECTION_OF_KIND[kind])   # sensor features (model.definition_sensor) name the last three
         self._apply(section, rename, f'Rename {old_name}', None,
                     select=_renamed_path(self.current_node, path, new_name))
 
@@ -1469,10 +1471,26 @@ class ModelDocument(SpecEstimates):
 def results_inputs(spec_dict):
     """Spec dict content a build / run (and the mesh / memory / time estimates) depends on: everything but title,
     description (free text), the derived values, analytic and derived curves (post-processing of a session) and the
-    app (model.app: read by the app front ends only); a new top-level dict, spec_dict unchanged."""
-    return {key: value for key, value in spec_dict.items()
-            if key not in ('title', 'description', 'derived_values', 'analytic_curves', 'derived_curves',
-                            'app')}
+    app (model.app: read by the app front ends only); a new top-level dict, spec_dict unchanged. The derived curves and
+    values a sensor feature reads stay in: its result is evaluated on the session's own spec."""
+    inputs = {key: value for key, value in spec_dict.items()
+              if key not in ('title', 'description', 'derived_values', 'analytic_curves', 'derived_curves',
+                             'app')}
+    sensors = [feature.get('params') or {} for physics in spec_dict.get('physics') or []
+               for feature in physics.get('features') or [] if feature.get('type') == NOISE_FEATURE]
+    if sensors:
+        curves = {name for params in sensors
+                  for name in (*(params.get('noise_curves') or ()), *(params.get('noise_amplitude_curves') or ()),
+                               params.get('responsivity_curve'))}
+        values = spec_dict.get('derived_values') or []
+        read = [index for index, value in enumerate(values)
+                if any(value.get('name') == params.get('responsivity_value') for params in sensors)]
+        if read:   # a derived value may read the ones listed before it, and those a derived curve
+            inputs['sensor_values'] = values[:read[-1] + 1]
+            curves.update(value.get('source') for value in inputs['sensor_values'])
+        inputs['sensor_curves'] = [curve for curve in spec_dict.get('derived_curves') or []
+                                   if curve.get('name') in curves]
+    return inputs
 
 
 def _budget_moved(old, new):
