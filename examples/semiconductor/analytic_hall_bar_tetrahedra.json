@@ -1,0 +1,60 @@
+{
+  "title": "Hall field of an n-type bar in an oblique magnetic field in 3D (analytic)",
+  "version": 1,
+  "description": "A doped bar on tetrahedra in a magnetic field turned across it: each part of the field across the current builds up its own Hall field, the part along the current has no effect.\n\n### Model\n- n-type bar of length `L` and square cross-section `w` x `w` between ohmic contacts.\n- `field` (feature `hall_effect`): flux density of size `B0` with the part `B_along` along x and the rest turned by `angle` from y towards z.\n- `middle`: a slice half way along the bar, away from the contacts, which short the Hall field.\n\n### Analytic\nWithout current across the bar E = J / sigma - R_H J x B, R_H = -1 / (q N_D):\n- E_y = R_H J_x B_z, E_z = -R_H J_x B_y, J_x = sigma E_x: B_x does not enter.\n\n### Derived values tab\n`hall_y`, `hall_z`: the Hall fields along y and z over R_H J_x B0, from the quasi-Fermi potential of the electrons in the outer layers of the slice (V itself bends in a layer of a few Debye lengths at the surface); `sigma_x`: J_x / E_x over q mu_n N_D. The contacts leave about exp(-pi L / (2 w)) of the short-circuit.\n\n### Sweep tab\nBoth components over `angle` with dashed references.",
+  "parameters": [
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "k_B", "expression": 1.380649e-23, "description": "Boltzmann constant [J/K]"},
+    {"name": "T_lat", "expression": 300.0, "description": "temperature [K]"},
+    {"name": "V_T", "expression": "k_B*T_lat/q_e", "description": "thermal voltage [V]"},
+    {"name": "angle", "expression": 30.0, "description": "direction of the field across the bar, from y towards z [deg]; swept"},
+    {"name": "B0", "expression": 4.0, "description": "flux density across the bar [T]"},
+    {"name": "B_along", "expression": 3.0, "description": "flux density along the bar [T]"},
+    {"name": "N_D", "expression": 1e+22, "description": "donor doping [1/m^3]"},
+    {"name": "n_i", "expression": 1e+16, "description": "intrinsic density [1/m^3]"},
+    {"name": "mu_n", "expression": 0.135, "description": "electron mobility [m^2/(V s)]"},
+    {"name": "w", "expression": "1*um", "description": "side of the cross-section [m]"},
+    {"name": "L", "expression": "8*w", "description": "length between the contacts [m]"},
+    {"name": "h_mesh", "expression": "w/4", "description": "tetrahedron size [m]"},
+    {"name": "V0", "expression": 0.3, "description": "drive voltage [V]"},
+    {"name": "c_a", "expression": "cos(angle*pi/180)", "description": "share of the field along y"},
+    {"name": "s_a", "expression": "sin(angle*pi/180)", "description": "share of the field along z"}
+  ],
+  "domain": {"size_x": "L + 2*h_mesh", "size_y": "w", "size_z": "w"},
+  "geometry": [
+    {"name": "left_pad", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "h_mesh", "y1": "w", "z1": "w"}},
+    {"name": "right_pad", "kind": "box", "params": {"x0": "L + h_mesh", "y0": 0.0, "z0": 0.0, "x1": "L + 2*h_mesh", "y1": "w", "z1": "w"}},
+    {"name": "middle", "kind": "box", "params": {"x0": "L/2", "y0": 0.0, "z0": 0.0, "x1": "L/2 + 2*h_mesh", "y1": "w", "z1": "w"}},
+    {"name": "low_y", "kind": "box", "params": {"x0": "L/2", "y0": "0.0", "z0": "0.0", "x1": "L/2 + 2*h_mesh", "y1": "h_mesh", "z1": "w"}},
+    {"name": "high_y", "kind": "box", "params": {"x0": "L/2", "y0": "w - h_mesh", "z0": "0.0", "x1": "L/2 + 2*h_mesh", "y1": "w", "z1": "w"}},
+    {"name": "low_z", "kind": "box", "params": {"x0": "L/2", "y0": "0.0", "z0": "0.0", "x1": "L/2 + 2*h_mesh", "y1": "w", "z1": "h_mesh"}},
+    {"name": "high_z", "kind": "box", "params": {"x0": "L/2", "y0": "0.0", "z0": "w - h_mesh", "x1": "L/2 + 2*h_mesh", "y1": "w", "z1": "w"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null, "properties": {"n_intrinsic": "n_i", "mobility_n": "mu_n", "mobility_p": 0.048, "eps_dc": 11.7, "lifetime": 1e-06}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "bar", "type": "drift_diffusion", "settings": {"temperature": "T_lat", "max_iterations": 100, "max_bias_step": 0.5}, "features": [{"name": "doping", "type": "doping", "selection": ["all"], "params": {"donors": "N_D"}, "enabled": true}, {"name": "source", "type": "ohmic_contact", "selection": ["left_pad"], "params": {"voltage": "V0"}, "enabled": true}, {"name": "drain", "type": "ohmic_contact", "selection": ["right_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "field", "type": "hall_effect", "selection": ["all"], "params": {"B_x": "B_along", "B_y": "B0*c_a", "B_z": "B0*s_a"}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "tetrahedra", "kind": "tetrahedra", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [], "sweep": {"parameter": "angle", "values": [15.0, 60.0, 150.0], "reuse_build": true}},
+  "derived_values": [
+    {"name": "E_x_mid", "expression": "bar_E_x", "selection": ["middle"], "operation": "mean"},
+    {"name": "J_x_mid", "expression": "bar_J_x", "selection": ["middle"], "operation": "mean"},
+    {"name": "phi_low_y", "expression": "bar_phi_n", "selection": ["low_y"], "operation": "mean"},
+    {"name": "phi_high_y", "expression": "bar_phi_n", "selection": ["high_y"], "operation": "mean"},
+    {"name": "phi_low_z", "expression": "bar_phi_n", "selection": ["low_z"], "operation": "mean"},
+    {"name": "phi_high_z", "expression": "bar_phi_n", "selection": ["high_z"], "operation": "mean"},
+    {"name": "hall_y", "expression": "-(phi_low_y - phi_high_y)/(w - h_mesh)*q_e*N_D/(J_x_mid*B0)", "selection": [], "operation": "expression", "reference": "s_a", "tolerance": 0.0005},
+    {"name": "hall_z", "expression": "-(phi_low_z - phi_high_z)/(w - h_mesh)*q_e*N_D/(J_x_mid*B0)", "selection": [], "operation": "expression", "reference": "-c_a", "tolerance": 0.0005},
+    {"name": "sigma_x", "expression": "J_x_mid/(E_x_mid*q_e*mu_n*N_D)", "selection": [], "operation": "expression", "reference": "1", "tolerance": 0.0005}
+  ],
+  "analytic_curves": [
+    {"name": "hall_y_curve", "target": "sweep", "expression": "s_a", "tolerance": 0.0005, "series": "hall_y"},
+    {"name": "hall_z_curve", "target": "sweep", "expression": "-c_a", "tolerance": 0.0005, "series": "hall_z"}
+  ]
+}

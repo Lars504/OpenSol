@@ -50,6 +50,15 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   element or edge must be refused there. The polarisation is a constant charge of the Poisson rows (`bound_charge`: no
   Jacobian, small-signal or displacement term, so a strain that moves in a running transient is refused); a new sum of
   Poisson fluxes that stands for a free charge subtracts it (`gate_charge` does), `charge_density` leaves it out.
+- Magnetic field (`magnetic_transport.HallTransport`, feature hall_effect, element meshes; law, signs and discrete form
+  in its header): 1 / (1 + b^2) enters the edge weights in `_carrier_weights`; the rest is a flux per face from the
+  current vector of each element, added in `_coupled_system` and `_carrier_fluxes` alike, so contact currents, heat and
+  small-signal reactions follow without an own term. A face flux then depends on every node of the elements at the face:
+  a new consumer of flux derivatives must not assume (lo, hi) alone. Its Jacobian adds to the `_COUPLED_LAYOUT` blocks
+  (no new pattern entry). It reads one low-field mobility per element: features that scale a face coefficient
+  (field_dependent_mobility, surface_mobility), impact_ionization and the mobility tensor of a stress are refused.
+  A Hall voltage is a difference of quasi-Fermi potentials (what a contact reads): V alone bends within a few Debye
+  lengths of the edge, where the charge of the Hall field sits.
 - Face coefficients: a flux reads `_face_coefficients(u)` (carrier_n / _p times the field_dependent_mobility factor
   and its du derivative), never carrier_n / _p directly; `face_mobility_factors` gives the factors to per-element
   outputs (triangles). doping_dependent_mobility is applied in set_inputs (`_mobility_overrides`, of N_D + N_A) before
@@ -309,6 +318,8 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - Not covered: gates on triangles, and the EM couplings on triangles (sized per element by `materials.shape`) in a model
   run. Tetrahedra: gates only on the host system (selftests_tetrahedra MOS), no model run with gates, field generation
   or surface mobility, and no gmsh / swept-prism mesh (the self-tests use Kuhn splits).
+- Hall effect (`selftests_hall.py`: Jacobian, zero-bias junction, power balance): not covered in a run: the carrier
+  transient, frequency_response, a local temperature and mesh convergence of a biased junction in a field.
 - External circuit (`selftests_circuit.py`): 1D host systems and one tensor-mesh model (photodiode with its load); not
   covered: triangles, tetrahedra, mirror planes, schottky_contact, nonlinear netlist elements or transmission lines
   beside a device.

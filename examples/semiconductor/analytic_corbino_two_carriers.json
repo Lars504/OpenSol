@@ -1,0 +1,54 @@
+{
+  "title": "Corbino disc with electrons and holes: magnetoresistance of a two-carrier semiconductor (analytic)",
+  "version": 1,
+  "description": "A lightly doped semiconductor disc with a contact at its bore and one at its rim in an axial magnetic field: every current line closes around the axis, no Hall voltage can build up and the resistance rises.\n\n### Model\n- Axisymmetric disc (r, z), `r_in` < r < `r_out`, height `t_disc`, triangles; `bore` and `rim` are ohmic contacts.\n- Donor doping `N_D` near the intrinsic density, so both carriers conduct; Hall factors `r_n`, `r_p`.\n- `field` (feature `hall_effect`): flux density `B0` along the axis (B_y of an axisymmetric model), swept.\n- Material values are illustrative.\n\n### Analytic\nDensities stay uniform and neutral, the potential is logarithmic and the ring currents have no divergence:\nI = 2 pi t_disc V0 / ln(r_out / r_in) (q n mu_n / (1 + (r_n mu_n B0)^2) + q p mu_p / (1 + (r_p mu_p B0)^2)),\nn = N_D / 2 + sqrt(N_D^2 / 4 + n_i^2), p = n_i^2 / n.\n\n### Derived values tab\n`I_disc`, and the hole share `I_hole`, within the error of the logarithmic potential on the triangles (falls as h^2, the same at every B0).\n\n### Sweep tab\nThe current over `B0` with its dashed reference: the fast electrons lose first, the holes keep a floor.",
+  "parameters": [
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "k_B", "expression": 1.380649e-23, "description": "Boltzmann constant [J/K]"},
+    {"name": "T_lat", "expression": 300.0, "description": "temperature [K]"},
+    {"name": "V_T", "expression": "k_B*T_lat/q_e", "description": "thermal voltage [V]"},
+    {"name": "B0", "expression": 1.0, "description": "axial flux density [T]; swept"},
+    {"name": "n_i", "expression": 1e+20, "description": "intrinsic density [1/m^3]"},
+    {"name": "N_D", "expression": 1e+20, "description": "donor doping [1/m^3]"},
+    {"name": "mu_n", "expression": 1.0, "description": "electron mobility [m^2/(V s)]"},
+    {"name": "mu_p", "expression": 0.1, "description": "hole mobility [m^2/(V s)]"},
+    {"name": "r_n", "expression": 1.2, "description": "Hall factor of the electrons"},
+    {"name": "r_p", "expression": 0.9, "description": "Hall factor of the holes"},
+    {"name": "r_in", "expression": "1*um", "description": "radius of the inner contact [m]"},
+    {"name": "r_out", "expression": "3*um", "description": "radius of the outer contact [m]"},
+    {"name": "d_pad", "expression": "0.1*um", "description": "width of the outer contact [m]"},
+    {"name": "t_disc", "expression": "0.2*um", "description": "height of the disc [m]"},
+    {"name": "V0", "expression": 0.2, "description": "drive voltage [V]"},
+    {"name": "h_mesh", "expression": "0.05*um", "description": "triangle size [m]"},
+    {"name": "n_0", "expression": "N_D/2 + sqrt(N_D**2/4 + n_i**2)", "description": "electron density [1/m^3]"},
+    {"name": "p_0", "expression": "n_i**2/n_0", "description": "hole density [1/m^3]"},
+    {"name": "G_shape", "expression": "2*pi*t_disc/log(r_out/r_in)", "description": "conductance over conductivity [m]"},
+    {"name": "I_p_ref", "expression": "V0*G_shape*q_e*p_0*mu_p/(1 + (r_p*mu_p*B0)**2)", "description": "hole current [A]"},
+    {"name": "I_ref", "expression": "I_p_ref + V0*G_shape*q_e*n_0*mu_n/(1 + (r_n*mu_n*B0)**2)", "description": "current [A]"}
+  ],
+  "domain": {"size_x": "r_out + d_pad", "size_y": "t_disc"},
+  "geometry": [
+    {"name": "bore", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "r_in", "y1": "t_disc"}},
+    {"name": "rim", "kind": "rectangle", "params": {"x0": "r_out", "y0": 0.0, "x1": "r_out + d_pad", "y1": "t_disc"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "semiconductor", "library": null, "properties": {"n_intrinsic": "n_i", "mobility_n": "mu_n", "mobility_p": "mu_p", "eps_dc": 12.0, "lifetime": 1e-06}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "disc", "type": "drift_diffusion", "settings": {"temperature": "T_lat", "max_iterations": 100, "max_bias_step": 0.5, "geometry": "axisymmetric"}, "features": [{"name": "doping", "type": "doping", "selection": ["all"], "params": {"donors": "N_D"}, "enabled": true}, {"name": "inner", "type": "ohmic_contact", "selection": ["bore"], "params": {"voltage": "V0"}, "enabled": true}, {"name": "outer", "type": "ohmic_contact", "selection": ["rim"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "field", "type": "hall_effect", "selection": ["all"], "params": {"B_y": "B0", "hall_factor_n": "r_n", "hall_factor_p": "r_p"}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}
+  ],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["disc.V"], "sweep": {"parameter": "B0", "values": [0.0, 0.5, 1.0, 3.0], "reuse_build": true}},
+  "derived_values": [
+    {"name": "I_disc", "expression": "current", "selection": [], "operation": "last", "source": "disc.inner", "reference": "I_ref", "tolerance": 0.001},
+    {"name": "I_hole", "expression": "hole_current", "selection": [], "operation": "last", "source": "disc.inner", "reference": "I_p_ref", "tolerance": 0.001}
+  ],
+  "analytic_curves": [
+    {"name": "I_disc_curve", "target": "sweep", "expression": "I_ref", "tolerance": 0.001, "series": "I_disc"},
+    {"name": "I_hole_curve", "target": "sweep", "expression": "I_p_ref", "tolerance": 0.001, "series": "I_hole"}
+  ]
+}

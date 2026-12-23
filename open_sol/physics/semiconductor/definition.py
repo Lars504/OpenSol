@@ -43,6 +43,7 @@ from .definition_density_gradient import (EQUILIBRIUM_ITERATIONS_GUESS, QUANTUM_
                                           quantum_issues, quantum_method_step, quantum_model, quantum_numpy_calls)
 from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
                                           TUNNELING_FEATURE)
+from .definition_hall import HALL_FEATURE_TYPE
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_light_emission import (LIGHT_FEATURE, LIGHT_PROFILE, light_memory_items, light_method_step,
                                         light_numpy_calls, light_scalar_names, photon_columns, photon_solves)
@@ -1460,6 +1461,7 @@ _DESCRIPTION = (
     'Stress: the coupling solid_semiconductor_stress takes the stress of a solid_mechanics physics on the same planar '
     'triangle mesh and gives band edge shifts (deformation potentials), a direction-dependent mobility '
     '(piezoresistance) and the polarisation charge of nitrides. '
+    'Magnetic field: hall_effect on triangles and tetrahedra (Hall mobilities of both carriers, any size of mu B). '
     'LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
     'and high-field saturation along faces, Lombardi surface mobility with a lagged normal field (no d mu / d E_perp '
     'in the Jacobian or the AC analysis), impact ionisation and local '
@@ -1610,6 +1612,7 @@ def _features():
                                 'saturates when all its semiconductor elements are selected (their mean v_sat, beta).',
                     apply=_apply_field_mobility, grids=_ALL_GRIDS),
         SURFACE_MOBILITY_FEATURE,
+        HALL_FEATURE_TYPE,
         FeatureType('doping', 'Doping', 'domain_condition', 'domain',
                     params=(Param('donors', 'float', 0.0, label='Donor density', unit='1/m^3', min=0.0,
                                   field_dependent=True, follows_parameters=True,
@@ -1805,6 +1808,7 @@ def _selftest_cases():
     from .selftests_generation import GENERATION_SELFTEST_CASES
     from .selftests_interfaces import INTERFACE_SELFTEST_CASES
     from .selftests_library_materials import LIBRARY_MATERIAL_SELFTEST_CASES
+    from .selftests_hall import HALL_SELFTEST_CASES
     from .selftests_light_emission import LIGHT_EMISSION_SELFTEST_CASES
     from .selftests_light_emission_3d import LIGHT_EMISSION_3D_SELFTEST_CASES
     from .selftests_doping_profiles import DOPING_PROFILE_SELFTEST_CASES
@@ -1824,7 +1828,8 @@ def _selftest_cases():
             + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
             + SELF_HEATING_SELFTEST_CASES + MOVING_TEMPERATURE_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES
             + LIGHT_EMISSION_SELFTEST_CASES + LIGHT_EMISSION_3D_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES
-            + QUANTUM_WELL_SELFTEST_CASES + SURFACE_STATES_SELFTEST_CASES + DOPING_PROFILE_SELFTEST_CASES)
+            + QUANTUM_WELL_SELFTEST_CASES + SURFACE_STATES_SELFTEST_CASES + DOPING_PROFILE_SELFTEST_CASES
+            + HALL_SELFTEST_CASES)
 
 
 def register(registry):

@@ -147,12 +147,13 @@ def _tetrahedron_mesh(spacing, jitter):
     return build_tetrahedron_mesh(base.points + shift, base.tets, window=base.window)
 
 
-def _triangle_test_system(models, mobility=False, tetrahedra=False):
+def _triangle_test_system(models, mobility=False, tetrahedra=False, hall=None):
     """The heterojunction of _test_system on a jittered 3 x 2 triangle plate (12 nodes, 2 nm squares): n+ silicon
     elements left of x = 3 nm, the wider-gap p material right of it, a contact on element 0, Auger; impact ionisation
     (Chynoweth) and band-to-band tunnelling on every element (element-based), with the coefficients of _test_system;
     mobility: Caughey-Thomas saturation on every element too. tetrahedra: the same on the jittered 3 x 2 x 1 Kuhn plate
-    of 2 nm cubes (TetDriftDiffusionSystem). Inputs set (no solve)."""
+    of 2 nm cubes (TetDriftDiffusionSystem). hall ((r_n, r_p), B): the hall_effect of every element instead of impact
+    ionisation. Inputs set (no solve)."""
     from .carrier_models import CHYNOWETH
     from .drift_diffusion_fem import FEMDriftDiffusionSystem
     from .drift_diffusion_tet import TetDriftDiffusionSystem
@@ -167,7 +168,10 @@ def _triangle_test_system(models, mobility=False, tetrahedra=False):
     everywhere = np.ones(elements, dtype=bool)
     if mobility:
         system.set_field_mobility(everywhere, 1.07e5, 8.37e4, 1.109, 1.213)
-    system.set_impact_ionization(everywhere, CHYNOWETH, (1e9, 1e7, 5e8, 2e7))
+    if hall is None:
+        system.set_impact_ionization(everywhere, CHYNOWETH, (1e9, 1e7, 5e8, 2e7))
+    else:
+        system.hall_features.append([everywhere, *hall])
     system.set_band_to_band_tunneling(everywhere, 1e15, 1e7, 2.5)
     left = mesh.centroids()[:, 0] < 3e-9
     system.add_doping(np.where(left, 3e25, 0.0), np.where(left, 0.0, 2e24))

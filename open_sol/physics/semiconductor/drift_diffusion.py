@@ -198,6 +198,8 @@ class DriftDiffusionCore:
         # element-based impact ionisation / band-to-band tunnelling data of meshes without edge-based field generation
         # (drift_diffusion_fem._prepare_field_generation; its _element_field_terms evaluates them)
         self._element_field = None
+        # magnetic part of the carrier fluxes (magnetic_transport.HallTransport; element meshes' set_inputs), None: none
+        self._hall = None
         # surface_mobility (Lombardi) features (mask, electron (B, C, lambda, delta), hole (...)), their face data
         # (_prepare_surface_mobility) and the lagged normal field (faces, E_perp [V/m]) kept across set_inputs
         self.surface_mobility_features = []
@@ -923,6 +925,9 @@ class DriftDiffusionCore:
         # thermionic emission replaces the SG term on heterointerface faces (fluxes here, derivatives below)
         thermionic = (None if self._thermionic is None
                       else self._thermionic_override(u, n, p, d_n, d_p, flux_n, flux_p))
+        if self._hall is not None:
+            flux_n, flux_p = (flux + part for flux, part in zip((flux_n, flux_p),
+                                                                self._hall.face_fluxes((shape_n, shape_p))))
         recombination, dr_dn, dr_dp = self._recombination(n, p, terms=terms)
         source = area * (recombination - generation)
 
@@ -1025,6 +1030,8 @@ class DriftDiffusionCore:
             dp_dplo, dp_dphi, dp_duhi, -dp_duhi, -dp_dplo, -dp_dphi, -dp_duhi, dp_duhi,
             own_n, cross_n, cross_p, own_p, 0.0,
         )
+        if self._hall is not None:
+            blocks = self._hall.add_blocks(blocks, self._unit_fluxes(u, n, p, terms))
         if impact is not None:
             blocks += self._impact_blocks(impact, flux_n, flux_p, (dn_duhi, dn_dnlo, dn_dnhi, dp_duhi, dp_dplo, dp_dphi))
         if tunneling is not None:
@@ -1878,9 +1885,13 @@ class DriftDiffusionCore:
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
         n_lo, n_hi, p_lo, p_hi = self._face_carriers(n, p)
         c_n, c_p, _, _ = self._face_coefficients(u)
-        flux_n, flux_p = c_n * (n_lo * bn_minus - n_hi * bn_plus), c_p * (p_lo * bp_plus - p_hi * bp_minus)
+        shape_n, shape_p = n_lo * bn_minus - n_hi * bn_plus, p_lo * bp_plus - p_hi * bp_minus
+        flux_n, flux_p = c_n * shape_n, c_p * shape_p
         if self._thermionic is not None:
             self._thermionic_override(u, n, p, d_n, d_p, flux_n, flux_p)
+        if self._hall is not None:   # scalar mobility per element (HallTransport): the shapes are the unit terms
+            flux_n, flux_p = (flux + part for flux, part in zip((flux_n, flux_p),
+                                                                self._hall.face_fluxes((shape_n, shape_p))))
         return flux_n, flux_p
 
     def _carrier_terms(self, n, p, potentials=None):

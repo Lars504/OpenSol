@@ -1,0 +1,62 @@
+{
+  "title": "Hall voltage of an n-type and a p-type bar with drift and diffusion of both carriers (analytic)",
+  "version": 1,
+  "description": "Two long doped bars in a magnetic field out of the plane: the Hall voltage gives the doping, its sign the carrier type.\n\n### Model\n- One bar `L` x `w` between ohmic contacts in plan view (planar 2D, per metre of depth) on triangles, solved twice: `n_bar` with `N_0` donors, `p_bar` with `N_0` acceptors.\n- `field` (feature `hall_effect`): flux density `B0` along z, swept to 5 T (mu B up to 0.68 for electrons), Hall factors 1.\n- `middle`: a strip half way along the bar, where the contacts no longer short the Hall field (their effect falls as exp(-pi L / (2 w)), 6e-5 here).\n\n### Analytic\nWith one carrier type of density N_0, no current across the bar and E = J / sigma - R_H J x B:\n- V(lower edge) - V(upper edge) = I B0 R_H / t with R_H = -1 / (q N_0) for electrons and +1 / (q N_0) for holes: independent of the mobility and of the size of mu B0\n- the middle of the bar has no magnetoresistance: J_x = sigma E_x.\nA contact at the edge measures the quasi-Fermi potential, not V: the charge that carries the Hall field sits in a layer of a few Debye lengths (41 nm) at the edges, so V alone varies about 2 x 41 nm / w less.\n\n### Derived values tab\n| Value | Meaning | Reference |\n|---|---|---|\n| `V_H_n`, `V_H_p` | Hall voltage: quasi-Fermi potential of the carriers in the lower row of triangles minus the upper one, scaled to the full width | |\n| `R_H_n`, `R_H_p` | V_H t / (I B0) times q N_0 | -1, +1 |\n| `sigma_n`, `sigma_p` | J_x / E_x in the middle strip over q mu N_0 | 1 |\n\n### Sweep tab\n`V_H_n` and `V_H_p` over `B0`: straight lines through 0 bent only by the falling current of the contact regions.",
+  "parameters": [
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "k_B", "expression": 1.380649e-23, "description": "Boltzmann constant [J/K]"},
+    {"name": "T_lat", "expression": 300.0, "description": "temperature [K]"},
+    {"name": "V_T", "expression": "k_B*T_lat/q_e", "description": "thermal voltage [V]"},
+    {"name": "B0", "expression": 1.0, "description": "flux density out of the plane [T]; swept"},
+    {"name": "N_0", "expression": 1e+22, "description": "doping of both bars [1/m^3]"},
+    {"name": "n_i", "expression": 1e+16, "description": "intrinsic density [1/m^3]"},
+    {"name": "mu_n", "expression": 0.135, "description": "electron mobility [m^2/(V s)]"},
+    {"name": "mu_p", "expression": 0.048, "description": "hole mobility [m^2/(V s)]"},
+    {"name": "w", "expression": "1*um", "description": "width of the bar [m]"},
+    {"name": "L", "expression": "6*w", "description": "length between the contacts [m]"},
+    {"name": "d_pad", "expression": "0.1*w", "description": "length of a contact [m]"},
+    {"name": "V0", "expression": 0.3, "description": "drive voltage [V]"},
+    {"name": "h_mesh", "expression": "w/10", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "L + 2*d_pad", "size_y": "w"},
+  "geometry": [
+    {"name": "left_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "d_pad", "y1": "w"}},
+    {"name": "right_pad", "kind": "rectangle", "params": {"x0": "L + d_pad", "y0": 0.0, "x1": "L + 2*d_pad", "y1": "w"}},
+    {"name": "middle", "kind": "rectangle", "params": {"x0": "d_pad + L/2 - h_mesh", "y0": 0.0, "x1": "d_pad + L/2 + h_mesh", "y1": "w"}},
+    {"name": "edge_low", "kind": "rectangle", "params": {"x0": "d_pad + L/2 - h_mesh", "y0": 0.0, "x1": "d_pad + L/2 + h_mesh", "y1": "h_mesh"}},
+    {"name": "edge_high", "kind": "rectangle", "params": {"x0": "d_pad + L/2 - h_mesh", "y0": "w - h_mesh", "x1": "d_pad + L/2 + h_mesh", "y1": "w"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null, "properties": {"n_intrinsic": "n_i", "mobility_n": "mu_n", "mobility_p": "mu_p", "eps_dc": 11.7, "lifetime": 1e-06}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "n_bar", "type": "drift_diffusion", "settings": {"temperature": "T_lat", "max_iterations": 100, "max_bias_step": 0.5}, "features": [{"name": "doping", "type": "doping", "selection": ["all"], "params": {"donors": "N_0"}, "enabled": true}, {"name": "source", "type": "ohmic_contact", "selection": ["left_pad"], "params": {"voltage": "V0"}, "enabled": true}, {"name": "drain", "type": "ohmic_contact", "selection": ["right_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "field", "type": "hall_effect", "selection": ["all"], "params": {"B_z": "B0"}, "enabled": true}], "every": 1},
+    {"name": "p_bar", "type": "drift_diffusion", "settings": {"temperature": "T_lat", "max_iterations": 100, "max_bias_step": 0.5}, "features": [{"name": "doping", "type": "doping", "selection": ["all"], "params": {"acceptors": "N_0"}, "enabled": true}, {"name": "source", "type": "ohmic_contact", "selection": ["left_pad"], "params": {"voltage": "V0"}, "enabled": true}, {"name": "drain", "type": "ohmic_contact", "selection": ["right_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "field", "type": "hall_effect", "selection": ["all"], "params": {"B_z": "B0"}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}
+  ],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["n_bar.V", "p_bar.V"], "sweep": {"parameter": "B0", "values": [0.5, 1.0, 2.5, 5.0], "reuse_build": true}},
+  "derived_values": [
+    {"name": "phi_low_n", "expression": "n_bar_phi_n", "selection": ["edge_low"], "operation": "mean"},
+    {"name": "phi_high_n", "expression": "n_bar_phi_n", "selection": ["edge_high"], "operation": "mean"},
+    {"name": "E_x_n", "expression": "n_bar_E_x", "selection": ["middle"], "operation": "mean"},
+    {"name": "J_x_n", "expression": "n_bar_J_x", "selection": ["middle"], "operation": "mean"},
+    {"name": "V_H_n", "expression": "(phi_low_n - phi_high_n)*w/(w - h_mesh)", "selection": [], "operation": "expression"},
+    {"name": "R_H_n", "expression": "V_H_n*q_e*N_0/(J_x_n*w*B0)", "selection": [], "operation": "expression", "reference": "-1", "tolerance": 0.001},
+    {"name": "sigma_n", "expression": "J_x_n/(E_x_n*q_e*mu_n*N_0)", "selection": [], "operation": "expression", "reference": "1", "tolerance": 0.001},
+    {"name": "phi_low_p", "expression": "p_bar_phi_p", "selection": ["edge_low"], "operation": "mean"},
+    {"name": "phi_high_p", "expression": "p_bar_phi_p", "selection": ["edge_high"], "operation": "mean"},
+    {"name": "E_x_p", "expression": "p_bar_E_x", "selection": ["middle"], "operation": "mean"},
+    {"name": "J_x_p", "expression": "p_bar_J_x", "selection": ["middle"], "operation": "mean"},
+    {"name": "V_H_p", "expression": "(phi_low_p - phi_high_p)*w/(w - h_mesh)", "selection": [], "operation": "expression"},
+    {"name": "R_H_p", "expression": "V_H_p*q_e*N_0/(J_x_p*w*B0)", "selection": [], "operation": "expression", "reference": "1", "tolerance": 0.001},
+    {"name": "sigma_p", "expression": "J_x_p/(E_x_p*q_e*mu_p*N_0)", "selection": [], "operation": "expression", "reference": "1", "tolerance": 0.001}
+  ],
+  "analytic_curves": [
+    {"name": "R_H_n_curve", "target": "sweep", "expression": "-1", "tolerance": 0.001, "series": "R_H_n"},
+    {"name": "R_H_p_curve", "target": "sweep", "expression": "1", "tolerance": 0.001, "series": "R_H_p"}
+  ]
+}

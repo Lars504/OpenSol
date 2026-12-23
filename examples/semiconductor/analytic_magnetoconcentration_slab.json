@@ -1,0 +1,63 @@
+{
+  "title": "Carriers piled up at one edge of an intrinsic slab by a magnetic field: magnetoconcentration (analytic)",
+  "version": 1,
+  "description": "In an intrinsic semiconductor electrons and holes drift in opposite directions, so a magnetic field pushes both to the same edge: the density there rises, the other edge is emptied, and hardly any Hall voltage appears.\n\n### Model\n- Intrinsic slab of width `w` and length `L` between ohmic contacts in plan view on triangles, equal mobilities `mu` and lifetimes `tau` of both carriers.\n- `field` (feature `hall_effect`): flux density `B0` along z, swept; mu B stays below 0.06, but the push over the width, mu B E w / V_T, reaches 2.\n- Material values are illustrative.\n\n### Analytic\nFar from the contacts n = p, E is uniform along x and both carriers have the transverse flux -(D n' + mu B mu E n) / (1 + (mu B)^2), which vanishes at the edges and feeds the recombination (n - n_i) / (2 tau):\n- n'' + beta n' - (n - n_i) / Lambda^2 = 0, n' + beta n = 0 at y = 0 and w, with beta = mu B E / V_T and Lambda^2 = 2 tau D / (1 + (mu B)^2)\n- n = n_i (1 + a_1 exp(l_1 y) + a_2 exp(l_2 y)), l_1,2 = (-beta +- sqrt(beta^2 + 4 / Lambda^2)) / 2.\nThe mean density stays n_i. The reference takes E = V0 / L; the contact regions change the field in the middle by a share of order (mu B)^2 w / L.\n\n### Derived values tab\n`n_low`, `n_high`: density over n_i in the rows of triangles at the lower and the upper edge of the middle strip, against the mean of the closed form over them; `hall_field`: transverse over longitudinal field, 0 for equal mobilities.\n\n### Sweep tab\nBoth densities over `B0` with dashed references.\n\n### Line profile tab\nThe density across the slab at the last flux density.",
+  "parameters": [
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "k_B", "expression": 1.380649e-23, "description": "Boltzmann constant [J/K]"},
+    {"name": "T_lat", "expression": 300.0, "description": "temperature [K]"},
+    {"name": "V_T", "expression": "k_B*T_lat/q_e", "description": "thermal voltage [V]"},
+    {"name": "B0", "expression": 0.2, "description": "flux density out of the plane [T]; swept"},
+    {"name": "mu", "expression": 0.1, "description": "mobility of both carriers [m^2/(V s)]"},
+    {"name": "tau", "expression": 2e-09, "description": "electron and hole lifetime [s]"},
+    {"name": "n_i", "expression": 1e+20, "description": "intrinsic density [1/m^3]"},
+    {"name": "w", "expression": "10*um", "description": "width of the slab [m]"},
+    {"name": "L", "expression": "8*w", "description": "length between the contacts [m]"},
+    {"name": "d_pad", "expression": "0.1*w", "description": "length of a contact [m]"},
+    {"name": "E0", "expression": 100000.0, "description": "field along the slab [V/m]"},
+    {"name": "V0", "expression": "E0*L", "description": "drive voltage [V]"},
+    {"name": "n_el", "expression": 24, "description": "triangles across the width"},
+    {"name": "h_mesh", "expression": "w/n_el", "description": "triangle size [m]"},
+    {"name": "b", "expression": "mu*B0", "description": "mu B"},
+    {"name": "beta", "expression": "b*E0/V_T", "description": "push of the field [1/m]"},
+    {"name": "Lam", "expression": "sqrt(2*tau*mu*V_T/(1 + b**2))", "description": "diffusion length in the field [m]"},
+    {"name": "l_1", "expression": "(-beta + sqrt(beta**2 + 4/Lam**2))/2", "description": "first exponent [1/m]"},
+    {"name": "l_2", "expression": "(-beta - sqrt(beta**2 + 4/Lam**2))/2", "description": "second exponent [1/m]"},
+    {"name": "det", "expression": "(l_1 + beta)*(l_2 + beta)*(exp(l_2*w) - exp(l_1*w))", "description": "determinant of the two edge conditions"},
+    {"name": "a_1", "expression": "-beta*(l_2 + beta)*(exp(l_2*w) - 1)/det", "description": "amplitude of the first exponential"},
+    {"name": "a_2", "expression": "-beta*(l_1 + beta)*(1 - exp(l_1*w))/det", "description": "amplitude of the second exponential"},
+    {"name": "low_ref", "expression": "1 + (a_1*(exp(l_1*h_mesh) - 1)/l_1 + a_2*(exp(l_2*h_mesh) - 1)/l_2)/h_mesh", "description": "mean density at the lower edge over n_i"},
+    {"name": "high_ref", "expression": "1 + (a_1*(exp(l_1*w) - exp(l_1*(w - h_mesh)))/l_1 + a_2*(exp(l_2*w) - exp(l_2*(w - h_mesh)))/l_2)/h_mesh", "description": "mean density at the upper edge over n_i"}
+  ],
+  "domain": {"size_x": "L + 2*d_pad", "size_y": "w"},
+  "geometry": [
+    {"name": "left_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "d_pad", "y1": "w"}},
+    {"name": "right_pad", "kind": "rectangle", "params": {"x0": "L + d_pad", "y0": 0.0, "x1": "L + 2*d_pad", "y1": "w"}},
+    {"name": "strip_low", "kind": "rectangle", "params": {"x0": "d_pad + L/2 - h_mesh", "y0": 0.0, "x1": "d_pad + L/2 + h_mesh", "y1": "h_mesh"}},
+    {"name": "strip_high", "kind": "rectangle", "params": {"x0": "d_pad + L/2 - h_mesh", "y0": "w - h_mesh", "x1": "d_pad + L/2 + h_mesh", "y1": "w"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "intrinsic", "library": null, "properties": {"n_intrinsic": "n_i", "mobility_n": "mu", "mobility_p": "mu", "eps_dc": 12.0, "lifetime": "tau"}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "slab", "type": "drift_diffusion", "settings": {"temperature": "T_lat", "max_iterations": 100, "max_bias_step": 0.5}, "features": [{"name": "source", "type": "ohmic_contact", "selection": ["left_pad"], "params": {"voltage": "V0"}, "enabled": true}, {"name": "drain", "type": "ohmic_contact", "selection": ["right_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "field", "type": "hall_effect", "selection": ["all"], "params": {"B_z": "B0"}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}
+  ],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["slab.N", "slab.J_x"], "sweep": {"parameter": "B0", "values": [0.05, 0.2, 0.5], "reuse_build": true}},
+  "derived_values": [
+    {"name": "n_low", "expression": "slab_N/n_i", "selection": ["strip_low"], "operation": "mean", "reference": "low_ref", "tolerance": 0.01},
+    {"name": "n_high", "expression": "slab_N/n_i", "selection": ["strip_high"], "operation": "mean", "reference": "high_ref", "tolerance": 0.01},
+    {"name": "E_y_mid", "expression": "slab_E_y", "selection": ["strip_low", "strip_high"], "operation": "mean"},
+    {"name": "hall_field", "expression": "E_y_mid/E0", "selection": [], "operation": "expression"},
+    {"name": "E_x_mid", "expression": "slab_E_x/E0", "selection": ["strip_low", "strip_high"], "operation": "mean"}
+  ],
+  "analytic_curves": [
+    {"name": "n_low_curve", "target": "sweep", "expression": "low_ref", "tolerance": 0.01, "series": "n_low"},
+    {"name": "n_high_curve", "target": "sweep", "expression": "high_ref", "tolerance": 0.01, "series": "n_high"},
+    {"name": "n_profile", "target": "line", "expression": "n_i*(1 + a_1*exp(l_1*y) + a_2*exp(l_2*y))", "tolerance": 0.02, "line": ["d_pad + L/2", "h_mesh/2", "d_pad + L/2", "w - h_mesh/2"], "field": "slab.N"}
+  ]
+}

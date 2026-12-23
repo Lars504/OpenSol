@@ -18,6 +18,7 @@ from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .drift_diffusion import COMPONENTS
 from .drift_diffusion_fem import NODAL_OUTPUTS, FEMDriftDiffusionSystem
+from .magnetic_transport import HALL_FEATURE
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
 from .solver import LATTICE_TEMPERATURE_SLOT, DriftDiffusionPhysics
 from .stress_effects import BAND_EDGE_SHIFT_SLOT, MOBILITY_CHANGE_SLOT, STRESS_SLOT_ROWS
@@ -158,6 +159,22 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
     def set_compensated_polarization(self, compensated) -> None:
         """Whether a surface charge cancels the bound charge P . n where the polar region ends."""
         self.system.compensated_polarization = bool(compensated)
+        self._dirty = True
+
+    def add_hall_effect(self, mask, hall_factors, flux_density) -> int:
+        """Magnetic field on the semiconductor elements under mask (magnetic_transport; a later one takes shared
+        elements): hall_factors (r_n, r_p), flux_density three components [T], each a number or a per-element array;
+        returns the handle for set_hall_effect."""
+        self.system.hall_features.append([self._host_window_mask(mask, HALL_FEATURE).ravel(), None, None])
+        handle = len(self.system.hall_features) - 1
+        self.set_hall_effect(handle, hall_factors, flux_density)
+        return handle
+
+    def set_hall_effect(self, handle, hall_factors, flux_density) -> None:
+        """New factors / flux density of an add_hall_effect handle (a reused sweep build); the next solve starts from
+        the last state (the equilibrium does not depend on them)."""
+        self.system.hall_features[handle][1:] = [tuple(float(factor) for factor in hall_factors),
+                                                 tuple(self._host_window_values(part) for part in flux_density)]
         self._dirty = True
 
     def fem_field(self, component) -> tuple:

@@ -11,6 +11,7 @@ from ...fem.diffusion import RING_ANGLE
 from ...fem.mesher import MERGE_TOLERANCE
 from .carrier_models import OPTIONAL_ARRAYS, ionization_rate, tunneling_field_factor
 from .drift_diffusion import DriftDiffusionCore, sg_bernoulli
+from .magnetic_transport import HallTransport
 from .thermal_models import check_law_values
 
 _NEGATIVE_WEIGHT_RTOL = 1e-9   # face coefficient below -this x the largest one counts as negative (non-Delaunay)
@@ -63,6 +64,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.mobility_change = None
         self.polarization = None
         self.compensated_polarization = False
+        self.hall_features = []   # hall_effect (magnetic_transport): [mask per mesh element, (r_n, r_p), B (3)]
 
     # --- setup ------------------------------------------------------------------
 
@@ -189,6 +191,15 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.mobility_n, self.mobility_p = self._mobility_overrides(
             *self._law_mobilities(values, semiconductor_elements, self.element_temperature), element_doping,
             semiconductor_elements, index=elements, temperature=self.element_temperature)
+        self._hall = None
+        if self.hall_features:
+            self._refuse_scalar_mobility_features('the direction-dependent mobility of a magnetic field; drop one of '
+                                                  'the features')
+            if self.mobility_change is not None:
+                raise ValueError(f'{self.label()}: hall_effect takes the mobility of an unstressed crystal; drop it or '
+                                 'the mobility part of the stress coupling')
+            hall = HallTransport(self, self.hall_features)
+            self._hall = hall if hall.active else None
         self.carrier_n = self.vt * self._face_sum_of(self._carrier_weights(self.mobility_n, 0))
         self.carrier_p = self.vt * self._face_sum_of(self._carrier_weights(self.mobility_p, 1))
         self.bound_charge = self._polarization_charge()
@@ -214,15 +225,22 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         P1 stiffness, with mobility_change of the full tensor mobility x change (exact for a uniform field). ValueError
         for a tensor beside a feature that needs one mobility per element or edge."""
         if self.mobility_change is None:
+            if self._hall is not None:   # the scalar part of the magnetic tensor; the rest: HallTransport.face_fluxes
+                mobility = mobility * self._hall.along[carrier]
             return mobility[:, None] * self.unit_weights
+        self._refuse_scalar_mobility_features('the direction-dependent mobility of a stressed crystal; drop the '
+                                              'feature or the mobility part of the stress coupling')
+        tensor = mobility[:, None, None] * self.mobility_change[carrier][self.elements]
+        return self.ring_factor * p1_edge_weights(self.mesh, self.elements, tensor, axisymmetric=self.axisymmetric)
+
+    def _refuse_scalar_mobility_features(self, reason):
+        """ValueError for a feature that needs one mobility per element or edge ('... takes one mobility, not
+        <reason>')."""
         for name, active in (('impact_ionization', bool(self.impact_features)),
                              ('field_dependent_mobility', bool(np.any(self.saturation_inputs))),
                              ('surface_mobility', bool(self.surface_mobility_features))):
             if active:
-                raise ValueError(f'{self.label()}: {name} takes one mobility, not the direction-dependent mobility of '
-                                 'a stressed crystal; drop the feature or the mobility part of the stress coupling')
-        tensor = mobility[:, None, None] * self.mobility_change[carrier][self.elements]
-        return self.ring_factor * p1_edge_weights(self.mesh, self.elements, tensor, axisymmetric=self.axisymmetric)
+                raise ValueError(f'{self.label()}: {name} takes one mobility, not {reason}')
 
     def _polarization_charge(self):
         """Bound charge [C/m] per site of the element polarisation P, sum over K of |K| P . grad phi_i (weak -div P: its
@@ -323,6 +341,29 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
 
     # --- element-based field generation ---------------------------------------------------
 
+    def _element_incidence(self, chosen):
+        """Nodes and edges of the window elements `chosen`: their sites and faces, per local edge the lo / hi local
+        nodes (one-hot (m, edge, node)), and the ordered (row node, column node) pairs of different nodes with the face
+        between them (every node pair of a simplex is an edge: _ELEMENT_FIELD_BLOCKS) and whether the row node is its
+        lower site."""
+        sites, faces = self.element_sites[chosen], self.element_faces[chosen]
+        # local edge k joins local nodes _local_edge_nodes[k]; which of them is the face's lower site
+        first, second = np.array(self._local_edge_nodes).T
+        first_is_lo = sites[:, first] == self.face_lo[faces]
+        lo_local = np.where(first_is_lo, first, second)
+        hi_local = np.where(first_is_lo, second, first)
+        nodes = np.arange(self._corners)
+        pair_rows, pair_columns = np.nonzero(~np.eye(self._corners, dtype=bool))
+        edge_of_pair = np.full((self._corners, self._corners), -1)
+        edge_of_pair[first, second] = np.arange(first.size)
+        edge_of_pair[second, first] = np.arange(first.size)
+        pair_edges = edge_of_pair[pair_rows, pair_columns]
+        return {'sites': sites, 'faces': faces,
+                'lower': (lo_local[:, :, None] == nodes).astype(np.float64),
+                'upper': (hi_local[:, :, None] == nodes).astype(np.float64),
+                'pair_rows': pair_rows, 'pair_columns': pair_columns, 'pair_faces': faces[:, pair_edges],
+                'pair_is_lo': lo_local[:, pair_edges] == pair_rows}
+
     def _prepare_field_generation(self):
         """Element data of impact_ionization / band_to_band_tunneling (None without): element-based on triangles (the
         tensor meshes' edge-based form counts each edge's own projection of E and J, which depends on the edge
@@ -352,36 +393,17 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         chosen = np.flatnonzero(selected & self.semiconductor_elements)
         if not chosen.size:
             return
-        sites, faces = self.element_sites[chosen], self.element_faces[chosen]
         free = (self.semiconductor & ~self.contact_cells).astype(np.float64)
-        # local edge k joins local nodes _local_edge_nodes[k]; which of them is the face's lower site
-        first, second = np.array(self._local_edge_nodes).T
-        first_is_lo = sites[:, first] == self.face_lo[faces]
-        lo_local = np.where(first_is_lo, first, second)
-        hi_local = np.where(first_is_lo, second, first)
-        nodes = np.arange(self._corners)
-        # ordered (row node, column node) pairs of different nodes and the local edge (face) between them: every node
-        # pair of a simplex is an edge (_ELEMENT_FIELD_BLOCKS)
-        pair_rows, pair_columns = np.nonzero(~np.eye(self._corners, dtype=bool))
-        edge_of_pair = np.full((self._corners, self._corners), -1)
-        edge_of_pair[first, second] = np.arange(first.size)
-        edge_of_pair[second, first] = np.arange(first.size)
-        pair_edges = edge_of_pair[pair_rows, pair_columns]
+        incidence = self._element_incidence(chosen)
         self._element_field = {
-            'sites': sites,
-            'lower': (lo_local[:, :, None] == nodes).astype(np.float64),   # (m, edge, node)
-            'upper': (hi_local[:, :, None] == nodes).astype(np.float64),
-            'faces': faces,
-            'inverse_length': 1.0 / self.face_length[faces],
-            'weights': self.lumped[chosen] * free[sites],
+            **incidence,
+            'inverse_length': 1.0 / self.face_length[incidence['faces']],
+            'weights': self.lumped[chosen] * free[incidence['sites']],
             'gradients': self.gradients[chosen],
             'tangent_solve': self._tangent_solve[chosen],
             'mobility': (self.mobility_n[chosen], self.mobility_p[chosen]),
             'impact': None if impact is None else impact[:, chosen],
             'tunneling': None if tunneling is None else tunneling[:, chosen],
-            'pair_rows': pair_rows, 'pair_columns': pair_columns,
-            'pair_faces': faces[:, pair_edges],
-            'pair_is_lo': lo_local[:, pair_edges] == pair_rows,
         }
 
     def _element_field_terms(self, u, n, p, terms, jacobian=True):
@@ -522,6 +544,9 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             change_n, change_p = (change[self.elements] for change in self.mobility_change)
             current_n = np.einsum('mcd,md->mc', change_n, current_n)
             current_p = np.einsum('mcd,md->mc', change_p, current_p)
+        if self._hall is not None:   # J = T J0 (magnetic_transport)
+            current_n = np.einsum('mcd,md->mc', self._hall.tensor[0], current_n)
+            current_p = np.einsum('mcd,md->mc', self._hall.tensor[1], current_p)
         rate, _, _ = self._recombination(state[:, 1], state[:, 2], weight=self.semiconductor.astype(np.float64),
                                          terms=self._carrier_terms(state[:, 1], state[:, 2]))
         if self._has_field_source():   # + band-to-band tunnelling - impact ionisation, per semiconductor volume
