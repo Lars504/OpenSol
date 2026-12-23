@@ -1,6 +1,6 @@
 """Library material STAINLESS_STEEL_304: austenitic (nonmagnetic) stainless steel 304 at 20 C: conductivity, thermal
 and elastic data."""
-from ._base import Material
+from ._base import Material, StrengthData
 
 
 STAINLESS_STEEL_304 = Material(
@@ -16,4 +16,10 @@ STAINLESS_STEEL_304 = Material(
                 'martensite / ferrite with permeability up to ~1.5-5 (set mu_dc yourself). No optical data.',
     summary='Stainless steel 304 (nonmagnetic, annealed) at 20 C: conductivity, heat and elastic data.\n\n'
             'Cold-worked parts can become slightly magnetic. No optical data.',
+    strength=StrengthData(
+        condition='sheet and plate, annealed, tension at room temperature, 0.2 % offset', yield_strength=2.05e8,
+        tensile_strength=5.15e8,
+        uncertainty='specified minima, quoted from memory of the standard: typical values are higher, cold-worked '
+                    'grades several times stronger',
+        reference='ASTM A240, type 304 minima'),
 )

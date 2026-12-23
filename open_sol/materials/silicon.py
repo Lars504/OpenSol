@@ -1,6 +1,6 @@
 """Library material SILICON: crystalline silicon at 1.55 um (n = 3.476) with thermal, elastic, photoelastic and
 drift-diffusion data and its Green 2008 n, k table."""
-from ._base import Material, NonlinearData, RamanData, ThirdOrderData
+from ._base import Material, NonlinearData, RamanData, StrengthData, ThirdOrderData
 from .nk_data import SILICON_GREEN_2008
 
 SILICON_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
@@ -15,6 +15,13 @@ SILICON_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
                 'unstrained',
     reference='shift and width: Claps et al., Opt. Express 11, 1731 (2003); gain: the low end of the 10-20 cm/GW '
               'range stated by Raghunathan et al., Opt. Express 15, 14355 (2007)'))
+
+SILICON_STRENGTH = StrengthData(
+    condition='single-crystal wafer specimens in planar biaxial flexure at room temperature: lower end of '
+              'the Weibull reference strengths found', tensile_strength=1.2e9,
+    uncertainty='set by surface flaws: 1.2 to 4.6 GPa in the source by surface quality, about 3 GPa for small '
+                'deep-etched tensile specimens, far less for ground or sawn dies',
+    reference='Chen et al., Silicon strength testing for mesoscale structural applications, MRS Proceedings')
 
 SILICON = Material(
     name='silicon',
@@ -38,7 +45,11 @@ SILICON = Material(
                 '~1.1 um: an nk_fit entry on its table gives dispersive, absorbing silicon (Green 2008, intrinsic, '
                 '300 K, 250-1450 nm, band-to-band only). Intrinsic: no sigma_dc (set it for doped silicon, e.g. 1e4 '
                 'S/m). k: the common engineering value, below the ~148 W/(m K) of pure bulk silicon. Elastic data: an '
-                'isotropic average (E 130 GPa along <100>, 169 GPa along <110>). Drift-diffusion data: 300 K, lightly '
+                'isotropic average (E 130 GPa along <100>, 169 GPa along <110>). The cubic crystal: add the entry '
+                "{'model': 'crystal', 'crystal': 'silicon', 'euler_deg': [45, 0, 0]} for a (100) wafer with x along "
+                '<110> (the flat; [0, 0, 0]: x along <100>), [45, 54.7356, 0] for a (111) wafer with x along <110>; '
+                "a 3D model adds 'plane': 'full' and needs tetrahedra, and has the surface normal along z (2D: along "
+                'y). Drift-diffusion data: 300 K, lightly '
                 'doped mobilities; the temperature_laws exponents are those of light doping too (weaker above about '
                 '1e23 1/m^3).',
     summary='Crystalline silicon at 1550 nm: refractive index 3.476 at every wavelength and no loss; real silicon '
@@ -48,4 +59,5 @@ SILICON = Material(
             'doped silicon.',
     nk_table=SILICON_GREEN_2008,
     nonlinear=SILICON_NONLINEAR,
+    strength=SILICON_STRENGTH,
 )

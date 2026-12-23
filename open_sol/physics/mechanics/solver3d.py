@@ -16,7 +16,9 @@ from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .fields3d import INPUT_ARRAYS_3D, OUTPUT_ARRAYS_3D, SOURCE_SLOTS_3D, MechanicsFields3D
 from .materials import DENSITY_SCHEMA, MECHANICAL_SCHEMA
 from .renderer3d import SolidRenderer3D
+from .safety import tensor_samples
 from .solver_common import MATERIAL_STATE_ARRAYS, SolidMechanicsBase, _require_published
+from .stress_measures import STRESS_COMPONENTS_3D, STRESS_MEASURES_3D, solid_measure
 from .system3d import ElasticSystem3D
 
 _EXPANSION_NAMES = ('alpha_xx', 'alpha_yy', 'alpha_zz')
@@ -188,6 +190,10 @@ class SolidMechanics3DPhysics(SolidMechanicsBase):
         self._output_cache = (name, array)
         return array
 
+    def stress_samples(self):
+        """safety.StressSamples of the shown solution at the cell centres (six outputs held at once)."""
+        return tensor_samples(self, STRESS_COMPONENTS_3D)
+
     def state(self) -> Mapping:
         """Outputs (computed on access), inputs and E / nu by name (_SolidState3D)."""
         return _SolidState3D(self)
@@ -239,8 +245,19 @@ class SolidMechanics3DPhysics(SolidMechanicsBase):
     def _record_probes(self, t, replace_same_time) -> None:
         """Probes by component (each output computed once per record)."""
         fields = _OutputFields(self)
+        measured = [probe for probe in self.probes if probe.field_component in STRESS_MEASURES_3D]
         for probe in sorted(self.probes, key=lambda probe: probe.field_component):
-            probe.record(fields, t, replace_same_time)
+            if probe not in measured:
+                probe.record(fields, t, replace_same_time)
+        if not measured:
+            return
+        stresses = {id(probe): [] for probe in measured}   # the six components at each cell, one output at a time
+        for name in STRESS_COMPONENTS_3D:
+            values = self.output(name)
+            for probe in measured:
+                stresses[id(probe)].append(values[probe.ix, probe.iy, probe.iz].copy())
+        for probe in measured:
+            probe.record_value(solid_measure(probe.field_component, *stresses[id(probe)]), t, replace_same_time)
 
     # --- supports, loads, probes ----------------------------------------------
 
@@ -290,8 +307,9 @@ class SolidMechanics3DPhysics(SolidMechanicsBase):
 
     def add_probe(self, ix: int, iy: int, iz: int, component: str = 'u_abs') -> FieldProbe:
         """Record an output field at full-grid cell (ix, iy, iz) whenever step records probes."""
-        if component not in OUTPUT_ARRAYS_3D:
-            raise ValueError(f"probe component {component!r} is not one of {', '.join(OUTPUT_ARRAYS_3D)}")
+        if component not in OUTPUT_ARRAYS_3D + STRESS_MEASURES_3D:
+            raise ValueError(f"probe component {component!r} is not one of "
+                             f"{', '.join(OUTPUT_ARRAYS_3D + STRESS_MEASURES_3D)}")
         cell = (ix, iy, iz)
         window = self.system.window
         if not all(axis_window.start <= index < axis_window.stop for axis_window, index in zip(window, cell)):

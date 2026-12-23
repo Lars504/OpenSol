@@ -35,6 +35,23 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   isotropic E / nu pair is not exact even then (its float32 storage shifts frequencies ~7e-9), so exact roller boxes
   use orthotropic c_ij.
 
+## Principal stresses and safety factors
+- `stress_measures.py` holds every formula of the principal stresses, their direction, maximum shear and hydrostatic
+  pressure (s1 >= s2 >= s3 signed, tension > 0; pressure > 0 in compression) for display, probes and criteria; the
+  fields are `on_request` and computed from the stress components at the place they are read (cell, node, integration
+  point), never stored or averaged themselves: averaging principal values or directions is wrong. The nonlinear
+  solids list their own `pressure` instead of `hydrostatic_pressure`.
+- In 2D stress_zz is a principal stress in every formulation; a solution with xz / yz shears (azimuthal order >= 1,
+  guided modes) has no measures (`shear_refusal`; validation: `definition_safety.derived_field_issues`).
+- The direction components are a unit axis with the sign rule n . (4, 2, 1) >= 0, 0 where the largest stress is double
+  or, in 2D, out of plane: never interpolate or average them.
+- `safety.py`: each element is judged with its own stress and strength (`stress_samples()` of each solver; FEM: the
+  element's own values before nodal averaging), so an interface never mixes materials. A solver with the feature needs
+  `stress_samples`, `safety_checks` and `checked_fields(self)` in its renderer. FEM samples belong to the shown
+  solution: `_points_current` / `_kept_samples` drop them when a new solution or a restored state is shown (a restored
+  state has output fields only: safety factors raise there).
+- Mode shapes and harmonic amplitudes have no safety factor (`SAFETY_STUDIES`).
+
 ## Overridable refusals (`core.model_check`, root rule)
 - Values with a soft range are judged by the validation (Param `soft_min` / `soft_max`, `refusal_issue`); the solver's
   own check of them goes through `plate_shell_dynamics.validated_check(domain)`, silent on an overridden model build

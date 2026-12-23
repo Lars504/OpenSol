@@ -3,6 +3,8 @@ from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D)
+from .safety import SAFETY_FIELDS, checked_fields, shown_field, window_utilisation
+from .stress_measures import STRESS_MEASURES_3D, display_measure, measure_field_infos
 
 
 def _signed(name, label, unit, parity, requires_study=''):
@@ -36,6 +38,9 @@ class SolidRenderer3D(PhysicsRenderer):
         'stress_xy': _signed('stress_xy', 'Shear stress xy', 'Pa', 'axial_z'),
         'stress_xz': _signed('stress_xz', 'Shear stress xz', 'Pa', 'axial_y'),
         'stress_yz': _signed('stress_yz', 'Shear stress yz', 'Pa', 'axial_x'),
+        # derived from the six stress components at every read (stress_measures); a harmonic response / mode shape: of
+        # the shown real parts, as von_mises
+        **measure_field_infos(3),
         'strain_xx': _signed('strain_xx', 'Strain xx', '1', 'even'),
         'strain_yy': _signed('strain_yy', 'Strain yy', '1', 'even'),
         'strain_zz': _signed('strain_zz', 'Strain zz', '1', 'even'),
@@ -72,6 +77,7 @@ class SolidRenderer3D(PhysicsRenderer):
 
     def __init__(self, physics):
         self.physics = physics
+        self.field_infos = {**type(self).field_infos, **checked_fields(physics)}   # + those of a safety_factor feature
 
     def device_field(self, component: str):
         self.field_info(component)
@@ -86,6 +92,10 @@ class SolidRenderer3D(PhysicsRenderer):
                              'frequency response)')
         if component in OUTPUT_ARRAYS_3D:
             return physics.output(component)[window]
+        if component in SAFETY_FIELDS:
+            return shown_field(component, window_utilisation(physics.safety_checks, physics.stress_samples()))
+        if component in STRESS_MEASURES_3D:   # the six components computed one after the other, held for this read
+            return display_measure(component, 3, lambda name: physics.output(name)[window])
         return getattr(physics.fields, component)[window]
 
     def time_label(self):

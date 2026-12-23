@@ -21,6 +21,8 @@ class FieldInfo:
     staggered: str = ''      # axes ('x', 'y', 'xy') along which the samples sit on the cells' hi faces (unfolding)
     plane_signs: str = ''    # 'x_lo:1 y_lo:-1': this field's own E parity on those mirror faces, replacing the
     #                          physics' face signs when unfolding (nlfd channels; core.mirror.plane_signs_text)
+    on_request: bool = False  # derived from other fields at every read: the default 'every field' snapshots leave it
+    #                          out; stored when StudySpec.stored_fields names it
 
     @property
     def required_studies(self) -> tuple:

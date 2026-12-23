@@ -30,7 +30,7 @@ INHERIT_POLES_TIP = ('Checked: use the frequency dependence of the library mater
                       'copy of the library ones.')
 INHERIT_WITH_CRYSTAL_TIP = 'Not available while the material uses crystal data: remove the crystal data first.'
 CRYSTAL_TIP = ('Fills the stiffness, density, piezoelectric coupling and permittivity of this material from the data '
-                'of a piezoelectric crystal, turned into the axes of the model.\n\n'
+                'of a crystal (piezoelectric or not), turned into the axes of the model.\n\n'
                 'The drawing is the plane of the wave: x is the direction the wave travels, y the surface normal. A '
                 'value typed in a property field above wins over the crystal value.')
 NO_CRYSTAL_TEXT = ('No crystal data: the stiffness, piezoelectric coupling and permittivity come from the property '
@@ -39,13 +39,16 @@ CRYSTAL_NAME_TIP = ('Crystal whose stiffness, piezoelectric coupling, permittivi
                      'The values are given in the standard axes of the crystal and turned by the Euler angles below.')
 CRYSTAL_LABELS = {'lithium_niobate': 'Lithium niobate', 'zinc_oxide': 'Zinc oxide',
                    'aluminum_nitride': 'Aluminium nitride', 'quartz': 'Quartz (alpha, right-handed)',
-                   'gallium_arsenide': 'Gallium arsenide'}
+                   'gallium_arsenide': 'Gallium arsenide', 'silicon': 'Silicon', 'germanium': 'Germanium',
+                   'gallium_nitride': 'Gallium nitride', 'silicon_carbide_4h': 'Silicon carbide (4H)'}
 CRYSTAL_CUT_TIP = ('Common substrate orientations: choosing one sets the three Euler angles.\n\n'
                     'Custom: the angles typed below match none of them.')
 CRYSTAL_CUTS = ((None, 'Custom angles'), ((0.0, 90.0, 90.0), 'Y-cut, travelling along Z (YZ)'),
                  ((90.0, 90.0, 0.0), 'X-cut, travelling along Y'),
                  ((0.0, 38.0, 0.0), '128° rotated Y-cut, travelling along X'),
-                 ((0.0, 0.0, 0.0), 'Z-cut, travelling along X'))   # (euler angles [deg], label)
+                 ((0.0, 0.0, 0.0), 'Z-cut, travelling along X'),
+                 ((45.0, 0.0, 0.0), 'Cubic crystal, (100) wafer, x along <110>'),
+                 ((45.0, 54.7356, 0.0), 'Cubic crystal, (111) wafer, x along <110>'))   # (euler angles [deg], label)
 CRYSTAL_ANGLES_TIP = ('Orientation of the crystal as three angles in degrees, the usual convention for surface '
                        'acoustic wave substrates: turn by the first angle about the crystal Z axis, then by the second '
                        'about the new X axis, then by the third about the new Z axis.\n\n'
@@ -219,7 +222,7 @@ UNKNOWN_PROPERTY_PARAM = Param('value', 'float', None, optional=True, field_depe
                                    'file.\n\nClear the field to remove it.')
 DISPERSION_TITLE = 'Frequency dependence (dispersion poles)'
 INHERIT_POLES_LABEL = 'Use the library poles'
-CRYSTAL_TITLE = 'Crystal data (piezoelectric)'
+CRYSTAL_TITLE = 'Crystal data (elastic, piezoelectric)'
 CRYSTAL_ENTRIES = tuple((name, CRYSTAL_LABELS.get(name, name)) for name in CRYSTALS)
 CRYSTAL_ITEM_TIPS = {name: f'Crystal class {data.crystal_class}. Data: {data.reference}.'
                      for name, data in CRYSTALS.items()}

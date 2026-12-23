@@ -59,7 +59,20 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   whole library optical dict, eps_zz included, so a table would silently make them isotropic.
 - A thermal dict always holds k, rho and cp_ together (or there is none): a material without k does not conduct in
   heat, which a partial dict would hide. Mechanical: youngs_modulus with poisson_ratio. Leave a property out rather
-  than guess it (the description says what is missing).
+  than guess it (the description says what is missing). Where k or cp has no source, alpha and rho stand in the
+  mechanical dict (`underfill_capillary`, `polysilicon`, `fr4_board_*`): all dicts merge into one.
+- Package polymers and solders scatter by product and process: an entry is one named product or data set at one stated
+  condition, never a mean of a class, and its description says so. E(T) is a `heat_T` expression in the description
+  for the user to write, not a property. An assumed value (a typical Poisson ratio) or one quoted from memory is
+  marked as such in the description.
+- Strengths (`Material.strength`: `StrengthData` = yield / tensile / compressive [Pa] of one source with condition,
+  uncertainty and reference, all required) are never a model property: only a safety_factor feature with strength
+  'material' reads them, so an entry can gain them without changing a model. Tensile of a brittle film = its mean
+  fracture stress in one test. Laws beyond the strengths (creep, viscoplasticity) do not belong in this record.
+- Orthotropic laminates hold the c_ij of one orientation, derived in code from the engineering constants (`fr4._board`),
+  one entry per thickness axis (`fr4_board_z` / `_y`).
+- `library_elastic_data` (`materials.selftests.check_elastic_and_strength_data`) checks every crystal and entry; a new
+  entry with the Hill average of a crystal joins `_AVERAGED`.
 - A library material carries data for every physics in one merged dict (`model_properties`; crystal and nk_fit
   entries expanded by `effective_material_data`, precedence library < crystal < user properties): the builder ignores
   names no physics of the model reads, and validation warns only for user-set ones, never library-merged or
@@ -85,6 +98,10 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   sets no optical index). `materials/__init__` detects crystal
   entries itself and imports crystal_tensors only to expand one, so a crystal_tensors edit reruns only crystal-model
   selftests (root "Selftest reuse and shared code").
+- Crystal entries serve non-piezoelectric crystals too (class 'm-3m': silicon, germanium; piezo entries written as 0).
+  A new class needs its names in the four `_*_NAMES` dicts, its branches in the `*_voigt` functions and its generators
+  in `coupling.selftests_piezo._CLASS_OPERATIONS`; a new crystal a label in `app_state.material_form.CRYSTAL_LABELS`.
+  Cubic wafers with x along <110>: euler_deg (45, 0, 0) for (100), (45, 54.7356, 0) for (111).
 - Tabulated curves (`Material.tables`, {`TABLE_KINDS` key: `MaterialTable`}, built with `MaterialTable.of_kind`):
   a kind fixes the axes, units, interpolation / extrapolation (what its consumer implements: a table cannot declare
   another) and the model property its rows feed; `model_properties()` puts the rows there ('B-H' -> `bh_curve`

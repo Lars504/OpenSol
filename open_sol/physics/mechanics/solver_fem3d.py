@@ -69,10 +69,12 @@ from .piezo_fem3d import (block_layout, check_permittivity_3d, coupled_mass_3d, 
 from .plate_shell_dynamics import validated_check
 from .pml3d import DEFAULT_PML_REFLECTION, elastic_pml_shell_3d, ring_wave_speed
 from .renderer3d import SolidRenderer3D
+from .safety import SAFETY_FIELDS, StressSamples, checked_fields, shown_field
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
                             host_array as _host, mixed_harmonic_operators)
 from .stiffness3d import (check_positive_definite_3d, element_stiffness_3d, harmonic_matrix_pair_3d, stress_3d,
                           thermal_stress_3d, unit_modulus_matrix_3d)
+from .stress_measures import STRESS_COMPONENTS_3D, STRESS_MEASURES_3D, measure_field, solid_measure
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D, DynamicSolid
 from .system_fem3d import ElasticFEMSystem3D
 from .tangent_update import TangentPolicy
@@ -744,7 +746,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def renderer(self):
         infos = ({**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D} if self.dynamic
                  else SolidRenderer3D.field_infos)
-        return LagrangeSampleRenderer(self, 'solid', infos, self._time_label)
+        return LagrangeSampleRenderer(self, 'solid', {**infos, **checked_fields(self)}, self._time_label)
 
     def _time_label(self):
         return f'solve {self.n_solves}'
@@ -879,7 +881,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def add_probe_at(self, point, component: str = 'u_abs') -> FieldProbe:
         """Record an output field at (x, y, z) [m] (its nodal display field evaluated in the containing element)
         whenever step records probes."""
-        allowed = self.output_arrays + (DYNAMIC_FIELDS_3D if self.dynamic else ())
+        allowed = self.output_arrays + STRESS_MEASURES_3D + (DYNAMIC_FIELDS_3D if self.dynamic else ())
         if component not in allowed:
             raise ValueError(f"probe component {component!r} is not one of {', '.join(allowed)} (velocities and "
                              'accelerations need dynamics)')
@@ -1633,6 +1635,15 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         """(DofMap3D, host coefficients) of a renderer component: outputs on the full-mesh P1 / P2 map (0 off the
         solid), inputs and E / nu per element (P0)."""
         self._check_rate_field(component)
+        if component in STRESS_MEASURES_3D:   # of the averaged nodal stress components, kept beside them
+            self._ensure_outputs(STRESS_COMPONENTS_3D)
+            if 'stress_xx' not in self._nodal:
+                return self.system.full, np.zeros(self.system.n_dofs)
+            if component not in self._nodal:
+                self._nodal[component] = measure_field(component, 3, self._nodal.__getitem__)
+            return self.system.full, self._nodal[component]
+        if component in SAFETY_FIELDS:   # per element (P0)
+            return self._element_map, shown_field(component, self._utilisation())
         if (component in self.output_arrays or component in PRESSURE_FIELDS_3D   # pressure: nodal, no state() array
                 or component in DYNAMIC_FIELDS_3D):   # v_* / a_* of a dynamic run: nodal, set by _publish_dynamic
             self._ensure_outputs((component,))
@@ -1909,6 +1920,21 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                                + imaginary_voigt[..., 2]) / 3.0)})
         return outputs
 
+    def _element_stresses(self) -> StressSamples:
+        """stress_samples: the element's own stresses at its dof points (not averaged)."""
+        solid = np.flatnonzero(self._solid)
+        local_points, full = local_dof_points_3d(self.order), self.system.full
+        values = self._point_outputs(solid, self._point_values(local_points)[1], self._output_thermal,
+                                     self._electric_field(solid, local_points), self._output_prestress,
+                                     **self._complex_output_parts(solid, local_points))
+        self._release_point_values('mechanical')
+
+        def position(index):
+            row, column = np.unravel_index(index, values['stress_xx'].shape)
+            return full.dof_points()[full.element_dofs[solid[row], column]]
+        return StressSamples(tuple(values[name] for name in STRESS_COMPONENTS_3D), solid, position,
+                             int(self.domain.n_elements))
+
     def _write_outputs(self, thermal=True, complex_displacement=None, prestress=None, green_lagrange=False,
                        omega=None, moduli=None):
         """Mark the outputs of system.unknown / _potential pending (thermal False: no -beta dT, a mode shape;
@@ -1925,6 +1951,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._output_omega = None if omega is None else float(omega)
         self._complex_displacement = complex_displacement
         self._pending_outputs = set(_OUTPUT_GROUPS)
+        self._points_current, self._kept_samples = True, None
         self._point_cache = {}
 
     def _write_element_field(self, name, elements, values):
@@ -2130,9 +2157,18 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._release_point_values('electric')
 
     def _record_probes(self, t, replace_same_time):
-        self._ensure_outputs(probe.field_component for probe, _, _ in self.probes)
+        names = {probe.field_component for probe, _, _ in self.probes}
+        measured = names.intersection(STRESS_MEASURES_3D)
+        self._ensure_outputs(names.union(STRESS_COMPONENTS_3D) if measured else names)
         for probe, element, reference in self.probes:
-            values = self._nodal.get(probe.field_component)
+            if probe.field_component in measured:   # the measure at the element's nodes, interpolated as the field is
+                nodes = np.asarray(self.system.full.element_dofs_of(np.array([element]))).ravel()
+                values = np.zeros(self.system.n_dofs)
+                if 'stress_xx' in self._nodal:
+                    values[nodes] = solid_measure(probe.field_component,
+                                                  *(self._nodal[name][nodes] for name in STRESS_COMPONENTS_3D))
+            else:
+                values = self._nodal.get(probe.field_component)
             value = 0.0 if values is None else float(evaluate_lagrange_3d(self.system.full, values, np.array([element]),
                                                                           reference[None, :], gradients=False)[0][0])
             probe.record_value(np.float32(value), t, replace_same_time)

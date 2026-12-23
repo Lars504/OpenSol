@@ -33,7 +33,8 @@ GERMANIUM_4UM = Material(
                 '2.5 um. dndT is a mid-IR room-temperature value (it grows with temperature). Thermal, DC and '
                 'drift-diffusion data (300 K, lightly doped mobilities, radiative recombination) from the Ioffe '
                 'semiconductor database; no sigma_dc (intrinsic germanium conducts about 2 S/m at 300 K through its '
-                'n_i; set sigma_dc for doped germanium). Elastic data: an isotropic average of the cubic crystal.',
+                'n_i; set sigma_dc for doped germanium). Elastic data: an isotropic average of the cubic '
+                "crystal; the crystal itself: the entry {'model': 'crystal', 'crystal': 'germanium', ...}.",
     summary='Germanium for mid-infrared light, with its optical values at 4 micrometres (refractive index 4.025), '
             'not at 1550 nm, where germanium absorbs strongly (use the germanium entry there).\n\n'
             'For other mid-infrared wavelengths (2.5 to 12 micrometres) add a tabulated-data fit pole.',

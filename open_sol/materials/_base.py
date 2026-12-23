@@ -1,6 +1,7 @@
 """Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid property dicts,
-tables, nonlinear optical data), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes,
-units and rules), TABLE_KINDS and NonlinearData (SecondOrderData, ThirdOrderData, RamanData).
+tables, nonlinear optical data, strengths), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x)
+curve, its axes, units and rules), TABLE_KINDS, NonlinearData (SecondOrderData, ThirdOrderData, RamanData) and
+StrengthData.
 
 NkTable: tabulated complex index for the nk_fit dispersion fit. MaterialTable: a tabulated curve with its source;
 TABLE_KINDS: the curves a Material may carry and the model property each feeds."""
@@ -257,12 +258,42 @@ class NonlinearData:
 
 
 @dataclass(frozen=True)
+class StrengthData:
+    """Strengths [Pa] of one source for one stated condition (process, specimen, rate, direction) at `temperature` [K]:
+    yield_strength (uniaxial, a ductile material), tensile_strength (ultimate stress of a ductile material, mean
+    fracture stress of a brittle one) and compressive_strength; None = no value in the source. Films, solders and
+    brittle parts scatter by process and size, so `condition` and `uncertainty` are part of the value. Read only on
+    request, by a safety_factor feature whose strength is 'material' (physics.mechanics.definition_safety); never
+    part of model_properties()."""
+
+    condition: str
+    uncertainty: str
+    reference: str
+    yield_strength: Optional[float] = None
+    tensile_strength: Optional[float] = None
+    compressive_strength: Optional[float] = None
+    temperature: float = 298.0
+
+    def __post_init__(self):
+        given = {name: getattr(self, name) for name in ('yield_strength', 'tensile_strength', 'compressive_strength')
+                 if getattr(self, name) is not None}
+        if not (given and self.condition):
+            raise ValueError('StrengthData needs at least one strength and its condition (process, specimen)')
+        _check_nonlinear('StrengthData', {**given, 'temperature': self.temperature}, self.uncertainty, self.reference)
+        if not all(value > 0.0 for value in (*given.values(), self.temperature)):
+            raise ValueError(f'StrengthData: strengths and temperature must be > 0, got {given}')
+        if self.yield_strength is not None and self.tensile_strength is not None and (
+                self.yield_strength > self.tensile_strength):
+            raise ValueError('StrengthData: yield_strength lies above tensile_strength')
+
+
+@dataclass(frozen=True)
 class Material:
     """Library material: EM dispersion pole(s), static optical (EM) dict, thermal dict (`cp_` = specific heat),
     mechanical dict (isotropic youngs_modulus / poisson_ratio), electrical dict (DC sigma_dc / eps_dc), magnetic dict
     (mu_dc: the initial relative permeability; beside a 'B-H' table its first-row secant), fluid dict (viscosity),
-    tables ({TABLE_KINDS key: MaterialTable}, e.g. the 'B-H' curve), nonlinear optical data and the ASCII description
-    describe('materials') shows."""
+    tables ({TABLE_KINDS key: MaterialTable}, e.g. the 'B-H' curve), nonlinear optical data, strengths and the ASCII
+    description describe('materials') shows."""
 
     name: str
     em: Optional[object] = None
@@ -277,6 +308,7 @@ class Material:
     tables: Optional[dict] = None        # {TABLE_KINDS key: MaterialTable}; each feeds its kind's model property
     magnetic: Optional[dict] = None      # static magnetic data (mu_dc) of the magnetic physics types
     nonlinear: Optional[NonlinearData] = None   # d / n2 / tpa_beta, read only on request (never a model property)
+    strength: Optional[StrengthData] = None     # yield / tensile / compressive, read only on request (likewise)
 
     def __post_init__(self):
         if self.tables is None:

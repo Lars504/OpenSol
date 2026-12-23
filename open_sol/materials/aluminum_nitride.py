@@ -1,5 +1,6 @@
 """Library material ALUMINUM_NITRIDE_Z_CUT: c-axis-oriented aluminium nitride (wurtzite AlN, uniaxial, optic axis along
-z) at 1.55 um from the Pastrnak and Roskovcova 1966 Sellmeier formulas (n_o, n_e); optical data only."""
+z) at 1.55 um from the Pastrnak and Roskovcova 1966 Sellmeier formulas (n_o, n_e), with bulk thermal and
+averaged elastic data."""
 from ._base import Material, NonlinearData, SecondOrderData, ThirdOrderData
 from .index_formulas import IndexFormula, sellmeier
 
@@ -28,6 +29,9 @@ ALUMINUM_NITRIDE_Z_CUT = Material(
     # n_o = 2.1199 in plane (E_x, E_y), n_e = 2.1602 along the c axis z (E_z)
     optical=dict(eps_r=ALUMINUM_NITRIDE_ORDINARY_INDEX.permittivity(),
                  eps_zz=ALUMINUM_NITRIDE_EXTRAORDINARY_INDEX.permittivity()),
+    # Ioffe semiconductor database, 300 K, single crystal; alpha: a axis (in plane), alpha_zz: c axis
+    thermal=dict(k=285.0, rho=3260.0, cp_=600.0, alpha=4.15e-6, alpha_zz=5.27e-6),
+    mechanical=dict(youngs_modulus=2.94e11, poisson_ratio=0.257),   # Hill average of the crystal entry's c_ij
     description='Aluminium nitride (wurtzite AlN) with its c (optic) axis along z, as sputtered or epitaxial c-axis '
                 'films grow, at 1.55 um and room temperature: eps_zz = n_e^2 is seen by E_z (em_fdtd_ez, '
                 'em_fdfd_ez), eps_r = n_o^2 by E_x / E_y. Lossless. n_o and n_e from the single-crystal Sellmeier '
@@ -36,11 +40,15 @@ ALUMINUM_NITRIDE_Z_CUT = Material(
                 '~ 2.16 of the AlN photonics literature). Film indices depend on the deposition (sputtered films '
                 'are often lower). No table (an nk_fit entry would drop eps_zz); at another wavelength set eps_r / '
                 'eps_zz from materials.aluminum_nitride.ALUMINUM_NITRIDE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX '
-                '.permittivity(lambda). Optical data only: the elastic, piezoelectric and clamped DC tensors come '
+                '.permittivity(lambda). Thermal data: Ioffe semiconductor database, bulk single '
+                'crystal at 300 K (alpha averaged over 20-800 C: near room temperature it is smaller); sputtered films '
+                'conduct far less, by thickness and texture: set k for your film. Elastic '
+                'data: an isotropic (Hill) average; the anisotropic elastic, piezoelectric and clamped DC tensors come '
                 "from a crystal entry {'model': 'crystal', 'crystal': 'aluminum_nitride', ...} (its own notes on "
                 'their provenance).',
     summary='Aluminium nitride film with its crystal axis out of the plane, at 1550 nm: refractive index 2.120 for the '
             'electric field in the plane, 2.160 along z (out of the plane), no loss.\n\n'
+            'Its thermal conductivity is that of a bulk crystal: thin films conduct far less. '
             'For its piezoelectric and elastic data add the aluminium nitride crystal entry.',
     nonlinear=ALUMINUM_NITRIDE_NONLINEAR,
 )

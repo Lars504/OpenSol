@@ -1,7 +1,10 @@
-"""Self-test checks of the dispersive library entries (CPU, no model run): their poles against the published index
-formulas and independent reference numbers. The SelfTestCase that runs them lives in model.selftests_analytic, which
-passes its SubChecks.add (materials imports no model)."""
+"""Self-test checks of the library entries (CPU, no model run): the poles of the dispersive ones against the published
+index formulas and independent reference numbers, and the elastic, thermal and strength data of the crystals and
+entries. The SelfTestCases that run them live in model.selftests_analytic, which passes its SubChecks.add (materials
+imports no model)."""
 import math
+
+import numpy as np
 
 from ..core.constants import C0
 
@@ -79,3 +82,82 @@ def check_dispersive_materials(add):
         value = index(name, wavelength) - wavelength * slope
         add(f'{name}_group_index', abs(value - expected) <= tolerance, value=value, expected=expected,
             tolerance=tolerance)
+
+
+# (crystal, model direction, Euler angles [deg], E [GPa]): literature E of silicon along <100>, <110>, <111>
+# (Hopcroft, Nix and Kenny 2010); directions of the 'full' axes: x along <110> on both wafers, z the wafer normal
+_CRYSTAL_MODULI = (('silicon', 0, (0.0, 0.0, 0.0), 130.0), ('silicon', 0, (45.0, 0.0, 0.0), 169.0),
+                   ('silicon', 2, (45.0, 0.0, 0.0), 130.0), ('silicon', 0, (45.0, 54.7356, 0.0), 169.0),
+                   ('silicon', 2, (45.0, 54.7356, 0.0), 188.0))
+_MODULUS_TOLERANCE = 0.01
+_ZENER_RATIOS = (('silicon', 1.56), ('germanium', 1.66), ('gallium_arsenide', 1.83))   # 2 c44 / (c11 - c12), +- 0.02
+# entries whose isotropic constants are the Hill average of the crystal of the same name (crystal, entry)
+_AVERAGED = (('silicon', 'silicon'), ('germanium', 'germanium'), ('gallium_nitride', 'gallium_nitride'),
+             ('aluminum_nitride', 'aluminum_nitride_z_cut'), ('silicon_carbide_4h', 'silicon_carbide_4h'))
+_AVERAGE_TOLERANCES = (0.02, 0.01)   # relative E, absolute Poisson ratio
+_SYMMETRIC_NAMES = tuple(tuple(f'c{min(i, j) + 1}{max(i, j) + 1}' for j in range(6)) for i in range(6))
+
+
+def _hill_average(stiffness):
+    """(E [Pa], Poisson ratio): mean of the Voigt and Reuss averages of a (6, 6) stiffness."""
+    compliance = np.linalg.inv(stiffness)
+    bulk, shear = [], []
+    for matrix, normal, twist in ((stiffness, 1.0, 1.0), (compliance, 1.0, 0.25)):
+        diagonal, coupled = np.trace(matrix[:3, :3]), matrix[0, 1] + matrix[0, 2] + matrix[1, 2]
+        bulk.append(normal * (diagonal + 2.0 * coupled))                            # 9 K, 1 / K
+        shear.append(diagonal - coupled + 3.0 * twist * np.trace(matrix[3:, 3:]))   # 15 G, 15 / (4 G)
+    k, g = 0.5 * (bulk[0] / 9.0 + 1.0 / bulk[1]), 0.5 * (shear[0] / 15.0 + 15.0 / (4.0 * shear[1]))
+    return 9.0 * k * g / (3.0 * k + g), (3.0 * k - 2.0 * g) / (2.0 * (3.0 * k + g))
+
+
+def check_elastic_and_strength_data(add):
+    """add(name, passed, value=None, **details) per sub-check of the elastic, thermal and strength data of the crystals
+    and library entries: positive definite stiffness, literature moduli along wafer directions, averages, the FR-4
+    engineering constants, complete dicts, strengths outside the model properties."""
+    from . import REGISTRY
+    from .crystal_tensors import CRYSTALS, FULL_AXES, crystal_tensors, model_tensors
+
+    for name in CRYSTALS:
+        smallest = float(np.linalg.eigvalsh(crystal_tensors(name)[0]).min())
+        add(f'{name}_crystal_stable', smallest > 0.0, value=smallest)
+    for crystal, axis, euler, expected in _CRYSTAL_MODULI:
+        modulus = 1e-9 / float(np.linalg.inv(model_tensors(crystal, euler, FULL_AXES)[0])[axis, axis])
+        add(f"{crystal}_{'xyz'[axis]}_{'_'.join(f'{angle:g}' for angle in euler)}",
+            abs(modulus - expected) <= _MODULUS_TOLERANCE * expected, value=modulus, expected=expected)
+    for crystal, expected in _ZENER_RATIOS:
+        c = CRYSTALS[crystal].stiffness
+        ratio = 2.0 * c['c44'] / (c['c11'] - c['c12'])
+        add(f'{crystal}_zener_ratio', abs(ratio - expected) <= 0.02, value=ratio, expected=expected)
+    for crystal, entry in _AVERAGED:
+        youngs, poisson = _hill_average(crystal_tensors(crystal)[0])
+        held = REGISTRY[entry].mechanical
+        add(f'{entry}_average', abs(held['youngs_modulus'] / youngs - 1.0) <= _AVERAGE_TOLERANCES[0]
+            and abs(held['poisson_ratio'] - poisson) <= _AVERAGE_TOLERANCES[1], value=[youngs, poisson])
+        add(f'{entry}_density', REGISTRY[entry].model_properties()['rho'] == CRYSTALS[crystal].rho)
+
+    for name, normal in (('fr4_board_z', 2), ('fr4_board_y', 1)):
+        held = REGISTRY[name].mechanical
+        stiffness = np.array([[held.get(entry, 0.0) for entry in row] for row in _SYMMETRIC_NAMES])
+        compliance = np.linalg.inv(stiffness)
+        plane = [axis for axis in range(3) if axis != normal]
+        first, second = plane
+        constants = [1.0 / compliance[first, first], 1.0 / compliance[second, second], 1.0 / compliance[normal, normal],
+                     -compliance[first, second] / compliance[first, first],
+                     -compliance[first, normal] / compliance[first, first], stiffness[3 + normal, 3 + normal]]
+        expected = [16.9e9, 16.9e9, 7.4e9, 0.11, 0.39, 7.6e9]   # E_1, E_2, E_3, nu_12, nu_13, G_12
+        error = max(abs(value / reference - 1.0) for value, reference in zip(constants, expected))
+        expansion = [held[f'alpha_{axis}{axis}'] for axis in 'xyz']
+        add(f'{name}_engineering_constants', error < 1e-12 and np.linalg.eigvalsh(stiffness).min() > 0.0
+            and int(np.argmax(expansion)) == normal, value=error)
+
+    for name, material in REGISTRY.items():
+        held = material.mechanical or {}
+        if ('youngs_modulus' in held) != ('poisson_ratio' in held):
+            add(f'{name}_elastic_pair', False)
+        elif 'youngs_modulus' in held and not (held['youngs_modulus'] > 0.0 and -1.0 < held['poisson_ratio'] < 0.5):
+            add(f'{name}_elastic_range', False, value=[held['youngs_modulus'], held['poisson_ratio']])
+        if material.thermal and not {'k', 'rho', 'cp_'} <= set(material.thermal):
+            add(f'{name}_thermal_complete', False, value=sorted(material.thermal))
+    strengths = [name for name, material in REGISTRY.items() if material.strength is not None]
+    leaked = [name for name in strengths if any(key.endswith('_strength') for key in REGISTRY[name].model_properties())]
+    add('strength_data', bool(strengths) and not leaked, value=len(strengths), leaked=leaked)

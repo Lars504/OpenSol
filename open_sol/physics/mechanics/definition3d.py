@@ -78,6 +78,7 @@ from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT
 from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
                                           transducer_feature)
+from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
@@ -95,6 +96,8 @@ from .multigrid3d import (CHEBYSHEV_DEGREE, POWER_ITERATIONS, block_cycle_bytes,
 from .pml3d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, PMLPadding
 from .renderer3d import SolidRenderer3D
 from .squeeze_film import GAP_SIDES, VENT_CHOICES
+from .safety import SAFETY_FIELD_INFOS
+from .stress_measures import STRESS_MEASURES_3D
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D
 from .selftests_3d import HEATED_CHIP_STRESS_DESCRIPTION, HEATED_CHIP_STRESS_LABEL, heated_chip_stress_3d_spec
 from .selftests_bloch3d import BAND_DIAGRAM_3D_DESCRIPTION, BAND_DIAGRAM_3D_LABEL, solid_bloch_band_diagram_3d_spec
@@ -160,7 +163,7 @@ _PROBE_FIELDS = OUTPUT_ARRAYS_3D + ELECTRIC_OUTPUT_ARRAYS_3D + ENERGY_OUTPUT_ARR
 _TETRAHEDRA_ONLY_FIELDS = ELECTRIC_OUTPUT_ARRAYS_3D + ENERGY_OUTPUT_ARRAYS_3D   # the tensor state() has none
 # probe quantities: the fields above and the rates of a dynamic solid (tetrahedra)
 _PROBE_INFOS = {**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D}
-_PROBE_CHOICES = _PROBE_FIELDS + DYNAMIC_FIELDS_3D
+_PROBE_CHOICES = _PROBE_FIELDS + STRESS_MEASURES_3D + DYNAMIC_FIELDS_3D
 _COMPLEX_BYTES = 16
 _INT64_BYTES = 8
 # = piezo.ELECTRODE_CONNECTIONS + (piezo.RESISTIVE_LOAD,) (piezo imports cupy)
@@ -1017,6 +1020,7 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
                                            'only (the rectangular-cell solid has no frequency response)')
                       for name in HARMONIC_IMAG_FIELDS_3D + PRESSURE_FIELDS_3D
                       if f'{physics_spec.name}.{name}' in (vctx.spec.study.stored_fields or []))
+    issues.extend(derived_field_issues(vctx, physics_spec, STRESS_MEASURES_3D))
     issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron', 3))
     return issues
 
@@ -2506,6 +2510,7 @@ _FEATURES = (
     frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y', 'u_z'), (TETRAHEDRON_MESH,)),
     _resonance_table_feature(),
     buckling_table_feature((TETRAHEDRON_MESH,)),
+    safety_factor_feature(_GRIDS),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     SLIDE_FILM_FEATURE,
@@ -2539,10 +2544,12 @@ _FEATURES = (
     *WAVEGUIDE_PORT_FEATURES,   # elastic waveguide ports of the frequency response (definition_ports3d)
 )
 
-_FIELD_INFOS = tuple(SolidRenderer3D.field_infos.values()) + tuple(DYNAMIC_FIELD_INFOS_3D.values())
-# state() of the tensor-mesh solver has no electric / energy arrays (rendered as 0): not usable in expressions
+_FIELD_INFOS = (*SolidRenderer3D.field_infos.values(), *DYNAMIC_FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values())
+# state() of the tensor-mesh solver has no electric / energy arrays (rendered as 0) and none holds the derived stress
+# measures: not usable in expressions
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
-                           if info.name not in _TETRAHEDRA_ONLY_FIELDS and not info.requires_study)
+                           if info.name not in _TETRAHEDRA_ONLY_FIELDS
+                           and not (info.requires_study or info.on_request))
 _SLOT_DOCS = {
     'temperature_rise': ('K', f'Coupled temperature above the stress-free state ({THERMAL_STRAIN_COUPLING}: heat T - '
                               'T0), added to the temperature_change features (field temperature_rise_ext); each '
@@ -2566,7 +2573,12 @@ SOLID_MECHANICS_3D = PhysicsType(
                 f'_zz), dT = temperature_rise (coupled, {THERMAL_STRAIN_COUPLING}) + temperature_rise_ext '
                 '(temperature_change features). Forces and reactions in N. u_x, u_y, u_z are the displacement [m], '
                 'u_abs its magnitude; strain_xy / _xz / _yz tensor shear strains (half the engineering strain); '
-                'elastic_strain_* = strain - alpha dT. Void cells (no stiffness) are not solved and output 0. Faces '
+                'elastic_strain_* = strain - alpha dT. principal_stress_1 >= _2 >= _3 (tension > 0), '
+                'principal_direction_x / _y / _z (unit vector of the largest, 0 where it is not unique), '
+                'max_shear_stress = (s1 - s3) / 2 and hydrostatic_pressure = -tr(sigma) / 3 are derived from the '
+                'stress components when read (stored in snapshots only when stored_fields names them); the '
+                'safety_factor feature compares them with a strength. '
+                'Void cells (no stiffness) are not solved and output 0. Faces '
                 'without a support or load are traction free; every solid region needs supports stopping all six rigid '
                 'motions, e.g. rollers on one x, one y and one z face (validation checks the directions, the build the '
                 'rank per region; regions touching along an edge or at a corner count as joined, so a hinge there '
@@ -2680,6 +2692,7 @@ def _selftest_cases():
     from .selftests_squeeze_film import SQUEEZE_FILM_CASES
     from .selftests_squeeze_film_model import SQUEEZE_FILM_MODEL_CASES
     from .selftests_gas_film import GAS_FILM_3D_CASES
+    from .selftests_stress_measures import STRESS_MEASURE_CASES_3D
     from .selftests_swept_plate import SWEPT_PLATE_CASES
     from .selftests_quantum import QUANTUM_BATH_3D_CASES
     from .selftests_thermoelastic import THERMOELASTIC_3D_CASES
@@ -2687,6 +2700,7 @@ def _selftest_cases():
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
             + SQUEEZE_FILM_MODEL_CASES + GAS_FILM_3D_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES
+            + STRESS_MEASURE_CASES_3D
             + QUANTUM_BATH_3D_CASES
             + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES
             + ELECTROMECHANICAL_3D_CASES)

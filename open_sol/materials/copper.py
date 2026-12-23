@@ -1,6 +1,6 @@
 """Library material COPPER: annealed copper at 20 C (100 % IACS conductivity), thermal and elastic data for coils,
 bus bars and eddy-current conductors."""
-from ._base import Material
+from ._base import Material, StrengthData
 
 
 COPPER = Material(
@@ -18,4 +18,11 @@ COPPER = Material(
                 'No optical data (use gold / silver / aluminum or your own poles for optics).',
     summary='Annealed copper at 20 C (100 % IACS): conductivity, heat and elastic data for coils and conductors.\n\n'
             'Resistance rises 0.39 % per kelvin. No optical data.',
+    strength=StrengthData(
+        condition='bulk copper C11000, annealed (OS050 temper), tension at 20 C, 0.5 % extension under load',
+        yield_strength=6.9e7, tensile_strength=2.2e8, temperature=293.0,
+        uncertainty='quoted from memory of the handbook table; cold work raises the yield strength several times; '
+                    'plated films are stronger by grain size and thickness (tensile strength of one plated film: '
+                    '240 MPa)',
+        reference='Copper Development Association, UNS C11000 temper table'),
 )

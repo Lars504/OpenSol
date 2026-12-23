@@ -1,6 +1,6 @@
 """Library material ALUMINUM: a near-IR Drude pole (fit at 1.55 um), thermal, elastic and DC-conductivity data, and its
 Rakic 1995 n, k table."""
-from ._base import Material
+from ._base import Material, StrengthData
 from .nk_data import ALUMINUM_RAKIC_1995
 from ..physics.em.materials import DrudePole
 
@@ -19,4 +19,10 @@ ALUMINUM = Material(
             'Its default optical data fit wavelengths near 1550 nm only and are wrong in the visible and '
             'ultraviolet; there add a tabulated-data fit pole (measured data, 207 to 1771 nm).',
     nk_table=ALUMINUM_RAKIC_1995,
+    strength=StrengthData(
+        condition='bulk aluminium 1100-O (99 %, annealed), tension at 24 C, 0.2 % offset', yield_strength=3.4e7,
+        tensile_strength=9.0e7, temperature=297.0,
+        uncertainty='quoted from memory of the handbook table; cold-worked stock and thin films are several times '
+                    'stronger',
+        reference='ASM Handbook Vol. 2, aluminium 1100'),
 )

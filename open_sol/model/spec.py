@@ -394,7 +394,8 @@ class ParameterStudySpec:
 
 @dataclass
 class StudySpec:
-    """settings = values of the StudyType params; stored_fields 'physics.component' ([] -> every output field);
+    """settings = values of the StudyType params; stored_fields 'physics.component' ([] -> every output field but
+    the FieldInfo.on_request ones);
     stored_cuts: 3D cut planes [axis, position] snapshots store besides the mid-height z cut."""
     type: str = TIME_DEPENDENT_STUDY
     settings: dict = field(default_factory=dict)

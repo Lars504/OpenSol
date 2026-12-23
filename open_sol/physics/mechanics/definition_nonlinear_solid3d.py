@@ -25,12 +25,14 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, law_constants, law_issues,
                                        linear_elastic_only, material_features, temperature_factors, used_laws)
 from .definition_methods import linear_back_end
+from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
                                          SOURCE_SLOT_DOCS, _contact_features, _contact_rounds, _time_function,
                                          group_point_items)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
 from .nonlinear_solid3d import ELEMENT_OUTPUTS_3D, FIELD_INFOS_3D, NonlinearSolid3DPhysics
+from .safety import SAFETY_FIELD_INFOS
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_3D_TYPE_NAME = 'nonlinear_solid_3d'
@@ -242,6 +244,7 @@ _FEATURES = (
                             '(t = end of the step).',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside,
                 grids=(TETRAHEDRON_MESH,)),
+    safety_factor_feature((TETRAHEDRON_MESH,)),
 )
 
 
@@ -291,6 +294,7 @@ def _validate(vctx, physics_spec, settings_values):
                                            'body (contact alone does not hold it at assembly)'))
     element_name = f"{settings_values.get('discretization', 'quadratic')} tetrahedron"
     issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_3D_TYPE_NAME, element_name))
+    issues.extend(derived_field_issues(vctx, physics_spec, ()))
     issues.extend(cg_solver_issues(vctx, physics_spec, path))
     time_integration = settings_values.get('time_integration')
     if vctx.study_type == TIME_DEPENDENT_STUDY and time_integration in DYNAMIC_INTEGRATIONS:
@@ -462,7 +466,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'frictionless contact of faces with rigid moving planes (penalty or augmented Lagrangian); '
                 'stationary: load_steps increments; time_dependent: quasi-static steps (history, creep) or implicit '
                 'dynamics with the consistent mass and Rayleigh damping (Newmark average acceleration, '
-                'generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, '
+                'generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, principal stresses, '
                 'pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) otherwise; tensor shear '
                 'components, thermal part included), the equivalent plastic / creep / inelastic strain, the inelastic '
                 'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
@@ -478,7 +482,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
     source_slots=SOURCE_SLOT_DOCS,
-    output_fields=tuple(FIELD_INFOS_3D.values()),
+    output_fields=(*FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
     solver_roles={'linear': NONLINEAR_SOLID_3D_LINEAR_ROLE},
@@ -495,7 +499,8 @@ NONLINEAR_SOLID_3D = PhysicsType(
 
 def _selftest_cases():
     from .selftests_nonlinear_solid3d import NONLINEAR_SOLID_3D_CASES
-    return NONLINEAR_SOLID_3D_CASES
+    from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES_3D
+    return NONLINEAR_SOLID_3D_CASES + NONLINEAR_STRESS_MEASURE_CASES_3D
 
 
 def register(registry):

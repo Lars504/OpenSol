@@ -146,14 +146,45 @@ CRYSTALS = {
                           '2021; the r41 sign relative to e14 depends on the axis convention (+1.43 and -1.5 pm/V '
                           'are both quoted; measured magnitudes 1.3 unclamped, 1.9 clamped) and is not settled '
                           '(Adachi 1985, J. Appl. Phys.)'),
+    'silicon': CrystalData(
+        'm-3m', 2329.0, {'c11': 1.6564e11, 'c12': 0.6394e11, 'c44': 0.7951e11}, {}, (11.7, 11.7),
+        'McSkimin and Andreatch 1964 (J. Appl. Phys. 35, 2161), ultrasonic, 25 C, lightly doped (heavy doping changes '
+        'them by a few percent); no piezoelectric effect',
+        photoelastic={'p11': -0.094, 'p12': 0.017, 'p44': -0.051},
+        optical_reference='p: the values of the library entry silicon (near 1.55 um); no Pockels effect in the '
+                          'unstrained crystal'),
+    'germanium': CrystalData(
+        'm-3m', 5323.0, {'c11': 1.290e11, 'c12': 0.483e11, 'c44': 0.6725e11}, {}, (16.2, 16.2),
+        'McSkimin, 298 K, as quoted in a later lattice-dynamics paper, original not seen (Ioffe database: 126, 44, '
+        '67.7 GPa); eps from memory; no piezoelectric effect',
+        optical_reference='no photoelastic data entered'),
+    'gallium_nitride': CrystalData(
+        '6mm', 6150.0,
+        {'c11': 3.90e11, 'c12': 1.45e11, 'c13': 1.06e11, 'c33': 3.98e11, 'c44': 1.05e11},
+        {'e15': -0.30, 'e31': -0.49, 'e33': 0.73}, (9.5, 10.4),
+        'c: Polian, Grimsditch and Grzegory 1996 (J. Appl. Phys. 79, 3343), Brillouin scattering. e31 and e33: '
+        'computed values of Bernardini, Fiorentini and Vanderbilt 1997 (Phys. Rev. B 56, R10024), e15 a measured value '
+        'often quoted beside them, all from memory, not rechecked; measured e31 and e33 scatter by tens of percent. '
+        'eps: static values of Barker and Ilegems 1973, taken as clamped, from memory. Wurtzite, +Z the Ga face',
+        optical_reference='no photoelastic or Pockels data entered'),
+    'silicon_carbide_4h': CrystalData(
+        '6mm', 3211.0,
+        {'c11': 5.01e11, 'c12': 1.11e11, 'c13': 0.52e11, 'c33': 5.53e11, 'c44': 1.63e11}, {}, (9.66, 10.03),
+        'Kamitani et al. 1997 (J. Appl. Phys. 82, 3152), Brillouin scattering: the 6H values, which the 4H ones match '
+        'within the uncertainty (+- 4 GPa; c13 +- 9). eps: the 6H values of Patrick and Choyke 1970, from memory. The '
+        'weak piezoelectric effect is left out (0)',
+        optical_reference='no photoelastic or Pockels data entered'),
 }
+_CUBIC_CLASSES = ('-43m', 'm-3m')
 _STIFFNESS_NAMES = {'3m': ('c11', 'c12', 'c13', 'c14', 'c33', 'c44'), '32': ('c11', 'c12', 'c13', 'c14', 'c33', 'c44'),
-                    '6mm': ('c11', 'c12', 'c13', 'c33', 'c44'), '-43m': ('c11', 'c12', 'c44')}
+                    '6mm': ('c11', 'c12', 'c13', 'c33', 'c44'), '-43m': ('c11', 'c12', 'c44'),
+                    'm-3m': ('c11', 'c12', 'c44')}
 _PIEZO_NAMES = {'3m': ('e15', 'e22', 'e31', 'e33'), '32': ('e11', 'e14'), '6mm': ('e15', 'e31', 'e33'),
-                '-43m': ('e14',)}
+                '-43m': ('e14',), 'm-3m': ()}
 _PHOTOELASTIC_NAMES = {'3m': ('p11', 'p12', 'p13', 'p14', 'p31', 'p33', 'p41', 'p44'),
                        '32': ('p11', 'p12', 'p13', 'p14', 'p31', 'p33', 'p41', 'p44'),
-                       '6mm': ('p11', 'p12', 'p13', 'p31', 'p33', 'p44'), '-43m': ('p11', 'p12', 'p44')}
+                       '6mm': ('p11', 'p12', 'p13', 'p31', 'p33', 'p44'), '-43m': ('p11', 'p12', 'p44'),
+                       'm-3m': ('p11', 'p12', 'p44')}
 _POCKELS_NAMES = {'3m': ('r13', 'r22', 'r33', 'r51'), '32': ('r11', 'r41'), '6mm': ('r13', 'r33', 'r51'),
                   '-43m': ('r41',)}
 
@@ -162,7 +193,7 @@ def stiffness_voigt(crystal_class, values):
     """(6, 6) c^E [Pa] of a crystal class from its independent constants (c66 = (c11 - c12) / 2 for 3m / 32 / 6mm)."""
     v = {name: float(values.get(name, 0.0)) for name in _STIFFNESS_NAMES[crystal_class]}
     c = np.zeros((6, 6))
-    if crystal_class == '-43m':
+    if crystal_class in _CUBIC_CLASSES:
         c[0, 0] = c[1, 1] = c[2, 2] = v['c11']
         c[0, 1] = c[0, 2] = c[1, 2] = v['c12']
         c[3, 3] = c[4, 4] = c[5, 5] = v['c44']
@@ -179,7 +210,7 @@ def stiffness_voigt(crystal_class, values):
 
 
 def piezo_voigt(crystal_class, values):
-    """(3, 6) e [C/m^2] of a crystal class (3m: mirror normal to X; 32: X the 2-fold axis)."""
+    """(3, 6) e [C/m^2] of a crystal class (3m: mirror normal to X; 32: X the 2-fold axis; m-3m: 0)."""
     v = {name: float(values.get(name, 0.0)) for name in _PIEZO_NAMES[crystal_class]}
     e = np.zeros((3, 6))
     if crystal_class == '3m':
@@ -195,7 +226,7 @@ def piezo_voigt(crystal_class, values):
     elif crystal_class == '32':
         e[0, 0], e[0, 1], e[0, 3] = v['e11'], -v['e11'], v['e14']
         e[1, 4], e[1, 5] = -v['e14'], -v['e11']
-    else:   # -43m
+    elif crystal_class == '-43m':   # m-3m: a centre of inversion, all 0
         e[0, 3] = e[1, 4] = e[2, 5] = v['e14']
     return e
 
@@ -205,7 +236,7 @@ def photoelastic_voigt(crystal_class, values):
     p42 = -p41, p56 = p41); p is not symmetric (p13 != p31)."""
     v = {name: float(values.get(name, 0.0)) for name in _PHOTOELASTIC_NAMES[crystal_class]}
     p = np.zeros((6, 6))
-    if crystal_class == '-43m':
+    if crystal_class in _CUBIC_CLASSES:
         p[:3, :3] = v['p12']
         p[0, 0] = p[1, 1] = p[2, 2] = v['p11']
         p[3, 3] = p[4, 4] = p[5, 5] = v['p44']

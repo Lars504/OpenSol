@@ -1033,6 +1033,20 @@ ANALYTIC_SELFTEST_CASES = (
         check=_materials_check('check_dispersive_materials'),
         max_wall_time=10.0),
     SelfTestCase(
+        name='library_elastic_data',
+        label='Material library: crystal, averaged and orthotropic elastic data, strengths',
+        description='CPU checks of the library data (no model run): every crystal stiffness positive definite; the '
+                    "Young's modulus of silicon 130 GPa along <100>, 169 GPa along <110> and 188 GPa along <111>, "
+                    'read along the axes of a (100) and a (111) wafer turned by their Euler angles (1 %); the Zener '
+                    'ratios of silicon, germanium and gallium arsenide (0.02); the isotropic constants of silicon, '
+                    'germanium, GaN, AlN and 4H-SiC against the Hill average of their crystal (2 % and 0.01); the '
+                    'engineering constants of the orthotropic FR-4 boards back from their c_ij (1e-12); youngs_modulus '
+                    'with a poisson_ratio in range, complete thermal dicts and no strength among the model properties '
+                    'for every entry. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_materials_check('check_elastic_and_strength_data'),
+        max_wall_time=10.0),
+    SelfTestCase(
         name='quantum_well_bands',
         label='Quantum wells: subbands, in-plane hole mass, valence mixing, strain, Stark shift',
         description='CPU checks of quantum_well.solve_bands (no model run): hard-wall electron levels n^2, also with '

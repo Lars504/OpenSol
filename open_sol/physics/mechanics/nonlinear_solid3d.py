@@ -31,6 +31,8 @@ from ...fem.sampling3d import evaluate_lagrange_3d
 from . import constitutive
 from .contact3d import CONTACT_TABLE_COLUMNS_3D, RigidPlaneContact3D
 from .nonlinear_solid import NonlinearSolidPhysics, _constant, _NotConverged
+from .safety import SAFETY_FIELDS, checked_fields, point_stress_samples, require_solution
+from .stress_measures import PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_3D, STRESS_MEASURES_3D, measure_field_infos
 from .system_fem3d import ElasticFEMSystem3D
 
 REUSE_RTOL = 1e-9   # relative dt match of the linear-elastic factor reuse (t + dt - t rounds differently per step)
@@ -51,6 +53,7 @@ FIELD_INFOS_3D = {info.name: info for info in (
     FieldInfo('stress_xy', 'Cauchy stress xy', unit='Pa', signed=True, cmap='RdBu_r'),
     FieldInfo('von_mises', 'von Mises stress', unit='Pa', cmap='inferno'),
     FieldInfo('pressure', 'Pressure', unit='Pa', signed=True, cmap='RdBu_r'),
+    *measure_field_infos(3, pressure=False).values(),   # derived from the stress_* outputs at every read
     FieldInfo('strain_xx', 'Strain xx', unit='1', signed=True, cmap='RdBu_r'),
     FieldInfo('strain_yy', 'Strain yy', unit='1', signed=True, cmap='RdBu_r'),
     FieldInfo('strain_zz', 'Strain zz', unit='1', signed=True, cmap='RdBu_r'),
@@ -64,7 +67,7 @@ FIELD_INFOS_3D = {info.name: info for info in (
     FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r'),
 )}
 NODAL_OUTPUTS_3D = ('u_abs', 'u_x', 'u_y', 'u_z', 'v_x', 'v_y', 'v_z')
-ELEMENT_OUTPUTS_3D = tuple(name for name in FIELD_INFOS_3D if name not in NODAL_OUTPUTS_3D)
+ELEMENT_OUTPUTS_3D = tuple(name for name in FIELD_INFOS_3D if name not in NODAL_OUTPUTS_3D + PRINCIPAL_DIRECTIONS)
 _PAIRS_3D = {'xx': (0, 0), 'yy': (1, 1), 'zz': (2, 2), 'yz': (1, 2), 'xz': (0, 2), 'xy': (0, 1)}
 _AXES = ('x', 'y', 'z')
 
@@ -164,7 +167,14 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self._step_length = None  # dt of the running dynamic increment (factor-reuse key)
 
     def renderer(self):
-        return LagrangeSampleRenderer(self, self.name, FIELD_INFOS_3D, self._time_label)
+        return LagrangeSampleRenderer(self, self.name, {**FIELD_INFOS_3D, **checked_fields(self)}, self._time_label)
+
+    def stress_samples(self):
+        require_solution(self._solved, self._label())
+        pairs = [_PAIRS_3D[name.rpartition('_')[2]] for name in STRESS_COMPONENTS_3D]
+        return point_stress_samples(self.domain, self._cauchy, self._assembler.point_elements(), pairs)
+
+    # --- features --------------------------------------------------------------
 
     def hold_faces(self, faces, u_x=None, u_y=None, u_z=None) -> np.ndarray:
         """Hold u_x / u_y / u_z [m] (callables of t or numbers; None = free) on every dof of mesh faces (later holds
@@ -354,11 +364,12 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
 
     def lagrange_field(self, component) -> tuple:
         """(DofMap3D, host values): nodal outputs on the full-mesh P1 / P2 map, element outputs on the P0 map."""
-        if component not in FIELD_INFOS_3D:
+        if component not in FIELD_INFOS_3D and component not in checked_fields(self):
             raise ValueError(f"{self._label()} has no field '{component}'")
         if self._assembler is None:
             raise RuntimeError(f'{self._label()}: not assembled yet')
-        values = self._ensure_outputs()[component]
+        values = (self._derived_output(component, 3) if component in STRESS_MEASURES_3D + SAFETY_FIELDS
+                  else self._ensure_outputs()[component])
         if component in NODAL_OUTPUTS_3D:
             return self.system.full, values
         if self._element_map is None:

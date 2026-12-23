@@ -277,8 +277,8 @@ _SPEC_FIELD_HELP = {
     'MaterialSpec.properties': 'Material properties of the present physics types {name: number or expression}, '
                                'overriding the library values (see materials).',
     'MaterialSpec.dispersion': 'EM dispersion poles [{"model": "drude" | "lorentz" | "nk_fit", ...}], plus at most '
-                               'one {"model": "crystal", ...} entry (piezoelectric crystal data, not a pole); null, [] '
-                               'and a list: see materials.',
+                               'one {"model": "crystal", ...} entry (elastic / piezoelectric crystal data, not a '
+                               'pole); null, [] and a list: see materials.',
     'MaterialSpec.selection': 'Domain entities the material covers (all = a background material, PML included: see '
                               'materials); an empty list assigns it nowhere (warning).',
     'PhysicsSpec.name': 'Instance name (identifier) used in field names <name>_<field>, stored fields '
@@ -402,7 +402,8 @@ _SPEC_FIELD_HELP = {
                                 "= every physics whose solver has the study's solve. frequency_domain, mode_analysis, "
                                 'eigenfrequency, frequency_response, optomechanics and quantum_noise only.',
     'StudySpec.stored_fields': "Output fields stored in snapshots, as 'physics.component' (e.g. 'em.ez'); [] "
-                               '(default) = every output field (primary first); snapshots past 1 GB keep only the '
+                               '(default) = every output field (primary first) but the ones derived on request '
+                               '(principal stresses, ...: name them to store them); snapshots past 1 GB keep only the '
                                'final state.',
     'StudySpec.sweep': 'Optional parameter sweep (SweepSpec): one build and run per value; null = no sweep.',
     'StudySpec.parameter_study': 'Optional parameter study (ParameterStudySpec): one build and run per set of several '
@@ -877,6 +878,10 @@ _MATERIAL_NOTES = (
     "them: crystal_class 'material' (chi2_medium), strength 'material' and raman 'material' (chi3_medium), kerr_data "
     "'material' (nonlinear_medium). They are no material property and are not rescaled to the wavelength of the run "
     '(validation warns; em_fdfd_nonlinear: miller_scaling).',
+    'Strength data of a library entry (yield / tensile / compressive strength in Pa, each for the stated process, '
+    'specimen and temperature, with uncertainty and source) are no material property either: they are read only by a '
+    "safety_factor feature whose strength is 'material' (solid_mechanics, solid_mechanics_3d, nonlinear_solid, "
+    'nonlinear_solid_3d).',
     'MaterialSpec.library takes a library material name below; properties override its values (a null property '
     'keeps the library value); dispersion null inherits the library poles, [] removes them, a list replaces them.',
     'Materials apply in list order, later materials winning overlapping (whole) cells. A material whose selection '
@@ -2298,7 +2303,8 @@ def _spec_notes():
             '`<physics>.<feature>`. State fields are the solver state: expressions name them <physics>_<field>, or '
             '<field> when one physics alone provides it; field_transfer source_field. Output fields are what '
             'Results.field, study stored_fields (<physics>.<field>) and derived values read; [] stored_fields stores '
-            'all. Scalar outputs are numbers after a run; derived-value expressions name them <physics>_<name>.',
+            'all but those derived on request. Scalar outputs are numbers after a run; derived-value expressions name '
+            'them <physics>_<name>.',
             'Source slots (physics type entries) are the coupling targets (CouplingSpec.target; field_transfer '
             'target_slot), with unit and meaning; a slot takes one overwriting coupling, or several additive ones '
             'whose contributions are summed (see the coupling types).',
@@ -2444,6 +2450,7 @@ def _materials_section(registry):
                            'tables': {kind: _library_table_entry(table)
                                       for kind, table in (MATERIAL_LIBRARY[name].tables or {}).items()},
                            'nonlinear': _nonlinear_entry(MATERIAL_LIBRARY[name].nonlinear),
+                           'strength': _strength_entry(MATERIAL_LIBRARY[name].strength),
                            'dispersion': _plain(MATERIAL_LIBRARY[name].dispersion_models())}
                     for name in sorted(MATERIAL_LIBRARY)},
         'property_vocabulary': vocabulary,
@@ -2461,6 +2468,11 @@ def _nonlinear_entry(data):
     if data.raman is not None:   # one of two forms: the other's fields are None
         entry['raman'] = {name: _plain(value) for name, value in vars(data.raman).items() if value is not None}
     return entry
+
+
+def _strength_entry(data):
+    """describe() entry of a library StrengthData: its set fields, {} without data."""
+    return {} if data is None else {name: _plain(value) for name, value in vars(data).items() if value is not None}
 
 
 def _library_table_entry(table):
@@ -2950,6 +2962,7 @@ def _materials_blocks(section):
                    ] if entry['tables'] else []
         blocks += [[f'- Nonlinear data {order} (on request): {_value_text(data)}'
                     for order, data in entry['nonlinear'].items()]] if entry['nonlinear'] else []
+        blocks += [[f"- Strength data (on request): {_value_text(entry['strength'])}"]] if entry['strength'] else []
     blocks.append(['### Material property names by physics type (arrays written, when not the own name)'])
     blocks.append([f'- `{type_name}`: ' + ', '.join(
         name if arrays == [name] else f"{name} ({', '.join(arrays) or 'table, no array'})"

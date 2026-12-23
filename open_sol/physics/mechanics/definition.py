@@ -105,6 +105,7 @@ from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FE
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
                                           transducer_feature)
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
+from .definition_safety import derived_field_issues, safety_factor_feature
 from .modal import EXTRA_EIGENVALUES
 from .renderer import SolidRenderer
 from .selftests import HEATED_WAVEGUIDE_STRESS_DESCRIPTION, HEATED_WAVEGUIDE_STRESS_LABEL, heated_waveguide_stress_spec
@@ -114,6 +115,8 @@ from .solver import (GENERALIZED_PLANE_STRAIN, OUT_OF_PLANE_CONDITIONS, PLANE_ST
                      SolidMechanicsPhysics)
 from .solver_common import SupportRegion
 from .solver_fem import DISCRETIZATIONS, SolidMechanicsFEMPhysics
+from .safety import SAFETY_FIELD_INFOS
+from .stress_measures import STRESS_MEASURES_2D
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELDS_2D
 
 SOLID_TYPE_NAME = 'solid_mechanics'                      # = selftests.SOLID_TYPE_NAME (selftests never import this)
@@ -133,7 +136,7 @@ _PLANE_TRACTIONS = ('t_x', 't_y')
 _PLANE_BODY_FORCES = ('f_x', 'f_y')
 # probe quantities: the outputs, the energy densities (triangles) and the rates of a dynamic solid (triangles)
 _PROBE_INFOS = {**SolidRenderer.field_infos, **DYNAMIC_FIELD_INFOS_2D}
-_PROBE_FIELDS = OUTPUT_ARRAYS + ENERGY_DENSITY_FIELDS + DYNAMIC_FIELDS_2D
+_PROBE_FIELDS = OUTPUT_ARRAYS + STRESS_MEASURES_2D + ENERGY_DENSITY_FIELDS + DYNAMIC_FIELDS_2D
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # features the triangle solid (solver_fem) runs too
 _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   # studies of the solid on a triangle mesh
                 FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY)
@@ -1132,6 +1135,9 @@ def _validate_solid(vctx, physics_spec, settings_values):
                                               f'the {vctx.study_type} study ignores it'))
         axial_wavenumber = None
     guided_by_study = vctx.study_type in OPTOMECHANICAL_STUDIES and backward_scattering(physics_spec)
+    issues.extend(derived_field_issues(
+        vctx, physics_spec, STRESS_MEASURES_2D, f'azimuthal order {order}' if order else
+        'guided (2.5D) modes' if axial_wavenumber is not None or guided_by_study else ''))
     issues.extend(_formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenumber))
     # azimuthal order 1: the sideways translation and tilt need the planar u_x / u_y rule; m >= 2 and a clamped PML ring
     # leave no rigid motion
@@ -2571,6 +2577,7 @@ _FEATURES = (
     LINE_SQUEEZE_FILM_FEATURE,
     SLIDE_FILM_FEATURE,
     buckling_table_feature((TRIANGLE_MESH,)),
+    safety_factor_feature(_BOTH_GRIDS),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
                                          'piezoelectric modes with temperature_physics)'),
@@ -2599,10 +2606,10 @@ _FEATURES = (
     initial_values_feature((TRIANGLE_MESH,), 'xy'),
 )
 
-_FIELD_INFOS = tuple(SolidRenderer.field_infos.values()) + tuple(DYNAMIC_FIELD_INFOS_2D.values())
-# om_integrand, the imaginary parts and the energy densities: not in state()
+_FIELD_INFOS = (*SolidRenderer.field_infos.values(), *DYNAMIC_FIELD_INFOS_2D.values(), *SAFETY_FIELD_INFOS.values())
+# om_integrand, the imaginary parts, the energy densities and the derived stress measures: not in state()
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
-                           if not info.requires_study and info.name not in ENERGY_DENSITY_FIELDS)
+                           if not (info.requires_study or info.on_request) and info.name not in ENERGY_DENSITY_FIELDS)
 _SLOT_DOCS = {
     'temperature_rise': ('K', f'Coupled temperature above the stress-free state ({THERMAL_STRAIN_COUPLING}: heat T - '
                               'T0), added to the temperature_change features (field temperature_rise_ext); each '
@@ -2630,7 +2637,12 @@ SOLID_MECHANICS = PhysicsType(
                 'of depth (N/m; see thickness). u_x, u_y (u_z) are the displacement [m], u_abs its magnitude; '
                 'strain_xy the tensor shear strain (half the engineering strain); elastic_strain_* = strain - alpha dT '
                 '(elastic_strain_zz = -alpha_zz dT); stress_zz the out-of-plane stress plane strain implies (nu '
-                '(sigma_xx + sigma_yy) - E alpha_zz dT, in von_mises). Void cells (no youngs_modulus or c11 > 0) are '
+                '(sigma_xx + sigma_yy) - E alpha_zz dT, in von_mises); principal_stress_1 >= _2 >= _3 (tension > 0, '
+                'stress_zz one of them), principal_direction_x / _y (unit vector of the largest, 0 when it acts along '
+                'z or is not unique), max_shear_stress = (s1 - s3) / 2 and hydrostatic_pressure = -tr(sigma) / 3 are '
+                'derived from these fields when read (stored in snapshots only when stored_fields names them; not for '
+                'azimuthal orders and guided modes), the safety_factor feature compares them with a strength. Void '
+                'cells (no youngs_modulus or c11 > 0) are '
                 'not solved and output 0. Faces without a support or load are traction free; every solid region '
                 '(cells joined through edges or corners) needs supports holding u_x, u_y and rotation, e.g. rollers on '
                 'one x and one y face (validation checks the directions, the build each region). Tensor mesh: '
@@ -2813,6 +2825,7 @@ def _selftest_cases(registry):
     from .selftests_prestress_string import PRESTRESS_STRING_CASES
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
     from .selftests_segment_load import SEGMENT_LOAD_CASES
+    from .selftests_stress_measures import STRESS_MEASURE_CASES
     from .selftests_quantum import QUANTUM_BATH_CASES
     from .selftests_thermoelastic import THERMOELASTIC_CASES
     from .selftests_viscoelastic import VISCOELASTIC_CASES
@@ -2829,6 +2842,7 @@ def _selftest_cases(registry):
             + REDUCED_SWEEP_CASES + ELECTROMECHANICAL_CASES + GAS_FILM_2D_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
+            + STRESS_MEASURE_CASES
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

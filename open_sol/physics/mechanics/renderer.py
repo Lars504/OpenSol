@@ -6,6 +6,8 @@ from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES
 from .fields import AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, PRESSURE_FIELDS
 from .optomechanics import integrand_refusal, shown_integrand
+from .safety import SAFETY_FIELDS, checked_fields, shown_field, window_utilisation
+from .stress_measures import STRESS_MEASURES_2D, display_measure, measure_field_infos, shear_refusal
 
 _TRIANGLE_HARMONIC_FIELDS = HARMONIC_IMAG_FIELDS + AZIMUTHAL_IMAG_FIELDS + PRESSURE_FIELDS   # no tensor-mesh values
 
@@ -50,6 +52,9 @@ class SolidRenderer(PhysicsRenderer):
                                parity='axial_z'),
         'stress_zz': FieldInfo('stress_zz', 'Stress zz (out of plane)', unit='Pa', signed=True, cmap='RdBu_r',
                                parity='even'),
+        # derived from the four stress components at every read (stress_measures); a harmonic response / mode shape: of
+        # the shown real parts, as von_mises
+        **measure_field_infos(2),
         'strain_xx': FieldInfo('strain_xx', 'Strain xx', unit='1', signed=True, cmap='RdBu_r', parity='even'),
         'strain_yy': FieldInfo('strain_yy', 'Strain yy', unit='1', signed=True, cmap='RdBu_r', parity='even'),
         'strain_xy': FieldInfo('strain_xy', 'Shear strain xy', unit='1', signed=True, cmap='RdBu_r',
@@ -94,19 +99,26 @@ class SolidRenderer(PhysicsRenderer):
         self._integrand_refusal = integrand_refusal(physics) if 'om_integrand' in infos else ''
         if self._integrand_refusal:
             del infos['om_integrand']
+        self._shear_refusal = shear_refusal(physics)   # xz / yz shears missing from the outputs: no stress measures
+        if self._shear_refusal:
+            infos = {name: info for name, info in infos.items() if name not in STRESS_MEASURES_2D}
         if getattr(physics, 'axisymmetric', False):   # (r, z): x = r, y = z, the out-of-plane zz is the hoop
             infos.update(_AXISYMMETRIC_LABELS)
             if getattr(physics, 'azimuthal_order', 0):   # order m >= 1: u_z holds the azimuthal amplitude U_phi
                 infos['u_z'] = _AZIMUTHAL_U_PHI
                 if 'u_z_im' in infos:
                     infos['u_z_im'] = _AZIMUTHAL_U_PHI_IM
+        infos.update(checked_fields(physics))   # a safety_factor feature: its two fields
         self.field_infos = infos
 
     def field_info(self, component):
         """The listed FieldInfo; ValueError naming the physics and the reason for an om_integrand it does not have
-        (optomechanics.integrand_refusal), KeyError for any other unlisted name."""
+        (optomechanics.integrand_refusal) or a stress measure of a solid with out-of-plane shears, KeyError for any
+        other unlisted name."""
         if component == 'om_integrand' and self._integrand_refusal:
             raise ValueError(self._integrand_refusal)
+        if component in STRESS_MEASURES_2D and self._shear_refusal:
+            raise ValueError(f"field '{component}': {self._shear_refusal}")
         return super().field_info(component)
 
     def device_field(self, component: str):
@@ -122,6 +134,10 @@ class SolidRenderer(PhysicsRenderer):
             return physics.domain.xp.zeros_like(physics.fields.u_x[window])
         if component in ('youngs_modulus', 'poisson_ratio'):
             return getattr(physics.domain.materials, component)[window]
+        if component in SAFETY_FIELDS:
+            return shown_field(component, window_utilisation(physics.safety_checks, physics.stress_samples()))
+        if component in STRESS_MEASURES_2D:
+            return display_measure(component, 2, lambda name: getattr(physics.fields, name)[window])
         return getattr(physics.fields, component)[window]
 
     def time_label(self):

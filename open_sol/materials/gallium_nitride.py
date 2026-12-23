@@ -1,5 +1,5 @@
 """Library material GALLIUM_NITRIDE: wurtzite GaN at 1.55 um from the Barker and Ilegems 1973 Sellmeier formula
-(ordinary index; 0.35-10 um table for nk_fit), with thermal and DC data."""
+(ordinary index; 0.35-10 um table for nk_fit), with thermal, averaged elastic and DC data."""
 from ._base import Material, NonlinearData, SecondOrderData
 from .index_formulas import IndexFormula, sellmeier
 
@@ -20,14 +20,17 @@ GALLIUM_NITRIDE = Material(
     optical=dict(eps_r=GALLIUM_NITRIDE_ORDINARY_INDEX.permittivity()),   # n_o = 2.3169 at 1.55 um
     # Ioffe semiconductor database (300 K); alpha: a axis (in plane), alpha_zz: c axis (solid_mechanics only)
     thermal=dict(k=130.0, rho=6150.0, cp_=490.0, alpha=5.59e-6, alpha_zz=3.17e-6),
+    mechanical=dict(youngs_modulus=3.03e11, poisson_ratio=0.26),   # Hill average of the crystal entry's c_ij
     electrical=dict(eps_dc=8.9),
     description='Wurtzite gallium nitride at 1.55 um and room temperature, as an isotropic medium of its ordinary '
                 'index (Barker and Ilegems 1973 Sellmeier formula, 0.35-10 um; transparent above the 365 nm gap): '
                 'the extraordinary index (c axis) is not set (GaN is weakly birefringent; for a c-axis film set '
                 'eps_zz from a measured n_e). Its table (ordinary formula values, k = 0) serves an nk_fit entry. '
                 'Thermal data (k of bulk crystals; thin heteroepitaxial films are lower, alpha a axis and alpha_zz c '
-                'axis) and the static eps_dc from the Ioffe semiconductor database (300 K). No elastic, piezoelectric '
-                'or drift-diffusion data.',
+                'axis) and the static eps_dc from the Ioffe semiconductor database (300 K). Elastic data: '
+                'the isotropic (Hill) average of the constants of Polian, Grimsditch and Grzegory (1996); the '
+                "anisotropic, piezoelectric crystal: add the entry {'model': 'crystal', 'crystal': "
+                "'gallium_nitride', ...}. No drift-diffusion data.",
     summary='Gallium nitride at 1550 nm: refractive index 2.317, no loss.\n\n'
             'For other wavelengths (350 nm to 10 micrometres) add a tabulated-data fit pole.',
     nk_table=GALLIUM_NITRIDE_ORDINARY_INDEX.nk_table(),

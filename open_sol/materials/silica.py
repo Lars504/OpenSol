@@ -1,7 +1,7 @@
 """Library material SILICA: fused silica at 1.55 um (n = 1.444, lossless, non-dispersive) with thermal, elastic,
 photoelastic and DC data and its Malitson 1965 formula table."""
 from ..core.raman import SILICA_RAMAN_FRACTION, SILICA_RAMAN_TIMES
-from ._base import Material, NonlinearData, RamanData, ThirdOrderData
+from ._base import Material, NonlinearData, RamanData, StrengthData, ThirdOrderData
 from .index_formulas import IndexFormula, sellmeier
 
 # I. H. Malitson, "Interspecimen comparison of the refractive index of fused silica", J. Opt. Soc. Am. 55, 1205
@@ -37,4 +37,10 @@ SILICA = Material(
             "For group index, spectra or other wavelengths use 'silica_dispersive'.",
     nk_table=SILICA_INDEX.nk_table(),
     nonlinear=SILICA_NONLINEAR,
+    strength=StrengthData(
+        condition='plasma-deposited (PECVD) oxide film, 1 um thick, microtensile test at room temperature (mean '
+                  'fracture stress)', tensile_strength=3.64e8,
+        uncertainty='+- 57 MPa; thermal oxide and pristine glass surfaces are stronger, scratched bulk glass much '
+                    'weaker, and moisture lowers the strength under a lasting load',
+        reference='Sharpe et al. (2007), Society for Experimental Mechanics'),
 )

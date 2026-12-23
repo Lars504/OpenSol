@@ -28,10 +28,12 @@ from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, L
                                        law_issues, linear_elastic_only, material_features, temperature_factors,
                                        used_laws)
 from .definition_methods import linear_back_end
+from .definition_safety import derived_field_issues, safety_factor_feature
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, SOURCE_SLOTS, TIME_INTEGRATIONS,
                               NonlinearSolidPhysics)
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
+from .safety import SAFETY_FIELD_INFOS
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_TYPE_NAME = 'nonlinear_solid'
@@ -270,6 +272,7 @@ _FEATURES = (
                 description='Samples one output at the point node after the stationary solve (t = 0) or every time '
                             'step (t = end of the step).',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=(TRIANGLE_MESH,)),
+    safety_factor_feature((TRIANGLE_MESH,)),
 )
 
 
@@ -284,6 +287,7 @@ def _validate(vctx, physics_spec, settings_values):
                                            'body (contact alone does not hold it at assembly)'))
     element_name = f"{settings_values.get('discretization', 'quadratic')} triangle"
     issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_TYPE_NAME, element_name))
+    issues.extend(derived_field_issues(vctx, physics_spec, ()))
     time_integration = settings_values.get('time_integration')
     if vctx.study_type == TIME_DEPENDENT_STUDY and time_integration in DYNAMIC_INTEGRATIONS:
         for material, properties, _ in merged_materials(vctx):
@@ -473,7 +477,7 @@ NONLINEAR_SOLID = PhysicsType(
                 'void clearance); stationary: load_steps increments; time_dependent: quasi-static steps (history, '
                 'creep) or implicit dynamics with the consistent mass and Rayleigh damping (Newmark average '
                 'acceleration, generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, '
-                'pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) '
+                'principal stresses, pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) '
                 'otherwise; thermal part included), the equivalent plastic / creep / inelastic strain, the inelastic '
                 'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
                 'the stored part counts) and the temperature change per element. A coupled time_dependent run uses '
@@ -486,7 +490,7 @@ NONLINEAR_SOLID = PhysicsType(
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
     source_slots=SOURCE_SLOT_DOCS,
-    output_fields=tuple(FIELD_INFOS.values()),
+    output_fields=(*FIELD_INFOS.values(), *SAFETY_FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
     solver_roles={'linear': NONLINEAR_SOLID_LINEAR_ROLE},
@@ -505,7 +509,8 @@ def _selftest_cases():
     from .selftests_contact import CONTACT_CASES
     from .selftests_nonlinear_solid import NONLINEAR_SOLID_CASES
     from .selftests_nonlinear_thermal import NONLINEAR_THERMAL_CASES
-    return NONLINEAR_SOLID_CASES + CONTACT_CASES + NONLINEAR_THERMAL_CASES
+    from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES
+    return NONLINEAR_SOLID_CASES + CONTACT_CASES + NONLINEAR_THERMAL_CASES + NONLINEAR_STRESS_MEASURE_CASES
 
 
 def register(registry):

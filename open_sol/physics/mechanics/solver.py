@@ -34,9 +34,11 @@ from .modal import ModalPencil, MultiShiftModes
 from .piezo import (DISPLACEMENT_COMPONENTS, ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS, Electrode, PiezoSystem,
                     coupled_mass, coupled_operator, interleaved_layout, node_potential_dofs, polarisation_load)
 from .renderer import SolidRenderer
+from .safety import tensor_samples
 from .solver_common import SolidMechanicsBase
 from .stiffness import (check_plane_stiffness, element_stiffness, elastic_stress, operator_coefficients,
                         plane_stress_strain, thermal_coefficients)
+from .stress_measures import STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, refuse_missing_shear
 from .system import (FACE_NODES, ElasticPattern, ElasticSystem, axisymmetric_mass_stencil, gauss_stiffness_stencil,
                      mass_stencil, stiffness_stencil)
 from .generalized_plane_strain import BENDING_TERMS, solve_strain_terms, terms_about_origin, unit_strain_solves
@@ -426,10 +428,18 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         self.fields.temperature_rise_ext[system.window] += system.xp.where(mask_window, change, DTYPE(0.0))
         self._loads_dirty = True
 
+    def stress_samples(self):
+        """safety.StressSamples of the shown solution at the cell centres."""
+        refuse_missing_shear(self, 'safety_factor')
+        return tensor_samples(self, STRESS_COMPONENTS_2D)
+
     def add_probe(self, ix: int, iy: int, component: str = 'u_abs') -> FieldProbe:
         """Record an output field at full-grid cell (ix, iy) whenever step records probes."""
-        if component not in OUTPUT_ARRAYS:
-            raise ValueError(f"probe component {component!r} is not one of {', '.join(OUTPUT_ARRAYS)}")
+        if component not in OUTPUT_ARRAYS + STRESS_MEASURES_2D:
+            raise ValueError(f"probe component {component!r} is not one of "
+                             f"{', '.join(OUTPUT_ARRAYS + STRESS_MEASURES_2D)}")
+        if component in STRESS_MEASURES_2D:
+            refuse_missing_shear(self, component)
         window_x, window_y = self.system.window
         if not (window_x.start <= ix < window_x.stop and window_y.start <= iy < window_y.stop):
             raise ValueError(f"solid probe cell ({ix}, {iy}) lies outside the solve window x [{window_x.start}, "

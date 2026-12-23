@@ -65,6 +65,10 @@ from .materials import EXPANSION_ARRAYS
 from .contact import ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
 from .plate_shell_dynamics import checked_rayleigh, validated_check
+from .safety import (SAFETY_FIELDS, UTILISATION, checked_fields, element_utilisation, point_stress_samples,
+                     require_solution, shown_field)
+from .stress_measures import (PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, measure_field,
+                              measure_field_infos, plane_measure)
 from .system_fem import ElasticFEMSystem
 
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}
@@ -89,6 +93,7 @@ FIELD_INFOS = {info.name: info for info in (
     FieldInfo('stress_zz', 'Cauchy stress zz', unit='Pa', signed=True, cmap='RdBu_r'),
     FieldInfo('von_mises', 'von Mises stress', unit='Pa', cmap='inferno'),
     FieldInfo('pressure', 'Pressure', unit='Pa', signed=True, cmap='RdBu_r'),
+    *measure_field_infos(2, pressure=False).values(),   # derived from the stress_* outputs at every read
     FieldInfo('strain_xx', 'Strain xx', unit='1', signed=True, cmap='RdBu_r'),
     FieldInfo('strain_yy', 'Strain yy', unit='1', signed=True, cmap='RdBu_r'),
     FieldInfo('strain_xy', 'Strain xy', unit='1', signed=True, cmap='RdBu_r'),
@@ -100,7 +105,8 @@ FIELD_INFOS = {info.name: info for info in (
     FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r'),
 )}
 NODAL_OUTPUTS = ('u_abs', 'u_x', 'u_y', 'v_x', 'v_y')
-ELEMENT_OUTPUTS = tuple(name for name in FIELD_INFOS if name not in NODAL_OUTPUTS)
+ELEMENT_OUTPUTS = tuple(name for name in FIELD_INFOS   # an axis (principal direction) has no mean
+                        if name not in NODAL_OUTPUTS + PRINCIPAL_DIRECTIONS)
 _STRESS_PAIRS = {'stress_xx': (0, 0), 'stress_yy': (1, 1), 'stress_xy': (0, 1), 'stress_zz': (2, 2)}
 _STRAIN_PAIRS = {'strain_xx': (0, 0), 'strain_yy': (1, 1), 'strain_xy': (0, 1), 'strain_zz': (2, 2)}
 HISTORY_OUTPUTS = {'equivalent_plastic_strain': 'equivalent_plastic_strain',   # output -> MaterialPoints.history_values
@@ -317,7 +323,24 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._record_probes(end, False)
 
     def renderer(self):
-        return FEMFieldRenderer(self, self.name, FIELD_INFOS, self._time_label)
+        return FEMFieldRenderer(self, self.name, {**FIELD_INFOS, **checked_fields(self)}, self._time_label)
+
+    def stress_samples(self):
+        """safety.StressSamples of the committed state: the Cauchy stresses at the integration points."""
+        require_solution(self._solved, self._label())
+        pairs = [_STRESS_PAIRS[name] for name in STRESS_COMPONENTS_2D]
+        return point_stress_samples(self.domain, self._cauchy, self._assembler.point_elements(), pairs)
+
+    def _derived_output(self, component, dimensions):
+        """A stress measure of the element stresses or a safety field, kept with the outputs of the shown state."""
+        outputs = self._ensure_outputs()
+        if component in SAFETY_FIELDS:
+            if UTILISATION not in outputs:
+                outputs[UTILISATION] = element_utilisation(self.safety_checks, self.stress_samples())
+            return shown_field(component, outputs[UTILISATION])
+        if component not in outputs:
+            outputs[component] = measure_field(component, dimensions, outputs.__getitem__)
+        return outputs[component]
 
     def _time_label(self):
         return f't = {self.time:.6g} s' if self.stepping else None
@@ -971,11 +994,12 @@ class NonlinearSolidPhysics(PhysicsSolver):
 
     def fem_field(self, component) -> tuple:
         """(Lagrange DofMap, host values): nodal outputs on the full-mesh P1 / P2 map, element outputs on the P0 map."""
-        if component not in FIELD_INFOS:
+        if component not in FIELD_INFOS and component not in checked_fields(self):
             raise ValueError(f"{self._label()} has no field '{component}'")
         if self._assembler is None:
             raise RuntimeError(f'{self._label()}: not assembled yet')
-        values = self._ensure_outputs()[component]
+        values = (self._derived_output(component, 2) if component in STRESS_MEASURES_2D + SAFETY_FIELDS
+                  else self._ensure_outputs()[component])
         if component in NODAL_OUTPUTS:
             return self.system.full_dofs, values
         if self._element_map is None:
@@ -1006,6 +1030,11 @@ class NonlinearSolidPhysics(PhysicsSolver):
             name = probe.field_component
             if name in NODAL_OUTPUTS:
                 value = outputs[name][probe.ix]   # nodes come first in the full-mesh numbering
+            elif name in STRESS_MEASURES_2D:   # of the node means of the stress components
+                for component in STRESS_COMPONENTS_2D:
+                    if component not in node_means:
+                        node_means[component] = self._node_mean(outputs[component])
+                value = plane_measure(name, *(node_means[component][probe.ix] for component in STRESS_COMPONENTS_2D))
             else:
                 if name not in node_means:
                     node_means[name] = self._node_mean(outputs[name])

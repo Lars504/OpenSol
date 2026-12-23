@@ -194,6 +194,9 @@ A new accepted sync joins this list.
   when no field mixes in-plane and azimuthal vector parts: +1 for scalar / (r, z) vector types, -1 for the A_phi
   magnetic types and the H formulation (J_phi); never the BOR EM types (E_phi beside E_r / E_z). A new axis type needs every renderer field's
   parity right under its sign.
+- `FieldInfo.on_request`: a renderer field derived from others when it is read; an empty `stored_fields` leaves it out
+  of the snapshots (named there, it is stored), every other reader sees it like any field. Set it on fields that only
+  recombine stored ones.
 - `FieldInfo.parity` names a renderer field's image rule (`image_sign`; '' = even when unsigned, else unknown:
   `unfold_field` raises); `staggered` = axes of hi-face samples (plane value 0 when odd, else the nearest sample: exact
   only for odd staggered components); `plane_signs` (`plane_signs_text`) replaces the face signs for one field (the

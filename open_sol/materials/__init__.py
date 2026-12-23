@@ -6,7 +6,7 @@ import functools
 import numpy as np
 
 from ._base import (BH_TABLE, TABLE_KINDS, Material, MaterialTable, NkTable, NonlinearData, RamanData,
-                    SecondOrderData, ThirdOrderData)
+                    SecondOrderData, StrengthData, ThirdOrderData)
 from .gold import GOLD
 from .silver import SILVER
 from .aluminum import ALUMINUM
@@ -65,6 +65,12 @@ from .pzt_ferroelectric import PZT_FERROELECTRIC
 from .aluminum_1350 import ALUMINUM_1350
 from .brass import BRASS
 from .stainless_steel_304 import STAINLESS_STEEL_304
+from .structural_metals import CHROMIUM, MOLYBDENUM, NICKEL, TITANIUM, TUNGSTEN
+from .solders import SOLDER_AU80SN20, SOLDER_SAC305, SOLDER_SN63PB37
+from .package_polymers import BCB, MOLD_COMPOUND, POLYIMIDE, SU8, UNDERFILL_CAPILLARY
+from .fr4 import FR4_BOARD_Y, FR4_BOARD_Z
+from .polysilicon import POLYSILICON
+from .silicon_carbide import SILICON_CARBIDE_4H
 from .silica import SILICA_INDEX
 from .index_formulas import REFERENCE_WAVELENGTH, IndexFormula
 
@@ -90,7 +96,11 @@ REGISTRY = {
                         # piezoresistive materials (pi_11 / pi_12 / pi_44)
                         SILICON_P_DOPED, SILICON_N_DOPED,
                         # ferroelectric hysteresis (ferro_*: electric_currents_transient)
-                        PZT_FERROELECTRIC)
+                        PZT_FERROELECTRIC,
+                        # package and MEMS materials (elastic, thermal and strength data)
+                        TUNGSTEN, MOLYBDENUM, TITANIUM, NICKEL, CHROMIUM, POLYSILICON, SILICON_CARBIDE_4H,
+                        SOLDER_SAC305, SOLDER_SN63PB37, SOLDER_AU80SN20, UNDERFILL_CAPILLARY, MOLD_COMPOUND, POLYIMIDE,
+                        BCB, SU8, FR4_BOARD_Z, FR4_BOARD_Y)
 }
 
 # library material -> (wavelength [m] of its optical dict, {optical property: IndexFormula it was evaluated from});
@@ -251,8 +261,8 @@ def fitted_library_poles(name, n_lorentz, wavelength_start, wavelength_stop):
 
 __all__ = [
     'Material', 'NkTable', 'MaterialTable', 'TABLE_KINDS', 'BH_TABLE', 'fitted_library_poles', 'NonlinearData',
-    'RamanData', 'SecondOrderData', 'ThirdOrderData', 'KDP_Z_CUT_1064NM', 'ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM',
-    'GALLIUM_SELENIDE_Z_CUT',
+    'RamanData', 'SecondOrderData', 'StrengthData', 'ThirdOrderData', 'KDP_Z_CUT_1064NM',
+    'ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM', 'GALLIUM_SELENIDE_Z_CUT',
     'GOLD', 'SILVER', 'ALUMINUM', 'SILICON', 'SILICA', 'SILICON_NITRIDE', 'LITHIUM_NIOBATE_Z_CUT',
     'LITHIUM_NIOBATE_X_CUT', 'AIR', 'WATER', 'HEAVY_WATER', 'WATER_532NM', 'GST_225_AMORPHOUS', 'GST_225_CRYSTALLINE',
     'CE_YIG', 'N_BK7', 'CALCIUM_FLUORIDE', 'BARIUM_FLUORIDE', 'MAGNESIUM_FLUORIDE_Z_CUT', 'SAPPHIRE_Z_CUT',
@@ -263,6 +273,9 @@ __all__ = [
     'ELECTRICAL_STEEL_M270_35A', 'ELECTRICAL_STEEL_M400_50A', 'ELECTRICAL_STEEL_M111_30P_RD', 'PURE_IRON',
     'STEEL_1010', 'MNZN_FERRITE', 'NIZN_FERRITE', 'COBALT_IRON_49', 'SOFT_MAGNETIC_COMPOSITE', 'COPPER',
     'ALUMINUM_1350', 'BRASS', 'STAINLESS_STEEL_304', 'SILICON_P_DOPED', 'SILICON_N_DOPED', 'NDFEB_N42', 'SMCO_2_17',
+    'TUNGSTEN', 'MOLYBDENUM', 'TITANIUM', 'NICKEL', 'CHROMIUM', 'POLYSILICON', 'SILICON_CARBIDE_4H', 'SOLDER_SAC305',
+    'SOLDER_SN63PB37', 'SOLDER_AU80SN20', 'UNDERFILL_CAPILLARY', 'MOLD_COMPOUND', 'POLYIMIDE', 'BCB', 'SU8',
+    'FR4_BOARD_Z', 'FR4_BOARD_Y',
     'REGISTRY', 'get', 'effective_material_data', 'crystal_entry', 'crystal_entries', 'TABLE_OPT_OUTS',
     'dropped_library_tables', 'library_properties',
 ]

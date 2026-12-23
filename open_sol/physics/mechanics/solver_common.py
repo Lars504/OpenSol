@@ -19,6 +19,8 @@ from .gas_film import GasFilmSolver
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
                         STIFFNESS_ARRAYS, lame_coefficients, lame_from_moduli)
 from .nonlinear_start import LAST_START, MAX_STEP_CUTS, solve_from_start
+from .safety import UTILISATION, element_utilisation, require_solution
+from .stress_measures import STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, plane_measure
 from .tangent_update import newton_proposer
 from .viscoelastic import DISPLACEMENT, MIXED, element_moduli, group_indices, harmonic_parts, parameter_groups
 
@@ -185,6 +187,9 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
     # a skipped frequency's direct solution the solver keeps itself (tetrahedra: piezoelectric; elastic ones stay in
     # the HarmonicSystem), else None
     _unpublished_solution = None
+    safety_checks = ()        # safety.SafetyCheck of the safety_factor features
+    _kept_samples = None      # stress_samples() of the shown solution
+    _points_current = False   # system.unknown is the shown solution (False: a restored state holds its outputs only)
     _nonlinear_residual = (math.nan, math.nan)   # (|free residual|, |free f_ext|) [N] of the last nonlinear state
 
     def _ensure_outputs(self, names=None):
@@ -194,6 +199,23 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
             if group in self._pending_outputs and (names is None or names.intersection(members)):
                 getattr(self, f'_write_{group}_outputs')()
                 self._pending_outputs.discard(group)
+        if names is None and self.safety_checks and self._points_current:
+            self._utilisation()   # the inputs / stiffness may change next: point stresses of this solution's own
+
+    def stress_samples(self):
+        """safety.StressSamples of the shown solution (_element_stresses), kept until the next one."""
+        if self._kept_samples is None:
+            require_solution(self._points_current, self._label())
+            self._kept_samples = self._element_stresses()
+        return self._kept_samples
+
+    def _utilisation(self) -> np.ndarray:
+        """(n_elements,) largest strength utilisation per element of the safety_factor features on the shown solution,
+        kept beside the nodal outputs until the next one."""
+        kept = self._nodal.get(UTILISATION)
+        if kept is None:
+            kept = self._nodal[UTILISATION] = element_utilisation(self.safety_checks, self.stress_samples())
+        return kept
 
     def _nonlinear_text(self) -> str:
         """'N Newton iterations over M load step(s), <start>' of the last nonlinear solve (+ halved increments,
@@ -324,6 +346,7 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
             write_host_into(getattr(self.fields, name), values)
         self._drop_host_inputs()
         if 'outputs' in state:
+            self._points_current, self._kept_samples = False, None
             for name, values in state['outputs'].items():
                 write_host_into(getattr(self.fields, name), values)
             for name, values in state['materials'].items():
@@ -336,6 +359,7 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
             raise RuntimeError(f'{self._label()}: the solid was re-assembled since this solution state was taken (its '
                                'outputs would recompute on another stiffness)')
         if state['shown'] is None:
+            self._points_current, self._kept_samples = False, None
             for name in self.output_arrays:
                 getattr(self.fields, name).fill(0.0)
             self._nodal = {}
@@ -1112,9 +1136,17 @@ class SolidMechanicsBase(PhysicsSolver):
         self._loads_dirty = False
 
     def _record_probes(self, t, replace_same_time) -> None:
-        """Record every probe at time t from the output fields (the 3D solid computes its outputs on read)."""
+        """Record every probe at time t from the output fields, a stress measure from the stress components at its cell
+        (the 3D solid computes its outputs on read)."""
+        fields = self.fields
         for probe in self.probes:
-            probe.record(self.fields, t, replace_same_time)
+            if probe.field_component in STRESS_MEASURES_2D:
+                cell = (probe.ix, probe.iy)
+                probe.record_value(plane_measure(probe.field_component,
+                                                 *(getattr(fields, name)[cell] for name in STRESS_COMPONENTS_2D)),
+                                   t, replace_same_time)
+            else:
+                probe.record(fields, t, replace_same_time)
 
     def dt_limit(self) -> float:
         return math.inf

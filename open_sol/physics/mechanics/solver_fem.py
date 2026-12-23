@@ -53,6 +53,7 @@ from .nonlinear_start import NonlinearStart
 from .pml2d import DEFAULT_PML_REFLECTION, check_ring, elastic_pml_ring, ring_only_dofs, ring_wave_speed
 from .plate_shell_dynamics import validated_check
 from .renderer import SolidRenderer
+from .safety import SAFETY_FIELDS, StressSamples, shown_field
 from .solver import (GENERALIZED_PLANE_STRAIN, GEOMETRIES, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
                      PhysicsDriveHooks, refuse_reduced_drive_columns)
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
@@ -61,6 +62,8 @@ from .structural_dynamics import DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELDS_2D, Dyna
 from .stiffness import (HOOP_NAMES, OPERATOR_NAMES, ElementStiffness, check_plane_stiffness, element_stiffness,
                         elastic_stress, harmonic_stiffness_pair, operator_coefficients, plane_stress_strain,
                         thermal_coefficients, unit_operator_coefficients)
+from .stress_measures import (STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, measure_field, plane_measure,
+                              refuse_missing_shear)
 from .system_fem import ElasticFEMSystem
 from .tangent_update import TangentPolicy
 from .viscoelastic import (DISPLACEMENT, FORMULATIONS, MIXED, element_moduli, group_indices, member_mask,
@@ -887,7 +890,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     def add_node_probe(self, node: int, component: str = 'u_abs') -> FieldProbe:
         """Record an output field or energy density at mesh node `node` (its nodal value) whenever step records
         probes."""
-        allowed = OUTPUT_ARRAYS + ENERGY_DENSITY_FIELDS + (DYNAMIC_FIELDS_2D if self.dynamic else ())
+        allowed = (OUTPUT_ARRAYS + ENERGY_DENSITY_FIELDS + STRESS_MEASURES_2D
+                   + (DYNAMIC_FIELDS_2D if self.dynamic else ()))
+        if component in STRESS_MEASURES_2D:
+            refuse_missing_shear(self, component)
         if component not in allowed:
             raise ValueError(f"probe component {component!r} is not one of {', '.join(allowed)} (velocities and "
                              'accelerations need dynamics)')
@@ -1634,6 +1640,9 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         """fem DofMap of state field or source slot `name` (the transfer contract): every one is per element (P0)."""
         if name not in self.state() and name not in self.source_slots:
             raise ValueError(f"{self._label()} has no state field or source slot '{name}'")
+        return self._p0_dofs()
+
+    def _p0_dofs(self):
         if self._element_dofs is None:
             self._element_dofs = lagrange_dofs(self.domain.mesh, 0)
         return self._element_dofs
@@ -1642,6 +1651,16 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         """(Lagrange DofMap, host coefficients) of a field: outputs on the full-mesh P1 / P2 map (0 off the solid),
         inputs and E / nu per element (P0)."""
         self._check_rate_field(component)
+        if component in STRESS_MEASURES_2D:   # of the averaged nodal stress components, kept beside them
+            refuse_missing_shear(self, component)
+            self._ensure_outputs(STRESS_COMPONENTS_2D)
+            if 'stress_xx' not in self._nodal:
+                return self.system.full_dofs, np.zeros(self.system.n_global)
+            if component not in self._nodal:
+                self._nodal[component] = measure_field(component, 2, self._nodal.__getitem__)
+            return self.system.full_dofs, self._nodal[component]
+        if component in SAFETY_FIELDS:   # per element (P0)
+            return self._p0_dofs(), shown_field(component, self._utilisation())
         if (component in OUTPUT_ARRAYS or component in _IMAG_FIELDS or component in _CENTROID_FIELDS
                 or component in DYNAMIC_FIELDS_2D):
             self._ensure_outputs((component,))
@@ -1655,6 +1674,12 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     def window_field(self, component):
         """Backend float32 values of a per-element field on the window elements (renderer.device_field)."""
         xp = self.domain.xp
+        if component in SAFETY_FIELDS:
+            return xp.asarray(shown_field(component, self._utilisation()), dtype=DTYPE)[self._window_device]
+        if component in STRESS_MEASURES_2D:   # of the centroid stresses
+            refuse_missing_shear(self, component)
+            self._ensure_outputs(STRESS_COMPONENTS_2D)
+            return measure_field(component, 2, lambda name: getattr(self.fields, name)[self._window_device], DTYPE)
         self._ensure_outputs((component,))
         if component in DYNAMIC_FIELDS_2D:
             self._check_rate_field(component)
@@ -2082,6 +2107,16 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                                                  * squared)
         return values, outputs
 
+    def _element_stresses(self) -> StressSamples:
+        """stress_samples: the element's own stresses at its dof points (not averaged)."""
+        refuse_missing_shear(self, 'safety_factor')
+        dofs = self.system.dofs
+        points = dofs.dof_points()[dofs.element_dofs]
+        _, values = self._output_values(self.system.unknown, self._output_imaginary, local_dof_points(self.order),
+                                        self._output_thermal, points, self._output_prestress, self._output_omega)
+        return StressSamples(tuple(values[name] for name in STRESS_COMPONENTS_2D), np.asarray(dofs.elements),
+                             lambda index: points.reshape(-1, points.shape[-1])[index], int(self.domain.n_elements))
+
     def _write_outputs(self, thermal=True, prestress=None, omega=None, imaginary=None, green_lagrange=False,
                        moduli=None, wavenumber=None):
         """Mark the outputs of system.unknown pending; each _OUTPUT_GROUPS group is computed on its first read
@@ -2103,6 +2138,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._output_green_lagrange = bool(green_lagrange)
         self._output_wavenumber = None if wavenumber is None else float(wavenumber)
         self._complex_displacement = self._imag_centroids = self._derived_centroids = None
+        self._points_current, self._kept_samples = True, None
         self._nodal = {}
         self._pending_outputs = set(_OUTPUT_GROUPS)
 
@@ -2184,9 +2220,17 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             self._derived_centroids[name] = values
 
     def _record_probes(self, t, replace_same_time):
-        self._ensure_outputs(probe.field_component for probe in self.probes)
+        names = {probe.field_component for probe in self.probes}
+        measured = names.intersection(STRESS_MEASURES_2D)
+        self._ensure_outputs(names.union(STRESS_COMPONENTS_2D) if measured else names)
         full_ids = self.system.full_dofs.global_ids
         for probe in self.probes:
+            if probe.field_component in measured:
+                node = np.searchsorted(full_ids, probe.ix)
+                stresses = [np.float64(self._nodal[name][node]) if name in self._nodal else np.float64(0.0)
+                            for name in STRESS_COMPONENTS_2D]
+                probe.record_value(np.float32(plane_measure(probe.field_component, *stresses)), t, replace_same_time)
+                continue
             values = self._nodal.get(probe.field_component)
             value = 0.0 if values is None else values[np.searchsorted(full_ids, probe.ix)]
             probe.record_value(np.float32(value), t, replace_same_time)

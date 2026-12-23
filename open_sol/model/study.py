@@ -3191,7 +3191,7 @@ def _stored_field_keys(session):
     """'physics.component' keys stored in snapshots: StudySpec.stored_fields, or ([], the industry-standard 'all') every
     available output field: first each physics' primary (frequency_domain: a renderer's harmonic_primary) and its
     '<base>_im' partner, then the StudyType's default_stored_fields (e.g. optimization: design_density), then the
-    rest."""
+    rest except the on_request ones (FieldInfo: derived at every read, stored only when named)."""
     requested = list(session.spec.study.stored_fields)
     if requested:
         return requested
@@ -3207,7 +3207,7 @@ def _stored_field_keys(session):
     default_stored_fields = session.registry.study_type(session.spec.study.type).default_stored_fields
     if default_stored_fields is not None:
         keys += [key for key in default_stored_fields(session.spec) if key not in keys]
-    available_keys = [f'{physics}.{info.name}' for physics, info in session.available_fields()]
+    available_keys = [f'{physics}.{info.name}' for physics, info in session.available_fields() if not info.on_request]
     keys += [key for key in available_keys if key not in keys]
     return keys
 
