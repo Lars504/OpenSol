@@ -49,7 +49,7 @@ from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_ta
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
                                  follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
                                  steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
-from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
+from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
                                 PIEZO_MATERIAL_PROPERTIES, PML_FACE_CONSEQUENCE, PYROELECTRIC_PROPERTIES,
@@ -59,7 +59,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
                                 apply_temperature_change, background_context, displacement_param,
                                 duffing_features, duffing_static_solves, eigen_search_issues,
-                                electrode_result, follow_held_values, follow_load, following, free_body_allowed,
+                                follow_held_values, follow_load, following, free_body_allowed,
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
                                 model_mirror_issues, nonlinear_state_infos, outer_faces, piezo_material_issues,
@@ -100,7 +100,9 @@ from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL
                         OPTIONAL_TED_SCHEMA,
                         OPTIONAL_VISCOELASTIC_SCHEMA, PIEZO_ARRAYS, PIEZO_DEFAULTS, PRESTRESS_ARRAYS,
                         SHEAR_PHOTOELASTIC_SCHEMA, SOLVER_PRECISIONS, STIFFNESS_TENSOR_ARRAYS)
-from .piezo import ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS
+from .definition_piezo import (ELECTRODE_FEATURE_NAMES, ELECTRODE_FEATURES_2D, ELECTRODE_SIGNAL, coupled_memory_items,
+                               electrode_issues_2d, triangle_piezo_issues)
+from .piezo import PIEZO_COMPONENTS
 from .pml2d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, pml_padding
 from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES,
                                        backward_scattering, optomechanics_cases)
@@ -120,6 +122,7 @@ from .solver import (GENERALIZED_PLANE_STRAIN, OUT_OF_PLANE_CONDITIONS, PLANE_ST
                      SolidMechanicsPhysics)
 from .solver_common import SupportRegion
 from .solver_fem import DISCRETIZATIONS, SolidMechanicsFEMPhysics
+from .piezo_triangles import PiezoSolidFEMPhysics
 from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .stress_measures import STRESS_MEASURES_2D
@@ -220,20 +223,32 @@ _AXIAL_WAVENUMBER_PARAM = Param(
         'including motion along the structure.\n\nWith a value, the structure may be left without supports.')
 _PIEZOELECTRIC_PARAM = Param(
     'piezoelectric', 'bool', False, label='Piezoelectric',
-    help='Tensor mesh, plane strain: a nodal potential phi (bilinear, every window node; void cells are dielectric) '
-         'coupled through the piezo_e* arrays (solid cells), clamped permittivity eps0 eps_dc (every window cell, unset '
-         '= 1): T = c S - e^T E, D = e S + eps E, E = -grad phi, div D = 0. Electrode features hold phi (connection '
-         'voltage; at least one, the ground, except in a Bloch cell with bloch_k != 0) or float with a net charge; '
-         'other outer faces are insulating (D . n = 0). The symmetric indefinite coupled operator takes one host '
-         'SuperLU (float64, counters piezo_*), not the pcg: ~10^6 dofs at most (3 per node). Eigenfrequency: the '
+    help='Plane strain, on a triangle mesh also axisymmetric (transversely isotropic about the axis: a ceramic poled '
+         'along y): a nodal potential phi (bilinear, on triangles the discretization; every window node; void cells '
+         'are dielectric) coupled through the piezo_e* arrays (solid cells), clamped permittivity eps0 eps_dc (every '
+         'window cell, unset = 1): T = c S - e^T E, D = e S + eps E, E = -grad phi, div D = 0. Electrode features '
+         'hold phi (connection voltage; at least one, the ground, except in a Bloch cell with bloch_k != 0) or float '
+         'with a net charge; '
+         'other outer faces are insulating (D . n = 0). The symmetric indefinite coupled operator (3 unknowns '
+         "per node) takes on a tensor mesh one host SuperLU (float64, counters piezo_*), not the pcg: ~10^6 dofs at "
+         "most; on triangles the 'linear' / 'eigen' solvers. Eigenfrequency: the "
          'coupled pencil, voltage electrodes at 0 = short circuit (resonances f_r), floating at charge 0 = open circuit '
          '(antiresonances f_a); k_eff^2 = (f_a^2 - f_r^2) / f_a^2 from two runs. frequency_response: electrode values '
          'as amplitudes (losses mechanical_loss_factor, dielectric_loss_tangent), the admittance feature fits Y(f). '
+         'Triangles only: electrode connection resistive_load; pml_<face> (the potential is stretched with the motion, '
+         'the outer side of the ring carries no charge: radiation Q of the modes, no echo in a response); '
+         'stress_stiffening (K_sigma of the coupled static stress); time_integration newmark / generalized_alpha with '
+         'voltages of t (electrode_signal: V, Q, I versus time); periodic axes also in a frequency_response (an '
+         'electrode grating at bloch_k). SAW grating: v = 2 pi f / k from the modes at k < pi / p, stop band edges = '
+         'the two modes at k = pi / p (shorted and floating fingers), K^2 = 2 (v_free - v_short) / v_free from a run '
+         'without and one with a grounded surface. '
          'Outputs electric_potential, electric_field_x / _y; stress includes -e^T E (stress_zz with piezo_e13 / _e23). '
          "A {'model': 'crystal'} entry sets c_ij, piezo_e*, eps_dc*. Pyroelectric effect (static solves): with the "
          'material pyroelectric_x / _y the solved D is e S + eps E + p dT, dT the temperature change of the thermal '
          'expansion; p is the constant-strain coefficient, the secondary effect (expansion through e) is solved, not '
-         'entered. Not with axial_wavenumber or the optomechanics / quantum_noise studies.',
+         'entered. Not modelled: motion out of the plane coupled to phi (e14, e15, e24, e25, c_14 .. c_56: shear '
+         'horizontal waves, rotated cuts with three displacements; use solid_mechanics_3d with one thin periodic '
+         'cell). Not with axial_wavenumber; optomechanics / quantum_noise on a tensor mesh only.',
     tip='Turns on the piezoelectric effect: the electric potential is solved together with the deformation, and '
         'electrodes apply voltages or measure charges.\n\nNeeds at least one Electrode with a fixed voltage (the '
         'ground). In an eigenfrequency study, fixed-voltage electrodes are shorted and floating ones open.')
@@ -244,8 +259,9 @@ _GEOMETRY_PARAM = geometry_param(
     "forces and reactions are in N (a support's F_y = the axial force on its ring area, F_x = the integral of its "
     'radial traction, not a net force). _zz outputs are hoop components (stress_zz = sigma_theta theta, '
     'elastic_strain_zz = u_r / r - alpha_zz dT), _yy axial. Only u_z needs a support per solid region (the one rigid '
-    'motion). out_of_plane unused; not with piezoelectric or axial_wavenumber; optomechanics / quantum_noise only on '
-    'triangles with em_fdfd_bor optics; eigenfrequency gives the torsion-free modes (m >= 1: azimuthal_order)',
+    'motion). out_of_plane unused; piezoelectric on triangles only; not with axial_wavenumber; optomechanics / '
+    'quantum_noise only on triangles with em_fdfd_bor optics; eigenfrequency gives the torsion-free modes (m >= 1: '
+    'azimuthal_order)',
     'forces are per metre of depth.',
     'Forces and support reactions are those of the whole ring, in newtons.',
     axis_text='u_r = 0 is held there automatically; a support or load selecting x_lo acts on a line without area: '
@@ -556,22 +572,6 @@ def _probe_result(session, solver, probe, feature_spec, options):
     return probe_result(probe, unit=_PROBE_INFOS[probe.field_component].unit)
 
 
-def _apply_electrode(ctx, solver, feature_spec, values, selection):
-    """Electrode on the selected outer faces (None when piezoelectric is off: validation warns)."""
-    if not solver.piezoelectric:
-        return None
-    return solver.add_face_electrode(feature_spec.name, selection.outer_faces, values['connection'], values['voltage'],
-                                     values['charge'])
-
-
-def _apply_electrode_domain(ctx, solver, feature_spec, values, selection):
-    """Electrode on every corner node of the selected cells (None when piezoelectric is off)."""
-    if not solver.piezoelectric:
-        return None
-    return solver.add_cell_electrode(feature_spec.name, ctx.domain_mask(selection.entities), values['connection'],
-                                     values['voltage'], values['charge'])
-
-
 def _apply_frequency_probe(ctx, solver, feature_spec, values, selection):
     """The complex displacement record at the point object's mesh node (triangles; the grids keep tensor meshes
     out)."""
@@ -799,15 +799,12 @@ def _support_issues(vctx, physics_spec, path, axial_wavenumber=None, guided_by_s
     return issues
 
 
-_ELECTRODE_FEATURES = ('electrode', 'electrode_domain')
-
-
-def _piezo_issues(vctx, physics_spec, settings_values, path):
+def _piezo_issues(vctx, physics_spec, settings_values, path, triangles):
     """Electrodes without piezoelectric (warning); with it: errors for axial_wavenumber and no voltage electrode; in the
-    optomechanics studies piezo_optomechanics_issues; warnings for no material with piezo_e* and per piezo material
-    without youngs_modulus."""
+    optomechanics studies piezo_optomechanics_issues; the electrode loads and values of t and the triangle solid's rules
+    (definition_piezo); warnings for no material with piezo_e* and per piezo material without youngs_modulus."""
     electrodes = [feature for feature in physics_spec.features
-                  if feature.enabled and feature.type in _ELECTRODE_FEATURES]
+                  if feature.enabled and feature.type in ELECTRODE_FEATURE_NAMES]
     issues = pyroelectric_solid_issues(vctx, physics_spec, path, bool(settings_values.get('piezoelectric')))
     if not settings_values.get('piezoelectric'):
         if electrodes:
@@ -827,6 +824,10 @@ def _piezo_issues(vctx, physics_spec, settings_values, path):
         issues.append(Issue('error', path, 'piezoelectric needs at least one Electrode or Electrode (domain) with '
                                            'connection voltage (0 V = ground): otherwise the potential has no '
                                            'reference and the coupled system is singular'))
+    issues.extend(electrode_issues_2d(vctx, physics_spec, settings_values, SOLID_MECHANICS.feature_type,
+                                      _pml_faces(settings_values), triangles))
+    if triangles:
+        issues.extend(triangle_piezo_issues(vctx, physics_spec, settings_values, path))
     issues.extend(piezo_material_issues(vctx, physics_spec, path, PIEZO_ARRAYS,
                                         "(no stiffness, no coupling): set youngs_modulus / poisson_ratio, the c_ij or "
                                         "a {'model': 'crystal'} entry"))
@@ -847,8 +848,9 @@ def _formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenum
     else:
         return []
     issues = []
-    if settings_values.get('piezoelectric'):
-        issues.append(Issue('error', path, f'piezoelectric needs planar plane strain, not {text}'))
+    if settings_values.get('piezoelectric') and not (axisymmetric and on_triangles(vctx, physics_spec)):
+        issues.append(Issue('error', path, f'piezoelectric needs planar plane strain, not {text}'
+                                           + (' (axisymmetric: triangle mesh)' if axisymmetric else '')))
     if axial_wavenumber is not None:
         issues.append(Issue('error', path, f'guided (2.5D) modes (axial_wavenumber) need planar plane strain, not '
                                            f'{text}: leave axial_wavenumber empty'))
@@ -869,7 +871,7 @@ def _formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenum
 
 
 def _triangle_issues(vctx, physics_spec, settings_values, path):
-    """A solid on a triangle mesh (solver_fem): errors for piezoelectric, guided modes with geometric nonlinearity or
+    """A solid on a triangle mesh (solver_fem): errors for guided modes with geometric nonlinearity or
     periodic axes, a study outside _FEM_STUDIES, a planar optomechanics study, a strain-optic coupling from it and a
     'linear' solver other than sparse_direct (SOLID_LINEAR_ROLE keeps cusolver_qr out of its back_end choices); the host SuperLU size rule of its dofs (skipped with a cuDSS eigen factor in a modal study
     or a cuDSS 'linear' back_end in the other studies)."""
@@ -877,8 +879,6 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     from ...solvers.sparse_direct import CUDSS_BACK_ENDS   # numpy only
     issues = []
     refused = 'is not available on a triangle mesh yet (use a tensor mesh for it)'
-    if settings_values.get('piezoelectric'):
-        issues.append(Issue('error', path, f'piezoelectric {refused}'))
     if _guided_triangles(settings_values, vctx.study_type):
         issues.extend(Issue('error', path, f'guided (2.5D) modes (axial_wavenumber) on a triangle mesh do not take '
                                            f'{text}: {remedy}')
@@ -930,9 +930,10 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
 
 
 def _fem_components(settings_values, study_type=None) -> int:
-    """Displacement components per scalar dof on a triangle mesh: 3 for an azimuthal order m >= 1 and for guided modes
-    (the pencil; their plane static state has 2), else 2."""
-    return 3 if _azimuthal_order(settings_values) or _guided_triangles(settings_values, study_type) else 2
+    """Unknowns per scalar dof on a triangle mesh: 3 for an azimuthal order m >= 1, guided modes (the pencil; their
+    plane static state has 2) and piezoelectric (two displacements and the potential), else 2."""
+    return 3 if (_azimuthal_order(settings_values) or _guided_triangles(settings_values, study_type)
+                 or settings_values.get('piezoelectric')) else 2
 
 
 def _guided_triangles(settings_values, study_type) -> bool:
@@ -1175,7 +1176,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
                                      stress_stiffening=bool(settings_values.get('stress_stiffening')
                                                             or (triangles
                                                                 and settings_values.get('geometric_nonlinearity')))))
-    issues.extend(_piezo_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(_piezo_issues(vctx, physics_spec, settings_values, path, triangles))
     issues.extend(eigen_search_issues(vctx, path, bool(settings_values.get('piezoelectric'))))
     issues.extend(buckling_issues(vctx, physics_spec, settings_values, path, triangles, 'triangle'))
     issues.extend(pull_in_issues(vctx, physics_spec, path, triangles, 'triangle'))
@@ -1199,24 +1200,25 @@ def _create_solid(ctx, physics_spec, values):
     guided = values['axial_wavenumber'] if study == EIGENFREQUENCY_STUDY else None
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         runtimes = ctx.solvers(physics_spec.name)
-        return SolidMechanicsFEMPhysics(ctx.domain, linear_solver=runtimes.get('linear'),
-                                        eigen_solver=runtimes.get('eigen'), target_frequency=values['target_frequency'],
-                                        geometry=values['geometry'], out_of_plane=values['out_of_plane'],
-                                        thickness=values['thickness'], discretization=values['discretization'],
-                                        axial_force=values['axial_force'], bending=values['bending'],
-                                        bending_moment_x=values['bending_moment_x'],
-                                        bending_moment_y=values['bending_moment_y'],
-                                        stress_stiffening=values['stress_stiffening'],
-                                        free_body=free_body_allowed(solid_study(ctx.spec, physics_spec.name), values),
-                                        azimuthal_order=_azimuthal_order(values), pml_faces=_pml_faces(values),
-                                        pml_reflection=values['pml_reflection'],
-                                        geometric_nonlinearity=values['geometric_nonlinearity'],
-                                        load_steps=values['load_steps'],
-                                        nonlinear_tolerance=values['nonlinear_tolerance'],
-                                        nonlinear_max_iterations=values['nonlinear_max_iterations'],
-                                        tangent_update=values['tangent_update'], formulation=values['formulation'],
-                                        dynamics=dynamics_settings(ctx, physics_spec, values),
-                                        axial_wavenumber=guided, **solver_periodic_arguments(values))
+        solid_type = PiezoSolidFEMPhysics if values['piezoelectric'] else SolidMechanicsFEMPhysics
+        return solid_type(ctx.domain, linear_solver=runtimes.get('linear'),
+                          eigen_solver=runtimes.get('eigen'), target_frequency=values['target_frequency'],
+                          geometry=values['geometry'], out_of_plane=values['out_of_plane'],
+                          thickness=values['thickness'], discretization=values['discretization'],
+                          axial_force=values['axial_force'], bending=values['bending'],
+                          bending_moment_x=values['bending_moment_x'],
+                          bending_moment_y=values['bending_moment_y'],
+                          stress_stiffening=values['stress_stiffening'],
+                          free_body=free_body_allowed(solid_study(ctx.spec, physics_spec.name), values),
+                          azimuthal_order=_azimuthal_order(values), pml_faces=_pml_faces(values),
+                          pml_reflection=values['pml_reflection'],
+                          geometric_nonlinearity=values['geometric_nonlinearity'],
+                          load_steps=values['load_steps'],
+                          nonlinear_tolerance=values['nonlinear_tolerance'],
+                          nonlinear_max_iterations=values['nonlinear_max_iterations'],
+                          tangent_update=values['tangent_update'], formulation=values['formulation'],
+                          dynamics=dynamics_settings(ctx, physics_spec, values),
+                          axial_wavenumber=guided, **solver_periodic_arguments(values))
     return SolidMechanicsPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
                                  target_frequency=values['target_frequency'],
                                  eigen_solver=ctx.solvers(physics_spec.name).get('eigen'), axial_wavenumber=guided,
@@ -1341,6 +1343,12 @@ def _fem_memory_estimate(settings_values, mesh, context):
                   _fem_output_items(components, complex_shown, scalar_dofs, local, elements)]
     parts['assembled'] += host_items[:4]
     parts['outputs'] += host_items[4:]
+    if settings_values.get('piezoelectric'):
+        coupled, electric = coupled_memory_items(elements, local, scalar_dofs, entries,
+                                                 not static and bool(_pml_faces(settings_values)))
+        host_items += coupled + electric
+        parts['assembled'] += coupled
+        parts['outputs'] += electric
     eigen = None
     if study == EIGENFREQUENCY_STUDY:
         mass = ('consistent mass CSR', csr_entry_bytes * entries)
@@ -1513,8 +1521,11 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     order = settings_values.get('discretization', 'quadratic')
     element = 'p2' if order == 'quadratic' else 'p1'   # the elastic_element picture
     ring = _azimuthal_order(settings_values) if is_axisymmetric(settings_values) else -1
-    formulation = formulation_of(ring=ring, guided=_guided_triangles(settings_values, study))
-    where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} triangles: {vector_dofs:,} '
+    piezoelectric = bool(settings_values.get('piezoelectric'))
+    formulation = formulation_of(piezoelectric=piezoelectric, ring=ring,
+                                 guided=_guided_triangles(settings_values, study))
+    where = ('The displacements ' + ('and the electric potential ' if piezoelectric else '')
+             + f'sit on the {scalar_dofs:,} nodes of the {order} triangles: {vector_dofs:,} '
              'unknowns. The build assembles the stiffness matrix on the processor.')
     assembled = item_labels(parts['assembled']) + tuple(viscoelastic_steps['assemble'])
     outputs = item_labels(parts['outputs']) + tuple(viscoelastic_steps['fields'])
@@ -1576,7 +1587,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
             solve_also=(HARMONIC_RHS_ITEM,), reduced=item_labels(parts['reduced'][:3]),
             modes=item_labels(parts['reduced'][3:]), outputs=outputs, outputs_work=(FULL_OUTPUTS_ITEM,),
             outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element,
-            formulation=formulation_of(ring=ring, viscoelastic=viscoelastic))
+            formulation=formulation_of(piezoelectric=piezoelectric, ring=ring, viscoelastic=viscoelastic))
     follows = stiffness_follows_state(context)
     if nonlinear and static:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
@@ -1943,6 +1954,7 @@ def _harmonic_complexity(settings_values, context, viscoelastic) -> tuple:
     factor, the complex rhs as two real solves)."""
     lossy = bool(context.material_sets(LOSS_ARRAYS[0]))
     return lossy, (lossy or bool(_pml_faces(settings_values)) or viscoelastic.terms > 0
+                   or complex_bloch_pencil_2d(settings_values)   # a piezoelectric cell at a Bloch phase
                    or bool(gas_films(context.physics_spec)))
 
 
@@ -2402,30 +2414,6 @@ def _linear_type(context) -> str:
     return '' if resolved is None else resolved.solver_type.name
 
 
-# ---- electrode features (piezoelectric on) ----
-_ELECTRODE_PARAMS = (
-    Param('connection', 'choice', 'voltage', label='Connection', choices=ELECTRODE_CONNECTIONS,
-          choice_labels=(('voltage', 'Fixed voltage'), ('floating', 'Floating (isolated)')),
-          help=ELECTRODE_CONNECTION_HELP,
-          tip='Fixed voltage: the electrode is held at the voltage (or shorted to ground in an eigenfrequency study).'
-              '\n\nFloating: the electrode is isolated, its voltage follows from the charge on it (open circuit in an '
-              'eigenfrequency study).'),
-    Param('voltage', 'float', 0.0, label='Voltage', unit='V',
-          help=ELECTRODE_VOLTAGE_HELP,
-          tip='Voltage applied to the electrode; 0 is ground.'),
-    Param('charge', 'float', 0.0, label='Charge', unit='C/m',
-          help='Net free charge per m of depth on a floating electrode in a static solve (its voltage follows); ignored '
-               'otherwise (eigenfrequency: 0).',
-          tip='Electric charge put on an isolated electrode, per metre of depth.'),
-)
-_ELECTRODE_RESULT_TEXT = (
-    "Result 'table' of the latest static solve, row [feature, V, Q] (V, C/m), extras V, Q: the potential and the net "
-    'free charge per m of depth (Q = -sum of the phi rows of A x over its nodes, the discrete Gauss law; a driven '
-    'electrode against ground: Q / V = capacitance per m). Not after an eigenfrequency solve.')
-_ELECTRODE_TEXT = (
-    'Piezoelectric only (else ignored, validation warning): one equipotential, connection voltage or floating. Two '
-    'electrodes must not share a node (adjacent faces share a corner: build error; select both in one feature). Its '
-    'nodes keep their supports and loads (a thin film without stiffness).')
 _FREQUENCY_PROBE_BASE = frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y'), (TRIANGLE_MESH,))
 _FREQUENCY_PROBE_2D = replace(_FREQUENCY_PROBE_BASE, description=_FREQUENCY_PROBE_BASE.description
                               + ' azimuthal_order m >= 1: also u_z (the U_phi amplitude), same series.')
@@ -2596,27 +2584,15 @@ _FEATURES = (
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
                                          'piezoelectric modes with temperature_physics)'),
     feedback_cooling_feature(_BOTH_GRIDS),
-    electromechanical_coupling_feature((TENSOR_MESH,)),
+    electromechanical_coupling_feature(_BOTH_GRIDS),
     transducer_feature((TENSOR_MESH,)),
     *duffing_features((TRIANGLE_MESH,), 'triangle meshes: plane strain, plane stress or axisymmetric at azimuthal_order '
                                          '0'),
     OPTOMECHANICAL_COUPLING_FEATURE,
     BRILLOUIN_SCATTERING_FEATURE,
-    FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', allow_interior=False,
-                params=_ELECTRODE_PARAMS, result_kind='table',
-                summary='Puts an electrode on the selected domain edges of a piezoelectric solid: a fixed voltage, '
-                        'ground, or an isolated electrode.',
-                description=f'Electrode on outer faces (every node, corners included). {_ELECTRODE_TEXT} '
-                            f'{_ELECTRODE_RESULT_TEXT}',
-                apply=_apply_electrode, result=partial(electrode_result, charge_unit='C/m')),
-    FeatureType('electrode_domain', 'Electrode (domain)', 'domain_condition', 'domain', params=_ELECTRODE_PARAMS,
-                result_kind='table',
-                summary='Makes the selected domains (for example a drawn metal film) one electrode of a piezoelectric '
-                        'solid.',
-                description='Electrode on every corner node of the selected cells (a drawn metal electrode: give it '
-                            'stiffness and density, or none). Rules and result as electrode.',
-                apply=_apply_electrode_domain, result=partial(electrode_result, charge_unit='C/m')),
-    ADMITTANCE_FEATURE,
+    *ELECTRODE_FEATURES_2D,
+    ELECTRODE_SIGNAL,
+    replace(ADMITTANCE_FEATURE, grids=_BOTH_GRIDS),
     initial_values_feature((TRIANGLE_MESH,), 'xy'),
 )
 
@@ -2672,8 +2648,9 @@ SOLID_MECHANICS = PhysicsType(
                 'viscoelastic moduli (viscosity, relaxation branches: see shear_relaxation_modulus_1), the setting '
                 'formulation, the pressure outputs, axisymmetric brillouin_scattering (spontaneous Brillouin spectra '
                 "driven by focused-beam optics on a tensor mesh; planar on both meshes, a tensor solid on the optics' "
-                'own mesh with mechanical_loss_factor only); not there: piezoelectric (and admittance), guided '
-                f'modes, {STRAIN_OPTIC_COUPLING}, optomechanics except axisymmetric with em_fdfd_bor optics. Studies: '
+                'own mesh with mechanical_loss_factor only), axisymmetric, prestressed, absorbing-layer and '
+                f'time-stepped piezoelectric solids; not there: {STRAIN_OPTIC_COUPLING}, optomechanics except '
+                'axisymmetric with em_fdfd_bor optics. Studies: '
                 'stationary (after the physics it reads); time_dependent quasi-static by default (re-solves when a '
                 'material, support, load or coupled input changed; no inertia), on triangles structural dynamics with '
                 'time_integration newmark / generalized_alpha (inertia, Rayleigh and viscous damping, initial_values, '
@@ -2703,8 +2680,9 @@ SOLID_MECHANICS = PhysicsType(
                 '(triangles, J/m^3, not in state()): a static solve 1/2 sigma : eps_el (no initial stress) and 0, a '
                 'shown mode or response the time averages 1/4 Re(sigma : eps_el*) and 1/4 rho omega^2 |u|^2 (azimuthal '
                 'order: twice the phi mean, so ring integrals give totals); not physical in a PML ring. Bloch band '
-                f'diagrams: periodic_x / _y, template {BAND_TEMPLATE_2D}; on the tensor mesh also piezoelectric (an '
-                'electrode grating of one IDT period gives the SAW stopband edges at the zone edge). A 3D model '
+                f'diagrams: periodic_x / _y, template {BAND_TEMPLATE_2D}; also piezoelectric (an electrode '
+                'grating of one IDT period gives the SAW stopband edges at the zone edge; on triangles also its '
+                'frequency_response). A 3D model '
                 f'(size_z set) uses {SOLID_3D_TYPE_NAME}.',
     settings=(_GEOMETRY_PARAM, AZIMUTHAL_ORDER_PARAM, _OUT_OF_PLANE_PARAM, _THICKNESS_PARAM, _AXIAL_FORCE_PARAM,
               _BENDING_PARAM, _BENDING_MOMENT_X_PARAM, _BENDING_MOMENT_Y_PARAM, _TARGET_FREQUENCY_PARAM,
@@ -2837,6 +2815,7 @@ def _selftest_cases(registry):
     from .selftests_duffing import DUFFING_CASES
     from .selftests_nonlinear import NONLINEAR_CASES
     from .selftests_piezo import PIEZO_CASES
+    from .selftests_piezo_triangles import PIEZO_TRIANGLES_CASES
     from .selftests_pml2d import PML_2D_CASES
     from .selftests_prestress_modes import PRESTRESS_CASES
     from .selftests_prestress_string import PRESTRESS_STRING_CASES
@@ -2855,7 +2834,8 @@ def _selftest_cases(registry):
     from .selftests_dynamics import DYNAMICS_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
-    return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
+    return (PIEZO_TRIANGLES_CASES
+            + SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
             + GUIDED_MODES_CASES + PIEZO_CASES + ANISOTROPY_CASES + FREQUENCY_RESPONSE_CASES + FEM_CASES + PRESTRESS_CASES
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + DUFFING_CASES
             + REDUCED_SWEEP_CASES + ELECTROMECHANICAL_CASES + GAS_FILM_2D_CASES

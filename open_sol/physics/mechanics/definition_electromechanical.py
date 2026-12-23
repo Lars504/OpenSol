@@ -1,7 +1,7 @@
 """Model-layer definition of the electric side of a vibrating piezoelectric solid: electromechanical_coupling (coupling
 of the vibration modes to a microwave resonator or line on one electrode) and microwave_optical_transducer (conversion
-between microwaves and light through a vibration; solved by the quantum_noise study). Registered by definition.py (2D
-rectangular cells) and definition3d.py (tetrahedra). No cupy at module level."""
+between microwaves and light through a vibration; solved by the quantum_noise study). Registered by definition.py (2D;
+the transducer on rectangular cells only) and definition3d.py (tetrahedra). No cupy at module level."""
 from ...core.constants import TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...model.definition_quantum import (ELECTROMECHANICAL_PARAM, MECHANICAL_BATH_FEATURE, TRANSDUCER_CIRCUIT_RESONATOR,
@@ -22,7 +22,7 @@ _LENGTH_PARAM = Param(
     'length', 'float', 6.283185307e-5, label='Out-of-plane length', unit='m', min=0.0, min_exclusive=True,
     help='Length L along z turning charge, mass and capacitance per metre of depth into those of the device (the '
          'length of the optomechanical_coupling of the same solid). The coupling rate at a given total_capacitance '
-         'grows as sqrt(L); k_eff_squared does not depend on it.',
+         'grows as sqrt(L); k_eff_squared does not depend on it. Unused in geometry axisymmetric (whole rings).',
     tip='Size of the device perpendicular to the drawing. Use the same value as in the optomechanical coupling.')
 _CIRCUIT_PARAMS = (
     Param('microwave_frequency', 'float', None, label='Microwave frequency', unit='Hz', min=0.0, min_exclusive=True,
@@ -85,8 +85,10 @@ def _apply_coupling(ctx, solver, feature_spec, values, selection):
     if mirror_faces(ctx.spec):
         raise ValueError(f"{ELECTROMECHANICAL_FEATURE} '{feature_spec.name}': a piezoelectric vibration is not "
                          'modelled across a mirror plane: draw the full structure')
+    whole_rings = getattr(solver, '_axisymmetric', False)   # charges already in C: no length along the hoop
     coupling = ElectromechanicalCoupling(
-        feature_spec.name, values['electrode'], values.get('length'), values['microwave_frequency'],
+        feature_spec.name, values['electrode'], None if whole_rings else values.get('length'),
+        values['microwave_frequency'],
         values['total_capacitance'], values['impedance'], values['line_impedance'])
     solver.electromechanical_couplings.append(coupling)
     return coupling

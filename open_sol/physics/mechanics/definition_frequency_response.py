@@ -25,8 +25,10 @@ def _admittance_result(session, solver, monitor, feature_spec, options):
     if monitor is None:
         raise ValueError(f"admittance '{feature_spec.name}': piezoelectric is off, so there is no electrode")
     electrode = driven_electrode(monitor, solver.electrodes, solver.system.label)
-    # solid_mechanics_3d has no thickness setting: its charges are in C, so Y is in S (depth factor 1)
-    return admittance_result(monitor, electrode, solver.frequency_points, getattr(solver, 'thickness', 1.0))
+    # solid_mechanics_3d has no thickness setting: its charges are in C, so Y is in S (depth factor 1); the triangle
+    # solid's electrode_depth: whole rings are in C too
+    depth = getattr(solver, 'electrode_depth', getattr(solver, 'thickness', 1.0))
+    return admittance_result(monitor, electrode, solver.frequency_points, depth)
 
 
 ADMITTANCE_FEATURE = FeatureType(
@@ -53,10 +55,11 @@ ADMITTANCE_FEATURE = FeatureType(
     description="frequency_response study, piezoelectric only. Result 'xy' versus frequency [Hz] of Y = I / V = j "
                 'omega Q / V of the driven electrode (Q from the discrete Gauss law of D, dielectric loss included): '
                 f"series {', '.join(ADMITTANCE_SERIES)} (|Y|, Re Y, Im Y in S/m per m of depth, S with the 2D "
-                'thickness setting or in 3D; phase deg; bvd_abs = |Y| of the fit, NaN without one). Extras (derived '
-                'values: operation last): the Butterworth-Van Dyke fit Y = j omega C0 (1 - j tan_delta_0) + 1 / (R1 + j '
-                'omega L1 + 1 / (j omega C1)) over the fit band (least squares on the relative complex residual, '
-                f"started at f_s = the max-|Y| sample, f_p = the min-|Y| sample above it): {', '.join(FIT_KEYS)} (f_s "
+                'thickness setting, axisymmetric or in 3D; phase deg; bvd_abs = |Y| of the fit, NaN without one). '
+                'Extras (derived values: operation last): the Butterworth-Van Dyke fit Y = j omega C0 (1 - j '
+                'tan_delta_0) + 1 / (R1 + j omega L1 + 1 / (j omega C1)) over the fit band (least squares on the '
+                'relative complex residual, started at f_s = the max-|Y| sample, f_p = the min-|Y| sample above it): '
+                f"{', '.join(FIT_KEYS)} (f_s "
                 '= 1 / (2 pi sqrt(L1 C1)), f_p = f_s sqrt(1 + C1 / C0) the lossless antiresonance, k_eff2 = (f_p^2 - '
                 'f_s^2) / f_p^2 = C1 / (C0 + C1), Q_s = 2 pi f_s L1 / R1, f_peak / f_dip the sampled max / min of |Y|, '
                 'fit_error the rms relative residual), kappa_e = load_impedance / L1 [rad/s] (the coupling rate into a '

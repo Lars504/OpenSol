@@ -241,18 +241,19 @@ def _pml_params():
     frequency_response)."""
     faces = tuple(Param(
         f'pml_{face}', 'bool', False, label=f'PML on {face}',
-        help=('Tetrahedron mesh, eigenfrequency or frequency_response study, target_frequency > 0, piezoelectric off, '
-              'no periodic axis: an elastic PML shell of pml_cells element layers beyond this face, material '
+        help=('Tetrahedron mesh, eigenfrequency or frequency_response study, target_frequency > 0, no periodic axis: '
+              'an elastic PML shell of pml_cells element layers beyond this face, material '
               'continued from the window edge, stretch s = 1 - j beta (d / w)^2 (d depth, w thickness), beta from '
               'pml_reflection at target_frequency for the fastest wave sqrt(c_II / rho); outer side clamped. '
               'Eigenfrequency: modes become complex: frequency_imag > 0, radiation Q = f / (2 frequency_imag) in the '
               'Resonance table, shapes shown as real part and |u|; modes with over half their |u|^2 in the shell are '
               'dropped. frequency_response (formulation displacement): waves leaving the window are absorbed; every '
-              'pencil term is stretched (stiffness, loss, mass, viscoelastic terms), one stretch for every frequency; '
+              'pencil term is stretched (stiffness, loss, mass, viscoelastic terms; piezoelectric: coupling and '
+              'permittivity too, no charge on the outer side of the shell), one stretch for every frequency; '
               'sweep_method direct or adaptive (not modal); waveguide_port features need it on their face. beta is '
               'frequency independent, so absorption weakens below target_frequency (R^(f / target) at f): set it at '
-              'or just below the lowest swept frequency. Shown fields in the shell are not physical. Supports and '
-              'loads stay off this face.'),
+              'or just below the lowest swept frequency. Shown fields in the shell are not physical. Supports, '
+              'loads and electrodes stay off this face.'),
         tip=(f'Adds a perfectly matched layer (PML) on {face}: an absorbing layer, as if the solid continued '
              'forever there.\n\nGives each resonance a radiation quality factor, or lets a driven vibration radiate '
              'away without echo. Only for an eigenfrequency or frequency response study on a tetrahedron mesh.'))
@@ -631,6 +632,10 @@ def _load_issues(vctx, physics_spec, feature, values, settings_values):
     if vctx.study_type == EIGENFREQUENCY_STUDY and not settings_values.get('target_frequency'):
         issues.append(Issue('error', path, 'connection resistive_load needs target_frequency > 0: the load term j / '
                                            '(omega R) is evaluated at the target, so set it near the wanted mode'))
+    if vctx.study_type == EIGENFREQUENCY_STUDY and _pml_faces(settings_values):
+        issues.append(Issue('error', path, 'connection resistive_load is not available with an elastic PML in an '
+                                           f'{EIGENFREQUENCY_STUDY} study: solve the {FREQUENCY_RESPONSE_STUDY}, or '
+                                           'the modes with the electrode shorted'))
     if _periodic_axes(settings_values):
         issues.append(Issue('error', path, 'connection resistive_load is not available in a Bloch cell (periodic axes)'))
     return issues
@@ -817,7 +822,7 @@ def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
 
 def _pml_issues(vctx, physics_spec, settings_values, path, tetrahedra):
     """Elastic PML faces: errors on a rectangular-cell mesh, outside the eigenfrequency / frequency_response studies, at
-    target_frequency 0, with piezoelectric or periodic axes, and per support / load / electrode on a PML face
+    target_frequency 0, with periodic axes, and per support / load / electrode on a PML face
     (formulation mixed: definition_viscoelastic V22); frequency_response: sweep_method modal and the reflection at the
     lowest swept frequency below the target (definition_common.pml_sweep_issues)."""
     faces = _pml_faces(settings_values)
@@ -839,9 +844,6 @@ def _pml_issues(vctx, physics_spec, settings_values, path, tetrahedra):
                                                'frequency)' if vctx.study_type == FREQUENCY_RESPONSE_STUDY else '')))
     elif vctx.study_type == FREQUENCY_RESPONSE_STUDY:
         issues.extend(pml_sweep_issues(vctx, settings_values, path, names, DEFAULT_PML_REFLECTION))
-    if settings_values.get('piezoelectric'):
-        issues.append(Issue('error', path, 'an elastic PML is not available with piezoelectric on (the coupled '
-                                           'potential has no stretched form yet): turn one of them off'))
     if _periodic_axes(settings_values):
         issues.append(Issue('error', path, 'an elastic PML is not available in a Bloch cell (periodic axes)'))
     for feature in physics_spec.features:
@@ -1801,6 +1803,11 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         if pyroelectric:
             piezo_items.append(('pyroelectric polarisation p dT (kept) and its load temporaries',
                                 (3 + pyroelectric + 3 * local) * FLOAT64_BYTES * elements))
+        if (frequency_response or eigenfrequency) and _pml_faces(settings_values):   # beside the static operator
+            stretched = ('piezoelectric stretched PML operator, its G^T A G and free restriction (complex128 CSR)',
+                         3 * (coupled_csr + (_COMPLEX_BYTES - FLOAT64_BYTES) * factored_entries))
+            host_items.append(stretched)
+            parts['assembled'].append(stretched)
         host_items.extend(piezo_items)
         parts['assembled'] += piezo_items[:2]
         parts['outputs'] += piezo_items[2:]
@@ -2704,6 +2711,7 @@ def _selftest_cases():
     from .selftests_mesh_symmetry3d import MESH_SYMMETRY_3D_CASES
     from .selftests_nonlinear3d import NONLINEAR_3D_CASES
     from .selftests_piezo_fem3d import PIEZO_FEM_3D_CASES
+    from .selftests_piezo_triangles import PIEZO_PML_3D_CASES
     from .selftests_pml3d import PML_3D_CASES
     from .selftests_ports3d import PORTS_3D_CASES
     from .selftests_prestress_modes import PRESTRESS_3D_CASES
@@ -2722,7 +2730,8 @@ def _selftest_cases():
             + STRESS_MEASURE_CASES_3D
             + QUANTUM_BATH_3D_CASES
             + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES
-            + ELECTROMECHANICAL_3D_CASES)
+            + ELECTROMECHANICAL_3D_CASES
+            + PIEZO_PML_3D_CASES)
 
 
 def register(registry):

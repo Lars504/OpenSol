@@ -552,6 +552,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `line_eigenpairs` equilibrate symmetrically, other direct solves should too. `band_solve` refactorises per call:
   sweeps use the role's `factorize_host`.
 
+## Piezoelectric blocks, 2D (`piezo2d.py`)
+- Columns of e: planar (xx, yy, xy), axisymmetric (rr, zz, tt, rz), as the StressField rows; u on the solid map, phi on
+  the full map. The PML stretch is `elasticity`'s (same argument), without it the blocks are real.
+
 ## Prestress (`elasticity.py` / `elasticity3d.py`)
 - `StressField` Voigt rows: planar (xx, yy, xy), axisymmetric (rr, zz, tt, rz), 3D (xx, yy, zz, yz, xz, xy), Pa; a
   varying callable wants `degree=`. Planar K_sigma never sees sigma_zz.

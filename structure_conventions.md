@@ -646,7 +646,7 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   items (+ the
   DiffusionSystem notes of core).
 - `open_sol/physics/mechanics/`: layout, backends, SolidMechanicsPhysics / ElasticSystem, anisotropic stiffness,
-  eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,
+  eigenfrequency (2D, 3D), piezoelectric solids, frequency response, guided modes, 2D Bloch cells,
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
   tangents), linear buckling, nonlinear_solid / nonlinear_solid_3d (material laws, dynamics, contact), beam (1D),

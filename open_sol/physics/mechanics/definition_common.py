@@ -9,7 +9,7 @@ from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, eigen_search, element_order,
                                          enabled_feature_entities, evaluates_to, material_follows_state,
-                                         merged_materials, mirror_feature_issues, optional_material_param,
+                                         merged_materials, mirror_feature_issues, on_triangles, optional_material_param,
                                          pyroelectric_params, reports_model_checks, static_permittivity_param)
 from ...model.expressions import ExpressionError, evaluate_scalar
 from ...model.geometry import expand_entities
@@ -139,7 +139,8 @@ def _piezo_help(name) -> str:
         return ('Piezoelectric stress constant e_11 in model axes: T_J = c_JK S_K - e_kJ E_k, D_k = e_kJ S_J + eps0 '
                 'eps_dc_kl E_l (row k = 1 x, 2 y, 3 z; Voigt column J = 1 xx, 2 yy, 3 zz, 4 yz, 5 xz, 6 xy, '
                 'engineering shear S_6 = 2 strain_xy). Unset = 0. Read only with setting piezoelectric on, in solid '
-                'cells (youngs_modulus or c11 > 0): solid_mechanics the in-plane block (k = 1, 2; J = 1, 2, 6; '
+                'cells (youngs_modulus or c11 > 0; axisymmetric: x = r, y = z, z = hoop): solid_mechanics the in-plane '
+                'block (k = 1, 2; J = 1, 2, 6; '
                 "elastic_waves' arrays) and e13 / e23, solid_mechanics_3d (tetrahedra) all 18 (any entry allocates "
                 "all). A {'model': 'crystal'} entry sets them (3D: 'plane': 'full').")
     row, column = name[-2], name[-1]
@@ -441,8 +442,10 @@ STRESS_STIFFENING_PARAM = Param(
          'PML solves its ring / shell as a clamped elastic continuation (K_sigma stretched there as K); a tetrahedra '
          'Bloch cell relaxes on its periodic cell at phase 1 (k = 0; the free rigid motions of a cell without '
          'supports pinned, its loads must balance). A free body has no static solve: K_sigma of the initial_stress '
-         'alone (unrelaxed). Off: loads and initial_stress play no part in the pencil. Not with piezoelectric or on a '
-         'tensor mesh.',
+         'alone (unrelaxed). Off: loads and initial_stress play no part in the pencil. piezoelectric (triangles only): '
+         'the static state is the coupled one, its stress includes -e^T E (eigenfrequency: every voltage and charge; '
+         'frequency_response: voltages at 0); the material constants stay the unstressed ones (no third-order '
+         'constants, no electrostriction). Not on a tensor mesh.',
     tip='On: vibration frequencies include the stiffening by the static stress (from loads, built-in stress or '
         'heating), like a tensioned string. Used by the eigenfrequency and frequency response studies.')
 
@@ -960,8 +963,9 @@ def initial_stress_materials(vctx):
 
 def prestress_issues(vctx, physics_spec, settings_values, path, fem, refused_zz=None, static_refused=''):
     """initial_stress materials and the stress_stiffening setting: errors on a rectangular-cell mesh (fem False), with
-    piezoelectric, for a nonzero initial_stress_zz under refused_zz (a 2D condition text); infos for the setting outside
-    PRESTRESS_STUDIES and, in a modal study, when static_refused (why no static solve: K_sigma of sigma0 alone)."""
+    piezoelectric on tetrahedra, for a nonzero initial_stress_zz under refused_zz (a 2D condition text);
+    infos for the setting outside PRESTRESS_STUDIES and, in a modal study, when static_refused (why no static solve:
+    K_sigma of sigma0 alone)."""
     stiffening = bool(settings_values.get('stress_stiffening'))
     stressed = initial_stress_materials(vctx)
     issues = []
@@ -974,9 +978,9 @@ def prestress_issues(vctx, physics_spec, settings_values, path, fem, refused_zz=
             issues.append(Issue('error', path, 'stress_stiffening needs a triangle or tetrahedron mesh (the '
                                                'rectangular-cell solver has no geometric stiffness)'))
         return issues
-    if stiffening and settings_values.get('piezoelectric'):
-        issues.append(Issue('error', path, 'stress_stiffening is not available with piezoelectric on (the coupled '
-                                           'pencil has no geometric stiffness yet)'))
+    if stiffening and settings_values.get('piezoelectric') and not on_triangles(vctx, physics_spec):
+        issues.append(Issue('error', path, 'stress_stiffening is not available with piezoelectric on a tetrahedron '
+                                           'mesh (the coupled pencil has no geometric stiffness there; triangles do)'))
     if refused_zz is not None:
         for material, properties, _ in merged_materials(vctx):
             if properties is not None and material.selection and evaluates_to(

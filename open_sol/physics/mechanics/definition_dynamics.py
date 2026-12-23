@@ -49,9 +49,12 @@ DYNAMICS_PARAMS = (
                "factorisation per step size on the 'linear' solver, one back substitution per step. Damping C = "
                'rayleigh_alpha M + rayleigh_beta K plus the viscosity / bulk_viscosity of a material (Kelvin-Voigt '
                'dashpot); refused: mechanical_loss_factor (hysteretic, no causal time form), relaxation branches, '
-               'piezoelectric, stress_stiffening, geometric_nonlinearity (use nonlinear_solid), formulation mixed, '
-               'PML, periodic axes, azimuthal order, generalized plane strain, free bodies. Loads and prescribed '
-               'displacements may be expressions of t (evaluated at the end of each step). Outputs: v_* / a_* '
+               'piezoelectric (solid_mechanics_3d), stress_stiffening, geometric_nonlinearity (use nonlinear_solid), '
+               'formulation mixed, PML, periodic axes, azimuthal order, generalized plane strain, free bodies. '
+               'piezoelectric on triangles: the potential has no inertia and is solved with the motion in every step '
+               '(rayleigh_beta damps the elastic part only), see electrode_signal. Loads, prescribed displacements '
+               'and electrode voltages / charges may be expressions of t (evaluated at the end of each step). Outputs: '
+               'v_* / a_* '
                'fields and probes, scalar outputs kinetic_energy, strain_energy, mechanical_energy, '
                'dissipated_energy; reactions M a + C v + K u - f on the supports.',
           tip='Whether inertia counts in a time-dependent study, and which implicit scheme steps it.'),
@@ -249,14 +252,14 @@ def initial_values_feature(grids, axes):
 
 
 # ---- validation ----
-def _time_valued_features(physics_spec) -> list:
-    """Enabled features with a text value of time t."""
+def _time_valued_features(physics_spec, value_names=TIME_VALUE_NAMES) -> list:
+    """Enabled features with a text value of time t among the params value_names."""
     found = []
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
         for name, value in feature.params.items():
-            if name not in TIME_VALUE_NAMES or not isinstance(value, str):
+            if name not in value_names or not isinstance(value, str):
                 continue
             try:
                 names = referenced_names(value)
@@ -328,6 +331,8 @@ def dynamics_issues(vctx, physics_spec, settings_values, path, fem_mesh, mesh_te
                        ('geometric_nonlinearity', 'geometric_nonlinearity (nonlinear_solid steps large deformations '
                                                   'in time)'),
                        ('piezoelectric', 'piezoelectric')):
+        if name == 'piezoelectric' and dimensions == 2:   # piezo_triangles steps it (rules: definition_piezo)
+            continue
         if settings_values.get(name):
             refused.append(text)
     if settings_values.get('formulation', 'displacement') != 'displacement':
@@ -390,6 +395,8 @@ def _counts(settings_values, mesh, dimensions) -> tuple:
     """(vector unknowns, stored entries of K) of the FEM solid on the mesh estimate (every element solid)."""
     order = element_order(settings_values)
     scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    if settings_values.get('piezoelectric'):   # + the potential
+        dimensions += 1
     unknowns = dimensions * scalar_dofs
     return unknowns, int(round(dimensions * lagrange_entries_per_dof(mesh, order) * unknowns))
 

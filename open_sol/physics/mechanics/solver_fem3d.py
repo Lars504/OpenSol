@@ -8,7 +8,7 @@ electrodes, the static coupled solve (piezo_fem3d + piezo.PiezoSystem on the 'li
 circuit modes of the coupled pencil (the 'eigen' role). Frequency response (elastic or piezoelectric, with losses): one
 complex symmetric factor per frequency by the 'linear' runtime (frequency_response.HarmonicSystem). Periodic axes (Bloch
 / Floquet unit cells, eigenfrequency only): the complex Hermitian pencil P^H K P of bloch3d, complex modes. PML faces
-(elastic, no piezoelectric): the mesh's shell stretched (pml3d) at 2 pi target_frequency, complex symmetric pencil,
+(elastic or piezoelectric): the mesh's shell stretched (pml3d) at 2 pi target_frequency, complex symmetric pencil,
 radiation Q in the eigenfrequency study, the same stretch for every frequency of a response. Boundary terms
 (driven_terms3d.ElasticBoundaryTerm3D, e.g. the waveguide ports of ports_fem3d) add excitation columns to every
 frequency's factor and record a scattering matrix. A free body
@@ -67,7 +67,7 @@ from .piezo import ELECTRODE_CONNECTIONS, RESISTIVE_LOAD, Electrode, PiezoSystem
 from .piezo_fem3d import (block_layout, check_permittivity_3d, coupled_mass_3d, coupled_operator_3d,
                           permittivity_tensor_3d, piezo_tensor_3d, potential_active)
 from .plate_shell_dynamics import validated_check
-from .pml3d import DEFAULT_PML_REFLECTION, elastic_pml_shell_3d, ring_wave_speed
+from .pml3d import DEFAULT_PML_REFLECTION, elastic_pml_shell_3d, ring_only_dofs, ring_wave_speed
 from .renderer3d import SolidRenderer3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
 from .safety import SAFETY_FIELDS, StressSamples, checked_fields, shown_field
@@ -188,8 +188,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         unknown = [face for face in pml_faces if face not in FACES_3D]
         if unknown:
             raise ValueError(f'pml_faces must be outer faces {FACES_3D}, got {unknown}')
-        if pml_faces and (piezoelectric or any(periodic)):
-            raise ValueError('an elastic PML shell runs with piezoelectric off and no periodic axis')
+        if pml_faces and any(periodic):
+            raise ValueError('an elastic PML shell runs with no periodic axis')
         # elastic PML shell (pml3d): its faces and target reflection; stretched at 2 pi target_frequency (the eigen
         # target and the frequency response reference)
         self.pml_faces = pml_faces
@@ -297,6 +297,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self.probes = []                                         # (FieldProbe, element, reference)
         self._electrodes = []                                    # piezo.Electrode of the electrode features
         self._piezo_system = None                                # piezo.PiezoSystem of the last assembly
+        self._piezo_stretched = None                             # (that system, its PML-stretched operator)
         self._piezo_tensor = None                                # host (n_elements, 3, 6) e of that assembly
         self._permittivity = None                                # host (n_elements, 3, 3) relative eps of it
         self._potential = None                                   # host scalar-map phi [V] of the last static solve
@@ -927,6 +928,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         for face in faces:
             if face not in FACES_3D:
                 raise ValueError(f'unknown face {face!r}; expected one of {FACES_3D}')
+            if face in self.pml_faces:
+                raise ValueError(f"{self._label()}: electrode '{name}' on the PML face {face}: that side continues "
+                                 'into the absorbing shell; put the electrode on another face or on a drawn object')
         mesh_faces = [self.system.face_faces(face) for face in faces]
         return self.add_surface_electrode(name, np.concatenate(mesh_faces) if mesh_faces else [], connection, voltage,
                                           charge, load_resistance)
@@ -1064,8 +1068,10 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             piezo = self._piezo_system
             self.modal_mass = coupled_mass_3d(self.modal_mass)
             prolongation = None if bloch is None else bloch_prolongation(*bloch.coupled_masters(), piezo.free)[1]
+            piezo.set_pencil(self._piezo_pencil_operator())
             pencil = piezo.modal_pencil(self.modal_mass, self.eigen_solver, prolongation=prolongation,
-                                        bloch_text=bloch_text, rigid_motions=system.n_rigid_motions)
+                                        bloch_text=bloch_text, rigid_motions=system.n_rigid_motions,
+                                        **self._piezo_shell())
             return pencil, lambda solve: self._evaluated_films(piezo.expanded(solve))
         stiffness = self._pencil_stiffness(with_loads=True)
         loss = self._stiffness_loss()   # eta K of the elastic stiffness only (K_sigma carries no loss)
@@ -1085,6 +1091,27 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                 pencil.factor = self._take_pencil_factor()
         getattr(self._take_pencil_factor(), 'release', lambda: None)()   # a complex pencil cannot refactorise it
         return pencil, self._evaluated_films
+
+    def _piezo_pencil_operator(self):
+        """Coupled operator of the piezoelectric modal / driven pencils: the static one, or with an elastic PML the one
+        whose shell is stretched in every block (kept per assembly; the static one stays the real scale and free
+        set)."""
+        system, piezo = self.system, self._piezo_system
+        if system.pml is None:
+            return piezo.operator
+        if self._piezo_stretched is None or self._piezo_stretched[0] is not piezo:
+            self._piezo_stretched = (piezo, coupled_operator_3d(
+                system.full, self._pencil_stiffness(with_loads=False), self._piezo_tensor, self._permittivity,
+                self._solid, self._elastic_elements, shell=~self._window_elements, stretch=system.pml.stretches))
+        return self._piezo_stretched[1]
+
+    def _piezo_shell(self) -> dict:
+        """PiezoSystem.modal_pencil's elastic PML arguments: the dofs (u, phi) only shell elements touch, its text."""
+        system = self.system
+        if system.pml is None:
+            return {}
+        potential = ring_only_dofs(system.full.element_dofs, self._window_elements, system.n_dofs, 1)
+        return {'shell_dofs': np.concatenate([system.shell_only_dofs(), potential]), 'pml_text': system.pml.text()}
 
     def _stiffness_loss(self, stretched=True):
         """Host CSR eta K of the solid elements (mechanical_loss_factor; an elastic PML shell stretched as K unless
@@ -1232,6 +1259,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         load = self._harmonic_load[1]
         if self.piezoelectric:
             self._piezo_system.gas = self._gas_coupling()
+            self._piezo_system.set_pencil(self._piezo_pencil_operator())
         else:
             if self.prestressed and (self._prestress is None or self._prestress[0]):
                 self.solve_static_state(with_loads=False)   # drops _harmonic
@@ -1511,8 +1539,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         """HarmonicOperators of the last assembly: the consistent mass of the solid elements (piezoelectric: with the
         massless potential block), the loss operator eta K (mechanical_loss_factor of the solid elements, viscoelastic
         ones included: eta multiplies their G0, K0; piezoelectric: [[eta K, 0], [0, +tan delta K_phiphi]] with the
-        dielectric_loss_tangent of the window elements), the system's free set and the viscoelastic group terms
-        (operator None: the pencil stiffness; piezoelectric: the PiezoSystem route, no terms); formulation mixed:
+        dielectric_loss_tangent of the potential's elements, stretched in an elastic PML shell), the system's free set
+        and the viscoelastic group terms (operator None: the pencil stiffness; piezoelectric: the PiezoSystem route, no
+        terms); formulation mixed:
         _mixed_operators."""
         import scipy.sparse
         if self.formulation == MIXED:
@@ -1529,13 +1558,16 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if self._frequency_elements is not None and self._frequency_elements.any():
             raise ValueError(f'{self._label()}: frequency-dependent moduli (viscosity, relaxation branches) are not '
                              'available with piezoelectric on')
-        tan_delta = self._loss_values(LOSS_ARRAYS[1], self._window_elements)
+        carriers = self._elastic_elements   # the window (+ the elastic PML shell): the potential lives there
+        tan_delta = self._loss_values(LOSS_ARRAYS[1], carriers)
         if stiffness_loss is None and not tan_delta.any():
             return HarmonicOperators(None, None, coupled_mass_3d(mass), None, n_unknowns + system.n_dofs)
         if stiffness_loss is None:
             stiffness_loss = scipy.sparse.csr_matrix(system.operator.shape)
         loss = coupled_operator_3d(system.full, stiffness_loss, np.zeros_like(self._piezo_tensor),
-                                   -tan_delta[:, None, None] * self._permittivity, self._solid, self._window_elements)
+                                   -tan_delta[:, None, None] * self._permittivity, self._solid, carriers,
+                                   **({} if system.pml is None else {'shell': ~self._window_elements,
+                                                                     'stretch': system.pml.stretches}))
         return HarmonicOperators(None, loss, coupled_mass_3d(mass), None, n_unknowns + system.n_dofs)
 
     def _mixed_operators(self) -> HarmonicOperators:
@@ -1765,13 +1797,14 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             raise ValueError(f'{self._label()}: {exc}') from None
 
     def _assemble_piezo(self):
-        """piezo.PiezoSystem of the current materials (e of the solid elements, eps_dc of every window element) on the
-        assembled K_uu and the electrodes; its factor (the 'linear' runtime) follows with the first static solve, an
-        earlier factor handed over for cuDSS plan reuse. ValueError for a permittivity that is not positive definite."""
+        """piezo.PiezoSystem of the current materials (e of the solid elements, eps_dc of every window element, with an
+        elastic PML also of its shell: unstretched here, _piezo_pencil_operator stretches the pencils) on the assembled
+        K_uu and the electrodes; its factor (the 'linear' runtime) follows with the first static solve, an earlier
+        factor handed over for cuDSS plan reuse. ValueError for a permittivity that is not positive definite."""
         started = time.perf_counter()
         system = self.system
         materials = self.domain.materials
-        window = self._window_elements
+        window = self._elastic_elements   # the window elements (+ the elastic PML shell)
         n_elements = self.domain.n_elements
         names = set(materials.property_names())
         piezo = piezo_tensor_3d({name: np.where(self._solid, _host(getattr(materials, name)), 0.0)
@@ -1786,7 +1819,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                 if on_periodic[np.asarray(electrode.dofs) - COMPONENTS * system.n_dofs].any():
                     raise ValueError(f"{self._label()}: electrode '{electrode.name}' touches a periodic face: electrodes "
                                      'of a Bloch cell must stay off its periodic faces')
-        operator = coupled_operator_3d(system.full, system.operator, piezo, permittivity, self._solid, window)
+        # system.operator with a PML is the stretched K: the real one here
+        operator = coupled_operator_3d(system.full, system.static_operator, piezo, permittivity, self._solid, window)
         coupled = time.perf_counter()
         displacement_dofs, potential_dofs = block_layout(system.n_dofs)
         previous = None if self._piezo_system is None else self._piezo_system.factor

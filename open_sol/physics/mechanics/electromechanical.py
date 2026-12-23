@@ -86,8 +86,7 @@ class ElectromechanicalCoupling:
                                  'charge on one electrode is defined for a real standing vibration')
             mode = mode.real
         mode = np.asarray(mode, dtype=np.float64)
-        components = system.displacement_dofs.size // system.potential_dofs.size
-        nodal = mode[system.displacement_dofs].reshape(-1, components)
+        nodal = mode[system.displacement_dofs].reshape(-1, system.components)
         peak = math.sqrt(float(np.max(np.sum(nodal ** 2, axis=1))))
         if not peak > 0.0:
             raise ValueError(f'{self._label()}: vibration mode {number} has no displacement')

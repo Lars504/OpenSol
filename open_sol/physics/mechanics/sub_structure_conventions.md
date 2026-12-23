@@ -173,7 +173,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - ModalPencil vouches its terms symmetric (`symmetric_known`, no check; see `_pencil`): a new term that breaks symmetry
   must drop the vouch. Hermitian (Bloch) counts on cuDSS / MUMPS / PARDISO: `arpack_shift_invert.count_below`.
 
-## Piezoelectric plane strain (`piezo.py`, setting piezoelectric)
+## Piezoelectric solids (`piezo.py`: tensor plane strain; `piezo_triangles.py`; `piezo_fem3d.py`; setting piezoelectric)
 - Unknowns, signs, electrodes, the column map G and its scaling: `piezo.py` header; every G^T X G goes through
   `fem.assembly.congruence`.
 - The 2D static solve (`_solve_system`) is a private host SuperLU of G^T A G (counted as piezo_*, outside any role):
@@ -189,6 +189,20 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   strain (every window element, void ones too). `solve_static(potential_load=)` returns A x minus that load, so
   electrode charges stay -sum int grad N . D; whoever recomputes them must subtract it too. p is the constant-strain
   coefficient: the secondary effect is solved. Modal and harmonic systems are linear about that state and omit it.
+- Triangles (`PiezoSolidFEMPhysics`, fem/piezo2d.py; planar plane strain and axisymmetric): x = [u | phi], phi on the
+  full map, u on the solid map; the electrode features and their rules: `definition_piezo.py` (both 2D mesh kinds).
+- Two operators: `PiezoSystem.operator` (triangles; tetrahedra `system.static_operator`) is the real static one,
+  `set_pencil` gives the modal / driven one (stretched in a PML, + K_sigma). A new term of the coupled equations goes
+  into both; charges and reactions of a driven solve are read from the pencil, else a PML cell loses charge balance.
+- PML: coupling, permittivity and dielectric loss take the same stretch as K and M. The outer side of the shell clamps u
+  and leaves phi free (no charge): no hidden ground. Electrodes stop at the PML faces.
+- Bloch cell: u and phi carry the same tie, an electrode's Q folds as sum conj(phase) (A x). A complex phase makes a
+  general complex pencil (`BlochHarmonicSystem`: LU per frequency, no reduced sweep). Voltages are those of this cell's
+  fingers, the next period has them x exp(-j k L). Y(k) is the harmonic admittance per period; its poles are the shorted
+  modes at k, its zeros the open ones.
+- K_sigma holds the linear stress c S - e^T E only: no third-order constants, electrostriction or Maxwell stress.
+- Time steps: phi rows are massless and take the operator's weight (1 - alpha_f), so J stays symmetric. The recorded
+  current is dQ / dt over the step (its sum is the charge), not a nodal rate.
 
 ## Frequency response (`frequency_response.py`, `bvd.py`; study frequency_response, model/study_frequency_response.py)
 - In Hz (the EM frequency_domain study stays wavelength-based); convention, losses and the factor routes:
@@ -322,8 +336,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `vector_masters(components)` and P = `fem.dofs.bloch_prolongation`. Tensor cells are built once in prepare
   (`tensor_bloch_cell`); triangles rebuild `bloch` on the solid map at every assembly (`ElasticFEMSystem.periodic`).
 - Which studies / settings run: periodic_x help text and `bloch_issues_2d`. Why the gaps stay: tensor statics (the PCG
-  has no P), frequency_response (HarmonicSystem's output rows assume no column map; the admittance of an infinite IDT
-  would need P through them), prestress / generalized plane strain / axisymmetric (no periodic prestate /
+  has no P), frequency_response except piezoelectric triangles (HarmonicSystem's output rows assume no column map; those
+  put P in the PiezoSystem's own map), prestress / generalized plane strain / axisymmetric (no periodic prestate /
   superposition / axis rule).
 - Triangles + an elastic PML on the other axis (surface-wave cell): a complex P reduction of the damped (complex
   symmetric) pencil is neither complex symmetric nor Hermitian, so `ModalPencil._pencil` asks a general ShiftPencil and
@@ -526,8 +540,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - One field table (`SolidRenderer.field_infos`, class level: definitions, validation) for both mesh kinds; each
   renderer instance drops its `absent_fields` (tensor: the triangle-only Im / pressure fields; triangles:
   om_integrand), since a study without stored_fields stores every field the instance lists.
-- Why the gaps stay open: piezo needs phi on every window element + G on a DofMap (~a piezo_fem.py, would unlock
-  admittance); the planar optomechanics overlap is written on Yee faces (needs em_modes on triangles);
+- Why the gaps stay open: the planar optomechanics overlap is written on Yee faces (needs em_modes on triangles);
   solid_em_strain_optic has no mesh_transfer (the optical force reaches a triangle solid through
   em_solid_optical_force's mesh_transfer).
 - cuDSS verdict: static K gains little (2D SuperLU is fast to ~1e6 dofs); eigen (indefinite above omega_1: LDL^T) runs
@@ -578,8 +591,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the stretch too, or the shell reflects. Mixed + PML stays refused (V22: `mixed_elasticity3d` has no stretched form);
   modal reduced sweeps refused (complex pencil). The sweep reflection check is `definition_common.pml_sweep_issues`
   (both definitions); the estimators count K / M complex with a PML (`_complex_response_factor`, `stretched=`).
-- Not built: PML with piezo (G and its scaling are real); stationary / time_dependent steps of a Bloch cell or a
-  PML (`step` refuses them).
+- Not built: stationary / time_dependent steps of a Bloch cell or a PML (`step` refuses them); piezoelectric with
+  periodic axes and a PML together, stress_stiffening, driven Bloch cells or time steps (triangles have them).
 - Static state of a PML / Bloch cell (only `solve_static_state`, the prestress of the pencils): every static path goes
   through the `DirectElasticSystem` hooks `_static_matrix()` (PML: `static_operator`, the unstretched real K of every
   solid element; `operator` stays the stretched pencil K) and `_periodic_layout()` (Bloch, any k: the phase-1 cell
@@ -704,8 +717,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   at t in a quasi-static one), never through BuildContext.follow_time (evaluated at the step start: wrong for an
   implicit step). A value of t replaces the reused-sweep follower of that feature. Tensor meshes refuse them.
 - Refused (validation and runtime): mechanical_loss_factor (no causal time form), relaxation branches (internal
-  variables), piezoelectric, stress_stiffening, geometric_nonlinearity (nonlinear_solid has its own dynamics), mixed,
-  PML, periodic, azimuthal order, generalized plane strain, plane stress with a viscosity, free bodies. Viscosity /
+  variables), piezoelectric on tetrahedra, stress_stiffening, geometric_nonlinearity (nonlinear_solid has its own
+  dynamics), mixed, PML, periodic, azimuthal order, generalized plane strain, plane stress with a viscosity, free bodies. Viscosity /
   bulk_viscosity enter as the Kelvin-Voigt V from `_unit_group_stiffness`.
 - Rate fields v_* / a_* live in `_nodal` (probes, snapshots via solution_state / restore_solution);
   kinetic_energy_density stays the static / harmonic output (0 in a transient). Energies are `scalars()` (scalar

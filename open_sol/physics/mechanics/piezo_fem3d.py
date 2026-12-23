@@ -5,11 +5,13 @@ dofs; host numpy, scipy inside functions. The electrode reduction and the static
 (shared with 2D)."""
 # Unknowns [u (3 n, dof 3 d + component as fem.elasticity3d) | phi (n)] on the one full-mesh scalar DofMap3D (n = its
 # dofs): K_uu = int B^T c B and K_uphi = int B^T e^T grad N on the solid elements, K_phiphi = int grad N . eps0 eps grad
-# N on the window elements. Electric enthalpy, signs, charges and reactions as piezo.py (T = c S - e^T E, D = e S + eps
-# E, E = -grad phi; Q = -sum of an electrode's phi rows of A x, reaction = u rows of A x - f).
+# N on the window elements (an elastic PML: also on its shell, whose outer side carries no charge). Electric enthalpy,
+# signs, charges and reactions as piezo.py (T = c S - e^T E, D = e S + eps E, E = -grad phi; Q = -sum of an electrode's
+# phi rows of A x, reaction = u rows of A x - f).
 import numpy as np
 
 from ...core.constants import EPS0
+from ...fem.assembly import pattern_sum
 from ...fem.assembly3d import assemble_lagrange_stiffness_3d
 from ...fem.elasticity3d import COMPONENTS, assemble_piezo_coupling_3d
 from .materials import PERMITTIVITY_TENSOR_ARRAYS_3D
@@ -56,12 +58,26 @@ def check_permittivity_3d(permittivity, elements, label) -> None:
                          '_zz > 0 and the off-diagonal eps_dc_yz / _xz / _xy')
 
 
-def coupled_operator_3d(dofs, stiffness_operator, piezo, permittivity, solid, window):
+def coupled_operator_3d(dofs, stiffness_operator, piezo, permittivity, solid, window, shell=None, stretch=None):
     """Host CSR (4 n, 4 n) of the block operator from the assembled K_uu (3 n, 3 n), e (n_elements, 3, 6) [C/m^2] on the
-    solid elements and the relative permittivity (n_elements, 3, 3) on the window elements (bool masks)."""
+    solid elements and the relative permittivity (n_elements, 3, 3) on the window elements (bool masks). stretch: the
+    PML stretch callable of the elements under the bool mask `shell` (within `window` here: the potential lives there
+    too), on both electric blocks as on the K_uu passed in: d/dx_i -> d/dx_i / s_i, dV -> s_x s_y s_z dV (complex
+    symmetric)."""
     import scipy.sparse
-    coupling = assemble_piezo_coupling_3d(dofs, piezo, elements=solid)
-    dielectric = assemble_lagrange_stiffness_3d(dofs, EPS0 * permittivity, elements=window)
+    if stretch is None:
+        coupling = assemble_piezo_coupling_3d(dofs, piezo, elements=solid)
+        dielectric = assemble_lagrange_stiffness_3d(dofs, EPS0 * permittivity, elements=window)
+    else:
+        def stretched(points, chunk):   # eps_ij s_x s_y s_z / (s_i s_j)
+            factors = np.asarray(stretch(points, chunk), dtype=np.complex128)
+            jacobian = np.prod(factors, axis=-1)[..., None, None]
+            return EPS0 * permittivity[chunk][:, None] * jacobian / (factors[..., :, None] * factors[..., None, :])
+        coupling = pattern_sum([assemble_piezo_coupling_3d(dofs, piezo, elements=solid & ~shell),
+                                assemble_piezo_coupling_3d(dofs, piezo, elements=solid & shell, stretch=stretch)])
+        dielectric = pattern_sum([
+            assemble_lagrange_stiffness_3d(dofs, EPS0 * permittivity, elements=window & ~shell),
+            assemble_lagrange_stiffness_3d(dofs, stretched, elements=window & shell, degree=2 * dofs.order)])
     return scipy.sparse.bmat([[stiffness_operator, coupling], [coupling.T, -dielectric]], format='csr')
 
 
@@ -73,7 +89,8 @@ def coupled_mass_3d(mass):
 
 
 def potential_active(dofs, window) -> np.ndarray:
-    """Bool (n,) scalar dofs a window element touches: the potential lives there (a PML shell carries none)."""
+    """Bool (n,) scalar dofs a window element touches: the potential lives there (window: with an elastic PML
+    its shell elements too)."""
     active = np.zeros(dofs.n_dofs, dtype=bool)
     active[dofs.element_dofs[np.asarray(window, dtype=bool)].ravel()] = True
     return active

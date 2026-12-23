@@ -17,9 +17,16 @@ them."""
 # (x = G x_r) does the tying and scales every phi by s = sqrt(max K_uu diagonal / max K_phiphi diagonal), so the reduced
 # G^T A G has balanced blocks (c ~ 1e11 Pa against eps ~ 1e-10 F/m) for SuperLU's threshold pivoting; G^T M G = M (the
 # mass has no phi part, so phi rows of the pencil are massless: ARPACK mode 3 takes a semi-definite M).
-# 'resistive_load' (3D only): tied like a floating electrode, its master row closes through R to ground: j omega Q = -V /
-# R, so the reduced master row gains j s^2 / (omega R) x_master (the eigenfrequency study: ModalPencil kind 'loaded'; the
-# frequency response: HarmonicSystem's load term); a static solve refuses it.
+# 'resistive_load' (tetrahedra and triangles): tied like a floating electrode, its master row closes through R to
+# ground: j omega Q = -V / R, so the reduced master row gains j s^2 / (omega R) x_master (the eigenfrequency study:
+# ModalPencil kind 'loaded'; the frequency response: HarmonicSystem's load term); a static solve refuses it.
+# Pencil operator (set_pencil): the modal and harmonic solves may use another operator than the static one, of the same
+# layout: an elastic PML's stretched blocks and / or K_sigma of a prestress. Free set, scale s and the static solve stay
+# those of the real operator. Bloch ties (bloch = (master, phase) over the coupled dofs, piezo_triangles): x = G P x_r
+# with P square, x_i = phase_i x_master(i), so a dof index is its own reduced column (charges and loads name dofs); real
+# phases (+1, -1) keep the pencil symmetric (HarmonicSystem), others make P^H A P neither symmetric nor (with a loss or
+# a PML) Hermitian: BlochHarmonicSystem, a general complex LU per frequency. The charge of an electrode that reaches
+# both periodic sides folds the image rows back, sum conj(phase_i) (A x)_i: the charge of one period.
 import math
 from dataclasses import dataclass, replace
 
@@ -35,7 +42,7 @@ from .system import LOCAL_NODES, ElasticPattern, mass_stencil, stiffness_stencil
 PIEZO_COMPONENTS = 3
 DISPLACEMENT_COMPONENTS = 2
 ELECTRODE_CONNECTIONS = ('voltage', 'floating')
-RESISTIVE_LOAD = 'resistive_load'   # 3D connection: PiezoSystem's load term, not in the 2D choices
+RESISTIVE_LOAD = 'resistive_load'   # triangles and tetrahedra: PiezoSystem's load term
 _SLOPE_SIGN = (-1.0, 1.0)   # derivative sign of the lower / upper 1D linear shape function (as system)
 
 
@@ -179,11 +186,14 @@ class PiezoSystem:
     require_ground False: no voltage electrode needed (a Bloch cell whose phase excludes a constant phi)."""
 
     def __init__(self, operator, electrodes, displacement_dofs, potential_dofs, held_displacement, label,
-                 potential_active=None, runtime=None, previous=None, require_ground=True):
+                 potential_active=None, runtime=None, previous=None, require_ground=True, components=None, bloch=None):
         operator = operator.tocsr()
         n_dofs = int(operator.shape[0])
         self.displacement_dofs = np.asarray(displacement_dofs, dtype=np.int64)
         self.potential_dofs = np.asarray(potential_dofs, dtype=np.int64)
+        # displacement components per node (None: u and phi share their scalar map: 2D 2, 3D 3)
+        self.components = (self.displacement_dofs.size // self.potential_dofs.size if components is None
+                           else int(components))
         diagonal = operator.diagonal()
         stiffness_diagonal, permittivity_diagonal = diagonal[self.displacement_dofs], -diagonal[self.potential_dofs]
         active = (np.ones(self.potential_dofs.size, dtype=bool) if potential_active is None
@@ -212,7 +222,13 @@ class PiezoSystem:
         fixed[self.displacement_dofs] = self.held_displacement | ~(stiffness_diagonal > 0.0)   # held, or not solid
         fixed[self.potential_dofs[~active]] = True
         self.free = ~(fixed | held_potential | tied)
-        self._free_dofs = np.flatnonzero(self.free)
+        # the driven solves' map x = T x_r + fixed and its free columns: G, or G P of a Bloch cell (header)
+        self._bloch_phase = None
+        self._drive_map, self._drive_free, self._drive_reduced = self.column_map, self.free, self.reduced
+        if bloch is not None:
+            self._tie_bloch(*bloch)
+        self._free_dofs = np.flatnonzero(self._drive_free)
+        self.pencil_operator = operator   # of the modal and harmonic solves (set_pencil)
         self._runtime = runtime
         self._factor = None
         self._previous = previous   # an earlier factor the runtime may refactorise (cuDSS plan reuse)
@@ -220,6 +236,79 @@ class PiezoSystem:
         self._harmonic_inputs = (None, None)
         self.gas = None             # gas_film.GasCoupling of the solver's films (set before a harmonic solve), or None
         self._harmonic_gas = None   # the one _harmonic holds
+
+    def _tie_bloch(self, master, phase) -> None:
+        """The driven solves' map G P of the Bloch ties (master, phase) over the coupled dofs; ValueError where a
+        periodic pair is held on one side only or a tied electrode reaches a periodic side."""
+        import scipy.sparse
+        master = np.asarray(master, dtype=np.int64)
+        phase = np.asarray(phase)
+        n_dofs = master.size
+        identity = np.arange(n_dofs, dtype=np.int64)
+        if np.any(self.free != self.free[master]):
+            raise ValueError(f'{self._label()}: {int(np.count_nonzero(self.free != self.free[master]))} dof(s) of a '
+                             'periodic side are held while their periodic images are free: let supports and electrodes '
+                             'reach both periodic sides alike, or keep them inside the cell')
+        paired = master != identity
+        on_sides = paired.copy()
+        on_sides[master[paired]] = True
+        for electrode in self.electrodes:
+            if electrode.connection != 'voltage' and on_sides[np.asarray(electrode.dofs, dtype=np.int64)].any():
+                raise ValueError(f"{self._label()}: {electrode.connection} electrode '{electrode.name}' touches a "
+                                 'periodic side: a tied potential there would contradict its periodic image (keep it '
+                                 'inside the cell, or use connection voltage)')
+        ties = scipy.sparse.csr_matrix((phase, (identity, master)), shape=(n_dofs, n_dofs))
+        self._bloch_phase, self._bloch_master = phase, master
+        self._drive_map = (self.column_map @ ties).tocsr()
+        self._drive_free = self.free & ~paired
+        self._drive_reduced = None   # G P congruence: made by the first static solve
+
+    def _check_periodic_values(self, fixed) -> None:
+        """ValueError when held values contradict the Bloch phase between the two periodic sides."""
+        if self._bloch_phase is None:
+            return
+        jump = np.abs(fixed - self._bloch_phase * fixed[self._bloch_master])
+        # exact pairs up to round-off: a voltage or displacement held at the same value on both sides at phase 1
+        if jump.max(initial=0.0) > 1e-9 * np.abs(fixed).max(initial=0.0):
+            raise ValueError(f'{self._label()}: a voltage or prescribed displacement on the periodic sides differs '
+                             'from its Bloch image (value x exp(-j k L)): with bloch_k != 0 hold 0 there, or keep the '
+                             'electrode or support inside the cell')
+
+    def set_pencil(self, operator) -> None:
+        """Operator (host CSR of the same layout) of the modal and harmonic solves: an elastic PML's stretched one, a
+        prestressed one; the kept HarmonicSystem goes when it is another object."""
+        if operator.shape != self.operator.shape:
+            raise ValueError(f'{self._label()}: pencil operator of shape {operator.shape}, expected '
+                             f'{self.operator.shape}')
+        if operator is not self.pencil_operator:
+            self.pencil_operator = operator
+            self._harmonic, self._harmonic_inputs = None, (None, None)
+
+    def set_electrode_drive(self, name, voltage=None, charge=None) -> None:
+        """New voltage [V] / net charge of electrode `name` (values of time t): the right-hand side only."""
+        self.electrodes = tuple(
+            electrode if electrode.name != name else
+            replace(electrode, voltage=electrode.voltage if voltage is None else float(voltage),
+                    charge=electrode.charge if charge is None else float(charge)) for electrode in self.electrodes)
+
+    @property
+    def drive_map(self):
+        """(T host CSR (n, n), bool free columns) of the static and driven solves: x = T x_r + fixed."""
+        return self._drive_map, self._drive_free
+
+    def fixed_and_load(self, load, held_values) -> tuple:
+        """(fixed values, load) host float64 over every dof at the present voltages, the net charges of floating
+        electrodes not included (charge_terms)."""
+        return self._fixed_and_load(load, held_values)
+
+    def charge_terms(self) -> list:
+        """[(master dof, s Q)] subtracted from the reduced right-hand side T^T f (floating electrodes)."""
+        return self._charge_terms()
+
+    def release_factor(self) -> None:
+        """Free the static factor (a pencil factorisation follows); the next static solve factorises again."""
+        factor, self._factor = self._factor, None
+        getattr(factor, 'release', lambda: None)()
 
     @property
     def factor(self):
@@ -238,6 +327,7 @@ class PiezoSystem:
                 fixed[np.asarray(electrode.dofs, dtype=np.int64)] = float(electrode.voltage)
         full_load = np.zeros(n_dofs, dtype=np.float64)
         full_load[self.displacement_dofs] = np.asarray(load, dtype=np.float64).reshape(-1)
+        self._check_periodic_values(fixed)
         return fixed, full_load
 
     def _charge_terms(self):
@@ -245,24 +335,31 @@ class PiezoSystem:
         return [(master, self.scale * float(electrode.charge))
                 for electrode, master in zip(self.electrodes, self.masters) if electrode.connection == 'floating']
 
-    def solve_static(self, load, held_values, counters, potential_load=None):
+    def solve_static(self, load, held_values, counters, potential_load=None, homogeneous=False):
         """(x, A x) host float64 over every dof of the static problem: load and held displacements [m] over
         displacement_dofs, voltage electrodes at their voltage, floating ones carrying their charge. potential_load:
         the phi rows' load over potential_dofs (-int grad N . P of a polarisation P), taken out of the returned
-        product, whose phi rows then stay int grad N . D (electrode_values)."""
+        product, whose phi rows then stay int grad N . D (electrode_values). homogeneous: every hold, voltage and
+        charge at 0 (the relaxed prestress of a driven solve)."""
         if self.loads:
             raise ValueError(f"{self._label()}: electrode '{self.loads[0][0]}' has connection resistive_load, which "
                              'only the eigenfrequency and frequency_response studies solve (at DC the resistor grounds '
                              'it: use connection voltage, 0 V, for a static solve)')
+        if np.iscomplexobj(self._drive_map.data):
+            raise ValueError(f'{self._label()}: a Bloch cell with a phase between its sides has no static solve')
         n_dofs = int(self.operator.shape[0])
         fixed, full_load = self._fixed_and_load(load, held_values)
+        if homogeneous:
+            fixed = np.zeros(n_dofs, dtype=np.float64)
         if potential_load is not None:
             full_load[self.potential_dofs] = potential_load
-        rhs = self.column_map.T @ (full_load - self.operator @ fixed)
-        for master, value in self._charge_terms():
+        rhs = self._drive_map.T @ (full_load - self.operator @ fixed)
+        for master, value in () if homogeneous else self._charge_terms():
             rhs[master] -= value
         if self._factor is None:
-            matrix = self.reduced[self._free_dofs][:, self._free_dofs]
+            if self._drive_reduced is None:
+                self._drive_reduced = congruence(self._drive_map, self.operator)
+            matrix = self._drive_reduced[self._free_dofs][:, self._free_dofs]
             if self._runtime is None:
                 self._factor = factorize_host(matrix, real=True)
                 counters['piezo_factorizations'] += 1
@@ -272,7 +369,7 @@ class PiezoSystem:
             self._previous = None
         reduced_solution = np.zeros(n_dofs, dtype=np.float64)
         reduced_solution[self._free_dofs] = self._factor.solve_host(rhs[self._free_dofs])
-        solution = self.column_map @ reduced_solution + fixed
+        solution = self._drive_map @ reduced_solution + fixed
         counters['piezo_solves'] += 1
         product = self.operator @ solution
         if potential_load is not None:
@@ -294,14 +391,21 @@ class PiezoSystem:
         return solution, product
 
     def harmonic_system(self, mass, loss):
-        """The frequency_response.HarmonicSystem of (A, loss, M), kept while mass and loss are the same objects."""
+        """The frequency_response.HarmonicSystem of (A, loss, M), kept while mass and loss are the same objects; a Bloch
+        phase other than +1 / -1: a BlochHarmonicSystem."""
         harmonic = self._harmonic
         if (harmonic is None or self._harmonic_inputs[0] is not mass or self._harmonic_inputs[1] is not loss
                 or self._harmonic_gas is not self.gas):
-            harmonic = film_harmonic_system(self.gas, self.operator, loss, mass, self.free, self.column_map,
-                                            runtime=self._runtime,
-                                            previous=None if harmonic is None else harmonic.factor,
-                                            loads=[(master, value) for _, master, value, _ in self.loads])
+            loads = [(master, value) for _, master, value, _ in self.loads]
+            if np.iscomplexobj(self._drive_map.data):
+                if self.gas is not None:
+                    raise ValueError(f'{self._label()}: gas films are not available in a Bloch cell')
+                harmonic = BlochHarmonicSystem(self.pencil_operator, loss, mass, self._drive_free, self._drive_map,
+                                               self._runtime, loads, self._label)
+            else:
+                harmonic = film_harmonic_system(self.gas, self.pencil_operator, loss, mass, self._drive_free,
+                                                self._drive_map, runtime=self._runtime,
+                                                previous=None if harmonic is None else harmonic.factor, loads=loads)
             self._harmonic, self._harmonic_inputs, self._harmonic_gas = harmonic, (mass, loss), self.gas
         return harmonic
 
@@ -338,6 +442,8 @@ class PiezoSystem:
         """{electrode name: (V [V], Q [C/m 2D, C 3D])} of a solution x and its product A x (Q = -sum of the phi rows);
         complex for a harmonic solution."""
         scalar = complex if np.iscomplexobj(solution) else float
+        if self._bloch_phase is not None:   # the image rows folded back: the charge of one period
+            product = product * np.conj(self._bloch_phase)
         values = {}
         for electrode in self.electrodes:
             dofs = np.asarray(electrode.dofs, dtype=np.int64)
@@ -351,6 +457,9 @@ class PiezoSystem:
         electrode = next((item for item in self.electrodes if item.name == name), None)
         if electrode is None or electrode.connection != 'voltage':
             raise ValueError(f"{self._label()}: '{name}' is no electrode with connection voltage")
+        if self._bloch_phase is not None:
+            raise ValueError(f'{self._label()}: the clamped capacitance of an electrode is not available in a periodic '
+                             'cell')
         dofs = np.asarray(electrode.dofs, dtype=np.int64)
         fixed = np.zeros(int(self.operator.shape[0]), dtype=np.float64)
         fixed[dofs] = 1.0
@@ -375,21 +484,88 @@ class PiezoSystem:
         dofs = self.displacement_dofs
         return {'mass': mass.tocsr()[dofs][:, dofs], 'displacement_dofs': dofs}
 
-    def modal_pencil(self, mass, eigen_solver, prolongation=None, bloch_text='', rigid_motions=0):
+    def modal_pencil(self, mass, eigen_solver, prolongation=None, bloch_text='', rigid_motions=0, shell_dofs=None,
+                     pml_text=''):
         """modal.ModalPencil of the coupled pencil (G^T A G, G^T M G) on the free dofs (short circuit on voltage
         electrodes, open on floating ones, kind 'loaded' with resistive_load electrodes), or on x_G = P x_r of a Bloch
         prolongation over the free dofs (bloch3d; bloch_text labels it); pass its solves through expanded() (x = G x_G:
-        physical phi, tied floating electrodes filled; peak node |u| = 1 m read over displacement_dofs)."""
+        physical phi, tied floating electrodes filled; peak node |u| = 1 m read over displacement_dofs). The pencil
+        operator (set_pencil); shell_dofs: bool over the coupled dofs only an elastic PML touches (complex stretched
+        pencil, modes mostly there dropped; the share counts u [m] and phi / s)."""
         reduced_mass = congruence(self.column_map, mass)
-        components = self.displacement_dofs.size // self.potential_dofs.size   # 2D: 2, 3D: 3 per potential dof
         if self.loads and prolongation is not None:
             raise ValueError(f'{self._label()}: a resistive_load electrode is not available in a Bloch cell')
-        return ModalPencil(self.reduced, reduced_mass, self.free, components, eigen_solver, prolongation=prolongation,
+        if self.loads and shell_dofs is not None:
+            raise ValueError(f'{self._label()}: vibration modes with a resistive_load electrode are not available with '
+                             'an elastic PML (the frequency response takes both)')
+        reduced = (self.reduced if self.pencil_operator is self.operator
+                   else congruence(self.column_map, self.pencil_operator))
+        return ModalPencil(reduced, reduced_mass, self.free, self.components, eigen_solver, prolongation=prolongation,
                            displacement_dofs=self.displacement_dofs, rigid_motions=rigid_motions,
-                           loads=self.loads or None, bloch_text=bloch_text)
+                           loads=self.loads or None, bloch_text=bloch_text, shell_dofs=shell_dofs, pml_text=pml_text)
 
     def expanded(self, solve):
         """ModalSolve of a coupled-pencil solve with every resonance over every coupled dof (x = G x_G)."""
         resonances = [replace(resonance, displacement=self.column_map @ resonance.displacement)
                       for resonance in solve.resonances]
         return ModalSolve(resonances=resonances, info={**solve.info, 'piezoelectric': True})
+
+
+class BlochHarmonicSystem:
+    """HarmonicSystem's direct solves (solve, factorizations, factor) on a complex Bloch map T: (T^H A(omega) T) x_r =
+    T^H (f - A(omega) x_fixed), A(omega) = operator + j loss - omega^2 mass, resistive loads + j b / omega on their
+    reduced diagonal; one general complex LU per frequency (no plan, no reduced sweep)."""
+
+    has_output_rows = True   # x and A x are always over every dof
+
+    def __init__(self, operator, loss, mass, free, column_map, runtime, loads, label):
+        self.operator, self.loss, self.mass = operator, loss, mass
+        self.column_map = column_map.tocsr()
+        self.free_dofs = np.flatnonzero(np.asarray(free, dtype=bool))
+        self._columns = self.column_map[:, self.free_dofs].tocsr()
+        self._adjoint = self._columns.conj().T.tocsr()
+        self._reduced = [None if matrix is None else (self._adjoint @ matrix @ self._columns).tocsr()
+                         for matrix in (operator, loss, mass)]
+        position = np.full(int(column_map.shape[1]), -1, dtype=np.int64)
+        position[self.free_dofs] = np.arange(self.free_dofs.size)
+        self._position = position
+        self._loads = [(int(position[dof]), float(value)) for dof, value in loads]
+        if any(row < 0 for row, _ in self._loads):
+            raise ValueError('a resistively loaded electrode has no free potential (every node held or inactive)')
+        self._runtime, self._label = runtime, label
+        self.factor = None
+        self.factorizations = 0
+
+    def _applied(self, omega, vector):
+        product = self.operator @ vector - (omega * omega) * (self.mass @ vector)
+        return product if self.loss is None else product + 1j * (self.loss @ vector)
+
+    def solve(self, omega, fixed, load, extra_rhs=(), fields=True, product_at_rows=False):
+        """(x, A(omega) x) complex over every dof (HarmonicSystem.solve)."""
+        import scipy.sparse
+        fixed = np.asarray(fixed, dtype=np.complex128)
+        rhs = self._adjoint @ (np.asarray(load, dtype=np.complex128) - self._applied(omega, fixed))
+        for dof, value in extra_rhs:
+            rhs[self._position[dof]] -= value
+        stiffness, loss, mass = self._reduced
+        matrix = stiffness - (omega * omega) * mass
+        if loss is not None:
+            matrix = matrix + 1j * loss
+        if self._loads:
+            rows = np.array([row for row, _ in self._loads], dtype=np.int64)
+            values = np.array([1j * value / omega for _, value in self._loads])
+            matrix = matrix + scipy.sparse.csr_matrix((values, (rows, rows)), shape=matrix.shape)
+        matrix = matrix.tocsr().astype(np.complex128)
+        getattr(self.factor, 'release', lambda: None)()
+        self.factor = None
+        self.factor = (factorize_host(matrix) if self._runtime is None else self._runtime.factorize_host(matrix))
+        self.factorizations += 1
+        solution = self._columns @ self.factor.solve_host(rhs) + fixed
+        return solution, self._applied(omega, solution)
+
+    def clear_reduced(self) -> None:
+        """No reduced model is ever planned."""
+
+    def plan_reduced(self, *arguments, **options):
+        raise ValueError(f"{self._label()}: a reduced frequency sweep needs a symmetric pencil, which a Bloch phase "
+                         "other than +1 / -1 (bloch_k L no multiple of pi) does not have: use sweep_method 'direct'")
