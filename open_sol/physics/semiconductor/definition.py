@@ -32,13 +32,18 @@ from ...solvers.sparse_direct import expected_back_end
 from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, CAUGHEY_THOMAS, CAUGHEY_THOMAS_SILICON,
                              DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
                              MASETTI, STATISTICS_CHOICES, CarrierModels)
+from ..circuit_feature import circuit_substep_item
+from .definition_circuit import (AC_FACTOR_PARAM, CIRCUIT_ROUNDS_GUESS, CIRCUIT_SETTINGS, DRIVE_PARAM,
+                                 STAGE_ROUNDS_GUESS, VOLTAGE_DRIVEN, circuit_features, circuit_issues,
+                                 circuit_iterations, circuit_memory_items, circuit_method_step, driven_terminals,
+                                 largest_source_voltage, validate_terminal_drive)
 from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
                                           TUNNELING_FEATURE)
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
 from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
                                    lagged_tunneling, schottky_feature, tunneling_issues)
-from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_back_end, small_signal_issues,
+from .definition_small_signal import (ADMITTANCE_FEATURE, RESPONSE_FEATURE, small_signal_back_end, small_signal_issues,
                                       small_signal_memory_items, small_signal_steps, small_signal_time)
 from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEATURE, TRANSIENT_SETTINGS,
                                    constant_waveform, feature_waveform, is_transient, steps_in_time, transient_dt_limit,
@@ -151,7 +156,7 @@ _SETTINGS = (
                'intrinsic-level meaning of the intrinsic_density model in silicon. Shifts V only (not currents).',
           tip='Energy below the vacuum level that the zero of the potential refers to; the default makes zero the '
               'intrinsic level of silicon.'),
-) + TRANSIENT_SETTINGS
+) + TRANSIENT_SETTINGS + CIRCUIT_SETTINGS
 
 
 # ---- material vocabulary ----
@@ -314,27 +319,30 @@ def _apply_generation(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
     waveform, factor = feature_waveform(ctx, values, 'time_factor')
     solver.add_generation(mask, ctx.eval_field(values['rate'], mask=mask),
-                          waveform if waveform is not None else constant_waveform(factor))
+                          waveform if waveform is not None else constant_waveform(factor), values['ac_factor'])
     return None
 
 
 def _apply_contact(ctx, solver, feature_spec, values, selection):
     waveform, voltage = feature_waveform(ctx, values, 'voltage')
     region = solver.add_ohmic_contact(feature_spec.name, ctx.domain_mask(selection.entities), voltage,
-                                      values['ac_voltage'], waveform)
-    ctx.follow_parameters(feature_spec.params, values, ('voltage',),
-                          lambda voltage: solver.set_contact_voltage(region, voltage), solver,
-                          f"feature '{feature_spec.name}'")
+                                      values['ac_voltage'], waveform, values['drive'] == 'circuit')
+    if values['drive'] != 'circuit':
+        ctx.follow_parameters(feature_spec.params, values, ('voltage',),
+                              lambda voltage: solver.set_contact_voltage(region, voltage), solver,
+                              f"feature '{feature_spec.name}'")
     return region
 
 
 def _apply_gate(ctx, solver, feature_spec, values, selection):
     waveform, voltage = feature_waveform(ctx, values, 'voltage')
     region = solver.add_gate(feature_spec.name, ctx.domain_mask(selection.entities), voltage,
-                             values['work_function_difference'], values['ac_voltage'], waveform)
-    ctx.follow_parameters(feature_spec.params, values, ('voltage',),
-                          lambda voltage: solver.set_gate_voltage(region, voltage), solver,
-                          f"feature '{feature_spec.name}'")
+                             values['work_function_difference'], values['ac_voltage'], waveform,
+                             values['drive'] == 'circuit')
+    if values['drive'] != 'circuit':
+        ctx.follow_parameters(feature_spec.params, values, ('voltage',),
+                              lambda voltage: solver.set_gate_voltage(region, voltage), solver,
+                              f"feature '{feature_spec.name}'")
     return region
 
 
@@ -599,6 +607,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
     issues.extend(transient_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_transient_lagged_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(circuit_issues(vctx, physics_spec, settings_values, path))
     if vctx.spec.is_3d:
         issues.extend(_three_d_issues(vctx, physics_spec, settings_values, path))
     elif is_axisymmetric(settings_values):
@@ -624,7 +633,8 @@ def _create(ctx, physics_spec, values):
                             time_scheme=values['time_scheme'], time_step=values['time_step'],
                             time_tolerance=values['time_tolerance'], absolute_density=values['absolute_density'],
                             initial_time_step=values['initial_time_step'],
-                            temperature_laws=bool(values['temperature_laws']))
+                            temperature_laws=bool(values['temperature_laws']), thickness=values['thickness'],
+                            ac_generation_factor=values['ac_generation_factor'])
     physics.set_mirror_faces(mirror_faces(ctx.spec))   # contact currents / gate charges of the unfolded structure
     return physics
 
@@ -771,6 +781,8 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
     nodes'), priced: _time_estimate prices it). sizes: unknowns, coo_entries, csr_entries (cuDSS / cusolver_qr),
     poisson_unknowns / _entries (cuDSS cold start), superlu_label / _bytes and factor_entries (host LU)."""
     host_items = [coo_item, inputs_item] + transient_memory_items(settings_values, context.spec.study.type, sites[0])
+    circuit_items = circuit_memory_items(context.physics_spec, context.spec.study.type, sizes['unknowns'])
+    host_items += circuit_items
     groups = {'run_items': [], 'transient_items': [], 'external_items': [], 'external_extra': 0}
     labels = {'poisson': [], 'factor': [], 'solve': [], 'assembled': [coo_item[0]], 'inputs': [inputs_item[0]]}
     # as the runtime resolves 'auto' (the run backend, the size: PARDISO on the cpu from its size rule)
@@ -805,6 +817,7 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
                                              sizes['superlu_bytes'] / _REAL_LU_SCALE, newton_factor_bytes)
     host_items += small_signal['host_items']
     groups['external_items'] = groups['external_items'] + small_signal['external_items']
+    labels['circuit'] = [label for label, _ in circuit_items]
     labels['small_signal'] = {key: small_signal[key] for key in ('linearise', 'assemble', 'factor')}
     groups['external_extra'] = max(groups['external_extra'], small_signal['external_extra'])
     method = _newton_method(settings_values, context, sites, back_end, labels, priced)
@@ -894,6 +907,8 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                                          '(holes alike)')),
                    diagram=f'continuation:steps={ramp}'),
         *((transient_method_step(settings_values),) if transient else ()),
+        *((circuit_method_step(driven_terminals(context.physics_spec), labels['circuit']),)
+          if labels['circuit'] else ()),
         MethodStep('assemble', 'Turn the equations into one matrix (Scharfetter-Gummel)',
                    f'Poisson\'s equation and the electron and hole currents link the {COMPONENTS} unknowns of each of '
                    f'the {int(count):,} {where} to their neighbours: one matrix of {unknowns:,} rows, rebuilt at every '
@@ -1104,15 +1119,17 @@ _MATERIAL_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
 
 def _ramp_steps(settings_values, context):
     """Continuation steps of a cold solve: the largest |voltage| of the enabled contacts / gates over max_bias_step
-    (generation alone ramps in one step); None when a voltage does not resolve to a number."""
-    largest = 0.0
+    (generation alone ramps in one step); None when a voltage does not resolve to a number. With an external circuit
+    its largest DC source voltage stands for the driven ones (a guess)."""
+    largest = largest_source_voltage(context.physics_spec) if driven_terminals(context.physics_spec) else 0.0
     for feature in context.physics_spec.features:
         if not (feature.enabled and feature.type in _HELD_FEATURES):
             continue
         try:
             values = resolve_values(DRIFT_DIFFUSION.feature_type(feature.type).params, feature.params,
                                     context.parameters)
-            largest = max(largest, abs(float(values['voltage'])))
+            if values['drive'] != 'circuit':
+                largest = max(largest, abs(float(values['voltage'])))
         except (ValueError, TypeError):   # reported by validate
             return None
     return max(math.ceil(largest / settings_values['max_bias_step'] - 1e-9), 1)
@@ -1226,6 +1243,13 @@ def _time_estimate(settings_values, mesh, context):
     cold = (ramp + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS
     cold_chord = (ramp + lagged) * CHORD_STEPS_PER_STEP_GUESS
     ramp_limit = ramp + lagged
+    ports = driven_terminals(context.physics_spec)
+    if ports:   # external circuit: more rounds, each with the terminal responses (definition_circuit)
+        rounds = ramp_limit + CIRCUIT_ROUNDS_GUESS
+        cold, cold_chord = circuit_iterations(ports, rounds, rounds * NEWTON_ITERATIONS_PER_STEP_GUESS,
+                                              rounds * CHORD_STEPS_PER_STEP_GUESS)
+        newton_counter = ()   # it does not count the response solves
+        ramp_limit = max(rounds, 2 * ramp_limit)
     host_values = _SOLVE_HOST_ARRAYS * cells
     if mesh.kind != TENSOR_MESH:   # nodal + element arrays (the memory estimate's)
         per_element = (_TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT if mesh.kind == TETRAHEDRON_MESH
@@ -1240,6 +1264,10 @@ def _time_estimate(settings_values, mesh, context):
     extra_calls = _model_numpy_calls(settings_values)
     if transient:   # time steps: definition_transient.transient_iterations per runner step (time_step)
         iterations, chord_steps, stage_steps = transient_iterations(settings_values)
+        if ports:
+            iterations, chord_steps = circuit_iterations(ports - 1, stage_steps, iterations, chord_steps,
+                                                         STAGE_ROUNDS_GUESS)
+            stage_steps *= STAGE_ROUNDS_GUESS + 1
         parts += [_newton_part(context, _NEWTON_RAMP, system, COMPONENTS, float(cold), float(cold_chord),
                                ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
                   _newton_part(context, NEWTON_TRANSIENT, system, COMPONENTS, iterations, chord_steps,
@@ -1264,7 +1292,14 @@ def _time_estimate(settings_values, mesh, context):
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
     parts.append(small_signal_time(context, COMPONENTS * system.sites, system.coupled_csr,   # frequency_response
                                    system.fill_scale, 1.0 / _planned_systems(context)))
-    return te.combine(parts)
+    estimate = te.combine(parts)
+    if ports and transient:   # the steps the corners of the circuit's sources add
+        substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
+                                                  context.count('duration'))
+        estimate = te.combine((estimate, te.TimeEstimate(() if substeps is None else (substeps,),
+                                                         not_estimated=unpriced),
+                               transient_dt_limit(settings_values)))
+    return estimate
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1343,7 +1378,15 @@ _DESCRIPTION = (
     'ionisation instantaneous) by BDF2 / BDF1 / TR-BDF2 with adaptive steps of at most time_step from the steady '
     'state at the study start; contact / gate voltages and generation follow waveforms (step, pulse, sine) or '
     'expressions of t; transient_current gives conduction + displacement terminal currents per step (Kirchhoff to '
-    'the Newton tolerance), transient_probe V / N / P at a point. Needs about 1-3 cells per Debye '
+    'the Newton tolerance), transient_probe V / N / P at a point. '
+    "External circuit: contacts and gates with drive 'circuit' take their voltage from the netlist of an "
+    'external_circuit (X<name> n+ n- <feature>; one common n-, the 0 V of the device; planar 2D: setting thickness '
+    'gives the amperes), solved with the nonlinear device: the DC operating point, every stage of the transient (from '
+    'the operating point at the start time, no IC=; circuit_probe records a voltage or current) and the '
+    'frequency_response about the operating point (D / S / M / Q / J linearised there), where small_signal_response gives the response of '
+    'a circuit voltage or contact current and its 3 dB bandwidth to the AC sources, ac_voltage and modulated '
+    'generation (ac_factor, ac_generation_factor). A circuit-driven terminal must reach every mirror plane of the model. '
+    'Needs about 1-3 cells per Debye '
     'length sqrt(eps V_T / (q N)) near junctions (13 nm at 1e23 1/m^3). Triangle meshes: box method on the P1 nodes '
     '(edge-averaged elements, curved outlines faceted); a node takes the volume-weighted mean of its semiconductor '
     'elements (a junction on element edges has mixed doping at its nodes); a contact holds every node of its '
@@ -1401,7 +1444,8 @@ _AC_VOLTAGE_PARAM = Param(
     help='Small-signal drive amplitude (phase 0, exp(+j omega t)) of a frequency_response study, which linearises the '
          'DC solution at the voltage above; 0 = AC ground. The admittance is linear in it (any non-zero value, e.g. '
          f'1). Ignored by the other studies; one driven terminal per {ADMITTANCE_FEATURE.name}.',
-    tip='Amplitude of the small AC voltage of a frequency response study; 0 holds the terminal at AC ground.')
+    tip='Amplitude of the small AC voltage of a frequency response study; 0 holds the terminal at AC ground.',
+    visible_if=VOLTAGE_DRIVEN)
 
 
 def _features():
@@ -1477,12 +1521,13 @@ def _features():
                                 '(triangles: the nodes there take the mean of both sides).',
                     apply=_apply_doping, grids=_ALL_GRIDS),
         FeatureType('ohmic_contact', 'Ohmic contact', 'domain_condition', 'domain',
-                    params=(Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
-                                  time_dependent=True,
+                    params=(DRIVE_PARAM,
+                            Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
+                                  time_dependent=True, visible_if=VOLTAGE_DRIVEN,
                                   help='Applied voltage (Fermi level at -voltage in energy); follows reuse_build; may '
                                        'be an expression of time t (the waveform base).',
                                   tip='Voltage applied to the contact.'),
-                            _AC_VOLTAGE_PARAM) + waveform_params('voltage', 'V', 'contact voltage'),
+                            _AC_VOLTAGE_PARAM) + waveform_params('voltage', 'V', 'contact voltage', VOLTAGE_DRIVEN),
                     result_kind='table',
                     summary='Turns the selected semiconductor cells into an ideal ohmic contact at a fixed voltage and '
                             'reports the current through it, per metre of depth (of the whole ring when '
@@ -1492,11 +1537,13 @@ def _features():
                                 'full ionisation: n p = n_i^2, n - p = N_D - N_A, V = voltage + V_T asinh((N_D - N_A) / '
                                 '2 n_i); else the neutrality of the carrier models), at the cell centres '
                                 '(the drop starts at the outermost held centres). A later contact or gate takes shared '
-                                f'cells (validation warns). {_CONTACT_RESULT}',
-                    apply=_apply_contact, result=_contact_result, validate=validate_waveform, grids=_ALL_GRIDS),
+                                "cells (validation warns). drive 'circuit': the external_circuit sets the voltage, "
+                                f'which the table then reports. {_CONTACT_RESULT}',
+                    apply=_apply_contact, result=_contact_result, validate=validate_terminal_drive, grids=_ALL_GRIDS),
         FeatureType('gate', 'Gate', 'domain_condition', 'domain',
-                    params=(Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
-                                  time_dependent=True,
+                    params=(DRIVE_PARAM,
+                            Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
+                                  time_dependent=True, visible_if=VOLTAGE_DRIVEN,
                                   help='Applied gate voltage; follows reuse_build; may be an expression of time t (the '
                                        'waveform base).',
                                   tip='Voltage applied to the gate electrode.'),
@@ -1512,7 +1559,7 @@ def _features():
                                   tip='Work function of the gate minus that of the undoped semiconductor; zero for '
                                       'a gate whose Fermi level lies mid-gap, about -0.56 V for n-type polysilicon '
                                       'on silicon.'),
-                            _AC_VOLTAGE_PARAM) + waveform_params('voltage', 'V', 'gate voltage'),
+                            _AC_VOLTAGE_PARAM) + waveform_params('voltage', 'V', 'gate voltage', VOLTAGE_DRIVEN),
                     result_kind='table',
                     summary='Turns the selected insulating domains into a gate electrode at a fixed voltage and reports '
                             'its charge, as in a metal-oxide-semiconductor capacitor or modulator.',
@@ -1521,8 +1568,10 @@ def _features():
                                 '0; run error otherwise): put the gate on an oxide. No current flows into a gate. '
                                 "Result 'table', one row [feature, voltage, charge] (units '', V, C/m; C when "
                                 'axisymmetric) and the extras voltage and charge: the free charge on the gate, its '
-                                'outward D flux; x 2 per mirror plane of the model its cells (nodes) reach.',
-                    apply=_apply_gate, result=_gate_result, validate=validate_waveform, grids=_ALL_GRIDS),
+                                'outward D flux; x 2 per mirror plane of the model its cells (nodes) reach. drive '
+                                "'circuit': the external_circuit sets the voltage; the gate takes its displacement "
+                                'current from it, none in the DC operating point.',
+                    apply=_apply_gate, result=_gate_result, validate=validate_terminal_drive, grids=_ALL_GRIDS),
         FeatureType('auger_recombination', 'Auger recombination', 'domain_condition', 'domain',
                     params=(Param('electron_coefficient', 'float', 2.8e-43, label='Electron Auger coefficient',
                                   unit='m^6/s', min=0.0,
@@ -1571,25 +1620,27 @@ def _features():
                             Param('time_factor', 'float', 1.0, label='Time factor', unit='1', time_dependent=True,
                                   help='Factor of the rate in time (the waveform base): a number or an expression of '
                                        't, e.g. exp(-t / 1e-9); 1 = the rate as given.',
-                                  tip='Multiplies the rate; may change in time.')) + waveform_params(
+                                  tip='Multiplies the rate; may change in time.'), AC_FACTOR_PARAM) + waveform_params(
                                       'time_factor', '1', 'generation factor'),
                     summary='Creates electron-hole pairs at a given rate throughout the selected domains, for example '
                             'to mimic absorbed light.',
                     description='Adds rate x time factor (shaped by the waveform) to generation_ext on the selected '
                                 'cells (features and the coupled slot add); acts on free semiconductor cells only. A '
                                 "time-varying factor is evaluated at every transient stage (time_stepping 'transient') "
-                                'or at each step time (quasi_static).',
+                                'or at each step time (quasi_static). frequency_response: ac_factor x rate is '
+                                'modulated about the DC rate x time factor.',
                     apply=_apply_generation, validate=validate_waveform, grids=_ALL_GRIDS),
         IMPACT_FEATURE,
         TUNNELING_FEATURE,
         TRAP_TUNNELING_FEATURE,
         THERMIONIC_FEATURE,
         ADMITTANCE_FEATURE,
+        RESPONSE_FEATURE,
         PROBE_FEATURE,
         CURRENT_FEATURE,
         schottky_feature(_contact_result, _AC_VOLTAGE_PARAM),
         NONLOCAL_TUNNELING_FEATURE,
-    )
+    ) + circuit_features()
 
 
 _FIELD_INFOS = tuple(SEMICONDUCTOR_FIELD_INFOS.values())
@@ -1635,6 +1686,7 @@ def _selftest_cases():
     """The drift_diffusion SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_3d import THREE_D_SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
+    from .selftests_circuit import CIRCUIT_SELFTEST_CASES
     from .selftests_cudss import CUDSS_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_generation import GENERATION_SELFTEST_CASES
@@ -1651,7 +1703,7 @@ def _selftest_cases():
             + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
             + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES
             + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
-            + SELF_HEATING_SELFTEST_CASES)
+            + SELF_HEATING_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES)
 
 
 def register(registry):

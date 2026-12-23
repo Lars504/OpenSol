@@ -7,8 +7,9 @@ import math
 from ...core.constants import TENSOR_MESH
 from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
+from .definition_circuit import DRIVE_PARAM, VOLTAGE_DRIVEN, validate_terminal_drive
 from .definition_interfaces import SILICON_RICHARDSON
-from .definition_transient import feature_waveform, validate_waveform, waveform_params
+from .definition_transient import feature_waveform, waveform_params
 from .nonlocal_tunneling import PATH_ARRAYS, PATH_CHUNK_ENTRIES
 from .tunneling import GAUSS_NODES
 
@@ -103,20 +104,23 @@ def schottky_feature(contact_result, ac_voltage_param):
     """The schottky_contact FeatureType (the table result and AC drive parameter of ohmic_contact, from definition)."""
 
     def apply(ctx, solver, feature_spec, values, selection):
+        circuit = values['drive'] == 'circuit'
         waveform, voltage = feature_waveform(ctx, values, 'voltage')   # transient voltage shape (as ohmic_contact)
         region = solver.add_schottky_contact(feature_spec.name, ctx.domain_mask(selection.entities), voltage,
                                              values['barrier_height'], values['richardson_n'], values['richardson_p'],
                                              bool(values['image_force_lowering']), values['tunneling_mass'],
-                                             values['tunneling_length'], values['ac_voltage'], waveform)
-        ctx.follow_parameters(feature_spec.params, values, ('voltage',),
-                              lambda voltage: solver.set_contact_voltage(region, voltage), solver,
-                              f"feature '{feature_spec.name}'")
+                                             values['tunneling_length'], values['ac_voltage'], waveform, circuit)
+        if not circuit:
+            ctx.follow_parameters(feature_spec.params, values, ('voltage',),
+                                  lambda voltage: solver.set_contact_voltage(region, voltage), solver,
+                                  f"feature '{feature_spec.name}'")
         return region
 
     return FeatureType(
         SCHOTTKY_FEATURE_TYPE, 'Schottky contact', 'domain_condition', 'domain',
-        params=(Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
-                      time_dependent=True,
+        params=(DRIVE_PARAM,
+                Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
+                      time_dependent=True, visible_if=VOLTAGE_DRIVEN,
                       help='Applied metal voltage (metal Fermi level at -voltage in energy); n-type forward bias is '
                            'positive. Follows reuse_build; may be an expression of time t (the waveform base).',
                       tip='Voltage applied to the metal contact.'),
@@ -154,7 +158,7 @@ def schottky_feature(contact_result, ac_voltage_param):
                            'another contact or the window edge end the path; energies whose path does not leave '
                            'the barrier within it carry none). About the depletion width.',
                       tip='Longest distance carriers may tunnel through the barrier.'))
-        + waveform_params('voltage', 'V', 'contact voltage'),
+        + waveform_params('voltage', 'V', 'contact voltage', VOLTAGE_DRIVEN),
         result_kind='table',
         summary='Turns the selected semiconductor cells into a metal-semiconductor (Schottky) contact with a barrier: '
                 'rectifying currents by thermionic emission, optionally with barrier lowering and tunnelling.',
@@ -170,8 +174,9 @@ def schottky_feature(contact_result, ac_voltage_param):
                     'a later contact or gate takes shared cells. No Fermi-Dirac supply below the metal Fermi level '
                     '(field emission), no spike at heterointerfaces. Result as ohmic_contact (table, current_<name> '
                     "scalar). time_stepping 'transient': the voltage follows its waveform (as ohmic_contact); not "
-                    'with image_force_lowering or tunneling_mass (lagged, validation error).',
-        apply=apply, result=contact_result, validate=validate_waveform, memory_estimate=_schottky_memory,
+                    "with image_force_lowering or tunneling_mass (lagged, validation error). drive 'circuit': the "
+                    'voltage comes from the external_circuit (as ohmic_contact).',
+        apply=apply, result=contact_result, validate=validate_terminal_drive, memory_estimate=_schottky_memory,
         grids=(TENSOR_MESH,))
 
 

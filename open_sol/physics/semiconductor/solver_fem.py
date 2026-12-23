@@ -89,6 +89,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         issue = self._linear_size_issue(self.linear_solver.back_end, self.system.n_cells)
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])
+        self._connect_circuit()
         self._finalized = True
         self._dirty = True
 
@@ -181,6 +182,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         self._semiconductor_elements = host_materials['n_intrinsic'] > 0.0
         self.system.lattice_temperature = self._lattice_window(host_materials['n_intrinsic'])
         self.system.set_inputs(host_materials, generation, self.thermal_voltage)
+        self._set_circuit_scale()
 
     def _heat_field(self, site_heat):
         """Site heat [W/m; W] -> W/m^3 per element (system.element_heat)."""

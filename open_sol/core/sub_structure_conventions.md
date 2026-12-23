@@ -692,7 +692,11 @@ A new accepted sync joins this list.
   elements live in `Netlist.couplings`, not in `elements` (no result row); F / H name a branch element (V L X E H),
   resolved case-insensitively at parse time. The field devices enter as V = Z I + V0 from a Schur complement on the
   field's own factor (one extra field solve per device and operator), never as bordered rows: the field factor and its
-  recycling stay untouched. A physics owning a circuit must call `operator_changed()` after every rebuild of its matrix
+  recycling stay untouched. Nonlinear field devices (drift_diffusion) use port_form 'admittance' instead: the port
+  arguments of every CircuitSystem solve are then (Y, I0) of I = Y V + I0, and the physics iterates
+  `FieldCircuit.solve_ports` itself (no circuit_ports / circuit_solve / response cache; harmonic at `system.operating`,
+  so nonlinear netlists work; voltage-controlled switches have no start probe there). A physics owning a circuit
+  must call `operator_changed()` after every rebuild of its matrix
   (else stale responses) and implement `circuit_ports(host)` / `circuit_solve(rhs)` (results may be cupy: read through
   `backend.to_host`); device targets are matched by `.name` = the feature name. `operator_changed(key)` with a hashable
   key that fully identifies the operator (dt ladder: (c0 / dt, angle)) keeps up to `FieldCircuit.response_cache_size`

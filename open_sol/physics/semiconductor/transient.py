@@ -18,16 +18,23 @@ reactions, as the small-signal analysis, so Kirchhoff holds at every step)."""
 # (-3 gamma^2 + 4 gamma - 2) / (12 (2 - gamma)); weighted by time_tolerance x the carrier + absolute_density, max norm.
 # Right after a start or breakpoint (an input kink or jump) the first step is BDF1 with the pessimistic estimate |x_n+1 -
 # x_n| (no history; the derivative before the jump is not that after it); BDF2 needs three points of history.
+# External circuit (core.circuit_drive, circuit_drive.CircuitDrive): every stage closes the circuit's stage of the same
+# formula (its C, L and device charges by the same c and weights) with the device at the driven terminal voltages, the
+# displacement current by D as above, iterated to agreement inside the stage; the local error is the larger of the two,
+# a step is committed or dropped for both, and the circuit's corners restart both.
 import math
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from ...core.circuit import CircuitNotConverged
 from ...core.constants import ELEMENTARY_CHARGE
+from .drift_diffusion import ContinuationFailed
 
 WAVEFORMS = ('constant', 'step', 'pulse', 'sine')
 TIME_SCHEMES = ('bdf2', 'bdf1', 'tr_bdf2')
 SCHEME_ORDER = {'bdf1': 1, 'bdf2': 2, 'tr_bdf2': 2}
+_CIRCUIT_SCHEMES = {'bdf1': 'backward_euler', 'bdf2': 'bdf2', 'tr_bdf2': 'tr_bdf2'}   # core.time_stepping names
 TR_GAMMA = 2.0 - math.sqrt(2.0)
 _TR_ERROR = (-3.0 * TR_GAMMA ** 2 + 4.0 * TR_GAMMA - 2.0) / (12.0 * (2.0 - TR_GAMMA))
 _SAFETY = 0.9
@@ -115,12 +122,13 @@ class Waveform:
 @dataclass(eq=False)
 class _Point:
     """One accepted time point: scaled state, stored carriers S (N, 2), held Poisson reactions R per terminal (and the
-    contacts' carrier-row reactions), and
-    their time derivatives D(S), D(R) of the step that reached it (None at a (re)start)."""
+    contacts' carrier-row reactions), the terminal voltages [V], and the time derivatives D(S), D(R) of the step that
+    reached it (None at a (re)start)."""
     t: float
     state: np.ndarray
     stored: np.ndarray
     reactions: np.ndarray
+    voltages: np.ndarray              # contacts, then gates
     carrier_reactions: tuple = None   # (electron, hole) carrier-row reactions per contact (scaled)
     rate: np.ndarray = None
     reaction_rate: np.ndarray = None
@@ -154,7 +162,8 @@ class TransientIntegrator:
     """Time integration of `core` (a DriftDiffusionCore with set inputs and a converged state at the start time) under
     inputs(t) -> (voltages [V] of the contacts then gates, physical generation per site [1/(m^3 s)]): start(t) once,
     then advance(t_end) any number of times; restart(t) after an input change outside the waveforms (materials, a
-    coupled generation) keeps the state and drops the history."""
+    coupled generation) keeps the state and drops the history. With core.circuit_drive the voltages of its terminals are
+    the circuit's (inputs' values there are ignored) and start(t) follows a solve with circuit_drive.time = t."""
 
     def __init__(self, core, inputs, scheme='bdf2', tolerance=1e-3, absolute_density=0.0, initial_step=0.0,
                  max_step=math.inf, breakpoints=(), fixed_step=None):
@@ -173,7 +182,8 @@ class TransientIntegrator:
         self.tolerance = float(tolerance)
         self.absolute_density = float(absolute_density)
         self.initial_step = float(initial_step)
-        self.max_step = float(max_step)
+        self.drive = core.circuit_drive
+        self.max_step = float(max_step) if self.drive is None else min(float(max_step), self.drive.step_limit)
         self.fixed_step = None if fixed_step is None else float(fixed_step)   # tests: no error control
         self.breakpoints = np.unique(np.asarray([value for value in breakpoints if math.isfinite(value)],
                                                 dtype=np.float64))
@@ -186,6 +196,7 @@ class TransientIntegrator:
         self.failed_newton = 0     # Newton did not converge (also rejected)
         self.restarts = 0
         self.last_error = 0.0
+        self._circuit_failure = ''   # message of the last circuit stage that did not converge
         self.on_step = None        # callback(t) after each accepted step (probes)
 
     # --- set-up ---------------------------------------------------------------------------------
@@ -193,6 +204,8 @@ class TransientIntegrator:
     def start(self, t) -> None:
         """Begin at time t from the core's converged state (a stationary solve at the inputs of t): records the
         terminal currents there (no displacement)."""
+        if self.drive is not None:
+            self.drive.start(t)
         self.restart(t)
         self._record(self.history[-1], np.zeros(self._terminal_count()))
         self.dt = None
@@ -209,7 +222,8 @@ class TransientIntegrator:
         self.t = float(t)
         self._terminal_sites()
         _, generation = self.inputs(self.t)
-        self.history = [self._point(self.t, state, generation / core.scale)]
+        voltages = np.array(core.converged_state()['voltages'], dtype=np.float64)
+        self.history = [self._point(self.t, state, generation / core.scale, voltages)]
         self.dt = None
         self.restarts += 1
 
@@ -232,13 +246,13 @@ class TransientIntegrator:
             raise ValueError(f'{core.label()}: transient drift-diffusion has no free carrier (every semiconductor '
                              'site is held by a contact)')
 
-    def _point(self, t, state, generation):
+    def _point(self, t, state, generation, voltages):
         """_Point of a converged scaled state at t (generation scaled per site), its rates unset."""
         core = self.core
         terms = core._carrier_terms(state[:, 1], state[:, 2])
         stored, _ = core.carrier_storage(state[:, 1], state[:, 2], terms)
         poisson, electron, hole = self._reactions(state, generation)
-        return _Point(t, state, stored, poisson, (electron, hole))
+        return _Point(t, state, stored, poisson, voltages, (electron, hole))
 
     def _reactions(self, state, generation):
         """(Poisson reaction per terminal (area x Poisson residual of its held sites: D flux out minus enclosed charge,
@@ -268,15 +282,22 @@ class TransientIntegrator:
         t_end = float(t_end)
         min_step = _MIN_STEP_FRACTION * min(self.max_step, max(t_end - self.t, 0.0) or self.max_step)
         while t_end - self.t > _LAND_FRACTION * max(abs(t_end), min_step):
-            later = self.breakpoints[self.breakpoints > self.t + _LAND_FRACTION * max(abs(self.t), min_step)]
+            past = self.t + _LAND_FRACTION * max(abs(self.t), min_step)
+            later = self.breakpoints[self.breakpoints > past]
             at_breakpoint = bool(later.size) and later[0] < t_end
             target = float(later[0]) if at_breakpoint else t_end
+            if self.drive is not None:   # up to t_end, which a source corner may miss by a rounding
+                corners = self.drive.breakpoints(self.t, t_end)
+                corners = corners[corners > past]
+                if corners.size and (corners[0] <= target or target == t_end):
+                    target, at_breakpoint = min(float(corners[0]), target), True
             dt = self._next_step(target)
             if dt < min_step:
                 raise RuntimeError(f'{core.label()}: the transient step fell below {min_step:.3g} s at t = '
                                    f'{self.t:.6g} s ({self.failed_newton} Newton failures, {self.rejected_steps} '
                                    'error rejections): an input jumps too far for Newton (give the waveform a '
-                                   'rise_time), or loosen time_tolerance')
+                                   'rise_time), or loosen time_tolerance'
+                                   + (f'; circuit: {self._circuit_failure}' if self._circuit_failure else ''))
             lands = dt == target - self.t
             accepted, factor = self._attempt(dt, target if lands else self.t + dt)
             if accepted and lands and at_breakpoint:   # an input kink or jump: restart here (BDF1, the initial step)
@@ -317,35 +338,75 @@ class TransientIntegrator:
             omega = dt / (latest.t - previous.t)
             c = (1.0 + 2.0 * omega) / ((1.0 + omega) * dt)
             weights = ((-(1.0 + omega) / dt, latest), (omega * omega / ((1.0 + omega) * dt), previous))
-            result = self._stage(t_new, c, weights, None)
+            result = self._stage(t_new, c, weights, None, coefficients=self._circuit_coefficients(dt, 0, t_new))
             order = 2
         else:
-            result = self._stage(t_new, 1.0 / dt, ((-1.0 / dt, latest),), None)
+            result = self._stage(t_new, 1.0 / dt, ((-1.0 / dt, latest),), None,
+                                 coefficients=self._circuit_coefficients(dt, 0, t_new))
             order = 1
+        drive = self.drive
         if result is None:
             self.failed_newton += 1
+            if drive is not None:
+                drive.discard()
             if self.fixed_step is not None:
                 raise RuntimeError(f'{self.core.label()}: Newton failed on the fixed transient step {dt:.3g} s at t = '
-                                   f'{latest.t:.6g} s')
+                                   f'{latest.t:.6g} s' + (f' ({self._circuit_failure})' if self._circuit_failure
+                                                          else ''))
             return False, _NEWTON_SHRINK
         point, voltages, generation, error = result
         if error is None:
             error = self._error(point, order, dt)
+        if drive is not None and self.fixed_step is None:
+            circuit_error = drive.error_norm(self.tolerance)
+            error = max(error, circuit_error) if math.isfinite(circuit_error) else math.inf
         self.last_error = error
         if self.fixed_step is None and error > 1.0:
             self.rejected_steps += 1
+            if drive is not None:
+                drive.discard()
             return False, max(_REJECT_FLOOR, _SAFETY * error ** (-1.0 / (order + 1)))
+        if drive is not None:
+            drive.commit()
+            self._circuit_failure = ''
         self._accept(point, voltages, generation)
         if error <= 0.0:
             return True, _GROWTH_LIMIT
         return True, min(_GROWTH_LIMIT, max(_REJECT_FLOOR, _SAFETY * error ** (-1.0 / (order + 1))))
 
-    def _stage(self, t, c, weights, derivative, guess=None):
+    def _circuit_coefficients(self, dt, stage, t):
+        """The circuit's stage coefficients of the step of dt from the latest point (stage ending at t), None without a
+        circuit: the scheme of _attempt, backward Euler with one point of history."""
+        if self.drive is None:
+            return None
+        history = self.history
+        dt_previous = history[-1].t - history[-2].t if len(history) >= 2 else None
+        return self.drive.stage_coefficients(_CIRCUIT_SCHEMES[self.scheme], dt, dt_previous, stage, history[-1].t, t)
+
+    def _driven_guess(self, t, guess):
+        """Voltages [V] of the driven terminals a stage at t starts from: `guess`'s (a _Point), else extrapolated from
+        the last two points, else the latest."""
+        ports, latest = self.drive.ports, self.history[-1]
+        if guess is not None:
+            return guess.voltages[ports]
+        if len(self.history) < 2:
+            return latest.voltages[ports]
+        previous = self.history[-2]
+        ratio = (t - latest.t) / (latest.t - previous.t)
+        change = ratio * (latest.voltages[ports] - previous.voltages[ports])
+        limit = self.core.max_bias_step
+        return latest.voltages[ports] + np.clip(change, -limit, limit)
+
+    def _stage(self, t, c, weights, derivative, guess=None, coefficients=None):
         """Solve F(x) + c S(x) + h = 0 at time t, h = sum of weight x S of the weighted points (+ the derivative's
         weight x its rate); (point with its rates, voltages, physical generation, None) or None when Newton fails from
-        the extrapolated guess and from the last state."""
+        the guess (a _Point; None: extrapolated) and from the last state. With a circuit the stage is closed by the
+        circuit's of `coefficients`."""
         core = self.core
         voltages, generation = self.inputs(t)
+        if self.drive is not None:
+            voltages = np.array(voltages, dtype=np.float64)
+            voltages[self.drive.ports] = self._driven_guess(t, guess)
         scaled_generation = generation / core.scale
         history = sum(weight * point.stored for weight, point in weights)
         reaction_history = sum(weight * point.reactions for weight, point in weights)
@@ -355,6 +416,7 @@ class TransientIntegrator:
             reaction_history = reaction_history + weight * point.reaction_rate
         targets = core._targets(np.asarray(voltages, dtype=np.float64))
         latest = self.history[-1]
+        guess = None if guess is None else guess.state
         if guess is None and len(self.history) >= 2:   # extrapolated in time (u linear, carriers in ln n)
             previous = self.history[-2]
             guess = core._predicted_state((previous.t, previous.state), (latest.t, latest.state), t)
@@ -366,16 +428,43 @@ class TransientIntegrator:
                                                 max(1, int(_PREDICTED_SHARE * core.max_newton_iterations)))
             if not converged:
                 converged, state = core._newton(latest.state, targets, scaled_generation)
+            if converged and self.drive is not None:
+                closed = self._close_circuit(coefficients, state, voltages, scaled_generation, c, reaction_history)
+                converged = closed is not None
+                if converged:
+                    state, voltages = closed
         except ValueError:   # a singular linear solve of this step (_linear_solve): a Newton failure
             converged = False
         finally:
             core.time_term = None
         if not converged:
             return None
-        point = self._point(t, state, scaled_generation)
+        point = self._point(t, state, scaled_generation, np.array(voltages, dtype=np.float64))
         point.rate = c * point.stored + history
         point.reaction_rate = c * point.reactions + reaction_history
         return point, voltages, generation, None
+
+    def _close_circuit(self, coefficients, state, voltages, generation, c, reaction_history):
+        """(state, voltages) of the stage whose device and circuit agree (CircuitDrive.solve_stage), None when they do
+        not converge; core.time_term is the stage's."""
+        core, contacts = self.core, len(self.core.contact_names)
+        charge = ELEMENTARY_CHARGE * core.scale
+
+        def currents_of(solved):
+            poisson, electron, hole = self._reactions(solved, generation)
+            currents = charge * (c * poisson + reaction_history)
+            currents[:contacts] += charge * (hole - electron)
+            return currents
+
+        def newton(start, applied):
+            converged, solved = core._newton(start, core._targets(applied), generation)
+            return solved if converged else None
+
+        try:
+            return self.drive.solve_stage(coefficients, state, voltages, generation, currents_of, newton)
+        except (CircuitNotConverged, ContinuationFailed) as exc:
+            self._circuit_failure = str(exc)
+            return None
 
     def _tr_bdf2(self, dt, t_new):
         """TR-BDF2 step: the trapezoidal stage to gamma dt, the BDF2 stage to dt (t_new); (point, voltages,
@@ -383,13 +472,16 @@ class TransientIntegrator:
         latest = self.history[-1]
         gamma = TR_GAMMA
         c = 2.0 / (gamma * dt)
-        stage = self._stage(latest.t + gamma * dt, c, ((-c, latest),), (-1.0, latest), guess=latest.state)
+        t_middle = latest.t + gamma * dt
+        stage = self._stage(t_middle, c, ((-c, latest),), (-1.0, latest), guess=latest,
+                            coefficients=self._circuit_coefficients(dt, 0, t_middle))
         if stage is None:
             return None
         middle = stage[0]
         c = (2.0 - gamma) / ((1.0 - gamma) * dt)
         weights = ((-1.0 / (gamma * (1.0 - gamma) * dt), middle), ((1.0 - gamma) / (gamma * dt), latest))
-        final = self._stage(t_new, c, weights, None, guess=middle.state)
+        final = self._stage(t_new, c, weights, None, guess=middle,
+                            coefficients=self._circuit_coefficients(dt, 1, t_new))
         if final is None:
             return None
         point, voltages, generation, _ = final
@@ -453,6 +545,8 @@ class TransientIntegrator:
         self.accepted_steps += 1
         core.generation = np.asarray(generation, dtype=np.float64)   # physical per site (contact_currents, outputs)
         core._finish(point.state, np.asarray(voltages, dtype=np.float64), core.generation)
+        if self.drive is not None:
+            self.drive.publish(point.voltages)
         self._record(point, point.reaction_rate)
         if self.on_step is not None:
             self.on_step(point.t)

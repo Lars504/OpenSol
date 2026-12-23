@@ -207,6 +207,9 @@ class DriftDiffusionCore:
         # to the carrier rows of _coupled_system (S = carrier_storage: the small-signal M integrated) and c dS / dx to
         # their own-carrier diagonal; None outside a step (stationary solves, the small-signal Jacobian)
         self.time_term = None
+        # circuit_drive.CircuitDrive: the voltages of its contacts / gates come from an external circuit (_ramp); None:
+        # every terminal has its applied voltage
+        self.circuit_drive = None
         # schottky_contact: contact index -> (barrier height [eV], A*_n, A*_p, image force (0 / 1), tunnelling mass m* /
         # m_0 (nan: none), tunnelling length [m]) (set_schottky); their held cells, the per-carrier thermionic base
         # coefficients (heterointerface faces first, then the Schottky faces from _schottky_offset), the lagged factor
@@ -426,13 +429,15 @@ class DriftDiffusionCore:
         if self._converged is not None:
             start_state = self._scaled_state(self._converged['psi'], self._converged['n'], self._converged['p'])
             try:
-                state = self._continue(start_state, self._converged['voltages'], self._converged['generation'],
-                                       end_voltages, end_generation)
-                self._finish(state, end_voltages, end_generation)
+                state, end = self._ramp(start_state, self._converged['voltages'], self._converged['generation'],
+                                        end_voltages, end_generation)
+                self._finish(state, end, end_generation)
                 return
             except ContinuationFailed:
                 pass   # restart from equilibrium below
         self.cold_starts += 1
+        if self.circuit_drive is not None:
+            self.circuit_drive.forget()
         self._reset_lagged()
         # a coupled factor kept by an earlier solve (a failed continuation, a doping change) goes first: the Poisson LU
         # never sits beside it (the estimates book it as a phase before the coupled one; the coupled re-plan takes the
@@ -444,12 +449,24 @@ class DriftDiffusionCore:
         finally:
             self.release_kept_factors(self.n_cells)   # the Poisson factor serves the cold start only
         try:
-            state = self._continue(state, start_voltages, np.zeros_like(end_generation), end_voltages, end_generation)
+            state, end = self._ramp(state, start_voltages, np.zeros_like(end_generation), end_voltages,
+                                    end_generation)
         except ContinuationFailed as exc:
             raise RuntimeError(f'{self.label()}: Newton did not converge ({exc}); try a smaller max_bias_step, a '
                                f'larger max_iterations (Newton iteration limit), a finer mesh near junctions or a smaller generation '
                                f'rate') from None
-        self._finish(state, end_voltages, end_generation)
+        self._finish(state, end, end_generation)
+
+    def _ramp(self, state, start_voltages, start_generation, end_voltages, end_generation):
+        """(state, terminal voltages) at the end voltages and generation: _continue, or with a circuit_drive the
+        operating point the device and its circuit agree on (the end voltages of the driven terminals are ignored)."""
+        drive = self.circuit_drive
+        if drive is None:
+            return (self._continue(state, start_voltages, start_generation, end_voltages, end_generation), end_voltages)
+        state, voltages = drive.solve_operating_point(state, start_voltages, start_generation, end_voltages,
+                                                      end_generation)
+        drive.publish(voltages)
+        return state, voltages
 
     def _finish(self, state, voltages, generation):
         """Keep the converged state (scaled, and physical for the next continuation)."""

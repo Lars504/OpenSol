@@ -22,7 +22,9 @@ per point so element currents (capacitors, device charges) and the TR history co
 
 Field ports: an X element's branch row is v(n+) - v(n-) = sum_l Z[k, l] I_l + V0[k] (k, l over netlist.devices in
 order; Z, V0 handed to every solve by the field's Schur complement; real for stationary / transient solves, complex
-for harmonic ones). A netlist with X elements needs (Z, V0) on every solve.
+for harmonic ones). A netlist with X elements needs (Z, V0) on every solve. port_form 'admittance' (a nonlinear field
+device linearised at its terminal voltages: a semiconductor junction, whose impedance need not exist) reads the same two
+arguments as (Y, I0) instead: the branch row is I_k = sum_l Y[k, l] (v(n+) - v(n-))_l + I0[k].
 
 Transmission lines (T: core.circuit_lines.DelayLines, whose header has the equations): the branch row of a port reads
 v - Z0 i - (the wave arriving there) = 0. In a transient that wave is a number known from the committed past, so a line
@@ -98,6 +100,7 @@ SWITCH_ROUNDS = 20            # operating point: rounds of switch-state updates 
 EVENT_FRACTION = 1e-3         # a switching crossing this fraction of dt from a step end counts as at that end
 MAX_START_FLIPS = 8           # flip_switches at one time more often than this raises (chattering)
 ANALYSES = ('operating_point', 'transient')
+PORT_FORMS = ('impedance', 'admittance')   # what the port arguments of a solve hold: (Z, V0) or (Y, I0)
 LINE_PORT_SUFFIX = '#2'       # name suffix of a line's port 2 current
 EVENT_PLACES = ('start', 'inside', 'end')
 
@@ -218,16 +221,20 @@ def _real(values, what, label) -> np.ndarray:
 class CircuitSystem:
     """The MNA equations of a flat Netlist (module header): index map, linear parts stamped once, device groups,
     switches, sources; stationary / transient Newton solves with pending / commit / discard, events, breakpoints,
-    local error; harmonic small-signal solves. Tolerances reltol / vntol / abstol / gmin as attributes."""
+    local error; harmonic small-signal solves. Tolerances reltol / vntol / abstol / gmin as attributes. port_form
+    (PORT_FORMS): 'impedance' or 'admittance' field ports (module header)."""
 
     def __init__(self, netlist, label='circuit', *, reltol=RELTOL, vntol=VNTOL, abstol=ABSTOL, gmin=GMIN,
-                 event_fraction=EVENT_FRACTION):
+                 event_fraction=EVENT_FRACTION, port_form='impedance'):
         if not isinstance(netlist, Netlist):
             raise TypeError(f'{label}: CircuitSystem needs a parsed Netlist (core.circuit_netlist.parse_netlist), '
                             f'got {type(netlist).__name__}')
         if not (reltol > 0.0 and vntol > 0.0 and abstol > 0.0 and gmin >= 0.0 and 0.0 < event_fraction < 0.5):
             raise ValueError(f'{label}: needs reltol, vntol, abstol > 0, gmin >= 0 and 0 < event_fraction < 0.5, '
                              f'got {reltol}, {vntol}, {abstol}, {gmin}, {event_fraction}')
+        if port_form not in PORT_FORMS:
+            raise ValueError(f'{label}: port_form must be one of {PORT_FORMS}, got {port_form!r}')
+        self.port_form = port_form
         self.netlist = netlist
         self.label = label
         self.reltol, self.vntol, self.abstol, self.gmin = float(reltol), float(vntol), float(abstol), float(gmin)
@@ -275,6 +282,8 @@ class CircuitSystem:
         self._is_voltage = np.arange(self.size) < self.n_voltages
         self._x_atol = np.where(self._is_voltage, self.vntol, self.abstol)
         self._r_atol = np.where(self._is_voltage, self.abstol, self.vntol)
+        if self.port_form == 'admittance':
+            self._r_atol[self.port_rows] = self.abstol   # the row balances currents
         attached = [[] for _ in range(self.size)]
         for element in netlist.elements:
             for node in element.nodes + tuple(element.control):
@@ -601,8 +610,8 @@ class CircuitSystem:
         else:
             impedance, open_voltage = np.asarray(impedance), np.asarray(open_voltage)
         if impedance.shape[-2:] != (m, m) or open_voltage.shape[-1:] != (m,):
-            raise ValueError(f'{self.label}: {m} field ports need Z of shape (..., {m}, {m}) and V0 (..., {m}), got '
-                             f'{impedance.shape} and {open_voltage.shape}')
+            raise ValueError(f'{self.label}: {m} field ports need Z (admittance form: Y) of shape (..., {m}, {m}) and '
+                             f'V0 (I0) (..., {m}), got {impedance.shape} and {open_voltage.shape}')
         if not (np.all(np.isfinite(impedance)) and np.all(np.isfinite(open_voltage))):
             raise ValueError(f'{self.label}: the port impedance / open voltage is not finite')
         return impedance, open_voltage
@@ -624,8 +633,14 @@ class CircuitSystem:
             else:
                 constant[self._line_rows] -= waves
         if self.port_rows.size and held is None:
-            linear[np.ix_(self.port_rows, self.port_rows)] -= impedance
-            constant[self.port_rows] -= scale * open_voltage
+            rows = self.port_rows
+            if self.port_form == 'admittance':
+                linear[rows] = impedance @ linear[rows]
+                linear[rows, rows] -= 1.0
+                constant[rows] += scale * open_voltage
+            else:
+                linear[np.ix_(rows, rows)] -= impedance
+                constant[rows] -= scale * open_voltage
         if shunt:
             diagonal = np.arange(self.n_voltages)
             linear[diagonal, diagonal] += shunt
@@ -806,10 +821,11 @@ class CircuitSystem:
         self._states = self._next_states(x, np.zeros(len(self._switches), dtype=bool))
         self._set_committed(_Point(float(time), x, charges, junctions))
 
-    def start(self, time=0.0, impedance=None, open_voltage=None) -> Solution:
+    def start(self, time=0.0, impedance=None, open_voltage=None, *, x0=None) -> Solution:
         """Transient start from the operating point at the sources' transient values at `time` (IC= ignored: use
-        reset for them); no history (the first step is backward Euler). Returns the operating point."""
-        solution = self.operating_point(float(time), impedance, open_voltage)
+        reset for them); no history (the first step is backward Euler). Returns the operating point (x0: its warm
+        start)."""
+        solution = self.operating_point(float(time), impedance, open_voltage, x0=x0)
         self._states = solution.states.copy()
         self._set_committed(_Point(float(time), solution.x.copy(), solution.charges.copy(), solution.junctions))
         return solution
@@ -1108,6 +1124,9 @@ class CircuitSystem:
         if self._rate is not None and not self.breakpoints(t0 - window, t0 + window).size and (
                 self._lines is None or not self._lines.corner):
             return point.x
+        if self.port_form == 'admittance' and self.port_rows.size:
+            raise RuntimeError(f'{self.label}: a voltage-controlled switch beside field devices given by their '
+                               'admittance has no start probe (no port currents to hold): use a time-controlled one')
         c = 1.0 / window
         held = point.x[self.port_rows] if self.port_rows.size else None
         solution = self._newton(analysis='transient', time=t0 + window, c=c, h_y=-c * point.charges, x0=point.x,
@@ -1245,8 +1264,13 @@ class CircuitSystem:
         impedance, open_voltage = self._ports(impedance, open_voltage, real=False)
         if impedance is not None:
             rows = self.port_rows
-            matrix[:, rows[:, None], rows[None, :]] -= impedance
-            rhs[:, rows] += open_voltage
+            if self.port_form == 'admittance':
+                matrix[:, rows] = impedance @ matrix[:, rows]
+                matrix[:, rows, rows] -= 1.0
+                rhs[:, rows] -= open_voltage
+            else:
+                matrix[:, rows[:, None], rows[None, :]] -= impedance
+                rhs[:, rows] += open_voltage
         try:
             x = np.linalg.solve(matrix, rhs[..., None])[..., 0]
         except np.linalg.LinAlgError:

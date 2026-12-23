@@ -20,6 +20,12 @@ the rhs and for each column, forms the device impedance matrix Z = scale (C^T X)
 voltages V0 = scale (C^T x0) + offset, solves the circuit with the devices as V = Z I + V0, writes
 target.circuit_current and returns the field solution x0 + X I.
 
+Nonlinear field devices (a semiconductor junction): FieldCircuit(..., port_form='admittance') and solve_ports, which
+takes the devices linearised at their present terminal voltages, I = Y (v(n+) - v(n-)) + I0, and closes the circuit
+with them; the physics iterates (new voltages, new Y and I0) until they agree and calls it for every analysis, the AC
+phasors about its own coupled operating point included, so nonlinear netlists are allowed there. No circuit_ports /
+circuit_solve, no response cache; stages, commit / discard, history, error_norm and breakpoints as below.
+
 Response cache: the column responses X (and C^T X) of an operator are kept in a small LRU (response_cache_size
 entries, default RESPONSE_CACHE_SIZE, each n_unknowns x ports values: response_cache_bytes; a field physics whose
 operators recur in a longer cycle, such as one per rotor position, raises it) keyed by the operator:
@@ -277,6 +283,52 @@ class FieldCircuit:
                 raise ValueError(f'{self.label}: the stage coefficients are for t = {coefficients.time:.12g} s, dt = '
                                  f'{coefficients.dt:.9g} s but the solve is at t = {time:.12g} s, dt = {dt:.9g} s')
         return self._coupled_solve(physics, host, rhs, 'transient', coefficients=coefficients)
+
+    def solve_ports(self, analysis, admittance, current, *, time=None, omega=None, coefficients=None):
+        """The circuit closed with the field devices I = Y V + I0 (`admittance` [m, m] and `current` [m], netlist X
+        order `system.port_names`, V = v(n+) - v(n-); port_form 'admittance' only), the solve of a physics that
+        linearises its own nonlinear devices. analysis 'stationary': the operating point at the sources' DC values, or
+        their transient values at `time`, warm-started from the previous one; 'start': the same at `time`, committed
+        as the transient state (IC= raises: start_operating_point); 'harmonic': the phasors at `omega` (complex Y, I0)
+        about the last operating point; 'transient': the stage of `coefficients`, pending until commit() (call again
+        with a new Y, I0 to iterate). Returns (Solution / HarmonicResult, port voltages [m], port currents [m]).
+        RuntimeError without an operating point, CircuitNotConverged of a stage."""
+        system = self.system
+        if system.port_form != 'admittance':
+            raise RuntimeError(f"{self.label}: solve_ports needs FieldCircuit(..., port_form='admittance')")
+        if analysis == 'stationary':
+            warm = system.operating
+            solution = system.operating_point(time, admittance, current, x0=None if warm is None else warm.x)
+        elif analysis == 'start':
+            ic = ic_elements(self.netlist)
+            if ic:
+                raise ValueError(f"{self.label}: {', '.join(ic)} set IC=, which a start from the coupled operating "
+                                 'point would ignore: drop IC=')
+            warm = system.operating
+            solution = system.start(time, admittance, current, x0=None if warm is None else warm.x)
+            self.operating_start = True
+        elif analysis == 'harmonic':
+            if system.operating is None:
+                raise RuntimeError(f'{self.label}: the phasors need the operating point first')
+            solution = system.harmonic(omega, admittance, current, at=system.operating)
+        elif analysis == 'transient':
+            solution = system.stage(coefficients, admittance, current)
+            self._step_iterations += solution.iterations
+            self._step_solves += 1
+            if not solution.converged:
+                self._port_pending = self._port_pending[:coefficients.stage]
+                raise CircuitNotConverged(solution.message)
+            self._record_ports(coefficients, np.zeros(0), np.zeros(0))   # no flux linkages: error_norm alone
+        else:
+            raise ValueError(f'{self.label}: analysis must be stationary, start, harmonic or transient, got '
+                             f'{analysis!r}')
+        self._solution = solution
+        self._last_values = None
+        self.last_kind = 'stationary' if analysis == 'start' else analysis
+        self.n_solves += 1
+        x = np.concatenate([solution.x, np.zeros(1, dtype=solution.x.dtype)])   # ground last
+        nodes = np.array([element.nodes for element in self.netlist.devices], dtype=np.intp).reshape(-1, 2)
+        return solution, x[nodes[:, 0]] - x[nodes[:, 1]], system.port_currents(solution)
 
     def _ports(self, physics, host) -> list:
         """The physics' ports in netlist X order; ValueError when they do not match the X elements one to one."""

@@ -134,6 +134,19 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   (`TransientRecord.kirchhoff`, current_sum) divides by the largest current part of the run, never per step: near a
   zero crossing, or where a terminal's conduction and displacement cancel (dielectric relaxation), a step's currents
   are at the contact currents' round-off floor.
+- External circuit (`circuit_drive.CircuitDrive` as `core.circuit_drive`, `definition_circuit.py`): the driven
+  contacts / gates enter the netlist as I = Y V + I0 (`FieldCircuit.solve_ports`, port_form 'admittance'), Y from one
+  factor of J with one solve per terminal; `DriftDiffusionCore._ramp` (operating point, replaces `_continue`),
+  `TransientIntegrator._stage` (closed inside every stage, never one step behind) and `SmallSignalAnalysis` go through
+  it. `contact_voltages` / `gate_voltages` of driven terminals are results (`publish`), never inputs. Y and the
+  stage currents are held-row reactions like the terminal currents above, so a term that reaches a held row must be in J
+  (else Y is wrong and the loop only slows down). `drive.time` selects the sources' DC (None) or transient values
+  and is set by the physics before each solve. Amperes = the drawn current x thickness (planar 2D) x mirror factor, set
+  after `set_inputs` (`_set_circuit_scale`); results stay per metre. The device and circuit histories commit, drop and
+  restart together: a new place that shortens `TransientIntegrator.history` must leave the circuit's dt_previous None.
+- AC drives: ac_voltage, generation (`generation_ac`: ac_factor x rate, ac_generation_factor x the coupled slot; +V dG
+  on both free carrier rows) and the netlist's AC sources; `small_signal_admittance` takes the first alone,
+  `small_signal_response` reports all together.
 - Waveforms (contact / gate voltage, generation time_factor) are evaluated by the physics at every stage, not by
   BuildContext.follow_time (implicit stages need values at any t); the generation waveforms keep their rates on the
   host and rewrite generation_ext only when a factor changed. `site_generation` of the system maps a window /
@@ -203,3 +216,6 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - Not covered: gates on triangles, and the EM couplings on triangles (sized per element by `materials.shape`) in a model
   run. Tetrahedra: gates only on the host system (selftests_tetrahedra MOS), no model run with gates, field generation
   or surface mobility, and no gmsh / swept-prism mesh (the self-tests use Kuhn splits).
+- External circuit (`selftests_circuit.py`): 1D host systems and one tensor-mesh model (photodiode with its load); not
+  covered: triangles, tetrahedra, mirror planes, schottky_contact, nonlinear netlist elements or transmission lines
+  beside a device.

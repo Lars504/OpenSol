@@ -14,6 +14,8 @@ setting, e.g. electric_currents_ac: 'stationary' at frequency 0, else 'harmonic'
 phasors of a LINEAR netlist, so validation refuses D / S / M / Q / J (core.circuit_netlist.NONLINEAR_KINDS) there;
 stationary (operating point) and transient analyses take them. The settings are read at their resolved base values: a
 parameter sweep that moves electric_currents_ac off 0 Hz with a nonlinear netlist still raises at solve_harmonic.
+drift_diffusion declares 'stationary' / 'transient' for its AC analysis too: it linearises the circuit about its own
+coupled operating point (FieldCircuit.solve_ports, port_form 'admittance'), so nonlinear netlists are sound there.
 Transmission lines (T) enter every analysis; a transient takes steps of a fraction of the shortest delay
 (core.sub_steps.start_controller), which validation reports (line_sub_steps) and circuit_substep_item prices."""
 
@@ -88,20 +90,24 @@ _NETLIST_HELP = (
     'steps are at most a quarter of the shortest delay TD (the time step is divided for it) and land on the arrivals '
     'of jumps and their echoes; a delay far below the time step is refused: use L = Z0 TD and C = TD / Z0. '
     'Analyses: frequency-domain physics use the AC phasors of a linear netlist '
-    '(no AC = 0, as a SPICE AC analysis; D / S / M / Q / J are refused there); stationary (0 Hz / DC) solves the DC '
+    '(no AC = 0, as a SPICE AC analysis; D / S / M / Q / J are refused there, except by drift_diffusion, which '
+    'linearises them at its operating point); stationary (0 Hz / DC) solves the DC '
     'operating point with inductors shorted and capacitors open (D / S / M / Q / J by Newton); transient physics use '
     'the SIN / PWL / PULSE / PWM waveforms, else DC, from the IC= values (0 without), as SPICE UIC, or, where the '
-    "physics starts from a DC state (electric_currents_transient initial 'stationary'), from the operating point of "
-    "the circuit closed through the field at the sources' start values (IC= refused there).")
+    "physics starts from a DC state (electric_currents_transient initial 'stationary', drift_diffusion), from the "
+    "operating point of the circuit closed through the field at the sources' start values (IC= refused there).")
 
 
-def _apply_circuit(ctx, solver, feature_spec, values, selection):
-    if getattr(solver, 'circuit', None) is not None:
-        raise ValueError(f"external_circuit '{feature_spec.name}': the physics already has an external circuit")
-    circuit = FieldCircuit(values['netlist'], f"external_circuit '{feature_spec.name}'",
-                           reported_elsewhere())   # the build's validation refused or reported the netlist
-    solver.circuit = circuit
-    return circuit
+def _make_apply(port_form):
+    def apply(ctx, solver, feature_spec, values, selection):
+        if getattr(solver, 'circuit', None) is not None:
+            raise ValueError(f"external_circuit '{feature_spec.name}': the physics already has an external circuit")
+        circuit = FieldCircuit(values['netlist'], f"external_circuit '{feature_spec.name}'",
+                               reported_elsewhere(),   # the build's validation refused or reported the netlist
+                               port_form=port_form)
+        solver.circuit = circuit
+        return circuit
+    return apply
 
 
 def _circuit_result(session, solver, circuit, feature_spec, options):
@@ -361,11 +367,12 @@ def circuit_step_params() -> tuple:
     )
 
 
-def external_circuit_feature(device_feature_types, grids, *, analyses) -> FeatureType:
+def external_circuit_feature(device_feature_types, grids, *, analyses, port_form='impedance') -> FeatureType:
     """The external_circuit FeatureType of a physics whose `device_feature_types` (e.g. ('coil',)) take drive
     'circuit', on `grids`. `analyses`: the core.circuit.ANALYSES the physics runs (a tuple, or a callable of the
     resolved physics settings returning one): a harmonic one refuses D / S / M / Q / J at validation (no PULSE / PWM
-    resolution warning: every transient stepper lands on each corner)."""
+    resolution warning: every transient stepper lands on each corner). port_form 'admittance': a physics that closes
+    the circuit through FieldCircuit.solve_ports (nonlinear devices: the contacts and gates of drift_diffusion)."""
     devices = ' / '.join(device_feature_types)
     owner = f'external_circuit_feature({devices})'
     if not callable(analyses):
@@ -397,5 +404,5 @@ def external_circuit_feature(device_feature_types, grids, *, analyses) -> Featur
                      'power_balance_error (no transmission line beside them there). Netlists '
                      'without field devices run in scripts through core.circuit_transient (operating_point, '
                      'ac_sweep, simulate_transient with backward Euler / BDF2 / TR-BDF2 and adaptive steps).'),
-        apply=_apply_circuit, result=_circuit_result,
+        apply=_make_apply(port_form), result=_circuit_result,
         validate=_make_validate(tuple(device_feature_types), analyses), grids=tuple(grids))

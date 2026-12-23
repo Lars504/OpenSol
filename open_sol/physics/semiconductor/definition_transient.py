@@ -106,11 +106,12 @@ _WAVEFORM_HELP = {
 }
 
 
-def waveform_params(base_name, unit, quantity):
-    """Params of the time shape of feature value `base_name` (unit: of the value, '1' for a factor)."""
+def waveform_params(base_name, unit, quantity, visible_if=()):
+    """Params of the time shape of feature value `base_name` (unit: of the value, '1' for a factor); visible_if: of the
+    waveform choice."""
     shape_text = '; '.join(f"'{kind}' {text}" for kind, text in _WAVEFORM_HELP.items())
     return (
-        Param('waveform', 'choice', 'constant', label='Waveform', choices=WAVEFORMS,
+        Param('waveform', 'choice', 'constant', label='Waveform', choices=WAVEFORMS, visible_if=visible_if,
               choice_labels=(('constant', 'Constant'), ('step', 'Step / ramp'), ('pulse', 'Pulse'),
                              ('sine', 'Sine')),
               help=f'Time shape of the {quantity} about {base_name} (the base): {shape_text}. Evaluated at every '

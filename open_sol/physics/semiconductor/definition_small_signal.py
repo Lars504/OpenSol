@@ -10,14 +10,20 @@ from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES
 from ...core.solve_method import HeldObject, MethodStep
+from ...core.circuit import circuit_quantity
 from ...model.definition_helpers import (evaluates_to, frequency_response_values, frequency_sweep_counts,
                                          linear_solver_cudss)
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
 from ...solvers.direct_estimates import factor_device_bytes, time_item_labels
 from ...solvers.solve_steps import direct_solve_steps, sweep_frequency_count
 from ...solvers.sparse_direct import expected_back_end
+from .definition_circuit import _netlist, circuit_ac_source, driven_terminals, generation_modulated, has_circuit
+from .small_signal import bandwidth_3db
 
 SMALL_SIGNAL_FEATURE = 'small_signal_admittance'
+SMALL_SIGNAL_RESPONSE = 'small_signal_response'
+RESPONSE_SERIES = ('abs', 'phase', 'relative_dB', 're', 'im')
+_TERMINAL_FEATURES = ('ohmic_contact', 'gate', 'schottky_contact')
 ADMITTANCE_SERIES = ('G', 'C', 'Y_abs', 'Y_phase', 'Y_re', 'Y_im')
 _PHASE_DEGREES = 180.0 / math.pi
 # host bytes per CSR entry of the small-signal analysis beside the factor: the real Jacobian (8), the unpinned
@@ -48,17 +54,30 @@ def _admittance_result(session, solver, terminal, feature_spec, options):
             'current_sum': residual}
 
 
+def _study_issues(vctx, physics_spec, path, feature_type) -> list:
+    """Warning of a small-signal monitor outside a frequency_response study that solves the physics."""
+    if vctx.study_type == FREQUENCY_RESPONSE_STUDY and vctx.spec.study.solves(physics_spec.name):
+        return []
+    return [Issue('warning', path, f'{feature_type} is filled only by a {FREQUENCY_RESPONSE_STUDY} '
+                                   f'study that solves {physics_spec.name}: its result will be missing')]
+
+
+def _terminal_names(physics_spec) -> set:
+    return {feature.name for feature in physics_spec.features
+            if feature.enabled and feature.type in _TERMINAL_FEATURES}
+
+
 def _validate_admittance(vctx, physics_spec, feature_spec, values):
     """Warning outside a frequency_response study that solves the physics; error for a terminal that is no enabled
     ohmic_contact / gate."""
     path = feature_path(physics_spec, feature_spec)
-    issues = []
-    if vctx.study_type != FREQUENCY_RESPONSE_STUDY or not vctx.spec.study.solves(physics_spec.name):
-        issues.append(Issue('warning', path, f'{SMALL_SIGNAL_FEATURE} is filled only by a {FREQUENCY_RESPONSE_STUDY} '
-                                             f'study that solves {physics_spec.name}: its result will be missing'))
+    issues = _study_issues(vctx, physics_spec, path, SMALL_SIGNAL_FEATURE)
+    if has_circuit(physics_spec) or generation_modulated(vctx, physics_spec):
+        issues.append(Issue('error', path, 'an admittance is the current per volt of one ac_voltage; with an '
+                                           'external_circuit or a modulated generation (ac_factor, '
+                                           f'ac_generation_factor) use {SMALL_SIGNAL_RESPONSE}'))
     terminal = values.get('terminal') or ''
-    terminals = {feature.name for feature in physics_spec.features
-                 if feature.enabled and feature.type in ('ohmic_contact', 'gate', 'schottky_contact')}
+    terminals = _terminal_names(physics_spec)
     if terminal and terminal not in terminals:
         issues.append(Issue('error', path, f"terminal '{terminal}' is no enabled ohmic_contact or gate of "
                                            f"{physics_spec.name}; terminals: {', '.join(sorted(terminals)) or 'none'}"))
@@ -87,9 +106,73 @@ ADMITTANCE_FEATURE = FeatureType(
     grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))
 
 
+def _apply_response(ctx, solver, feature_spec, values, selection):
+    return str(values['quantity']).strip()
+
+
+def _response_result(session, solver, quantity, feature_spec, options):
+    frequencies, values, unit, label = solver.small_signal_response(quantity)
+    magnitude = np.abs(values)
+    reference = float(magnitude[0])
+    with np.errstate(divide='ignore', invalid='ignore'):
+        relative = 20.0 * np.log10(magnitude / reference) if reference > 0.0 else np.full(magnitude.size, np.nan)
+    series = {'abs': magnitude, 'phase': np.angle(values) * _PHASE_DEGREES, 'relative_dB': relative,
+              're': values.real, 'im': values.imag}
+    units = {'abs': unit, 'phase': 'deg', 'relative_dB': 'dB', 're': unit, 'im': unit}
+    return {'kind': 'xy', 'x': frequencies, 'x_label': 'Frequency', 'x_unit': 'Hz', 'y_label': label,
+            'series': series, 'series_units': units, 'quantity': label,
+            'bandwidth_3db': bandwidth_3db(frequencies, values), 'low_frequency_value': reference}
+
+
+def _validate_response(vctx, physics_spec, feature_spec, values):
+    """The quantity is an enabled contact / gate or a node voltage / element current of the external circuit."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = _study_issues(vctx, physics_spec, path, SMALL_SIGNAL_RESPONSE)
+    quantity = str(values.get('quantity') or '').strip()
+    terminals = _terminal_names(physics_spec)
+    if quantity in terminals:
+        return issues
+    if not has_circuit(physics_spec):
+        return issues + [Issue('error', path, f'{quantity!r} is no enabled contact or gate of {physics_spec.name} '
+                                              f"({', '.join(sorted(terminals)) or 'none'}) and there is no "
+                                              'external_circuit whose V(node) or I(element) it could be')]
+    netlist = _netlist(physics_spec)
+    if netlist is not None:
+        try:
+            circuit_quantity(netlist, quantity, f"{SMALL_SIGNAL_RESPONSE} '{feature_spec.name}'")
+        except ValueError as exc:
+            issues.append(Issue('error', path, f"{exc}; or a contact / gate: {', '.join(sorted(terminals)) or 'none'}"))
+    return issues
+
+
+RESPONSE_FEATURE = FeatureType(
+    SMALL_SIGNAL_RESPONSE, 'Small-signal response', 'monitor', None, result_kind='xy',
+    params=(Param('quantity', 'str', 'V(out)', label='Quantity',
+                  help='V(node), V(node1, node2) [V] or I(element) [A, from n+ through the element] of the '
+                       'external_circuit netlist, or the name of a contact / gate: its current into the device [A/m; A '
+                       'when axisymmetric or 3D].',
+                  tip='What to report: a voltage or current of the external circuit, e.g. V(out) or I(Rload), or the '
+                      'name of a contact for its current.'),),
+    summary='Frequency response of a circuit voltage or a contact current to modulated light or an AC source, with its '
+            '3 dB bandwidth: photodiode with its load, modulator with its driver. Needs a frequency response study.',
+    description="frequency_response study. Result 'xy' versus frequency [Hz] of the complex amplitude H (exp(+j omega "
+                't)) of `quantity` caused by every AC drive together: ac_factor of the generation features, '
+                'ac_generation_factor, the ac_voltage of voltage-driven contacts / gates and the AC values of the '
+                f"netlist's sources; series {', '.join(RESPONSE_SERIES)} (|H|, phase [deg], 20 log10(|H| / |H| at the "
+                'lowest frequency), Re H, Im H). Extras (derived values read them as names, with operation '
+                "'last'): bandwidth_3db [Hz], the first frequency where |H| falls to 1 / sqrt(2) of its value at the "
+                'LOWEST solved frequency (start the sweep on the flat part; linear in log |H| over log f between '
+                'samples; nan when the sweep ends before it), and low_frequency_value. At the bandwidth of an optical '
+                'signal the electrical power is 3 dB lower. H is linear in the drives: an amplitude of 1 is not '
+                'limited to small numbers.',
+    apply=_apply_response, result=_response_result, validate=_validate_response,
+    grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))
+
+
 def small_signal_issues(vctx, physics_spec, path, held_features):
-    """Error when the frequency_response study solves the physics and no enabled ohmic_contact / gate has an
-    ac_voltage != 0 (held_features: the contact and gate feature type names)."""
+    """Error when the frequency_response study solves the physics without an AC drive: no enabled ohmic_contact / gate
+    has an ac_voltage != 0 (held_features: the contact and gate feature type names), no generation is modulated and the
+    external circuit has no AC source."""
     if vctx.study_type != FREQUENCY_RESPONSE_STUDY or not vctx.spec.study.solves(physics_spec.name):
         return []
     for feature in physics_spec.features:
@@ -98,8 +181,12 @@ def small_signal_issues(vctx, physics_spec, path, held_features):
         value = (feature.params or {}).get('ac_voltage', 0.0) if isinstance(feature.params, dict) else 0.0
         if evaluates_to(value, vctx.parameters, lambda number: number != 0.0):
             return []   # driven (an expression that does not evaluate: reported at the feature)
+    if generation_modulated(vctx, physics_spec) or circuit_ac_source(physics_spec):
+        return []
     return [Issue('error', path, f'the {FREQUENCY_RESPONSE_STUDY} study solves {physics_spec.name} as a small-signal '
-                                 'analysis, but no ohmic_contact or gate has an ac_voltage != 0: set the drive, or '
+                                 'analysis, but no ohmic_contact or gate has an ac_voltage != 0, no generation has an '
+                                 'ac_factor (or the physics an ac_generation_factor) and no source of an '
+                                 'external_circuit has an AC value: set a drive, or '
                                  'leave the physics out of the study setting solved_physics (a stationary background '
                                  'physics)')]
 
@@ -136,7 +223,8 @@ def small_signal_time(context, unknowns, csr_entries, fill_scale=1.0, plan_share
     points = frequency_sweep_counts(context)['points']
     cudss = linear_solver_cudss(context.solvers)
     linear = context.solver_work('linear', unknowns=float(unknowns), nnz=float(csr_entries),
-                                 value_bytes=COMPLEX128_BYTES, rhs=1.0, dimensions=3 if context.spec.is_3d else 2,
+                                 value_bytes=COMPLEX128_BYTES, rhs=1.0 + driven_terminals(context.physics_spec),
+                                 dimensions=3 if context.spec.is_3d else 2,
                                  solves=points,
                                  solves_kind='exact', factorizations=points, factorizations_kind='exact',
                                  factor_scale=fill_scale, solve_scale=fill_scale,
@@ -187,7 +275,10 @@ def small_signal_steps(context, unknowns, back_end, labels, priced) -> tuple:
                    f'The real Newton factors are freed. The converged DC state gives the Jacobian of the '
                    f'{int(unknowns):,} unknowns and the carrier storage of the electron and hole rows (the Poisson '
                    'rows store no charge: the field follows the carriers at once). The AC voltages of the driven '
-                   'contact or gate become the right-hand side on its held unknowns.',
+                   'contact or gate become the right-hand side on its held unknowns, a modulated generation one on '
+                   'the carrier rows.' + (' With the external circuit each of its '
+                                          f'{driven_terminals(context.physics_spec)} terminal(s) adds a '
+                                          'right-hand side of 1 V.' if driven_terminals(context.physics_spec) else ''),
                    creates=tuple(HeldObject(label) for label in labels['linearise']),
                    equation=(r'\mathbf{x}(t) &= \mathbf{x}_{0} + \mathrm{Re}\left( \delta \mathbf{x} \, '
                              r'\mathrm{e}^{j \omega t} \right) \\ \left( \mathcal{J} + j \omega \mathbf{M} \right) '
@@ -200,7 +291,8 @@ def small_signal_steps(context, unknowns, back_end, labels, priced) -> tuple:
                                             'with the carrier density) on the free electron and hole rows, zero on '
                                             'the Poisson rows'),
                             (r'\mathbf{b}', 'the AC contact or gate voltage over the thermal voltage on the held '
-                                            'potentials, zero elsewhere'),
+                                            'potentials, cell volume times the modulated generation on the free '
+                                            'carrier rows, zero elsewhere'),
                             ('t', 'time'))),
         MethodStep('ac_assemble', 'Build the complex matrix at each frequency',
                    f'At each of the {points} frequencies j omega M is added to the diagonal of the Jacobian and every '
@@ -219,7 +311,10 @@ def small_signal_steps(context, unknowns, back_end, labels, priced) -> tuple:
         MethodStep('admittance', 'Sum the terminal currents (admittance)',
                    'The rows of the held contact and gate sites give the AC current of each terminal: conduction '
                    'plus j omega times the charge it holds (displacement). Their sum is checked against zero '
-                   '(Kirchhoff); the fields on the mesh stay the DC ones.',
+                   '(Kirchhoff); the fields on the mesh stay the DC ones.'
+                   + (' The netlist, linearised at its operating point, is then solved with the device as the '
+                      'admittance matrix of its driven terminals: the voltages and currents of small_signal_response.'
+                      if driven_terminals(context.physics_spec) else ''),
                    equation=(r'Y = \frac{I_{c}}{V_{\text{ac}}} = G + j \omega C'),
                    symbols=(('Y', 'admittance of the reported terminal'),
                             ('I_{c}', 'its complex AC current, conduction plus displacement'),

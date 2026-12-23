@@ -8,6 +8,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.box_values import BoxValues
+from ...core.circuit import circuit_quantity
 from ...core.constants import DTYPE
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.fv_diffusion_3d import edge_extension_views_3d
@@ -18,6 +19,7 @@ from ...core.solver_base import SUB_STEPS, PhysicsSolver, quasi_static_step
 from ...solvers.direct_estimates import diffusion_size_issue, size_issue
 from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver
 from .carrier_models import OPTIONAL_ARRAY_DEFAULTS, OPTIONAL_ARRAYS, CarrierModels
+from .circuit_drive import CircuitDrive
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .drift_diffusion_3d import DriftDiffusionSystem3D
 from .renderer import (SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer,
@@ -67,11 +69,11 @@ def _is_number(value) -> bool:
     return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
 
 
-def _finite_float(value, label) -> float:
+def _finite_float(value, label, unit='V') -> float:
     """float(value); ValueError when it is not a finite number."""
     number = float(value)
     if not math.isfinite(number):
-        raise ValueError(f'{label} must be a finite number [V], got {value!r}')
+        raise ValueError(f'{label} must be a finite number [{unit}], got {value!r}')
     return number
 
 
@@ -140,7 +142,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def __init__(self, domain, temperature=300.0, linear_solver='auto', tolerance=1e-8, max_newton_iterations=50,
                  max_bias_step=0.1, axisymmetric=False, carrier_models=None, time_stepping='quasi_static',
                  time_scheme='bdf2', time_step=0.0, time_tolerance=1e-3, absolute_density=0.0, initial_time_step=0.0,
-                 temperature_laws=False):
+                 temperature_laws=False, thickness=None, ac_generation_factor=0.0):
         if not (tolerance > 0.0 and int(max_newton_iterations) >= 1 and max_bias_step > 0.0):
             raise ValueError(f'need tolerance > 0, max_newton_iterations >= 1 and max_bias_step > 0, got {tolerance}, '
                              f'{max_newton_iterations}, {max_bias_step}')
@@ -167,6 +169,17 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._generation_factors = None   # waveform values of the generation_ext written last
         self._site_generation = None      # (constant part, per waveform) per-site generation of the transient inputs
         self.probes = []                  # SiteProbe per transient_probe feature
+        # external_circuit: its core.circuit.FieldCircuit (port_form 'admittance'), set by the feature; the names of the
+        # contacts and gates it drives (add_ohmic_contact(circuit=True), ...); depth [m] of a planar 2D device in its
+        # amperes (results stay per metre)
+        self.circuit = None
+        self._circuit_terminals = []
+        if thickness is not None and not (math.isfinite(thickness) and thickness > 0.0):
+            raise ValueError(f'thickness must be > 0 m, got {thickness!r}')
+        self.thickness = thickness
+        # frequency_response: modulation of the coupled generation slot [1] and of the features (window host float64)
+        self.ac_generation_factor = _finite_float(ac_generation_factor, 'ac_generation_factor', '1')
+        self._generation_ac = None
         self.axisymmetric = bool(axisymmetric)   # (r, z): x = r from the window's x_lo edge; Session ring-weights on it
         self.material_schema = dict(SEMICONDUCTOR_SCHEMA)
         self.temperature = float(temperature)
@@ -247,6 +260,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         issue = linear_size_issue(self.linear_solver.back_end, *self.system.shape)   # 3D: (wx, wy, wz)
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])
+        self._connect_circuit()
         self._finalized = True
         self._dirty = True
 
@@ -271,6 +285,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
             return
         if self.transient and self.integrator is not None and not self._dirty:
             return   # end-of-run flush: the fields and probes are those of the last accepted step
+        if self.circuit is not None:
+            if dt is not None and math.isfinite(dt):
+                raise RuntimeError(f"drift_diffusion '{self.name}': an external_circuit follows time only with "
+                                   "time_stepping 'transient' (quasi_static has no capacitor or inductor currents)")
+            if self.system.circuit_drive is not None:
+                self.system.circuit_drive.time = None   # the sources' DC values
         self._apply_waveforms(t)
         self.time = t
         quasi_static_step(t, dt, self._dirty or self.n_solves == 0, self._solve, self._record_probes)
@@ -417,13 +437,19 @@ class DriftDiffusionPhysics(PhysicsSolver):
                                                 electron_mass, hole_mass)
         self._dirty = True
 
-    def add_generation(self, mask, rate, waveform=None) -> None:
+    def add_generation(self, mask, rate, waveform=None, ac_factor=0.0) -> None:
         """Add an applied generation rate [1/(m^3 s)] (scalar or full-grid array; 3D also an (nx, ny, 1) layer or a
         BoxValues) to generation_ext under mask; waveform (transient.Waveform of a factor [1]): the rate x its value at
-        the solve time (quasi_static) or at every transient stage."""
+        the solve time (quasi_static) or at every transient stage; ac_factor [1]: ac_factor x rate is modulated in a
+        frequency_response study."""
         mask_window = self._device_window_mask(mask)
         rate_window = self._device_window_values(rate, 'generation rate')
         masked = self.xp.where(mask_window, rate_window, DTYPE(0.0))
+        ac_factor = _finite_float(ac_factor, 'generation ac_factor', '1')
+        if ac_factor:
+            if self._generation_ac is None:
+                self._generation_ac = np.zeros(self.window_shape)
+            self._generation_ac += ac_factor * np.asarray(to_host(masked), dtype=np.float64)
         if waveform is None or not waveform.varies:
             factor = 1.0 if waveform is None else waveform(0.0)
             self.fields['generation_ext'][self.window] += masked * DTYPE(factor)
@@ -435,12 +461,13 @@ class DriftDiffusionPhysics(PhysicsSolver):
             self._generation_waveforms.append([values, waveform])
         self._dirty = True
 
-    def add_ohmic_contact(self, name, mask, voltage, ac_voltage=0.0, waveform=None) -> ContactRegion:
+    def add_ohmic_contact(self, name, mask, voltage, ac_voltage=0.0, waveform=None, circuit=False) -> ContactRegion:
         """Hold the semiconductor cells under mask at neutral equilibrium shifted by `voltage` [V]; ac_voltage [V]: its
         small-signal drive amplitude in a frequency_response study (phase 0); waveform: a transient.Waveform of the
-        voltage in time (its base is the voltage; `voltage` then unused)."""
-        waveform = waveform if waveform is not None and waveform.varies else None
-        start = waveform(self.time) if waveform is not None else voltage
+        voltage in time (its base is the voltage; `voltage` then unused); circuit: the external circuit sets the voltage
+        (the other three unused)."""
+        waveform = self._terminal_waveform(name, ac_voltage, waveform, circuit)
+        start = 0.0 if circuit else waveform(self.time) if waveform is not None else voltage
         index = self.system.add_contact(name, self._host_window_mask(mask, 'ohmic contact').ravel(), start)
         region = ContactRegion(name, index)
         self.contacts.append(region)
@@ -451,13 +478,13 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     def add_schottky_contact(self, name, mask, voltage, barrier_height, richardson_n, richardson_p,
                              image_force_lowering=False, tunneling_mass=None, tunneling_length=3e-8,
-                             ac_voltage=0.0, waveform=None) -> ContactRegion:
+                             ac_voltage=0.0, waveform=None, circuit=False) -> ContactRegion:
         """A Schottky contact on the semiconductor cells under mask: held at the metal equilibrium of the barrier
         height [eV] shifted by `voltage` [V], thermionic emission (Richardson constants [A/(m^2 K^2)]) on its faces to
         free cells, optional image-force lowering and thermionic-field emission (tunneling_mass m* / m_0, None = off;
         path tunneling_length [m]); a ContactRegion like an ohmic contact (currents, voltage follow-up, AC drive,
-        transient waveform)."""
-        region = self.add_ohmic_contact(name, mask, voltage, ac_voltage, waveform)
+        transient waveform, circuit)."""
+        region = self.add_ohmic_contact(name, mask, voltage, ac_voltage, waveform, circuit)
         self.system.set_schottky(region.index, barrier_height, richardson_n, richardson_p, image_force_lowering,
                                  tunneling_mass, tunneling_length)
         return region
@@ -486,11 +513,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
         log new entries."""
         return self.system.runtime_warnings
 
-    def add_gate(self, name, mask, voltage, work_function_difference=0.0, ac_voltage=0.0, waveform=None) -> GateRegion:
-        """Hold psi = voltage - work_function_difference [V] on the insulating cells under mask; ac_voltage and
-        waveform as for a contact."""
-        waveform = waveform if waveform is not None and waveform.varies else None
-        start = waveform(self.time) if waveform is not None else voltage
+    def add_gate(self, name, mask, voltage, work_function_difference=0.0, ac_voltage=0.0, waveform=None,
+                 circuit=False) -> GateRegion:
+        """Hold psi = voltage - work_function_difference [V] on the insulating cells under mask; ac_voltage, waveform
+        and circuit as for a contact."""
+        waveform = self._terminal_waveform(name, ac_voltage, waveform, circuit)
+        start = 0.0 if circuit else waveform(self.time) if waveform is not None else voltage
         index = self.system.add_gate(name, self._host_window_mask(mask, 'gate').ravel(), start,
                                      work_function_difference)
         region = GateRegion(name, index)
@@ -533,6 +561,62 @@ class DriftDiffusionPhysics(PhysicsSolver):
             else:
                 probe.times.append(float(t))
                 probe.values.append(value)
+
+    # --- external circuit (circuit_drive.CircuitDrive on the system) --------------------------------------------
+
+    def _terminal_waveform(self, name, ac_voltage, waveform, circuit):
+        """The waveform of a new contact or gate (None: constant); a circuit-driven one joins _circuit_terminals and
+        takes neither a waveform nor an ac_voltage (ValueError)."""
+        waveform = waveform if waveform is not None and waveform.varies else None
+        if circuit:
+            if waveform is not None or ac_voltage != 0.0:
+                raise ValueError(f"drift_diffusion '{self.name}': '{name}' has drive 'circuit': its voltage comes from "
+                                 'the netlist, not from a waveform or an ac_voltage')
+            self._circuit_terminals.append(name)
+        return waveform
+
+    def _connect_circuit(self) -> None:
+        """The system's CircuitDrive between the external circuit and the contacts / gates it drives (finalize: every
+        feature is applied); ValueError when they do not match one to one or a planar 2D device has no thickness."""
+        names = self._circuit_terminals
+        if self.circuit is None:
+            if names:
+                raise ValueError(f"drift_diffusion '{self.name}': {', '.join(names)}: drive 'circuit' needs an "
+                                 'external_circuit')
+            return
+        circuit = self.circuit
+        missing = sorted(circuit.device_names - set(names))
+        extra = sorted(set(names) - circuit.device_names)
+        if missing or extra or not names or len(circuit.system.port_names) != len(names):
+            raise ValueError(f"drift_diffusion '{self.name}': the X elements of {circuit.label} and the contacts / "
+                             f"gates with drive 'circuit' must match one to one (X elements without one: "
+                             f"{', '.join(missing) or '-'}; without an X element: {', '.join(extra) or '-'})")
+        if self.current_unit != 'A' and self.thickness is None:
+            raise ValueError(f"drift_diffusion '{self.name}': the external_circuit of a planar 2D device needs the "
+                             'setting thickness (the depth that turns A/m into A)')
+        system = self.system
+        order = system.contact_names + system.gate_names
+        system.circuit_drive = CircuitDrive(system, circuit, [order.index(name) for name in circuit.system.port_names])
+
+    def _set_circuit_scale(self) -> None:
+        """Amperes in the circuit per unit of the system's (drawn) terminal currents: the depth of a planar 2D device x
+        the mirror_factor of the terminal's held sites (known after set_inputs). ValueError for a driven terminal that
+        misses a mirror plane: its image is a second contact the netlist does not have."""
+        system = self.system
+        drive = system.circuit_drive
+        if drive is None:
+            return
+        depth = 1.0 if self.current_unit == 'A' else self.thickness
+        terminal = drive.terminal_sites()
+        for k, port in enumerate(drive.ports):
+            member = terminal == port
+            missed = self.mirror_faces and set(self.mirror_faces) - self._touched_faces(member)
+            if missed:
+                name = drive.circuit.system.port_names[k]
+                raise ValueError(f"drift_diffusion '{self.name}': the circuit-driven '{name}' does not reach the "
+                                 f"mirror plane {', '.join(sorted(missed))}: the mirror image is a second contact that "
+                                 'the netlist does not name; model the whole device')
+            drive.scale[k] = depth * self.mirror_factor(member)
 
     # --- time-dependent inputs (waveforms) and the transient --------------------------------------------------
 
@@ -613,6 +697,10 @@ class DriftDiffusionPhysics(PhysicsSolver):
         TransientIntegrator.advance(t_end) and the outputs."""
         system = self.system
         if self.integrator is None or self.n_solves == 0:
+            if not self._finalized:
+                self.finalize()
+            if system.circuit_drive is not None:
+                system.circuit_drive.time = float(t_start)   # the sources' values there, as the waveforms
             self._apply_waveforms(t_start)
             self.time = t_start
             self._solve()
@@ -666,16 +754,30 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     def reset_frequency_response(self) -> None:
         """Converge the DC state (when an input changed or before the first solve), free the kept Newton factor and
-        linearise the state (small_signal.SmallSignalAnalysis: ValueError without an ac_voltage); clears the solved
-        frequencies."""
+        linearise the state (small_signal.SmallSignalAnalysis: ValueError without a drive: ac_voltage, modulated
+        generation or an AC source of the circuit); clears the solved frequencies."""
+        if self.system.circuit_drive is not None:
+            self.system.circuit_drive.time = None
         if self._dirty or self.n_solves == 0:
             self._solve()
         self.release_small_signal()
         self.small_signal_points = []
         self.system.release_kept_factors()   # the complex factor replaces the real Newton one
         start = time.perf_counter()
-        self.small_signal = SmallSignalAnalysis(self.system, self.contact_ac_voltages, self.gate_ac_voltages)
+        self.small_signal = SmallSignalAnalysis(self.system, self.contact_ac_voltages, self.gate_ac_voltages,
+                                                generation_ac=self._site_generation_ac(),
+                                                circuit_drive=self.system.circuit_drive)
         self._small_signal_seconds += time.perf_counter() - start
+
+    def _site_generation_ac(self):
+        """Modulated pair generation per site [1/(m^3 s)]: ac_generation_factor x the coupled slot + ac_factor x the
+        rate of each generation feature; None without any."""
+        modulation = self._generation_ac
+        if self.ac_generation_factor:
+            coupled = self.ac_generation_factor * np.asarray(to_host(self.fields['generation'][self.window]),
+                                                             dtype=np.float64)
+            modulation = coupled if modulation is None else modulation + coupled
+        return None if modulation is None else self.system.site_generation(np.asarray(modulation).ravel())
 
     def solve_frequency_response(self, frequency) -> None:
         """One complex solve of (J + j omega M) x = b at `frequency` [Hz]; its terminal currents join
@@ -710,8 +812,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
         """(frequencies [Hz] ascending, complex Y [S/m; S in (r, z)] = I_terminal / V_ac of the driven terminal,
         terminal name, drive name, Kirchhoff residual) over small_signal_points: I the AC current into the device
         through `terminal` (empty: the driven one), x its mirror_factor. ValueError unless exactly one contact / gate
-        is driven, or before a frequency_response solve. The residual is the largest over the frequencies
+        is driven (and nothing else: no modulated generation, no external circuit), or before a frequency_response
+        solve. The residual is the largest over the frequencies
         of |sum of all terminal currents| / max |current| (drawn half; round-off of the SG reactions, see the docs)."""
+        if self._site_generation_ac() is not None or self.circuit is not None:
+            raise ValueError(f"drift_diffusion '{self.name}': an admittance is the current per volt of one ac_voltage; "
+                             'with a modulated generation or an external_circuit use small_signal_response')
         drives = [region.name for region, drive in zip(self.contacts + self.gates,
                                                        self.contact_ac_voltages + self.gate_ac_voltages) if drive != 0]
         if len(drives) != 1:
@@ -740,6 +846,41 @@ class DriftDiffusionPhysics(PhysicsSolver):
             if largest > 0.0:
                 residual = max(residual, abs(complex(np.sum(terminal_currents))) / largest)
         return frequencies, currents * factor / drive_voltage, name, drive_name, residual
+
+    def small_signal_response(self, quantity):
+        """(frequencies [Hz] ascending, complex amplitudes, unit, label) over small_signal_points of `quantity`: the
+        current into the device through the contact or gate of that name [current_unit, x its mirror_factor], else a
+        node voltage V(a) / V(a, b) [V] or element current I(R1) [A] of the external circuit (core.circuit.
+        circuit_quantity). ValueError before a frequency_response solve or for an unknown quantity."""
+        points = sorted(self.small_signal_points, key=lambda point: point.frequency)
+        if not points:
+            raise ValueError(f"drift_diffusion '{self.name}': no small-signal frequency was solved (a "
+                             'frequency_response study fills the response)')
+        frequencies = np.array([point.frequency for point in points], dtype=np.float64)
+        system = self.system
+        names = system.contact_names + system.gate_names
+        if quantity in names:
+            kind, region, _ = self.small_signal_terminal(quantity)
+            member = (system.contact_cells & (system.contact_index == region.index) if kind == 'contact'
+                      else system.gate_cells & (system.gate_index == region.index))
+            values = [(point.contact_currents if kind == 'contact' else point.gate_currents)[region.index]
+                      for point in points]
+            return (frequencies, np.array(values, dtype=np.complex128) * self.mirror_factor(member),
+                    self.current_unit, f'current of {quantity}')
+        if self.circuit is None:
+            raise ValueError(f"drift_diffusion '{self.name}': '{quantity}' is no contact or gate ({', '.join(names)}) "
+                             'and there is no external_circuit')
+        circuit = self.circuit
+        parsed = circuit_quantity(circuit.netlist, quantity, f"drift_diffusion '{self.name}'")
+        values = np.zeros(frequencies.size, dtype=np.complex128)
+        if parsed.kind == 'current':
+            element = circuit.netlist.elements[parsed.element].name
+            values[:] = [circuit.system.element_values(point.circuit)[element][1] for point in points]
+        else:
+            for node, sign in ((parsed.plus, 1.0), (parsed.minus, -1.0)):
+                if node >= 0:
+                    values += sign * np.array([point.circuit.x[node] for point in points])
+        return frequencies, values, parsed.unit, parsed.text
 
     def set_contact_voltage(self, region: ContactRegion, voltage) -> None:
         """New applied voltage [V] of an ohmic contact (a reused sweep build; with a waveform: its numeric base, a
@@ -778,6 +919,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._dirty = True
         self.integrator = None
         self._generation_factors = None
+        if self.circuit is not None:
+            self.circuit.reset()
         for probe in self.probes:
             probe.times.clear()
             probe.values.clear()
@@ -932,6 +1075,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
                     'chord_steps': system.chord_steps, 'solve_seconds': self._solve_seconds}
         if self.integrator is not None:   # a transient run
             counters.update(self.integrator.counters())
+        if self.system.circuit_drive is not None:
+            counters['circuit_rounds'] = self.system.circuit_drive.rounds   # one factorisation each
         if self.small_signal_points or self._small_signal_seconds:   # a frequency_response study
             counters.update(small_signal_frequencies=len(self.small_signal_points),
                             small_signal_seconds=self._small_signal_seconds)
@@ -976,6 +1121,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
                       + to_host(self.fields['generation_ext'][window]).astype(np.float64))
         self.system.lattice_temperature = self._lattice_window(host_materials['n_intrinsic'])
         self.system.set_inputs(host_materials, generation.ravel(), self.thermal_voltage)
+        self._set_circuit_scale()
 
     def _write_outputs(self) -> None:
         """The output fields of the system's last state (window, edge-extended into the PML ring)."""
