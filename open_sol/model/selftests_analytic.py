@@ -11,7 +11,8 @@ laser.selftests), of the optical link package (photonic_link_*, run from photoni
 selftests_verilog_a and selftests_travelling_wave), of the photonic circuits (photonic_circuit_*, run from
 photonic_circuit.selftests, selftests_variation, selftests_temperature and selftests_feedback), of the circuit view of
 the web GUI (web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*, run from
-core.selftests_circuit)."""
+core.selftests_circuit) and of its superconducting film formulas (superconducting_film, run from
+core.selftests_superconducting_film)."""
 import copy
 import math
 
@@ -489,6 +490,13 @@ def _circuit_check(name, module='selftests'):
         return checks.result()
     check.__name__ = f'_{name}'
     return check
+
+
+def _check_superconducting_film(results_by_name):
+    from ..core.selftests_superconducting_film import check_superconducting_film
+    checks = SubChecks()
+    check_superconducting_film(checks.add)
+    return checks.result()
 
 
 def _core_circuit_check(name):
@@ -1552,6 +1560,19 @@ ANALYTIC_SELFTEST_CASES = (
                     'lossless loop on resonance, bad values). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_circuit_check('check_sparameter_circuits', 'selftests_sparameter_network'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='superconducting_film',
+        label='Superconducting films: conductivity, sheet inductance, quasiparticle response',
+        description='CPU checks of core.superconducting_film (no model run): sigma_2 of the Mattis-Bardeen integrals at '
+                    'h f = 0.001 Delta against pi Delta tanh(Delta / 2kT) / (hbar omega) at T = 0 and 0.6 T_c (1e-3) '
+                    'and the thin dirty film L = hbar R_s / (pi Delta tanh(Delta / 2kT)); sigma_1 and the change of '
+                    'sigma_2 of a thermal quasiparticle density at kT = 0.07 Delta against the integrals (5 %, first '
+                    'order in kT / Delta); bulk and two-face films, the kinetic and magnetic parts of the sheet '
+                    'inductance against the energy integrals of the cosh current profile, d ln L / d ln lambda by '
+                    'differences. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_superconducting_film,
         max_wall_time=10.0),
     SelfTestCase(
         name='mna_device_jacobians',

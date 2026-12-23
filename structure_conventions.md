@@ -610,7 +610,7 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   grid transfers, mirror planes, forces (Maxwell stress, body totals), field lines (tracer, samplers, ionisation
   integrals), cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
   (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
-  heat, potential, magnetic), S-parameters (the shared format, port sweeps).
+  heat, potential, magnetic), superconducting films, S-parameters (the shared format, port sweeps).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
   streams (recorded / not recorded runtimes), pcg, multigrid,
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,

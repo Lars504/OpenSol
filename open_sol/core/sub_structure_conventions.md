@@ -814,6 +814,14 @@ A new accepted sync joins this list.
 - Models only via `make_model` (validated namedtuple, temperature-free at `T_NOMINAL`); a new parameter is a row of
   `MODEL_PARAMETERS` (the netlist `.model` cards and help read that table).
 
+## Superconducting films (`superconducting_film`, plain numbers; scipy inside one function)
+- The one place of the London / sheet formulas: field solvers take `london_stiffness`, `film_surface_impedance` from
+  here (exp(+j omega t): an inductive sigma has Im < 0), never a copy. Temperature reaches a model file as an
+  expression of parameters or heat_T on a depth, not as a solver setting.
+- 'one_side' (H = 0 behind the film) and 'both_sides' (equal E on both faces) differ once d ~ lambda: a zero-thickness
+  sheet inside the field is 'both_sides', a wall 'one_side'.
+- `current_inductance` and `resonator_shift` are first order in (I / I_2)^2 and d L / L; no material constants anywhere.
+
 ## S-parameters (`sparameters`, numpy only; Touchstone text in `touchstone`)
 - One format for every port solver (module header): SParameters (frequency ascending [Hz], S (f, n, n), port names,
   mode numbers, reference-plane texts, normalisation 'power' (optical mode amplitudes) or 'power_wave' (RF references),
