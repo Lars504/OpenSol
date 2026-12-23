@@ -64,6 +64,32 @@ def _crossing_model():
     return model
 
 
+def _printed_sections() -> tuple:
+    """(largest edge error, entries of the pieces) of a cut through the strips blurred by 0.8 um at threshold 0.6 and a
+    layer around them ('not' mask) of the same lithography, against the blurred image of endless strips."""
+    from scipy.optimize import brentq
+    from scipy.special import ndtr
+    from .layout_lines import stack_section
+    from .process_stack import ProcessStack
+    blur, threshold = 0.8, 0.6
+    stack = _stack().to_dict()
+    printing = {'material': 'metal', 'z': _OXIDE, 'thickness': _METAL, 'blur': blur, 'threshold': threshold}
+    stack['layers'] = [{'name': 'strip', 'mask': '1/0', **printing}, {'name': 'field', 'mask': 'not 1/0', **printing}]
+    _, pieces, _, _ = stack_section(_layout(), ProcessStack.from_dict(stack), _at(-3.0), _at(21.0), 2e-6, 'ignore')
+    sides = (0.0, 6.0, 10.0, 12.0, 15.0, 17.0)
+
+    def edges(level):
+        def image(x):
+            return sum((-1) ** k * ndtr((x - side) / blur) for k, side in enumerate(sides)) - level
+        return 3.0 + np.array([brentq(image, side - 1.0, side + 1.0, xtol=1e-12) for side in sides])
+    found = {name: np.sort([x / _UM for piece in pieces if piece.entry == name for x in piece.bottom])
+             for name in ('strip', 'field')}
+    if [len(found['strip']), len(found['field'])] != [6, 8]:   # the field also ends far outside, on both sides
+        return math.inf, [piece.entry for piece in pieces]
+    return max(float(np.max(np.abs(found['strip'] - edges(threshold)))),
+               float(np.max(np.abs(found['field'][1:-1] - edges(1.0 - threshold))))) / blur, len(pieces)
+
+
 def _check(results_by_name):
     from .layout_lines import lines_model
     from .process_stack import ProcessStack
@@ -81,6 +107,8 @@ def _check(results_by_name):
     expected = np.array([[13.0, 1.5], [15.0, 1.5], [15.0 - retreat, 2.0], [13.0 + retreat, 2.0]]) * _UM
     error = float(np.max(np.abs(points - expected))) / _UM
     checks.add('tilted_section', points.shape == (4, 2) and error <= 1e-9, error)
+    error, sections = _printed_sections()
+    checks.add('printed_width', error <= 1e-5, [error, sections])
     size = model.spec.domain.size_x, model.spec.domain.size_y
     checks.add('window', math.isclose(size[0], 24e-6, rel_tol=1e-12) and math.isclose(size[1], 5e-6, rel_tol=1e-12),
                size)                                         # the bottom entry is a film: no margin below it
@@ -110,7 +138,8 @@ LAYOUT_LINES_SELFTEST_CASES = (
         name='layout_lines',
         label='Line parameters from a layout: sections, conductors and a wide strip over a plane',
         description=('model.layout_lines on an in-memory layout of strips turned by 30 deg. A cut across them: '
-                     'window, the trapezoid of a strip with 10 deg walls, the conductors (a strip joined to the one '
+                     'window, the trapezoid of a strip with 10 deg walls, the printed width of blurred strips and of '
+                     'the openings of a "not" mask (1e-5 of the blur), the conductors (a strip joined to the one '
                      'above it by a via; ground, floating, line), the refusals, and its solution (L_ext C = mu eps '
                      'with one insulator). A cut inside a 6 um wide strip over a metal plane, solved '
                      f'at {_FREQUENCY:g} Hz: C = eps w / h and R = 2 / (sigma t w), relative 1e-6.'),

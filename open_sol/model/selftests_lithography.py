@@ -31,6 +31,7 @@ def _image_checks(checks):
     from ..core.blurred_mask import blurred_image, outside_distance
     from .lithography import printed_region
     from .polygon_booleans import box_ring, ring_area
+    from .polygon_offset import offset_region
     from scipy.special import erf, ndtri
 
     blur, box = _BLUR, _WIDE
@@ -66,6 +67,10 @@ def _image_checks(checks):
     gaps = [len(printed_region([box_ring(0.0, 0.0, 3e-7, 3e-7), box_ring(3e-7 + factor * blur, 0.0, 6e-7, 3e-7)], blur))
             for factor in (1.3, 1.4)]
     checks.add('gap_closes', gaps == [1, 2], gaps)
+    # turned with cos(90 deg) = 6e-17: a symmetric outline has chords that miss an axis by round-off
+    turned = box_ring(0.0, 0.0, 1e-6, 2e-7) @ np.array([[6e-17, 1.0], [-1.0, 6e-17]])
+    shrunk = offset_region(printed_region([turned], blur), -1e-8)
+    checks.add('turned_outline_offsets', len(shrunk) == 1, len(shrunk))
     frame = printed_region([ring, box_ring(2e-7, 1.7e-7, 8e-7, 3.3e-7)[::-1]], blur, bias=1e-8)
     # walls and hole are 8 blur wide: corners and neighbours move a side by 1e-4 blur, far below the tolerance
     holes = [item for item in frame if ring_area(item) < 0.0]

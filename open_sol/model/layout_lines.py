@@ -5,7 +5,10 @@ In memory; api.layout_lines_model reads the files."""
 # the stack height above the bottom of the window. The lines are taken to run perpendicular to the cut: a cut that
 # crosses them at an angle shows them too wide.
 # Sections are exact: the mask of an entry is offset at its bottom and top (process_stack.edge_growth) and cut there,
-# each piece of a tilted wall is the trapezoid between. An entry with `steps` gives its staircase.
+# each piece of a tilted wall is the trapezoid between. An entry with `steps` gives its staircase. An entry with `blur`
+# is cut through its printed outline (process_stack; before bias and walls), so a line shows its printed width:
+# within 1e-5 of the blur along straight lines, 1/50 at round corners. A mask that does not survive the blur gives a
+# note.
 # Metal pieces that touch are one conductor (a via between two layers), named after its largest piece: the stack entry,
 # numbered along the cut when the entry shows several conductors.
 import math
@@ -166,8 +169,8 @@ def stack_section(layout, stack, start, end, margin=None, unlisted='warn', title
     along = (end - start) / length
     turn = np.array([[along[0], -along[1]], [along[1], along[0]]])      # row vectors: the cut onto the x axis
     notes = list(layout.notes)
-    imported = _masked_entries(layout, stack, unlisted, notes)
     unit = Decimal(LENGTH_UNITS[stack.length_unit])
+    imported = _masked_entries(layout, stack, float(unit), unlisted, notes)
     bottom, top = height_window(stack, imported, 0.1 * length if margin is None else float(margin), unit)
     size = (length, float(top - bottom))
     spec = ModelSpec(title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]))

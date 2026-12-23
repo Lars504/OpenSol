@@ -44,10 +44,26 @@ def _printed(data, blur, threshold, bias, tolerance) -> tuple:
     outline = image_outline([np.frombuffer(ring).reshape(-1, 2) for ring in data], blur, threshold, tolerance)
     if not outline:
         return ()
-    region = offset_region(outline, bias) if bias else tidied_rings(loops(boolean([outline], nonzero=[0])))
+    outline = _aligned(outline, blur)
+    region = _aligned(offset_region(outline, bias) if bias else
+                      tidied_rings(loops(boolean([outline], nonzero=[0]))), blur)
     for ring in region:
         ring.flags.writeable = False   # shared by every caller
     return tuple(region)
+
+
+def _aligned(rings, blur) -> list:
+    """Copies of the rings where coordinates that agree to round-off (1e-9 blur) have one value: the polygon booleans
+    of a later offset refuse edges that miss an axis by round-off, as the chord across a symmetric tip does."""
+    if not rings:
+        return []
+    points = np.concatenate(rings)
+    limit = max(1e-9 * blur, 1e-14 * float(np.abs(points).max()))
+    for column in points.T:
+        values, index = np.unique(column, return_inverse=True)
+        first = np.append(True, np.diff(values) > limit)
+        column[:] = values[first][np.cumsum(first) - 1][index]
+    return tidied_rings(np.split(points, np.cumsum([len(ring) for ring in rings])[:-1]))
 
 
 def printed_shapes(name, values, shapes) -> dict:
