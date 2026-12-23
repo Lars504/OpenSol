@@ -1,7 +1,8 @@
 """Model-layer definition of the 'plate' physics type (plate.MindlinPlatePhysics: Reissner-Mindlin MITC3 on 2D triangle
 meshes): settings (thickness, shear correction, eigen target, in-plane prestress, time integration), features
 (supports, pressure, point force, initial values, probe, energy monitor, resonance and buckling tables), validation,
-estimates and the self-test loader. Registered by definition.register (mechanics)."""
+estimates and the self-test loader; layered sections: definition_laminate. Registered by definition.register
+(mechanics)."""
 from dataclasses import replace
 
 import numpy as np
@@ -17,14 +18,18 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIO
 from .definition_beam import resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, solid_study
+from .definition_laminate import (TEMPERATURE_SLOT_DOC, in_plane_note, layer_features, layer_memory_items,
+                                  layer_time_items, layers_carry_mass, stack_issues, stack_kwargs, stack_settings)
 from .definition_structural_dynamics import (ENERGY_SCALARS_HELP, TIME_FACTOR_PARAM, dynamics_kwargs,
                                              energy_monitor_feature, energy_scalar_outputs, initial_values_feature,
                                              mass_issues, node_values, selected_nodes, steps_in_time, time_function,
                                              time_param, time_settings, time_step_items)
+from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .plate import FIELD_INFOS, SUPPORT_KINDS, MindlinPlatePhysics
 
 PLATE_TYPE_NAME = 'plate'
+_ALL_FIELDS = {**FIELD_INFOS, **LAYER_FIELD_INFOS}
 _ENTRIES_PER_NODE = 63          # 3 dofs x 3 dofs x ~7 neighbouring nodes
 _PYTHON_CALLS = 120             # assembly and outputs (guess)
 _PRESTRESS = ('prestress_n_xx', 'prestress_n_yy', 'prestress_n_xy')
@@ -32,7 +37,8 @@ _SLOT_DOCS = {
     'coupled_pressure': ('Pa', 'Force per area along +z from couplings (currents_sheet_lorentz_force), one value per '
                                'mesh element, added to the pressure features; each transfer replaces it, elements '
                                'off the plate drop it. Enters the stationary and time_dependent solves, not the '
-                               'eigenfrequency and buckling ones.')}
+                               'eigenfrequency and buckling ones.'),
+    TEMPERATURE_SLOT: TEMPERATURE_SLOT_DOC}
 _INITIAL_DOFS = (('w', 'Deflection w', 'm'), ('rotation_x', 'Rotation beta_x', 'rad'),
                  ('rotation_y', 'Rotation beta_y', 'rad'))
 
@@ -56,6 +62,7 @@ _SETTINGS = (
                                        ('prestress_n_yy', 'Prestress N_yy', 'N_yy', 'In-plane force along y'),
                                        ('prestress_n_xy', 'Prestress N_xy', 'N_xy', 'In-plane shear force'))),
     *time_settings('plate'),
+    *stack_settings('plate'),
 )
 _RHO_PARAM = replace(DENSITY_PARAM, help='Mass density: rho h per area and rho h^3 / 12 rotary inertia in the '
                                          'eigenfrequency study and the dynamic time integrations, where every plate '
@@ -108,7 +115,7 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
-    return probe_result(probe, unit=FIELD_INFOS[probe.field_component].unit)
+    return probe_result(probe, unit=_ALL_FIELDS[probe.field_component].unit)
 
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
@@ -157,15 +164,16 @@ _FEATURES = tuple(
                 apply=_apply_point_force, validate=validate_points_inside, grids=(TRIANGLE_MESH,)),
     initial_values_feature(_INITIAL_PARAMS, _apply_initial_values, 'plate', 'w, beta_x, beta_y and their rates'),
     FeatureType('plate_probe', 'Plate probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
-                params=(Param('component', 'choice', 'w', label='Quantity', choices=tuple(FIELD_INFOS),
-                              choice_labels=tuple((name, info.label) for name, info in FIELD_INFOS.items()),
-                              help='w, rotations and velocity: the nodal value; moments and shear: the mean over the '
-                                   'elements at the node.',
+                params=(Param('component', 'choice', 'w', label='Quantity', choices=tuple(_ALL_FIELDS),
+                              choice_labels=tuple((name, info.label) for name, info in _ALL_FIELDS.items()),
+                              help='w, rotations and velocity: the nodal value; moments, shear and layer stresses '
+                                   '(these need layer features): the mean over the elements at the node.',
                               tip='Which quantity to record.'),),
                 result_kind='timeseries', summary='Records a plate quantity at a point.',
                 description="Result 'timeseries': one sample per stationary solve or time step at the point's mesh "
                             'node.',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=(TRIANGLE_MESH,)),
+    *layer_features('plate'),
     energy_monitor_feature('plate'),
     resonance_table_feature((TRIANGLE_MESH,)),
     buckling_table_feature((TRIANGLE_MESH,)),
@@ -202,7 +210,10 @@ def _validate(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, f'the {LINEAR_BUCKLING_STUDY} study of the plate scales its in-plane '
                                            'prestress: set prestress_n_xx, prestress_n_yy or prestress_n_xy (the '
                                            'transverse loads do not enter the buckling pencil)'))
-    issues.extend(mass_issues(vctx, settings_values, 'plate'))
+    if not layers_carry_mass(physics_spec):
+        issues.extend(mass_issues(vctx, settings_values, 'plate'))
+    issues.extend(stack_issues(vctx, physics_spec, settings_values, 'plate_probe'))
+    issues.extend(in_plane_note(vctx, physics_spec))
     return issues
 
 
@@ -211,7 +222,8 @@ def _create(ctx, physics_spec, values):
     stepping = solid_study(ctx.spec, physics_spec.name) == TIME_DEPENDENT_STUDY
     return MindlinPlatePhysics(ctx.domain, thickness=values['thickness'], shear_correction=values['shear_correction'],
                                target_frequency=values['target_frequency'], stepping=stepping,
-                               prestress=tuple(values[name] for name in _PRESTRESS), **dynamics_kwargs(values))
+                               prestress=tuple(values[name] for name in _PRESTRESS), **stack_kwargs(values),
+                               **dynamics_kwargs(values))
 
 
 # ---- estimates ----
@@ -229,7 +241,8 @@ def _memory_estimate(settings_values, mesh, context):
     matrices = 7 if stepping else 5
     items = (('plate: K, M, K_sigma (C, effective) and their free-dof copies (host CSR)',
               matrices * FLOAT64_CSR_ENTRY_BYTES * entries),
-             ('plate: SuperLU factors (host heuristic)', (6 if stepping else 3) * host_real_lu_bytes(unknowns, 2)))
+             ('plate: SuperLU factors (host heuristic)', (6 if stepping else 3) * host_real_lu_bytes(unknowns, 2)),
+             *layer_memory_items('plate', context.physics_spec, mesh))
     return MemoryEstimate.from_items(host_items=items)
 
 
@@ -241,7 +254,8 @@ def _time_estimate(settings_values, mesh, context):
     stepping = context.spec.study.type == TIME_DEPENDENT_STUDY
     items = (te.TimeItem('plate: assembly', 'setup', 1.0, 'guess',
                          (te.HostStream(40 * FLOAT64_CSR_ENTRY_BYTES * _ENTRIES_PER_NODE * int(mesh.n_nodes)),
-                          te.PythonCalls(_PYTHON_CALLS))),)
+                          te.PythonCalls(_PYTHON_CALLS))),
+             *layer_time_items('plate', context.physics_spec, mesh))
     if stepping:
         step_items, dt_limit = time_step_items('plate', unknowns, 3.0, settings_values, True)
         return te.TimeEstimate(items + step_items, dt_limit=dt_limit)
@@ -267,14 +281,18 @@ PLATE = PhysicsType(
                 'inertia), linear_buckling (the prestress times the load factor) and time_dependent (quasi_static, '
                 'Newmark average acceleration, generalized-alpha, Rayleigh damping; initial values, energy '
                 'monitors). Outputs per element: w, rotations, dw/dt, moments M_xx, M_yy, M_xy (N m / m) and shear '
-                'forces Q_x, Q_y (N / m); scalars kinetic, strain and total energy. Not here: membrane (in-plane) '
+                'forces Q_x, Q_y (N / m); scalars kinetic, strain and total energy. Layered '
+                'sections (layer features: films, plies, piezoelectric sheets with film stress and thermal expansion) '
+                'bend the plate as a stack whose edges move freely in the plane, with the stiffness D - B A^-1 B '
+                '(exact for symmetric stacks and for layers of one Poisson ratio) and stresses per layer. Not here: '
+                'membrane (in-plane) '
                 'action and curved shells (the shell type), a prestress solved from in-plane loads, elastic '
                 'foundations, higher-order elements.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
-    output_fields=tuple(FIELD_INFOS.values()),
+    output_fields=tuple(_ALL_FIELDS.values()),   # the layer stresses only with layer features (renderer)
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},

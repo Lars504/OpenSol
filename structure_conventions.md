@@ -650,7 +650,8 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
   tangents), linear buckling, nonlinear_solid / nonlinear_solid_3d (material laws, dynamics, contact), beam (1D),
-  frame (2D / 3D), plate (Mindlin), shell (flat facets on flat / cylindrical surfaces), thermoelastic damping,
+  frame (2D / 3D), plate (Mindlin), shell (flat facets on flat / cylindrical surfaces, large
+  deflection), layered sections of both (film stress, thermal strain, piezoelectric layers), thermoelastic damping,
   mechanical bath (quantum
   features, mode numbering), viscoelastic moduli and the
   N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,

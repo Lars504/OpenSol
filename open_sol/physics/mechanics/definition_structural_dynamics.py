@@ -19,7 +19,9 @@ from .plate_shell_dynamics import (DYNAMIC_INTEGRATIONS, ENERGY_QUANTITIES, RAYL
 
 DYNAMIC_VISIBLE = (('time_integration', DYNAMIC_INTEGRATIONS),)
 ENERGY_SCALARS_HELP = ('kinetic_energy [J]: v^T M v / 2 (translation and rotary inertia); strain_energy [J]: '
-                       'u^T K u / 2 (K with the prestress stiffness when set); total_energy [J]: their sum '
+                       'u^T K u / 2 (K with the prestress stiffness when set; layers: plus the work of their initial '
+                       'stress, so 0 in the undeformed state; large deflection: of the nonlinear strains); '
+                       'total_energy [J]: their sum '
                        '(constant in a free, undamped Newmark run); of the shown state '
                        '(zero velocity outside the dynamic integrations).')
 

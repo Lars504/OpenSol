@@ -199,9 +199,12 @@ def strain_energy(stiffness, displacement) -> float:
     return 0.5 * float(displacement @ (stiffness @ displacement))
 
 
-def energies(stiffness, mass, displacement, velocity) -> dict:
-    """{ENERGY_QUANTITIES: value [J]} of a state (u, v) over every dof."""
+def energies(stiffness, mass, displacement, velocity, initial_load=None) -> dict:
+    """{ENERGY_QUANTITIES: value [J]} of a state (u, v) over every dof; initial_load: the load vector f_i of the initial
+    stress of a layered section, whose work -f_i . u belongs to the strain energy (0 at u = 0)."""
     kinetic, strain = kinetic_energy(mass, velocity), strain_energy(stiffness, displacement)
+    if initial_load is not None:
+        strain -= float(initial_load @ displacement)
     return {'kinetic_energy': kinetic, 'strain_energy': strain, 'total_energy': kinetic + strain}
 
 

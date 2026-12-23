@@ -20,8 +20,11 @@ generalised-alpha with Rayleigh damping: plate_shell_dynamics) studies. Host num
 # callables of t evaluated at the end of each step (as the beam); a coupling adds the source slot coupled_pressure (Pa
 # along +z per element, kept until the next injection); dynamics: plate_shell_dynamics.LinearDynamics on K
 # (prestress included) and the consistent mass, initial values at the nodes (held dofs start at 0), rest-start
-# acceleration. Not here: membrane action (no in-plane dofs; the prestress is given, not solved), plate on elastic
-# foundation, P2 / MITC6 elements.
+# acceleration. Layered sections (laminate.py: `layers`, a LayerStack; with a layer the bending stiffness is D* = D -
+# B A^-1 B, the shear stiffness that of the stack, the rotary inertia that about the neutral plane, and film stress,
+# thermal strain and voltages load the plate by their moment, f = -int B^T M_i dA; edges free in the plane but for the
+# given prestress: laminate.py says when that is exact). Not here: membrane action (no in-plane dofs; the prestress is
+# given, not solved; large deflection: the shell type), plate on elastic foundation, P2 / MITC6 elements.
 import math
 import time
 from dataclasses import dataclass
@@ -37,6 +40,7 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, LayerStack, curvature_fit
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
                                    check_structure_poisson, energy_monitor, host_solve, host_superlu,
                                    record_energy_monitors, restrict, time_callable)
@@ -113,9 +117,9 @@ def triangle_gradients(points, label):
     return 0.5 * twice_area, np.stack([-opposite[..., 1], opposite[..., 0]], axis=-1) / twice_area[:, None, None]
 
 
-def mitc3_blocks(points, flexural, shear, nu, label) -> Mitc3Blocks:
+def mitc3_blocks(points, flexural, shear, nu, label, modulus=None) -> Mitc3Blocks:
     """MITC3 bending + transverse shear blocks (module header) of 2D triangles (m, 3, 2) with per-element D, kappa G h
-    and nu."""
+    and nu; a layered section gives modulus (m, 3, 3) and shear (m, 2, 2) instead (flexural and nu unused)."""
     m = len(points)
     area, gradients = triangle_gradients(points, label)
     # bending B (m, 3, 9): local dofs 3 k + (w, beta_x, beta_y)
@@ -124,10 +128,11 @@ def mitc3_blocks(points, flexural, shear, nu, label) -> Mitc3Blocks:
     bending[:, 1, 2::3] = gradients[..., 1]
     bending[:, 2, 1::3] = gradients[..., 1]
     bending[:, 2, 2::3] = gradients[..., 0]
-    modulus = np.zeros((m, 3, 3))
-    modulus[:, 0, 0] = modulus[:, 1, 1] = flexural
-    modulus[:, 0, 1] = modulus[:, 1, 0] = flexural * nu
-    modulus[:, 2, 2] = flexural * (1.0 - nu) / 2.0
+    if modulus is None:
+        modulus = np.zeros((m, 3, 3))
+        modulus[:, 0, 0] = modulus[:, 1, 1] = flexural
+        modulus[:, 0, 1] = modulus[:, 1, 0] = flexural * nu
+        modulus[:, 2, 2] = flexural * (1.0 - nu) / 2.0
     stiffness = area[:, None, None] * np.einsum('mai,mab,mbj->mij', bending, modulus, bending)
     # shear: g_e (m, 3 edges, 9) and the Whitney functions at the edge midpoints (m, q 3, e 3, 2)
     tying = np.zeros((m, 3, 9))
@@ -144,7 +149,10 @@ def mitc3_blocks(points, flexural, shear, nu, label) -> Mitc3Blocks:
         whitney[:, :, index] = (midpoints[None, :, i, None] * gradients[:, None, j]
                                 - midpoints[None, :, j, None] * gradients[:, None, i])
     strain = np.einsum('mqed,mei->mqdi', whitney, tying)   # gamma_h at the points (m, q, 2, 9)
-    stiffness += (shear * area / 3.0)[:, None, None] * np.einsum('mqdi,mqdj->mij', strain, strain)
+    if shear.ndim == 1:
+        stiffness += (shear * area / 3.0)[:, None, None] * np.einsum('mqdi,mqdj->mij', strain, strain)
+    else:
+        stiffness += (area / 3.0)[:, None, None] * np.einsum('mqdi,mde,mqej->mij', strain, shear, strain, optimize=True)
     return Mitc3Blocks(stiffness, area, gradients, bending, modulus, strain)
 
 
@@ -155,7 +163,8 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     def __init__(self, domain, thickness=1e-3, shear_correction=5.0 / 6.0, target_frequency=0.0, stepping=False,
                  time_integration='newmark', time_step=1e-4, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
-                 prestress=(0.0, 0.0, 0.0)):
+                 prestress=(0.0, 0.0, 0.0), stack_reference='middle', stack_offset=0.0, stress_layer='',
+                 stress_position='extreme'):
         for label, value in (('thickness', thickness), ('shear_correction', shear_correction),
                              ('time_step', time_step)):
             if not (math.isfinite(float(value)) and float(value) > 0.0):
@@ -176,6 +185,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         self.dynamic = self.stepping and time_integration != 'quasi_static'
         self.time_step = float(time_step)
         self.prestress = prestress
+        self.layers = LayerStack(domain.n_elements, stack_reference, stack_offset, stress_layer, stress_position)
         # validates the scheme constants now; bound to K and M at every assembly
         self.dynamics = (LinearDynamics('plate', time_integration, rho_infinity, rayleigh_alpha, rayleigh_beta,
                                          domain)
@@ -223,6 +233,9 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._outputs = None
         self._element_map = None
         self.elements = None
+        # layered sections: the section integrals, the initial-stress values and load of the last solve, the shown
+        # state's (None: a mode shape) and its layer stresses
+        self._section = self._conditions = self._initial_load = self._shown_conditions = self._layer_outputs = None
 
     def finalize(self) -> None:
         self._assemble()
@@ -239,7 +252,11 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     def inject_source(self, name, array) -> None:
         """coupled_pressure [Pa] along +z, one value per mesh element: added to the pressure features from the next
-        solve or time step on (the stiffness and its factor stay)."""
+        solve or time step on (the stiffness and its factor stay); temperature_rise [K] of a layered section: added to
+        the thermal loads."""
+        if name == TEMPERATURE_SLOT:
+            self.layers.inject(self._label(), array)
+            return
         self._coupled.inject(self._label(), name, array)
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
@@ -247,7 +264,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         t + dt (quasi_static: the static solve at t + dt), probes and energy monitors sampled at the end."""
         t = 0.0 if t is None else float(t)
         if dt is None or not math.isfinite(dt) or not self.stepping:
-            quasi_static_step(t, dt, self._dirty or self._coupled.changed or not self._solved,
+            quasi_static_step(t, dt, self._dirty or self._coupled.changed or self.layers.changed or not self._solved,
                               lambda: self._static_solve(t), self._record_probes)
             return
         if not dt > 0.0:
@@ -265,7 +282,8 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._record_probes(end, False)
 
     def renderer(self):
-        return FEMFieldRenderer(self, self.name, FIELD_INFOS, self._time_label)
+        infos = {**FIELD_INFOS, **LAYER_FIELD_INFOS} if self.layers else FIELD_INFOS
+        return FEMFieldRenderer(self, self.name, infos, self._time_label)
 
     def _time_label(self):
         if self.selected_resonance is not None:
@@ -284,14 +302,14 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """kinetic_energy, strain_energy, total_energy [J] of the time state (the last stationary solve or time step;
-        1/2 u.K u with the prestress), with an injected coupled_pressure also its total coupled_force_z [N]; {} before a
-        solve."""
+        1/2 u.K u with the prestress, layers: + the work of their initial stress), with an injected coupled_pressure
+        also its total coupled_force_z [N]; {} before a solve."""
         return {**self.energies(), **self._coupled.force} if self._solved else {}
 
     def energies(self) -> dict:
         if self.elements is None:
             raise RuntimeError(f'{self._label()}: not assembled yet')
-        return state_energies(self.stiffness, self.mass, self._u, self._v)
+        return state_energies(self.stiffness, self.mass, self._u, self._v, self._initial_load)
 
     def solution_state(self, materials=False) -> dict:
         """SolutionStateSolver: host copies of the time state and the shown one."""
@@ -300,7 +318,16 @@ class MindlinPlatePhysics(PhysicsSolver):
         return {'u': self._u.copy(), 'v': self._v.copy(), 'a': None if self._a is None else self._a.copy(),
                 'loads0': None if self._loads0 is None else self._loads0.copy(), 'reaction': self._reaction.copy(),
                 'time': self.time, 'shown': self._shown.copy(), 'shown_v': self._shown_v.copy(),
-                'coupled': self._coupled.state()}
+                'coupled': self._coupled.state(), 'layers': self._layer_state()}
+
+    def _layer_state(self):
+        """Host copies of the injected temperature and the initial-stress values and load (None without layers)."""
+        if not self.layers:
+            return None
+        copied = [None if values is None else values.copied() for values in (self._conditions, self._shown_conditions)]
+        return {'injected': None if self.layers.injected is None else self.layers.injected.copy(),
+                'conditions': copied[0], 'shown': copied[1],
+                'initial_load': None if self._initial_load is None else self._initial_load.copy()}
 
     def restore_solution(self, state) -> None:
         if not state:
@@ -312,8 +339,25 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._coupled.restore(state['coupled'])
         self.selected_resonance = self.selected_buckling_mode = None
         self._show(state['shown'], state['shown_v'])
+        layers = state['layers']
+        if layers is not None:
+            self.layers.injected, self.layers.changed = layers['injected'], False
+            self._conditions, self._initial_load = layers['conditions'], layers['initial_load']
+            self._shown_conditions = layers['shown']
 
     # --- features --------------------------------------------------------------
+
+    def add_layer(self, layer):
+        """A laminate.Layer on top of those added before (module header)."""
+        self.layers.add(layer)
+        self._dirty = True
+        return layer
+
+    def add_thermal_load(self, temperature, gradient, factor=None) -> None:
+        """Temperature change [K] on the drawn surface and its gradient [K/m] along +z (numbers or per-element arrays)
+        times factor(t), acting on every layer with a thermal expansion."""
+        self.layers.add_thermal_load(temperature, gradient, time_callable(1.0 if factor is None else factor))
+        self._dirty = True
 
     def add_support(self, name, kind, face_edges, outline_edges) -> PlateSupport:
         """Hold dofs on the nodes of mesh edges: face_edges {face: edges} of outer faces, outline_edges object
@@ -373,8 +417,9 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._a = None
 
     def add_probe(self, node, component) -> FieldProbe:
-        if component not in FIELD_INFOS:
-            raise ValueError(f"plate probe component {component!r} is not one of {', '.join(FIELD_INFOS)}")
+        if component not in FIELD_INFOS and component not in LAYER_FIELD_INFOS:   # the latter refused without layers
+            raise ValueError(f"plate probe component {component!r} is not one of "
+                             f"{', '.join((*FIELD_INFOS, *LAYER_FIELD_INFOS))}")
         probe = FieldProbe(int(node), 0, component)
         self.probes.append((probe, int(node)))
         return probe
@@ -398,11 +443,12 @@ class MindlinPlatePhysics(PhysicsSolver):
     def _assemble(self):
         """MITC3 stiffness, consistent mass and the load vector on the plate elements."""
         import scipy.sparse
+        self.layers.check(self._label())
         materials = self.domain.materials
         youngs = np.asarray(to_host(materials.youngs_modulus), dtype=np.float64).reshape(-1)
         poisson = np.asarray(to_host(materials.poisson_ratio), dtype=np.float64).reshape(-1)
         rho = np.asarray(to_host(materials.rho), dtype=np.float64).reshape(-1)
-        plate = self._window & (youngs > 0.0)
+        plate = self._window & ((youngs > 0.0) | self.layers.covered if self.layers else youngs > 0.0)
         if not plate.any():
             raise ValueError(f'{self._label()}: no window element has youngs_modulus > 0')
         check_structure_poisson(self.domain, self._label(), poisson[plate], 'every plate element')
@@ -412,9 +458,20 @@ class MindlinPlatePhysics(PhysicsSolver):
         points = np.asarray(mesh.points, dtype=np.float64)[corners]            # (m, 3, 2)
         e, nu = youngs[self.elements], poisson[self.elements]
         thickness = self.thickness
-        flexural = e * thickness ** 3 / (12.0 * (1.0 - nu ** 2))
-        shear = self.shear_correction * e / (2.0 * (1.0 + nu)) * thickness
-        blocks = mitc3_blocks(points, flexural, shear, nu, self._label())
+        if self.layers:
+            section = self._section = LaminateSection(self.layers, self.elements, e, nu, rho[self.elements], thickness,
+                                                      self.shear_correction, self._label())
+            self._note_approximate_section(section)
+            shear = section.shear
+            blocks = mitc3_blocks(points, None, shear, None, self._label(), modulus=section.reduced)
+            surface_density, rotary_density = section.mass[0], section.neutral_rotary
+        else:
+            flexural = e * thickness ** 3 / (12.0 * (1.0 - nu ** 2))
+            shear = self.shear_correction * e / (2.0 * (1.0 + nu)) * thickness
+            blocks = mitc3_blocks(points, flexural, shear, nu, self._label())
+            surface_density = rho[self.elements] * thickness
+            rotary_density = rho[self.elements] * thickness ** 3 / 12.0
+        self._surface_density, self._area = surface_density, blocks.area
         stiffness, area = blocks.stiffness, blocks.area
         m = len(self.elements)
         bending, modulus, strain = blocks.bending, blocks.modulus, blocks.shear_strain
@@ -423,9 +480,9 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._element_dofs = dofs
         p1_mass = np.array([[2.0, 1.0, 1.0], [1.0, 2.0, 1.0], [1.0, 1.0, 2.0]]) / 12.0
         mass = np.zeros((m, 9, 9))
-        surface = rho[self.elements] * thickness * area
+        surface = surface_density * area
         mass[:, 0::3, 0::3] = surface[:, None, None] * p1_mass
-        rotary = rho[self.elements] * thickness ** 3 / 12.0 * area
+        rotary = rotary_density * area
         for component in (1, 2):
             mass[:, component::3, component::3] = rotary[:, None, None] * p1_mass
         rows = np.repeat(dofs, 9, axis=1).ravel()
@@ -460,14 +517,22 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._unused = np.repeat(~used, COMPONENTS)   # off-plate nodes: held at 0 (no element touches them)
         self._static_factor = None
         if self.dynamics is not None:
-            if np.any(~(rho[self.elements] > 0.0)):
+            if np.any(~(self._surface_density > 0.0)):
                 raise ValueError(f'{self._label()}: dynamics ({self.time_integration}) needs rho > 0 on every plate '
                                  'element')
             self.dynamics.label = self._label()
             self.dynamics.bind(self.stiffness, self.mass, self._free())
         self._a = None   # a re-assembly restarts the dynamics from the current (u, v) at rest acceleration
-        self._outputs = None
+        self._outputs = self._layer_outputs = None
         self._dirty = False
+
+    def _note_approximate_section(self, section):
+        if section.unsymmetric:
+            model_check_of(self.domain).warn(
+                f'{self._label()}: the layers have no common neutral plane (an unsymmetric stack of unlike Poisson '
+                'ratios or directions)', 'the plate has no in-plane displacements and takes the reduced bending '
+                'stiffness D - B A^-1 B, exact only where the curvature is uniform; the shell type solves the in-plane '
+                'motion', key=(self.name, 'reduced stiffness'))
 
     def _free(self):
         return np.flatnonzero(~(self.held | self._unused))
@@ -500,7 +565,17 @@ class MindlinPlatePhysics(PhysicsSolver):
         coupled = self._coupled.vector()
         if coupled is not None:
             loads += coupled
+        if self.layers:
+            self._conditions = self.layers.conditions(t)
+            moment = self._section.plate_initial_moment(self._conditions, self.prestress)
+            self._initial_load = self._moment_load(moment)
+            loads += self._initial_load
         return loads
+
+    def _moment_load(self, moment) -> np.ndarray:
+        """-int B^T M dA (n_dofs,) of an initial moment (m, 3)."""
+        local = -self._area[:, None] * np.einsum('mai,ma->mi', self._bending, moment)
+        return scatter_local(self.n_dofs, self._element_dofs, local)
 
     # --- solves -------------------------------------------------------------------
 
@@ -551,8 +626,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         import scipy.sparse.linalg
         if self._dirty:
             self._assemble()
-        rho = np.asarray(to_host(self.domain.materials.rho), dtype=np.float64).reshape(-1)
-        if np.any(~(rho[self.elements] > 0.0)):
+        if np.any(~(self._surface_density > 0.0)):
             raise ValueError(f'{self._label()}: an eigenfrequency solve needs rho > 0 on every plate element')
         count = int(n_resonances)
         free = self._free()
@@ -667,7 +741,8 @@ class MindlinPlatePhysics(PhysicsSolver):
         """Show a displacement over every dof and its velocity (None: 0, e.g. a mode shape)."""
         self._shown = displacement
         self._shown_v = np.zeros(self.n_dofs) if velocity is None else velocity
-        self._outputs = None
+        self._shown_conditions = None if velocity is None else self._conditions
+        self._outputs = self._layer_outputs = None
 
     def _ensure_outputs(self) -> dict:
         """{field: (n_elements,) values}: element means of w and the rotations, the constant moments and the shear
@@ -677,7 +752,13 @@ class MindlinPlatePhysics(PhysicsSolver):
                 raise RuntimeError(f'{self._label()}: not assembled yet')
             local = self._shown[self._element_dofs]                     # (m, 9)
             moments = np.einsum('mab,mbi,mi->ma', self._modulus, self._bending, local)
-            shear = self._shear[:, None] * np.einsum('mqdi,mi->md', self._shear_strain, local) / 3.0
+            shear_strain = np.einsum('mqdi,mi->md', self._shear_strain, local)
+            if self.layers:
+                shear = np.einsum('mde,me->md', self._shear, shear_strain) / 3.0
+                if self._shown_conditions is not None:
+                    moments = moments + self._section.plate_initial_moment(self._shown_conditions, self.prestress)
+            else:
+                shear = self._shear[:, None] * shear_strain / 3.0
             columns = {'w': local[:, 0::3].mean(axis=1), 'rotation_x': local[:, 1::3].mean(axis=1),
                        'rotation_y': local[:, 2::3].mean(axis=1), 'moment_xx': moments[:, 0],
                        'moment_yy': moments[:, 1], 'moment_xy': moments[:, 2], 'shear_x': shear[:, 0],
@@ -691,18 +772,78 @@ class MindlinPlatePhysics(PhysicsSolver):
             self._outputs = outputs
         return self._outputs
 
+    # --- layered sections ---------------------------------------------------------
+
+    def section_state(self) -> tuple:
+        """(eps0, kappa) (m, 3) of the shown state on the plate elements (a mode shape: without the initial stress)."""
+        if not self.layers or self._section is None:
+            raise ValueError(f'{self._label()}: no layered section (add layer features)')
+        curvature = np.einsum('mai,mi->ma', self._bending, self._shown[self._element_dofs])
+        return self._section.plate_strain(curvature, self._shown_conditions, self.prestress), curvature
+
+    def _element_output(self, component) -> np.ndarray:
+        """(n_elements,) values of a field, 0 off the plate."""
+        if component not in LAYER_FIELD_INFOS:
+            return self._ensure_outputs()[component]
+        if self._layer_outputs is None:
+            fields = self._section.stress_fields(*self.section_state(), self._shown_conditions)
+            self._layer_outputs = {}
+            for name, values in fields.items():
+                full = np.zeros(self.domain.n_elements)
+                full[self.elements] = values
+                self._layer_outputs[name] = full
+        return self._layer_outputs[component]
+
+    def layer_stress_rows(self, cells) -> list:
+        """LaminateSection.stress_rows of the shown state over the mesh elements `cells` (n_elements,) bool."""
+        strain, curvature = self.section_state()
+        return self._section.stress_rows(strain, curvature, self._shown_conditions, self._area, cells[self.elements])
+
+    def layer_charge(self, name) -> dict:
+        """Charge, capacitances and open-circuit voltage of a piezoelectric layer in the last static solve or time step
+        (laminate.py); the free capacitance and open-circuit voltage only of a static state (kept factor of K)."""
+        if not self._solved or self._conditions is None:
+            raise ValueError(f"layer '{name}': not solved yet")
+        section, bending = self._section, self._bending
+
+        def strains(displacement, conditions):
+            curvature = np.einsum('mai,mi->ma', bending, displacement[self._element_dofs])
+            return section.plate_strain(curvature, conditions, self.prestress), curvature
+        charge, blocked, voltage = section.layer_charge(name, *strains(self._u, self._conditions), self._conditions,
+                                                        self._area)
+        result = {'voltage': voltage, 'charge': charge, 'capacitance_blocked': blocked}
+        if self._static_factor is not None:
+            force, moment = section.unit_voltage(name)
+            moment = moment - np.einsum('mij,mj->mi', np.swapaxes(section.neutral, 1, 2), force)
+            free, unit = self._free(), np.zeros(self.n_dofs)
+            unit[free] = host_solve(self._static_factor, self._moment_load(moment)[free], self._label())
+            strain, curvature = strains(unit, None)
+            strain = strain - np.einsum('mij,mj->mi', section.compliance, force)
+            result['capacitance'] = blocked + section.layer_charge(name, strain, curvature, None, self._area)[0]
+            result['open_circuit_voltage'] = voltage - charge / result['capacitance']
+        return result
+
+    def curvature(self, cells) -> dict:
+        """laminate.curvature_fit of the shown deflection over the nodes of the mesh elements `cells` (n_elements,)."""
+        corners = self.domain.mesh.triangles[self.elements[cells[self.elements]]][:, :3]
+        if not corners.size:
+            raise ValueError(f'{self._label()}: the curvature fit selects no plate element')
+        nodes = np.unique(corners)
+        return curvature_fit(np.asarray(self.domain.mesh.points, dtype=np.float64)[nodes],
+                             self._shown[COMPONENTS * nodes])
+
     def fem_field(self, component) -> tuple:
         """(P0 DofMap, per-element values) of a component."""
         from ...fem.dofs import lagrange_dofs
-        if component not in FIELD_INFOS:
+        if component not in FIELD_INFOS and not (self.layers and component in LAYER_FIELD_INFOS):
             raise ValueError(f"{self._label()} has no field '{component}'")
         if self._element_map is None:
             self._element_map = lagrange_dofs(self.domain.mesh, 0)
-        return self._element_map, self._ensure_outputs()[component]
+        return self._element_map, self._element_output(component)
 
     def value_at_node(self, node, component) -> float:
-        """w, the rotations and velocity_w: the nodal value; moments and shear: the mean over the plate elements at
-        the node."""
+        """w, the rotations and velocity_w: the nodal value; moments, shear and layer stresses: the mean over the plate
+        elements at the node."""
         index = _NODAL.get(component)
         if index is not None:
             return float(self._shown[COMPONENTS * node + index])
@@ -712,7 +853,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         touching = np.flatnonzero(np.any(corners == node, axis=1))
         if not touching.size:
             raise ValueError(f'{self._label()}: probe node {node} touches no plate element')
-        return float(self._ensure_outputs()[component][self.elements[touching]].mean())
+        return float(self._element_output(component)[self.elements[touching]].mean())
 
     def _record_probes(self, t, replace_same_time):
         for probe, node in self.probes:

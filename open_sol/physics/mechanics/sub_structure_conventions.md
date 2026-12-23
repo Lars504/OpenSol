@@ -887,6 +887,39 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   runtime. Time dependence, loads as callables of t and the shown / state split: as the plate (section Plate).
 - Loads are kept as (vector, factor(t)) terms built per assembly with `scatter_local` (one term per global component
   of an edge / point load): a new load type adds terms in `_build_load_terms`, never a fixed load vector.
+- Large deflection (setting large_deflection, `shell_large_deflection.LargeDeflection`; formulation in its header):
+  static solves only. The solver is rebuilt by every `_assemble` and then starts from the unloaded shell; otherwise it
+  starts from its accepted (u, external load, initial resultants), which solution_state / restore carry. `_external`
+  leaves the initial-stress load out there (it goes in as s0 = (N0, M0)). The curvature is linear in the rotations
+  (error 1 - cos phi, warned above 0.3 rad); loads are dead. The strain is quadratic in u, so f_int is cubic: the line
+  search and `shell_large_deflection_tangent` rely on that; a richer curvature measure breaks both.
+- CST facets lock when a slope change per element stretches them in two directions (unstructured or coarse meshes at
+  deflections of many thicknesses): the membrane force is then too high; refine until it settles.
+- Prestress enters modes only with prestressed_modes (K + K_sigma of the linear static state, refused past buckling) or
+  large_deflection (K_T of the deformed state); the linear static solve itself never sees K_sigma. linear_buckling
+  scales every load of the static state, film stress, thermal strain and voltages included, with lambda.
+
+## Layered sections of plate and shell (`laminate.py`, `definition_laminate.py`)
+- `LayerStack` (layers, thermal loads, injected temperature; falsy without a layer) and `LaminateSection` (integrals
+  per structural element) serve both types; formulas, signs and the plate's in-plane assumption: header of laminate.py.
+  Without a layer feature both solvers take the homogeneous branch: keep it free of layer arrays, fields and cost.
+- Feature order = stacking order, upwards along the element normal. Under a layer the settings thickness and
+  shear_correction are unused; elements no layer covers are one homogeneous layer of the drawn material. The
+  structural elements are the window elements with E > 0 or under a layer, so mass and stiffness checks go through
+  `_surface_density` / the section, never through the material arrays; code reading `solver.thickness` (the magnetic
+  shell force) must refuse a layered target.
+- V = potential(top) - potential(bottom), E_3 = -V / h, poling along +z; film stress = stress of the unstrained section.
+  The initial stress is a load vector (never a stiffness change), so a voltage or temperature step reuses the factor.
+- The values the stresses need (voltages, temperature) are kept as `Conditions` of the last solve and of the shown
+  state (None = a mode shape: no initial stress). Every new time- or coupling-dependent part of the initial stress
+  goes into `Conditions`, or snapshots show it with the live value.
+- Plate: no membrane dofs, stiffness D - B A^-1 B, film forces relax completely (edges free in the plane); a stack
+  without a common neutral plane is reported at build. Films stretched between held edges need the shell.
+- Layer stress fields (`LAYER_FIELD_INFOS`) are in PhysicsType.output_fields of both types but only in the renderer of
+  a layered instance; stresses are per element (constant), no interlaminar or free-edge stress.
+- Coupling heat_layered_thermal_strain (definition_laminate, registered by definition_shell after both types): slot
+  temperature_rise, separate from heat_solid_thermal_strain. Not here: temperature-dependent layer constants,
+  viscoelastic or plastic layers, delamination, pyroelectricity, electrodes over part of a layer (use two layers).
 
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).
