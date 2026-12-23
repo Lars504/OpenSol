@@ -1617,6 +1617,17 @@ ANALYTIC_SELFTEST_CASES = (
         check=_core_circuit_check('check_circuit_export'),
         max_wall_time=10.0),
     SelfTestCase(
+        name='mna_foster_network_export',
+        label='Electrical circuits: RC (Foster) and resistance networks read back by an AC sweep',
+        description='CPU checks of core.foster_network.FosterNetwork.subckt and of the open-circuit resistance matrix '
+                    'of core.circuit_export.lumped_subckt (no model run): one port (chain of parallel R and C) and '
+                    'three ports (one RC node per time constant, mutual terms of both signs), 1 A AC into one port at '
+                    'a time, against Z_ij = sum_k g_ik g_jk / (1 + j omega tau_k) from 0 to 100 kHz (1e-9: %.12g '
+                    'numbers). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_foster_network'),
+        max_wall_time=10.0),
+    SelfTestCase(
         name='mna_source_breakpoints',
         label='Electrical circuits: PULSE / PWM values, period means, breakpoints and their landing',
         description='CPU checks of core.circuit_sources and circuit_transient (no model run): PULSE values on every '

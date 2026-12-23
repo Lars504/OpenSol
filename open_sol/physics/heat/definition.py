@@ -1485,7 +1485,8 @@ def _memory_estimate(settings_values, mesh, context):
         n_dofs, entries = fem_time_system(mesh, order)
         if _peltier_coupled(context):
             estimate = combine([estimate, _peltier_memory(mesh, order)])
-        estimate = combine([estimate, network_memory(context.physics_spec, active_dofs(n_dofs, fraction))])
+        estimate = combine([estimate, network_memory(
+            context.physics_spec, active_dofs(n_dofs, fraction), 3 if mesh.kind == TETRAHEDRON_MESH else 2)])
         return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state,
                                  active_dofs(n_dofs, fraction), FEM_UNKNOWNS_TEXTS[order], entries,
                                  sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept, phase=phase)
@@ -1517,7 +1518,8 @@ def _memory_estimate(settings_values, mesh, context):
         system = diffusion_system_estimate(window_cells, precision, cross_term=cross_term, transient=transient,
                                            azimuthal=azimuthal_order_of(settings_values) != 0, wrap=wrap, polar=polar,
                                            **solver_options)
-    parts = [fields, system, network_memory(context.physics_spec, window_cells)]
+    parts = [fields, system,
+             network_memory(context.physics_spec, window_cells, 3 if context.spec.is_3d else 2)]
     row_entries = 7 if context.spec.is_3d else 9 if cross_term else 5
     if cudss:   # DiffusionDirectSolver factorises the kept A_solve
         parts.append(cudss_diffusion_estimate(window_cells, row_entries * window_cells,

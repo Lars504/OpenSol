@@ -1,30 +1,42 @@
 """Model layer of the heat features that read the model as a thermal network between its heat sources
 (thermal_network.py): the FeatureTypes, their validation, results with the SPICE subcircuit, and their estimates. Used
 by definition.py; imports no definition module."""
+import hashlib
+import math
+
+import numpy as np
+
 from ...core.circuit_export import REFERENCE_PIN, lumped_subckt
-from ...core.constants import AZIMUTHAL_ORDER_SETTING, FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate, window_cell_count
+from ...core.constants import AZIMUTHAL_ORDER_SETTING, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
 from ...core.model_check import model_check_of
 from ...core.time_estimate import kept_factor_solves
-from ...fem.diffusion import fem_time_system
-from ...model.definition_helpers import (EXPORT_CLASH_NOTE, dynamic_material_values, is_axisymmetric,
-                                         subckt_export, subckt_name_issues)
+from ...model.definition_helpers import (EXPORT_CLASH_NOTE, conducts, dynamic_material_values, evaluates_to,
+                                         is_axisymmetric, selected_material_data, subckt_export, subckt_name_issues)
 from ...model.expressions import FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression
 from ...model.schema import (OPTIMIZATION_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              feature_path, refusal_issue)
 from .definition_contact_layers import follows_temperature
+from .thermal_impedance import impedance_network
 from .thermal_network import SourceRegion, ThermalSystem, steady_network
 
 RESISTANCE_FEATURE = 'thermal_resistance_matrix'
-NETWORK_FEATURES = (RESISTANCE_FEATURE,)
+IMPEDANCE_FEATURE = 'thermal_impedance'
+NETWORK_FEATURES = (RESISTANCE_FEATURE, IMPEDANCE_FEATURE)
 HEAT_SOURCE_FEATURE = 'heat_source'
 _CONDUCTIVITIES = ('k', 'k_xx', 'k_yy', 'k_zz', 'k_xy')
 _GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)
+SAMPLES_PER_DECADE = 20        # of the Z(t) curves, up to CURVE_END x the slowest time constant
+CURVE_END = 10.0
+_SHIFTS_GUESS = 20            # frequencies of an impedance reduction (estimates): ~3 per decade of time
 NONLINEAR_CONSEQUENCE = (
     'the resistances are those of the matrix of the last solve: conductivities and contact resistances frozen at its '
     'temperatures, radiation linearised there (4 eps sigma T^3); they hold for small changes around that state and not '
     'for the heating of the model itself')
+
+PHASE_REFUSAL = "'{}': a phase change stores latent heat, which no linear network holds"
+PHASE_CONSEQUENCE = 'the latent heat is left out: the curves are those of the material without a phase change'
 
 
 class NetworkMarker:
@@ -36,6 +48,19 @@ class NetworkMarker:
         self.values = dict(values)
         self.regions = regions
         self.measure = float(measure)
+        self._kept = None   # (digest of the system, ReducedNetwork): results are asked for more than once
+
+    def kept(self, thermal):
+        """ReducedNetwork of the system of `thermal`, reduced again only when its matrices changed."""
+        stiffness, capacity = thermal.stiffness(), thermal.capacity()
+        digest = hashlib.blake2b(digest_size=16)
+        for matrix in (stiffness, capacity):
+            digest.update(matrix.data)
+        if self._kept is None or self._kept[0] != digest.digest():
+            self._kept = (digest.digest(), impedance_network(
+                thermal, stiffness, capacity, self.regions, self.measure, self.values['shortest_time'],
+                self.values['accuracy']))
+        return self._kept[1]
 
 
 # ---- apply ----
@@ -120,6 +145,43 @@ def _resistance_result(session, solver, marker, feature_spec, options):
     return result
 
 
+def curve_names(names) -> dict:
+    """{series name: (i, j)} of the upper triangle: Z_<source> and Z_<source i>_<source j>; ValueError when two
+    coincide."""
+    curves = {}
+    for i, first in enumerate(names):
+        for j in range(i, len(names)):
+            name = f'Z_{first}' if i == j else f'Z_{first}_{names[j]}'
+            if name in curves:
+                raise ValueError(f'the heat source names give two curves {name!r}: rename a source')
+            curves[name] = (i, j)
+    return curves
+
+
+def _impedance_result(session, solver, marker, feature_spec, options):
+    """Z_ij(t) of the reduced model as curves, the model itself and its RC subcircuit."""
+    _refuse_nonlinear(solver, marker.name)
+    if solver._phase is not None:
+        model_check_of(solver.domain).refuse(PHASE_REFUSAL.format(marker.name), PHASE_CONSEQUENCE)
+    reduced = marker.kept(ThermalSystem(solver))
+    network = reduced.network
+    last = CURVE_END * float(network.time_constants.max())
+    samples = math.ceil(SAMPLES_PER_DECADE * math.log10(last / reduced.shortest_time)) + 1
+    times = np.geomspace(reduced.shortest_time, last, samples)
+    impedance = network.impedance(times)
+    series = {name: impedance[:, i, j] for name, (i, j) in curve_names(network.names).items()}
+    comment = (_pins_comment(feature_spec.name) + f'\nvalid from {reduced.shortest_time:.3g} s on; relative error '
+               f'of the reduced model below {reduced.error:.2g}; the steady resistances are exact')
+    result = {'kind': 'xy', 'x': times, 'x_label': 't', 'x_unit': 's', 'y_label': 'Thermal impedance',
+              'series': series, 'series_units': dict.fromkeys(series, 'K/W'), 'names': list(network.names),
+              'resistance': network.resistance.tolist(), 'time_constants': network.time_constants.tolist(),
+              'gains': network.gains.tolist(), 'reduction_error': reduced.error,
+              'shortest_time': reduced.shortest_time,
+              'reciprocity_error': reduced.reciprocity, 'frequency_solves': reduced.solves}
+    result.update(subckt_export(feature_spec.name, lambda: network.subckt(feature_spec.name, comment)))
+    return result
+
+
 # ---- validation ----
 def validate_network(vctx, physics_spec, feature_spec, values):
     """One feature of its type per physics, heat sources, a depth in planar models, a linear steady heat equation."""
@@ -131,8 +193,8 @@ def validate_network(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, f"one {feature_spec.type} per physics: '{same[0]}' already computes it"))
     sources = [feature.name for feature in heat_sources(physics_spec)]
     if not sources:
-        issues.append(Issue('error', path, 'needs at least one enabled heat source: each heat source is one port of the '
-                                           'network (its Q may be 0: a region whose temperature is only read)'))
+        issues.append(Issue('error', path, 'needs at least one enabled heat source: each heat source is one port of '
+                                           'the network (its Q may be 0: a region whose temperature is only read)'))
     issues += subckt_name_issues(path, sources + [REFERENCE_PIN], 'heat source')
     if values is not None:
         if _is_planar(vctx.spec, settings) and values['depth'] is None:
@@ -163,35 +225,58 @@ def validate_network(vctx, physics_spec, feature_spec, values):
     return issues
 
 
+def _validate_impedance(vctx, physics_spec, feature_spec, values):
+    """validate_network plus the heat capacity: rho and cp on every conducting material, independent of T; no phase
+    change."""
+    issues = validate_network(vctx, physics_spec, feature_spec, values)
+    path = feature_path(physics_spec, feature_spec)
+    for material, properties, _ in selected_material_data(vctx.spec):
+        missing = [name for name in ('rho', 'cp')
+                   if not evaluates_to(properties.get(name), vctx.parameters, lambda value: value > 0.0)]
+        if missing and conducts(properties, vctx.parameters, 'k'):
+            issues.append(refusal_issue(
+                vctx.spec, path, f"material '{material.name}' conducts heat but has no {' and '.join(missing)}: a "
+                                 'thermal impedance needs its heat capacity',
+                'the parts without heat capacity follow at once and store no heat'))
+    following = sorted({name for _, name in dynamic_material_values(vctx.spec, vctx.registry, ('rho', 'cp'))})
+    if following:
+        issues.append(refusal_issue(vctx.spec, path, f"a thermal impedance needs a constant heat capacity, but "
+                                    f"{', '.join(following)} depend on the state", 'the values of the last solve are '
+                                    'taken: the curves hold for small changes around that state'))
+    if any(feature.enabled and feature.type == 'phase_change' for feature in physics_spec.features):
+        issues.append(refusal_issue(vctx.spec, path, PHASE_REFUSAL.format(feature_spec.name), PHASE_CONSEQUENCE))
+    try:
+        curve_names([feature.name for feature in heat_sources(physics_spec)])
+    except ValueError as error:
+        issues.append(Issue('error', path, str(error)))
+    return issues
+
+
 # ---- estimates ----
-def _unknowns(settings_values, mesh, order) -> int:
-    if mesh.kind in FREE_MESH_KINDS:
-        return int(fem_time_system(mesh, order)[0])
-    if int(getattr(mesh, 'nz', 1)) > 1:
-        cells = 1
-        for count in mesh.window_axis_cells:
-            cells *= int(count)
-        return cells
-    return int(window_cell_count(mesh))
-
-
-def network_memory(physics_spec, unknowns) -> MemoryEstimate:
-    """Host arrays of an enabled resistance matrix: loads and solutions (n, m), float64."""
-    ports = len(heat_sources(physics_spec))
-    if not any(feature.enabled and feature.type == RESISTANCE_FEATURE for feature in physics_spec.features):
-        return MemoryEstimate()
-    return MemoryEstimate.from_items(host_items=(
-        ('thermal network: loads and unit-power temperatures (host, per result)',
-         2 * ports * FLOAT64_BYTES * int(unknowns)),))
+def network_memory(physics_spec, unknowns, dimensions) -> MemoryEstimate:
+    """Host arrays of the enabled network features: loads and solutions (n, m), an impedance's basis and factor."""
+    enabled = {feature.type for feature in physics_spec.features if feature.enabled}
+    vectors = len(heat_sources(physics_spec)) * FLOAT64_BYTES * int(unknowns)
+    items = []
+    if enabled & set(NETWORK_FEATURES):
+        items.append(('thermal network: loads and unit-power temperatures (host, per result)', 2 * vectors))
+    if IMPEDANCE_FEATURE in enabled:
+        items += [('thermal impedance: basis of the reduced model (host, per result)', 2 * _SHIFTS_GUESS * vectors),
+                  ('thermal impedance: factor at one frequency (host, per result; none with a pcg solver)',
+                   host_real_lu_bytes(unknowns, dimensions))]
+    return MemoryEstimate.from_items(host_items=items)
 
 
 def network_time(context, *, unknowns, entries, stencil_entries, dimensions, held):
-    """Unit-power solves on the kept factor, one per heat source, after the run; None without a network feature."""
-    physics_spec = context.physics_spec
-    if not any(feature.enabled and feature.type in NETWORK_FEATURES for feature in physics_spec.features):
+    """Unit-power solves on the kept factor, one per heat source and network feature, after the run, and the impedance's
+    factorisations and solves at its frequencies; None without a network feature."""
+    enabled = {feature.type for feature in context.physics_spec.features if feature.enabled} & set(NETWORK_FEATURES)
+    if not enabled:
         return None
+    ports = len(heat_sources(context.physics_spec))
+    shifts = _SHIFTS_GUESS if IMPEDANCE_FEATURE in enabled else 0
     return kept_factor_solves(context, unknowns, entries, stencil_entries, dimensions, held,
-                              len(heat_sources(physics_spec)))
+                              ports * (len(enabled) + shifts), 'guess' if shifts else 'exact', factorizations=shifts)
 
 
 # ---- features ----
@@ -204,11 +289,11 @@ _DEPTH = Param('depth', 'float', None, label='Depth', unit='m', min=0.0, min_exc
                    'enter its area in square metres.')
 _PORTS_TEXT = (
     'Ports = the enabled heat sources of this physics (heat_source; Q = 0 allowed: a region that is only read, e.g. a '
-    'waveguide core above which the heater sits). 1 W is spread over a source with the spatial shape of its Q (a number '
-    'or a function of t: uniform), and the temperature is read with the same weight (uniform: the mean), so the matrix '
-    'is symmetric (reciprocity). Rise = above the held and external temperatures, whatever their values: the sources '
-    'and levels of the solve do not enter. A source and its images behind mirror planes are one port, 1 W in all of '
-    'them together. Point sources and boundary fluxes are no ports. ')
+    'waveguide core above which the heater sits). 1 W is spread over a source with the spatial shape of its Q (a '
+    'number or a function of t: uniform), and the temperature is read with the same weight (uniform: the mean), so the '
+    'matrix is symmetric (reciprocity). Rise = above the held and external temperatures, whatever their values: the '
+    'sources and levels of the solve do not enter. A source and its images behind mirror planes are one port, 1 W in '
+    'all of them together. Point sources and boundary fluxes are no ports. ')
 
 RESISTANCE_FEATURE_TYPE = FeatureType(
     RESISTANCE_FEATURE, 'Thermal resistance matrix', 'monitor', None, params=(_DEPTH,), result_kind='table',
@@ -217,12 +302,46 @@ RESISTANCE_FEATURE_TYPE = FeatureType(
     description=_PORTS_TEXT +
                 'R_ij [K/W] = rise of source i per watt in source j, from one solve per source on the matrix of the '
                 'last steady solve (no re-assembly; the solution is not touched). Table rows (source_i, source_j, '
-                'resistance, resistance_max): resistance_max = the largest rise inside source i (cell values; elements: '
-                'nodes), not symmetric. Result keys: names, resistance and resistance_max (full matrices), '
+                'resistance, resistance_max): resistance_max = the largest rise inside source i (cell values; '
+                'elements: nodes), not symmetric. Result keys: names, resistance and resistance_max (full matrices), '
                 'reciprocity_error (max |R_ij - R_ji| / max R before the symmetrisation; above 1e-3 the result is '
                 'refused). SPICE subcircuit (export_file <feature>.sub, written into the run directory, '
                 f'{EXPORT_CLASH_NOTE}; export_text): pins = the sources, then ref (the surroundings), 1 A = 1 W, 1 V = '
                 '1 K; R_ii in series with one current-controlled source per R_ij. Linear steady heat only.',
     apply=apply_network, result=_resistance_result, validate=validate_network, grids=_GRIDS)
 
-NETWORK_FEATURE_TYPES = (RESISTANCE_FEATURE_TYPE,)
+IMPEDANCE_FEATURE_TYPE = FeatureType(
+    IMPEDANCE_FEATURE, 'Thermal impedance over time', 'monitor', None,
+    params=(_DEPTH,
+            Param('shortest_time', 'float', 0.0, label='Shortest time', unit='s', min=0.0,
+                  help='The curves and the network hold from this time on; 0 = 1e-6 of the slowest time constant. The '
+                       'mesh limits it as well: heat spreads sqrt(4 D t) in the time t (D = k / (rho cp)), which '
+                       'should span a few cells at the source.',
+                  tip='Earliest time after switching a heater on that you care about. A smaller value needs a finer '
+                      'mesh around the heaters and gives a larger circuit.\n\nZero picks a millionth of the slowest '
+                      'time constant.'),
+            Param('accuracy', 'float', 1e-3, label='Relative error', unit='1', min=1e-6, max=0.1,
+                  help='Largest change of any Z_ij(t) at t >= shortest_time, relative to sqrt(Z_ii(t) Z_jj(t)), that a '
+                       'further frequency may still make when the reduced model is accepted. A curve that is far '
+                       'smaller than that scale (heat that has hardly arrived yet) has a larger error of its own.',
+                  tip='How closely the small circuit follows the full heat model. Smaller values give more time '
+                      'constants. The mesh usually sets the larger error.')),
+    result_kind='xy',
+    summary='Temperature rise of every heat source over time after switching 1 W on in each of them, and an RC circuit '
+            'file of it, without time stepping.',
+    description=_PORTS_TEXT +
+                'Z_ij(t) [K/W] = rise of source i at the time t after 1 W is switched on in source j, from a '
+                'stationary study: the heat equation K T + rho cp dT/dt is projected on a few solves at real '
+                'frequencies from 1 / (slowest time constant) to beyond 1 / shortest_time, added until a further one '
+                'changes no curve by more than accuracy. The modes of the projection give Z_ij(t) = sum_k g_ik g_jk (1 '
+                '- exp(-t / tau_k)), passive, with the exact steady resistances. Curves: Z_<source> and Z_<source '
+                'i>_<source j> against t. Further keys: names, resistance (n x n), time_constants [s], gains (n x '
+                'modes, sqrt(K/W)), reduction_error (the largest change by the last frequencies; the error of the '
+                'model is smaller), shortest_time, reciprocity_error, frequency_solves. SPICE subcircuit (export_file '
+                f'<feature>.sub, written into the run directory, {EXPORT_CLASH_NOTE}; export_text): pins = the '
+                'sources, then ref; 1 A = 1 W, 1 V = 1 K; one source: a chain of parallel R and C, several: one RC '
+                'node per time constant with controlled sources. Constant rho and cp on every conducting '
+                'material; latent heat, k(T), radiation and flow are refused.',
+    apply=apply_network, result=_impedance_result, validate=_validate_impedance, grids=_GRIDS)
+
+NETWORK_FEATURE_TYPES = (RESISTANCE_FEATURE_TYPE, IMPEDANCE_FEATURE_TYPE)

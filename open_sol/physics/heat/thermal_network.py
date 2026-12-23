@@ -1,4 +1,5 @@
-"""Thermal network of a heat model: the thermal resistances R_ij [K/W] between its heat sources, from the operator of
+"""Thermal network of a heat model: its symmetric system on unit-power heat sources (thermal_impedance.py takes the
+heat capacity too) and the thermal resistances R_ij [K/W] between its heat sources, from the operator of
 the last steady solve (one solve per source on the kept factor; the live solution is not touched)."""
 # K theta = load per watt, theta = T - T_ambient with every held and external temperature at 0 (the response is linear,
 # so the levels and the sources of the live solve do not enter). A source spreads its power with the spatial shape of
@@ -17,8 +18,9 @@ import numpy as np
 from ...core.backend import array_module, array_module_of, to_host
 from ...core.constants import FREE_MESH_KINDS, TETRAHEDRON_MESH
 from ...core.fv_diffusion import restore_solve_record, solve_record
-from ...fem.assembly import assemble_load
-from ...fem.assembly3d import assemble_lagrange_load_3d
+from ...core.model_check import model_check_of
+from ...fem.assembly import assemble_load, assemble_mass
+from ...fem.assembly3d import assemble_lagrange_load_3d, assemble_lagrange_mass_3d
 from ...fem.diffusion import RING_ANGLE
 
 RECIPROCITY_LIMIT = 1e-3   # |R_ij - R_ji| / max R beyond it: an unconverged solve or a nonsymmetric operator
@@ -148,6 +150,50 @@ class ThermalSystem:
                                'converge: use the sparse_direct linear solver or more iterations')
         return np.asarray(to_host(solution), dtype=np.float64)
 
+    def stiffness(self):
+        """Host float64 CSR K of the free unknowns [W/K per measure] (tensor: rows of held cells are the identity and
+        meet no load)."""
+        from scipy.sparse import csr_matrix
+        if self.elements:
+            return self.system._reduced.astype(np.float64)
+        operator = self.system.A_solve
+        return csr_matrix((to_host(operator.data).astype(np.float64), to_host(operator.indices),
+                           to_host(operator.indptr)), shape=operator.shape)
+
+    def capacity(self):
+        """Host float64 CSR C of rho cp on the free unknowns [J/K per measure]: cell volumes (a diagonal) or the
+        consistent mass matrix, latent heat left out. Conducting cells without heat capacity go to the domain's
+        model_check."""
+        from scipy.sparse import diags
+        materials = self.solver.domain.materials
+        system = self.system
+        if not self.elements:
+            density, heat = (to_host(array[system.window]).astype(np.float64)
+                             for array in (materials.rho, materials.cp))
+            free = to_host(system.free) > 0
+            capacity = np.where(free, density * heat * to_host(system.cell_area).astype(np.float64), 0.0)
+            self._check_capacity(capacity[free])
+            return diags(capacity.ravel(), format='csr')
+        capacity = (np.asarray(to_host(materials.rho), dtype=np.float64)
+                    * np.asarray(to_host(materials.cp), dtype=np.float64))
+        if system.stretch is not None and capacity[system.stretch.layer].any():
+            raise ValueError(f"heat '{self.solver.name}': a thermal impedance has no heat capacity in an "
+                             'infinite-element layer: set rho = cp = 0 on the materials there')
+        if self.tetrahedra:
+            self._check_capacity(capacity[system.active])
+            matrix = assemble_lagrange_mass_3d(system.full, capacity, elements=system.active)
+        else:
+            self._check_capacity(capacity[system.dofs.elements])
+            matrix = assemble_mass(system.dofs, capacity, axisymmetric=system.axisymmetric)
+        matrix = matrix[system._free][:, system._free]
+        return matrix if system.reduction is None else system.reduction.reduce(matrix)
+
+    def _check_capacity(self, values) -> None:
+        if not (values > 0.0).all():
+            model_check_of(self.solver.domain).refuse(
+                f"heat '{self.solver.name}': a thermal impedance needs rho and cp on every conducting material",
+                'the parts without them follow at once and store no heat')
+
     def largest(self, solution, inside) -> float:
         """Largest value of a solution over the unknowns `inside` of a region (nodes and edge midpoints on elements)."""
         if self.elements and self.system.reduction is not None:
@@ -187,7 +233,7 @@ def reciprocal(raw, name) -> tuple:
     """(symmetrised matrix, reciprocity error) of a raw resistance matrix; RuntimeError beyond RECIPROCITY_LIMIT."""
     error = float(np.max(np.abs(raw - raw.T)) / np.max(np.abs(raw)))
     if not error <= RECIPROCITY_LIMIT:
-        raise RuntimeError(f"heat '{name}': the thermal resistances break reciprocity by {error:.2g} of the largest one "
-                           f'(limit {RECIPROCITY_LIMIT:g}): the linear solver tolerance is too loose or the operator is '
-                           'not symmetric')
+        raise RuntimeError(f"heat '{name}': the thermal resistances break reciprocity by {error:.2g} of the largest "
+                           f'one (limit {RECIPROCITY_LIMIT:g}): the linear solver tolerance is too loose or the '
+                           'operator is not symmetric')
     return 0.5 * (raw + raw.T), error

@@ -1,0 +1,220 @@
+{
+  "title": "Thermal impedance of a heated rod end (axisymmetric, analytic)",
+  "description": "Thermal impedance over time of a rod heated at its free end, on axisymmetric triangles, from a stationary study, with the chain of parallel R and C a data sheet would list (Foster network).\n\n### Model\n- Rod of radius `radius` and length `L` (x = r, y = z); `held_end` holds z = 0, every other surface is insulated.\n- `heater`: heat source in the last `w1` of the rod. `impedance` (thermal_impedance) gives Z(t) after 1 W is switched on.\n\n### Analytic\nThe modes of the rod (x along its axis) are sin(b_n x), b_n = (2 n + 1) pi / (2 L), with the time constants tau_n = rho cp / (k b_n^2). For heat spread over a_i < x < a_i + w_i and read as the mean there:\n\nZ_ij(t) = R_ij - 2 / (L k A w_i w_j) * sum over n of S_i S_j / b_n^4 * exp(-t / tau_n), S_i = cos(b_n a_i) - cos(b_n (a_i + w_i))\n\nwith R_ii = (a_i + w_i / 3) / (k A) and R_ij = (a_i + w_i / 2) / (k A) for the region i nearer to the held face. Fourteen terms of the sum are enough from `t_min` = tau_1 / 50 on.\n\n### Derived values tab\nZ at `t_min`, 10 `t_min` and 2 `tau_1` against the series, relative tolerance 1e-4.\n\n### Spectra tab\n`impedance`: Z against time with the series dashed.\n\n### How to use the result\n`impedance.sub` holds R and C in pairs, one per time constant, between the pins heater and ref.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "1*mm",
+      "description": "distance from the held face to the insulated face [m]"
+    },
+    {
+      "name": "k_s",
+      "expression": 130.0,
+      "description": "thermal conductivity [W/(m K)] (illustrative, silicon-like)"
+    },
+    {
+      "name": "rho_s",
+      "expression": 2330.0,
+      "description": "density [kg/m^3]"
+    },
+    {
+      "name": "cp_s",
+      "expression": 700.0,
+      "description": "specific heat [J/(kg K)]"
+    },
+    {
+      "name": "radius",
+      "expression": "0.2*mm",
+      "description": "radius of the rod [m]"
+    },
+    {
+      "name": "area",
+      "expression": "pi*radius**2",
+      "description": "cross-section [m^2]"
+    },
+    {
+      "name": "w1",
+      "expression": "0.2*mm",
+      "description": "length of the heated end [m]"
+    },
+    {
+      "name": "a1",
+      "expression": "L - w1",
+      "description": "start of the heated end [m]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "50*um",
+      "description": "triangle size [m]"
+    },
+    {
+      "name": "b1",
+      "expression": "pi/(2*L)",
+      "description": "wavenumber of the slowest mode [1/m]"
+    },
+    {
+      "name": "tau_1",
+      "expression": "rho_s*cp_s/(k_s*b1**2)",
+      "description": "slowest time constant [s]"
+    },
+    {
+      "name": "amp",
+      "expression": "2/(L*k_s*area*b1**4)",
+      "description": "common factor of the series [K m^2/W]"
+    },
+    {
+      "name": "t_min",
+      "expression": "tau_1/50",
+      "description": "shortest time of the network [s]"
+    }
+  ],
+  "domain": {
+    "size_x": "radius",
+    "size_y": "L"
+  },
+  "geometry": [
+    {
+      "name": "rod",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": "radius",
+        "y1": "L"
+      }
+    },
+    {
+      "name": "heater",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": "a1",
+        "x1": "radius",
+        "y1": "L"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "solid",
+      "library": null,
+      "properties": {
+        "k": "k_s",
+        "rho": "rho_s",
+        "cp": "cp_s"
+      },
+      "dispersion": null,
+      "selection": [
+        "rod",
+        "heater"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {
+        "T0": 300.0,
+        "geometry": "axisymmetric"
+      },
+      "features": [
+        {
+          "name": "held_end",
+          "type": "temperature",
+          "selection": [
+            "y_lo"
+          ],
+          "params": {
+            "temperature": 300.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "heater",
+          "type": "heat_source",
+          "selection": [
+            "heater"
+          ],
+          "params": {
+            "Q": 10000000000.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "impedance",
+          "type": "thermal_impedance",
+          "selection": [],
+          "params": {
+            "shortest_time": "t_min",
+            "accuracy": 0.0001
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh"
+    }
+  ],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "heat.T"
+    ]
+  },
+  "derived_values": [
+    {
+      "name": "Z_early",
+      "expression": "Z_heater",
+      "selection": [],
+      "operation": "at",
+      "source": "heat.impedance",
+      "at": "t_min",
+      "reference": "(a1 + w1/3)/(k_s*area) - amp/(w1*w1)*((cos(1*b1*a1) - cos(1*b1*(a1 + w1)))**2/1*exp(-1*(t_min)/tau_1) + (cos(3*b1*a1) - cos(3*b1*(a1 + w1)))**2/81*exp(-9*(t_min)/tau_1) + (cos(5*b1*a1) - cos(5*b1*(a1 + w1)))**2/625*exp(-25*(t_min)/tau_1) + (cos(7*b1*a1) - cos(7*b1*(a1 + w1)))**2/2401*exp(-49*(t_min)/tau_1) + (cos(9*b1*a1) - cos(9*b1*(a1 + w1)))**2/6561*exp(-81*(t_min)/tau_1) + (cos(11*b1*a1) - cos(11*b1*(a1 + w1)))**2/14641*exp(-121*(t_min)/tau_1) + (cos(13*b1*a1) - cos(13*b1*(a1 + w1)))**2/28561*exp(-169*(t_min)/tau_1) + (cos(15*b1*a1) - cos(15*b1*(a1 + w1)))**2/50625*exp(-225*(t_min)/tau_1) + (cos(17*b1*a1) - cos(17*b1*(a1 + w1)))**2/83521*exp(-289*(t_min)/tau_1) + (cos(19*b1*a1) - cos(19*b1*(a1 + w1)))**2/130321*exp(-361*(t_min)/tau_1) + (cos(21*b1*a1) - cos(21*b1*(a1 + w1)))**2/194481*exp(-441*(t_min)/tau_1) + (cos(23*b1*a1) - cos(23*b1*(a1 + w1)))**2/279841*exp(-529*(t_min)/tau_1) + (cos(25*b1*a1) - cos(25*b1*(a1 + w1)))**2/390625*exp(-625*(t_min)/tau_1) + (cos(27*b1*a1) - cos(27*b1*(a1 + w1)))**2/531441*exp(-729*(t_min)/tau_1))",
+      "tolerance": 0.0001
+    },
+    {
+      "name": "Z_middle",
+      "expression": "Z_heater",
+      "selection": [],
+      "operation": "at",
+      "source": "heat.impedance",
+      "at": "10*t_min",
+      "reference": "(a1 + w1/3)/(k_s*area) - amp/(w1*w1)*((cos(1*b1*a1) - cos(1*b1*(a1 + w1)))**2/1*exp(-1*(10*t_min)/tau_1) + (cos(3*b1*a1) - cos(3*b1*(a1 + w1)))**2/81*exp(-9*(10*t_min)/tau_1) + (cos(5*b1*a1) - cos(5*b1*(a1 + w1)))**2/625*exp(-25*(10*t_min)/tau_1) + (cos(7*b1*a1) - cos(7*b1*(a1 + w1)))**2/2401*exp(-49*(10*t_min)/tau_1) + (cos(9*b1*a1) - cos(9*b1*(a1 + w1)))**2/6561*exp(-81*(10*t_min)/tau_1) + (cos(11*b1*a1) - cos(11*b1*(a1 + w1)))**2/14641*exp(-121*(10*t_min)/tau_1) + (cos(13*b1*a1) - cos(13*b1*(a1 + w1)))**2/28561*exp(-169*(10*t_min)/tau_1) + (cos(15*b1*a1) - cos(15*b1*(a1 + w1)))**2/50625*exp(-225*(10*t_min)/tau_1) + (cos(17*b1*a1) - cos(17*b1*(a1 + w1)))**2/83521*exp(-289*(10*t_min)/tau_1) + (cos(19*b1*a1) - cos(19*b1*(a1 + w1)))**2/130321*exp(-361*(10*t_min)/tau_1) + (cos(21*b1*a1) - cos(21*b1*(a1 + w1)))**2/194481*exp(-441*(10*t_min)/tau_1) + (cos(23*b1*a1) - cos(23*b1*(a1 + w1)))**2/279841*exp(-529*(10*t_min)/tau_1) + (cos(25*b1*a1) - cos(25*b1*(a1 + w1)))**2/390625*exp(-625*(10*t_min)/tau_1) + (cos(27*b1*a1) - cos(27*b1*(a1 + w1)))**2/531441*exp(-729*(10*t_min)/tau_1))",
+      "tolerance": 0.0001
+    },
+    {
+      "name": "Z_late",
+      "expression": "Z_heater",
+      "selection": [],
+      "operation": "at",
+      "source": "heat.impedance",
+      "at": "2*tau_1",
+      "reference": "(a1 + w1/3)/(k_s*area) - amp/(w1*w1)*((cos(1*b1*a1) - cos(1*b1*(a1 + w1)))**2/1*exp(-1*(2*tau_1)/tau_1) + (cos(3*b1*a1) - cos(3*b1*(a1 + w1)))**2/81*exp(-9*(2*tau_1)/tau_1) + (cos(5*b1*a1) - cos(5*b1*(a1 + w1)))**2/625*exp(-25*(2*tau_1)/tau_1) + (cos(7*b1*a1) - cos(7*b1*(a1 + w1)))**2/2401*exp(-49*(2*tau_1)/tau_1) + (cos(9*b1*a1) - cos(9*b1*(a1 + w1)))**2/6561*exp(-81*(2*tau_1)/tau_1) + (cos(11*b1*a1) - cos(11*b1*(a1 + w1)))**2/14641*exp(-121*(2*tau_1)/tau_1) + (cos(13*b1*a1) - cos(13*b1*(a1 + w1)))**2/28561*exp(-169*(2*tau_1)/tau_1) + (cos(15*b1*a1) - cos(15*b1*(a1 + w1)))**2/50625*exp(-225*(2*tau_1)/tau_1) + (cos(17*b1*a1) - cos(17*b1*(a1 + w1)))**2/83521*exp(-289*(2*tau_1)/tau_1) + (cos(19*b1*a1) - cos(19*b1*(a1 + w1)))**2/130321*exp(-361*(2*tau_1)/tau_1) + (cos(21*b1*a1) - cos(21*b1*(a1 + w1)))**2/194481*exp(-441*(2*tau_1)/tau_1) + (cos(23*b1*a1) - cos(23*b1*(a1 + w1)))**2/279841*exp(-529*(2*tau_1)/tau_1) + (cos(25*b1*a1) - cos(25*b1*(a1 + w1)))**2/390625*exp(-625*(2*tau_1)/tau_1) + (cos(27*b1*a1) - cos(27*b1*(a1 + w1)))**2/531441*exp(-729*(2*tau_1)/tau_1))",
+      "tolerance": 0.0001
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "series",
+      "target": "heat.impedance",
+      "series": "Z_heater",
+      "expression": "(a1 + w1/3)/(k_s*area) - amp/(w1*w1)*((cos(1*b1*a1) - cos(1*b1*(a1 + w1)))**2/1*exp(-1*x/tau_1) + (cos(3*b1*a1) - cos(3*b1*(a1 + w1)))**2/81*exp(-9*x/tau_1) + (cos(5*b1*a1) - cos(5*b1*(a1 + w1)))**2/625*exp(-25*x/tau_1) + (cos(7*b1*a1) - cos(7*b1*(a1 + w1)))**2/2401*exp(-49*x/tau_1) + (cos(9*b1*a1) - cos(9*b1*(a1 + w1)))**2/6561*exp(-81*x/tau_1) + (cos(11*b1*a1) - cos(11*b1*(a1 + w1)))**2/14641*exp(-121*x/tau_1) + (cos(13*b1*a1) - cos(13*b1*(a1 + w1)))**2/28561*exp(-169*x/tau_1) + (cos(15*b1*a1) - cos(15*b1*(a1 + w1)))**2/50625*exp(-225*x/tau_1) + (cos(17*b1*a1) - cos(17*b1*(a1 + w1)))**2/83521*exp(-289*x/tau_1) + (cos(19*b1*a1) - cos(19*b1*(a1 + w1)))**2/130321*exp(-361*x/tau_1) + (cos(21*b1*a1) - cos(21*b1*(a1 + w1)))**2/194481*exp(-441*x/tau_1) + (cos(23*b1*a1) - cos(23*b1*(a1 + w1)))**2/279841*exp(-529*x/tau_1) + (cos(25*b1*a1) - cos(25*b1*(a1 + w1)))**2/390625*exp(-625*x/tau_1) + (cos(27*b1*a1) - cos(27*b1*(a1 + w1)))**2/531441*exp(-729*x/tau_1))",
+      "tolerance": 0.0001
+    }
+  ]
+}

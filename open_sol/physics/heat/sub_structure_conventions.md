@@ -150,7 +150,7 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   ones); 'cudss_mixed' unmeasured (kappa ~ (L / h)^2 x the k contrast; tetrahedra: also 'cudss' on sliver-rich gmsh
   meshes); a 3D heat_source of x, y allocates one window-sized float32 temporary (`DiffusionSystem.add_masked`).
 
-## Thermal networks (`thermal_network.py`, `definition_thermal_network.py`)
+## Thermal networks (`thermal_network.py`, `thermal_impedance.py`, `definition_thermal_network.py`)
 - `ThermalSystem` is the one place that reads a heat solver's matrix from outside (free unknowns, unit-power loads,
   solves on the kept linear solver with its record put back): tensor and element solvers differ only there. A source's
   load vector is also its temperature read-out, which makes R symmetric; a new read-out (a maximum, a point) is not
@@ -159,6 +159,11 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   ring) x depth (planar only) x 2 per model mirror plane; 1 W covers a source and its images.
 - Any new term of a heat operator that is lagged or nonsymmetric (as surface-to-surface radiation, convection) must be
   refused in `validate_network` and, for scripts, in `_refuse_nonlinear`.
+- Reduced model of Z(t): its error is judged by the change of Z(t) itself, never by the residual or the response at the
+  real frequencies (those average over time and read 1e-8 where Z(t) near the shortest time is off by 1e-4). The solves
+  at the frequencies run on a solver of their own, in double precision.
+- `ThermalSystem.capacity` is the consistent mass on elements and the cell volume on the tensor grid, latent heat left
+  out; a new storage term of the heat equation belongs there and in `_validate_impedance`.
 
 ## Thermal noise (`thermal_noise.py`, features thermorefractive_noise / particle_noise, study thermal_noise)
 - Method, operators, weightings and mirror / ghost handling: module docstring and the `_HarmonicDiffusionOperator`,

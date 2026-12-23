@@ -45,6 +45,26 @@ def spice_name(name, what='name') -> str:
     return token
 
 
+def port_tokens(label, port_names, reference) -> list:
+    """spice_name of every port; ValueError (starting with label) without ports, for two names that give one token
+    (case-insensitive) and, with a reference pin, for the ground names and `ref`."""
+    if isinstance(port_names, str):
+        raise ValueError(f'{label}: port_names must be a sequence of names, got the string {port_names!r}')
+    ports = [spice_name(port, f'{label} port') for port in port_names]
+    if not ports:
+        raise ValueError(f'{label}: needs at least one port')
+    seen = {}
+    for original, port in zip(port_names, ports):
+        key = port.lower()
+        if key in seen:
+            raise ValueError(f'{label}: ports {seen[key]!r} and {original!r} give the same SPICE name {port!r}')
+        seen[key] = original
+        if reference and (key in _GROUND_NAMES or key == REFERENCE_PIN):
+            raise ValueError(f"{label}: port name {port!r} is reserved (ground '0' / 'gnd', reference pin "
+                             f"{REFERENCE_PIN!r})")
+    return ports
+
+
 def rename_subckt(text, name) -> str:
     """lumped_subckt text with its `.subckt` / `.ends` name replaced by spice_name(name) (the run-directory clash rule
     of model.definition_helpers.run_export); ValueError unless the text holds exactly one `.subckt` line and one
@@ -128,18 +148,8 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
         raise ValueError(f'lumped_subckt: kind must be one of {KINDS}, got {kind!r}')
     label = f"lumped_subckt '{name}'"
     subckt = spice_name(name, f'{label} name')
-    if isinstance(port_names, str):
-        raise ValueError(f'{label}: port_names must be a sequence of names, got the string {port_names!r}')
-    ports = [spice_name(port, f'{label} port') for port in port_names]
+    ports = port_tokens(label, port_names, reference=kind == 'node')
     count = len(ports)
-    if count == 0:
-        raise ValueError(f'{label}: needs at least one port')
-    seen = {}
-    for original, port in zip(port_names, ports):
-        key = port.lower()
-        if key in seen:
-            raise ValueError(f'{label}: ports {seen[key]!r} and {original!r} give the same SPICE name {port!r}')
-        seen[key] = original
     if not symmetry_tolerance >= 0.0 or not clamp_tolerance >= 0.0:
         raise ValueError(f'{label}: symmetry_tolerance and clamp_tolerance must be >= 0')
 
@@ -207,10 +217,6 @@ def lumped_subckt(name, port_names, kind='pair', resistance=None, inductance=Non
                 capacitance = _real_matrix(capacitance, count, f'{label} capacitance', scale)
             if conductance is not None:
                 conductance = _real_matrix(conductance, count, f'{label} conductance', scale)
-        for port in ports:
-            if port.lower() in _GROUND_NAMES or port.lower() == REFERENCE_PIN:
-                raise ValueError(f"{label}: port name {port!r} is reserved (ground '0' / 'gnd', reference pin "
-                                 f"{REFERENCE_PIN!r})")
         pins = ports + [REFERENCE_PIN]
         body = []
         if resistance is not None:

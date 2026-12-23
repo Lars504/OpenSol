@@ -798,6 +798,9 @@ A new accepted sync joins this list.
   subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
   An open-circuit resistance matrix goes in as 'node' with `resistance` (series chains to `ref`), never inverted to a
   conductance matrix: its inverse can have negative branches though the network is passive.
+- `foster_network.FosterNetwork`: sum_k g_k g_k^T (1 - exp(-t / tau_k)), passive for any gains; the export holds
+  positive R and C and controlled sources only. Pin names go through `circuit_export.port_tokens`; the inner nodes
+  start with `_`.
   Non-passive matrices are written (negative elements, |K| > 1) once its `model_check=` is overridden: pass
   `model_check_of(solver.domain)`.
   `rename_subckt` swaps only the `.subckt` / `.ends` name of such text (the run-directory clash rule of

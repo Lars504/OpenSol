@@ -1,6 +1,7 @@
 """Self-test checks of the electrical circuit engine (CPU, no model run; dense circuits of <= 10 unknowns): device
 Jacobians against central differences and the limiting round trip (circuit_devices), .subckt / .param / .model
-parsing (circuit_netlist), the lumped_subckt export read back by ac_sweep (circuit_export), PULSE / PWM values,
+parsing (circuit_netlist), the lumped_subckt and FosterNetwork exports read back by ac_sweep (circuit_export,
+foster_network), PULSE / PWM values,
 period means and breakpoints (circuit_sources) with their exact landing in simulate_transient, analytic transients
 and operating points (circuit_transient on circuit_mna.CircuitSystem), a level-1 JFET, an ideal transmission line
 (circuit_lines) in time, at dc and at a frequency, a voltage-controlled switch flipped by an
@@ -354,6 +355,35 @@ def check_circuit_export(add):
     expected = conductance[None] + 1j * omega[:, None, None] * capacitance[None]
     error = _relative_max(measured, expected)
     add('node_admittance_round_trip', error <= _EXPORT_RTOL, error, tolerance=_EXPORT_RTOL)
+
+
+def check_foster_network(add):
+    """Fill the sub-checks through add(name, passed, value=None, **details) (model's SubChecks.add)."""
+    from .circuit_export import lumped_subckt
+    from .circuit_transient import ac_sweep
+    from .foster_network import FosterNetwork
+
+    tau = np.array([0.0, 2e-6, 3e-4, 1e-2])
+    gains = np.array([[0.1, 1.0, 3.0, 5.0], [0.0, -0.5, 1.0, 5.5], [0.2, 0.0, -0.3, 2.0]])   # mutual parts of both signs
+    frequencies = np.array([0.0, 20.0, 1e3, 1e5])
+    modal = 1.0 / (1.0 + 2j * math.pi * frequencies[:, None] * tau)
+    for ports in (1, 3):                                            # the RC chain and the modal form
+        names = ('a', 'b', 'c')[:ports]
+        network = FosterNetwork(names, gains[:ports], tau)
+        pins = ' '.join(f'{name}_p' for name in names)
+        for label, text, expected in (
+                ('foster', network.subckt('net'), np.einsum('ik,fk,jk->fij', network.gains, modal, network.gains)),
+                ('resistance', lumped_subckt('net', names, 'node', resistance=network.resistance),
+                 np.broadcast_to(network.resistance, (frequencies.size, ports, ports)))):
+            measured = np.empty(expected.shape, dtype=np.complex128)
+            for j, driven in enumerate(names):                      # 1 A into port j: V_i = Z_ij
+                sweep = ac_sweep(text + f'I1 0 {driven}_p AC 1\nX1 {pins} 0 net\n', frequencies, label=label)
+                for i, port in enumerate(names):
+                    measured[:, i, j] = sweep['node_voltages'][f'{port}_p']
+            error = _relative_max(measured, expected)
+            add(f'{label}_{ports}_ports', error <= _EXPORT_RTOL, error, tolerance=_EXPORT_RTOL)
+    settled = _relative_max(network.impedance([1.0])[0], network.resistance)
+    add('settles_at_the_resistance', settled <= 1e-14, settled, tolerance=1e-14)
 
 
 # --- 4. PULSE / PWM values, means, breakpoints and their landing --------------------------------------------------

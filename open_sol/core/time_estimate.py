@@ -694,17 +694,19 @@ class TimeEstimate:
 
 
 def kept_factor_solves(context, unknowns, entries, stencil_entries, dimensions, held, solves, solves_kind='exact',
-                       per_step=False) -> 'TimeEstimate':
+                       per_step=False, factorizations=0.0) -> 'TimeEstimate':
     """Recipe of `solves` cold extra solves on the kept 'linear' factor / preconditioner of a diffusion physics (no
     factorisation: terminal matrices, thermal networks). unknowns and entries per row of its system; stencil_entries:
-    the finite-volume stencil the solver curves assume; held: diffusion_time_estimate's."""
+    the finite-volume stencil the solver curves assume; held: diffusion_time_estimate's. factorizations: solver
+    set-ups of related matrices among them (a guess; thermal impedances)."""
     linear = context.solvers.get('linear')
     precision = linear.values.get('precision', 'double') if linear is not None else 'double'
     condition, modes = context.jacobi_conditioning(held)
     scale = float(entries) / float(stencil_entries)
     return context.solver_work('linear', unknowns=float(unknowns), nnz=float(entries) * float(unknowns),
                                value_bytes=4 if precision == 'single' else 8, dimensions=dimensions,
-                               solves=float(solves), solves_kind=solves_kind, factorizations=0.0, per_step=per_step,
+                               solves=float(solves), solves_kind=solves_kind, factorizations=float(factorizations),
+                               factorizations_kind='guess' if factorizations else 'exact', per_step=per_step,
                                longest_axis=context.longest_axis(), jacobi_condition=condition,
                                distinct_modes=modes, factor_scale=scale, solve_scale=scale)
 
