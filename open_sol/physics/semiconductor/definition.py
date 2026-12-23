@@ -47,6 +47,7 @@ from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_light_emission import (LIGHT_FEATURE, LIGHT_PROFILE, light_memory_items, light_method_step,
                                         light_numpy_calls, light_scalar_names, photon_columns, photon_solves)
 from .definition_quantum_well import QUANTUM_WELL_FEATURE_TYPE, QUANTUM_WELL_FEATURES, well_scalar_names
+from .definition_doping_profiles import DOPING_PROFILE, FOLLOWED as FOLLOWED_PROFILE_PARAMS, PROFILE_FEATURE
 from .definition_surface_states import SURFACE_FEATURES, surface_scalar_names
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
 from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
@@ -1264,15 +1265,16 @@ def _newton_part(context, label, system, components, iterations, chord_steps, li
 
 
 def _doping_follows_live(context) -> bool:
-    """Whether an enabled doping feature's donors / acceptors read a live parameter of a reused build
-    (TimeContext.live_parameters): its set_doping cold-starts the kept state."""
+    """Whether an enabled doping or doping_profile feature reads a live parameter of a reused build
+    (TimeContext.live_parameters): its set_doping / set_doping_profile cold-starts the kept state."""
     live = context.live_parameters
     if not live:
         return False
     for feature in context.physics_spec.features:
-        if not (feature.enabled and feature.type == 'doping' and isinstance(feature.params, dict)):
+        followed = {'doping': ('donors', 'acceptors'), DOPING_PROFILE: FOLLOWED_PROFILE_PARAMS}.get(feature.type, ())
+        if not (feature.enabled and followed and isinstance(feature.params, dict)):
             continue
-        for name in ('donors', 'acceptors'):
+        for name in followed:
             value = feature.params.get(name)
             try:
                 if isinstance(value, str) and not referenced_names(value).isdisjoint(live):
@@ -1626,6 +1628,7 @@ def _features():
                                 'unless the setting incomplete_ionization; ignored in insulators). A step between features is an abrupt junction on cell edges '
                                 '(triangles: the nodes there take the mean of both sides).',
                     apply=_apply_doping, grids=_ALL_GRIDS),
+        PROFILE_FEATURE,
         FeatureType('ohmic_contact', 'Ohmic contact', 'domain_condition', 'domain',
                     params=(DRIVE_PARAM,
                             Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
@@ -1804,6 +1807,7 @@ def _selftest_cases():
     from .selftests_library_materials import LIBRARY_MATERIAL_SELFTEST_CASES
     from .selftests_light_emission import LIGHT_EMISSION_SELFTEST_CASES
     from .selftests_light_emission_3d import LIGHT_EMISSION_3D_SELFTEST_CASES
+    from .selftests_doping_profiles import DOPING_PROFILE_SELFTEST_CASES
     from .selftests_quantum_well import QUANTUM_WELL_SELFTEST_CASES
     from .selftests_self_heating import SELF_HEATING_SELFTEST_CASES
     from .selftests_self_heating_transient import MOVING_TEMPERATURE_SELFTEST_CASES
@@ -1820,7 +1824,7 @@ def _selftest_cases():
             + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
             + SELF_HEATING_SELFTEST_CASES + MOVING_TEMPERATURE_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES
             + LIGHT_EMISSION_SELFTEST_CASES + LIGHT_EMISSION_3D_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES
-            + QUANTUM_WELL_SELFTEST_CASES + SURFACE_STATES_SELFTEST_CASES)
+            + QUANTUM_WELL_SELFTEST_CASES + SURFACE_STATES_SELFTEST_CASES + DOPING_PROFILE_SELFTEST_CASES)
 
 
 def register(registry):

@@ -1,0 +1,265 @@
+{
+ "title": "Implant through a mask window with anneal: dose, profile and junction depth (analytic)",
+ "description": "A donor implant into p-type silicon through a window in the mask, spread by an anneal. The example shows the feature `doping_profile`: a dose, a projected range, straggles and a diffusion length instead of a typed profile. All numbers are illustrative, not data of a real process.\n\n### Model\n- Silicon, 0.6 um wide and 0.7 um deep, surface at the top, uniform acceptors `N_A` = 1e22 1/m^3; contact at the bottom.\n- `implant`: dose `Q` = 1e17 1/m^2, projected range `R_p` = 100 nm, straggle 35 nm, lateral straggle 25 nm, through the object `opening` (0 < x < `w_open`). The left side of the model is its mirror plane, so the full window is twice as wide.\n- Sweep of the diffusion length `L_d` = sqrt(2 D t) from 0 (as implanted) to 60 nm.\n\n### Analytic\nWith S^2 = straggle^2 + L_d^2, w^2 = lateral straggle^2 + L_d^2, s the depth and G_S a Gaussian of standard deviation S:\n- N_D = Q [G_S(s - R_p) + G_S(s + R_p)] [erfc((x - w_open) / (sqrt(2) w)) - erfc((x + w_open) / (sqrt(2) w))] / 2; the second depth term is the mirror image that keeps the dopant from leaving through the surface.\n- Whatever the anneal, the implanted atoms stay `Q w_open` per metre of depth.\n- Junction under the window at N_D = N_A: x_j = R_p + S sqrt(2 ln(Q / (sqrt(2 pi) S N_A))) = 208 nm as implanted, 298 nm after the longest anneal. The surface itself is n-type at every anneal (a range above 3.1 straggles would leave a second junction near it).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `implanted_atoms` | integral of the net doping plus `N_A` over the silicon against `Q w_open` | 1e-7: a smooth profile sums exactly on cells thinner than its width |\n| `junction_depth` | thickness of the n-type layer at the window centre against x_j | 1.2 % (half a cell of 5 nm) |\n\n### Sweep tab\n`implanted_atoms` stays at the dose, `junction_depth` grows with the anneal.\n\n### Line profile tab\nNet doping down through the window centre and sideways at the projected range, for the last sweep value.",
+ "version": 1,
+ "parameters": [
+  {
+   "name": "Q",
+   "expression": 1e+17,
+   "description": "implanted dose in the silicon [1/m^2]; illustrative"
+  },
+  {
+   "name": "R_p",
+   "expression": "100*nm",
+   "description": "projected range [m]; illustrative"
+  },
+  {
+   "name": "straggle",
+   "expression": "35*nm",
+   "description": "standard deviation of the depth as implanted [m]"
+  },
+  {
+   "name": "lateral",
+   "expression": "25*nm",
+   "description": "standard deviation sideways as implanted [m]"
+  },
+  {
+   "name": "L_d",
+   "expression": "60*nm",
+   "description": "diffusion length sqrt(2 D t) of the anneal [m]; swept 0..60 nm"
+  },
+  {
+   "name": "N_A",
+   "expression": 1e+22,
+   "description": "acceptor doping of the wafer [1/m^3]"
+  },
+  {
+   "name": "w_open",
+   "expression": "250*nm",
+   "description": "half width of the mask window [m]"
+  },
+  {
+   "name": "dx_cell",
+   "expression": "5*nm",
+   "description": "cell size [m]"
+  },
+  {
+   "name": "Lx",
+   "expression": "600*nm",
+   "description": "model width [m]"
+  },
+  {
+   "name": "Ly",
+   "expression": "700*nm",
+   "description": "silicon thickness in the model [m]"
+  },
+  {
+   "name": "S",
+   "expression": "sqrt(straggle**2 + L_d**2)",
+   "description": "standard deviation of the depth after the anneal [m]"
+  },
+  {
+   "name": "w_lat",
+   "expression": "sqrt(lateral**2 + L_d**2)",
+   "description": "standard deviation at the mask edge after the anneal [m]"
+  },
+  {
+   "name": "x_j",
+   "expression": "R_p + S*sqrt(2*log(Q/(sqrt(2*pi)*S*N_A)))",
+   "description": "junction depth under the window [m]"
+  }
+ ],
+ "domain": {
+  "size_x": "Lx",
+  "size_y": "Ly"
+ },
+ "geometry": [
+  {
+   "name": "silicon_block",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": 0.0,
+    "x1": "Lx",
+    "y1": "Ly"
+   }
+  },
+  {
+   "name": "body_pad",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": 0.0,
+    "x1": "Lx",
+    "y1": "4*dx_cell"
+   }
+  },
+  {
+   "name": "opening",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": "Ly - 4*dx_cell",
+    "x1": "w_open",
+    "y1": "Ly"
+   }
+  },
+  {
+   "name": "column",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": 0.0,
+    "x1": "dx_cell",
+    "y1": "Ly"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "silicon",
+   "library": null,
+   "properties": {
+    "n_intrinsic": 1e+16,
+    "mobility_n": 0.135,
+    "mobility_p": 0.048,
+    "eps_dc": 11.7,
+    "lifetime": 1e-06
+   },
+   "dispersion": null,
+   "selection": [
+    "silicon_block"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "semiconductor",
+   "type": "drift_diffusion",
+   "settings": {},
+   "features": [
+    {
+     "name": "wafer",
+     "type": "doping",
+     "selection": [
+      "silicon_block"
+     ],
+     "params": {
+      "acceptors": "N_A"
+     },
+     "enabled": true
+    },
+    {
+     "name": "implant",
+     "type": "doping_profile",
+     "selection": [
+      "silicon_block"
+     ],
+     "params": {
+      "dopant": "donors",
+      "process": "implant",
+      "dose": "Q",
+      "projected_range": "R_p",
+      "straggle": "straggle",
+      "lateral_straggle": "lateral",
+      "diffusion_length": "L_d",
+      "window": "opening"
+     },
+     "enabled": true
+    },
+    {
+     "name": "body",
+     "type": "ohmic_contact",
+     "selection": [
+      "body_pad"
+     ],
+     "params": {
+      "voltage": 0.0
+     },
+     "enabled": true
+    }
+   ],
+   "every": 1
+  }
+ ],
+ "couplings": [],
+ "mesh": {
+  "mode": "uniform",
+  "dx": "dx_cell"
+ },
+ "study": {
+  "type": "stationary",
+  "settings": {},
+  "stored_fields": [
+   "semiconductor.net_doping"
+  ],
+  "sweep": {
+   "parameter": "L_d",
+   "values": [
+    0.0,
+    2e-08,
+    4e-08,
+    6e-08
+   ],
+   "reuse_build": true
+  }
+ },
+ "derived_values": [
+  {
+   "name": "implanted_atoms",
+   "expression": "semiconductor_net_doping + N_A",
+   "selection": [
+    "silicon_block"
+   ],
+   "operation": "integral",
+   "reference": "Q*w_open",
+   "tolerance": 1e-05
+  },
+  {
+   "name": "junction_depth",
+   "expression": "(1 + sign(semiconductor_net_doping))/(2*dx_cell)",
+   "selection": [
+    "column"
+   ],
+   "operation": "integral",
+   "reference": "x_j",
+   "tolerance": 0.02
+  }
+ ],
+ "analytic_curves": [
+  {
+   "name": "junction_curve",
+   "target": "sweep",
+   "expression": "x_j",
+   "tolerance": 0.02,
+   "series": "junction_depth"
+  },
+  {
+   "name": "depth_profile",
+   "target": "line",
+   "field": "semiconductor.net_doping",
+   "tolerance": 1e-05,
+   "line": [
+    "dx_cell/2",
+    "dx_cell/2",
+    "dx_cell/2",
+    "Ly - dx_cell/2"
+   ],
+   "expression": "Q*(exp(-(Ly - y - R_p)**2/(2*S**2)) + exp(-(Ly - y + R_p)**2/(2*S**2)))/(sqrt(2*pi)*S)*(erfc((dx_cell/2 - w_open)/(sqrt(2)*w_lat)) - erfc((dx_cell/2 + w_open)/(sqrt(2)*w_lat)))/2 - N_A"
+  },
+  {
+   "name": "mask_edge_profile",
+   "target": "line",
+   "field": "semiconductor.net_doping",
+   "tolerance": 1e-05,
+   "line": [
+    "dx_cell/2",
+    "Ly - R_p - dx_cell/2",
+    "Lx - dx_cell/2",
+    "Ly - R_p - dx_cell/2"
+   ],
+   "expression": "Q*(exp(-(dx_cell/2)**2/(2*S**2)) + exp(-(2*R_p + dx_cell/2)**2/(2*S**2)))/(sqrt(2*pi)*S)*(erfc((x - w_open)/(sqrt(2)*w_lat)) - erfc((x + w_open)/(sqrt(2)*w_lat)))/2 - N_A"
+  }
+ ]
+}

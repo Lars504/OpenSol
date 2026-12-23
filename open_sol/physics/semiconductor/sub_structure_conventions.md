@@ -78,6 +78,12 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
     another frequency must do the same. Electron and hole capture differ while the traps fill: use
     `core.state_trap_time` for the last state (heat, scalars), never the steady rate.
   - `trap_occupation` / `trap_rate` belong to the last state; a transient restart keeps them, a stationary solve resets.
+- doping_profile (`doping_profiles.py`, equations in its header; `definition_doping_profiles.py`): host closed forms at
+  cell centres / centroids, added through the same `add_doping` handles as doping. Dose rule: a window is cut to the
+  region and mirrored at its faces (`window_share`), so the integral is dose x window area at every spread; a new
+  profile or window kind has to keep that. The follower re-evaluates the whole profile (`set_doping_profile`) with the
+  window and surface of the build. A name that a live parameter may change goes into `FOLLOWED`, which
+  `_doping_follows_live` reads too.
 - surface_mobility (Lombardi) is lagged, not in Newton: `solve` wraps `_solve_state` in a re-solve loop that applies
   the normal field of each converged state (`_update_surface_mobility`) until the factors settle; carrier_n / _p then
   hold bulk x factor and `bulk_carrier_n / _p` the material values. Anything that needs a mobility relative to the

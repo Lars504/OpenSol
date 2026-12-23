@@ -487,13 +487,21 @@ class DriftDiffusionPhysics(PhysicsSolver):
         keeps the build value): the net doping is summed again in feature order (as the build) and the next solve
         starts cold (the equilibrium moved)."""
         part = self._doping_parts[handle]
-        mask_window, old_donors, old_acceptors, _ = part
+        _, old_donors, old_acceptors, _ = part
         donors = float(donors) if _is_number(donors) else old_donors
         acceptors = float(acceptors) if _is_number(acceptors) else old_acceptors
         if not all(np.all(np.isfinite(value) & (np.asarray(value) >= 0.0)) for value in (donors, acceptors)):
             raise ValueError(f"drift_diffusion '{self.name}': donors and acceptors must be finite and >= 0 [1/m^3], "
                              f'got {donors!r}, {acceptors!r}')
-        part[1:] = [donors, acceptors, _masked_doping(mask_window, donors, acceptors)]
+        self._replace_doping(part, donors, acceptors)
+
+    def set_doping_profile(self, handle, donors, acceptors) -> None:
+        """New donors / acceptors [1/m^3] (scalars or full-grid arrays) of an add_doping handle, as set_doping."""
+        self._replace_doping(self._doping_parts[handle], self._host_window_values(donors),
+                             self._host_window_values(acceptors))
+
+    def _replace_doping(self, part, donors, acceptors) -> None:
+        part[1:] = [donors, acceptors, _masked_doping(part[0], donors, acceptors)]
         self.system.clear_doping()
         for _, _, _, arrays in self._doping_parts:
             self.system.add_doping(*arrays)
