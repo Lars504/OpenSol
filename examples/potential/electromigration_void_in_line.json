@@ -1,0 +1,208 @@
+{
+  "title": "Void growth in a metal line under current (electromigration, analytic)",
+  "description": "A closed metal line carries a strong current: the electrons drag atoms along, tension builds up where they enter the metal, a void opens there and grows to its final size. Checked against closed forms.\n\n### Model\n- `electromigration` on planar triangles (0.5 um), a straight line of length `L` with a uniform current density `j` and resistivity `rho_e` at a uniform temperature `T_line`; no other physics is needed.\n- The current flows to the right, so the electrons (and, with a positive effective charge number, the atoms) go to the left: the cathode end is on the right.\n- All surfaces are closed. `void` opens the right end once the tension there reaches `sigma_c`; from then on it is a free surface (stress 0) that gives atoms to the metal.\n- The material values are round numbers for illustration, not measured data; only the atomic volume follows from the density and molar mass of copper. Published diffusion data scatter widely.\n\n### Analytic\n- Stress gradient that balances the electron wind: F = e Z rho_e j / Omega.\n- Before the void opens the tension at the end grows with the square root of time, 2 F sqrt(kappa t / pi), with the stress diffusivity kappa = D B Omega / (kB T). It reaches `sigma_c` at t = pi sigma_c^2 / (4 F^2 kappa).\n- At the end nothing moves any more: the stress falls linearly from 0 at the void to -F L at the closed end, and the void length is F L^2 / (2 B). Such a line stops degrading: it is saved by the compression of its far end (Blech effect).\n\n### Probes tab\n- `metal`: largest stress in the line, with the dashed `square_root_law` up to the opening. After it the largest stress is the tension left inside the line, which fades to 0.\n- `void`: volume of the void per metre of depth.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `t_void` | time at which the void opens [s] | 3 % (about nine time steps) |\n| `void_length` | final length of the void [m] | 2e-3 (the rest of the relaxation) |\n| `closed_end` | final stress at the closed end [Pa] | 2e-3 |\n\n### Notes\nRaise `sigma_c` above F L / 2 and the void never opens: the line is short enough for this current. Divide `L` or `j` by four to see the same.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "40*um",
+      "description": "length of the line, closed at both ends [m]"
+    },
+    {
+      "name": "H",
+      "expression": "1*um",
+      "description": "height of the line in the drawing [m]"
+    },
+    {
+      "name": "j",
+      "expression": 10000000000.0,
+      "description": "current density along the line, positive to the right [A/m^2]"
+    },
+    {
+      "name": "rho_e",
+      "expression": 4e-08,
+      "description": "electrical resistivity of the line at its temperature [Ohm m]"
+    },
+    {
+      "name": "T_line",
+      "expression": 573.15,
+      "description": "temperature of the line [K]"
+    },
+    {
+      "name": "D_0",
+      "expression": 1e-08,
+      "description": "prefactor of the atomic diffusivity [m^2/s] (illustrative)"
+    },
+    {
+      "name": "E_a",
+      "expression": 0.9,
+      "description": "activation energy of the diffusion [eV] (illustrative)"
+    },
+    {
+      "name": "Z_eff",
+      "expression": 1.0,
+      "description": "effective charge number (illustrative); positive: atoms go with the electrons"
+    },
+    {
+      "name": "Omega",
+      "expression": "63.546e-3/(8960*NA_const)",
+      "description": "volume of one copper atom [m^3]: molar mass / (density x Avogadro constant)"
+    },
+    {
+      "name": "B_eff",
+      "expression": 28000000000.0,
+      "description": "effective modulus of the confined line [Pa] (illustrative)"
+    },
+    {
+      "name": "sigma_c",
+      "expression": 40000000.0,
+      "description": "tension at which a void opens [Pa] (assumed)"
+    },
+    {
+      "name": "F",
+      "expression": "e_const*Z_eff*rho_e*j/Omega",
+      "description": "stress gradient that balances the electron wind [Pa/m]"
+    },
+    {
+      "name": "kappa",
+      "expression": "D_0*exp(-E_a*e_const/(kB_const*T_line))*B_eff*Omega/(kB_const*T_line)",
+      "description": "stress diffusivity [m^2/s]"
+    },
+    {
+      "name": "t_open",
+      "expression": "pi*sigma_c**2/(4*F**2*kappa)",
+      "description": "time at which the tension reaches sigma_c [s]; derived: square-root law"
+    },
+    {
+      "name": "t_end",
+      "expression": "3*L**2/kappa",
+      "description": "study duration [s]"
+    },
+    {
+      "name": "dt_step",
+      "expression": "t_end/1000",
+      "description": "time step [s]"
+    }
+  ],
+  "domain": {
+    "size_x": "L",
+    "size_y": "H"
+  },
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {
+      "name": "line",
+      "library": null,
+      "properties": {
+        "atom_diffusivity": "D_0",
+        "atom_diffusion_energy": "E_a",
+        "atomic_volume": "Omega",
+        "migration_modulus": "B_eff",
+        "effective_charge_number": "Z_eff"
+      },
+      "dispersion": null,
+      "selection": [
+        "all"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "migration",
+      "type": "electromigration",
+      "settings": {
+        "current_source": "uniform",
+        "current_density_x": "j",
+        "resistivity": "rho_e",
+        "temperature": "T_line",
+        "time_step": "dt_step"
+      },
+      "features": [
+        {
+          "name": "void",
+          "type": "void_surface",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "critical_stress": "sigma_c",
+            "void_cross_section": "H"
+          },
+          "enabled": true
+        },
+        {
+          "name": "metal",
+          "type": "metal_stress",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "critical_stress": "sigma_c"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "0.5*um"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "time_dependent",
+    "settings": {
+      "duration": "t_end",
+      "output_interval": "t_end/10"
+    },
+    "stored_fields": [
+      "migration.migration_stress"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "t_void",
+      "expression": "migration_void_nucleation_time",
+      "selection": [],
+      "operation": "expression",
+      "reference": "t_open",
+      "tolerance": 0.03
+    },
+    {
+      "name": "void_length",
+      "expression": "values/H",
+      "selection": [],
+      "operation": "last",
+      "source": "migration.void",
+      "reference": "F*L**2/(2*B_eff)",
+      "tolerance": 0.002
+    },
+    {
+      "name": "closed_end",
+      "expression": "migration_smallest_stress",
+      "selection": [],
+      "operation": "expression",
+      "reference": "-F*L",
+      "tolerance": 0.002
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "square_root_law",
+      "target": "migration.metal",
+      "expression": "where(t < t_open, 2*F*sqrt(kappa*t/pi), 0)"
+    }
+  ]
+}

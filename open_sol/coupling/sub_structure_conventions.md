@@ -213,6 +213,10 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   element mesh; no piezoelectric solid. The swelling term is an initial transfer for nonlinear solids in time_dependent
   runs only: in a stationary study it would solve the moisture before a coupled temperature arrived, since initial
   transfers run in coupling order. Self-test `selftests_moisture.py`.
+- Electromigration (`definitions_migration.py`): electric_currents -> 'electric_field' (d, n), heat ->
+  'temperature_state' (T and grad T, (1 + d, n)), linear solids -> 'initial_stress' (mean normal stress, once: the
+  transform returns None after the first time step). Same element mesh, initial transfers, one-way; a solid that is
+  itself coupled is refused in a time_dependent study (it is read before its couplings act). `selftests_migration.py`.
 - Electrostriction (`definitions_electrostriction.py`; law and stress convention in
   `physics/potential/electrostriction.py`): a material writer of the solid's initial_stress_* like magnetostriction,
   with array transfer values (relaxable). Every writer of initial_stress_* keeps the base values it read first, so two
