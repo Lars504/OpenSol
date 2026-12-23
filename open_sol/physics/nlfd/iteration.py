@@ -439,6 +439,61 @@ def _forcing(previous, norm, previous_norm, tolerance):
     return min(_FORCING_MAX, max(eta, 0.5 * tolerance / norm)) if norm > 0.0 else eta
 
 
+class ChannelMap:
+    """The block-Jacobi map G_J of the channels (all solved from one stored x) and its exact Jacobian products, shared
+    by solve_newton_krylov and the source power sweeps (continuation.py); solves = channel solves so far.
+    before_channel(channel) runs before each solve (study progress; raising there cancels)."""
+
+    def __init__(self, channel_physics, channels, order, store, linearization, before_channel=None):
+        self.channel_physics = channel_physics
+        self.channels = channels
+        self.order = order
+        self.store = store
+        self.linearization = linearization
+        self.before_channel = before_channel
+        self.solves = 0
+
+    def solve_channel(self, index):
+        if self.before_channel is not None:
+            self.before_channel(self.channels[index])
+        self.channel_physics[index]._solve(record_monitors=False)
+        self.solves += 1
+
+    def evaluate(self, x, out):
+        """out = G_J(x): the store takes x, every channel is solved from it (channel solutions = G_J(x))."""
+        self.store.write(x)
+        for index in self.order:
+            self.solve_channel(index)
+            self.store.read(index, self.channel_physics[index], out)
+
+    def solve_sources(self, index, sources, out):
+        """Channel `index` solved with `sources` in place of its own, read into its block of the store-layout `out`."""
+        physics = self.channel_physics[index]
+        own_sources = physics.sources
+        physics.sources = sources
+        try:
+            self.solve_channel(index)
+            # read before restoring: hz face_fields adds the face currents of physics.sources at read time
+            self.store.read(index, physics, out)
+        finally:
+            physics.sources = own_sources
+
+    def jacobian_product(self, tangent):
+        """J v = v - dG_J(x)[v] at the stored x (one solve per channel with an applied phasor)."""
+        context = self.linearization.tangent_context(tangent)
+        product = tangent.copy()
+        derivative = self.store.xp.empty_like(tangent)
+        blocks = self.store.blocks
+        for index in self.order:
+            source = self.linearization.source(index, context)
+            if source is None:
+                continue
+            self.solve_sources(index, [source], derivative)
+            product[blocks[index]] -= derivative[blocks[index]]
+            del source
+        return product
+
+
 def solve_newton_krylov(channel_physics, channels, order, store, linearization, settings, nonlinear_types,
                         before_channel=None, after_sweep=None):
     """Newton-Krylov root of x = G_J(x) per continuation step (warm-started): GMRES on J d = G_J(x) - x preconditioned
@@ -447,44 +502,10 @@ def solve_newton_krylov(channel_physics, channels, order, store, linearization, 
     after_sweep(step, newton step, residual) as solve_pump_depleted -> CascadeRecord; RuntimeError when non-finite."""
     originals = [list(physics.sources) for physics in channel_physics]
     blocks = store.blocks
-    counters = {'solves': 0}
+    channel_map = ChannelMap(channel_physics, channels, order, store, linearization, before_channel)
+    evaluate, jacobian_product = channel_map.evaluate, channel_map.jacobian_product
     history, sweeps, products, backtracks, residual, converged = [], 0, 0, 0, math.inf, False
     steps = settings.continuation_steps
-
-    def solve_channel(index):
-        if before_channel is not None:
-            before_channel(channels[index])
-        channel_physics[index]._solve(record_monitors=False)
-        counters['solves'] += 1
-
-    def evaluate(x, out):
-        """out = G_J(x): the store takes x, every channel is solved from it (channel solutions = G_J(x))."""
-        store.write(x)
-        for index in order:
-            solve_channel(index)
-            store.read(index, channel_physics[index], out)
-
-    def jacobian_product(tangent):
-        """J v = v - dG_J(x)[v] at the stored x (one solve per channel with an applied phasor)."""
-        context = linearization.tangent_context(tangent)
-        product = tangent.copy()
-        derivative = store.xp.empty_like(tangent)
-        for index in order:
-            source = linearization.source(index, context)
-            if source is None:
-                continue
-            physics = channel_physics[index]
-            sources = physics.sources
-            physics.sources = [source]
-            try:
-                solve_channel(index)
-                # read before restoring: hz face_fields adds the face currents of physics.sources at read time
-                store.read(index, physics, derivative)
-            finally:
-                physics.sources = sources
-            product[blocks[index]] -= derivative[blocks[index]]
-            del source
-        return product
 
     try:
         for step in range(1, steps + 1):
@@ -562,7 +583,7 @@ def solve_newton_krylov(channel_physics, channels, order, store, linearization, 
     for physics in channel_physics:
         physics.record_monitors()
     return CascadeRecord(mode='pump_depleted', order=tuple(channels[index].name for index in order),
-                         channel_solves=counters['solves'], sweeps=sweeps, converged=converged,
+                         channel_solves=channel_map.solves, sweeps=sweeps, converged=converged,
                          residual=float(residual), tolerance=float(settings.tolerance),
                          residual_history=tuple(float(value) for value in history), continuation_steps=steps,
                          method='newton', gmres_iterations=products, backtracks=backtracks)

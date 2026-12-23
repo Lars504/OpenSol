@@ -1236,7 +1236,7 @@ _RESULTS_NOTES = (
         'tolerance, max_basis, exact_solves, reduced_solves, rejected_tries, restarts, deflated, basis_size, '
         'worst_accepted_residual, acceptance}} (frequency_domain with sweep_method reduced); n_channels (channel snapshots), nonlinear_solve {physics: {mode, order, '
         'channel_solves, sweeps, converged, residual, tolerance, residual_history, continuation_steps, method, '
-        'gmres_iterations, backtracks}} and feedback (solution-feedback record or absent) (nonlinear_frequency_domain).',
+        'gmres_iterations, backtracks, power_sweep (with a power_sweep feature)}} and feedback (solution-feedback record or absent) (nonlinear_frequency_domain).',
         'convergence (StudySpec.adaptation; also convergence.json, Results.convergence()) {target, method, tolerance, '
         'max_levels, growth, max_cells, anisotropic, meshes [refined], levels [{level, cells {mesh: cells incl. '
         'padding}, window_cells {mesh: n}, n_cells, refined_cells (window cells of the refined meshes), value (target), '

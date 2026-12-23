@@ -39,6 +39,8 @@ from ..em.materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from ..em.memory_estimates import ASSEMBLY_PHASE, fdfd_memory_estimate
 from ..em.placement import PERMITTIVITY_SLOTS
 from .adjoint import ADJOINT_MAX_PRODUCTS
+from .continuation import SWEEP_BUFFERS
+from .definition_continuation import POWER_SWEEP, sweep_values, sweep_work
 from .definition_sheets import SHEET_NONLINEARITY, SURFACE_CHI2, sheet_mixing_tensors
 from .iteration import (ANDERSON_GRAM_CHUNK, GMRES_MAX_ITERATIONS, GMRES_RESTART, ITERATION_METHODS,
                         NEWTON_BUFFERS)
@@ -547,8 +549,8 @@ def _make_channel_apply(name):
         target = fdfd_apply(ctx, solver.channel(channel), _channel_feature_spec(feature_spec, polarization, name),
                             _channel_values(values, polarization, name), selection)
         if name in _FOLLOWING_SOURCE_PARAMS:   # a reused sweep build re-sets the source in place (no rebuild, kept factors)
-            ctx.follow_parameters(feature_spec.params, values, target.amplitude_params, target.set_amplitude, solver,
-                                  f"feature '{feature_spec.name}'")
+            ctx.follow_parameters(feature_spec.params, values, target.amplitude_params,
+                                  solver.source_amplitude_setter(target), solver, f"feature '{feature_spec.name}'")
         return ChannelFeature(channel, target)
     return apply
 
@@ -1419,6 +1421,9 @@ def _time_estimate(settings_values, mesh, context):
         evaluations, evaluations_limit = steps + newton_steps * NEWTON_EVALUATIONS_PER_STEP_GUESS, None
         passes = newton_steps * min(NEWTON_PRODUCTS_PER_STEP_GUESS, GMRES_MAX_ITERATIONS)
         passes_limit = float(iteration_limit * steps * GMRES_MAX_ITERATIONS)
+        sweep = sweep_values(physics_spec, context.parameters)
+        if sweep is not None:   # every point of a power sweep (guesses)
+            evaluations, passes = sweep_work(sweep, evaluations, passes)
         solves, solves_limit = evaluations * n_channels + passes * len(targets), None
     else:
         passes = evaluations = float(min(PICARD_SWEEPS_GUESS, iteration_limit) * steps)
@@ -1460,7 +1465,7 @@ def _time_estimate(settings_values, mesh, context):
     krylov_double = (te.elementwise(store, 2 * GMRES_RESTART, 2, COMPLEX128_BYTES, launches=8), te.Sync(2),
                      te.PythonCalls(30 + 4 * n_channels))
     if newton:
-        count, limit = _over(outer, passes, passes_limit)
+        count, limit = _over(outer, passes, passes_limit if sweep is None else None)   # a fold adds points
         tangents = tuple(_term_ops(term, n_cells, slots=term.order) for term in applied)
         items.append(te.TimeItem(NEWTON_PRODUCTS_ITEM, 'product', count, 'guess', tangents + krylov,
                                  limit=limit, counter=physics_counter + ('newton_gmres_iterations',) if single else ()))
@@ -1573,6 +1578,9 @@ def _memory_estimate(settings_values, mesh, context):
                             newton_bytes),
                            (f'Newton tangent fields ({tangent_arrays} x complex128)',
                             tangent_arrays * COMPLEX128_BYTES * n_cells)]
+        if _enabled_features(physics_spec, POWER_SWEEP.name):
+            iteration_items.append((f'power sweep vectors ({SWEEP_BUFFERS} x the store, complex128)',
+                                    SWEEP_BUFFERS * COMPLEX128_BYTES * store_elements))
     elif pump_depleted:
         # iteration.AndersonMixer: the complex64 dX / dF history, the complex128 iterate buffers, the float32 history
         # product and (depth > 0) the float64 Gram chunk of _coefficients
@@ -1636,7 +1644,8 @@ def _memory_estimate(settings_values, mesh, context):
         order=[channels[index].name for index in solve_order(channels)], n_cells=n_cells, back_end=back_end,
         symmetric=not general, settings=settings_values, optimization=context.spec.study.type == OPTIMIZATION_STUDY,
         kerr=bool(kerr_targets), recycles=back_end in ('scipy_splu',) + HOST_DIRECT_BACK_ENDS, labels=labels,
-        polarizations=sorted({channel.polarization for channel in channels}))
+        polarizations=sorted({channel.polarization for channel in channels}),
+        power_sweep=(sweep_values(physics_spec, context.parameters) or {}).get('method') if newton else None)
     return estimate.with_methods((method,))   # zero-byte items (no hz channel, no Kerr term) were dropped by the parts
 
 
@@ -1727,7 +1736,7 @@ EM_FDFD_NONLINEAR = PhysicsType(
             'third harmonic, sum and difference frequencies, Kerr effect and parametric gain, with quasi phase '
             'matching by periodic poling.',
     settings=_SETTINGS,
-    features=(_HARMONIC_CHANNEL, _CHI2_MEDIUM, _CHI3_MEDIUM, SURFACE_CHI2, SHEET_NONLINEARITY, _PEC_DOMAIN,
+    features=(_HARMONIC_CHANNEL, _CHI2_MEDIUM, _CHI3_MEDIUM, SURFACE_CHI2, SHEET_NONLINEARITY, POWER_SWEEP, _PEC_DOMAIN,
               _CONDUCTING_SHEET, _DESIGN_REGION, *(_channel_feature_type(name) for name in _CHANNEL_FEATURE_NAMES)),
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=EM_MATERIAL_SCHEMAS['modes'],
@@ -1756,12 +1765,14 @@ def _selftest_cases():
     from .selftests import NLFD_CPU_SELFTESTS, NLFD_GPU_SELFTESTS
     from .selftests_adjoint import CASCADE_ADJOINT_SELFTESTS
     from .selftests_backend import NLFD_BACKEND_SELFTESTS
+    from .selftests_continuation import CONTINUATION_SELFTESTS
     from .selftests_feedback import FEEDBACK_SELFTESTS
     from .selftests_library import LIBRARY_SELFTESTS
     from .selftests_sheets import SHEET_CPU_SELFTESTS, SHEET_GPU_SELFTESTS
     from .selftests_sheets_bloch import SHEET_BLOCH_SELFTESTS
     return (NLFD_CPU_SELFTESTS + NLFD_GPU_SELFTESTS + FEEDBACK_SELFTESTS + CASCADE_ADJOINT_SELFTESTS
             + SHEET_CPU_SELFTESTS + SHEET_GPU_SELFTESTS + SHEET_BLOCH_SELFTESTS + LIBRARY_SELFTESTS
+            + CONTINUATION_SELFTESTS
             + NLFD_BACKEND_SELFTESTS)
 
 

@@ -1,0 +1,69 @@
+{
+  "title": "Bistable Kerr cavity followed around its S-curve (nonlinear FDFD, analytic)",
+  "description": "Transmission of a Fabry-Perot cavity with a Kerr medium against the pump power: a power sweep that follows the whole S-shaped curve, the unstable middle branch included.\n\n### Model\n- One E_z channel p at 1550 nm (`em_fdfd_nonlinear`, `coupling_mode` pump_depleted, Newton iterations) on a y-periodic strip (4 rows of 10 nm, absorbing cpml layers along x).\n- Two quarter-wave slabs (110 nm, eps_r 12.25) around a 640 nm vacuum gap filled with an isotropic chi3 of 1e-18 m^2/V^2: a fictitious material, only chi3 |E|^2 matters. The gap is shorter than the linear resonance (near 780 nm); the Kerr index pulls it onto resonance.\n- `power_sweep`, method arclength: starts at the power factor 0.2 (times the drawn pump, chi3 |A_in|^2 = 0.133) and follows the solution curve to 1.5. Set its method to listed to see the hysteresis loop of a pump turned up and down.\n\n### Expected\nThe nonlinear lattice equation can be run backwards from the transmitted wave, which gives the pump power as a single-valued function of the transmitted field:\n- folds (switching powers) at the factors 0.941 (up) and 0.633 (down), three solutions between them\n- transmission 0.24 and 0.93 at the two folds, 1 at resonance (factor 0.676, upper branch)\n\nThese numbers were computed with that recursion outside the solver; the self-test nlfd_power_sweep_arclength compares every point with it.\n\n### Results tab\n`power_sweep`: `through_field_abs` and `through_flux_flux` vs the power factor trace the S; `behind_fold` = 1 marks the unstable branch; `fold_powers` lists the switching powers. Points without that mark are not proven stable: self-pulsing is not checked.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `T_max` | largest transmission on the curve (1 on resonance: lossless, symmetric) | ~1 % (estimated: point spacing and cpml reflection) |",
+  "version": 1,
+  "parameters": [
+    {"name": "lam_p", "expression": "1550*nm", "description": "pump vacuum wavelength [m]"},
+    {"name": "dx_cell", "expression": "10*nm", "description": "uniform cell size [m]"},
+    {"name": "Ly", "expression": "4*dx_cell", "description": "y period of the periodic strip [m] (4 cells)"},
+    {"name": "eps_mirror", "expression": 12.25, "description": "relative permittivity of the mirror slabs"},
+    {"name": "w_mirror", "expression": "11*dx_cell", "description": "mirror slab thickness [m] (a quarter wave)"},
+    {"name": "w_gap", "expression": "64*dx_cell", "description": "Kerr gap [m]"},
+    {"name": "chi3_gap", "expression": 1e-18, "description": "chi3 of the gap [m^2/V^2] (fictitious)"},
+    {"name": "A_in", "expression": "sqrt(0.1/(0.75*chi3_gap))", "description": "drawn pump amplitude [V/m]: index term (3/4) chi3 A_in^2 = 0.1 (3.65e8)"},
+    {"name": "x_front", "expression": "40*dx_cell", "description": "x position of the first mirror face [m]"},
+    {"name": "x_gap", "expression": "x_front + w_mirror", "description": "x position of the gap [m]"},
+    {"name": "x_back", "expression": "x_gap + w_gap", "description": "x position of the second mirror [m]"},
+    {"name": "x_out", "expression": "x_back + w_mirror + 20.5*dx_cell", "description": "x position of the output monitors [m] (a cell centre)"},
+    {"name": "Lx", "expression": "x_back + w_mirror + 40*dx_cell", "description": "strip length [m] (CPML at both x ends, outside the window)"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "source_line", "kind": "line", "params": {"x0": "20.5*dx_cell", "y0": 0.0, "x1": "20.5*dx_cell", "y1": "Ly"}},
+    {"name": "front_mirror", "kind": "rectangle", "params": {"x0": "x_front", "y0": 0.0, "x1": "x_gap", "y1": "Ly"}},
+    {"name": "kerr_gap", "kind": "rectangle", "params": {"x0": "x_gap", "y0": 0.0, "x1": "x_back", "y1": "Ly"}},
+    {"name": "back_mirror", "kind": "rectangle", "params": {"x0": "x_back", "y0": 0.0, "x1": "x_back + w_mirror", "y1": "Ly"}},
+    {"name": "out_line", "kind": "line", "params": {"x0": "x_out", "y0": 0.0, "x1": "x_out", "y1": "Ly"}},
+    {"name": "out_point", "kind": "point", "params": {"x": "x_out", "y": "1.5*dx_cell"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "mirror", "library": null, "properties": {"eps_r": "eps_mirror"}, "dispersion": null,
+     "selection": ["front_mirror", "back_mirror"]}
+  ],
+  "physics": [
+    {
+      "name": "nl",
+      "type": "em_fdfd_nonlinear",
+      "settings": {"bc_y_lo": "periodic", "bc_y_hi": "periodic", "coupling_mode": "pump_depleted",
+                   "iteration_method": "newton"},
+      "features": [
+        {"name": "p", "type": "harmonic_channel", "selection": [],
+         "params": {"definition": "wavelength", "wavelength": "lam_p", "polarization": "ez"}, "enabled": true},
+        {"name": "kerr", "type": "chi3_medium", "selection": ["kerr_gap"],
+         "params": {"tensor": "isotropic", "strength": "chi3", "chi3_real": "chi3_gap"}, "enabled": true},
+        {"name": "pump", "type": "line_source", "selection": ["source_line"],
+         "params": {"channel": "p", "amplitude": "A_in", "phase": 0.0}, "enabled": true},
+        {"name": "through", "type": "field_probe", "selection": ["out_point"],
+         "params": {"channel": "p", "component": "ez"}, "enabled": true},
+        {"name": "through_flux", "type": "flux_monitor", "selection": ["out_line"],
+         "params": {"channel": "p"}, "enabled": true},
+        {"name": "power_sweep", "type": "power_sweep", "selection": [],
+         "params": {"method": "arclength", "start": 0.2, "stop": 1.5, "max_step": 0.1,
+                    "power_sweep": [0.5, 0.65, 0.8, 0.9, 1.0], "up_and_down": true}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "nonlinear_frequency_domain", "settings": {}, "stored_fields": ["nl.e_abs"], "sweep": null},
+  "solver_defaults": {"backend": "cpu"},
+  "derived_values": [
+    {"name": "T_max", "expression": "(through_field_abs/A_in)**2/x", "selection": [], "operation": "max",
+     "source": "nl.power_sweep", "at": null, "reference": 1.0, "tolerance": 0.02}
+  ],
+  "analytic_curves": []
+}

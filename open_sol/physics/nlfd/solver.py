@@ -25,6 +25,7 @@ from ..em.solvers.fdfd_2d import FDFDPhysics
 from ..em.yee_grid import grid_cell_widths
 from .absorption import absorbed_power_density, carrier_density
 from .adjoint import cascade_sensitivity
+from .continuation import SWEEP_NEEDS, solve_power_sweep
 from .iteration import (ITERATION_METHODS, PumpDepletedSettings, solve_newton_krylov, solve_pump_depleted,
                         solve_undepleted)
 from .media import bulk_medium
@@ -131,6 +132,7 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         self._kerr_terms = {}         # target index -> KerrOperatorTerm (pump_depleted picard)
         self.free_carriers = None     # sources.FreeCarriers (pump_depleted with a chi(3) carrier model)
         self.linearization = None     # sources.NewtonLinearization (pump_depleted newton)
+        self.power_sweep = None       # continuation.PowerSweep: solve_nonlinear runs all its points
         self._power_scalars = None    # (store versions, scalars) cache
         self._cell_area = None
         self._q_abs_total = None
@@ -434,12 +436,36 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
             self._q_abs_key = key
         return self._q_abs_total
 
+    # --- power sweep (continuation.py) ---
+
+    def set_power_sweep(self, sweep):
+        """Make every solve_nonlinear run the points of a continuation.PowerSweep -> sweep; ValueError outside
+        pump_depleted newton, for an unknown channel or beside another sweep."""
+        if self.power_sweep is not None:
+            raise ValueError('em_fdfd_nonlinear: one power sweep per physics')
+        if self.coupling_mode != 'pump_depleted' or self.iteration_settings.iteration_method != 'newton':
+            raise ValueError(f'power sweep {SWEEP_NEEDS}')
+        self.channel_index(sweep.channel)
+        self.power_sweep = sweep
+        self._dirty = True
+        return sweep
+
+    def source_amplitude_setter(self, source):
+        """source.set_amplitude for a reused sweep build: the values count as drawn for a power sweep, which leaves its
+        sources at its last power."""
+        def set_drawn(*values):
+            source.set_amplitude(*values)
+            if self.power_sweep is not None:
+                self.power_sweep.source_scale.forget(source)
+        return set_drawn
+
     # --- study hooks ---
 
-    def solve_nonlinear(self, before_channel=None, after_sweep=None):
+    def solve_nonlinear(self, before_channel=None, after_sweep=None, after_point=None):
         """Solve the channels in coupling_mode -> CascadeRecord (undepleted: once each in rank order; pump_depleted:
         sweeps to the tolerance, converged False after max_iterations); before_channel(channel) runs before each channel
-        solve (progress, cancel), after_sweep(step, sweep, residual) after each pump-depleted sweep."""
+        solve (progress, cancel), after_sweep(step, sweep, residual) after each pump-depleted sweep. With a power_sweep
+        every point of it, after_point(point) after each (continuation.solve_power_sweep)."""
         if self.mixing is None:
             self._build_mixing()
         order = solve_order(self.channels)
@@ -448,6 +474,9 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
             after_sweep = self._logged_sweeps(log, after_sweep)
         if self.coupling_mode == 'undepleted':
             self.cascade = solve_undepleted(self.channel_physics, self.channels, order, self.store, before_channel)
+        elif self.power_sweep is not None:
+            self.cascade = solve_power_sweep(self, self.power_sweep, order, _NONLINEAR_SOURCES, before_channel,
+                                             after_sweep, after_point)
         elif self.linearization is not None:
             self.cascade = solve_newton_krylov(self.channel_physics, self.channels, order, self.store,
                                                self.linearization, self.iteration_settings, _NONLINEAR_SOURCES,
@@ -484,6 +513,8 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
 
     def solve_design(self):
         """optimization study hook: solve the cascade at the current design (channels record their objectives)."""
+        if self.power_sweep is not None:
+            raise ValueError('optimization: a power sweep has no single solution to optimise; disable power_sweep')
         self.solve_nonlinear()
 
     def eps_sensitivity(self):

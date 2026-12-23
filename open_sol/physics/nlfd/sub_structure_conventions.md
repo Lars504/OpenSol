@@ -80,6 +80,18 @@ iterate media). Its table entry is the host representative tensor (validation an
 come from `site_tensor` (`MixingTerm.components` of a sheet term only filter / describe). Kerr operator terms and
 carriers read a phasor's `bulk_terms` only; absorption and the adjoint read the sheet terms too.
 
+## Power sweep (continuation.py)
+- `solver.power_sweep` (feature power_sweep, newton only) makes one `solve_nonlinear` run every point; method, bordered
+  system and what behind_fold proves are in the header of continuation.py. The residual, Jacobian and store reads are
+  `iteration.ChannelMap`, shared with `solve_newton_krylov`: a term with a wrong tangent breaks the sweep too.
+- The swept sources are rescaled in place (`SourceScale`, set_amplitude) and stay at the last point's power, so every
+  reader of a source agrees with the shown solution; the drawn amplitudes are kept there. A linear source of a channel
+  needs `amplitude_params` + `set_amplitude`, its field linear in the amplitude (a 'power' quadratic); a setter of a
+  reused sweep build goes through `solver.source_amplitude_setter`, else the drawn value is guessed.
+- Monitors keep one value per omega, so a point's values are read right after it (`monitor_values`: flux, mode and
+  probe); a new monitor type has to be added there to appear in the sweep result.
+- Never label a point stable: an even number of folds only means 'no fold instability'.
+
 ## Krylov precision
 - The Newton steps run `iteration.real_gmres(single_basis=True)` (complex64 basis, forcing raised to
   GMRES_SINGLE_MIN_TOLERANCE); the pump-depleted adjoint keeps complex128 (it solves to the iteration tolerance; a
@@ -102,6 +114,8 @@ carriers read a phasor's `bulk_terms` only; absorption and the adjoint read the 
 - selftests_sheets / selftests_backend import private spec builders and checks of selftests / selftests_sheets /
   selftests_adjoint: changing one changes those cases too. What each reference relies on (strip layout, tolerances,
   fictitious coefficients) is in the comment above the case.
+- selftests_continuation: the reference S-curve is the lattice equation run backwards from the outgoing wave (exact for
+  the interior scheme, no closed form needed); only the CPML reflection separates it from the solve.
 - nlfd_cpu_gpu also holds the closed forms of the Kerr SPM phase, the 2D-material sheets and the optimization run (no
   cases of their own): keep its `_CLOSED_FORMS` when trimming it.
 

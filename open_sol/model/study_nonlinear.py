@@ -33,7 +33,9 @@ def _run_nonlinear_frequency_domain(session, values, emit, control, service):
         [_CHANNEL_STAGE] + [_FEEDBACK_STAGE] * bool(feedback), feedback=feedback)
     status, records, n_snapshots, feedback_record = stage.status, {}, 0, None
     if status == 'completed':
-        status, records = _solve_channels(session, solved, stage.stages.stage_emit(_CHANNEL_STAGE), control, service)
+        status, records = _solve_channels(session, solved, stage.stages.stage_emit(_CHANNEL_STAGE), control, service,
+                                          show_point=lambda name, point: _point_snapshots(
+                                              session, solved, name, point, stage.recorder, stage.live))
     if status == 'completed' and feedback:
         def solve_again(emit_round):
             round_status, round_records = _solve_channels(session, solved, emit_round, control, service,
@@ -67,10 +69,11 @@ def _sweep_fraction(step, steps, residual, tolerance):
     return (step - 1 + within) / steps
 
 
-def _solve_channels(session, solved, emit, control, service, log_details=True):
+def _solve_channels(session, solved, emit, control, service, log_details=True, show_point=None):
     """solve_nonlinear of every nonlinear physics with Progress (and the cancel check) before each channel solve and a
-    log line per pump-depleted sweep; logs non-convergence and (log_details: not in feedback rounds) the mixing terms
-    and solve summaries -> (status, {physics: CascadeRecord dict})."""
+    log line per pump-depleted sweep (a power sweep: per point, then show_point(physics name, point)); logs
+    non-convergence and (log_details: not in feedback rounds) the mixing terms and solve summaries -> (status,
+    {physics: CascadeRecord dict})."""
     runner = session.runner
     solvers = {name: runner.physics[name] for name in solved}
     solver_warnings = _SolverWarnings(solvers, emit)
@@ -105,12 +108,31 @@ def _solve_channels(session, solved, emit, control, service, log_details=True):
             emit(LogEvent('info', f'{name}: {step_text}{iteration_word} {sweep}: largest relative channel change '
                                   f'{residual:.3e} (tolerance {settings.tolerance:.1e})'))
 
+        power_sweep = solver.power_sweep
+
+        def after_point(point, name=name, power_sweep=power_sweep, fraction=fraction):
+            fraction[0] = point['fraction']
+            emit(LogEvent('info', f'{name}: {power_sweep.point_text(point)}'))
+            if show_point is not None:
+                show_point(name, point)
+
         try:
-            cascade = solver.solve_nonlinear(before_channel, after_sweep)
+            cascade = (solver.solve_nonlinear(before_channel, after_sweep) if power_sweep is None
+                       else solver.solve_nonlinear(before_channel, None, after_point))
         except Cancelled:
+            if power_sweep is not None and power_sweep.points:   # the finished points are kept
+                records[name] = {**asdict(solver.cascade), 'power_sweep': power_sweep.summary()}
             return 'cancelled', records
         records[name] = asdict(cascade)
-        if pump_depleted:
+        if power_sweep is not None:
+            records[name]['power_sweep'] = power_sweep.summary()
+            folds = ', '.join(f'{power:.6g}' for power in power_sweep.fold_powers) or 'none'
+            emit(LogEvent('info', f'{name}: power sweep of channel {power_sweep.channel}: {len(power_sweep.points)} '
+                                  f'point(s), {cascade.sweeps} Newton step(s), {cascade.gmres_iterations} GMRES '
+                                  f'product(s), {cascade.channel_solves} channel solves; fold(s) at power: {folds}'))
+            for warning in power_sweep.warnings:
+                emit(LogEvent('warning', f'{name}: {warning}'))
+        elif pump_depleted:
             work = (f'{cascade.sweeps} Newton step(s), {cascade.gmres_iterations} GMRES product(s), '
                     f'{cascade.channel_solves} channel solves' if newton else f'{cascade.sweeps} sweep(s)')
             remedy = ('continuation_steps > 1 or more iterations' if newton
@@ -129,6 +151,33 @@ def _solve_channels(session, solved, emit, control, service, log_details=True):
     return 'completed', records
 
 
+def _snapshot_text(solver, channel, point=None):
+    """Label of a channel's snapshot: 'channel <name>: lambda = <nm> nm', ', power <factor>' of a power sweep's point
+    (default its last converged one) and ' (not converged)'."""
+    text = _channel_text(channel)
+    if solver.power_sweep is not None:
+        point = point or next(entry for entry in reversed(solver.power_sweep.points) if entry['converged'])
+        return f"{text}, power {point['power']:.6g} (point {point['number']})"
+    return text + ('' if solver.cascade.converged else ' (not converged)')
+
+
+def _point_snapshots(session, solved, name, point, recorder, live):
+    """One snapshot per channel of physics `name` at a power sweep's point (snapshots 'every_point'; the last point is
+    the study's final record). Stored fields only: the solver keeps no solution but the last point's."""
+    solver = session.runner.physics[name]
+    if solver.power_sweep.snapshots != 'every_point' or not point['converged'] or point['last']:
+        return
+    shown = solver.selected_channel
+    for channel_name in solver.cascade.order:
+        channel = solver.channels[solver.channel_index(channel_name)]
+        _select(session, name, solver, _select_channel, channel_name)
+        text = _snapshot_text(solver, channel, point)
+        recorder.record(label=text if len(solved) == 1 else f'{name} {text}',
+                        blank_physics={other for other in solved if other != name})
+        live.update()
+    _select(session, name, solver, _select_channel, shown)
+
+
 def _channel_snapshots(session, solved, recorder, live):
     """One snapshot per channel of each nonlinear physics in solve order, labelled 'channel <name>: lambda = <nm> nm'
     (several physics: '<physics> ' first; the others NaN), the last final; then each shows its first input channel."""
@@ -140,7 +189,7 @@ def _channel_snapshots(session, solved, recorder, live):
     stored = {}   # (physics, channel name) -> its Snapshot (the recorder skips them once full)
     for position, (name, channel) in enumerate(entries):
         _select(session, name, solvers[name], _select_channel, channel.name)
-        text = _channel_text(channel) + ('' if solvers[name].cascade.converged else ' (not converged)')
+        text = _snapshot_text(solvers[name], channel)
         n_stored = len(session.snapshots)
         recorder.record(final=position == len(entries) - 1, label=text if len(solvers) == 1 else f'{name} {text}',
                         blank_physics={other for other in solvers if other != name},
@@ -178,11 +227,16 @@ _DESCRIPTION = (
     'properties reading one are validation errors. The run log lists the mixing terms and each channel solve. One '
     'snapshot per channel in solve order (default stored field the primary e_abs), labelled "channel <name>: lambda '
     '= <nm> nm" (several nonlinear physics: their name first, the others NaN); afterwards each shows its first input '
-    'channel. ticks = n_channels; summary nonlinear_solve = {physics: {mode, order (channel names in solve order), '
-    "channel_solves, sweeps, converged, residual, tolerance, residual_history, continuation_steps, method ('picard' | "
-    "'newton', '' undepleted), gmres_iterations, backtracks}}. Spectra (a QPM tuning curve, SHG versus pump "
-    'wavelength) and power curves: parameter sweeps over the poling period, input wavelength or source amplitude, '
-    'with derived values of channel monitors or the power_exchange_<channel> scalars.')
+    'channel. A power_sweep feature runs all its powers inside the one solve (a log line per point; snapshots of the '
+    'last converged point or of every point, labels ending in ", power <factor> (point <n>)"; cancelled: the finished '
+    'points are kept). ticks = n_channels; summary nonlinear_solve = {physics: {mode, order (channel names in solve '
+    "order), channel_solves, sweeps, converged, residual, tolerance, residual_history, continuation_steps, "
+    "method ('picard' | "
+    "'newton', '' undepleted), gmres_iterations, backtracks, with a power sweep power_sweep {channel, method, end, "
+    'power, converged, jumped, behind_fold (a value per point), fold_powers, warnings} and the counts of all points}}. '
+    'Spectra (a QPM tuning curve, SHG versus pump wavelength) and power curves without memory of the previous power: '
+    'parameter sweeps over the poling period, input wavelength or source amplitude, with derived values of '
+    'channel monitors or the power_exchange_<channel> scalars.')
 
 
 def register(registry):

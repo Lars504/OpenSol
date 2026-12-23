@@ -100,7 +100,7 @@ _NL_ADJOINT_SYMBOLS = (
 
 
 def nonlinear_method(*, channels, order, n_cells, back_end, symmetric, settings, optimization, kerr, recycles,
-                     labels, polarizations=('ez',)) -> SolveMethod:
+                     labels, polarizations=('ez',), power_sweep=None) -> SolveMethod:
     """SolveMethod of NonlinearHarmonicPhysics.solve_nonlinear (iteration.solve_undepleted / solve_pump_depleted /
     solve_newton_krylov): channels = (name, vacuum wavelength [m]) in declared order, order = names in solve order,
     n_cells per channel, the 'linear' back_end (symmetric: an LDL^T where the library has one), the physics' resolved
@@ -109,7 +109,8 @@ def nonlinear_method(*, channels, order, n_cells, back_end, symmetric, settings,
     labels = the memory items each step creates: 'assembled', 'factor', 'solve' (channel solve vectors, solutions),
     'sources', 'iterate', 'fields', 'adjoint' (None: no adjoint objective); polarizations: those of the channels
     ('ez' / 'hz'), which pick the channel equations; recycles (a SuperLU / MUMPS / PARDISO factor) also re-solves an
-    optimization's later designs by GMRES on each channel's kept factor (fdfd_2d._solve_linear)."""
+    optimization's later designs by GMRES on each channel's kept factor (fdfd_2d._solve_linear); power_sweep = the
+    method of an enabled power_sweep feature (continuation.py), newton only."""
     equation, symbols = _channel_equation(tuple(polarizations))
     pump_depleted = settings['coupling_mode'] == 'pump_depleted'
     newton = pump_depleted and settings['iteration_method'] == 'newton'
@@ -148,11 +149,17 @@ def nonlinear_method(*, channels, order, n_cells, back_end, symmetric, settings,
     ramp = int(settings['continuation_steps'])
     ramped = f', for each of {ramp} steps that raise the sources gradually' if ramp > 1 else ''
     if newton:
+        swept = ''
+        if power_sweep == 'arclength':
+            swept = (' The power sweep repeats this at every point of the solution curve: the pump power is then an '
+                     'unknown too, so the points also pass the turning powers.')
+        elif power_sweep is not None:
+            swept = ' The power sweep repeats this at every power, starting from the fields of the one before.'
         steps.append(MethodStep(
             'iterate', 'Correct all channels together (Newton-Krylov)',
             'The pump also feels the conversion, so all stored fields are corrected at once: each Newton step takes a '
             'few GMRES rounds, each solving the nonlinear channels once more on their own factors. It stops when the '
-            f'fields change by less than {tolerance:.3g} (at most {limit} steps{ramped}).',
+            f'fields change by less than {tolerance:.3g} (at most {limit} steps{ramped}).' + swept,
             terms=('newton', 'newton_krylov'), creates=tuple(labels['iterate']),
             work=(NEWTON_PRODUCTS_ITEM,), equation=_NEWTON_EQUATION, symbols=_NEWTON_SYMBOLS, diagram='newton'))
     elif pump_depleted:
