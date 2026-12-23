@@ -180,6 +180,13 @@ class PulsedDesignSolver(DesignAdjointSolver, Protocol):
 
 
 @runtime_checkable
+class DesignFollowingSolver(HarmonicAdjointSolver, Protocol):
+    """optimization on a solver that takes dJ/d eps on the cells of the design regions only (em_eme_3d): the study tells
+    it the regions other physics write on its mesh (the same device at another wavelength)."""
+    def follow_design(self, regions): ...
+
+
+@runtime_checkable
 class OptomechanicalSolver(Protocol):
     """optomechanics, quantum_noise (solid_mechanics): the optomechanical_coupling features and the backward-scattering
     k_z."""

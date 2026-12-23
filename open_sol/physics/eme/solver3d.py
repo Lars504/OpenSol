@@ -11,25 +11,34 @@ port results, and the E phasor reconstructed at the cell centres of the whole gr
 # Factor: the 'eigen' node's factorize_host per section (host SuperLU, cuDSS LU or a MUMPS / PARDISO LU on the host;
 # the transverse-H operator is not complex symmetric, so no LDL^T, and no _mixed factorization is offered: ARPACK at
 # machine precision needs refined solves).
-# Adjoint (adjoint.cross_section_gradient): eps_sensitivity = dJ/d eps_xx, eps_yy, eps_r of every window cell from the
-# kept cascade; no design regions in 3D yet (the optimization study is 2D only).
+# Adjoint: eps_sensitivity = dJ/d eps_xx, eps_yy, eps_r per cell from the kept cascade. Without design regions, on every
+# window layer by reciprocity (adjoint.cross_section_gradient: exact for a complete mode basis, no solve). With design
+# regions (add_design_region, add_shape_region, or those of another physics: follow_design), on their z layers only and
+# as the exact derivative of the truncated scheme (truncated_adjoint: one factorisation and some tens of block solves
+# per design section). An extruded density or an outline is constant along y: the chip plane, layout axes (z, x).
+import time
 from dataclasses import replace
 
 import numpy as np
 from ...core.backend import to_host
 
 from ...core.constants import DTYPE, EPS0, MU0
+from ...core.design_density import TensorDesignRegion3D, paint_regions
+from ...core.shape_map import ShapeRegion3D
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from ..em.adjoint import EpsSensitivity
 from ..em.boundaries import BoundaryConfig
-from ..em.cross_section_modes import CrossSectionMaterials, mode_point_materials, solve_cross_section_modes
+from ..em.cross_section_modes import (CrossSectionMaterials, mode_point_materials, prepare_cross_section_modes,
+                                      solve_cross_section_modes)
 from ..em.materials import DrudePole, LorentzPole, register_em_arrays
-from .adjoint import PeriodicAdjointFields, cross_section_gradient, objective_cotangents, section_amplitude_pairs
+from .adjoint import (PeriodicAdjointFields, amplitude_pairs, cross_section_gradient, objective_cotangents,
+                      point_products_to_cells, section_amplitude_pairs)
 from .mode_sets import (_PML_MODE_FRACTION, cross_section_fields, cross_section_mode_set, gauss_mean, gauss_positions,
                         stretched_areas)
 from .renderer3d import EME_3D_COMPONENTS, EME_3D_MATERIAL_FIELDS, EMERenderer3D
 from .sections import find_sections
 from .solver import INPUT_POWER_FLOOR, EME_PERMITTIVITY_ARRAYS, MODE_CACHE_BYTES, EMEBase, slice_positions
+from .truncated_adjoint import end_products, end_terms, transposed_amplitudes
 
 _READ_ARRAYS_3D = ('eps_xx', 'eps_yy', 'eps_r', 'sigma_e', 'mu_r', 'sigma_m')
 _REFUSED_PORT_FACES = ('periodic', 'symmetric', 'antisymmetric')
@@ -38,6 +47,7 @@ BEND_MODEL = 'exact'      # cross_section_modes bend model of the 3D bends
 # iterative static solve) differ by up to ~3 ulp between layers of one z-uniform index change, which would otherwise
 # split a uniform guide into one mode solve per layer
 INJECTED_INDEX_ROUND_OFF = 4.0 * float(np.finfo(np.float32).eps)
+DESIGN_PLANE = (2, 0)     # grid axes (z, x) of an extruded design: one density per column along y
 FIELD_BLOCK_SLICES = 64   # z rows reconstructed per host block (n x 3 x nx ny complex128; lossy: 3 Gauss rows per layer)
 
 
@@ -99,6 +109,9 @@ class EMEPhysics3D(EMEBase):
         self._owns_eigen_solver = eigen_solver is None
         self.eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
         self.pec_regions = []               # (3D cell box, run-backend bool mask) of the PEC boxes
+        self.design_regions = []            # core.design_density.TensorDesignRegion3D / core.shape_map.ShapeRegion3D
+        self._followed_regions = ()         # design regions of other physics on the same mesh (follow_design)
+        self._design_gradient = None        # {sections, block_solves, seconds, correction} of the last exact gradient
         grid = domain.grid
         # the kernel (float32 grid) widths of the cross-section operator, as em_modes / the em3d mode ports
         self._cell_widths = tuple(np.asarray(axis_widths, dtype=np.float64) for axis_widths in (grid.dx_arr,
@@ -111,7 +124,8 @@ class EMEPhysics3D(EMEBase):
         self.host_factor_bytes = None       # largest host factor (SuperLU, MUMPS / PARDISO) of the last solve
         # cross-section factorisation / ARPACK host wall time and the largest cuDSS factor (cudss eigen node; 0 else)
         self._counters.update({'operator_applications': 0, 'mode_factor_seconds': 0.0, 'mode_eigen_seconds': 0.0,
-                               'max_factor_device_bytes': 0})
+                               'max_factor_device_bytes': 0, 'gradient_sections': 0, 'gradient_block_solves': 0,
+                               'gradient_seconds': 0.0})
         register_em_arrays(domain.materials, 'modes')
         shape = (grid.nx, grid.ny, grid.nz)
         # complex64 full-grid E at the cell centres of the last solve (zeros before) on the HOST on either backend: it
@@ -152,6 +166,85 @@ class EMEPhysics3D(EMEBase):
         slices)."""
         self.pec_regions.append((_check_box_mask(window, mask, 'PEC', self.domain.xp), mask))
         self._dirty = True
+
+    def solve_summary(self):
+        """EMEBase's line, with the exact design gradient of the last solve when it was taken."""
+        text, gradient = super().solve_summary(), self._design_gradient
+        if text is None or gradient is None:
+            return text
+        return (f"{text}; design gradient of {gradient['sections']} sections: {gradient['block_solves']} block solves, "
+                f"{gradient['seconds']:.3g} s, {100.0 * gradient['correction']:.2g} % of it from the truncated mode "
+                'sets at the section ends (small: enough modes)')
+
+    # --- design regions (optimization study) ---
+
+    def add_design_region(self, parts, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
+                          projection_eta=0.5, extruded=False):
+        """Density design region on the window cells of parts [(window slices, bool mask cropped to them)]: eps =
+        eps_min + rho_bar (eps_max - eps_min) in every permittivity array (isotropic); extruded: one density per column
+        along y (DESIGN_PLANE). ValueError on the port layers, on cells of another region, a pole or PEC."""
+        return self._add_region(TensorDesignRegion3D(
+            self.domain, parts, EME_PERMITTIVITY_ARRAYS, eps_min, eps_max, initial_density, filter_radius,
+            projection_beta, projection_eta, objective_unit=self.objective_unit, extruded=extruded, plane=DESIGN_PLANE))
+
+    def add_shape_region(self, parts, outline, eps_min, eps_max):
+        """Design region as add_design_region whose variables are the parameters of a core.shape_map.ShapeOutline with
+        columns (z, x): every cell of a column along y gets eps_min + s (eps_max - eps_min), s = its area share."""
+        return self._add_region(ShapeRegion3D(self.domain, parts, EME_PERMITTIVITY_ARRAYS, outline, eps_min, eps_max,
+                                              objective_unit=self.objective_unit, plane=DESIGN_PLANE))
+
+    def _add_region(self, region):
+        """Check, keep and write a new design region."""
+        self._check_design_layers(region)
+        if any(region.overlaps(other) for other in self.design_regions):
+            raise ValueError('design regions of one physics must not share cells')
+        for index, (window, mask) in enumerate(self._boxes()):
+            cells = [slice(max(mine.start, other.start), min(mine.stop, other.stop))
+                     for mine, other in zip(region.box, window)]
+            if any(part.stop <= part.start for part in cells):
+                continue
+            own, other = (part_mask[tuple(slice(part.start - origin.start, part.stop - origin.start)
+                                          for part, origin in zip(cells, box))]
+                          for part_mask, box in ((region.box_mask, region.box), (mask, window)))
+            if bool((own & other).any()):
+                what = 'a dispersive material' if index < len(self.dispersive_regions) else 'a perfect conductor'
+                raise ValueError(f'a design region covers {what}, which would stay in its cells whatever the design: '
+                                 'draw the region on another material')
+        self.design_regions.append(region)
+        region.write()
+        self.materials_changed(EME_PERMITTIVITY_ARRAYS)
+        return region
+
+    def _check_design_layers(self, region):
+        window, along = self.domain.physical_window()[2], region.box[2]
+        if along.start <= window.start or along.stop >= window.stop:
+            raise ValueError('em_eme_3d: a design region touches the first or last cell layer along z (the port '
+                             'sections, held fixed by the adjoint): keep it inside the window')
+
+    def follow_design(self, regions):
+        """Take dJ/d eps on the layers of these design regions of other physics too (they write this physics' material
+        arrays); the next step re-solves."""
+        for region in regions:
+            self._check_design_layers(region)
+        self._followed_regions = tuple(regions)
+        self._sensitivity, self._dirty = None, True
+
+    def design_density(self):
+        """float32 (nx, ny, nz) projected density rho_bar of every design region, 0 elsewhere (fresh array)."""
+        return paint_regions(self.design_regions, self.q_abs.shape, self.domain.xp)
+
+    def _design_layers(self):
+        """(nz,) bool: the z layers of every design region written or followed; None without one."""
+        regions = (*self.design_regions, *self._followed_regions)
+        if not regions:
+            return None
+        layers = np.zeros(self._dz_cells.size, dtype=bool)
+        for region in regions:
+            layers[region.box[2]] = True
+        return layers
+
+    def _adjoint_reads_interfaces(self):
+        return bool(self._objectives()) and self._design_layers() is not None
 
     # --- solve ---
 
@@ -300,6 +393,7 @@ class EMEPhysics3D(EMEBase):
         xp = self.domain.xp
         for array in (*self.field_arrays.values(), self.q_abs):
             array.fill(0)
+        self._design_gradient = None   # not taken for this solve yet
         for index, section in enumerate(self.sections):
             modes = self._section_modes(section, omega, previous_cache, cache, counts, for_field=True)[-1]
             forward, backward = cascade.section_amplitudes(index, face, incident)
@@ -326,12 +420,12 @@ class EMEPhysics3D(EMEBase):
                     self.q_abs[:, :, layers] = xp.asarray(np.ascontiguousarray(
                         power.reshape(n_block, nx, ny).transpose(1, 2, 0), dtype=np.float32))
 
-    # --- adjoint sensitivity (adjoint.cross_section_gradient) ---
+    # --- adjoint sensitivity (adjoint.cross_section_gradient, truncated_adjoint) ---
 
     def _cascade_sensitivity(self, objectives):
         """EpsSensitivity (host float64 dJ/d eps_xx, eps_yy, eps_r per cell; density = their sum per cell volume
-        [1/m^3], host float32) of the last solve by the cascade adjoint on every window z layer (a periodic cell sums
-        its periods)."""
+        [1/m^3], host float32) of the last solve by the cascade adjoint: on every window z layer (a periodic cell sums
+        its periods), with design regions the exact derivative on their z layers and 0 elsewhere."""
         omega = self.solved_omega
         face, number, _ = self.excitation
         _, unit_power = self.input_amplitude()
@@ -340,7 +434,11 @@ class EMEPhysics3D(EMEBase):
                              'carries no power')
         total, cotangents = objective_cotangents(objectives, face, self.port_blocks(), number - 1, unit_power)
         host = {name: np.zeros(self.q_abs.shape) for name in EME_PERMITTIVITY_ARRAYS}
-        if cotangents:
+        design_layers = self._design_layers()
+        self._design_gradient = None
+        if cotangents and design_layers is not None:
+            self._add_design_gradients(host, omega, face, number, cotangents, design_layers)
+        elif cotangents:
             self._add_section_gradients(host, omega, face, number, cotangents)
         density = host['eps_xx'] + host['eps_yy']
         density += host['eps_r']
@@ -348,10 +446,10 @@ class EMEPhysics3D(EMEBase):
             shape = [1, 1, 1]
             shape[axis] = -1
             density /= widths.reshape(shape)
-        # host numpy on either backend, the float64 cell gradients and the float32 density (no device reader in 3D: no
-        # design regions or optimization study; scripts read the gradients on the host, the renderer uploads the read
-        # window / plane of the density): 28 B per cell off the device, which the eps_sensitivity cache would else
-        # hold through the next solve's cross-section peak (a frequency_domain sweep storing eps_sensitivity)
+        # host numpy on either backend, the float64 cell gradients and the float32 density (design regions gather and
+        # scripts read the gradients on the host, the renderer uploads the read window / plane of the density): 28 B
+        # per cell off the device, which the eps_sensitivity cache would else hold through the next solve's
+        # cross-section peak
         return EpsSensitivity(total, float(omega), host, density.astype(DTYPE))
 
     def _add_section_gradients(self, host, omega, face, number, cotangents):
@@ -383,3 +481,100 @@ class EMEPhysics3D(EMEBase):
                 for name, values in rows.items():
                     host[name][:, :, layers] += values.transpose(1, 2, 0)
         self._counters['mode_resolves'] += counts['mode_resolves']
+
+    def _add_design_gradients(self, host, omega, face, number, cotangents, design_layers):
+        """Add the exact dJ/d eps of the truncated scheme (truncated_adjoint) on the design layers into the host (nx,
+        ny, nz) arrays: the reciprocity integrals of the transposed amplitudes, and at a section end in the design the
+        terms of its interface."""
+        if self.periodic_adjoint is not None:
+            raise ValueError('em_eme_3d: no exact design gradient through an eme_periodic block of n_periods > 1; draw '
+                             'the periods (equal cross-sections are solved once)')
+        if self.sweep_data is None:
+            raise RuntimeError('em_eme_3d design gradient: the last solve kept no interfaces; solve again')
+        started = time.perf_counter()
+        incident = np.zeros(self.port_modes[face].n_modes, dtype=np.complex128)
+        incident[number - 1] = 1.0
+        cascade, interfaces = self.cascade, self.sweep_data[1]
+        transposed = transposed_amplitudes(cascade, interfaces, cotangents)
+        area_stretch = self._stretched_areas(omega)
+        counts = {'cache_hits': 0, 'mode_resolves': 0, 'tracked_solves': 0, 'cache_bytes': MODE_CACHE_BYTES}
+        held = {}   # section index -> ModeSet of the present section and its neighbours
+
+        def modes_of(index):
+            if index not in held:
+                held[index] = self._section_modes(self.sections[index], omega, self._mode_cache, {}, counts,
+                                                  for_field=True)[-1]
+            return held[index]
+
+        def end_of(index, other):
+            """EndTerms of the end of section `index` at its neighbour `other` = index -+ 1: the amplitudes that reach
+            the interface from both sides."""
+            above = other > index
+            link = interfaces[min(index, other)]
+            fields = [(cascade.section_amplitudes(section, face, incident), transposed[section])
+                      for section in (index, other)]
+            reflection, transmission = (link.s11, link.s21) if above else (link.s22, link.s12)
+            own, neighbour = (0, 1) if above else (1, 0)   # forward (0) / backward (1) amplitudes
+            return end_terms(modes_of(index), modes_of(other), reflection, transmission,
+                             *(cascade.phases[index] * pair[own] for pair in fields[0]),
+                             *(cascade.phases[other] * pair[neighbour] for pair in fields[1]))
+
+        def add(rows, layers, wanted):
+            total = 0.0
+            for name, values in rows.items():
+                values[~wanted] = 0.0
+                host[name][:, :, layers] += values.transpose(1, 2, 0)
+                total += float(np.sum(np.abs(values)))
+            return total
+
+        n_sections = n_solves = 0
+        correction = 0.0
+        for index, section in enumerate(self.sections):
+            layers = np.arange(section.first_slice, section.first_slice + section.n_slices)
+            if not design_layers[layers].any():
+                continue
+            n_sections += 1
+            for passed in [other for other in held if other < index - 1]:
+                del held[passed]
+            modes = modes_of(index)
+            materials, bend = self._layer_materials(section.first_slice, omega), self._bend_map(section)
+            points = mode_point_materials(self._cell_widths, self.cross_section_config, self._pml_dx, materials, bend,
+                                          omega=omega)
+            widths = self._dz_cells[layers]
+            offsets = np.concatenate(([0.0], np.cumsum(widths)))
+            pairs = amplitude_pairs([(*cascade.section_amplitudes(index, face, incident), *transposed[index])])
+            for first in range(0, section.n_slices, FIELD_BLOCK_SLICES):
+                block = slice(first, min(first + FIELD_BLOCK_SLICES, section.n_slices))
+                if design_layers[layers[block]].any():
+                    add(cross_section_gradient(cascade, index, modes, points, area_stretch, widths[block],
+                                               section.length, omega, face, incident, cotangents,
+                                               start_offset=offsets[first], pairs=pairs),
+                        layers[block], design_layers[layers[block]])
+            ends = {}   # z layer -> EndTerms of the section ends it holds
+            if index > 0 and design_layers[layers[0]]:
+                ends.setdefault(int(layers[0]), []).append(end_of(index, index - 1))
+            if index < len(self.sections) - 1 and design_layers[layers[-1]]:
+                ends.setdefault(int(layers[-1]), []).append(end_of(index, index + 1))
+            if not ends:
+                continue
+            problem = prepare_cross_section_modes(self._cell_widths, self.cross_section_config, self._pml_dx, materials,
+                                                  omega, n_eff_guess=self.n_eff_guess, bend=bend)
+            real_operator = not np.any(problem.operator.data.imag)
+            factor = self.eigen_solver.factorize_host(problem.operator.real if real_operator else problem.operator,
+                                                      real=real_operator)
+            self.host_factor_bytes = max(self.host_factor_bytes or 0, int(factor.host_bytes or 0))
+            products, solves = end_products(modes, problem, factor, list(ends.values()))
+            del factor, problem   # before the next section's
+            n_solves += solves
+            rows = point_products_to_cells(np.stack([transverse for transverse, _ in products]),
+                                           np.stack([longitudinal for _, longitudinal in products]), points,
+                                           area_stretch, omega)
+            correction += add(rows, np.array(list(ends)), np.ones(len(ends), dtype=bool))
+        total = sum(float(np.sum(np.abs(values[:, :, design_layers]))) for values in host.values())
+        seconds = time.perf_counter() - started
+        self._design_gradient = {'sections': n_sections, 'block_solves': n_solves, 'seconds': seconds,
+                                 'correction': correction / total if total > 0.0 else 0.0}
+        self._counters['mode_resolves'] += counts['mode_resolves']
+        self._counters['gradient_sections'] += n_sections
+        self._counters['gradient_block_solves'] += n_solves
+        self._counters['gradient_seconds'] += seconds

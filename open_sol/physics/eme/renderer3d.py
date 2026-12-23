@@ -1,6 +1,6 @@
 """Renderer of EMEPhysics3D: the reconstructed E phasor of the last solve at the cell centres (complex64 3D arrays),
-its moduli, q_abs, the materials and the adjoint eps_sensitivity; device_plane cuts one x / y / z plane without
-materialising 3D derived fields."""
+its moduli, q_abs, the materials, the adjoint eps_sensitivity and the design_density; device_plane cuts one x / y / z
+plane without materialising 3D derived fields."""
 import math
 from dataclasses import replace
 
@@ -9,6 +9,7 @@ import numpy as np
 from ...core.constants import C0, DTYPE
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.wavelengths import wavelength_label
+from ...model.schema import OPTIMIZATION_STUDY
 from ..em.renderer import _MODULUS_FIELD_INFOS
 
 _AXES = ('x', 'y', 'z')
@@ -16,10 +17,12 @@ EME_3D_COMPONENTS = ('ex', 'ey', 'ez')
 EME_3D_MATERIAL_FIELDS = {'eps_r': 'Relative permittivity (eps_zz)', 'eps_xx': 'Relative permittivity (eps_xx)',
                           'eps_yy': 'Relative permittivity (eps_yy)'}
 _SENSITIVITY_FIELD = 'eps_sensitivity'
+_DESIGN_FIELD = 'design_density'
 
 
 def _field_infos():
-    """e_abs (primary), e_intensity, Re / Im of E_x, E_y, E_z (cell centres), absorbed_power, the permittivity arrays."""
+    """e_abs (primary), e_intensity, Re / Im of E_x, E_y, E_z (cell centres), absorbed_power, the permittivity
+    arrays, design_density, eps_sensitivity."""
     infos = {'e_abs': replace(_MODULUS_FIELD_INFOS['e_abs'], primary=True),   # no h_abs: only E is reconstructed
              'e_intensity': _MODULUS_FIELD_INFOS['e_intensity']}
     for component in EME_3D_COMPONENTS:
@@ -30,6 +33,8 @@ def _field_infos():
     infos['absorbed_power'] = FieldInfo('absorbed_power', 'Absorbed power density', unit='W/m^3', cmap='magma')
     for name, label in EME_3D_MATERIAL_FIELDS.items():
         infos[name] = FieldInfo(name, label, unit='1', cmap='YlOrBr')
+    infos[_DESIGN_FIELD] = FieldInfo(_DESIGN_FIELD, 'Design density', unit='1', cmap='YlOrBr',
+                                     requires_study=OPTIMIZATION_STUDY)
     # dJ/d eps (eps_xx + eps_yy + eps_r terms) per cell volume of the adjoint_objective features (zeros without one)
     infos[_SENSITIVITY_FIELD] = FieldInfo(_SENSITIVITY_FIELD, 'Objective sensitivity dJ/d eps (isotropic)',
                                           unit='1/m^3', signed=True, cmap='RdBu_r', parity='even')
@@ -74,6 +79,8 @@ class EMERenderer3D(PhysicsRenderer):
             return getattr(self.domain.materials, component)[window]
         if component == 'absorbed_power':
             return self.eme.q_abs[window]
+        if component == _DESIGN_FIELD:
+            return self.eme.design_density()[window]
         if component == _SENSITIVITY_FIELD:   # cascade adjoint of the objective features (adjoint.py)
             # a live solve's density is host float32 (solver3d), uploaded per read; the zeros and a restored snapshot's
             # kept density (EMEBase) are already on the run backend

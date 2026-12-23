@@ -23,7 +23,8 @@ dJ/d eps per cell from the forward and one adjoint cascade field (Lorentz recipr
 # ModePointMaterials: bend factor x width-weighted face mean of the ghost-filled cells), so the cell gradients are the
 # point gradients through the transposed bend factor, face mean and ghost fill (cross_section_gradient).
 # Exact for a complete basis (the EME then solves the section equation); with a truncated basis the same formula on the
-# truncated fields (approximate). Periodic block of n_periods > 1: a drawn cell slice stands for every period, so its
+# truncated fields (approximate; the exact derivative of the truncated 3D scheme, for its design regions:
+# truncated_adjoint). Periodic block of n_periods > 1: a drawn cell slice stands for every period, so its
 # integrand sums the products of each period's fields (amplitude_pairs over PeriodicAdjointFields: the amplitudes at the
 # planes between periods from partial cascades extended one cell at a time, then the cell cascade inside each period).
 # Held fixed: the port modes (first / last slice). Per slice the integral of the products of e^{-j k s} /
@@ -319,13 +320,19 @@ def cross_section_gradient(cascade, index, modes, points, area_stretch, slice_wi
     section_amplitude_pairs (None: computed here)."""
     if pairs is None:
         pairs = section_amplitude_pairs(cascade, index, modes.n_modes, input_face, incident, cotangents, periodic)
-    n_x, n_y = points.centre_area.shape
-    n_points = n_x * n_y
     # E_x, E_y products from e = [E_x; -E_y] (the E_y sign squares out); E_z of the backward waves has the opposite sign
     exponentials = slice_exponentials(modes.k, slice_widths, length, start_offset)
     transverse = slice_products(modes.k, modes.e, pairs, slice_widths, length, start_offset, exponentials)
     longitudinal = slice_products(modes.k, modes.profiles[:, 2, :], [pairs[0], -pairs[1], -pairs[2], pairs[3]],
                                   slice_widths, length, start_offset, exponentials)
+    return point_products_to_cells(transverse, longitudinal, points, area_stretch, omega)
+
+
+def point_products_to_cells(transverse, longitudinal, points, area_stretch, omega):
+    """{eps_xx, eps_yy, eps_r: (n, nx, ny) float64 dJ/d eps of the cells} of the E point products (n, 2 nx ny) [E_x;
+    E_y] and (n, nx ny) E_z of n slices (int E Lambda dz per point, cross_section_gradient's arguments)."""
+    n_x, n_y = points.centre_area.shape
+    n_points = n_x * n_y
     layout = points.layout
     factor = -0.5j * float(omega) * EPS0
     # stretched dual area x bend factor of the E_x (hi-x face), E_y (hi-y face) and E_z (centre) points

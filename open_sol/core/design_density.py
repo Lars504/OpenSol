@@ -373,6 +373,7 @@ class DesignRegion:
     physical-window array of cell volumes (None: planar areas; an (r, z) physics passes its ring volumes)."""
 
     has_outline = False   # True: the variables are outline parameters (core.shape_map), not densities
+    plane = (0, 1)        # grid axes (first, second) of the planar layout; 3D: across the extruded axis
 
     def __init__(self, domain, mask, array_names, eps_min, eps_max, initial_density=0.5, filter_radius=0.0,
                  projection_beta=0.0, projection_eta=0.5, objective_unit='W/m', penalty=1.0,
@@ -637,12 +638,16 @@ class ElementDesignRegion(DesignRegion):
 class TensorDesignRegion3D(DesignRegion):
     """DesignRegion on the cells of a Domain3D (em_fdtd_3d): the design cells are the window cells of the union of parts
     [(window slices, bool mask cropped to them)] (the model's 3D object masks). Free densities take the conic filter
-    over the cell centres (DesignMap.from_points), extruded ones one density per grid column along z
-    (DesignMap.extruded on the grid's own edges). Everything else (write, chain rule, history) as DesignRegion; gather
-    also takes an object whose [box] gives the values of the region's box alone."""
+    over the cell centres (DesignMap.from_points), extruded ones one density per grid column across `plane` = the two
+    grid axes of the mask, in the layout's order ((0, 1): columns along z; (2, 0): along y, the layout's first axis is
+    z), by DesignMap.extruded on the grid's own edges. Everything else (write, chain rule, history) as DesignRegion;
+    gather also takes an object whose [box] gives the values of the region's box alone."""
 
     def __init__(self, domain, parts, array_names, eps_min, eps_max, initial_density=0.5, filter_radius=0.0,
-                 projection_beta=0.0, projection_eta=0.5, objective_unit='1', extruded=False):
+                 projection_beta=0.0, projection_eta=0.5, objective_unit='1', extruded=False, plane=(0, 1)):
+        if len(set(plane)) != 2 or not set(plane) <= {0, 1, 2}:
+            raise ValueError(f'design region plane needs two different axes of 0, 1, 2, got {plane!r}')
+        self.plane = tuple(plane)
         initial_density = float(initial_density)
         if not 0.0 <= initial_density <= 1.0:
             raise ValueError(f'design region initial_density must be in [0, 1], got {initial_density!r}')
@@ -663,7 +668,8 @@ class TensorDesignRegion3D(DesignRegion):
         settings = (eps_min, eps_max, filter_radius, projection_beta, projection_eta)
         self._cell_edges = domain.cell_edges()
         if extruded:
-            self.map = DesignMap.extruded(np.column_stack(centres[:2]), volumes, *self._cell_edges[:2], *settings)
+            self.map = DesignMap.extruded(np.column_stack([centres[axis] for axis in self.plane]), volumes,
+                                          *(self._cell_edges[axis] for axis in self.plane), *settings)
         else:
             self.map = DesignMap.from_points(np.column_stack(centres), volumes, *settings)
         self.length_check = self.mirrors = None
@@ -704,18 +710,24 @@ class TensorDesignRegion3D(DesignRegion):
 
     def _surroundings(self, margin):
         """As DesignRegion._surroundings, on the grid layer at mid height of the design."""
-        spans = []
-        for edges, part in zip(self._cell_edges[:2], self.box):
+        height = ({0, 1, 2} - set(self.plane)).pop()
+        cells = [None] * 3
+        cells[height] = (self.box[height].start + self.box[height].stop - 1) // 2
+        for axis in self.plane:
+            edges, part = self._cell_edges[axis], self.box[axis]
             start = int(np.searchsorted(edges, edges[part.start] - margin, side='right')) - 1
             stop = int(np.searchsorted(edges, edges[part.stop] + margin, side='left'))
-            spans.append(slice(max(start, 0), min(stop, edges.size - 1)))
-        layer = (self.box[2].start + self.box[2].stop - 1) // 2
-        values = to_host(self._materials.device_array(self.array_names[0], (*spans, layer)))
-        return (*(edges[span.start:span.stop + 1] for edges, span in zip(self._cell_edges, spans)),
+            cells[axis] = slice(max(start, 0), min(stop, edges.size - 1))
+        values = to_host(self._materials.device_array(self.array_names[0], tuple(cells)))
+        if self.plane[0] > self.plane[1]:   # the array keeps the grid's axis order
+            values = values.T
+        return (*(self._cell_edges[axis][cells[axis].start:cells[axis].stop + 1] for axis in self.plane),
                 self._is_solid(values))
 
     def layout_result(self) -> dict:
-        return self.map.layout.result(*self.map.layout_density(self.density), extruded=True)
+        """DesignLayout.result plus plane: the letters of the mask's two axes, first axis first ('xy', 'zx')."""
+        return {**self.map.layout.result(*self.map.layout_density(self.density), extruded=True),
+                'plane': ''.join('xyz'[axis] for axis in self.plane)}
 
 
 def paint_regions(regions, shape, xp):

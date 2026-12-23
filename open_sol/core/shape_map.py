@@ -2,7 +2,7 @@
 area share of every design cell inside it -> value = v_min + share (v_max - v_min), and the closed-form chain rule of a
 dJ/d value per cell back to those parameters. The variables are the parameters' positions between their bounds (0 =
 lower, 1 = upper). ShapeMap answers what the regions, the study and DesignIndex3D ask of a design_density.DesignMap;
-ShapeRegion / ShapeRegion3D are the regions of a 2D and of a z-extruded 3D tensor mesh. Host numpy."""
+ShapeRegion / ShapeRegion3D are the regions of a 2D and of an extruded 3D tensor mesh. Host numpy."""
 # The area of cell c changes with the outline by dA_c = integral over the outline inside c of n . dv ds (n = outward
 # normal), and v is linear along an edge: every edge is cut at the grid lines and each piece adds two weights, one per
 # end vertex, to its cell. An edge that crosses a grid line passes smoothly from one cell to the next; only an edge
@@ -316,11 +316,16 @@ class _ShapeRegionMixin:
 
     has_outline = True
 
-    def _use_outline(self, outline, heights=None):
-        """Replace the density map built by the base constructor."""
+    def _use_outline(self, outline, widths=None):
+        """Replace the density map built by the base constructor; widths = the cell widths [m] per axis of a 3D grid."""
         cells = [index + part.start for index, part in zip(np.nonzero(self.host_mask), self.box)]
-        self.map = ShapeMap(outline, *cells[:2], *self._cell_edges[:2], self.map.eps_min, self.map.eps_max,
-                            heights=None if heights is None else np.asarray(heights)[cells[2]])
+        heights = None
+        if widths is not None:
+            height = ({0, 1, 2} - set(self.plane)).pop()
+            heights = np.asarray(widths[height])[cells[height]]
+        self.map = ShapeMap(outline, *(cells[axis] for axis in self.plane),
+                            *(self._cell_edges[axis] for axis in self.plane), self.map.eps_min, self.map.eps_max,
+                            heights=heights)
         self.density = outline.start_positions
         self.position_history = []               # positions between the bounds, one row per recorded iterate
         self.edge_sensitivity = float('nan')     # dJ/d edge offset of the last nominal evaluation
@@ -336,10 +341,10 @@ class _ShapeRegionMixin:
         self.position_history.append(self.density.copy())
 
     def layout_result(self) -> dict:
-        """The layout entry of the result, which the fab export reads: outline (n, 2) [m] and the grid box x_edges,
-        y_edges [m] it was solved on."""
+        """The layout entry of the result, which the fab export reads: outline (n, 2) [m], the grid box x_edges, y_edges
+        [m] it was solved on and plane, the letters of the outline's two axes ('xy'; 'zx': first column z)."""
         return {'outline': self.map.ring(self.density), 'x_edges': self.map.x_edges, 'y_edges': self.map.y_edges,
-                'extruded': len(self.box) == 3}
+                'extruded': len(self.box) == 3, 'plane': ''.join('xyz'[axis] for axis in self.plane)}
 
 
 class ShapeRegion(_ShapeRegionMixin, DesignRegion):
@@ -351,19 +356,21 @@ class ShapeRegion(_ShapeRegionMixin, DesignRegion):
 
 
 class ShapeRegion3D(_ShapeRegionMixin, TensorDesignRegion3D):
-    """TensorDesignRegion3D whose cells over one another take the share of one ShapeOutline in the xy plane."""
+    """TensorDesignRegion3D whose cells over one another take the share of one ShapeOutline in `plane`, the grid axes of
+    the outline's two columns ((0, 1): the xy plane; (2, 0): columns z, x, extruded along y)."""
 
-    def __init__(self, domain, parts, array_names, outline, eps_min, eps_max, objective_unit='1'):
-        super().__init__(domain, parts, array_names, eps_min, eps_max, objective_unit=objective_unit, extruded=True)
-        self._use_outline(outline, heights=domain.cell_widths()[2])
+    def __init__(self, domain, parts, array_names, outline, eps_min, eps_max, objective_unit='1', plane=(0, 1)):
+        super().__init__(domain, parts, array_names, eps_min, eps_max, objective_unit=objective_unit, extruded=True,
+                         plane=plane)
+        self._use_outline(outline, widths=domain.cell_widths())
 
 
 def shape_region_result(region) -> dict:
     """'xy' result of the recorded iterates versus iteration (0 = initial shape): series objective [region
     objective_unit] and, per parameter, '<name> position' (0 = lower, 1 = upper bound); extras variables (names),
     variable_start / _final / _lower / _upper (m,) and variable_history (iterates, m) in the parameters' own units,
-    vertices (n, 2) [m] of the outline shown, edge_sensitivity [objective_unit / m] and layout (layout_result). Without
-    an iterate one point + note."""
+    vertices (n, 2) [m] of the outline shown (columns: the two axes of layout['plane']), edge_sensitivity
+    [objective_unit / m] and layout (layout_result). Without an iterate one point + note."""
     outline = region.map.outline
     history = region.history or [(0, float('nan'), float('nan'))]
     positions = np.array(region.position_history if region.history else [region.density])

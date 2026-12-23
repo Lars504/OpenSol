@@ -214,18 +214,18 @@ class TimeContext:
             return element_longest_axis(sides, mesh.n_cells)
         return max(max(mesh.window_axis_cells), 1)
 
-    def selection_window_cells(self, selection) -> tuple:
-        """(cells along x, cells along y) of the window part of the union bounding box of a feature selection on a 2D
-        tensor mesh (an upper bound of its cells per grid line); the whole window when no object resolves."""
+    def selection_window_cells(self, selection, axes='xy') -> tuple:
+        """Cells along each of `axes` ('xyz' on a 3D tensor mesh) of the window part of the union bounding box of a
+        feature selection (an upper bound of its cells per grid line); the whole window when no object resolves."""
         mesh = self.mesh
-        window = tuple(int(count) for count in mesh.window_axis_cells[:2])
+        window = tuple(int(count) for count in mesh.window_axis_cells[:len(axes)])
         bounds = meshing._selection_bounds(self.spec, selection,
                                            resolve_geometry(self.spec, self.parameters, errors={}), mesh)
         if not bounds:
             return window
         sides = mesh.npml_sides
         cells = []
-        for (first, last), axis, count in zip(bounds, 'xy', window):
+        for (first, last), axis, count in zip(bounds, axes, window):
             padding = int(sides.get(f'{axis}_lo', 0))
             cells.append(max(min(last, padding + count - 1) - max(first, padding) + 1, 1))
         return tuple(cells)

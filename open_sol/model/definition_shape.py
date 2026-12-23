@@ -1,8 +1,9 @@
-"""The 'shape_region' feature shared by the EM physics that have it (em_fdfd_ez / em_fdfd_hz, em_fdtd_3d): its params,
-the core.shape_map.ShapeOutline they describe (tables whose entries are expressions of model parameters, with exact
-derivatives), and its checks. The physics add apply, estimates and their own placement rules."""
+"""The 'shape_region' feature shared by the EM physics that have it (em_fdfd_ez / em_fdfd_hz, em_fdtd_3d; em_eme_3d with
+the outline in the zx plane): its params, the core.shape_map.ShapeOutline they describe (tables whose entries are
+expressions of model parameters, with exact derivatives), and its checks. The physics add apply, estimates and their
+own placement rules."""
 import math
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import numpy as np
 
@@ -69,6 +70,29 @@ SHAPE_PARAMS = (
               'to the first. Write names of shape parameters where the optimisation may choose.\n\nExample:\n2*um, '
               '1*um\n4*um, 1*um\n4*um, y_top'),
 )
+
+
+def shape_params(plane) -> tuple:
+    """SHAPE_PARAMS for an outline in the plane of two axis letters: plane[0] = the first corner column and the default
+    axis ('zx': corners [z, x], bodies along z)."""
+    first, second = plane
+    changed = {
+        'axis': dict(default=first, choices=(first, second)),
+        'centre': dict(help=f'Coordinate of the middle line across the axis ({second} for axis {first}, {first} for '
+                            f'axis {second}); may use the shape parameters.',
+                       tip='Position of the line about which the shape is mirrored: its '
+                           f'{second} for a shape along {first}.'),
+        'corners': dict(columns=((first, 'm'), (second, 'm')),
+                        help=f'Corners [{first}, {second}] of the closed outline in order (either direction; the last '
+                             'joins the first), >= 3, as expressions of the model parameters. The region cuts off what '
+                             'lies beyond it: where the shape meets a waveguide at the edge of the region, draw it '
+                             'past that edge.',
+                        tip=f'The corners of the shape in order, one per line, each a {first} and a {second} position. '
+                            'The last corner is joined to the first. Write names of shape parameters where the '
+                            'optimisation may choose.\n\nExample:\n2*um, 1*um\n4*um, 1*um\n4*um, x_top')}
+    return tuple(replace(param, **changed.get(param.name, {})) for param in SHAPE_PARAMS)
+
+
 SHAPE_DESCRIPTION = (
     'Shape design region: the selected domains are filled with eps_max inside a polygon outline and eps_min outside it '
     '(overwriting the material permittivity), and the optimization study moves the outline through a few model '
@@ -87,8 +111,9 @@ SHAPE_DESCRIPTION = (
     "design_density = s (0 outside the region). Result 'xy' versus iteration (0 = start): series objective and per "
     "parameter '<name> position' (0 = lower, 1 = upper bound); extras variables (names), variable_start, "
     'variable_final, variable_lower, variable_upper, variable_history (one row per iteration) in the units of the '
-    'parameters, vertices (corners x, y [m] of the final outline), edge_sensitivity (dJ per metre of outward shift of '
-    'all edges at the last evaluated shape), fill_fraction, n_cells, n_variables, eps_min, eps_max, layout and note. '
+    'parameters, vertices (corners [m] of the final outline, columns as in corners), edge_sensitivity (dJ per metre of '
+    'outward shift of all edges at the last evaluated shape), fill_fraction, n_cells, n_variables, eps_min, eps_max, '
+    'layout and note. '
     'export_layout(design=...) writes the final polygon itself, cut to the region.')
 SHAPE_SUMMARY = ('Marks an area holding a shape, such as a taper or a splitter, whose widths or corner points an '
                  "optimization study may adjust to improve the 'Optimization objective' features.")
@@ -176,9 +201,10 @@ def _varied_parameters(parameters, raw_rows) -> list:
     return names
 
 
-def _body_corners(rows, row_slopes, axis, extension):
+def _body_corners(rows, row_slopes, along_first, extension):
     """(corners (2 r, 2), derivatives (2 r, 2, m)) of the symmetric body: rows = the centre, then position and half
-    width per place; extension [m] > 0 continues both ends."""
+    width per place; along_first: the body runs along the first corner column; extension [m] > 0 continues both
+    ends."""
     centre, positions, half_widths = rows[0], rows[1::2], rows[2::2]
     centre_slope, position_slopes, width_slopes = row_slopes[0], row_slopes[1::2], row_slopes[2::2]
     if np.any(np.diff(positions) <= 0.0):
@@ -202,13 +228,14 @@ def _body_corners(rows, row_slopes, axis, extension):
         sides.append(side if sign < 0.0 else side[::-1])
         slopes.append(slope if sign < 0.0 else slope[::-1])
     corners, corner_slopes = np.concatenate(sides), np.concatenate(slopes)
-    return (corners, corner_slopes) if axis == 'x' else (corners[:, ::-1], corner_slopes[:, ::-1])
+    return (corners, corner_slopes) if along_first else (corners[:, ::-1], corner_slopes[:, ::-1])
 
 
-def shape_outline(parameters, raw_params, values, reach):
+def shape_outline(parameters, raw_params, values, reach, plane='xy'):
     """core.shape_map.ShapeOutline of a shape_region: parameters = the model's ParameterSpecs, raw_params the feature's
     values as written, values the resolved ones, reach [m] > every extent of the model (how far extend_ends continues
-    the body). ValueError for a parameter that cannot be varied or has no effect."""
+    the body), plane = the axis letters of the two corner columns (shape_params). ValueError for a parameter that
+    cannot be varied or has no effect."""
     from ..core.shape_map import ShapeOutline
     names = _varied_parameters(parameters, raw_params['variables'])
     table = np.array(values['variables'], dtype=np.float64)
@@ -218,10 +245,10 @@ def shape_outline(parameters, raw_params, values, reach):
             raise ValueError('the half_widths table needs at least 2 rows')
         formulas = _ParameterFormulas(parameters, names, [raw_params.get('centre', 0.0),
                                                           *(entry for row in rows for entry in row)])
-        axis, extension = values['axis'], float(reach) if values['extend_ends'] else 0.0
+        along_first, extension = values['axis'] == plane[0], float(reach) if values['extend_ends'] else 0.0
 
         def vertices(varied_values):
-            return _body_corners(*formulas.evaluate(varied_values), axis, extension)
+            return _body_corners(*formulas.evaluate(varied_values), along_first, extension)
     else:
         rows = raw_params.get('corners')
         if not rows or len(rows) < 3:
@@ -252,13 +279,14 @@ def _other_uses(spec, physics_spec, feature_spec, names) -> list:
     return [text for text, value in uses if not value_names(value).isdisjoint(live)]
 
 
-def validate_shape(vctx, physics_spec, feature_spec, values) -> list:
-    """The checks every physics shares: the outline at the start and at the bounds, other uses of its parameters, equal
-    permittivities, a study that does not optimise."""
+def validate_shape(vctx, physics_spec, feature_spec, values, plane='xy') -> list:
+    """The checks every physics shares: the outline (plane as shape_outline) at the start and at the bounds, other uses
+    of its parameters, equal permittivities, a study that does not optimise."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
     try:
-        shape_outline(vctx.spec.parameters, feature_spec.params, values, model_reach(vctx.domain_size)).check_bounds()
+        shape_outline(vctx.spec.parameters, feature_spec.params, values, model_reach(vctx.domain_size),
+                      plane).check_bounds()
     except (ValueError, ArithmeticError) as exc:
         issues.append(Issue('error', path, str(exc)))
     else:

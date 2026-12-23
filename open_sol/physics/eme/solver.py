@@ -11,9 +11,9 @@ the field reconstructed over the window. EMEBase holds the solve flow shared wit
 # keys differ. Periodic block (add_periodic): the sections of [start, stop] are the unit cell, drawn once; the
 # interface after it becomes (J * cell)^(n - 1) * exit (J = the junction last -> first cell section), so the ports see
 # n periods and the drawn cell shows the first one. Adjoint (adjoint.py): EMEBase add_objective / eps_sensitivity
-# (each subclass its _cascade_sensitivity), 2D also add_design_region, the FDFDPhysics protocol of the optimization
-# study; the cascade (and, with a periodic link, the cell cascade and exit interface: periodic_adjoint) is kept while an
-# objective exists.
+# (each subclass its _cascade_sensitivity and add_design_region: the FDFDPhysics protocol of the optimization study;
+# 3D also add_shape_region, follow_design); the cascade (and, with a periodic link, the cell cascade and exit interface:
+# periodic_adjoint) is kept while an objective exists.
 import math
 import time
 
@@ -122,7 +122,8 @@ class EMEBase(PhysicsSolver):
         self.port_modes = {}          # face -> ModeSet of the last solve
         self.smatrix = None           # cascade.SMatrix between the lo and hi window planes (all modes)
         self.section_rows = []        # SECTION_TABLE_COLUMNS rows of the last solve
-        self.sweep_data = None        # (k per section, interfaces) of the last solve while a length sweep is attached
+        # (k per section, interfaces) of the last solve while a length sweep or an adjoint that reads them is attached
+        self.sweep_data = None
         self.periodic_data = None     # unit cell of the last solve (EMEPeriodicMonitor), or None
         self.cascade = None           # cascade.Cascade of the last solve while an EMEObjective is attached (adjoint)
         # ((first, last), n_periods, cell Cascade, exit interface) of a periodic link of n_periods > 1 while the
@@ -381,6 +382,10 @@ class EMEBase(PhysicsSolver):
         """EpsSensitivity of the last solve by the cascade adjoint."""
         raise NotImplementedError
 
+    def _adjoint_reads_interfaces(self):
+        """True when _cascade_sensitivity of the next solve needs its interfaces (sweep_data)."""
+        return False
+
     def _bend_index(self, position):
         """Index of the bend whose range contains `position` [m from the window's lo edge], or None."""
         for index, (start, stop, _, _) in enumerate(self.bends):
@@ -478,7 +483,8 @@ class EMEBase(PhysicsSolver):
         sections = self._find_sections()
         block = self._periodic_range(sections)
         builder = CascadeBuilder()
-        keep_all = any(isinstance(monitor, EMELengthSweepMonitor) for monitor in self.monitors)
+        keep_all = (any(isinstance(monitor, EMELengthSweepMonitor) for monitor in self.monitors)
+                    or self._adjoint_reads_interfaces())
         phases, wavenumbers, kept, link = [], [], {}, None
         rows, worst_reciprocity, previous, first_modes, cell_first_modes = [], (0.0, None), None, None, None
         self.periodic_data = None

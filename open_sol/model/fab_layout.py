@@ -243,7 +243,11 @@ def _design_entities(geo, physics, feature) -> list:
 
 def _design_region(geo, name, design, entities, leaf_rings):
     """Trapezoids of the solid part of a finished design (its layout entry: a density image, or the outline of a shape
-    region) inside the drawn region of its feature, finished like a material layer."""
+    region) inside the drawn region of its feature, finished like a material layer; ValueError for a mask in another
+    plane than xy."""
+    if design.get('plane', 'xy') != 'xy':
+        raise ValueError(f"design '{name}' is a mask in the {design['plane']} plane (em_eme_3d), and the layout export "
+                         "draws the xy plane: take it from the layout entry of the feature's result")
     x_edges, y_edges = (np.asarray(design[key], dtype=np.float64) for key in ('x_edges', 'y_edges'))
     cell = max(float(np.diff(x_edges).max()), float(np.diff(y_edges).max()))
     margin = _DESIGN_MARGIN_CELLS * cell

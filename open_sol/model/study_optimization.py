@@ -1,8 +1,8 @@
 """The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* /
-em_eme / em_fdfd_nonlinear / em_fdfd_3d (tetrahedra) / em_fdtd_3d (pulses) physics and the steady diffusion physics
+em_eme / em_eme_3d / em_fdfd_nonlinear / em_fdfd_3d (tetrahedra) / em_fdtd_3d (pulses) and the steady diffusion physics
 (heat, electric_currents, electrostatics: core.fv_adjoint), and shape optimisation of the shape_region features
-(outline parameters: core.shape_map) of em_fdfd_ez / em_fdfd_hz / em_fdtd_3d, maximising J = the sum of their
-adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient; with a minimum width / gap a constrained phase
+(outline parameters: core.shape_map) of em_fdfd_ez / em_fdfd_hz / em_fdtd_3d / em_eme_3d, maximising J = the sum of
+their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient; with a minimum width / gap a constrained phase
 (core.mma, core.length_scale) follows, then the check and clean-up of the finished design."""
 import math
 import time
@@ -15,16 +15,17 @@ from ..core.length_scale import LengthScaleConstraint
 from ..core.mirror import unfold_faces
 from ..core.mma import MovingAsymptotes
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType, feature_path
-from .solver_hooks import AdjointSolver, DesignAdjointSolver, HarmonicAdjointSolver, PulsedDesignSolver
+from .solver_hooks import (AdjointSolver, DesignAdjointSolver, DesignFollowingSolver, HarmonicAdjointSolver,
+                           PulsedDesignSolver)
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
                     _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress, run_clock)
 
 STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
-_SHAPE_FEATURE = 'shape_region'            # = model.definition_shape (em_fdfd_ez / _hz, em_fdtd_3d)
+_SHAPE_FEATURE = 'shape_region'            # = model.definition_shape (em_fdfd_ez / _hz, em_fdtd_3d, em_eme_3d)
 _OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / eme / model.definition_diffusion_design
-_PHYSICS_TEXT = ('em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / em_fdfd_3d (tetrahedra) / em_fdtd_3d / heat / '
-                 'electric_currents / electrostatics')
+_PHYSICS_TEXT = ('em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / em_eme_3d / em_fdfd_3d (tetrahedra) / '
+                 'em_fdtd_3d / heat / electric_currents / electrostatics')
 
 _EVALUATIONS_PER_ITERATION = 5             # L-BFGS-B maxfun = this x max_iterations (line-search trials included)
 _OBJECTIVE_FLOOR = 1e-30                   # |J| (W/m, em_eme 1) of the initial design below it leaves J unscaled
@@ -102,6 +103,10 @@ class _DesignProblem:
                     for region, materials in zip(self.regions, self.region_materials)):
                 raise ValueError(f"physics '{name}' steps pulses and follows the design cells of its own regions only: "
                                  'another physics with a design_region on its mesh cannot be optimised with it')
+            if isinstance(solver, DesignFollowingSolver):
+                solver.follow_design([
+                    region for region, materials in zip(self.regions, self.region_materials)
+                    if materials is self.mesh_materials[name] and region not in solver.design_regions])
         self.offsets = np.concatenate(([0], np.cumsum([region.n_variables for region in self.regions]))).astype(int)
         self.written_arrays = tuple(sorted({name for region in self.regions for name in region.array_names}))
         self.max_iterations = max_iterations
@@ -311,8 +316,8 @@ class _DesignProblem:
 
 
 def _design_solvers(runner):
-    """{name: solver} of every physics; ValueError unless each has an adjoint sensitivity (FDFD, 2D EME, NLFD or a
-    2D diffusion physics), nothing couples them and at least one has a design region."""
+    """{name: solver} of every physics; ValueError unless each has an adjoint sensitivity (FDFD, EME, NLFD,
+    pulses or a 2D diffusion physics), nothing couples them and at least one has a design region."""
     for name, solver in runner.physics.items():
         if not isinstance(solver, AdjointSolver):
             raise ValueError(f"physics '{name}' has no adjoint sensitivity: an optimization study runs {_PHYSICS_TEXT} "
@@ -323,7 +328,7 @@ def _design_solvers(runner):
                          'gradient): remove couplings and state-dependent material properties')
     if not any(solver.design_regions for solver in runner.physics.values()):
         raise ValueError(f'no {_DESIGN_FEATURE} feature: add one to an {_PHYSICS_TEXT} physics (or a {_SHAPE_FEATURE} '
-                         'to em_fdfd_ez / em_fdfd_hz / em_fdtd_3d)')
+                         'to em_fdfd_ez / em_fdfd_hz / em_fdtd_3d / em_eme_3d)')
     return dict(runner.physics)
 
 
@@ -347,7 +352,7 @@ class _LengthScalePhase:
                 raise ValueError(_SHAPE_LENGTHS_TEXT)
             if region.map.layout is None:
                 raise ValueError("minimum_width / minimum_gap need a planar design: set the design_region's "
-                                 "extrude_axis to 'z' (one density per column) in a 3D model")
+                                 'extrude_axis (one density per column) in a 3D model')
             if region.map.projection_beta == 0.0:
                 raise ValueError('minimum_width / minimum_gap need projection_beta > 0 on every design region')
             self._check_resolution(region.map.layout)
@@ -357,9 +362,10 @@ class _LengthScalePhase:
             if solver.design_regions:
                 faces, extent = unfold_faces(session.spec, name), session.domain_of(name).physical_extent()
                 planes = tuple(tuple(float(extent[2 * axis + side]) if f'{letter}_{end}' in faces else None
-                                     for side, end in enumerate(('lo', 'hi'))) for axis, letter in enumerate('xy'))
+                                     for side, end in enumerate(('lo', 'hi')))
+                               for axis, letter in enumerate('xyz'[:len(extent) // 2]))
                 for region in solver.design_regions:
-                    region.mirrors = planes
+                    region.mirrors = tuple(planes[axis] for axis in region.plane)
         self.stream = IterationStream(
             'study/length_scale', ', '.join(problem.solvers), 'enforcing the minimum width and gap',
             'method of moving asymptotes', 'largest length-scale constraint (0 or less: satisfied)', log_y=False)
@@ -456,11 +462,13 @@ class _LengthScalePhase:
         if passed:
             self.emit(LogEvent('info', f'finished design passes the length check: {text}'))
         else:
-            kind, x, y, length = min((spot for check in checks for spot in check['violations']),
-                                     key=lambda spot: spot[3])
+            region, (kind, first, second, length) = min(
+                ((region, spot) for region, check in zip(problem.regions, checks) for spot in check['violations']),
+                key=lambda entry: entry[1][3])
+            letters = ', '.join('xyz'[axis] for axis in region.plane)
             self.emit(LogEvent('warning', f"finished design FAILS the length check at {self.summary['n_violations']} "
-                                          f'place(s): {text}; shortest: {kind} {length:.4g} m at ({x:.6g}, {y:.6g}) m '
-                                          '(design_region result: length_violations)'))
+                                          f'place(s): {text}; shortest: {kind} {length:.4g} m at ({letters}) = '
+                                          f'({first:.6g}, {second:.6g}) m (design_region result: length_violations)'))
         return densities, objective
 
     def _measure(self):
@@ -623,8 +631,9 @@ def _length_issues(vctx, values):
                                                    f'{longest:g} m of the study: use about the length itself (it must '
                                                    'be above half of it)'))
             if domain.size_z is not None and feature.params.get('extrude_axis', 'none') == 'none':
-                issues.append(Issue('error', path, "minimum_width / minimum_gap (study) need extrude_axis 'z' in a 3D "
-                                                   'model: lengths are defined on the mask of a planar design'))
+                issues.append(Issue('error', path, "minimum_width / minimum_gap (study) need extrude_axis set in a 3D "
+                                                   'model (not none): lengths are defined on the mask of a planar '
+                                                   'design'))
     return issues
 
 
@@ -735,7 +744,8 @@ _OPTIMIZATION_PARAMS = (
                'threshold that belongs to the length), then a measurement of the thresholded design (distance '
                'transform, independent of the constraint, known to within one design cell) and, if it fails, the '
                'clean-up. Needs projection_beta > 0 (typical 16-64) and filter_radius > half the length (typical: the '
-               'length itself), several cells per length, a cartesian 2D model or a 3D design with extrude_axis z.',
+               'length itself), several cells per length, a cartesian 2D model or a 3D design with extrude_axis '
+               'set.',
           tip='Smallest line width your fabrication can make. The finished design is measured against it, and thin '
               'parts are widened or removed. 0 sets no limit.'),
     Param('minimum_gap', 'float', 0.0, label='Minimum gap', unit='m', min=0.0,
@@ -771,9 +781,9 @@ _OPTIMIZATION_PARAMS = (
 )
 _DESCRIPTION = (
     'Density-based topology optimisation over the design_region features and shape optimisation over the parameters of '
-    'the shape_region features (em_fdfd_ez, em_fdfd_hz, em_fdtd_3d; both kinds may run together): maximises J = '
-    'the sum of weight * quantity of every adjoint_objective of every physics (weight -1 minimises), each physics at '
-    'its own wavelength setting '
+    'the shape_region features (em_fdfd_ez, em_fdfd_hz, em_fdtd_3d, em_eme_3d; both kinds may run together): '
+    'maximises J = the sum of weight * quantity of every adjoint_objective of every physics (weight -1 minimises), '
+    'each physics at its own wavelength setting '
     '(several physics of one polarisation at different wavelengths share the permittivity arrays: one design region '
     'serves a broadband objective). Densities rho in [0, 1] are filtered, projected and mapped to eps (see '
     'design_region). scipy L-BFGS-B with bounds [0, 1] minimises -J / |J0| (J0 = J of the initial design); each '
@@ -783,12 +793,14 @@ _DESCRIPTION = (
     'through the area shares of the cells its outline crosses, and stages, projection and minimum lengths do not '
     'apply. Stops at max_iterations, the tolerance or 5 x max_iterations evaluations, per continuation stage '
     '(iterations count on across stages, objective_initial is J at the first stage beta). Snapshots: the initial '
-    'design (iteration 0) and every accepted iteration, labelled "iteration k: J = <value> W/m" (em_eme: no unit, a '
-    'power fraction), plus "final: J = ..." when the last evaluated state differs; default stored fields include '
+    'design (iteration 0) and every accepted iteration, labelled "iteration k: J = <value> W/m" (em_eme, em_eme_3d: no '
+    'unit, a power fraction), plus "final: J = ..." when the last evaluated state differs; default stored fields '
+    'include '
     '"<physics>.design_density"; afterwards the physics hold the returned design. Each design_region result is J and '
     'its grayness versus iteration; summary optimization {iterations, evaluations, design_cells, objective_initial, '
     'objective_final, continuation_stages, message}; ticks = iterations. Physics: em_fdfd_ez / em_fdfd_hz / '
-    'em_fdfd_nonlinear / em_eme, and heat / electric_currents / electrostatics on 1D / 2D tensor meshes (steady, '
+    'em_fdfd_nonlinear / em_eme / em_eme_3d / em_fdfd_3d / em_fdtd_3d, and heat / electric_currents / '
+    'electrostatics on 1D / 2D tensor meshes (steady, '
     'linear: no radiation, nonlinear electrolyte or driven terminals; design_region writes the xx and yy '
     'conductivity / permittivity by SIMP, adjoint_objective is a mean or p-norm of T or V over domains, the gradient '
     'one adjoint solve on the forward system: core.fv_adjoint); no couplings or state-dependent material properties. robust mean / worst: '
@@ -811,8 +823,13 @@ _DESCRIPTION = (
     'transposed fixed point by GMRES (pump_depleted; no free carriers, and iteration_method newton with a chi3 '
     'medium); chi2 / chi3 tensors and poling stay fixed. em_eme (polarization ez or hz, section_tolerance 0): '
     'design_region (ez: eps_r; hz: eps_xx, eps_yy) and port power fraction objectives (unit 1); each evaluation '
-    're-solves the changed sections, dJ/d eps from the cascade adjoint (exact for n_modes 0). em_fdfd_3d (tetrahedra, '
-    'Nedelec FEM): design_region per element (eps_r, eps_xx, eps_yy), port_power (W) and field_intensity objectives '
+    're-solves the changed sections, dJ/d eps from the cascade adjoint (exact for n_modes 0). em_eme_3d '
+    '(section_tolerance 0, no eme_periodic of several periods): design_region per cell or per column along y '
+    '(extrude_axis y: a mask in the zx plane, the plane of a chip whose guides run along z) and shape_region outlines '
+    'in the zx plane; port power fractions (unit 1); the gradient is exact for any n_modes: on top of the changed '
+    'mode solves one factorisation and some tens of block solves per design section, whatever the number of variables; '
+    'the design keeps off the first and last z layer. em_fdfd_3d (tetrahedra, Nedelec FEM): design_region per '
+    'element (eps_r, eps_xx, eps_yy), port_power (W) and field_intensity objectives '
     'at their design wavelengths; each evaluation refreshes the design elements\' mass blocks of the kept assembly, '
     'refactorises and takes dJ/d eps from one adjoint solve on that factor per design wavelength (sparse_direct, no '
     'Bloch phase or beam_envelope). em_fdtd_3d: design_region per cell (or per column, extrude_axis z), objectives = '

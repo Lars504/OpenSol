@@ -1,6 +1,6 @@
 """Model definition of 'em_eme_3d' (3D eigenmode expansion along z: settings, 'modes' material vocabulary, the port /
-section-table / length-sweep / periodic / bend / PEC features, validation, memory estimate); registered by
-definition.register."""
+section-table / length-sweep / periodic / bend / PEC features, validation, memory estimate; the design features:
+definition_design3d); registered by definition.register."""
 from dataclasses import replace
 
 from ...core import time_estimate as te
@@ -10,8 +10,8 @@ from ...core.solve_method import HeldObject
 from ...model.definition_helpers import eigen_factorization, eigen_role, eigen_subspace_size
 from ...model.expressions import referenced_names
 from ...model.geometry import expand_entities
-from ...model.schema import (STATIONARY_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
-                             array_owner, feature_path, solver_backend)
+from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, DomainRequirements, FeatureType, Issue, Param,
+                             PhysicsType, array_owner, feature_path, solver_backend)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_bytes, arnoldi_basis_size
 from ...solvers.direct_estimates import factor_device_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
@@ -29,9 +29,10 @@ from ..em3d.boundaries3d import BoundaryConfig3D
 from .definition import (COMPLEX_EPS_HELP, OBJECTIVE_FEATURE, PORTS_FEATURE, SCALAR_OUTPUTS_HELP,
                          SECTION_TABLE_DESCRIPTION, SPARAMETERS_FEATURE, SIGMA_M_HELP, TRUNCATED_BASIS_HELP,
                          adjoint_time_estimate, apply_ports, apply_section_table, bend_feature,
-                         follow_wavelength_setting, length_sweep_feature, length_sweep_host_items, lossy_materials,
-                         other_em_issues, periodic_feature, physics_counter, port_params, scalar_outputs,
-                         shared_time_estimate, validate_ports)
+                         design_slices, follow_wavelength_setting, length_sweep_feature, length_sweep_host_items,
+                         lossy_materials, optimization_repeats, other_em_issues, periodic_feature, physics_counter,
+                         port_params, scalar_outputs, shared_time_estimate, validate_ports)
+from .definition_design3d import EME_DESIGN_FEATURES_3D, gradient_memory, gradient_time, optimization_issues
 from .eme_solve_methods import eme_method
 from .renderer3d import EME_3D_FIELD_INFOS
 from .solver import MODE_CACHE_BYTES, EME_PERMITTIVITY_ARRAYS, EME_PERMITTIVITY_SLOTS, ports_result, section_table_result
@@ -152,12 +153,17 @@ def _pec_memory(values, n_selected_cells, mesh):
 _OBJECTIVE_DESCRIPTION_3D = (
     'Objective term of the EME cascade adjoint: weight times a port power fraction of the excitation, recorded every '
     'solve. Output field eps_sensitivity = dJ/d eps per unit volume [1/m^3] of J for an isotropic change (sum of the '
-    'eps_xx, eps_yy and eps_r terms; per component: EMEPhysics3D.eps_sensitivity().cell_gradients), from the forward '
-    'and one adjoint cascade field (no extra mode solve; every window z layer, computed when the field is read). '
-    'Converging with n_modes (exact only for complete bases). An eme_periodic drawn cell stands for all n_periods '
-    'periods (its gradient sums every period). Port modes (first and last z cell layer) are held fixed; sigma_e, '
-    'poles and mu_r are not differentiated. No design_region / optimization study in 3D: the field shows where a '
-    "small material change raises or lowers J. Result 'xy' versus vacuum wavelength: series value and weighted (unit "
+    'eps_xx, eps_yy and eps_r terms; per component: EMEPhysics3D.eps_sensitivity().cell_gradients), computed when the '
+    'field is read or an optimization study asks for it. With a design_region or shape_region: on the z layers of the '
+    'design only, the exact derivative of the solved scheme for any n_modes (degenerate modes and loss included): the '
+    'cascade run backwards plus, where a section ends in the design, the change of its kept modes, from one '
+    'factorisation and some tens of block solves per design section. Refused at run time: a cut after n_modes that '
+    'splits degenerate modes (raise or lower n_modes by one), an eme_periodic block. Without a design: on every window '
+    'z layer from the forward and one adjoint cascade field, no solve at all, but exact only for complete bases '
+    '(converging with n_modes); an eme_periodic drawn cell then stands for all its periods. Port modes (first and last '
+    'z cell layer) are held fixed; sigma_e, poles and mu_r are not differentiated. An optimization study maximises J '
+    'over the design regions; for several wavelengths use one em_eme_3d physics per wavelength (a region on one of '
+    "them serves all). Result 'xy' versus vacuum wavelength: series value and weighted (unit "
     '1); extras frequency, wavelength, quantity, mode_number, weight.')
 
 
@@ -188,7 +194,8 @@ _FEATURES_3D = (
                 apply=_apply_pec, validate=_validate_pec, memory_estimate=_pec_memory),
     replace(OBJECTIVE_FEATURE, description=_OBJECTIVE_DESCRIPTION_3D,
             summary='Marks a transmitted or reflected power fraction as a goal, so the solver also maps where a small '
-                    'change of the material would raise or lower it.'),
+                    'change of the material would raise or lower it. Use it to optimise the device.'),
+    *EME_DESIGN_FEATURES_3D,
 )
 
 
@@ -223,12 +230,14 @@ def _size_issues(vctx, physics_spec, settings_values, path):
 
 
 def _validate_physics_3d(vctx, physics_spec, settings_values):
-    """The shared EM checks, the unused wavelength setting, other EM types, scipy and the sizes."""
+    """The shared EM checks, the unused wavelength setting, other EM types, scipy and the sizes, the optimization
+    rules."""
     path = ('physics', physics_spec.name)
     issues = list(_SHARED_VALIDATE(vctx, physics_spec, settings_values))
     issues.extend(unused_wavelength_issues(vctx, settings_values, path))
     issues.extend(other_em_issues(vctx, path, TYPE_NAME_3D))
     issues.extend(_size_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(optimization_issues(vctx, physics_spec, settings_values, path))
     return issues
 
 
@@ -350,7 +359,7 @@ def _memory_estimate(settings_values, mesh, context):
     transient_items = [('section mode solve', label, size)
                        for label, (_, size) in zip(solve_labels, mode_solve)] + upload_items
     run_items, features = [], [feature for feature in context.physics_spec.features if feature.enabled]
-    adjoint_labels = []
+    adjoint_labels, gradient_labels = [], []
     if any(feature.type == 'adjoint_objective' for feature in features):   # one EpsSensitivity per physics
         # solver3d._cascade_sensitivity: host on either backend (the renderer uploads the density per read): the
         # float64 cell gradients and float32 density kept, the float64 density while it is summed
@@ -359,14 +368,18 @@ def _memory_estimate(settings_values, mesh, context):
                         ('adjoint slice products block (complex128)',
                          3 * COMPLEX128_BYTES * FIELD_BLOCK_SLICES * points))
         host_items += adjoint_host
-        adjoint_labels = [label for label, _ in adjoint_host]
+        gradient_host, gradient_transient, gradient_labels = gradient_memory(context, unknowns, n_modes, on_device)
+        host_items += gradient_host
+        transient_items += gradient_transient
+        adjoint_labels = [label for label, _ in adjoint_host] + gradient_labels
     sweep_items = length_sweep_host_items(features, n_modes)
     host_items += sweep_items
     eigen = (context.solvers or {}).get('eigen')
     device_basis = solve_labels[-1:] if basis_on_device else []
     method = eme_method(   # cross_section_modes.solve_prepared_modes per section: machine precision, PML modes kept
         axis='z', slices=slices, section_text=f'its {nx} x {ny} cell cross-section', n_modes=n_modes,
-        wavelengths=study_wavelengths(settings_values, context), repeats='', cache_bytes=MODE_CACHE_BYTES,
+        wavelengths=study_wavelengths(settings_values, context), repeats=optimization_repeats(context),
+        cache_bytes=MODE_CACHE_BYTES, mode_derivatives=bool(gradient_labels),
         modes_cache=(cache_item[0],), cascade=(cascade_item[0], *(label for label, _ in sweep_items)),
         fields=[label for label, _ in field_items]
         + [HeldObject(label, until='fields') for _, label, _ in upload_items],
@@ -423,11 +436,13 @@ def _time_estimate(settings_values, mesh, context):
                 te.HostStream(4.0 * 7 * COMPLEX128_BYTES * points * n_modes), te.PythonCalls(50 + 10 * n_modes))
     mode_set_bytes = COMPLEX128_BYTES * (n_modes * 7 + 2) * points
     shared, (mode_solves, mode_limit) = shared_time_estimate(context, slices, n_modes, unknowns, solve_ops, mode_ops,
-                                                             mode_set_bytes)
+                                                             mode_set_bytes, design_slices(context, slices, 'z'))
     n_wanted = max(mode_eigen_count(n_modes, int(unknowns)), 1)   # wide: an upper figure (lossless sections ask n + 6)
-    eigen = context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES, dimensions=2,
-                                solves=mode_solves, solves_kind='guess', factorizations=mode_solves,
-                                factorizations_kind='guess', eigenpairs=n_wanted)
+    solver_work = dict(unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES, dimensions=2, eigenpairs=n_wanted,
+                       solves_kind='guess', factorizations_kind='guess')
+    eigen = context.solver_work('eigen', solves=mode_solves, factorizations=mode_solves, **solver_work)
+    gradient = gradient_time(context, slices, n_modes, unknowns,
+                             context.solver_work('eigen', solves=1.0, factorizations=1.0, **solver_work))
     # the role's items join the solve_seconds group; their guessed counts bounded by the slices as the sections are
     ratio = None if mode_limit is None or mode_solves <= 0 else mode_limit / mode_solves
     seconds = physics_counter(context, 'solve_seconds')
@@ -435,7 +450,7 @@ def _time_estimate(settings_values, mesh, context):
         replace(item, seconds_counter=seconds,
                 limit=None if ratio is None else (item.limit if item.limit is not None else item.count) * ratio)
         for item in eigen.items))
-    return te.combine((shared, eigen, adjoint_time_estimate(context, n_modes, float(mesh.n_cells))))
+    return te.combine((shared, eigen, adjoint_time_estimate(context, n_modes, float(mesh.n_cells)), gradient))
 
 
 # ---- type ----
@@ -458,7 +473,10 @@ _DESCRIPTION = (
     'factorises each cross-section on the GPU (general LU: the operator is not complex symmetric), '
     f"{' or '.join(repr(name) for name in HOST_DIRECT_DOUBLE_BACK_ENDS)} a MUMPS / PARDISO host LU under the SuperLU "
     "size limit. Studies: stationary and frequency_domain (each wavelength starts every section's shift-invert from "
-    'its previous modes, when cached); no design_region / optimization. Cannot share the model with another EM type.')
+    'its previous modes, when cached); optimization of adjoint_objective power fractions over a design_region (one '
+    'density per cell or per column along y) or a shape_region (an outline in the zx plane, such as a taper), with the '
+    'exact gradient of the truncated expansion. Section lengths are scanned by eme_length_sweep. Cannot share the '
+    'model with another EM type.')
 
 EM_EME_3D = PhysicsType(
     name=TYPE_NAME_3D,
@@ -476,7 +494,7 @@ EM_EME_3D = PhysicsType(
     state_fields=tuple(EME_3D_FIELD_INFOS[name] for name in EME_PERMITTIVITY_ARRAYS),
     output_fields=tuple(EME_3D_FIELD_INFOS.values()),
     source_slots=source_slot_docs(EME_PERMITTIVITY_SLOTS),
-    supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY),
+    supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     uses_dispersion=True,
     counts_undamped_poles=True,

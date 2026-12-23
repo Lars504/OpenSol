@@ -5,9 +5,9 @@ gotchas: `open_sol/physics/em/sub_structure_conventions.md`). Eigenmode expansio
 vocabulary, studies and refusals are in their help texts and validation, the method in the module headers.
 
 ## Layout
-- Host numpy only: `sections.py`, `mode_sets.py`, `interfaces.py`, `cascade.py`, `adjoint.py`; the CPU self-tests use
-  them directly, so anything a CPU self-test needs (unit_cell, repeated_link, Bloch modes, bent_line, Gauss means)
-  lives there, never in solver.py / solver3d.py (run backend `domain.xp`).
+- Host numpy only: `sections.py`, `mode_sets.py`, `interfaces.py`, `cascade.py`, `adjoint.py`, `truncated_adjoint.py`;
+  the CPU self-tests use them directly, so anything a CPU self-test needs (unit_cell, repeated_link, Bloch modes,
+  bent_line, Gauss means) lives there, never in solver.py / solver3d.py (run backend `domain.xp`).
 
 ## Sections, mode cache, normalisation
 - A slice joins a section while its rows stay within tolerance of the section's FIRST slice, not of its neighbour,
@@ -27,7 +27,8 @@ vocabulary, studies and refusals are in their help texts and validation, the met
 - The memory and time estimators assume the CascadeBuilder footprint (8 N^2 complex per section, half a star per
   interface and pass): a change of what the builder keeps changes `definition._memory_estimate`,
   `definition3d._memory_estimate` and `shared_time_estimate`. An optimization solves the design region's slices as
-  sections of their own (`definition._design_slices`): the section count of the time recipe includes them.
+  sections of their own (`definition.design_slices`: regions of every physics of the type): the section count of the
+  time recipe includes them.
 - Discrete propagation (`EMEPhysics(discrete_spacing=)`, self-tests only): a complete basis reproduces the em_fdfd_ez
   / _hz lattices (interfaces header); a change of the FDFD hz face averaging (arithmetic face_average, subpixel off)
   breaks eme_vs_fdfd_step_hz.
@@ -70,10 +71,21 @@ vocabulary, studies and refusals are in their help texts and validation, the met
   is not done. Its cudss eigen node factorises a general LU per distinct section; sections of one pattern reuse the
   plan inside a run_study (cudss_factor "Parked plans").
 
-## Cascade adjoint (adjoint.py; optimization study 2D only)
-- Formula and slice integrals: adjoint.py header (exact only for a complete basis; keep every slice factor of modulus
-  <= 1). A change of the interface matching or the mode normalisation breaks it: rerun eme_cascade_adjoint_gradient /
-  eme_3d_cascade_adjoint_gradient.
+## Cascade adjoint (adjoint.py, truncated_adjoint.py)
+- Two gradients: the reciprocity integrals (adjoint.py: 2D always, 3D without a design region; approximate for a
+  truncated basis) and the exact derivative of the truncated 3D scheme (truncated_adjoint.py: 3D with design regions).
+  The exact one takes its amplitudes from `transposed_amplitudes`, never from the reciprocal cascade (truncated
+  interfaces are not reciprocal), so it needs the kept interfaces (`_adjoint_reads_interfaces` -> `sweep_data`). It
+  covers the z layers of the regions only: a physics whose regions sit on another physics (one em_eme_3d per
+  wavelength) learns of them by `follow_design`, else it would quietly take the reciprocity map.
+- The mode sets of the exact gradient must be those of the solve (mode cache; `end_terms` compares the interface
+  S-matrix). A change of the kept-mode choice, normalisation, interface matching or cross-section operator is mirrored
+  in truncated_adjoint.py (`_h_from_e`, `_e_from_h` = the P, Q blocks of the operator): rerun eme_3d_design_gradient.
+- 3D designs lie in the zx plane (`solver3d.DESIGN_PLANE`: layout axes z, x; extruded along y). The z mesh is fixed, so
+  section lengths are no design variables (eme_length_sweep scans them without a mode solve); a shape_region moves a
+  section end by the area share of the cut z layer.
+- Formula and slice integrals: adjoint.py header (keep every slice factor of modulus <= 1). A change of the interface
+  matching or the mode normalisation breaks it: rerun eme_cascade_adjoint_gradient / eme_3d_cascade_adjoint_gradient.
 - Mirrors of other code: 3D `cross_section_gradient` transposes the cross_section_modes point-eps rule
   (`_point_materials`: ghost fill, face_average, bend factors, eps_point_deltas) and the dual areas; 2D hz
   (`solver._HZ_LINE_ARRAYS`, `face_gradient_to_cells` with PortLine's face index) follows the PortLine hz face rule

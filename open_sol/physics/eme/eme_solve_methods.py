@@ -17,6 +17,7 @@ LENGTH_SWEEP_ITEM = 'length-sweep re-cascades'
 LENGTH_SWEEP_LINKS_ITEM = 'length-sweep periodic links'
 PERIODIC_LINK_ITEM = 'periodic link and Bloch modes'
 ADJOINT_GRADIENTS_ITEM = 'cascade adjoint gradients'
+MODE_DERIVATIVES_ITEM = 'mode derivatives of the design sections'
 
 # ---- teaching fields (TeX subset: core.solve_method module docstring); mode_sets, interfaces, cascade, adjoint headers
 _EXPANSION = (r'\mathbf{E}(x, y, s) &= \sum_{n} \left( a_{n} e^{-j \beta_{n} (s - s_{0})} + b_{n} e^{j \beta_{n} (s - '
@@ -83,7 +84,8 @@ _EME_ADJOINT_VARIANT_SYMBOLS = {
 
 
 def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cache_bytes, stack=(), modes_cache,
-               cascade, fields, adjoint=(), mode_solve=None, line_cells=0, polarization='ez') -> SolveMethod:
+               cascade, fields, adjoint=(), mode_solve=None, line_cells=0, polarization='ez',
+               mode_derivatives=False) -> SolveMethod:
     """SolveMethod of EMEBase._solve (sections, mode sets, interfaces, cascade, field reconstruction) along `axis` over
     `slices` one-cell slices: section_text = the cross-section of one section ('the line of 40 cells across it'),
     n_modes per section, the solved wavelengths [m], repeats = the sentence on what repeats it (optimization), the mode
@@ -91,7 +93,8 @@ def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cac
     field reconstruction, the adjoint items (none: no adjoint_objective). 2D (mode_solve None): one line solve per
     section, line_cells across. 3D: mode_solve = dict of the 'eigen' shift-invert per section (factorization,
     unknowns, n_wanted, n_basis, basis_on_device, tolerance, operators, factor, applied, basis labels); polarization:
-    the 2D one ('ez', 'hz'), which picks the line and adjoint equations."""
+    the 2D one ('ez', 'hz'), which picks the line and adjoint equations; mode_derivatives: the 3D design gradient, exact
+    for the kept modes (truncated_adjoint)."""
     if polarization not in _LINE_MODES:
         raise ValueError(f"eme_method: polarization must be 'ez' or 'hz', got {polarization!r}")
     variant = polarization if mode_solve is None else '3d'
@@ -165,8 +168,10 @@ def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cac
         steps.append(MethodStep(
             'adjoint', 'Sensitivity to the permittivity (adjoint)',
             'The objective is run backwards through the same chain of sections: how it changes with the permittivity '
-            'of every cell, without new mode solves.',
-            terms=('adjoint',), creates=tuple(adjoint), also_work=(ADJOINT_GRADIENTS_ITEM,),
+            + ('of the design cells, exactly for the number of modes used. For this the matrix of each section in the '
+               'design is factorised once more; the number of design variables does not matter.' if mode_derivatives
+               else 'of every cell, without new mode solves.'),
+            terms=('adjoint',), creates=tuple(adjoint), also_work=(ADJOINT_GRADIENTS_ITEM, MODE_DERIVATIVES_ITEM),
             equation=_EME_ADJOINT[variant], symbols=_EME_ADJOINT_SYMBOLS + _EME_ADJOINT_VARIANT_SYMBOLS[variant]))
     across = (f'{int(line_cells)} cells across' if mode_solve is None
               else f"{int(mode_solve['unknowns']) // 2:,} cells across")

@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
+from ...core.design_density import DESIGN_FEATURE_TYPES
 from ...core.solve_method import HeldObject
 from ...model.definition_helpers import EXPORT_CLASH_NOTE, optimization_evaluations, spec_merged_materials
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType,
@@ -426,8 +427,8 @@ def _settings_value(physics_spec, name, default):
 
 
 def _validate_objective(vctx, physics_spec, feature_spec, values):
-    """mode_number above a non-zero n_modes: error; optimization study without an enabled design_region of this
-    physics: warning."""
+    """mode_number above a non-zero n_modes: error; optimization study without an enabled design_region or (3D)
+    shape_region of this physics: warning."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
     n_modes = _settings_value(physics_spec, 'n_modes', 20)
@@ -435,8 +436,8 @@ def _validate_objective(vctx, physics_spec, feature_spec, values):
             and 0 < n_modes < values['mode_number']):
         issues.append(Issue('error', path, f"mode_number {values['mode_number']} exceeds n_modes {n_modes}"))
     if vctx.study_type == OPTIMIZATION_STUDY and not any(
-            feature.enabled and feature.type == 'design_region' for feature in physics_spec.features):
-        issues.append(Issue('warning', path, 'no enabled design_region on this physics writes the permittivity this '
+            feature.enabled and feature.type in DESIGN_FEATURE_TYPES for feature in physics_spec.features):
+        issues.append(Issue('warning', path, 'no enabled design region on this physics writes the permittivity this '
                                              'objective reads: unless a region of another physics writes it on the '
                                              'same mesh, the design does not change this objective, which adds a '
                                              'constant to J and no gradient; add one or disable this objective'))
@@ -448,7 +449,7 @@ def _apply_objective(ctx, solver, feature_spec, values, selection):
 
 
 # no memory estimate of its own: one EpsSensitivity per physics, counted once by the physics estimators
-OBJECTIVE_FEATURE = FeatureType(   # definition3d replaces its description
+OBJECTIVE_FEATURE = FeatureType(   # definition3d replaces its description and summary
     'adjoint_objective', 'Optimization objective', 'monitor', None, params=_OBJECTIVE_PARAMS, result_kind='xy',
     description=_OBJECTIVE_DESCRIPTION,
     summary='Marks a transmitted or reflected power fraction as a goal, so the solver also maps where a small change '
@@ -555,19 +556,23 @@ def _size_issues(vctx, settings_values, path):
     return issues
 
 
+def section_tolerance_issues(vctx, settings_values, path):
+    """Optimization study: overridable refusal of section_tolerance > 0 (the EME misses small design changes there)."""
+    if vctx.study_type != OPTIMIZATION_STUDY or not settings_values['section_tolerance'] > 0.0:
+        return []
+    return [refusal_issue(
+        vctx.spec, path, 'section_tolerance > 0 merges slices whose permittivity differs, so the EME does not follow '
+        'small design changes there (no gradient); use 0', 'the objective sees only the first slice of every merged '
+        'section and jumps where a design change splits one, while the gradient counts every slice as if it were '
+        'solved: the line search can stall and the optimum is rough. A tolerance well below the design steps keeps '
+        'both small')]
+
+
 def _optimization_issues(vctx, settings_values, path):
-    """Optimization study: overridable refusal of section_tolerance > 0 (the EME misses small design changes there);
-    info on a truncated basis (approximate gradient)."""
+    """Optimization study: the section tolerance; info on a truncated basis (approximate gradient)."""
     if vctx.study_type != OPTIMIZATION_STUDY:
         return []
-    issues = []
-    if settings_values['section_tolerance'] > 0.0:
-        issues.append(refusal_issue(
-            vctx.spec, path, 'section_tolerance > 0 merges slices whose permittivity differs, so the EME does not '
-            'follow small design changes there (no gradient); use 0', "the objective sees only the first slice of "
-            'every merged section and jumps where a design change splits one, while the gradient counts every slice '
-            'as if it were solved: the line search can stall and the optimum is rough. A tolerance well below the '
-            'design steps keeps both small'))
+    issues = section_tolerance_issues(vctx, settings_values, path)
     if settings_values['n_modes'] != 0:
         issues.append(Issue('info', path, f"n_modes {settings_values['n_modes']}: the adjoint gradient is exact for a "
                                           'complete basis (n_modes 0) and approximate for a truncated one, which can '
@@ -753,15 +758,21 @@ def _star_flops(n_modes):
     return 8.0 * STAR_COMPLEX_PRODUCTS * float(n_modes) ** 3
 
 
-def _design_slices(settings_values, context, slices):
-    """Slices crossed by the enabled design regions of an optimization study (0 elsewhere): a varying density makes each
-    one a section of its own, changed by every design."""
-    if context.study.type != OPTIMIZATION_STUDY:
-        return 0
-    axis = 'xy'.index(settings_values['propagation_axis'])
-    return min(sum(context.selection_window_cells(feature.selection)[axis]
-                   for feature in context.physics_spec.features
-                   if feature.enabled and feature.type == 'design_region'), slices)
+def shared_design_features(context) -> list:
+    """The enabled design / shape regions of an optimization study on this physics and on others of its type (another
+    wavelength: they write the same permittivity); [] elsewhere. context: a MemoryContext or TimeContext."""
+    if context.spec.study.type != OPTIMIZATION_STUDY:
+        return []
+    return [feature for physics in context.spec.physics if physics.type == context.physics_spec.type
+            for feature in physics.features if feature.enabled and feature.type in DESIGN_FEATURE_TYPES]
+
+
+def design_slices(context, slices, axis):
+    """Slices along `axis` ('x', 'y'; 3D 'z') crossed by the design regions (shared_design_features): a varying design
+    makes each one a section of its own, changed by every design."""
+    axes = 'xyz' if axis == 'z' else 'xy'
+    return min(sum(context.selection_window_cells(feature.selection, axes)[axes.index(axis)]
+                   for feature in shared_design_features(context)), slices)
 
 
 def shared_time_estimate(context, slices, n_modes, transverse_points, solve_ops, mode_ops, mode_set_bytes,
@@ -877,9 +888,10 @@ def _time_estimate(settings_values, mesh, context):
                  te.HostStream(12.0 * FLOAT64_BYTES * n_cells),
                  te.Transfer(uploads * FLOAT32_BYTES * n_cells), te.PythonCalls(100))
     mode_set_bytes = COMPLEX128_BYTES * (3 * n_modes * line_cells + line_cells + 2 * n_modes)
+    n_design_slices = design_slices(context, slices, settings_values['propagation_axis'])
     shared, _ = shared_time_estimate(context, slices, n_modes, line_cells, solve_ops,
                                      _line_mode_ops(line_cells, n_modes, complex_line, 'periodic' in faces),
-                                     mode_set_bytes, _design_slices(settings_values, context, slices))
+                                     mode_set_bytes, n_design_slices)
     return te.combine((shared, adjoint_time_estimate(context, n_modes, n_cells)))
 
 
@@ -941,7 +953,9 @@ def _selftest_cases():
     from .selftests3d import EME_3D_SELFTEST_CASES
     from .selftests_adjoint import EME_ADJOINT_SELFTEST_CASES
     from .selftests_backend import EME_BACKEND_SELFTEST_CASES
-    return (*EME_SELFTEST_CASES, *EME_ADJOINT_SELFTEST_CASES, *EME_3D_SELFTEST_CASES, *EME_BACKEND_SELFTEST_CASES)
+    from .selftests_design3d import EME_DESIGN_3D_SELFTEST_CASES
+    return (*EME_SELFTEST_CASES, *EME_ADJOINT_SELFTEST_CASES, *EME_3D_SELFTEST_CASES, *EME_DESIGN_3D_SELFTEST_CASES,
+            *EME_BACKEND_SELFTEST_CASES)
 
 
 def register(registry):

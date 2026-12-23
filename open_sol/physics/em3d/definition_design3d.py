@@ -167,7 +167,7 @@ def _apply_design_region(ctx, solver, feature_spec, values, selection):
                                     extruded=values['extrude_axis'] == 'z')
 
 
-def _box_cells(vctx, name, axes):
+def box_object_cells(vctx, name, axes):
     """Per axis (first, last) window cell with its centre in a 'box' object, None for another kind or an empty one (the
     build then checks the drawn cells)."""
     shape = vctx.shapes.get(name)
@@ -221,7 +221,7 @@ def _placement_issues(vctx, physics_spec, feature_spec, path, names) -> list:
         return issues
     layers = _port_layers(vctx, physics_spec, axes)
     for name in names:
-        cells = _box_cells(vctx, name, axes)
+        cells = box_object_cells(vctx, name, axes)
         if cells is None:
             continue
         for text, axis, rows, ranges in layers:
@@ -233,10 +233,9 @@ def _placement_issues(vctx, physics_spec, feature_spec, path, names) -> list:
     return issues
 
 
-def _material_issues(vctx, path, names) -> list:
-    """The last material drawn on a design object must be lossless, non-magnetic and non-dispersive (the build checks
-    the cells)."""
-    issues = []
+def design_object_materials(vctx, names):
+    """(name, material, its properties, its dispersion) of the last material drawn on each named object (those without
+    one left out)."""
     for name in names:
         owner = None
         for material, properties, dispersion in selected_material_data(vctx.spec):
@@ -246,9 +245,15 @@ def _material_issues(vctx, path, names) -> list:
                 continue
             if name in entities or 'all' in entities:
                 owner = material, properties, dispersion
-        if owner is None:
-            continue
-        material, properties, dispersion = owner
+        if owner is not None:
+            yield name, *owner
+
+
+def _material_issues(vctx, path, names) -> list:
+    """The last material drawn on a design object must be lossless, non-magnetic and non-dispersive (the build checks
+    the cells)."""
+    issues = []
+    for name, material, properties, dispersion in design_object_materials(vctx, names):
         problems = ['dispersion poles'] if dispersion else []
         problems += [f'{key} = {properties[key]}'
                      for key, neutral in (('sigma_e', 0.0), ('mu_r', 1.0), ('sigma_m', 0.0))

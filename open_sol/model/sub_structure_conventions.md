@@ -643,18 +643,21 @@ templates, describe. Current state, no changelog.
   `configure_design_pulses` for the run (checkpoint removed at its end). A cancel can then come inside an evaluation:
   `_DesignProblem.restore_last` puts the last solved densities back. Such a solver follows its own regions only;
   another physics' design region on its mesh is refused.
+- `DesignFollowingSolver` (em_eme_3d): takes dJ/d eps only where the design lies; the study hands it the regions other
+  physics write on its mesh (`follow_design`) before the first solve.
 - Minimum width / gap (`_LengthScalePhase`; settings on the study, for every design region alike): a separate MMA phase
   after the last L-BFGS-B stage, then check, clean-up only if the check fails, and one more solve
   (`evaluate_finished`: nominal design, also in a robust run, so its J is not the robust J). With both lengths 0 the
   phase object is never made. A new design_region type gets it by having a planar `map.layout`; one with other settings
   names for beta / filter_radius needs its own case in `_length_issues`.
-- Shape parameters (`definition_shape`, feature shape_region of em_fdfd_ez / _hz and em_fdtd_3d): the table entries are
-  expressions of model parameters; `_ParameterFormulas` reads the raw ones (`feature_spec.params`, not the resolved
-  values) and differentiates them exactly, dependent parameters included. Only the outline follows a varied parameter;
-  geometry and mesh keep its start value (warning). No minimum length phase; robust runs move the edges by
+- Shape parameters (`definition_shape`, feature shape_region of em_fdfd_ez / _hz, em_fdtd_3d and em_eme_3d): the table
+  entries are expressions of model parameters; `_ParameterFormulas` reads the raw ones (`feature_spec.params`, not the
+  resolved values) and differentiates them exactly, dependent parameters included. Only the outline follows a varied
+  parameter; geometry and mesh keep its start value (warning). No minimum length phase; robust runs move the edges by
   robust_edge_shift. Another physics gets the feature with an `add_shape_region` that builds a region of
   `core.shape_map` (tensor mesh in the plane; tetrahedra would need polygon-element areas) and a FeatureType with
-  `SHAPE_PARAMS`.
+  `SHAPE_PARAMS`, or `shape_params(plane)` for an outline in another plane (em_eme_3d: 'zx'; `shape_outline` and
+  `validate_shape` take the same plane).
 - StudySpec.solved_physics ([] = the Protocol decides; only in a study with `StudyType.supports_solved_physics`): the
   physics the study solves itself; the others, also of a type listing the study, run as stationary background
   physics (allowed as coupling sources into the listed ones). Run side `study._selected_physics` into
