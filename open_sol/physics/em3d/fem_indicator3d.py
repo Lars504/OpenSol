@@ -13,7 +13,10 @@ of tangential nu curl E (H) and normal eps E (D) across interior faces; vectoris
 # W_ab = L_a G_b - L_b G_a (div of every component product is 0 for a diagonal eps):
 #   degree 1: curl curl W_ab = 0, div(eps W_ab) = 0;
 #   degree 2 (L_c W_ab): curl curl = 3 [(G_c . G_b) G_a - (G_c . G_a) G_b] (constant), div(eps L_c W_ab) = sum_k eps_k
-#   G_c,k W_ab,k. Point dipoles: J = p delta(x - x0) is not square integrable, so R takes its discrete representer in
+#   G_c,k W_ab,k. Off-diagonal eps terms T (fem_tensor3d: shear + j e_ijk g_k) join D = eps E + T E in R and in the
+# jumps, and the divergence gets sum_ij T_ij d_i E_j: d_i W_ab,j = G_a,i G_b,j - G_b,i G_a,j (0 against a symmetric T,
+# div(j E x g) = j g . curl E for a gyration), + G_c,i W_ab,j for degree 2.
+# Point dipoles: J = p delta(x - x0) is not square integrable, so R takes its discrete representer in
 # the element K0 holding x0: the density p phi(x) with phi the L2 projection of delta onto the scalar polynomials of
 # the Nedelec degree on K0 (int_K0 phi q = q(x0) for every such q; phi = L(x) . G^-1 L(x0) / |det J| with L the
 # Lagrange basis of that degree and G its reference Gram matrix). Every Nedelec component on K0 lies in that space, so
@@ -69,7 +72,8 @@ def _point_densities(order, elements, determinants, point_sources, rule_points):
     return densities
 
 
-def _volume_terms(dofs, coefficients, elements, eps, inverse_mu, k0_squared, currents, omega, point_sources=None):
+def _volume_terms(dofs, coefficients, elements, eps, inverse_mu, k0_squared, currents, omega, point_sources=None,
+                  tensors=None):
     """(m,) h_K^2 (||R||^2 + ||k0^2 div(eps E)||^2) of the elements (module header); point_sources [(element,
     reference (3,), moment (3,) complex [A m])] of the field's point dipoles."""
     mesh, order = dofs.mesh, dofs.order
@@ -83,10 +87,19 @@ def _volume_terms(dofs, coefficients, elements, eps, inverse_mu, k0_squared, cur
     divergence = np.zeros((len(elements), len(rule.weights)), dtype=np.complex128)
     curl_curl = np.zeros((len(elements), 3), dtype=np.complex128)
     eps_e = eps[elements]                                      # (m, 3)
+    extra = None if tensors is None else tensors.matrices(elements)   # (m, 3, 3) off-diagonal terms T, None = none
     for index, (c, a, b) in enumerate(_local_triples(order)):
         whitney = (bary[None, :, a, None] * gradients[:, None, b, :]
                    - bary[None, :, b, None] * gradients[:, None, a, :])   # (m, q, 3)
         weight = local[:, index]
+        if extra is not None:   # sum_ij T_ij d_i E_j (module header)
+            g_a, g_b = gradients[:, a, :], gradients[:, b, :]
+            turned = np.einsum('mi,mij,mj->m', g_a, extra, g_b) - np.einsum('mi,mij,mj->m', g_b, extra, g_a)
+            if c is None:
+                divergence += (weight * turned)[:, None]
+            else:
+                divergence += weight[:, None] * (bary[None, :, c] * turned[:, None] + np.einsum(
+                    'mi,mij,mqj->mq', gradients[:, c, :], extra, whitney))
         if c is None:
             field += weight[:, None, None] * whitney
             continue
@@ -96,6 +109,8 @@ def _volume_terms(dofs, coefficients, elements, eps, inverse_mu, k0_squared, cur
         g_ca = np.einsum('mk,mk->m', gradients[:, c, :], gradients[:, a, :])
         curl_curl += weight[:, None] * 3.0 * (g_cb[:, None] * gradients[:, a, :] - g_ca[:, None] * gradients[:, b, :])
     residual = inverse_mu[elements][:, None, None] * curl_curl[:, None, :] - k0_squared * eps_e[:, None, :] * field
+    if extra is not None:
+        residual -= k0_squared * np.einsum('mij,mqj->mqi', extra, field)
     if currents is not None:
         residual -= 1j * omega * MU0 * currents[elements][:, None, :]
     densities = _point_densities(order, elements, geometry.determinant, point_sources, rule.points)
@@ -136,7 +151,7 @@ def _face_reference(local_faces, face_bary):
     return reference_bary[:, :, 1:]
 
 
-def _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, n_elements):
+def _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, n_elements, tensors=None):
     """(n_elements,) sum over the interior faces of (h_F / 2) (||[n x nu curl E]||^2 + ||k0^2 [n . eps E]||^2), half
     to each owner."""
     mesh = dofs.mesh
@@ -152,7 +167,12 @@ def _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, 
             # reference coordinates of the face point in each owner: on curved owners the P2 face point both share
             # (no affine-to-P2 Newton, which would move it to the chord)
             field, curl = nedelec_at_reference(dofs, coefficients, elements, reference)
-            sides.append((field.reshape(-1, q, 3) * eps[chunk_owners[:, side]][:, None, :],
+            field = field.reshape(-1, q, 3)
+            displacement = field * eps[chunk_owners[:, side]][:, None, :]
+            extra = None if tensors is None else tensors.matrices(chunk_owners[:, side])
+            if extra is not None:
+                displacement = displacement + np.einsum('fij,fqj->fqi', extra, field)
+            sides.append((displacement,
                           curl.reshape(-1, q, 3) * inverse_mu[chunk_owners[:, side]][:, None, None]))
         nodes = mesh.tets[chunk_owners[:, 0][:, None], np.array(LOCAL_FACES)[chunk_local[:, 0]]]   # (f, 3)
         corners = mesh.points[nodes]
@@ -169,11 +189,12 @@ def _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, 
     return totals
 
 
-def nedelec_error_indicator(dofs, fields, eps, inverse_mu, pec, window) -> np.ndarray:
+def nedelec_error_indicator(dofs, fields, eps, inverse_mu, pec, window, tensors=None) -> np.ndarray:
     """float64 (n_elements,) eta^2 (module header) of Nedelec fields [(coefficients (n_dofs,), omega [rad/s] (complex
     for a resonance), currents (n_elements, 3) complex J_F [A/m^2] or None, point dipoles [(element, reference (3,),
     moment (3,) complex I l [A m])] or None)], each scaled to an equal share of the raw eta^2 sum;
-    eps (m, 3) / inverse_mu (m,) complex per element, pec / window bool per element (0 outside window & ~pec)."""
+    eps (m, 3) / inverse_mu (m,) complex per element, pec / window bool per element (0 outside window & ~pec); tensors:
+    the fem_tensor3d.TensorMaterials3D of the off-diagonal eps terms, None = none."""
     n_elements = dofs.mesh.n_elements
     active = np.asarray(window, dtype=bool) & ~np.asarray(pec, dtype=bool)
     elements = np.flatnonzero(active)
@@ -183,11 +204,11 @@ def nedelec_error_indicator(dofs, fields, eps, inverse_mu, pec, window) -> np.nd
     for coefficients, omega, currents, point_sources in fields:
         coefficients = np.asarray(coefficients, dtype=np.complex128)
         k0_squared = (omega / C0) ** 2
-        own = _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, n_elements)
+        own = _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, n_elements, tensors)
         for start in range(0, len(elements), ELEMENT_CHUNK):
             chunk = elements[start:start + ELEMENT_CHUNK]
             own[chunk] += _volume_terms(dofs, coefficients, chunk, eps, inverse_mu, k0_squared, currents, omega,
-                                        point_sources)
+                                        point_sources, tensors)
         own[~active] = 0.0
         weight = float(own.sum())
         if np.isfinite(weight) and weight > 0.0:

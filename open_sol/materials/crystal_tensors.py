@@ -9,9 +9,12 @@ crystal entry."""
 # a = Rz(psi) Rx(theta) Rz(phi) (rows = X1' propagation, X2', X3' surface normal); YZ = (0, 90, 90), X-cut / Y-
 # propagating = (90, 90, 0), 128 deg Y-X = (0, 38, 0). 'sagittal' (2D models): model (x, y, z) = (X1', X3', -X2');
 # 'full' (3D models): model (x, y, z) = (X1', X2', X3'), the film in the xy plane with z the surface normal.
+# Optical permittivity ('full' only, entry key refractive_index = [n_o, n_e] or the three principal indices along the
+# crystal X, Y, Z at the model's wavelength; no index data is kept here): eps = R diag(n^2) R^T into eps_xx / _yy / _zz
+# and the non-zero of eps_xy / _xz / _yz (em_fdfd_3d on tetrahedra). Without the key no optical index is set.
 import functools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -19,7 +22,7 @@ CRYSTAL_MODEL = 'crystal'
 SAGITTAL_PLANE = 'sagittal'
 FULL_PLANE = 'full'
 PLANES = (SAGITTAL_PLANE, FULL_PLANE)
-ENTRY_KEYS = ('model', 'crystal', 'euler_deg', 'plane')
+ENTRY_KEYS = ('model', 'crystal', 'euler_deg', 'plane', 'refractive_index')
 VOIGT_PAIRS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
 IN_PLANE_VOIGT = (0, 1, 5)     # xx, yy, xy of the model plane
 ANTI_PLANE_VOIGT = (3, 4)      # yz, xz
@@ -31,6 +34,8 @@ FULL_STIFFNESS_PROPERTIES = tuple(f'c{row}{column}' for row in range(1, 7) for c
 FULL_PIEZO_PROPERTIES = tuple(f'piezo_e{row}{column}' for row in range(1, 4) for column in range(1, 7))
 FULL_PERMITTIVITY_PROPERTIES = {'eps_dc_xx': (0, 0), 'eps_dc_yy': (1, 1), 'eps_dc_zz': (2, 2), 'eps_dc_yz': (1, 2),
                                 'eps_dc_xz': (0, 2), 'eps_dc_xy': (0, 1)}
+OPTICAL_DIAGONAL_PROPERTIES = {'eps_xx': (0, 0), 'eps_yy': (1, 1), 'eps_zz': (2, 2)}
+OPTICAL_SHEAR_PROPERTIES = {'eps_xy': (0, 1), 'eps_xz': (0, 2), 'eps_yz': (1, 2)}   # only the non-zero are set
 # clamped Pockels of the 'full' expansion, by field column group: rows 1-3 (the diagonal index slots of the 3D EM types)
 # vs the field x, y and vs the field z; a group only when any of it is non-zero (each allocates its own arrays)
 FULL_POCKELS_PROPERTIES = (('pockels_r11', 'pockels_r12', 'pockels_r21', 'pockels_r22', 'pockels_r31', 'pockels_r32'),
@@ -393,7 +398,33 @@ def entry_settings(entry):
     plane = entry.get('plane', SAGITTAL_PLANE)
     if plane not in PLANES:
         raise ValueError(f"crystal entry: plane must be one of {', '.join(PLANES)}, got {plane!r}")
+    if principal_indices(entry) is not None and plane != FULL_PLANE:
+        raise ValueError(f"crystal entry: refractive_index is for 3D models (plane '{FULL_PLANE}'); a 2D model sets "
+                         'eps_xx, eps_yy, eps_zz and eps_xy itself')
     return crystal, tuple(float(angle) for angle in angles), plane
+
+
+def principal_indices(entry):
+    """(n_X, n_Y, n_Z) along the crystal axes of a crystal entry's refractive_index ([n_o, n_e] with the optic axis Z,
+    or three numbers), None without the key; ValueError for anything else."""
+    values = entry.get('refractive_index')
+    if values is None:
+        return None
+    if (not isinstance(values, (list, tuple)) or len(values) not in (2, 3)
+            or not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+                       and value > 0.0 for value in values)):
+        raise ValueError('crystal entry: refractive_index must be two plain numbers [n_o, n_e] (optic axis = crystal '
+                         f'Z) or the three principal indices along the crystal X, Y, Z, all > 0, got {values!r}')
+    values = tuple(float(value) for value in values)
+    return (values[0], values[0], values[1]) if len(values) == 2 else values
+
+
+def optical_permittivity(indices, euler_deg, axes=FULL_AXES):
+    """(3, 3) relative optical permittivity R diag(n^2) R^T in model axes (rows as in model_tensors) of the principal
+    indices (n_X, n_Y, n_Z), symmetric, round-off entries cleaned."""
+    rotation = np.asarray(axes, dtype=np.float64) @ substrate_rotation(*euler_deg)
+    permittivity = (rotation * np.asarray(indices, dtype=np.float64) ** 2) @ rotation.T
+    return _cleaned(0.5 * (permittivity + permittivity.T))
 
 
 def model_tensors(crystal, euler_deg, axes=SAGITTAL_AXES):
@@ -489,7 +520,8 @@ def _sagittal(crystal, euler_deg):
 @dataclass(frozen=True, eq=False)
 class FullCrystal:
     """A 'crystal' entry expanded in 3D model axes (x, y, z) = (X1', X2', X3'): the material properties (rho, the 21
-    c_IJ, 18 piezo_e<i><J>, six eps_dc_*, FULL_POCKELS_PROPERTIES where non-zero; no photoelastic entries), the cleaned
+    c_IJ, 18 piezo_e<i><J>, six eps_dc_*, FULL_POCKELS_PROPERTIES where non-zero, the optical eps_* of an entry with
+    refractive_index; no photoelastic entries), the cleaned
     tensors c (6, 6) [Pa], e (3, 6) [C/m^2], eps^S (3, 3), the clamped Pockels r (6, 3) [m/V] (None: no data) and the
     share of its dropped yz / xz / xy rows."""
     crystal: str
@@ -509,7 +541,14 @@ def full_crystal(entry):
     if plane != FULL_PLANE:
         raise ValueError(f"crystal entry: plane '{plane}' is the 2D sagittal reduction; a 3D model takes 'plane': "
                          f"'{FULL_PLANE}'")
-    return _full(crystal, euler_deg)
+    full, indices = _full(crystal, euler_deg), principal_indices(entry)
+    if indices is None:
+        return full
+    permittivity = optical_permittivity(indices, euler_deg)
+    optical = {name: float(permittivity[pair]) for name, pair in OPTICAL_DIAGONAL_PROPERTIES.items()}
+    optical.update({name: float(permittivity[pair]) for name, pair in OPTICAL_SHEAR_PROPERTIES.items()
+                    if permittivity[pair] != 0.0})
+    return replace(full, properties={**full.properties, **optical})   # the cached properties stay as they are
 
 
 @functools.lru_cache(maxsize=None)

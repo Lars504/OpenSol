@@ -70,7 +70,9 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
 - Crystal entries: conventions (Voigt, Nye optics, SAW Euler angles, model axes per plane) in the `crystal_tensors`
   header comment; a 3D model needs `'plane': 'full'` written out, 2D defaults to 'sagittal' (validation
   `_check_crystal_entries`). 'full' sets the Pockels rows 1-3 by field column group (`FULL_POCKELS_PROPERTIES`: x / y,
-  z), each only when non-zero, since a set property allocates its group's arrays. `materials/__init__` detects crystal
+  z), each only when non-zero, since a set property allocates its group's arrays; likewise the optical off-diagonals
+  of the optional key `refractive_index` (user-given principal indices at the model wavelength; without it an entry
+  sets no optical index). `materials/__init__` detects crystal
   entries itself and imports crystal_tensors only to expand one, so a crystal_tensors edit reruns only crystal-model
   selftests (root "Selftest reuse and shared code").
 - Tabulated curves (`Material.tables`, {`TABLE_KINDS` key: `MaterialTable`}, built with `MaterialTable.of_kind`):

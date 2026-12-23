@@ -185,7 +185,7 @@ _HZ_MATERIAL_PROPERTIES = em_material_params('hz', {
          'PEC cells and the outer two cell rows of a wall face; mode ports, line-source / beam calibrations and the '
          'TFSF background ignore it (the build warns). Validation errors: mirror faces and parity sectors (the image '
          'reverses the magnetisation), triangles meshes, every other EM type (em_modes takes gyration_x / '
-         'gyration_y).',
+         'gyration_y, em_fdfd_3d on tetrahedra all three).',
     tip='Strength of the magneto-optic effect of a magnetised material, such as cerium-doped yttrium iron garnet, '
         'magnetised perpendicular to the drawing. Light then travels differently forward and backward, as in an '
         'optical isolator. Usually empty.\n\n'

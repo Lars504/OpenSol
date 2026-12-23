@@ -72,7 +72,11 @@ class FEMRenderer3D(PhysicsRenderer):
             materials = self.domain.materials
             eps = np.stack([to_host(axis_permittivity(materials, axis))[element].astype(np.float64)
                             for axis in range(3)], axis=1)
-            return np.where(inside, 0.25 * EPS0 * np.sum(eps * np.abs(fields['e']) ** 2, axis=1), np.nan)
+            energy = np.sum(eps * np.abs(fields['e']) ** 2, axis=1)
+            tensors = self.em.fem.element_tensors(self.em.fem.omega)
+            if tensors is not None:   # Re(E^H T E) of the off-diagonal terms (fem_tensor3d header)
+                energy = energy + tensors.quadratic(element, fields['e'])
+            return np.where(inside, 0.25 * EPS0 * energy, np.nan)
         name, _, part = component.rpartition('_')
         values = fields[name[0]][:, _COMPONENT_INDEX[name[1]]]
         return {'re': values.real, 'im': values.imag, 'abs': np.abs(values)}[part].astype(np.float64)

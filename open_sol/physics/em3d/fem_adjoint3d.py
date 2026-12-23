@@ -13,7 +13,8 @@ optimization hook of FEMResonancePhysics3D summing every design wavelength."""
 # bordered matrix [[S, U], [U^T, -D^-1]] too, so lambda solves the bordered system with [g_free; 0] on the forward
 # factor (fem_driven3d.DrivenChannel3D.solve_free of the channel solve_driven(keep_channel=True) kept: one multi-column
 # solve over every objective column, residual-checked; no transposed factorisation). A solve with a nonsymmetric term,
-# a beam envelope (refused by fem3d with a design) or a Bloch phase (refused by fem_design3d) is refused here. Bloch
+# a gyration (fem_tensor3d; symmetric off-diagonal eps outside the design elements keeps A^T = A), a beam envelope
+# (refused by fem3d with a design) or a Bloch phase (refused by fem_design3d) is refused here. Bloch
 # with phase 1: P real, P^T g = P^H g and lambda = P lambda_free, so the element formula holds on the full numbering.
 # Held fixed (not differentiated): wave-port modes (their face's materials: a design element on a port face is
 # refused), sources, sigma_e / poles / mu of design elements (eps_e is the design's whole complex eps; the design
@@ -235,8 +236,8 @@ def adjoint_gradient(fem, systems, solve, channel, objectives) -> tuple:
                            'reduced sweep)')
     if not channel.symmetric or channel.wave_vector is not None:
         raise ValueError('adjoint gradient: the driven operator is not complex symmetric (a nonsymmetric boundary '
-                         'term, a Bloch phase or a beam envelope), so the forward factor cannot solve the adjoint '
-                         'system')
+                         'term, a gyrotropic medium, a Bloch phase or a beam envelope), so the forward factor '
+                         'cannot solve the adjoint system')
     check_design_ports(fem, systems)
     n_dofs = fem.dofs.n_dofs
     objective = 0.0

@@ -12,10 +12,12 @@ record of a driven solve (power_balance_record)."""
 #             element behind the face (DrivenBoundaryTerm3D.element_losses: the conductor element of a member surface,
 #             the owner of an outer face, half to each side of a sheet)
 # M_K / K_K are the blocks of fem.assembly3d.nedelec_blocks_3d with the real coefficients -Im eps_r (n_elements, 3) and
-# Im(1 / mu_r) at the assembly's rule degree (2 x order; curved elements as there), so the electric + magnetic sum
-# equals Im(e^H (K - k0^2 M) e) / (2 omega mu0) of the assembled window part to round-off (power_balance_record checks
-# it without a PML shell). Counted: active window elements (not PEC; with a PML shell only mesh.window_elements(): the
-# shell's loss is the power leaving the model). Gain (Im eps_r > 0) gives negative values: kept, never clipped.
+# Im(1 / mu_r) (+ complex off-diagonal eps entries, scripts only: TensorMaterials3D.absorbed; a real one or a real
+# gyration absorbs nothing and costs nothing) at the assembly's rule degree (2 x order; curved elements as there), so
+# the electric + magnetic sum equals Im(e^H (K - k0^2 M) e) / (2 omega mu0) of the assembled window part to round-off
+# (power_balance_record checks it without a PML shell). Counted: active window elements (not PEC; with a PML shell only
+# mesh.window_elements(): the shell's loss is the power leaving the model). Gain (Im eps_r > 0) gives negative
+# values: kept, never clipped.
 # Density: q = P_K / V_K with the affine element volume (mesh.volumes()), so a per-element source Q integrated over the
 # affine elements (the tetrahedral heat FEM) returns sum P exactly. Blocks are built ABSORPTION_CHUNK_ELEMENTS at a
 # time (bounded (m, n, n) float64 temporaries); quadratic forms by a real / imaginary split of e_K (real symmetric
@@ -141,6 +143,14 @@ def element_losses(fem, solutions, omega, labels, terms=(), envelope=False) -> E
         values *= scale
         power[elements] += values
         totals.append(values.sum(axis=0) if elements.size else np.zeros(n_columns))
+    tensors = fem.element_tensors(omega)
+    if tensors is not None and not tensors.lossless:   # complex off-diagonal entries: -(omega eps0 / 2) Im(e^H M e)
+        chosen = np.flatnonzero(counted[tensors.elements])
+        for start in range(0, chosen.size, ABSORPTION_CHUNK_ELEMENTS):
+            rows = chosen[start:start + ABSORPTION_CHUNK_ELEMENTS]
+            values = tensors.absorbed(fem.dofs, rows, solutions[fem.dofs.element_dofs[tensors.elements[rows]]], omega)
+            power[tensors.elements[rows]] += values
+            totals[0] = totals[0] + values.sum(axis=0)
     surface, booked_labels = np.zeros(n_columns), []
     for term in terms:
         booked = term.element_losses(fem, solutions, omega)

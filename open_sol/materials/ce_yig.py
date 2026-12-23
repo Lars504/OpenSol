@@ -13,9 +13,10 @@ CE_YIG = Material(
                 'direction is the model\'s): set g yourself, |g| ~ 0.009 from theta_F ~ -4500 deg/cm (g = theta_F '
                 'lambda n / pi in magnitude, theta_F in rad/m; films ~ -2000 to -6000 deg/cm, Onbasli et al., Sci. '
                 'Rep. 6, 23640 (2016) about -5800 deg/cm, i.e. |g| ~ 0.011; g changes sign with the magnetisation), '
-                'as gyration_z (em_fdfd_hz, magnetisation out of plane) or gyration_x / gyration_y (em_modes, '
-                'transverse magnetisation). Loss ~40 dB/cm as sigma_e (films ~20-60 dB/cm; an ion-beam sputtered film '
-                '32 dB/cm, ACS Appl. Opt. Mater. 3, 2923 (2025)). Index 2.22 (2.21 in recent films). Typical values of '
+                'as gyration_z (em_fdfd_hz, magnetisation out of plane), gyration_x / gyration_y (em_modes, '
+                'transverse magnetisation) or any of the three (em_fdfd_3d on tetrahedra). Loss ~40 dB/cm as '
+                'sigma_e (films ~20-60 dB/cm; an ion-beam sputtered film 32 dB/cm, ACS Appl. '
+                'Opt. Mater. 3, 2923 (2025)). Index 2.22 (2.21 in recent films). Typical values of '
                 'the isolator literature (Bi et al., Nat. Photonics 5, 758 (2011); Zhang et al., Optica 6, 473 '
                 '(2019)); film values depend on the cerium content and the growth. Thermal data rough (YIG bulk).',
     summary='Cerium-doped yttrium iron garnet film at 1550 nm, the magneto-optic material of on-chip optical '

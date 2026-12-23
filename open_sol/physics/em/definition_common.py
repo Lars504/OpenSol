@@ -27,7 +27,8 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQU
                              GYRATION_PROPERTY_NAMES, OPTOMECHANICAL_STUDIES, PERMITTIVITY_PROPERTY_NAMES,
                              TIME_DEPENDENT_STUDY, DomainRequirements, Issue, Param,
                              array_owner, coupling_reads_absorbed_power, coupling_writes, feature_path, known_physics,
-                             output_field_names, permittivity_arrays, resolve_values, state_field_names)
+                             output_field_names, permittivity_arrays, refusal_issue, resolve_values,
+                             state_field_names)
 from . import PARKABLE_ARRAYS, EMPhysics
 from .boundaries import BoundaryConfig
 from .eigenfrequency import ResonanceTable, resonance_filter_time_item
@@ -43,6 +44,7 @@ _BOUNDARY_CHOICES = ('cpml', 'pec', 'pmc', 'periodic', 'symmetric', 'antisymmetr
 _PML_VISIBLE = tuple((f'bc_{face}', ('cpml',)) for face in FACES)
 _MIN_CELLS_PER_WAVELENGTH = 10.0
 _MIN_CELLS_PER_SKIN_DEPTH = 2.0   # FDFD: cells per lambda0 / (2 pi |Im n|) of a lossy material
+OFF_DIAGONAL_PERMITTIVITY_3D = ('eps_xy', 'eps_xz', 'eps_yz')   # symmetric entries of a 3D material tensor
 _MIN_PLAUSIBLE_WAVELENGTH = 1e-9   # m: a shorter source / solved wavelength is almost surely a unit slip
 _MAX_WAVELENGTH_DIAGONALS = 100.0   # likewise a wavelength above this many domain diagonals (nm typed as m)
 # dispersion model -> Params of its pole dict (bounds as make_pole checks them: values >= 0, eps_inf > 0)
@@ -1487,7 +1489,8 @@ def _material_issues(vctx, em_types):
     """Model-wide checks over the permittivity arrays of every present EM type: dispersion dicts build valid poles;
     warnings for a Drude material whose permittivity is set and for a user permittivity property no array uses; an
     error for a non-zero gyration_* a present EM type does not declare (model validate skips gyration names like
-    permittivity names); the nk_fit report (definition_material_fit)."""
+    permittivity names), in 3D a refusal for a non-zero eps_xy / _xz / _yz likewise; the nk_fit report
+    (definition_material_fit)."""
     em_params = [physics_type.material_properties for physics_type in em_types]
     # permittivity properties some present EM type knows (a registered component of an absent type is dropped)
     em_permittivity_names = tuple(name for name in PERMITTIVITY_PROPERTY_NAMES
@@ -1532,6 +1535,16 @@ def _material_issues(vctx, em_types):
                 issues.append(Issue('error', path, f"{name} (a magneto-optic, non-reciprocal medium) is not supported "
                                                    f"by {', '.join(ignoring)}: only {', '.join(readers) or 'no type'} "
                                                    'reads it; remove it or use one of those types'))
+        for name in OFF_DIAGONAL_PERMITTIVITY_3D if vctx.spec.is_3d else ():   # user-set or from a crystal entry
+            ignoring = [physics_type.name for physics_type, params in zip(em_types, em_params)
+                        if not any(param.name == name for param in params)]
+            if ignoring and evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0):
+                issues.append(refusal_issue(
+                    vctx.spec, path, f"{name} (a crystal turned against the axes) is not read by "
+                                     f"{', '.join(ignoring)}: use em_fdfd_3d on a tetrahedra mesh, or turn the crystal "
+                                     'so that its axes follow x, y, z',
+                    'only the diagonal entries of the permittivity tensor count there: polarisation coupling and '
+                    'walk-off are missing, and the index along the turned axes is off'))
         for name, value in user_properties.items():
             if name in PERMITTIVITY_PROPERTY_NAMES and value is not None and name not in em_permittivity_names:
                 issues.append(Issue('warning', path, f"{name} is not used by the present EM physics "

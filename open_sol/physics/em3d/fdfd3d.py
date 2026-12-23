@@ -37,6 +37,7 @@ from .boundaries3d import AXES, solver_boundary_config_3d
 from .kernels3d import pec_face_values
 from .operators3d import (curl_curl_operator, face_dual_volumes, face_stretches, live_unknowns_3d,
                           nested_dissection_ordering, with_pec_walls, yee_operators_3d)
+from .fem_tensor3d import TENSOR_ARRAYS
 from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
 from .renderer_fdfd3d import FDFD_3D_COMPONENTS, FDFDRenderer3D
 from .subpixel_smoothing3d import FACE_KINDS, interface_eps
@@ -278,6 +279,12 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
         """FDFDSystem3D at self.omega (module header)."""
         import scipy.sparse
         started = time.perf_counter()
+        materials = self.domain.materials
+        ignored = [name for name in TENSOR_ARRAYS if name in materials.property_names()
+                   and np.any(np.asarray(to_host(getattr(materials, name))) != 0.0)]
+        if ignored:   # validation refuses it: definition_fdfd3d._tensor_issues
+            raise ValueError('em_fdfd_3d on a tensor mesh reads a diagonal permittivity only, but '
+                             f"{', '.join(ignored)} is set: use a tetrahedra mesh")
         omega = self._omega
         config = self.boundary_config
         window = self.domain.physical_window()

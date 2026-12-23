@@ -43,6 +43,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, EPS0, TENSOR_MESH, TETRAHEDRON_MESH
+from ...core.model_check import model_check_of
 from .optomechanics import (OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS, inverse_permittivity_changes,
                             permittivity_changes, shear_photoelastic_coefficient)
 from .optomechanics_fem import SIDE_SHIFT, coupling_row
@@ -190,6 +191,12 @@ def nedelec_overlap(optical, number, bounds) -> Overlap3D:
     else:
         coefficients = np.zeros(dofs.n_dofs, dtype=np.complex128)
         coefficients[system.free] = resonance.field
+    if fem.element_tensors(fem.omega) is not None:
+        model_check_of(fem).refuse(
+            f"optical physics '{optical.name}': the optomechanical overlap knows a diagonal permittivity only, but a "
+            'material has off-diagonal entries or a gyration',
+            'the overlap integrals and the energy use the diagonal alone, so the coupling is off by about the ratio '
+            'of the off-diagonal entries to the diagonal', key='optomechanics tensor permittivity')
     element_eps, _, pec = fem.element_materials(fem.omega)
     element_eps = np.asarray(element_eps, dtype=np.complex128)
     usable = np.asarray(mesh.window_elements(), dtype=bool) & ~np.asarray(pec, dtype=bool)

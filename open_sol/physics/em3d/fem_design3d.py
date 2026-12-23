@@ -21,6 +21,8 @@ unit mass blocks M0_e the adjoint gradient (fem_adjoint3d) contracts."""
 # element); once: the slot map (an int per design entry + an int64 per unique) and the M0 blocks (float64 n_d x
 # n_local^2) when they fit DESIGN_BLOCK_CACHE_BYTES, else recomputed per DESIGN_CHUNK_ELEMENTS chunk at every refresh
 # and gradient (nedelec_blocks_3d of the design elements only: no whole stacks, fem.assembly3d convention).
+# Off-diagonal eps (fem_tensor3d) outside the design elements is part of M_rest and of the snapshot; on a design
+# element, or a gyration anywhere (A^T != A), it is refused.
 # Beam envelope (fem3d driven_system with a wave vector) and nonsymmetric terms are refused (fem3d / fem_adjoint3d);
 # harmonic / mixing solves at other frequencies pass through system() too (kept up to capacity, least recent first).
 from collections import OrderedDict
@@ -37,11 +39,11 @@ DESIGN_CHUNK_ELEMENTS = STREAM_ELEMENTS    # design elements per streamed block 
 class _Kept:
     """One kept frequency: the FEMSystem3D, its slot map, base values and the material snapshot."""
 
-    __slots__ = ('system', 'slots', 'base', 'design_eps', 'eps', 'inverse_mu', 'pec')
+    __slots__ = ('system', 'slots', 'base', 'design_eps', 'eps', 'inverse_mu', 'pec', 'tensors')
 
-    def __init__(self, system, slots, base, design_eps, eps, inverse_mu, pec):
+    def __init__(self, system, slots, base, design_eps, eps, inverse_mu, pec, tensors):
         self.system, self.slots, self.base, self.design_eps = system, slots, base, design_eps
-        self.eps, self.inverse_mu, self.pec = eps, inverse_mu, pec
+        self.eps, self.inverse_mu, self.pec, self.tensors = eps, inverse_mu, pec, tensors
 
 
 class _SlotMap:
@@ -165,9 +167,27 @@ class DesignSystems3D:
         return (np.asarray(eps, dtype=np.complex128), np.asarray(inverse_mu, dtype=np.complex128),
                 np.asarray(pec, dtype=bool))
 
-    def _unchanged(self, kept, eps, inverse_mu, pec) -> bool:
+    def _tensors(self, omega):
+        """The off-diagonal eps terms (fem_tensor3d.TensorMaterials3D or None); ValueError for a gyration (no adjoint on
+        the forward factor) or terms on design elements (the design writes an isotropic eps)."""
+        tensors = self.fem.element_tensors(omega)
+        if tensors is None:
+            return None
+        if tensors.gyrotropic:
+            raise ValueError('a design region does not combine with a gyrotropic medium (gyration_x / _y / _z): its '
+                             'operator is not complex symmetric, so the adjoint cannot reuse the forward factor')
+        shared = np.count_nonzero(self._is_design[tensors.elements])
+        if shared:
+            raise ValueError(f'{shared:,} design elements hold a material with off-diagonal permittivity '
+                             f"({', '.join(tensors.set_names())}): the design writes an isotropic permittivity; give "
+                             'the design objects a material without those entries')
+        return tensors
+
+    def _unchanged(self, kept, eps, inverse_mu, pec, tensors) -> bool:
         """True when everything but the design elements' eps equals the kept snapshot."""
         if not (np.array_equal(kept.pec, pec) and np.array_equal(kept.inverse_mu, inverse_mu)):
+            return False
+        if not (kept.tensors is None and tensors is None or tensors is not None and tensors.same_as(kept.tensors)):
             return False
         rest = ~self._is_design
         return bool(np.array_equal(kept.eps[rest], eps[rest]))
@@ -180,13 +200,14 @@ class DesignSystems3D:
         omega = float(omega)
         eps, inverse_mu, pec = self._materials(omega)
         design_eps = self.design_eps(eps, pec)
+        tensors = self._tensors(omega)
         kept = self._kept.pop(omega, None)
-        if kept is not None and not self._unchanged(kept, eps, inverse_mu, pec):
+        if kept is not None and not self._unchanged(kept, eps, inverse_mu, pec, tensors):
             kept = None   # dropped before the new matrices are assembled
         if kept is None:
             while len(self._kept) >= self.capacity:
                 self._kept.popitem(last=False)
-            kept = self._assemble(omega, eps, inverse_mu, pec, design_eps)
+            kept = self._assemble(omega, eps, inverse_mu, pec, design_eps, tensors)
         elif not np.array_equal(kept.design_eps, design_eps):
             mass = kept.system.mass
             mass.data[kept.slots.unique] = kept.base + self._scattered(kept.slots, design_eps)
@@ -195,7 +216,7 @@ class DesignSystems3D:
         self._kept[omega] = kept   # most recently used last
         return kept.system
 
-    def _assemble(self, omega, eps, inverse_mu, pec, design_eps) -> _Kept:
+    def _assemble(self, omega, eps, inverse_mu, pec, design_eps, tensors) -> _Kept:
         system = self.fem.assemble_driven(omega)
         if not system.mass.has_canonical_format:   # Bloch SpGEMM output: sorted, summed (explicit zeros stay)
             system.mass.sum_duplicates()
@@ -206,7 +227,7 @@ class DesignSystems3D:
         system.mass.data = np.array(system.mass.data, dtype=np.complex128)
         base = system.mass.data[slots.unique] - self._scattered(slots, design_eps)
         self.counters['design_assemblies'] += 1
-        return _Kept(system, slots, base, design_eps, eps.copy(), inverse_mu.copy(), pec.copy())
+        return _Kept(system, slots, base, design_eps, eps.copy(), inverse_mu.copy(), pec.copy(), tensors)
 
     def _scattered(self, slots, design_eps) -> np.ndarray:
         """complex128 (n_unique,) sum_e eps_e M0_e over the design entries of each unique slot."""

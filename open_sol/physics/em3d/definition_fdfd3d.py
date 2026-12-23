@@ -18,12 +18,13 @@ from ...core.solve_method import HeldObject
 from ...fem.assembly3d import nedelec_stream_bytes
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
-                                         eigen_role, eigen_subspace_size, element_order, host_direct_back_end,
-                                         linear_solver_cudss, optimization_evaluations, parkable_material_arrays,
-                                         resolved_back_end)
+                                         eigen_role, eigen_subspace_size, element_order, evaluates_to,
+                                         host_direct_back_end, linear_solver_cudss, optimization_evaluations,
+                                         parkable_material_arrays, plain_number, resolved_back_end,
+                                         selected_material_data)
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, DomainRequirements,
                              FeatureType, Issue, Param, PhysicsType, SolverRole, coupling_reads_absorbed_power,
-                             solver_backend)
+                             refusal_issue, solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, vector_3d_size_issue
@@ -60,15 +61,16 @@ from .physics3d import MATERIAL_ARRAYS
 from .definition_sources3d import domain_sizes
 from .definition_fem_design3d import DESIGN_FEATURES, DRIVEN_STUDIES, design_wavelength_count
 from .definition_fem_envelope3d import BEAM_ENVELOPE, ENVELOPE_FEATURES
-from .definition_fem_far_field3d import FAR_FIELD_FEATURES
-from .definition_fem_floquet3d import PERIODIC_PORT_FEATURES, periodic_port_count
+from .definition_fem_far_field3d import FAR_FIELD, FAR_FIELD_FEATURES
+from .definition_fem_floquet3d import PERIODIC_PORT, PERIODIC_PORT_FEATURES, periodic_port_count
 from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES, mixing_time_counts
-from .definition_fem_ports3d import WAVE_PORT_FEATURES
+from .definition_fem_ports3d import WAVE_PORT, WAVE_PORT_FEATURES
 from .definition_fem_surface3d import SURFACE_FEATURES
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR, FDFDPhysics3D
 from .fem3d import YEE_EQUIVALENT_UNKNOWNS
 from .fem_absorption3d import ABSORPTION_CHUNK_ELEMENTS
 from .fem_solver3d import FEMResonancePhysics3D
+from .fem_tensor3d import GYRATION_ARRAYS_3D, SHEAR_ARRAYS, TENSOR_ARRAYS, mirror_refusal
 from .renderer_fdfd3d import FDFDRenderer3D
 from .renderer_fem3d import DESIGN_FIELD_INFOS
 
@@ -230,6 +232,133 @@ def _parked_material_arrays(spec, registry, physics_spec, parameters) -> tuple:
                                       MATERIAL_ARRAYS)
     read = state_arrays_read(spec, registry, physics_spec.name, arrays)
     return tuple(array for array in arrays if array not in read)
+
+
+# ---- off-diagonal permittivity (fem_tensor3d header; tetrahedra only) ----
+_SHEAR_HELP = (
+    '{name} = eps_{swapped} (real, relative) of a crystal whose axes are turned against x, y, z: the symmetric tensor '
+    'eps = R diag(n^2) R^T, e.g. a uniaxial crystal with optic axis unit vector c: eps_ij = n_o^2 delta_ij + (n_e^2 - '
+    'n_o^2) c_i c_j. A "crystal" dispersion entry with plane "full" and refractive_index sets all six entries from the '
+    'Euler angles. em_fdfd_3d on a tetrahedra mesh only (tensor mesh and em_fdtd_3d: refused): full 3 x 3 tensor per '
+    'element in the mass matrix and, stretched, in the PML shell; the matrix stays complex symmetric (S = S^T). No '
+    'dispersion; heat_em_thermo_optic and electrostatics_em_pockels change the diagonal only. Refused where a feature '
+    'knows diagonal media only: wave_port, periodic_port and far_field faces lying in the material, design_region '
+    'objects made of it, symmetric / antisymmetric faces normal to {first} or {second}, optomechanical_coupling. '
+    'Allocated only when a material sets it.')
+_SHEAR_TIP = (
+    'Cross term of the permittivity of a crystal whose axes are turned: an electric field along {first} then also '
+    'polarises the material along {second}. Usually empty; needs a tetrahedron mesh.\n\n'
+    'Together the six values must describe a real crystal, so keep each cross term below the values along the axes.')
+_GYRATION_HELP = (
+    'Component g_{axis} (real) of the gyration vector g of a magneto-optic material, parallel to its magnetisation: D '
+    '= eps E + j E x g (exp(+j omega t)), i.e. eps_ij += j e_ijk g_k: eps_xy = +j g_z, eps_yz = +j g_x, eps_zx = +j '
+    'g_y and the opposite sign transposed (Hermitian: a real g absorbs nothing; the same convention as em_fdfd_hz and '
+    'em_modes). g flips with the magnetisation. Light along g has n^2 = eps -/+ g for E ~ (1, +/-j) and turns its '
+    'polarisation by -pi g d / (lambda n) about +g, the same way in both directions. Ce:YIG at 1550 nm (library '
+    'ce_yig): |g| = theta_F lambda n / pi ~ 0.009. em_fdfd_3d on a tetrahedra mesh: the matrix is not symmetric '
+    '(general LU: about twice the factor memory; S_ij(g) = S_ji(-g)). Refused: tensor mesh, inverse design, '
+    'optomechanical_coupling, wave_port / periodic_port / far_field faces in the material, and symmetric / '
+    'antisymmetric faces other than those normal to {axis}. Allocated only when a material sets it.')
+_GYRATION_TIP = (
+    'Strength of the magneto-optic effect of a material magnetised along {axis}, such as cerium-doped yttrium iron '
+    'garnet. Light then travels differently forward and backward, as in optical isolators and circulators. Usually '
+    'empty; needs a tetrahedron mesh.\n\n'
+    'About 0.009 for cerium-doped garnet at 1550 nm; reversing the magnetisation flips its sign.')
+_FEM_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES + tuple(
+    Param(name, 'float', 0.0, label=f'Relative permittivity, {name[-2:]} (off-diagonal)', unit='1',
+          field_dependent=True, expands_to=(name,),
+          help=_SHEAR_HELP.format(name=name, swapped=name[-1] + name[-2], first=name[-2], second=name[-1]),
+          tip=_SHEAR_TIP.format(first=name[-2], second=name[-1]))
+    for name in SHEAR_ARRAYS) + tuple(
+    Param(name, 'float', 0.0, label=f'Gyration, {name[-1]} (magneto-optic)', unit='1', field_dependent=True,
+          expands_to=(name,), help=_GYRATION_HELP.format(axis=name[-1]), tip=_GYRATION_TIP.format(axis=name[-1]))
+    for name in GYRATION_ARRAYS_3D)
+_FEM_OPTIONAL_MATERIAL_SCHEMA = {**_OPTIONAL_MATERIAL_SCHEMA, **{name: (0.0, (name,)) for name in TENSOR_ARRAYS}}
+_TENSOR_FACE_FEATURES = {WAVE_PORT: 'wave port', PERIODIC_PORT: 'periodic port', FAR_FIELD: 'far field'}
+TENSOR_ASSEMBLY_SHARE = 0.5   # off-diagonal terms: share of the assembly time added (uncalibrated)
+
+
+def _set_tensor_names(vctx) -> dict:
+    """{material name: (its merged properties, TENSOR_ARRAYS names it may set non-zero)} of the selected materials."""
+    found = {}
+    for material, properties, _ in selected_material_data(vctx.spec):
+        names = tuple(name for name in TENSOR_ARRAYS
+                      if evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0))
+        if names:
+            found[material.name] = (properties, names)
+    return found
+
+
+def _tensor_issues(vctx, physics_spec, settings_values, path):
+    """Off-diagonal eps_xy / _xz / _yz and gyration materials: an error on a tensor mesh and for inverse design with a
+    gyration, a refusal for a mirror face the tensor does not keep, a warning for an indefinite symmetric tensor, infos
+    of what must stay outside the material (ports, far field, design objects: the build and the solve refuse)."""
+    found = _set_tensor_names(vctx)
+    if not found:
+        return []
+    try:
+        kind = vctx.spec.mesh_of(physics_spec).kind
+    except KeyError:   # reported by validate
+        return []
+    names = [name for name in TENSOR_ARRAYS if any(name in listed for _, listed in found.values())]
+    where = f"{', '.join(names)} of {', '.join(repr(name) for name in found)}"
+    if kind != TETRAHEDRON_MESH:
+        return [Issue('error', path, f'{where}: the Yee grid (mesh kind {kind}) holds a diagonal permittivity only; '
+                                     "use a 'tetrahedra' mesh for a turned crystal or a magneto-optic material")]
+    issues = []
+    refusal = mirror_refusal(names, {face: settings_values[f'bc_{face}'] for face in FACES_3D})
+    if refusal is not None:
+        issues.append(refusal_issue(vctx.spec, path, *refusal))
+    gyrotropic = [name for name in names if name in GYRATION_ARRAYS_3D]
+    if vctx.spec.study.type == OPTIMIZATION_STUDY:
+        if gyrotropic:
+            issues.append(Issue('error', path, f"inverse design refuses {', '.join(gyrotropic)}: the operator of a "
+                                               'magneto-optic medium is not complex symmetric, so the forward factor '
+                                               'cannot solve the adjoint system'))
+        else:
+            issues.append(Issue('info', path, f'{where}: held fixed by the optimization; the design objects must not '
+                                              'be made of it (the design writes an isotropic permittivity)'))
+    if vctx.spec.study.type == OPTOMECHANICS_STUDY:   # physics.mechanics.optomechanics_3d refuses it at the solve
+        issues.append(refusal_issue(vctx.spec, path, f'{where}: the optomechanical coupling knows a diagonal '
+                                                     'permittivity only',
+                                    'the overlap integrals and the energy use the diagonal alone, so the coupling is '
+                                    'off by about the ratio of the off-diagonal entries to the diagonal'))
+    for material_name, (properties, _) in found.items():
+        isotropic = properties.get('eps_r', 1.0)
+        diagonal = [plain_number(isotropic if properties.get(name) is None else properties[name], vctx.parameters)
+                    for name in ('eps_xx', 'eps_yy', 'eps_zz')]
+        shear = [0.0 if properties.get(name) is None else plain_number(properties[name], vctx.parameters)
+                 for name in SHEAR_ARRAYS]
+        if any(value is None for value in diagonal + shear) or min(diagonal) <= 0.0:
+            continue   # a field-dependent value or a metal
+        xy, xz, yz = shear
+        tensor = np.array([[diagonal[0], xy, xz], [xy, diagonal[1], yz], [xz, yz, diagonal[2]]])
+        if not np.linalg.eigvalsh(tensor)[0] > 0.0:
+            issues.append(Issue('warning', ('material', material_name),
+                                'the permittivity tensor has a principal value <= 0 although its diagonal is positive: '
+                                'no transparent crystal has one; check eps_xy, eps_xz, eps_yz against the products of '
+                                'the diagonal values'))
+    faces = list(dict.fromkeys(_TENSOR_FACE_FEATURES[feature.type] for feature in physics_spec.features
+                               if feature.enabled and feature.type in _TENSOR_FACE_FEATURES))
+    if faces:
+        issues.append(Issue('info', path, f"{where}: the faces of {', '.join(faces)} must not touch the material "
+                                          '(their waves are those of a diagonal permittivity; the solve refuses it): '
+                                          'end it in front of them, e.g. with a layer of the same diagonal '
+                                          'permittivity'))
+    return issues
+
+
+def _gyrotropic(context) -> bool:
+    """A material sets a gyration: the operator is not complex symmetric (general LU, no polish)."""
+    return any(context.material_sets(name) for name in GYRATION_ARRAYS_3D)
+
+
+def _tensor_host_items(context, n_elements) -> tuple:
+    """Host values of the off-diagonal terms (fem_tensor3d.TensorMaterials3D: up to six float64 and an index per
+    element, an upper figure: every element), () without any."""
+    if not any(context.material_sets(name) for name in TENSOR_ARRAYS):
+        return ()
+    return (('off-diagonal permittivity and gyration per element (upper figure)', n_elements * 7 * FLOAT64_BYTES),)
 
 
 # ---- features ----
@@ -732,7 +861,8 @@ def _validate(vctx, physics_spec, settings_values):
             + _size_issues(vctx, physics_spec, settings_values, path)
             + _tetrahedra_issues(vctx, physics_spec, settings_values, path)
             + _cutoff_issues(vctx, physics_spec, settings_values, path)
-            + _optimization_issues(vctx, physics_spec, settings_values, path))
+            + _optimization_issues(vctx, physics_spec, settings_values, path)
+            + _tensor_issues(vctx, physics_spec, settings_values, path))
 
 
 # ---- memory and run time ----
@@ -901,8 +1031,9 @@ def _polished_search(factorization, unknowns, ldlt, config) -> bool:
 
 def _real_values(settings_values, context, config) -> bool:
     """Whether the resonance filter's A and B have no imaginary part (device_matrices float64 storage): no cpml face, no
-    Bloch phase, no sigma_e / sigma_m and no Drude / Lorentz poles (the materials test of em_modes' cross-section)."""
-    return (not config.needs_cpml and not config.has_bloch_phase
+    Bloch phase, no gyration, no sigma_e / sigma_m and no Drude / Lorentz poles (the materials test of em_modes'
+    cross-section)."""
+    return (not config.needs_cpml and not config.has_bloch_phase and not _gyrotropic(context)
             and real_cross_section_operator(settings_values, context))
 
 
@@ -1001,9 +1132,9 @@ def _driven_memory_estimate(settings_values, mesh, context):
     vector_bytes = COMPLEX128_BYTES * unknowns
     matrix_bytes = row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns + INT32_BYTES * unknowns
     # LDL^T of the complex symmetric operator; a beam envelope's is Hermitian-like (general LU, fem.envelope3d), a
-    # periodic port's B = U D conj(U)^T nonsymmetric (general LU)
+    # periodic port's B = U D conj(U)^T and a gyrotropic medium's M nonsymmetric (general LU)
     symmetric = not (_boundary_config(settings_values).has_bloch_phase or _enabled_count(context, BEAM_ENVELOPE)
-                     or periodic_port_count(context.physics_spec))
+                     or periodic_port_count(context.physics_spec) or _gyrotropic(context))
     on_device = linear_solver_cudss(context.solvers)
     back_end = host_direct_back_end(context.solvers) or 'superlu'
     krylov = _linear_krylov(context.solvers, context.spec.study.type)
@@ -1060,7 +1191,7 @@ def _driven_memory_estimate(settings_values, mesh, context):
         (f'driven operator, K, M and their free-dof slices (~{row_entries} entries per row)', 5 * matrix_bytes),
         ('system vectors (row scale, diagonals, dof indices)', 4 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
-    ) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
+    ) + _tensor_host_items(context, n_elements) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
     columns_item = (f'column loads and solutions ({columns} column(s), complex128: loads, free rhs, free and full '
                     'solutions)', 4 * columns * vector_bytes)
     equilibrated_items = ()
@@ -1211,7 +1342,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     matrix_bytes = row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns + INT32_BYTES * unknowns
     factorization = eigen_factorization(context.solvers)
     config = _boundary_config(settings_values)
-    symmetric = not config.has_bloch_phase   # MUMPS / PARDISO: LDL^T of the pencil
+    symmetric = not (config.has_bloch_phase or _gyrotropic(context))   # MUMPS / PARDISO: LDL^T of the pencil
     if factorization in CUDSS_FACTORIZATIONS:
         factor_items = ()
     elif counted is not None:
@@ -1228,7 +1359,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     if counted is not None:
         from ...solvers.direct_estimates import FactorFill
         fill = FactorFill(counted)
-    # a Bloch phase makes A nonsymmetric: the LU keeps the whole matrix, not the LDL^T lower triangle
+    # a Bloch phase or a gyration makes A nonsymmetric: the LU keeps the whole matrix, not the LDL^T lower triangle
     cudss_items, external_items, external_extra = _cudss_eigen_items(
         factorization, unknowns, row_entries * unknowns, not symmetric, 'the Nedelec curl-curl operator', fill,
         sparse_mass=True)
@@ -1249,7 +1380,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         (f'operator A, K, M, energy W and their free-dof slices (~{row_entries} entries per row)', 6 * matrix_bytes),
         ('system vectors (equilibration, window flags, energies, solve vectors)', 6 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
-    ) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
+    ) + _tensor_host_items(context, n_elements) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
     vectors_item = (f'resonance vectors ({n_resonances} x complex128)', n_resonances * vector_bytes)
     host_items = factor_items + assembled_items + (*search_host, vectors_item)
     method = _resonance_method(
@@ -1300,6 +1431,7 @@ def _time_estimate(settings_values, mesh, context):
     if mesh.kind == TETRAHEDRON_MESH and context.study.type in DRIVEN_STUDIES:
         return _driven_time_estimate(settings_values, mesh, context)
     config = _boundary_config(settings_values)
+    general = config.has_bloch_phase or _gyrotropic(context)
     # operator_rows: the rows the eigen runtime factors (its *_mixed size rule reads them), as the memory estimate
     if mesh.kind == TETRAHEDRON_MESH:
         operator_rows = nedelec_unknowns(mesh, settings_values)
@@ -1316,7 +1448,7 @@ def _time_estimate(settings_values, mesh, context):
     # the polished path (ARPACK floor 1e-6; complex64 basis rows: _single_basis): a mixed factor (small operators
     # factor in double, S5c) or, with cpml (a complex A, floored), any LDL^T of D A (solve_resonances polishes a double
     # one there too); the mixed-size rule (MIXED_EIGEN_MIN_UNKNOWNS) reads operator_rows
-    polished = _polished_search(factorization, operator_rows, not config.has_bloch_phase, config)
+    polished = _polished_search(factorization, operator_rows, not general, config)
     if polished:
         search_count = {'restarts': POLISHED_RESTARTS_GUESS}
     else:
@@ -1328,10 +1460,10 @@ def _time_estimate(settings_values, mesh, context):
                            counter=physics_counter(context, 'assemblies'))
     # S9: the resonance filter per eigenpair of a pass (eigenfrequency._ResonanceFilter: A, and on tetrahedra the
     # sparse M and W, applied once per column block; was the "rest of the study": 628 ms against 16 ms on the Mie example)
-    candidate_filter = resonance_filter_time_item(   # tetrahedra without a Bloch phase: a symmetric search
+    candidate_filter = resonance_filter_time_item(   # tetrahedra, no Bloch phase or gyration: a symmetric search
         context.backend, float(operator_rows) if mesh.kind == TETRAHEDRON_MESH else unknowns,
         3.0 * size['nnz'] if mesh.kind == TETRAHEDRON_MESH else nnz, eigenpairs,
-        symmetric=mesh.kind == TETRAHEDRON_MESH and not config.has_bloch_phase, single_basis=_single_basis(polished))
+        symmetric=mesh.kind == TETRAHEDRON_MESH and not general, single_basis=_single_basis(polished))
     return te.combine((te.TimeEstimate((assembly, candidate_filter)),
                        context.solver_work('eigen', value_bytes=COMPLEX128_BYTES,
                                            dimensions=3, solves=1.0, factorizations=1.0, eigenpairs=eigenpairs,
@@ -1360,10 +1492,11 @@ def _driven_time_estimate(settings_values, mesh, context):
     mixing_factorizations, mixing_solves, _ = mixing_time_counts(context)
     columns = float(_driven_columns(context)) * (2.0 if adjoint else 1.0)
     curved_factor = curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[1]   # fem.curved3d (P2 geometry)
-    envelope_factor = 1.0 + ENVELOPE_ASSEMBLY_SHARE * bool(_enabled_count(context, BEAM_ENVELOPE))
+    extra_factor = (1.0 + ENVELOPE_ASSEMBLY_SHARE * bool(_enabled_count(context, BEAM_ENVELOPE))
+                    + TENSOR_ASSEMBLY_SHARE * bool(_tensor_host_items(context, 1)))
     assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points * (1.0 + generations + mixing_factorizations),
                            'exact',
-                           (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor * envelope_factor),
+                           (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor * extra_factor),
                             te.PythonCalls(200)),
                            counter=physics_counter(context, 'assemblies'))
     # fem_absorption3d after every driven solve: element blocks of the lossy elements (all of them: an upper figure)
@@ -1419,7 +1552,10 @@ _DESCRIPTION = (
     'material value per element, cpml faces as a PML shell of pml_cells x the maximum element size meshed with the '
     'window (complex stretch tensor), the same eigen solve (sparse mass), outputs sampled at points (cut planes on a '
     'uniform sample lattice, derived values at quadrature points); periodic faces (Bloch k: hi-side unknowns = lo '
-    'side times the phase, nonsymmetric LU) need the builtin mesher; no subpixel smoothing. Driven solves (tetrahedra '
+    'side times the phase, nonsymmetric LU) need the builtin mesher; no subpixel smoothing. Full permittivity tensors '
+    '(tetrahedra only): eps_xy / eps_xz / eps_yz of crystals at any angle and the gyration vector of magneto-optic '
+    'media (D = eps E + j E x g, non-reciprocal: isolators, circulators; nonsymmetric LU), constant over frequency; '
+    'port, far-field and design faces / objects stay in diagonal media. Driven solves (tetrahedra '
     'only; the Yee grid stays eigen-only): the frequency_domain study solves (K - k0^2 M + sum B) e = f at every study '
     'wavelength (exp(+j omega t), materials, poles and PML at that omega) with one factorisation of the linear solver '
     'per wavelength shared by every right-hand side: one column for all volume sources (dipole_source, '
@@ -1454,9 +1590,9 @@ EM_FDFD_3D = PhysicsType(
     settings=_settings(),
     features=(_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES + ENVELOPE_FEATURES
               + NONLINEAR_FEATURES + PERIODIC_PORT_FEATURES + DESIGN_FEATURES),
-    material_properties=_MATERIAL_PROPERTIES,
+    material_properties=_FEM_MATERIAL_PROPERTIES,
     material_schema=_MATERIAL_SCHEMA,
-    optional_material_schema=_OPTIONAL_MATERIAL_SCHEMA,
+    optional_material_schema=_FEM_OPTIONAL_MATERIAL_SCHEMA,
     state_fields=(FDFDRenderer3D.field_infos['eps_r'],),
     output_fields=tuple(FDFDRenderer3D.field_infos.values()) + tuple(DESIGN_FIELD_INFOS.values()),
     source_slots=source_slot_docs(_SLOT_ARRAYS),

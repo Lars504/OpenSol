@@ -38,6 +38,14 @@ curved (P2 isoparametric) elements. Host numpy, scipy inside functions."""
 # (per-point P = J / det J, J^-T; weights |det J| w; callables see the curved points) at the rule degree +
 # CURVED_EXTRA_DEGREE; a straight mesh (edge_midpoints None) never enters the curved path. The Lagrange assemblers stay
 # affine on every mesh (they ignore edge_midpoints).
+# Off-diagonal mass tensors (nedelec_off_diagonal_blocks_3d: crystals at an angle, gyrotropic media): blocks of the
+# listed elements only, added by the caller to the diagonal mass blocks, so diagonal elements keep their cost.
+# D_i = sum_{j != i} s_ij E_j (symmetric shear s) + j (E x g)_i (axial vector g, D_i = j e_ijk E_j g_k). Shear: the last
+# three rows of _pair_pair_maps against the folded pair products (exactly symmetric blocks). Axial: W_i . (W_j x g) =
+# g . (W_i x W_j), and with W = J^-T w (reference w) W_i x W_j = J (w_i x w_j) / det J, so the block is j (J^T g /
+# det J) . (w_i x w_j) |det J|: three reference products, exactly antisymmetric (row i = test, column j = trial). A
+# complex coordinate stretch S = diag(s_x, s_y, s_z) maps a tensor as det S S^-1 C S^-1: xy by s_z, xz by s_y,
+# yz by s_x, and g to (s_x g_x, s_y g_y, s_z g_z).
 import functools
 import hashlib
 import math
@@ -419,6 +427,62 @@ def curved_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements, ru
     return _stacked(curl_blocks, curl_coefficient, dofs.n_local), _stacked(mass_blocks, mass_coefficient, dofs.n_local)
 
 
+def nedelec_off_diagonal_blocks_3d(dofs, elements, shear=None, axial=None, stretches=None, degree=None) -> np.ndarray:
+    """(m, n, n) mass blocks int W_i . (T W_j) dV of the off-diagonal tensor T per element (module header "Off-diagonal
+    mass tensors"), rows in the order of `elements` (int (m,)): shear (m, 3) = the symmetric entries (xy, xz, yz), axial
+    (m, 3) = the vector g of j E x g (either None: left out, not both), numbers real or complex; stretches: a callable
+    points (m, q, 3) -> (m, q, 3) complex (s_x, s_y, s_z) of a coordinate stretch (a PML shell), None = none. Rule
+    degree default 2 x the Nedelec degree (curved elements + CURVED_EXTRA_DEGREE through their P2 map)."""
+    if dofs.family != 'nedelec':
+        raise ValueError('nedelec_off_diagonal_blocks_3d needs a Nedelec dof map')
+    mesh = dofs.mesh
+    elements = np.asarray(elements, dtype=np.int64).reshape(-1)
+    count, n_local = len(elements), dofs.n_local
+    if shear is None and axial is None:
+        raise ValueError('nedelec_off_diagonal_blocks_3d: neither shear nor axial entries')
+    shear, axial = (None if values is None else np.asarray(values) for values in (shear, axial))
+    for name, values in (('shear', shear), ('axial', axial)):
+        if values is not None and values.shape != (count, 3):
+            raise ValueError(f'nedelec_off_diagonal_blocks_3d: {name} of shape {values.shape}, expected ({count}, 3)')
+    rule_degree = 2 * dofs.order if degree is None else int(degree)
+    curved = mesh.curved_elements()[elements] if mesh.edge_midpoints is not None else np.zeros(count, dtype=bool)
+    complex_blocks = axial is not None or stretches is not None or np.iscomplexobj(shear)
+    blocks = np.zeros((count, n_local, n_local), dtype=np.complex128 if complex_blocks else np.float64)
+    for on_curve in (False, True):
+        positions = np.flatnonzero(curved == on_curve)
+        part_degree = min(rule_degree + CURVED_EXTRA_DEGREE, TETRAHEDRON_MAX_DEGREE) if on_curve else rule_degree
+        rule = tetrahedron_rule(part_degree)
+        per_point = on_curve or stretches is not None   # else one term per element on the rule-summed products
+        for start in range(0, len(positions), CHUNK_ELEMENTS):
+            rows = positions[start:start + CHUNK_ELEMENTS]
+            if on_curve:
+                from .curved3d import p2_geometry
+                points, jacobian, determinant, inverse = p2_geometry(mesh, elements[rows], rule.points)
+            else:   # one map per element: a point axis of length 1 (broadcast)
+                geometry = tetrahedron_geometry(mesh, elements[rows])
+                points = geometry.points(rule.points) if per_point else None
+                jacobian, inverse = geometry.jacobian[:, None], geometry.inverse[:, None]
+                determinant = geometry.determinant[:, None]
+            factors = np.ones((1, 1, 3)) if stretches is None else np.asarray(stretches(points))
+            weights = rule.weights if per_point else np.ones(1)
+            result = 0.0
+            if shear is not None:   # (m, q, 1, 3) entries @ (m, q | 1, 3 rows, 6) maps
+                values = (shear[rows][:, None, :] * factors[..., ::-1]
+                          * (np.abs(determinant) * weights)[..., None])
+                maps = _pair_pair_maps(inverse.swapaxes(-1, -2))[..., 3:, :]
+                tensor = np.matmul(values[..., None, :], maps)[..., 0, :]
+                products = (_nedelec_point_products if per_point else _nedelec_pair_products)(dofs.order, part_degree,
+                                                                                             'mass')
+                result = _real_products(tensor.reshape(len(rows), -1), products)
+            if axial is not None:   # J^T g |det J| / det J = the row vector g J times the sign of det J
+                values = axial[rows][:, None, :] * factors * (np.sign(determinant) * weights)[..., None]
+                tensor = 1j * np.matmul(values[..., None, :], jacobian)[..., 0, :]
+                result = result + _real_products(tensor.reshape(len(rows), -1),
+                                                 _nedelec_cross_products(dofs.order, part_degree, not per_point))
+            blocks[rows] = result.reshape(len(rows), n_local, n_local)
+    return blocks
+
+
 def _real_products(tensor, products) -> np.ndarray:
     """tensor @ products of a real products table: two real GEMMs for a complex tensor."""
     if not np.iscomplexobj(tensor):
@@ -520,6 +584,20 @@ def _nedelec_pair_products(order, degree, kind) -> np.ndarray:
     summed = np.ascontiguousarray(np.einsum('q,qkx->kx', weights, point_products.reshape(len(weights), 6, -1)))
     summed.flags.writeable = False
     return summed
+
+
+@functools.lru_cache(maxsize=None)
+def _nedelec_cross_products(order, degree, summed) -> np.ndarray:
+    """Read-only (q 3, n n) reference products per point of tetrahedron_rule(degree), row 3 point + c: component c of
+    w_i x w_j (no weights; antisymmetric in i, j); summed: their rule-weighted sums (3, n n) (the affine form)."""
+    rule = tetrahedron_rule(degree)
+    vectors, _ = nedelec_basis_3d(order, rule.points)                      # (q, n, 3)
+    products = np.moveaxis(np.cross(vectors[:, :, None, :], vectors[:, None, :, :]), 3, 1)   # (q, 3, n, n)
+    if summed:
+        products = np.einsum('q,qcij->cij', rule.weights, products)
+    products = np.ascontiguousarray(products.reshape(-1, vectors.shape[1] ** 2))
+    products.flags.writeable = False
+    return products
 
 
 def element_blocks_csr(n_dofs, element_dofs, block_arrays, free=None) -> tuple:

@@ -245,6 +245,28 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `selftests_fem_absorption3d`: projected constant field vs the closed-form loss, the balance in a closed impedance-
   walled box and a PML box, and the em_fdfd_3d -> heat chain on one tetrahedra mesh.
 
+## Full permittivity tensors on tetrahedra (fem_tensor3d)
+- One convention for every EM type: symmetric `eps_xy` / `eps_xz` / `eps_yz` plus the gyration vector, D = eps E + j E
+  x g for exp(+j omega t) (eps_xy = +j g_z, eps_yz = +j g_x, eps_zx = +j g_y; fem_tensor3d header). A later reader
+  (em_fdtd_3d has none: validation refuses the names there) takes the same material names.
+- The off-diagonal terms live BESIDE the diagonal `element_materials` (`FEMPhysics3D.element_tensors(omega)` ->
+  `TensorMaterials3D` or None, only the elements that have any; the MaterialGrid arrays `TENSOR_ARRAYS` exist only when
+  a material sets them) and are not in `MATERIAL_ARRAYS` / `permittivity_arrays`. So every reader of
+  `element_materials` that uses eps must add them or refuse: added in the assembly (window, PML shell, curved,
+  envelope), element_losses, the error indicator, the renderer's w_e; refused by `refuse_tensor_face` (wave port,
+  periodic port and far-field faces), DesignSystems3D (any gyration; off-diagonals on design elements),
+  optomechanics_3d (`nedelec_overlap`), mirror planes that are no symmetry of the tensor (`mirror_refusal`: g is an
+  axial vector) and the Yee grid (fdfd3d `_assemble`).
+- A gyration makes `FEMSystem3D.symmetric` False like a Bloch phase: general LU, no polish, no adjoint; estimates
+  through `_gyrotropic(context)`. Never test reciprocity of S there: S(g) = S(-g)^T. New code assuming A^T = A reads
+  `system.symmetric`, not the boundary conditions.
+- `TensorMaterials3D.added` returns a NEW mass array: the energy blocks W may be a view of the diagonal ones.
+- Couplings (heat_em_thermo_optic, electrostatics_em_pockels) write the diagonal arrays only; the off-diagonal terms
+  carry no dispersion. Complex off-diagonal values exist only at script level (`FEMMaterial3D.eps_off_diagonal` /
+  `gyration`, `tensor_materials`): material arrays are real, their loss is sigma_e.
+- Self-tests `selftests_fem_tensor3d`: blocks vs direct quadrature, plane waves vs the 2 x 2 closed form, losses and
+  indicator, crystal entry and refusals.
+
 ## Periodic ports on tetrahedra (fem_floquet_ports3d, definition_fem_floquet3d)
 - Formulation (harmonics, admittances, B = U D conj(U)^T, loads, power-wave scale, energy identity): the
   `fem_floquet_ports3d` header. The unconjugated Galerkin product of two Bloch harmonics vanishes, so the port is the

@@ -36,6 +36,9 @@ terms (fem_driven3d, one factor per frequency). Scripts use it directly; em_fdfd
 # axis are not combined), in the eigen path and with the nedelec_krylov solver (its gradient smoother assumes the
 # plain curl's null space). Generated harmonics (solve_generated, fem_nonlinear3d): the same driven core at n omega
 # with twin boundary terms and the nonlinear polarisation source, beside the pump solve (self.driven stays the pump).
+# Off-diagonal permittivity (crystals at an angle, gyrotropic media: fem_tensor3d header, element_tensors): blocks added
+# to the diagonal mass blocks of the elements that have it. A gyration sets symmetric False (general LU, no polish);
+# the energy matrix W keeps |Re eps| of the diagonal (a positive measure for the PML share, not an energy).
 import math
 import time
 from dataclasses import dataclass
@@ -43,6 +46,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
+from ...core.model_check import model_check_of
 from ...fem.assembly3d import assemble_nedelec_parts_3d, nedelec_blocks_3d
 from ...fem.dofs import bloch_master_map, bloch_prolongation
 from ...fem.dofs3d import (bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d, nedelec_gradient_matrix,
@@ -66,6 +70,7 @@ from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR
 from .fem_driven3d import DrivenSource3D, prepare_driven_3d, solve_driven_3d, solve_driven_channel_3d
 from .fem_driven_terms3d import DrivenBoundaryTerm3D
 from .fem_envelope3d import BeamEnvelope3D, envelope_points_phase
+from .fem_tensor3d import face_types_of, mirror_refusal, tensor_materials
 
 ELEMENT_ORDERS = (1, 2)
 FIELD_CACHE_POINTS = 500_000   # sampled points whose E / H (96 B each) fields_located keeps per selected resonance
@@ -78,12 +83,16 @@ YEE_EQUIVALENT_UNKNOWNS = {1: 1.5, 2: 3.5}
 @dataclass(frozen=True)
 class FEMMaterial3D:
     """Material of a mesh region: eps_r (number or (xx, yy, zz) diagonal), sigma_e [S/m], mu_r, sigma_m [ohm/m];
-    pec=True makes the region a perfect conductor (its elements and every dof they touch drop out)."""
+    pec=True makes the region a perfect conductor (its elements and every dof they touch drop out). eps_off_diagonal
+    (eps_xy, eps_xz, eps_yz) of a symmetric tensor and the gyration vector (g_x, g_y, g_z) of a magneto-optic medium,
+    D = eps E + j E x g (fem_tensor3d header), real or complex."""
     eps_r: object = 1.0
     sigma_e: float = 0.0
     mu_r: float = 1.0
     sigma_m: float = 0.0
     pec: bool = False
+    eps_off_diagonal: object = None
+    gyration: object = None
 
     def eps_at(self, omega) -> np.ndarray:
         """(3,) complex eps_r - j sigma_e / (omega eps0) on the diagonal."""
@@ -217,10 +226,12 @@ class FEMPhysics3D:
     faces matching mesh sides; bloch_k as em_fdfd_3d), element_order 1 / 2, the target wavelength [m];
     solve_eigenfrequencies / select_resonance as em_fdfd_3d; add_source / add_boundary_term, then solve_driven(omega)
     (linear_solver: a SparseDirectSolver, None = a private host SuperLU one); fields_at samples the shown resonance or
-    driven column; invalidate() after a material change; release() frees a kept cuDSS / host direct factor."""
+    driven column; invalidate() after a material change; release() frees a kept cuDSS / host direct factor.
+    tensor_materials: with a callable `materials`, omega -> fem_tensor3d.TensorMaterials3D or None (the off-diagonal
+    permittivity and gyration per element)."""
 
     def __init__(self, mesh, boundary_config, materials=None, background=None, element_order=2, wavelength=1.55e-6,
-                 eigen_solver=None, linear_solver=None):
+                 eigen_solver=None, linear_solver=None, tensor_materials=None):
         if element_order not in ELEMENT_ORDERS:
             raise ValueError(f'FEMPhysics3D element_order must be 1 or 2, got {element_order!r}')
         wavelength = float(wavelength)
@@ -233,6 +244,10 @@ class FEMPhysics3D:
         self.model_check = None         # core.model_check.ModelCheck of the terms and solves (None: STRICT)
         self.boundary_config = boundary_config
         self.materials = materials if callable(materials) else dict(materials or {})
+        if tensor_materials is not None and not callable(materials):
+            raise ValueError('FEMPhysics3D: tensor_materials goes with a callable materials; named regions take '
+                             'FEMMaterial3D.eps_off_diagonal / gyration')
+        self._tensor_materials = tensor_materials
         self.background = FEMMaterial3D() if background is None else background
         self.element_order = int(element_order)
         self.omega = 2.0 * math.pi * C0 / wavelength
@@ -298,6 +313,29 @@ class FEMPhysics3D:
         inverse_mu = (1.0 / np.array([material.mu_at(omega) for material in table]))[region]
         pec = np.array([material.pec for material in table])[region]
         return eps, inverse_mu, pec
+
+    def element_tensors(self, omega):
+        """fem_tensor3d.TensorMaterials3D of the non-PEC elements with off-diagonal permittivity or a gyration at omega
+        [rad/s], None without any (element_materials then says everything). Every reader of element_materials that
+        uses eps adds these terms or refuses them."""
+        if callable(self.materials):
+            return None if self._tensor_materials is None else self._tensor_materials(omega)
+        names = self.mesh.region_names
+        table = [self.materials.get(name, self.background) for name in names] + [self.background]
+        if all(material.eps_off_diagonal is None and material.gyration is None for material in table):
+            return None
+        region = np.where(self.mesh.region >= 0, self.mesh.region, len(names))
+
+        def values(attribute):
+            rows = [getattr(material, attribute) for material in table]
+            if all(row is None for row in rows):
+                return None
+            rows = [np.zeros(3) if row is None else np.asarray(row) for row in rows]
+            if any(row.shape != (3,) for row in rows):
+                raise ValueError(f'FEMMaterial3D.{attribute} needs three numbers')
+            return np.array(rows)[region]
+        return tensor_materials(values('eps_off_diagonal'), values('gyration'),
+                                np.array([material.pec for material in table])[region])
 
     def pec_elements(self) -> np.ndarray:
         """Bool per element: perfect conductor (frequency independent)."""
@@ -437,6 +475,11 @@ class FEMPhysics3D:
         started = time.perf_counter()
         mesh, dofs = self.mesh, self.dofs
         eps, inverse_mu, pec = self.element_materials(omega)
+        tensors = self.element_tensors(omega)   # None: diagonal materials only
+        if tensors is not None:
+            refusal = mirror_refusal(tensors.set_names(), face_types_of(self.boundary_config))
+            if refusal is not None:
+                model_check_of(self).refuse(*refusal, key='tensor permittivity mirror')
         in_pml = ~mesh.window_elements() if self.pml.active else np.zeros(mesh.n_elements, dtype=bool)
         degree = 2 * self.element_order
         energy_eps = np.abs(eps.real)
@@ -451,11 +494,13 @@ class FEMPhysics3D:
             _, curl, mass = nedelec_blocks_3d(dofs, inverse_mu, eps, elements=chunk, degree=degree)
             if enveloped:   # same element order as the curl blocks (fem.envelope3d)
                 curl = curl + envelope_blocks_3d(dofs, inverse_mu, wave_vector, elements=chunk, degree=degree)[1]
-            if not eigen:
-                return curl, mass, None
-            if same_energy:
-                return curl, mass, mass.real
-            return curl, mass, nedelec_blocks_3d(dofs, None, energy_eps, elements=chunk, degree=degree)[2]
+            energy = None
+            if eigen:
+                energy = (mass.real if same_energy else
+                          nedelec_blocks_3d(dofs, None, energy_eps, elements=chunk, degree=degree)[2])
+            if tensors is not None:   # a new array where it adds: the energy may view the diagonal blocks
+                mass = tensors.added(mass, dofs, chunk, degree=degree)
+            return curl, mass, energy
         parts = [(window, window_blocks)]
         if in_pml.any():
             def stretched_nu(points, elements):
@@ -464,9 +509,14 @@ class FEMPhysics3D:
             def stretched_eps(points, elements):
                 return eps[elements][:, None, :] * self.pml.tensor(points, omega)
 
+            def stretches(points):
+                return np.stack(self.pml.stretches(points, omega), axis=-1)
+
             def pml_blocks(chunk):
                 _, curl, mass = nedelec_blocks_3d(dofs, stretched_nu, stretched_eps, elements=chunk,
                                                   degree=degree + 2)
+                if tensors is not None:
+                    mass = tensors.added(mass, dofs, chunk, stretches, degree=degree + 2)
                 if enveloped:
                     curl = curl + envelope_blocks_3d(dofs, stretched_nu, wave_vector, elements=chunk,
                                                      degree=degree + 2)[1]
@@ -487,7 +537,10 @@ class FEMPhysics3D:
             curl, mass, energy = (None if matrix is None else (adjoint @ matrix @ prolongation).tocsr()
                                   for matrix in (curl, mass, energy))
         operator = equilibration = in_window = None
-        symmetric = (self.bloch is None or not self.bloch.complex_phase) and not enveloped   # envelope: Hermitian-like
+        # envelope and gyration: Hermitian-like without loss, never complex symmetric
+        symmetric = ((self.bloch is None or not self.bloch.complex_phase) and not enveloped
+                     and not (tensors is not None and tensors.gyrotropic))
+        definite_mass = bool(np.all(eps[~pec].real > 0.0)) and (tensors is None or tensors.positive_definite(eps))
         if eigen:
             curl, symmetric = self._with_passive_terms(curl, omega, free, prolongation, symmetric)
             target_squared = (omega / C0) ** 2
@@ -499,7 +552,7 @@ class FEMPhysics3D:
         return FEMSystem3D(omega=float(omega), free=free, operator=operator, curl=curl, mass=mass, energy=energy,
                            in_window=in_window, equilibration=equilibration, prolongation=prolongation,
                            symmetric=symmetric, wave_vector=wave_vector,
-                           definite_mass=bool(np.all(eps[~pec].real > 0.0)))   # eigenfrequency "Real spectra"
+                           definite_mass=definite_mass)   # eigenfrequency "Real spectra"
 
     def _with_passive_terms(self, curl, omega, free, prolongation, symmetric):
         """(K of the eigen system plus the passive boundary terms (n_excitations 0: surface impedances) frozen at the
@@ -665,9 +718,10 @@ class FEMPhysics3D:
             previous.release()   # an 'auto' runtime fell back to SuperLU (B1b)
             previous = None
         # symmetric_known: the canonical operator is complex symmetric by construction (no Bloch phase, symmetric
-        # terms, no envelope): no canonicalising copy or asymmetry check; SuperLU ignores it. scale_superlu: SuperLU
-        # factors R A R (solvers sub file): the port border rows carry other units than the field rows, and unscaled
-        # its 0.1 diagonal-pivot threshold took a near-zero pivot (SHG guide on a mirror-symmetric mesh: residual 3e12)
+        # terms, no envelope, no gyration): no canonicalising copy or asymmetry check; SuperLU ignores it.
+        # scale_superlu: SuperLU factors R A R (solvers sub file): the port border rows carry other units than the
+        # field rows, and unscaled its 0.1 diagonal-pivot threshold took a near-zero pivot (SHG guide on a
+        # mirror-symmetric mesh: residual 3e12)
         factor = self.linear_solver.factorize_host(operator, symmetric=symmetric, row_scale=row_scale,
                                                    previous=previous, symmetric_known=symmetric, scale_superlu=True)
         if is_cudss_factor(factor) or is_host_direct_factor(factor):

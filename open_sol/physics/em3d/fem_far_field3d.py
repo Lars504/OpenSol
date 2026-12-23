@@ -36,6 +36,7 @@ from ...fem.sampling3d import nedelec_at_reference
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven3d import SOURCES_COLUMN
 from .fem_driven_terms3d import SMALL_LOSS, DrivenMonitor3D, surface_medium
+from .fem_tensor3d import refuse_tensor_face
 from .near_to_far3d import CUT_PLANES, cut_plane_directions
 
 SURFACE_RULE_DEGREE = 6        # face rule of the surface currents (the largest Dunavant rule: e^{jk r.r'} varies)
@@ -210,6 +211,8 @@ def background_medium(fem, faces, omega) -> tuple:
                      'and reflection at the interfaces outside the window are left out, so the pattern, directivity '
                      'and gain are unreliable; radiated_power (the flux through the faces) is not affected',
                      key='far field medium')
+    refuse_tensor_face(check, fem, np.asarray(owners, dtype=np.int64), omega, 'far field (the PML window faces)',
+                       key='far field tensor permittivity')
     if not (eps_b.real > 0.0 and mu_b.real > 0.0):
         raise ValueError(f'far field: the background eps_r {eps_b:.6g}, mu_r {mu_b:.6g} is not positive; no wave '
                          'radiates in it')

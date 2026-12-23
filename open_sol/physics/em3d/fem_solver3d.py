@@ -6,6 +6,8 @@ attached boundary terms, S matrices per frequency) and FEMRenderer3D (point samp
 # (omega eps0) + each pole's chi on its element mask, mu_r - j sigma_m / (omega mu0), PEC = the union of the pec_domain
 # element masks (their elements and every dof they touch drop out). Subpixel smoothing and conformal boundaries do not
 # apply (schema: element meshes follow the outlines; gmsh conforms to the 3D objects, sheets and CAD solids).
+# Off-diagonal permittivity (fem_tensor3d.TENSOR_ARRAYS, real, no dispersion; allocated only when a material sets them):
+# _element_tensors, read beside the diagonal at every assembly.
 # Driven records: per solved omega the DrivenSolve3D outputs without the column solutions (S matrix, source powers,
 # outgoing waves of the sources column, term extras), kept for the feature results of every wavelength; the column
 # solutions of the last solve only (the shown field; snapshots keep host copies through solution_state).
@@ -51,6 +53,7 @@ from .fem_nonlinear3d import (HarmonicGeneration3D, NonlinearMedium3D, Nonlinear
                               boundary_config_issue, harmonic_wavelength)
 from .fem_indicator3d import nedelec_error_indicator
 from .fem_mixing3d import NonlinearMixing3D
+from .fem_tensor3d import GYRATION_ARRAYS_3D, SHEAR_ARRAYS, TENSOR_ARRAYS, tensor_materials
 from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
 from .renderer_fem3d import FEMRenderer3D
 
@@ -113,7 +116,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self._sensitivity = None       # EpsSensitivity of the last solve_design
         self.fem = FEMPhysics3D(domain.mesh, boundary_config, materials=self._element_materials,
                                 element_order=element_order, wavelength=wavelength, eigen_solver=eigen_solver,
-                                linear_solver=linear_solver)
+                                linear_solver=linear_solver, tensor_materials=self._element_tensors)
         self.fem.model_check = model_check_of(domain)
 
     @property
@@ -161,7 +164,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         return units.pop() if len(units) == 1 else ('W' if not units else '')
 
     def materials_changed(self, names):
-        if not set(MATERIAL_ARRAYS).isdisjoint(names):
+        if not set(MATERIAL_ARRAYS + TENSOR_ARRAYS).isdisjoint(names):
             self.fem.invalidate()
             self._solution_current = False
 
@@ -606,7 +609,8 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
             raise ValueError('em_fdfd_3d on tetrahedra: no solution to estimate the mesh error of (an eigenfrequency '
                              'or frequency_domain study first)')
         eps, inverse_mu, pec = fem.element_materials(material_omega)
-        return nedelec_error_indicator(fem.dofs, fields, eps, inverse_mu, pec, self.domain.mesh.window_elements())
+        return nedelec_error_indicator(fem.dofs, fields, eps, inverse_mu, pec, self.domain.mesh.window_elements(),
+                                       tensors=fem.element_tensors(material_omega))
 
     # ---- snapshot solutions (solver_hooks.SolutionStateSolver) ----
     def solution_state(self, materials=False):
@@ -720,8 +724,30 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         """((m, 3) complex eps, (m,) complex 1 / mu, (m,) bool pec) per element at omega (module header)."""
         cell_eps, _, mu = complex_cell_materials(self.domain.materials, omega,
                                                  [(pole, Ellipsis, mask) for pole, _, mask in self.dispersive_regions])
-        eps = np.stack(cell_eps, axis=1)
+        return np.stack(cell_eps, axis=1), 1.0 / mu, self._pec_elements()
+
+    def _pec_elements(self) -> np.ndarray:
+        """Host bool (n_elements,): the union of the pec_domain masks."""
         pec = np.zeros(self.domain.n_elements, dtype=bool)
         for mask in self.pec_masks:
             pec |= np.asarray(to_host(mask), dtype=bool)
-        return eps, 1.0 / mu, pec
+        return pec
+
+    def _element_tensors(self, omega):
+        """fem_tensor3d.TensorMaterials3D of the allocated off-diagonal arrays (the same at every omega), None without
+        an allocated array or a non-zero value."""
+        materials = self.domain.materials
+        allocated = materials.property_names()
+
+        def columns(names):
+            if not any(name in allocated for name in names):
+                return None
+            values = np.zeros((self.domain.n_elements, 3))
+            for column, name in enumerate(names):
+                if name in allocated:
+                    values[:, column] = to_host(getattr(materials, name))
+            return values
+        shear, gyration = columns(SHEAR_ARRAYS), columns(GYRATION_ARRAYS_3D)
+        if shear is None and gyration is None:
+            return None
+        return tensor_materials(shear, gyration, self._pec_elements())

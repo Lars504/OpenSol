@@ -237,7 +237,8 @@ _GYRATION_HELPS = {
         'Never subpixel-smoothed (cell-centre staircase): put magneto-optic interfaces on cell edges. The same guide '
         'drawn in plane for em_fdfd_hz: (x, y, z) here = (z, y, -x) there, so gyration_x = -gyration_z. '
         'Allocated only when a material sets it. Validation errors: a y_lo / y_hi mirror face (its image reverses the '
-        'magnetisation), a bend, a triangles mesh, any other EM type (em_fdfd_hz takes gyration_z).'),
+        'magnetisation), a bend, a triangles mesh, any other EM type (em_fdfd_hz takes gyration_z, '
+        'em_fdfd_3d on tetrahedra all three).'),
     'gyration_y': (
         'Gyration g_y of a material magnetised along y: as gyration_x with x and y swapped: E_x couples to E_z, so it '
         'shifts quasi-TE modes (E along x) where the guide is not mirror symmetric across x; an x_lo / x_hi mirror '

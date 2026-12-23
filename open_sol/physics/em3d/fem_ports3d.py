@@ -58,6 +58,7 @@ from ..em.boundaries import BoundaryConfig
 from ..em.fem_modes import FEMModeMaterials, _faraday, fem_mode_layout, solve_fem_modes
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven_terms3d import DrivenBoundaryTerm3D
+from .fem_tensor3d import refuse_tensor_face
 
 PORT_FACE_TYPE = 'pmc'        # boundary type a port face needs (natural: the port condition replaces it)
 POWER_FLOOR = 1e-6            # |P| below this share of 1/2 int |e_u h_v| + |e_v h_u| dS: evanescent normalisation
@@ -386,6 +387,9 @@ class WavePort3D(DrivenBoundaryTerm3D):
         pec_plane = np.asarray(port.element_values(pec), dtype=bool)
         if pec_plane.all():
             raise ValueError(f"wave port '{self.label}': every port triangle belongs to a perfect conductor")
+        owners = np.asarray(port.face_set.elements, dtype=np.int64)
+        refuse_tensor_face(model_check_of(fem), fem, owners[~pec[owners]], omega, f"wave port '{self.label}'",
+                           key=('wave port tensor permittivity', self.label))
         components = port.frame_components(np.asarray(eps, dtype=np.complex128))
         mu = np.ones(len(pec_plane), dtype=np.complex128)
         live_inverse = np.asarray(port.element_values(np.asarray(inverse_mu, dtype=np.complex128)))[~pec_plane]

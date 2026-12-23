@@ -51,6 +51,7 @@ from ...core.model_check import model_check_of
 from ...fem.mesh3d import plane_slack
 from ...fem.nedelec_faces3d import FACE_CHUNK, face_local_dofs, plane_faces, tangential_traces
 from .fem_driven_terms3d import SMALL_LOSS, DrivenBoundaryTerm3D, DrivenMonitor3D, surface_medium
+from .fem_tensor3d import refuse_tensor_face
 
 PORT_FACE_TYPE = 'pmc'         # boundary type a periodic port face needs (natural: the port condition replaces it)
 PORT_FACES = ('z_lo', 'z_hi')
@@ -292,6 +293,8 @@ class FloquetPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
                          f'the port waves are those of a uniform medium with eps_r {value:.6g}: where the face differs '
                          'the port reflects part of every order, so amplitudes, efficiencies and the incidence angle '
                          'are unreliable', key=('periodic port medium', self.label))
+        refuse_tensor_face(check, fem, np.asarray(owners, dtype=np.int64), omega, f"periodic port '{self.label}'",
+                           key=('periodic port tensor permittivity', self.label))
         if not (value.real > 0.0 and mu.real > 0.0):
             raise ValueError(f"periodic port '{self.label}': the port medium (eps_r {value:.6g}, mu_r {mu:.6g}) needs "
                              'positive eps_r and mu_r (diffraction orders need a real wavenumber)')

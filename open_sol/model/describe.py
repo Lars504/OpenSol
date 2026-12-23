@@ -917,7 +917,10 @@ _MATERIAL_NOTES = (
     'acousto-optic and Pockels couplings warn). A 3D model needs "plane": "full" (2D: \'sagittal\', the default; '
     "else validation errors): model (x, y, z) = (X1', X2', X3'), the surface normal along z; it sets all 21 c11 .. "
     'c66 (Voigt 1 xx, 2 yy, 3 zz, 4 yz, 5 xz, 6 xy), the 18 piezo_e11 .. piezo_e36, eps_dc_xx / _yy / _zz / _yz / '
-    '_xz / _xy, rho and, when non-zero, the clamped Pockels pockels_r11 .. _r33 (no photoelastic entries).',
+    '_xz / _xy, rho and, when non-zero, the clamped Pockels pockels_r11 .. _r33 (no photoelastic entries). With the '
+    'optional "refractive_index": [n_o, n_e] (optic axis = crystal Z) or [n_X, n_Y, n_Z] at the model wavelength it '
+    'also sets the rotated optical eps_xx / _yy / _zz and the non-zero eps_xy / _xz / _yz (em_fdfd_3d on a tetrahedra '
+    'mesh reads those; "full" only).',
 )
 def _figure_choices(key) -> str:
     """The choices of a field-viewer Plot setting as help text ('a' | 'b')."""
