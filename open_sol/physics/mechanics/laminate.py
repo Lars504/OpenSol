@@ -1,8 +1,9 @@
 """Layered sections of the plate and shell types (classical laminate stiffness with a shear stiffness from equilibrium):
 the ordered layers and their loads (LayerStack: film stress, thermal strain, piezoelectric voltage), the section
 integrals over the structural elements (LaminateSection: A, B, D, shear stiffness, masses, initial force and moment
-resultants, the stress at any height of any layer), and the least-squares curvature and bow of a deflection. Host numpy,
-float64, arrays per structural element (m, ...)."""
+resultants, the stress at any height of any layer), the least-squares curvature and bow of a deflection, and the bow of
+a blanket stack deposited layer by layer (blanket_states). Host numpy, float64, arrays per structural element (m,
+...)."""
 # Heights: z runs along the element normal (plate: +z, shell: the facet normal e3), z = 0 on the drawn surface. Layers
 # are stacked upwards in the order they were added; reference 'middle' / 'bottom' / 'top' puts the mid-height, the
 # underside or the upper side of each element's own stack on the drawn surface, `offset` then shifts it along +z.
@@ -514,3 +515,66 @@ def curvature_fit(points, deflection) -> dict:
             'bow': -0.5 * (kxx * half_x ** 2 + kyy * half_y ** 2),
             'peak_to_valley': float(np.ptp(deflection - plane)),
             'residual': float(np.sqrt(np.mean((columns @ fit - deflection) ** 2)))}
+
+
+# ---- a blanket stack made layer by layer ----
+def blanket_states(layers, temperatures, final_temperature=None) -> list:
+    """The free states of a flat sheet made of `layers` (Layer with elastic constants; the first is the wafer, the
+    others are deposited on its upper side one after another at temperatures[i] [K]), without edge effects: after every
+    layer, then at final_temperature (None: no such state), a dict temperature, curvature (3,) of w (_xx, _yy, _xy;
+    positive: the edges stand higher), stress [(3,) mean stress per layer present], overestimate [1/m^4]
+    (_bow_overestimate)."""
+    # Birth of a film on the wafer as strained and bowed by then (eps_b, kappa_b, T_b), as process_steps.py:
+    #   stress(z) = Q (eps0 - eps_b + z (kappa - kappa_b) - alpha (T - T_b)) + s,
+    # and no resultant force and moment over the layers present: 6 linear equations per state.
+    if len(temperatures) != len(layers):
+        raise ValueError(f'{len(layers)} layers need {len(layers)} deposition temperatures, got {len(temperatures)}')
+    state = np.zeros(6)              # eps0, kappa about the middle of the wafer
+    matrix, load = np.zeros((6, 6)), np.zeros(6)
+    height = -0.5 * layers[0].thickness
+    pieces, states = [], []
+
+    def settle(temperature):
+        thermal = np.zeros(6)
+        for middle, weights, stiffness, expansion, _, born in pieces:
+            thermal += np.kron(weights[:2], stiffness @ expansion) * (temperature - born[1])
+        solution = np.linalg.solve(matrix, load + thermal)
+        stresses = [stiffness @ (solution[:3] - born[0][:3] + middle * (solution[3:] - born[0][3:])
+                                 - expansion * (temperature - born[1])) + residual
+                    for middle, _, stiffness, expansion, residual, born in pieces]
+        total = height + 0.5 * layers[0].thickness
+        states.append({'temperature': float(temperature), 'curvature': -solution[3:] * (1.0, 1.0, 0.5),
+                       'stress': stresses, 'overestimate': _bow_overestimate(pieces[0][2], solution[3:], total)})
+        return solution
+
+    for index, (layer, temperature) in enumerate(zip(layers, temperatures)):
+        if index and temperature != temperatures[index - 1]:   # the film meets the wafer at its own temperature
+            state = settle(temperature)
+            states.pop()
+        rotation = strain_rotation(layer.angle)
+        stiffness = rotation.T @ plane_stress_stiffness(*layer.elastic[:4]) @ rotation
+        expansion = np.linalg.solve(rotation, np.array([*layer.expansion, 0.0]))
+        residual = rotation.T @ np.asarray(layer.stress, dtype=np.float64)
+        low, high = height, height + layer.thickness
+        weights = np.array([high - low, 0.5 * (high ** 2 - low ** 2), (high ** 3 - low ** 3) / 3.0])
+        block = np.kron(np.array([[weights[0], weights[1]], [weights[1], weights[2]]]), stiffness)
+        matrix += block
+        load += block @ state - np.kron(weights[:2], residual)
+        pieces.append((0.5 * (low + high), weights, stiffness, expansion, residual, (state, float(temperature))))
+        height = high
+        state = settle(temperature)
+    if final_temperature is not None:
+        settle(final_temperature)
+    return states
+
+
+def _bow_overestimate(stiffness, curvature, thickness) -> float:
+    """c [1/m^4]: small-deflection theory overstates the curvature of a free disc of radius R by the share c R^4."""
+    # A disc bent to the uniform curvatures k1, k2 has the Gaussian curvature K = k1 k2, which the middle plane can only
+    # take by stretching: laplace^2 phi = -E K with free edges gives sigma_rr = E K (R^2 - r^2) / 16, sigma_tt = E K
+    # (R^2 - 3 r^2) / 16 and the energy pi E t K^2 R^6 / 384, beside the bending energy pi R^2 E t^3 k^2 / (12 (1 -
+    # nu)) of k1 = k2 = k. The energy minimum about the linear k0 then lies at k = k0 (1 - (1 - nu) / 4 (w / t)^2) with
+    # the deflection w = k R^2 / 2 (first order in the bracket): the bow must be well below the thickness.
+    gaussian = curvature[0] * curvature[1] - 0.25 * curvature[2] ** 2
+    poisson = stiffness[0, 1] / stiffness[0, 0]
+    return float((1.0 - poisson) / 16.0 * abs(gaussian) / thickness ** 2)

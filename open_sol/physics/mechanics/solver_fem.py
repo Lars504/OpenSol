@@ -371,6 +371,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._reset_dynamics()   # time followers, initial values, the integrator
         self.electrostatic_bias = None   # electrostatic_bias.ElectrostaticBias (feature electrostatic_transducer)
         self.inertial_loads, self.modal_results = None, ()   # their features (add_frame_load, add_modal_result)
+        self.process_steps = None        # process_steps.ProcessSteps (process_sequence)
 
     def _hold_axis(self):
         """Regularity on the axis (x_lo): m = 0 u_r = 0; m = 1 u_z = 0 and u_phi = -u_r (tied); m >= 2 every
@@ -481,6 +482,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                              'every rigid motion')
         if self.electrostatic_bias is not None:
             system.accept_solution(*self.electrostatic_bias.solve_static())
+        elif self.process_steps is not None:
+            self.process_steps.solve()
         elif self.geometric_nonlinearity:
             displacement, residual = self._nonlinear_state(with_loads=True)
             system.accept_solution(displacement, self._external_load(), residual=residual)
@@ -586,6 +589,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         (electrostatic_bias.solve_static_state)."""
         if self.electrostatic_bias is not None:
             return self.electrostatic_bias.solve_static_state(with_loads)
+        if self.process_steps is not None:
+            return self.process_steps.solve_static_state(with_loads)
         system = self.system
         if system.operator_dirty:
             self._assemble()
@@ -935,6 +940,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self._shows_mode or self._shows_harmonic or system.n_solves == 0:
             raise ValueError(f'{self._label()}: the error indicator needs a static solve (not a vibration mode or a '
                              'frequency response)')
+        if self.process_steps is not None:
+            raise ValueError(f'{self._label()}: the error indicator does not know process steps')
         solid = self._solid
         diagonal = 0.5 * (_host(self._stiffness['c11']) + _host(self._stiffness['c22']))
         compliance = np.where(solid & (diagonal > 0.0), 1.0 / np.where(diagonal > 0.0, diagonal, 1.0), 0.0)
@@ -1630,11 +1637,14 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                 'green_lagrange': self._output_green_lagrange, 'wavenumber': self._output_wavenumber,
                 'moduli': self._output_moduli,   # read-only (C', C'') of that frequency: shared, never written
                 'pressure': _copy_or_none(self._pressure),
-                'pressure_space': self._pressure_space}   # read-only, shared (its operators may be rebuilt since)
+                'pressure_space': self._pressure_space,   # read-only, shared (its operators may be rebuilt since)
+                'process': None if self.process_steps is None else self.process_steps.shown_state()}
 
     def _show_solution_state(self, shown) -> None:
         """Show a _shown_solution again: its outputs pending, computed on the next read."""
         self.system.unknown = shown['unknown'].copy()
+        if self.process_steps is not None:
+            self.process_steps.show_state(shown['process'])
         self._axial_terms = shown['axial_terms'].copy()
         self._write_outputs(thermal=shown['thermal'], prestress=shown['prestress'], omega=shown['omega'],
                             imaginary=_copy_or_none(shown['imaginary']), green_lagrange=shown['green_lagrange'],
@@ -1813,6 +1823,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             self._solid = member_mask(moduli, self._elastic_elements, self.formulation, self._label, stiffness.solid,
                                       validated_check(self.domain))
             self._frequency_elements = self._solid & moduli.frequency_dependent
+        self._keep_present_elements()
         coefficients = dict(zip(OPERATOR_NAMES, operator_coefficients(stiffness, self.out_of_plane == PLANE_STRESS)))
         if self._axisymmetric:
             coefficients.update({name: stiffness[name] for name in HOOP_NAMES})
@@ -2094,6 +2105,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         values, strains = element_strains(dofs, displacement, reference_points, axisymmetric=self._axisymmetric)
         if self._output_green_lagrange:
             strains = green_lagrange_strains(dofs, displacement, reference_points, axisymmetric=self._axisymmetric)
+        elif self.process_steps is not None and self._output_thermal:   # a static state: strained since the deposit
+            strains = self.process_steps.strain_since_birth(strains, reference_points)
         return values, strains
 
     def _pressure_points(self, reference_points):

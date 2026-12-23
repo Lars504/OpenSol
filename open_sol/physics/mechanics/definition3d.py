@@ -84,6 +84,7 @@ from .definition_electromechanical import (electromechanical_coupling_feature, p
                                           transducer_feature)
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
 from .definition_rotating_frame import frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
@@ -1038,6 +1039,7 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
     issues.extend(fatigue_issues(vctx, physics_spec))
     issues.extend(modal_field_issues(vctx, physics_spec, 3))
     issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron', 3))
+    issues.extend(process_issues(vctx, physics_spec, settings_values, path, tetrahedra))
     return issues
 
 
@@ -2539,6 +2541,7 @@ _FEATURES = (
     *fatigue_features(TETRAHEDRON_MESH, 3, _GRIDS),
     *frame_features(TETRAHEDRON_MESH, 3),
     *modal_response_features(TETRAHEDRON_MESH, 3),
+    *process_features(TETRAHEDRON_MESH, 3),
     *reduced_model_features(TETRAHEDRON_MESH, 3),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
@@ -2688,7 +2691,8 @@ SOLID_MECHANICS_3D = PhysicsType(
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TETRAHEDRON_MESH, 3),
                                          TETRAHEDRON_MESH, 3),
     time_estimate=with_fatigue_time(with_transducer_time(
-        with_dynamics_time(with_buckling_time(_time_estimate, TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
+        with_dynamics_time(with_buckling_time(with_process_time(_time_estimate, TETRAHEDRON_MESH, 3),
+                                              TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
         TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
     steps_in_time=steps_in_time,   # time_integration newmark / generalized_alpha (dt_limit time_step)
     scalar_outputs=scalar_outputs,
@@ -2721,6 +2725,7 @@ def _selftest_cases():
     from .selftests_piezo_fem3d import PIEZO_FEM_3D_CASES
     from .selftests_piezo_triangles import PIEZO_PML_3D_CASES
     from .selftests_modal_response import FRAME_MODAL_CASES_3D
+    from .selftests_process_steps import PROCESS_STEP_CASES_3D
     from .selftests_reduced_model import REDUCED_MODEL_CASES_3D
     from .selftests_pml3d import PML_3D_CASES
     from .selftests_ports3d import PORTS_3D_CASES
@@ -2742,6 +2747,7 @@ def _selftest_cases():
             + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES
             + ELECTROMECHANICAL_3D_CASES
             + FRAME_MODAL_CASES_3D
+            + PROCESS_STEP_CASES_3D
             + REDUCED_MODEL_CASES_3D
             + PIEZO_PML_3D_CASES)
 

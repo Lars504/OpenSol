@@ -295,6 +295,23 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
         self.modal_results = (*self.modal_results, result)
         return result
 
+    # --- process steps (process_steps.py) ---
+    process_steps = None   # process_steps.ProcessSteps of the process_step / process_history features
+
+    def process_sequence(self):
+        """The process_steps.ProcessSteps of this solid, made by the first feature that asks."""
+        if self.process_steps is None:
+            from .process_steps import ProcessSteps
+            self.process_steps = ProcessSteps(self)
+        return self.process_steps
+
+    def _keep_present_elements(self) -> None:
+        """Process steps: only the elements present at the running step (else at the end) are solid."""
+        if self.process_steps is not None:
+            self._solid = self.process_steps.restrict(self._solid)
+            if self._frequency_elements is not None:
+                self._frequency_elements = self._frequency_elements & self._solid
+
     # --- electrostatic transducer (electrostatic_bias.py) ---
     electrostatic_bias = None   # electrostatic_bias.ElectrostaticBias of the feature electrostatic_transducer
 
@@ -840,7 +857,8 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
         self.selected_buckling_mode = None
         self._refuse_mixed('a linear buckling study')
         refused = ('an electrostatic_transducer (its pull-in: electrostatic_pull_in study)'
-                   if self.electrostatic_bias is not None else self._buckling_refused())
+                   if self.electrostatic_bias is not None else
+                   'process steps' if self.process_steps is not None else self._buckling_refused())
         if refused:
             raise ValueError(f'{self._label()}: a linear buckling study is not available with {refused}')
         system = self.system

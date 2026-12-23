@@ -685,6 +685,23 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   same dofs, except that the interface centre must sit on the joint. An interface may not touch a held node (at a mirror
   plane its free rotation would be wrong).
 
+## Process steps (features process_step, process_history; `process_steps.py`, `definition_process_steps.py`; linear FEM solids)
+- Equations and the free choice in the displacement at birth: file header. Presence is decided in one place only,
+  `FEMSolidCommon._keep_present_elements` in every `_assemble`: `_solid` = the elements of the running step, outside a
+  solve those of the finished process (so modes, reactions, outputs see the final structure). Absent elements are not
+  assembled; never give them a small stiffness instead.
+- The displacement at birth is kept per element (`_birth`), not per node, and enters three times: the load of the static
+  solve, the strains of a static state (`_strains`, `_point_values`: the strain fields count from the deposit) and
+  K_sigma. Whatever computes a stress from `system.unknown` alone is wrong here; the feature whitelist `_COMPATIBLE`
+  keeps such features out, so check a new feature against this before adding it.
+- T - T_birth is written into the slot `temperature_rise_ext`: nothing else may write it (temperature_change, thermal
+  couplings are refused).
+- Every step re-assembles, so a solution state of an earlier solve cannot be restored: reuse_build is refused.
+- Holds and tractions live on nodes and faces, not on domains: on a domain that comes or goes they would act on its
+  neighbour, hence only on outer faces and lasting domains.
+- The shown displacement of a film counts from the drawing and contains the extension at birth, a free choice away from
+  the face it was laid on: test stresses, or the shape of a lasting domain or of that face.
+
 ## Linear buckling (study linear_buckling, `buckling.py`, `definition_buckling.py`; triangles and tetrahedra)
 - `FEMSolidCommon.solve_buckling` runs `solve_static_state(True)` (whatever stress_stiffening says) and reads K_sigma
   from `_prestress[1]`, so the kept prestress is the buckling one afterwards (an eigen pencil would read the same).
@@ -1099,6 +1116,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Coupling heat_layered_thermal_strain (definition_laminate, registered by definition_shell after both types): slot
   temperature_rise, separate from heat_solid_thermal_strain. Not here: temperature-dependent layer constants,
   viscoelastic or plastic layers, delamination, pyroelectricity, electrodes over part of a layer (use two layers).
+- deposition_table (plate) is laminate theory of its own (`blanket_states`): films keep the strain and bow of the wafer
+  at their deposit, while the solved plate puts every layer on a flat plate at once; they agree for one film only.
 
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).

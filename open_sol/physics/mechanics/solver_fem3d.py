@@ -320,6 +320,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._reset_dynamics()                                   # time followers, initial values, the integrator
         self.electrostatic_bias = None                           # electrostatic_bias.ElectrostaticBias (feature)
         self.inertial_loads, self.modal_results = None, ()       # add_frame_load, add_modal_result (features)
+        self.process_steps = None                                # process_steps.ProcessSteps (process_sequence)
 
     def finalize(self) -> None:
         """Assemble once (fails early on a solid region that can move as a rigid body); a warning on sliver elements
@@ -458,6 +459,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         nonlinear = self.geometric_nonlinearity and not self._linear_static_only()
         if self.electrostatic_bias is not None:
             system.accept_solution(*self.electrostatic_bias.solve_static())
+        elif self.process_steps is not None:
+            self.process_steps.solve()
         elif self.piezoelectric:
             self._solve_piezo(self._total_load())
         elif nonlinear:
@@ -531,6 +534,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         (electrostatic_bias.solve_static_state)."""
         if self.electrostatic_bias is not None:
             return self.electrostatic_bias.solve_static_state(with_loads)
+        if self.process_steps is not None:
+            return self.process_steps.solve_static_state(with_loads)
         system = self.system
         if system.operator_dirty:
             self._assemble()
@@ -1655,11 +1660,14 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                 'green_lagrange': self._output_green_lagrange,
                 'moduli': self._output_moduli,   # read-only (C', C'') of that frequency: shared, never written
                 'potential_im': _copy_or_none(self._potential_im), 'pressure': _copy_or_none(self._pressure),
-                'pressure_space': self._pressure_space}   # read-only, shared (its operators may be rebuilt since)
+                'pressure_space': self._pressure_space,   # read-only, shared (its operators may be rebuilt since)
+                'process': None if self.process_steps is None else self.process_steps.shown_state()}
 
     def _show_solution_state(self, shown) -> None:
         """Show a _shown_solution again: its outputs pending, computed on the next read."""
         self.system.unknown = shown['unknown'].copy()
+        if self.process_steps is not None:
+            self.process_steps.show_state(shown['process'])
         self._potential = _copy_or_none(shown['potential'])
         self._write_outputs(shown['thermal'], complex_displacement=_copy_or_none(shown['complex']),
                             prestress=shown['prestress'], green_lagrange=shown['green_lagrange'], omega=shown['omega'],
@@ -1775,6 +1783,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             self._solid = member_mask(moduli, window, self.formulation, self._label, stiffness.solid,
                                       validated_check(self.domain))
             self._frequency_elements = self._solid & moduli.frequency_dependent
+        self._keep_present_elements()
         self._point_cache = {}                    # its point values are per solid element
         self._harmonic_operators = self._prestress = None
         self._drop_harmonic()
@@ -2116,6 +2125,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             found = element_strains_3d(self.system.full, displacement, reference_points,
                                        elements=np.flatnonzero(self._solid),
                                        green_lagrange=self._output_green_lagrange and not imaginary)
+            if self.process_steps is not None and self._output_thermal and not imaginary:   # a static state
+                found = found[0], self.process_steps.strain_since_birth(found[1], reference_points)
             for array in found:
                 array.flags.writeable = False
             self._point_cache[key] = found

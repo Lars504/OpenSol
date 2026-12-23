@@ -184,7 +184,7 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         self.assembly_seconds = ({} if defer_operator else {'stiffness K': assembled - started})
         self.assembly_seconds['rigid-mode check'] = time.perf_counter() - assembled
         free = (active[:, None] & ~self.held).reshape(-1)
-        if not free.any():
+        if not (free.any() or self.all_held_allowed):
             raise ValueError(f'{self.label()}: every displacement is held, nothing is solved')
         self.free = free
         self._solution = None   # factorised by the first solve (an eigenfrequency study never factorises K alone)

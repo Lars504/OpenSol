@@ -42,6 +42,7 @@ class DirectElasticSystem:
     # largest |reaction| at the gauge pins of a free periodic cell / max |P^T f|: the loads balance
     GAUGE_BALANCE_TOLERANCE = 1e-6
     interface_split = None      # fem.interface_layers.InterfaceSplit of the doubled interface dofs (split_interfaces)
+    all_held_allowed = False    # process_steps: a structure without a free dof may be assembled (never solved)
 
     def _split_interfaces(self, facets, elements):
         """InterfaceSplit of the interior facets (doubled dofs, sides grouped on the bool element mask `elements`: the
@@ -470,7 +471,7 @@ class ElasticFEMSystem(DirectElasticSystem):
         self._check_rigid_modes(held)
         self.free = ~held.reshape(-1)
         self.prolongation = self._tie_prolongation()
-        if not self.free.any():
+        if not (self.free.any() or self.all_held_allowed):
             raise ValueError(f'{self.label()}: every displacement is held, nothing is solved')
         self._solution = None
         self._factor_holds_operator = False

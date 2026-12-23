@@ -1,7 +1,9 @@
 """Model-layer pieces of layered sections shared by the plate and shell definitions (laminate.LayerStack): the stack
-settings, the features layer, thermal_load, layer_stress, bow and layer_charge, their validation and estimate items,
-and the coupling heat_layered_thermal_strain (heat -> plate / shell; registered by definition_shell.register)."""
+settings, the features layer, thermal_load, layer_stress, bow, layer_charge and (plate) deposition_table, their
+validation and estimate items, and the coupling heat_layered_thermal_strain (heat -> plate / shell; registered by
+definition_shell.register)."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -282,6 +284,74 @@ def _layer_charge_result(session, solver, layer, feature_spec, options):
             'rows': [[layer, *(charge[name] for name in names)]], **charge}
 
 
+# ---- deposition table (laminate.blanket_states) ----
+DEPOSITION_TABLE = 'deposition_table'
+_OVERESTIMATE_LIMIT = 0.05   # of the curvature by small-deflection theory: warned above it
+
+
+def _apply_deposition(ctx, solver, feature_spec, values, selection):
+    return (_cells(ctx, selection)[1], values)
+
+
+def _blanket_layers(solver, cells, name) -> list:
+    """The layers over `cells` with the constants of the drawn material filled in; ValueError when one covers only a
+    part of the cells or the drawn material varies."""
+    layers = []
+    for layer in solver.layers.layers:
+        covered = layer.cells[cells]
+        if not covered.any():
+            continue
+        if not covered.all():
+            raise ValueError(f"deposition_table '{name}': layer '{layer.name}' covers only a part of the selected "
+                             'domains; select an area with one stack')
+        if layer.elastic is None:
+            materials = solver.domain.materials
+            constants = [np.unique(np.asarray(to_host(array), dtype=np.float64).reshape(-1)[cells])
+                         for array in (materials.youngs_modulus, materials.poisson_ratio)]
+            if any(values.size != 1 for values in constants):
+                raise ValueError(f"deposition_table '{name}': the drawn material of layer '{layer.name}' varies over "
+                                 'the selected domains')
+            layer = replace(layer, elastic=_isotropic(*(float(values[0]) for values in constants)))
+        layers.append(layer)
+    if not layers:
+        raise ValueError(f"deposition_table '{name}': no layer covers the selected domains")
+    return layers
+
+
+def _deposition_result(session, solver, runtime, feature_spec, options):
+    from .laminate import blanket_states
+    cells, values = runtime
+    layers = _blanket_layers(solver, cells, feature_spec.name)
+    temperatures = list(values['deposition_temperatures'] or [293.15] * len(layers))
+    if len(temperatures) != len(layers):
+        raise ValueError(f"deposition_table '{feature_spec.name}': {len(temperatures)} deposition temperatures for "
+                         f"{len(layers)} layers ({', '.join(layer.name for layer in layers)}): one per layer, the "
+                         'wafer first')
+    states = blanket_states(layers, temperatures, values['final_temperature'])
+    radius = 0.5 * values['diameter']
+    rows, worst = [], 0.0
+    for index, state in enumerate(states):
+        k_xx, k_yy, _ = (float(value) for value in state['curvature'])
+        mean = 0.5 * (k_xx + k_yy)
+        overestimate = state['overestimate'] * radius ** 4
+        worst = max(worst, overestimate)
+        stresses = [value for stress in state['stress'] for value in (float(stress[0]), float(stress[1]))]
+        rows.append([index, layers[index].name if index < len(layers) else 'final temperature', state['temperature'],
+                     k_xx, k_yy, 1.0 / mean if mean else math.nan, -0.5 * mean * radius ** 2, overestimate,
+                     *stresses, *([math.nan] * (2 * len(layers) - len(stresses)))])
+    warnings = []
+    if worst > _OVERESTIMATE_LIMIT:
+        warnings.append(f"deposition_table '{feature_spec.name}': the bow is not small against the wafer thickness; "
+                        f'the small-deflection curvature is too large by about {100.0 * worst:.3g} % (energy estimate '
+                        'for a free disc)')
+    return {'kind': 'table',
+            'columns': ['step', 'layer', 'temperature', 'curvature_xx', 'curvature_yy', 'radius', 'bow', 'overestimate',
+                        *(f'stress_{axis}_{layer.name}' for layer in layers for axis in ('11', '22'))],
+            'units': ['', '', 'K', '1/m', '1/m', 'm', 'm', '1', *(['Pa'] * (2 * len(layers)))], 'rows': rows,
+            'curvature_xx': rows[-1][3], 'curvature_yy': rows[-1][4], 'radius': rows[-1][5], 'bow': rows[-1][6],
+            'overestimate': rows[-1][7], 'warnings': warnings}
+
+
 # ---- validation ----
 def _enabled(physics_spec, kind) -> list:
     return [feature for feature in physics_spec.features if feature.enabled and feature.type == kind]
@@ -388,8 +458,37 @@ def in_plane_note(vctx, physics_spec) -> list:
 
 
 # ---- features ----
+_DEPOSITION_FEATURE = FeatureType(
+    DEPOSITION_TABLE, 'Wafer bow layer by layer', 'monitor', 'domain', result_kind='table',
+    params=(
+        Param('diameter', 'float', 0.1, label='Wafer diameter', unit='m', min=0.0, min_exclusive=True,
+              help='Diameter D of the bow -(mean curvature) D^2 / 8; the drawn size does not matter.',
+              tip='Diameter of the whole wafer.'),
+        Param('deposition_temperatures', 'float_list', None, label='Deposition temperatures', unit='K', optional=True,
+              min=0.0, min_exclusive=True,
+              help='One temperature per layer in the order of the layers; the first one belongs to the wafer, which is '
+                   'free of thermal strain there. Empty: every step at 293.15 K.',
+              tip='Temperature at which each layer is put on, the wafer first (its value: the temperature it starts '
+                  'flat at).'),
+        Param('final_temperature', 'float', None, label='Final temperature', unit='K', min=0.0, min_exclusive=True,
+              optional=True, help='Adds a last row at this temperature with every layer present. Empty: no such row.',
+              tip='For example room temperature, to see the cooled wafer.')),
+    summary='Lists radius, bow and film stresses of a free wafer after every deposited layer.',
+    description="Result 'table' from laminate theory alone, for the stack over the selected domains (each layer over "
+                'all of them), whatever the supports and loads of the model: the first layer is the wafer, the others '
+                'are deposited in their order on the wafer as strained and bowed by then, each with its film stress '
+                'stress_1 / stress_2 / stress_12 at the moment of its deposit. (The solved plate instead puts every '
+                'layer on a flat plate at once.) Per step: curvature_xx, curvature_yy [1/m] (positive: the edges stand '
+                'higher), radius [m] of their mean, bow [m] = height of the middle above the edge, the mean stress_11 '
+                'and stress_22 [Pa] of every layer present, and overestimate = the share by which small-deflection '
+                'theory overstates the curvature because the wafer must also stretch, about (1 - nu) / 4 (bow / '
+                'thickness)^2, with a warning above 0.05. thermal_load features and voltages do not enter; edges are '
+                'not resolved.',
+    apply=_apply_deposition, result=_deposition_result, validate=_validate_needs_layers, grids=(TRIANGLE_MESH,))
+
+
 def layer_features(what) -> tuple:
-    """The five FeatureTypes of a layered `what` ('plate' / 'shell')."""
+    """The FeatureTypes of a layered `what` ('plate' / 'shell'); the deposition table only for the flat plate."""
     normal = '+z' if what == 'plate' else 'the surface normal'
     curved = '' if what == 'plate' else (' On curved surfaces x and y are the drawn (unrolled) coordinates and the '
                                          'deflection is the normal displacement.')
@@ -455,6 +554,7 @@ def layer_features(what) -> tuple:
                         'middle of the layer, strain without its thermal part; no pyroelectric charge.',
             apply=_apply_layer_charge, result=_layer_charge_result, validate=_validate_layer_charge,
             grids=(TRIANGLE_MESH,)),
+        *((_DEPOSITION_FEATURE,) if what == 'plate' else ()),
     )
 
 
