@@ -1,0 +1,488 @@
+{
+  "title": "Silicon pn modulator: index change and loss versus reverse bias (drift-diffusion + modes, bias sweep)",
+  "description": "A reverse-biased pn junction pulls holes out of a silicon waveguide and slows its light: carriers, then modes, set beside a published modulator.\n\n### Model\n\nLight runs out of the page in a silicon rib on a thin slab, surrounded by glass. The rib and the slab on its left are p type, the slab on its right is n type. The voltage `V_R` is applied to the n side with the p side at 0 V, so the junction is reverse biased: the zone without carriers grows with the voltage, mostly into the more lightly doped rib.\n\nEach bias takes three steps:\n- `drift_diffusion` solves the potential, the electrons and the holes;\n- the carriers change the silicon, by the Soref-Bennett laws at 1.55 um: the index falls by `8.8e-22 N + 8.5e-18 P^0.8` and the absorption rises by `8.5e-18 N + 6.0e-18 P` (N, P in 1/cm^3, absorption in 1/cm);\n- `em_modes` finds the guided light with its effective index and loss.\n\nThe study repeats this for `V_R` from 0 to 8 V.\n\n### Reference\n\nD. J. Thomson et al., Optics Express 19, 11507 (2011), a 40 Gbit/s silicon modulator. Taken from the paper: which side is doped how, the target dopings 3e17 (p) and 1.5e18 1/cm^3 (n), the efficiency 2.7 V cm, the loss 4 dB/mm of the phase shifter and the series conductance of about 154 S/m. The dimensions, the place of the junction and the highly doped regions were not available and are assumed here (marked in the parameter table). Expect the same size of numbers, not the same digits.\n\n### Sweep tab\n\nTurn the curves into numbers with these formulas, `V1` and `V2` being the two drive voltages:\n\n| Quantity | From the curves | Compare with |\n|---|---|---|\n| efficiency V_pi L | `lambda0*(V2 - V1)/(2*(n_eff_1(V2) - n_eff_1(V1)))` | 2.7 V cm = 0.027 V m; a rough hand estimate for this model is 2 to 4 V cm |\n| loss | `loss_1/10` in dB/mm | 4 dB/mm; a rough hand estimate for this model is 1 dB/mm |\n\n`n_eff_1` must rise with the voltage and flatten, because the depleted zone grows ever more slowly. `loss_1` must fall. The model only knows the absorption by free carriers, so its loss should stay well below the published one: rough side walls, damage by the implants and doping that is spread out or misplaced are missing.\n\n### Derived values tab\n\n`te_fraction_1` close to 1 confirms that the mode is the one with the field along x. `n_group_1` leaves out the change of the silicon index with the wavelength and is a few per cent low.\n\n### Notes\n\n- `silicon_pn_modulator_eye.py` in the same folder runs this model, adds the capacitance and series resistance and draws the 40 Gbit/s eye diagram. For that it switches this file to a `frequency_response` study: it drops the light and turns on the feature `admittance`, which is off here.\n- One mesh serves the carriers and the light: 2.5 nm cells along x where the junction empties, 5 nm along y in the silicon, up to 40 nm in the glass, about 20,000 cells. The runs take some minutes on the CPU (a guess).\n- `d_junction` moves the junction into the rib. Try 50 nm: efficiency, loss and capacitance all depend on it, and its value in the published device is not known here.\n- Breakdown of the junction is not in the model. At these dopings a real one may break down within the swept range.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "V_R",
+      "expression": 2.0,
+      "description": "reverse bias: DC voltage of the n contact, p contact at 0 V [V]; swept 0..8 V"
+    },
+    {
+      "name": "N_A",
+      "expression": 3e+23,
+      "description": "acceptor doping of the rib and the p slab [1/m^3]; published target 3e17 1/cm^3"
+    },
+    {
+      "name": "N_D",
+      "expression": 1.5e+24,
+      "description": "donor doping of the n slab [1/m^3]; published target 1.5e18 1/cm^3"
+    },
+    {
+      "name": "N_high",
+      "expression": 1e+26,
+      "description": "added doping of the highly doped regions under the contacts [1/m^3]; assumed"
+    },
+    {
+      "name": "w_rib",
+      "expression": "400*nm",
+      "description": "rib width [m]; assumed"
+    },
+    {
+      "name": "h_si",
+      "expression": "220*nm",
+      "description": "silicon thickness in the rib [m]; assumed"
+    },
+    {
+      "name": "h_slab",
+      "expression": "100*nm",
+      "description": "silicon thickness beside the rib [m]; assumed"
+    },
+    {
+      "name": "d_junction",
+      "expression": 0.0,
+      "description": "how far the n region reaches from the slab into the rib [m]; assumed"
+    },
+    {
+      "name": "d_high",
+      "expression": "500*nm",
+      "description": "distance from the rib side wall to the highly doped region [m]; assumed"
+    },
+    {
+      "name": "w_high",
+      "expression": "400*nm",
+      "description": "width of each highly doped region [m]; assumed"
+    },
+    {
+      "name": "w_pad",
+      "expression": "200*nm",
+      "description": "width of each contact at the outer slab end [m]; assumed"
+    },
+    {
+      "name": "h_ox",
+      "expression": "700*nm",
+      "description": "glass below the silicon and above the rib [m]; the light has died out there"
+    },
+    {
+      "name": "x_left",
+      "expression": "w_high + d_high",
+      "description": "left side wall of the rib [m]; derived"
+    },
+    {
+      "name": "x_right",
+      "expression": "x_left + w_rib",
+      "description": "right side wall of the rib [m]; derived"
+    },
+    {
+      "name": "x_j",
+      "expression": "x_right - d_junction",
+      "description": "position of the doping step (p left, n right) [m]; derived"
+    },
+    {
+      "name": "L_x",
+      "expression": "x_right + d_high + w_high",
+      "description": "width of the cross-section [m]; derived"
+    },
+    {
+      "name": "lambda0",
+      "expression": "1.55*um",
+      "description": "vacuum wavelength of the light [m]"
+    },
+    {
+      "name": "n_si",
+      "expression": 3.476,
+      "description": "refractive index of undoped silicon at 1.55 um"
+    },
+    {
+      "name": "n_ox",
+      "expression": 1.444,
+      "description": "refractive index of the glass at 1.55 um"
+    },
+    {
+      "name": "eps_si",
+      "expression": 11.7,
+      "description": "static relative permittivity of silicon"
+    },
+    {
+      "name": "n_i",
+      "expression": 1e+16,
+      "description": "intrinsic carrier density of silicon at 300 K [1/m^3]"
+    },
+    {
+      "name": "h_fine",
+      "expression": "2.5*nm",
+      "description": "cell size along x across the junction [m]; a third of the p-side Debye length"
+    },
+    {
+      "name": "w_empty",
+      "expression": "240*nm",
+      "description": "width of the finely meshed zone on the p side [m]; must hold the depletion"
+    }
+  ],
+  "domain": {
+    "size_x": "L_x",
+    "size_y": "2*h_ox + h_si"
+  },
+  "geometry": [
+    {
+      "name": "slab",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": "h_ox",
+        "x1": "L_x",
+        "y1": "h_ox + h_slab"
+      }
+    },
+    {
+      "name": "rib",
+      "kind": "rectangle",
+      "params": {
+        "x0": "x_left",
+        "y0": "h_ox + h_slab",
+        "x1": "x_right",
+        "y1": "h_ox + h_si"
+      }
+    },
+    {
+      "name": "p_high",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": "h_ox",
+        "x1": "w_high",
+        "y1": "h_ox + h_slab"
+      }
+    },
+    {
+      "name": "n_high",
+      "kind": "rectangle",
+      "params": {
+        "x0": "L_x - w_high",
+        "y0": "h_ox",
+        "x1": "L_x",
+        "y1": "h_ox + h_slab"
+      }
+    },
+    {
+      "name": "p_pad",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": "h_ox",
+        "x1": "w_pad",
+        "y1": "h_ox + h_slab"
+      }
+    },
+    {
+      "name": "n_pad",
+      "kind": "rectangle",
+      "params": {
+        "x0": "L_x - w_pad",
+        "y0": "h_ox",
+        "x1": "L_x",
+        "y1": "h_ox + h_slab"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "glass",
+      "library": "silica",
+      "properties": {
+        "eps_r": "n_ox**2"
+      },
+      "dispersion": null,
+      "selection": [
+        "all"
+      ]
+    },
+    {
+      "name": "doped_silicon",
+      "library": "silicon",
+      "properties": {
+        "eps_r": "n_si**2",
+        "eps_dc": "eps_si",
+        "n_intrinsic": "n_i",
+        "sigma_e": "n_si*100*(8.5e-18*(1e-6*semiconductor_N) + 6.0e-18*(1e-6*semiconductor_P))*eps0_const*c_const"
+      },
+      "dispersion": [],
+      "selection": [
+        "slab",
+        "rib"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "semiconductor",
+      "type": "drift_diffusion",
+      "settings": {
+        "temperature": 300.0,
+        "max_bias_step": 0.5,
+        "max_iterations": 100
+      },
+      "features": [
+        {
+          "name": "p_doping",
+          "type": "doping",
+          "selection": [
+            "slab",
+            "rib"
+          ],
+          "params": {
+            "acceptors": "where(x < x_j, N_A, 0)"
+          },
+          "enabled": true
+        },
+        {
+          "name": "n_doping",
+          "type": "doping",
+          "selection": [
+            "slab",
+            "rib"
+          ],
+          "params": {
+            "donors": "where(x < x_j, 0, N_D)"
+          },
+          "enabled": true
+        },
+        {
+          "name": "p_high_doping",
+          "type": "doping",
+          "selection": [
+            "p_high"
+          ],
+          "params": {
+            "acceptors": "N_high"
+          },
+          "enabled": true
+        },
+        {
+          "name": "n_high_doping",
+          "type": "doping",
+          "selection": [
+            "n_high"
+          ],
+          "params": {
+            "donors": "N_high"
+          },
+          "enabled": true
+        },
+        {
+          "name": "mobility",
+          "type": "doping_dependent_mobility",
+          "selection": [
+            "slab",
+            "rib"
+          ],
+          "params": {
+            "model": "arora"
+          },
+          "enabled": true
+        },
+        {
+          "name": "p_contact",
+          "type": "ohmic_contact",
+          "selection": [
+            "p_pad"
+          ],
+          "params": {
+            "voltage": 0.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "n_contact",
+          "type": "ohmic_contact",
+          "selection": [
+            "n_pad"
+          ],
+          "params": {
+            "voltage": "V_R",
+            "ac_voltage": 1.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "admittance",
+          "type": "small_signal_admittance",
+          "selection": [],
+          "params": {
+            "terminal": "n_contact"
+          },
+          "enabled": false
+        }
+      ],
+      "every": 1
+    },
+    {
+      "name": "modes",
+      "type": "em_modes",
+      "settings": {
+        "bc_x_lo": "pec",
+        "bc_x_hi": "pec",
+        "bc_y_lo": "pec",
+        "bc_y_hi": "pec",
+        "wavelength": "lambda0",
+        "n_modes": 1,
+        "group_index": true
+      },
+      "features": [
+        {
+          "name": "table",
+          "type": "mode_table",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [
+    {
+      "name": "plasma_dispersion",
+      "type": "semiconductor_em_plasma_dispersion",
+      "source": "semiconductor",
+      "target": "modes",
+      "every": null,
+      "params": {
+        "electron_coefficient": 8.8e-28,
+        "hole_coefficient": "8.5e-18*(1e-6)**0.8",
+        "hole_exponent": 0.8
+      },
+      "enabled": true
+    }
+  ],
+  "meshes": [
+    {
+      "name": "mesh",
+      "kind": "tensor",
+      "mode": "nonuniform",
+      "dx": "40*nm",
+      "max_ratio": 1.15,
+      "refinements": [
+        {
+          "object": "rib",
+          "dx": "10*nm",
+          "dx_y": "5*nm"
+        },
+        {
+          "object": "p_high",
+          "dx": "20*nm",
+          "dx_y": "5*nm"
+        },
+        {
+          "object": "n_high",
+          "dx": "20*nm",
+          "dx_y": "5*nm"
+        }
+      ],
+      "axes": [
+        {
+          "axis": "x",
+          "max_ratio": null,
+          "edges": [],
+          "segments": [],
+          "bands": [
+            {
+              "lo": "x_j - w_empty",
+              "hi": "x_j",
+              "dx": "h_fine"
+            },
+            {
+              "lo": "x_j",
+              "hi": "x_j + 50*nm",
+              "dx": "h_fine"
+            }
+          ]
+        },
+        {
+          "axis": "y",
+          "max_ratio": null,
+          "edges": [],
+          "segments": [],
+          "bands": [
+            {
+              "lo": "h_ox",
+              "hi": "h_ox + h_slab",
+              "dx": "5*nm"
+            },
+            {
+              "lo": "h_ox + h_slab",
+              "hi": "h_ox + h_si",
+              "dx": "5*nm"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "mode_analysis",
+    "settings": {},
+    "stored_fields": [
+      "semiconductor.V",
+      "semiconductor.N",
+      "semiconductor.P",
+      "modes.sz",
+      "modes.eps_r"
+    ],
+    "sweep": {
+      "parameter": "V_R",
+      "values": [
+        0.0,
+        0.5,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0
+      ],
+      "reuse_build": true
+    }
+  },
+  "derived_values": [
+    {
+      "name": "n_eff_1",
+      "expression": "n_eff",
+      "selection": [],
+      "operation": "at",
+      "source": "modes.table",
+      "at": 0
+    },
+    {
+      "name": "loss_1",
+      "expression": "loss_db_per_cm",
+      "selection": [],
+      "operation": "at",
+      "source": "modes.table",
+      "at": 0
+    },
+    {
+      "name": "te_fraction_1",
+      "expression": "te_fraction",
+      "selection": [],
+      "operation": "at",
+      "source": "modes.table",
+      "at": 0
+    },
+    {
+      "name": "n_group_1",
+      "expression": "n_group",
+      "selection": [],
+      "operation": "at",
+      "source": "modes.table",
+      "at": 0
+    }
+  ],
+  "analytic_curves": []
+}
