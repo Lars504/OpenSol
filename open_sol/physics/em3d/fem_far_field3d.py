@@ -19,6 +19,9 @@ integral) and axial ratio per frequency (a DrivenMonitor3D)."""
 # = accepted = the delivered source power; a port excitation: incident 1 W (power waves), accepted 1 - |S_jj|^2 (NaN
 # for an evanescent wave-port mode: no power wave); both unfolded x 2 per mirror like P_rad (the images deliver alike).
 # Directivity 4 pi U / P_rad, gain 4 pi U / P_accepted, realized gain 4 pi U / P_incident (dimensionless, not dB).
+# Other exteriors (FarFieldExterior of layered_far_field3d: a layer stack outside, the two z faces instead of the closed
+# surface, a collecting cone): fields and powers from layered_fem_far_field3d; with layers or open planes radiated_power
+# is the pattern integral over both half spaces (the surface flux, surface_power, holds guided power too).
 # Axial ratio 10 log10((a + b) / (a - b)) dB, a = |E_theta|^2 + |E_phi|^2, b = |E_theta^2 + E_phi^2| (capped).
 import itertools
 import math
@@ -37,6 +40,8 @@ from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven3d import SOURCES_COLUMN
 from .fem_driven_terms3d import SMALL_LOSS, DrivenMonitor3D, surface_medium
 from .fem_tensor3d import refuse_tensor_face
+from .layered_far_field3d import FarFieldExterior, LayerStack, stack_result_keys
+from .layered_fem_far_field3d import fem_layer_stack, layered_far_field, layered_surface
 from .near_to_far3d import CUT_PLANES, cut_plane_directions
 
 SURFACE_RULE_DEGREE = 6        # face rule of the surface currents (the largest Dunavant rule: e^{jk r.r'} varies)
@@ -206,7 +211,8 @@ def background_medium(fem, faces, omega) -> tuple:
                                           np.asarray(faces.areas)[~metal], BACKGROUND_RTOL)
     if problem:
         check.refuse(f'far field: the PML window faces do not lie in one isotropic medium ({problem}); the radiation '
-                     'integrals need a homogeneous exterior: keep substrates and objects off the window faces',
+                     'integrals need a homogeneous exterior: keep substrates and objects off the window faces, or set '
+                     "background to 'materials' for flat layers normal to z",
                      f'every window face radiates into the medium of the largest area (eps_r {eps_b:.6g}): refraction '
                      'and reflection at the interfaces outside the window are left out, so the pattern, directivity '
                      'and gain are unreliable; radiated_power (the flux through the faces) is not affected',
@@ -247,9 +253,10 @@ def _port_incident_power(fem, column_label, omega) -> float:
 class FarField3D(DrivenMonitor3D):
     """Far field of one column of every driven solve (module header): column None = column 0 (the sources column, else
     the first excitation), else a column label ('sources' or an excitation label); the (theta, phi) grid of n_theta x
-    n_phi directions and a cut plane ('xz', 'yz', 'xy') of n_angles directions; records keyed by omega."""
+    n_phi directions and a cut plane ('xz', 'yz', 'xy') of n_angles directions; exterior: layers outside, open planes
+    or a cone (module header); records keyed by omega."""
 
-    def __init__(self, label, column=None, n_theta=37, n_phi=72, cut_plane='xz', n_angles=360):
+    def __init__(self, label, column=None, n_theta=37, n_phi=72, cut_plane='xz', n_angles=360, exterior=None):
         if cut_plane not in CUT_PLANES:
             raise ValueError(f"far field '{label}': cut_plane must be one of {tuple(CUT_PLANES)}, got {cut_plane!r}")
         self.label = str(label)
@@ -257,12 +264,28 @@ class FarField3D(DrivenMonitor3D):
         self.theta, self.phi, self._directions, self._weights = theta_phi_grid(n_theta, n_phi)
         self.cut_plane = cut_plane
         self.angles, self._cut_directions = cut_plane_directions(cut_plane, n_angles)
+        self.exterior = FarFieldExterior() if exterior is None else exterior
         self._surface = None        # (FaceSet, mirrors) of the mesh
         self.records = {}           # omega [rad/s] -> record dict (far_field_record)
 
+    @property
+    def grid_directions(self) -> np.ndarray:
+        """(n_theta, n_phi, 3) unit directions of the pattern grid; grid_weights (n_theta, n_phi) of int dOmega."""
+        return self._directions
+
+    @property
+    def grid_weights(self) -> np.ndarray:
+        return self._weights
+
+    @property
+    def all_directions(self) -> np.ndarray:
+        """(n_theta n_phi + n_angles, 3): the pattern grid, then the cut plane."""
+        return np.concatenate([self._directions.reshape(-1, 3), self._cut_directions])
+
     def record(self, fem, solve) -> None:
+        extended = self.exterior.extended
         if self._surface is None:
-            self._surface = far_field_surface(fem)
+            self._surface = layered_surface(fem, self.exterior) if extended else far_field_surface(fem)
         faces, mirrors = self._surface
         omega = float(solve.omega)
         if self.column is None:
@@ -272,15 +295,25 @@ class FarField3D(DrivenMonitor3D):
         else:
             raise ValueError(f"far field '{self.label}': column {self.column!r} is not one of {solve.labels}")
         label = solve.labels[index]
-        wavenumber, impedance, eps_r, mu_r = background_medium(fem, faces, omega)
-        points, normals, weights, e_field, h_field = surface_fields(fem, faces, solve.solutions[:, index], omega)
+        stack, wavenumber, impedance = self._exterior_medium(fem, faces, omega)
+        samples = surface_fields(fem, faces, solve.solutions[:, index], omega)
+        points, normals, weights, e_field, h_field = samples
         radiated = surface_power(normals, weights, e_field, h_field, len(mirrors))
-        directions = np.concatenate([self._directions.reshape(-1, 3), self._cut_directions])
-        field = surface_far_field(points, normals, weights, e_field, h_field, wavenumber, impedance, directions,
-                                  mirrors)
         grid_count = self._directions.shape[0] * self._directions.shape[1]
+        extra = {}
+        if extended:
+            field, impedance, extra = layered_far_field(fem, self, mirrors, stack, samples, omega)
+            extra.update(surface_power=radiated, stack=stack)
+            if self.exterior.layered:   # the flux holds guided power too
+                radiated = extra['radiated_power']
+            grid_impedance, cut_impedance = (impedance[:grid_count].reshape(self._directions.shape[:2]),
+                                             impedance[grid_count:, None])
+        else:
+            field = surface_far_field(points, normals, weights, e_field, h_field, wavenumber, impedance,
+                                      self.all_directions, mirrors)
+            grid_impedance = cut_impedance = impedance
         grid, cut = field[:grid_count].reshape(self._directions.shape), field[grid_count:]
-        intensity = np.sum(np.abs(grid) ** 2, axis=-1) / (2.0 * impedance)
+        intensity = np.sum(np.abs(grid) ** 2, axis=-1) / (2.0 * grid_impedance)
         e_theta, e_phi = spherical_components(grid, self._directions)
         # powers of the drawn part, unfolded like radiated (x 2 per mirror: every image source / port delivers as much)
         unfold = 2.0 ** len(mirrors)
@@ -298,11 +331,22 @@ class FarField3D(DrivenMonitor3D):
             return 4.0 * math.pi * intensity / power if power > 0.0 else np.full(intensity.shape, np.nan)
 
         self.records[omega] = {
-            'column': label, 'e_theta': e_theta, 'e_phi': e_phi, 'intensity': intensity,
-            'cut_amplitude': cut / math.sqrt(2.0 * impedance), 'directivity': ratio(radiated), 'gain': ratio(accepted),
-            'realized_gain': ratio(incident), 'axial_ratio_db': axial_ratio_db(e_theta, e_phi),
+            **extra, 'column': label, 'e_theta': e_theta, 'e_phi': e_phi, 'intensity': intensity,
+            'cut_amplitude': cut / np.sqrt(2.0 * cut_impedance), 'directivity': ratio(radiated),
+            'gain': ratio(accepted), 'realized_gain': ratio(incident), 'axial_ratio_db': axial_ratio_db(e_theta, e_phi),
             'radiated_power': radiated, 'radiated_power_far': far, 'accepted_power': accepted,
-            'incident_power': incident, 'background_eps_r': eps_r, 'background_mu_r': mu_r}
+            'incident_power': incident}
+
+    def _exterior_medium(self, fem, faces, omega) -> tuple:
+        """(LayerStack or None, wavenumber, impedance of the homogeneous exterior or None) at omega."""
+        exterior = self.exterior
+        if exterior.background != 'homogeneous':
+            stack, wavenumber, impedance = fem_layer_stack(fem, faces, omega, exterior), None, None
+        else:
+            wavenumber, impedance, eps_r, mu_r = background_medium(fem, faces, omega)
+            planes = None if exterior.surface == 'box' else (float(fem.mesh.window[2]), float(fem.mesh.window[5]))
+            stack = LayerStack(np.zeros(0), np.array([eps_r + 0j]), np.array([mu_r + 0j]), planes=planes)
+        return stack, wavenumber, impedance
 
 
 def far_field_result_fem(monitor) -> dict:
@@ -311,7 +355,8 @@ def far_field_result_fem(monitor) -> dict:
     directivity, gain, realized_gain (linear), e_theta / e_phi _re / _im [V], axial_ratio_db, and per wavelength
     radiated_power (surface) / radiated_power_far (pattern integral) / accepted_power / incident_power [W],
     directivity_max, gain_max, realized_gain_max, radiation_efficiency (radiated / accepted); ValueError before a
-    solve."""
+    solve. An extended exterior (module header) adds radiated_power_up / _down, surface_power [W], cone_power /
+    cone_half_angle and stack_result_keys."""
     if not monitor.records:
         raise ValueError(f"far field '{monitor.label}': no driven solve yet (run the frequency_domain study)")
     omegas = sorted(monitor.records, reverse=True)   # ascending wavelength
@@ -327,6 +372,12 @@ def far_field_result_fem(monitor) -> dict:
     amplitude = stack('cut_amplitude')
     first, second = CUT_PLANES[monitor.cut_plane]
     radiated, accepted = scalars('radiated_power'), scalars('accepted_power')
+    extra = {}
+    if monitor.exterior.extended:
+        names = ['radiated_power_up', 'radiated_power_down', 'surface_power']
+        names += ['cone_power', 'cone_half_angle'] if monitor.exterior.cone_na > 0.0 else []
+        extra = {**{name: scalars(name) for name in names}, 'surface': monitor.exterior.surface,
+                 **stack_result_keys([record['stack'] for record in records])}
     return {'kind': 'far_field', 'frequency': frequency, 'wavelength': C0 / frequency, 'angles': monitor.angles,
             'power': np.sum(np.abs(amplitude) ** 2, axis=2), 'amplitude_re': amplitude.real,
             'amplitude_im': amplitude.imag, 'unit': 'W/sr', 'quantity': FAR_FIELD_QUANTITY_FEM,
@@ -342,4 +393,4 @@ def far_field_result_fem(monitor) -> dict:
             'realized_gain_max': np.array([np.nanmax(record['realized_gain']) for record in records]),
             'radiation_efficiency': np.where(accepted > 0.0, radiated / np.where(accepted > 0.0, accepted, 1.0),
                                              np.nan),
-            'column': records[-1]['column']}
+            'column': records[-1]['column'], **extra}

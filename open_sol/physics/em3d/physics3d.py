@@ -7,7 +7,7 @@ from collections.abc import Mapping
 import numpy as np
 
 from ...core.backend import host_copy, to_host, write_host_into
-from ...core.constants import DTYPE, EPS0, MU0
+from ...core.constants import DTYPE, EPS0, FACES_3D, MU0
 from ...core.cut_cells import union_test
 from ...core.mirror import MIRROR_SIGNS, plane_wave_mirror_issue
 from ...core.model_check import model_check_of
@@ -22,6 +22,8 @@ from .engine3d import COMPONENT_AXES, MAX_MATERIAL_IDS, FDTDEngine3D
 from .gaussian_beam3d import (BEAM_PROFILES, MIRROR_BEAM_CONSEQUENCE, PERIODIC_BEAM_CONSEQUENCE, BeamSource3D,
                               beam_frame, mirror_issue)
 from .harmonic3d import HarmonicAccumulator3D
+from .layered_far_field3d import exterior_face_problems
+from .layered_near_to_far3d import LayeredNearToFar3D
 from .mode_ports3d import (MODE_DIRECTIONS, ModeMonitor3D, ModeSource3D, axis_permittivity, port_axes, port_span)
 from .monitors3d import DFTPlane3D, FluxBox3D, PlaneFlux3D, point_probe
 from .near_to_far3d import NearToFar3D
@@ -178,7 +180,9 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         self.monitors = []
         self.design = None             # fdtd_adjoint3d.DesignAdjoint3D once a design region or an objective is added
         self.port_sweep = None         # port_sweep3d.PortSweep3D of an sparameters feature (its sources join `sources`)
-        self._flux_boxes = {}          # (edge bounds, frequencies) -> FluxBox3D shared by flux boxes and far fields
+        self._flux_boxes = {}          # (edge bounds, frequencies, face normals) -> FluxBox3D shared by flux boxes and
+        #                                far fields
+        self._layered_far_fields = []  # layered_near_to_far3d.LayeredNearToFar3D (they read the layers at finalize)
         self.dispersive_regions = []   # [(pole, window slices, cropped bool mask)]
         self.finalize_warnings = []
         self.runtime_warnings = []
@@ -318,6 +322,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
             for monitor in self.monitors:   # mode monitors solve their modes until the first step
                 if hasattr(monitor, 'calibrate'):
                     monitor.calibrate(engine)
+            for monitor in self._layered_far_fields:   # read / check the layers around the surface until then too
+                monitor.calibrate(engine)
         finally:
             self.port_mode_solves = None
         self._materials_dirty = False
@@ -663,15 +669,16 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         return self._shared_flux_box(self._box_edges(lo, hi, 'flux box'), _resolve_frequencies(wavelengths,
                                                                                                frequencies))
 
-    def _shared_flux_box(self, edge_bounds, frequencies):
-        """The stepped FluxBox3D of these edge bounds and frequencies, created once: flux boxes and far fields on one
-        surface share its DFT accumulation."""
+    def _shared_flux_box(self, edge_bounds, frequencies, normals=(0, 1, 2)):
+        """The stepped FluxBox3D of these edge bounds, frequencies and face normals, created once: flux boxes and far
+        fields on one surface share its DFT accumulation."""
         key = (tuple(tuple(int(edge) for edge in bounds) for bounds in edge_bounds),
-               tuple(np.atleast_1d(np.asarray(frequencies, dtype=np.float64)).tolist()))
+               tuple(np.atleast_1d(np.asarray(frequencies, dtype=np.float64)).tolist()), tuple(normals))
         box = self._flux_boxes.get(key)
         if box is None:
             box = FluxBox3D(edge_bounds, frequencies, self.engine.dt, self.engine.widths, self.engine.shape,
-                            self.engine.periodic, xp=self.engine.xp, spectrum_precision=self.spectrum_precision)
+                            self.engine.periodic, xp=self.engine.xp, spectrum_precision=self.spectrum_precision,
+                            normals=normals)
             self._flux_boxes[key] = box
             self.monitors.append(box)
         return box
@@ -885,11 +892,12 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         self._materials_dirty = True
         return monitor
 
-    def add_near_to_far(self, lo, hi, wavelengths=None, frequencies=None):
+    def add_near_to_far(self, lo, hi, wavelengths=None, frequencies=None, exterior=None):
         """Near-to-far transform over the closed box between the window cell edges nearest lo, hi [m] (vacuum
         outside it), unfolded over the mirror faces (their images; ValueError for mirrors on both faces of an axis or
         a periodic axis). Not in self.monitors: its FluxBox3D (shared with a flux box of the same surface and
-        frequencies) is."""
+        frequencies) is. exterior (layered_far_field3d.FarFieldExterior): a layer stack outside instead of vacuum, the
+        two z faces instead of the closed box, a collecting cone (layered_near_to_far3d)."""
         self._require_cartesian('a far-field box')
         periodic = [axis for axis in AXES if self.boundary_config.periodic(axis)]
         if periodic:
@@ -900,7 +908,16 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         mirrors = [(AXES.index(face[0]), window[AXES.index(face[0])][0 if face.endswith('lo') else 1],
                     1 if getattr(self.boundary_config, face) == 'symmetric' else -1)
                    for face in self.boundary_config.ghost_faces]
-        box = self._shared_flux_box(self._box_edges(lo, hi, 'far-field box'),
-                                    _resolve_frequencies(wavelengths, frequencies))
-        return NearToFar3D(box, domain.cell_edges(), domain.cell_centers(), mirrors=mirrors)
+        bounds, frequencies = self._box_edges(lo, hi, 'far-field box'), _resolve_frequencies(wavelengths, frequencies)
+        if exterior is None or not exterior.extended:
+            return NearToFar3D(self._shared_flux_box(bounds, frequencies), domain.cell_edges(), domain.cell_centers(),
+                               mirrors=mirrors)
+        for face, kind, text in exterior_face_problems({face: getattr(self.boundary_config, face)
+                                                        for face in FACES_3D}, exterior):
+            raise ValueError(f'far field: the {face} face is {kind}: {text}')
+        box = self._shared_flux_box(bounds, frequencies, (0, 1, 2) if exterior.surface == 'box' else (2,))
+        monitor = LayeredNearToFar3D(box, domain.cell_edges(), domain.cell_centers(), exterior, mirrors=mirrors,
+                                     physics=self)
+        self._layered_far_fields.append(monitor)
+        return monitor
 

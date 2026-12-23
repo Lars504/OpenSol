@@ -16,6 +16,9 @@ from ..em.definition_common import (_monitor_wavelengths, object_result, single_
                                     spectral_params, waveform_params)
 from ...solvers.sparse_direct import scipy_available
 from .boundaries3d import AXES, MIRROR_TYPES_3D
+from .definition_layered_far_field3d import (EXTENDED_VISIBLE, EXTERIOR_RESULT_TEXT, EXTERIOR_TEXT,
+                                            exterior_from_values, exterior_issues, exterior_params)
+from .layered_near_to_far3d import LayeredNearToFar3D, layered_far_field_result_3d, mirror_gap_text
 from .mode_ports3d import MODE_DIRECTIONS, mode_monitor_result_3d, mode_source_result_3d
 from .near_to_far3d import CUT_PLANES, FAR_FIELD_QUANTITY, far_field_result_3d
 from .tfsf3d import PLANE_WAVE_DIRECTIONS
@@ -125,6 +128,15 @@ _FAR_FIELD_PARAMS = spectral_params(5, 'Each wavelength stores four complex128 s
     Param('n_angles', 'int', 360, label='Number of angles', min=1,
           tip='Number of directions, evenly spaced over the full circle of the cut plane; 360 gives 1-degree steps.',
           help='Evenly spaced over 360 degrees in the cut plane.'),
+    *exterior_params('Vacuum everywhere', 'vacuum outside the surface (not checked on a closed box without a cone).'),
+    Param('n_theta', 'int', 61, label='Polar angles', min=3, visible_if=EXTENDED_VISIBLE,
+          tip='Number of polar angles from 0 to 180 degrees (61 gives 3-degree steps) used to add up the radiated '
+              'power. Wide emitters have narrow lobes and need more.',
+          help='Polar angles theta in [0, pi] of the pattern grid behind radiated_power and directivity (layers, '
+               'planes or a cone); the run warns when the lobes of so wide a surface could fall between them.'),
+    Param('n_phi', 'int', 120, label='Azimuth angles', min=4, visible_if=EXTENDED_VISIBLE,
+          tip='Number of azimuth angles around the z axis (120 gives 3-degree steps).',
+          help='Azimuths phi in [0, 2 pi) from +x toward +y of the same grid.'),
 )
 
 # ---- descriptions ----
@@ -160,7 +172,12 @@ _FAR_FIELD_TEXT = ('Near-to-far-field transform of the tangential E and H on the
                    "power_per_cw / cos(omega dt / 2), ~0.3 % at 25 cells per wavelength), quantity '"
                    + FAR_FIELD_QUANTITY + "', extras cut_plane, angle_axes. Mirror faces: the pattern of the unfolded "
                    'structure (box-current images added, a box face on a mirror plane dropped, so box plus images must '
-                   'enclose the unfolded sources; at most one mirror per axis).')
+                   'enclose the unfolded sources; at most one mirror per axis).'
+                   + EXTERIOR_TEXT + EXTERIOR_RESULT_TEXT +
+                   ' Also theta, phi, power_sphere (n_f, n_theta, n_phi), directivity (4 pi power / radiated_power), '
+                   'and every power as *_per_cw [W] when every source shares one waveform (divide by the source or '
+                   'mode power for an efficiency). Planes: the z faces of the box object, its x and y '
+                   'extent is their size.')
 
 
 # ---- apply ----
@@ -197,11 +214,15 @@ def _apply_mode_monitor(ctx, solver, feature_spec, values, selection):
 
 def _apply_far_field(ctx, solver, feature_spec, values, selection):
     lo, hi = box_corners(ctx, selection, feature_spec)
-    return solver.add_near_to_far(lo, hi, wavelengths=_monitor_wavelengths(values))
+    return solver.add_near_to_far(lo, hi, wavelengths=_monitor_wavelengths(values),
+                                  exterior=exterior_from_values(values))
 
 
 def _far_field_result(session, solver, monitor, feature_spec, options):
     values = resolve_values(_FAR_FIELD_PARAMS, feature_spec.params, session.parameters)
+    if isinstance(monitor, LayeredNearToFar3D):
+        return layered_far_field_result_3d(monitor, solver, values['cut_plane'], values['n_angles'],
+                                           values['n_theta'], values['n_phi'])
     return far_field_result_3d(monitor, solver, values['cut_plane'], values['n_angles'])
 
 
@@ -253,8 +274,9 @@ def plane_edge_message(axis_data, edge, axis):
             f'outer side; move it at least one cell inside (to {axis} = {inside:.4g} m)')
 
 
-def box_edge_issues(vctx, path, feature_spec, label):
-    """Errors of the selected boxes whose faces snap to one cell edge or onto a face without CPML (FluxBox3D)."""
+def box_edge_issues(vctx, path, feature_spec, label, normals=AXES):
+    """Errors of the selected boxes whose faces snap to one cell edge or, of the faces normal to `normals`, onto a face
+    without CPML (FluxBox3D)."""
     axes = window_axes(vctx.mesh)
     if axes is None:
         return []
@@ -270,7 +292,7 @@ def box_edge_issues(vctx, path, feature_spec, label):
                 issues.append(Issue('error', path, f"{label} box '{name}' spans no cell along {axis}: both faces snap "
                                                    f'to the same cell edge'))
                 continue
-            for edge in (first, last):
+            for edge in (first, last) if axis in normals else ():
                 message = plane_edge_message(axis_data, edge, axis)
                 if message is not None:
                     issues.append(Issue('error', path, f"{label} box '{name}': a face {message}"))
@@ -449,8 +471,16 @@ def _validate_far_field(vctx, physics_spec, feature_spec, values):
     """Wavelength range, box faces (FluxBox3D snapping) and mirrors on both faces of one axis (the image unfolding of
     NearToFar3D needs at most one per axis)."""
     path = feature_path(physics_spec, feature_spec)
-    issues = wavelength_range_issues(values, path) + box_edge_issues(vctx, path, feature_spec, 'far-field')
-    mirrors = [face for face, kind in face_types(physics_spec).items() if kind in MIRROR_TYPES_3D]
+    planes = values['surface'] == 'planes'
+    issues = wavelength_range_issues(values, path) + box_edge_issues(vctx, path, feature_spec, 'far-field',
+                                                                     ('z',) if planes else AXES)
+    kinds = face_types(physics_spec)
+    mirrors = [face for face, kind in kinds.items() if kind in MIRROR_TYPES_3D]
+    # periodic faces: below, as for the closed box in vacuum
+    issues += exterior_issues(values, path, {face: kind for face, kind in kinds.items() if kind != 'periodic'},
+                              closed_walls=True, homogeneous_index=1.0)[1]
+    if planes:
+        issues += _mirror_gap_issues(vctx, path, feature_spec, mirrors)
     for axis in AXES:
         if f'{axis}_lo' in mirrors and f'{axis}_hi' in mirrors:
             issues.append(Issue('error', path, f'mirror faces {axis}_lo and {axis}_hi: the far field unfolds a mirror '
@@ -461,6 +491,22 @@ def _validate_far_field(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, f"axis {', '.join(periodic)} is periodic: the far field transforms the box "
                                            'currents into free space, but on a periodic axis they include the '
                                            'neighbour cells (no array factor, no Floquet orders); make the faces cpml'))
+    return issues
+
+
+def _mirror_gap_issues(vctx, path, feature_spec, mirrors) -> list:
+    """Open far-field planes that end before an x / y mirror plane (LayeredNearToFar3D's refusal)."""
+    axes, issues = window_axes(vctx.mesh), []
+    for name in vctx.objects(feature_spec.selection) if axes is not None else ():
+        shape = vctx.shapes.get(name)
+        for face in mirrors if shape is not None else ():
+            axis = face[0]
+            if axis == 'z':
+                continue
+            _, first, last = axis_data = axes[AXES.index(axis)]
+            ends = {nearest_window_edge(axis_data, shape.values[f'{axis}{side}']) for side in (0, 1)}
+            if (first if face.endswith('lo') else last + 1) not in ends:
+                issues.append(Issue('error', path, mirror_gap_text(axis)))
     return issues
 
 
@@ -525,13 +571,18 @@ def _mode_monitor_memory(values, n_selected_cells, mesh, context):
         (f'followed modes ({n_wavelengths} x 8 complex128 planes)', n_wavelengths * 8 * COMPLEX128_BYTES * full)))
 
 
+def open_planes(values) -> bool:
+    """Whether resolved flux_box / far_field params step only the two z faces of their box (surface 'planes')."""
+    return values.get('surface') == 'planes'
+
+
 FLUX_BOX_FEATURES = ('flux_box', 'far_field')   # feature types stepped through EMPhysics3D._shared_flux_box
 
 
 def flux_box_features(context) -> list:
     """[(FeatureSpec, resolved params, shares)] of the physics' enabled FLUX_BOX_FEATURES in build order (context: a
     MemoryContext / TimeContext). shares: an earlier one selects the same box object with the same monitor
-    wavelengths, so EMPhysics3D._shared_flux_box (keyed by the faces' cell edges and the frequencies) hands the
+    wavelengths and faces, so EMPhysics3D._shared_flux_box (keyed by the faces and the frequencies) hands the
     feature that one's FluxBox3D: no spectra, kernel launches or folds of its own. Two objects whose faces snap to the
     same cell edges share too, which only the built grid shows: they count apart here (booked twice, never too
     little). Left out (never sharing): a feature whose params are no dict or whose selection does not expand
@@ -546,7 +597,7 @@ def flux_box_features(context) -> list:
         except (ValueError, KeyError, TypeError):   # reported by validate
             continue
         values = resolve_values(feature_type(feature.type).params, feature.params, context.parameters)
-        key = (box, tuple(_monitor_wavelengths(values).tolist()))
+        key = (box, tuple(_monitor_wavelengths(values).tolist()), open_planes(values))
         found.append((feature, values, key in keys))
         keys.add(key)
     return found
@@ -555,6 +606,11 @@ def flux_box_features(context) -> list:
 def flux_box_sharers(context) -> frozenset:
     """Names of the features sharing an earlier feature's FluxBox3D (flux_box_features)."""
     return frozenset(feature.name for feature, _, shares in flux_box_features(context) if shares)
+
+
+def open_plane_features(context) -> frozenset:
+    """Names of the far fields that step two planes instead of six box faces (open_planes)."""
+    return frozenset(feature.name for feature, values, _ in flux_box_features(context) if open_planes(values))
 
 
 def box_face_spectra_memory(values, n_selected_cells, mesh, context):
@@ -566,6 +622,9 @@ def box_face_spectra_memory(values, n_selected_cells, mesh, context):
     if twins and all(twins):
         return MemoryEstimate()
     n_wavelengths = int(values['n_wavelengths'])
+    if open_planes(values):   # two planes, each at most the window's cross-section: an upper bound
+        cells = 2 * min(plane_cells(mesh, 2, window=True), max(int(n_selected_cells), 1))
+        return spectra_memory('plane pair', n_wavelengths, cells, context, approximate=True)
     side = max(int(n_selected_cells), 1) ** (1.0 / 3.0)
     cells = 6 * side * side
     return spectra_memory('box face', n_wavelengths, cells, context, approximate=True)
@@ -591,8 +650,8 @@ SOURCE_FEATURES = (
                 precisions=_FLOAT32_FIELDS),
     FeatureType('far_field', 'Far-field pattern', 'monitor', 'domain', params=_FAR_FIELD_PARAMS, object_kinds=('box',),
                 max_entities=1, result_kind='far_field', description=_FAR_FIELD_TEXT,
-                summary='Computes the power radiated in each direction of a plane from the fields on a box around the '
-                        'source.',
+                summary='Computes the power radiated in each direction from the fields on a box around the source, in '
+                        'vacuum or into flat layers such as a substrate and a cladding.',
                 apply=_apply_far_field, result=_far_field_result, validate=_validate_far_field,
                 memory_estimate=box_face_spectra_memory, memory_estimate_context=True),
 )

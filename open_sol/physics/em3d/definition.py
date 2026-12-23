@@ -36,8 +36,8 @@ from .definition_beam3d import BEAM_FEATURES
 from .definition_design3d import FDTD_DESIGN_FEATURES, design_pulse_counts, has_design, optimization_issues
 from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_corners, box_edge_issues,
                                    box_face_spectra_memory, domain_sizes, face_types, flux_box_sharers,
-                                   nearest_window_edge, plane_cells, plane_edge_message, resolved_spectrum_precision,
-                                   spectra_memory, window_axes)
+                                   nearest_window_edge, open_plane_features, plane_cells, plane_edge_message,
+                                   resolved_spectrum_precision, spectra_memory, window_axes)
 from .definition_sparameters3d import SPARAMETER_FEATURE
 from .engine3d import _INDEX_CHUNK_CELLS, COMPONENT_AXES, STEP_GRAPHS   # the chunk the estimate books
 from .harmonic3d import ENERGY_CHUNK_CELLS
@@ -75,7 +75,8 @@ EM3D_STEPPER_ROLE = replace(HALF_STORAGE_STEPPER_ROLE, setting_choices={'spectru
 # mixed folds (monitors3d.SpectrumStore: per store every SPECTRUM_BLOCK_SAMPLES samples, at most every step): the
 # complex64 block to the host (Transfer of its bytes), the host add total += staging (8 B read + 16 B read and written
 # per value: 5 B of host traffic per block byte) and its calls (copy, event record, zero fill, event wait); spectrum
-# stores per feature: one per plane, a box six (none for a feature sharing another's FluxBox3D: flux_box_sharers)
+# stores per feature: one per plane, a box six, open far-field planes two (none for a feature sharing another's
+# FluxBox3D: flux_box_sharers)
 _FOLD_HOST_BYTES_PER_BLOCK_BYTE = 5.0
 _FOLD_CALLS = 4
 _SPECTRUM_STORES = {'flux_plane': 1, 'mode_monitor': 1, 'flux_box': 6, 'far_field': 6}
@@ -692,7 +693,9 @@ def _step_launches(settings_values, context, n_sets):
     # the eager re-sample after an active source, pole or mirror row is not booked)
     graphed = ('field_probe', 'resonance_monitor') if context.backend == 'gpu' and STEP_GRAPHS else ()
     shared = flux_box_sharers(context)   # flux boxes / far fields stepped by another feature's FluxBox3D
+    open_planes = open_plane_features(context)   # far fields of two planes instead of six faces
     feature_launches = sum(0 if feature.name in shared or feature.type in graphed
+                           else 2 * _FEATURE_LAUNCHES['flux_plane'] if feature.name in open_planes
                            else _FEATURE_LAUNCHES.get(feature.type, _DEFAULT_FEATURE_LAUNCHES) for feature in features)
     launches = (numba_launches + weight * n_sets * (1 if conformal else 0)
                 + (n_sets * _POLE_LAUNCHES if poles else 0) + feature_launches)
@@ -763,12 +766,13 @@ def _spectrum_fold_items(context) -> tuple:
     if resolved_spectrum_precision(context.solvers) == 'double' or context.memory is None:
         return ()
     shared = flux_box_sharers(context)   # their FluxBox3D folds with the feature that owns it
+    open_planes = open_plane_features(context)
     stores, block_bytes = 0, 0.0
     for feature in context.physics_spec.features:
         if not feature.enabled or feature.type not in _SPECTRUM_STORES or feature.name in shared:
             continue
         owner = f"feature '{context.name}.{feature.name}': "
-        stores += _SPECTRUM_STORES[feature.type]
+        stores += 2 if feature.name in open_planes else _SPECTRUM_STORES[feature.type]
         block_bytes += float(sum(size for label, size in context.memory.items
                                  if label.startswith(owner) and SPECTRUM_BLOCK_ITEM in label))
     if not stores or block_bytes <= 0.0:
@@ -955,6 +959,7 @@ def _selftest_cases():
     from .selftests_fem_ports3d import FEM_PORT_3D_CASES
     from .selftests_fem_surface3d import FEM_SURFACE_3D_CASES
     from .selftests_fem_tensor3d import FEM_TENSOR_3D_CASES
+    from .selftests_layered_far_field3d import LAYERED_FAR_FIELD_3D_CASES
     from .selftests_materials import MATERIAL_CASES
     from .selftests_mirror3d import MIRROR_3D_CASES
     from .selftests_port_sweep3d import PORT_SWEEP_3D_CASES
@@ -966,6 +971,7 @@ def _selftest_cases():
     return (*(case for case in fdtd_cases if case.name not in PARITY_ONLY_CASES), *EM3D_BACKEND_SELFTEST_CASES,
             *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES, *FEM_DRIVEN_3D_CASES,
             *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_SURFACE_3D_CASES, *FEM_FAR_FIELD_3D_CASES,
+            *LAYERED_FAR_FIELD_3D_CASES,
             *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *FEM_ENVELOPE_3D_CASES, *FEM_NONLINEAR_3D_CASES,
             *FEM_MIXING_3D_CASES, *FEM_ABSORPTION_3D_CASES, *FEM_FLOQUET_3D_CASES, *FEM_TENSOR_3D_CASES,
             *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES)

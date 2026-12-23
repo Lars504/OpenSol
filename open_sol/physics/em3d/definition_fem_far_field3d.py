@@ -7,8 +7,11 @@ from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, Feature
                              resolve_values)
 from ..em.definition_common import object_result
 from .boundaries3d import AXES, MIRROR_TYPES_3D
+from .definition_layered_far_field3d import (EXTERIOR_RESULT_TEXT, EXTERIOR_TEXT, exterior_from_values,
+                                            exterior_issues, exterior_params, extended_values)
 from .fem_driven3d import SOURCES_COLUMN
 from .fem_far_field3d import SURFACE_RULE_DEGREE, FarField3D, far_field_result_fem
+from .layered_far_field3d import PHASE_ENTRIES
 from .near_to_far3d import CUT_PLANES
 
 FAR_FIELD = 'far_field'
@@ -38,6 +41,7 @@ _PARAMS = (
     Param('n_angles', 'int', 360, label='Number of angles', min=1,
           tip='Number of directions over the full circle of the cut plane; 360 gives 1-degree steps.',
           help='Evenly spaced over 360 degrees in the cut plane.'),
+    *exterior_params('One material everywhere', 'the material that touches the window faces (checked by the solve).'),
 )
 
 _DESCRIPTION = (
@@ -52,13 +56,17 @@ _DESCRIPTION = (
     'realized_gain (linear, 4 pi U over the radiated / accepted / incident power), e_theta / e_phi _re / _im [V] (r E, '
     'e^{-jkr} removed), axial_ratio_db; per wavelength radiated_power (surface Poynting flux, unfolded), '
     'radiated_power_far (pattern integral: compare to judge the grid and the mesh), accepted_power, incident_power '
-    '[W] (unfolded like radiated_power; NaN for an evanescent port mode), directivity_max, gain_max, realized_gain_max, radiation_efficiency; extras theta, phi, column.')
+    '[W] (unfolded like radiated_power; NaN for an evanescent port mode), directivity_max, gain_max, '
+    'realized_gain_max, radiation_efficiency; extras theta, phi, column.'
+    + EXTERIOR_TEXT + EXTERIOR_RESULT_TEXT + ' The window faces are the surface (planes: the cpml faces normal to z; '
+    'the other sides may then be walls, e.g. behind a wave port).')
 
 
 def _apply_far_field(ctx, solver, feature_spec, values, selection):
     """FarField3D attached to the tetrahedral em_fdfd_3d solver (FEMResonancePhysics3D.add_driven_monitor)."""
     monitor = FarField3D(feature_spec.name, column=values['column'] or None, n_theta=int(values['n_theta']),
-                         n_phi=int(values['n_phi']), cut_plane=values['cut_plane'], n_angles=int(values['n_angles']))
+                         n_phi=int(values['n_phi']), cut_plane=values['cut_plane'], n_angles=int(values['n_angles']),
+                         exterior=exterior_from_values(values))
     return solver.add_driven_monitor(monitor)
 
 
@@ -76,15 +84,21 @@ def _validate_far_field(vctx, physics_spec, feature_spec, values):
                                   vctx.parameters)
     except (ValueError, KeyError, TypeError):   # reported by the physics validate
         settings = None
+    homogeneous = True   # neither layers, planes nor a cone
     if settings is not None:
         kinds = {face: settings[f'bc_{face}'] for face in FACES_3D}
+        exterior, problems = exterior_issues(values, path, kinds, closed_walls=values['surface'] == 'box')
+        issues += problems
+        homogeneous = exterior is not None and not exterior.extended
         others = [face for face, kind in kinds.items() if kind != 'cpml' and kind not in MIRROR_TYPES_3D]
-        if others:
+        if others and homogeneous:
             issues.append(Issue('error', path, f"the far field needs cpml or mirror faces; {', '.join(others)} "
                                                f"{'is' if len(others) == 1 else 'are'} not (radiation would reflect)"))
-        if not any(kind == 'cpml' for kind in kinds.values()):
-            issues.append(Issue('error', path, 'the far field needs at least one cpml face: its surface is the inner '
-                                               'side of the PML shell'))
+        radiating = FACES_3D if values['surface'] == 'box' else ('z_lo', 'z_hi')
+        if not any(kinds[face] == 'cpml' for face in radiating):
+            issues.append(Issue('error', path, f"the far field needs at least one cpml face among "
+                                               f"{', '.join(radiating)}: its surface is the inner side of the PML "
+                                               'shell'))
         for axis in AXES:
             if kinds[f'{axis}_lo'] in MIRROR_TYPES_3D and kinds[f'{axis}_hi'] in MIRROR_TYPES_3D:
                 issues.append(Issue('error', path, f'mirror faces {axis}_lo and {axis}_hi: two parallel mirrors have '
@@ -96,8 +110,9 @@ def _validate_far_field(vctx, physics_spec, feature_spec, values):
             issues.append(Issue('error', path, f"column '{column}' names no feature of this physics: use '' (the "
                                                f"first column), '{SOURCES_COLUMN}' or a wave port name (<name>:<mode> "
                                                'for later modes)'))
-    issues.append(Issue('info', path, 'the materials touching the PML window faces should be one lossless material '
-                                      'without conductors (the solve checks; the shell extrudes them outward)'))
+    if values['background'] == 'homogeneous':
+        issues.append(Issue('info', path, 'the materials touching the PML window faces should be one lossless material '
+                                          'without conductors (the solve checks; the shell extrudes them outward)'))
     return issues
 
 
@@ -111,10 +126,13 @@ def _memory_estimate(values, n_selected_cells, mesh):
     area = 2.0 * (sides[0] * sides[1] + sides[1] * sides[2] + sides[2] * sides[0])
     points = int(2.0 * area / float(mesh.sizing.h_max) ** 2) * _SURFACE_POINTS.get(SURFACE_RULE_DEGREE, 12)
     directions = int(values['n_theta']) * int(values['n_phi']) + int(values['n_angles'])
+    blocks = min(points * directions, 4_000_000)
+    if extended_values(values):   # the phase, four stack profiles and three products per block
+        blocks = 8 * min(points * directions, PHASE_ENTRIES)
     return MemoryEstimate.from_items((), host_items=(
         ('far-field surface samples (points, normals, weights, E, H, J, M)',
          points * (7 * FLOAT64_BYTES + 12 * COMPLEX128_BYTES)),
-        ('far-field phase block and radiation vectors', min(points * directions, 4_000_000) * COMPLEX128_BYTES
+        ('far-field phase block and radiation vectors', blocks * COMPLEX128_BYTES
          + 6 * directions * COMPLEX128_BYTES),
         ('far-field patterns of one wavelength (E_theta, E_phi, U, gains, axial ratio)',
          directions * (2 * COMPLEX128_BYTES + 5 * FLOAT64_BYTES))))

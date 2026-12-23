@@ -278,15 +278,16 @@ class PlaneFlux3D:
 
 
 class FluxBox3D:
-    """Net outward flux through the six cell-edge faces of a box (edge ranges per axis, inclusive)."""
+    """Net outward flux through the six cell-edge faces of a box (edge ranges per axis, inclusive); normals: the axes
+    whose two faces are there (an open surface, the far field's planes: (2,))."""
 
     def __init__(self, edge_bounds, frequencies, dt, widths, shape, periodic=(False, False, False), xp=None,
-                 spectrum_precision='double'):
+                 spectrum_precision='double', normals=(0, 1, 2)):
         self.frequencies = _check_frequencies(frequencies)
         self.edge_bounds = tuple(tuple(int(edge) for edge in bounds) for bounds in edge_bounds)
         self.faces = [(sign, PlaneFlux3D(axis, self.edge_bounds[axis][side], self.edge_bounds, self.frequencies, dt,
                                          widths, shape, periodic, xp=xp, spectrum_precision=spectrum_precision))
-                      for axis in range(3) for side, sign in ((0, -1.0), (1, 1.0))]
+                      for axis in normals for side, sign in ((0, -1.0), (1, 1.0))]
 
     @property
     def spectrum_stores(self) -> tuple:
@@ -306,7 +307,7 @@ class FluxBox3D:
             plane.set_field_scales(e_scale, h_scale)
 
     def update(self, fields, t):
-        """One DFT phase evaluation for the six planes (same frequencies, dt and sample interval)."""
+        """One DFT phase evaluation for all planes (same frequencies, dt and sample interval)."""
         first = self.faces[0][1]
         _dft_phase(first._omega_dev, t, first.dt * first.sample_interval, first._phases)
         for _, plane in self.faces:

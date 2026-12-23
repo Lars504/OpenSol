@@ -624,8 +624,9 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   cylindrical sectors, subpixel smoothing, conformal PEC, em_fdfd_3d (tensor and tetrahedra), the driven solve on
   tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), RF surface terms
   (impedance walls, resistive sheets, lumped ports, Touchstone), periodic (Floquet) ports and diffraction orders,
-  beam envelope and undepleted harmonic generation on tetrahedra, inverse design on tetrahedra (design refresh,
-  adjoint) and in the time domain (design ids, pulse adjoint), em_fdtd_3d on tetrahedra (decision),
+  far field in a layer stack, beam envelope and undepleted harmonic generation on tetrahedra, inverse design on
+  tetrahedra (design refresh, adjoint) and in the time domain (design ids, pulse adjoint), em_fdtd_3d on tetrahedra
+  (decision),
   sources / monitors / definition, port sweep (complete S matrix).
 - `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid, contact
   layers), thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).

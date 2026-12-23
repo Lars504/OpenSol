@@ -402,7 +402,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   keep only the patterns); a reduced sweep still hands it full solutions.
 - Surface = the window faces of every cpml face (mesh faces whenever a shell exists, so no user box and no snapping),
   owner = the window element, fields from the owner (H from its curl). Mirror faces drop out and unfold by images (one
-  per axis), other face types are refused; the background is the owners' one material (the shell extrudes it): a
+  per axis), other face types are refused; the default background is the owners' one material (the shell extrudes it): a
   conductor touching the window faces is refused at build, a substrate or a medium lossier than SMALL_LOSS unless
   model_check overrides (real part of the medium covering the most area); validate only reminds.
 - Powers: radiated_power is the surface flux (unfolded x 2 per mirror) and is the directivity's denominator;
@@ -413,6 +413,31 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   origin.
 - Self-tests `selftests_fem_far_field3d` (CPU surface integrals of the analytic dipole currents, free and mirrored;
   gpu model dipole in a PML box, also its near field and power, and over a PEC mirror).
+
+## Far field in a layer stack (layered_far_field3d, layered_near_to_far3d, layered_fem_far_field3d)
+- Method, signs, recursion: `layered_far_field3d` header (reciprocity: r E . u = -j k eta / (4 pi) int (J . e
+  - M . h) dS with the full stack field e, h of a wave from the observation direction). One core for both solvers:
+  `StackWaves` (profiles V, h_t, I, e_t; 1 / eps_r, 1 / mu_r only on J_z, M_z) and `StackMoments`; FDTD adds
+  separable sums (`LayeredNearToFar3D._add_pair`), tetrahedra plain point sums (`SurfaceSamples`): change both with
+  the core.
+- `FarFieldExterior` (params: `definition_layered_far_field3d.exterior_params`, shared by the two far_field features)
+  decides the path: default (closed box, homogeneous, no cone) = the old transforms, same results and cost;
+  `extended` = the layered path; `layered` = powers from the half-space patterns, because the surface flux also holds
+  guided power: there radiated_power is up + down (directivity's denominator), surface_power the flux.
+- Surface 'planes' = the z faces only (`FluxBox3D(normals=(2,))`, part of the shared-box key), each into its own half
+  space with the medium at the plane on the device side (`LayerStack.side`): layers between the planes are not read.
+  The choice for a device whose guide leaves the box, which a closed surface refuses (its guided power would radiate).
+- The stack is read or checked at finalize (FDTD: `grid_stacks`, before the first step only, material index + pole
+  bits; later material changes keep it) or per solve (tetrahedra: `fem_layer_stack`). Interfaces read from a grid sit
+  on cell edges: with subpixel smoothing and an interface inside a cell give the layers. Mismatch outside the surface:
+  refused (overridable); the default FDTD path assumes vacuum unchecked.
+- Limits: layers normal to z only; no z mirror with layers; half spaces above SMALL_LOSS (and a pec z face, with
+  background 'materials') get no far field; interfaces given outside the model do not act back on the solve.
+- Parity sectors (`core.mirror.combine_sector_far_fields`): the cut pattern and the powers combine; entries of one
+  sector's own pattern (directivity, gain, cone power) are left out. A new far_field entry joins one of the two lists
+  there, else the first sector's value is shown as the combined one.
+- Self-tests `selftests_layered_far_field3d` (closed forms on the cpu, one small em_fdtd_3d run); untested: the gpu
+  scan of the material index, a tetrahedral model run.
 
 ## Beam envelope on tetrahedra (fem_envelope3d, fem.envelope3d, definition_fem_envelope3d)
 - Formulation: `fem.envelope3d` header (weak form, blocks j (G - G^T) + C added to the window and PML curl blocks in
@@ -576,9 +601,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `store.kernels` and calls `store.sampled()` once per sample; a new spectral monitor exposes `spectrum_stores` (work
   counter `spectrum_folds`), books its arrays through `definition_sources3d.spectra_memory`
   (`memory_estimate_context`) and joins `definition._SPECTRUM_STORES` (fold time item).
-- Flux boxes and far fields share one stepped FluxBox3D per (face cell edges, frequencies)
-  (`EMPhysics3D._shared_flux_box`). Its estimate twin is `definition_sources3d.flux_box_features` (same box object
-  and monitor wavelengths; the memory estimate, `_step_launches` and the fold item count a sharing feature as
+- Flux boxes and far fields share one stepped FluxBox3D per (face cell edges, frequencies, face normals)
+  (`EMPhysics3D._shared_flux_box`). Its estimate twin is `definition_sources3d.flux_box_features` (same box object,
+  monitor wavelengths and surface; the memory estimate, `_step_launches` and the fold item count a sharing feature as
   nothing): change the two together, and a new feature on that path joins `FLUX_BOX_FEATURES`. A feature
   estimator is not told which feature it books (`box_face_spectra_memory` matches by resolved params).
 - The mixed fold (async copy into pinned staging + zero fill on the current stream, event waited at the next fold or
@@ -614,5 +639,4 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Metal-guide mode ports: keep the pulse spectrum off the mode cutoff (zero group velocity rings ~t^-1/2, truncating
   the monitors' DFT: ripple in forward power; pec_waveguide_te10_ports_3d at bandwidth 0.4: T / R off by 0.08).
 - Open: ports touching pec / pmc faces are approximate (mode_ports3d header); port PML uses one grading cell for both
-  axes; no mode re-solve after material drift; no phase_* in the 3D mode monitor; far field assumes vacuum outside
-  the box.
+  axes; no mode re-solve after material drift; no phase_* in the 3D mode monitor.

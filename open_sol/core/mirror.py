@@ -464,10 +464,21 @@ def combine_sector_totals(totals):
     return np.mean(values, axis=0) / _sector_count(len(values))
 
 
+# 3D far_field entries (em3d fem_far_field3d, layered_near_to_far3d; also with the suffix _per_cw): powers through
+# surfaces symmetric about every mirror plane, and quantities of one sector's own pattern
+SECTOR_FAR_FIELD_TOTALS = ('radiated_power', 'radiated_power_up', 'radiated_power_down', 'radiated_power_far',
+                           'surface_power', 'accepted_power', 'incident_power')
+SECTOR_FAR_FIELD_DROPPED = ('directivity', 'gain', 'realized_gain', 'directivity_max', 'gain_max', 'realized_gain_max',
+                            'radiation_efficiency', 'axial_ratio_db', 'e_theta_re', 'e_theta_im', 'e_phi_re',
+                            'e_phi_im', 'theta', 'phi', 'power_sphere', 'cone_power', 'cone_half_angle')
+
+
 def combine_sector_far_fields(results):
     """'far_field' result of the drawn source alone from the unfolded far fields of its 2^k sector runs
     (Results.sector_result): per angle the mean of the complex amplitudes (amplitude_re / _im), power = |mean|^2
-    (summed over a trailing vector axis); power_per_cw rescaled by its per-wavelength ratio to power."""
+    (summed over a trailing vector axis); power_per_cw rescaled by its per-wavelength ratio to power. 3D results: the
+    powers of SECTOR_FAR_FIELD_TOTALS by combine_sector_totals; the other entries computed from a sector's own field
+    (SECTOR_FAR_FIELD_DROPPED: directivity, gain, cone power, ...) do not superpose and are left out."""
     results = list(results)
     _sector_count(len(results))
     first = results[0]
@@ -483,8 +494,15 @@ def combine_sector_far_fields(results):
     amplitude = np.mean(amplitudes, axis=0)
     vector = amplitude.ndim == np.ndim(first['power']) + 1   # 3D: (n_f, n_angles, 3) Cartesian components
     power = np.sum(np.abs(amplitude) ** 2, axis=-1) if vector else np.abs(amplitude) ** 2
-    combined = dict(first)
+    combined = {name: value for name, value in first.items()
+                if name.removesuffix('_per_cw') not in SECTOR_FAR_FIELD_DROPPED}
     combined.update(power=power, amplitude_re=amplitude.real, amplitude_im=amplitude.imag)
+    for name in first:
+        if name.removesuffix('_per_cw') in SECTOR_FAR_FIELD_TOTALS:
+            if all(name in result for result in results):
+                combined[name] = combine_sector_totals([result[name] for result in results])
+            else:
+                combined.pop(name)
     if first.get('power_per_cw') is not None:   # power_per_cw = power x a per-wavelength factor (NaN where invalid)
         # the factor is the source's, the same in every sector: read it over all sectors, so a dark sector (an odd
         # source on its plane radiates nothing there) does not make it NaN
