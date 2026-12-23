@@ -18,11 +18,14 @@ header of `transport.py`, one step in the comment at the top of `solver.py`, rea
   differ by the interpolation error). At a held node all exchange counts as inflow of the holding feature.
 
 ## Terms
-- `NodalTerm.gain` is > 0 into the solution, summed over the box shares; `slope` its exact derivative. A term whose slope
-  depends on the solution or on the step sets `nonlinear`; a linear one bumps `matrix_revision` when its constants
+- `NodalTerm.gain` is > 0 into the solution, summed over the box shares; `slope` its exact derivative. A term whose
+  slope depends on the solution or on the step sets `nonlinear`; a linear one bumps `matrix_revision` when its constants
   change, else the kept factor goes stale (`_factorize` key: dt, transport revision, term revisions).
 - `kind` says where the balance books a gain: BOUNDARY (inflow), PRODUCTION, STORAGE (kept by the term itself,
   `bound_amount`). A new term must pick the right one, or `species_balance` (model/conservation.py) fails.
+- `SurfaceBinding` keeps the bound density itself and eliminates it node by node; only `accept` advances it, once per
+  accepted step, so `gain` / `slope` may be called at any trial concentration. Sites are per feature: two species on one
+  surface do not compete.
 - A held or outflow surface takes no other law of the same species (refused in validation per face, at build per edge).
 - A surface feature needs edges with the species on exactly one side: a surface inside its domain is refused.
 

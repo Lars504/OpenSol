@@ -1,8 +1,10 @@
-"""Nodal terms of the species balance beside transport: sources, volume reactions, inward fluxes and first-order surface
-reactions. Each acts on the box shares `weights` (volume or surface per node, per radian if axisymmetric) of its
-`nodes` and gives the solution `gain(values)` [amount per time] of its species, values (k, q) the concentrations of
-its q species there. A volume or surface law is evaluated with the concentrations of its own node only (lumped), so
-the Jacobian has one small block per node."""
+"""Nodal terms of the species balance beside transport: sources, volume reactions, inward fluxes, first-order surface
+reactions and binding to a limited number of surface sites. Each acts on the box shares `weights` (volume or surface
+per node, per radian if axisymmetric) of its `nodes` and gives the solution `gain(values)` [amount per time] of its
+species, values (k, q) the concentrations of its q species there. A volume or surface law is evaluated with the
+concentrations of its own node only (lumped), so the Jacobian has one small block per node."""
+import math
+
 import numpy as np
 
 PRODUCTION, BOUNDARY, STORAGE = 'production', 'boundary', 'storage'   # where a gain is booked in the amount balance
@@ -131,3 +133,70 @@ class SurfaceReaction(NodalTerm):
     def slope(self, values, dt):
         signs, constants = self._signs()
         return self.weights[:, None, None] * np.outer(signs, constants)
+
+
+class SurfaceBinding(NodalTerm):
+    """Langmuir binding: the bound density G [mol/m^2] of each node follows
+
+        d G / dt = k_on c (G_max - G) - k_off G
+
+    and the solution loses the same amount. Implicit Euler with the concentration of the end of the step, G eliminated
+    node by node: the uptake J = (G_1 - G_0) / dt, G_1 = (G_0 + dt k_on c G_max) / (1 + dt (k_on c + k_off)), rises
+    with c, so the step stays free of undershoot and G within [0, G_max]. Steady state: G = G_max c / (c + k_off /
+    k_on), no uptake. Below c = 0 (Newton iterates only) J continues with its slope at 0."""
+
+    kind = STORAGE
+    nonlinear = True
+
+    def __init__(self, name, species, association, dissociation, sites, occupancy, facets):
+        super().__init__(name, (species,))
+        if not (association > 0.0 and dissociation >= 0.0 and sites > 0.0 and 0.0 <= occupancy <= 1.0):
+            raise ValueError(f"surface_binding '{name}': needs an association rate and a site density > 0, a "
+                             'dissociation rate >= 0 and an occupancy from 0 to 1')
+        self.association, self.dissociation = float(association), float(dissociation)
+        self.sites, self.start = float(sites), float(occupancy)
+        self.facets = facets
+        self.density = None   # G (k,)
+
+    def place(self, nodes, weights) -> None:
+        super().place(nodes, weights)
+        self.density = np.full(len(nodes), self.start * self.sites)
+
+    def _uptake(self, concentration, dt) -> tuple:
+        """(J, d J / d c) per node, J [mol/(m^2 s)] over the step."""
+        positive = np.maximum(concentration, 0.0)
+        scale = 1.0 + dt * (self.association * positive + self.dissociation)
+        uptake = (self.association * positive * (self.sites - self.density) - self.dissociation * self.density) / scale
+        slope = self.association * (self.sites * (1.0 + dt * self.dissociation) - self.density) / scale ** 2
+        return uptake + slope * np.minimum(concentration, 0.0), slope
+
+    def gain(self, values, dt) -> np.ndarray:
+        if not math.isfinite(dt):
+            return np.zeros(values.shape)
+        return -(self._uptake(values[:, 0], dt)[0] * self.weights)[:, None]
+
+    def slope(self, values, dt):
+        if not math.isfinite(dt):
+            return None
+        return -(self._uptake(values[:, 0], dt)[1] * self.weights)[:, None, None]
+
+    def accept(self, values, dt) -> None:
+        super().accept(values, dt)
+        concentration = np.maximum(values[:, 0], 0.0)
+        if math.isfinite(dt):
+            self.density = self.density + dt * self._uptake(values[:, 0], dt)[0]
+        else:
+            self.density = self.sites * concentration / (concentration + self.dissociation / self.association)
+
+    def net_rate(self, concentration) -> np.ndarray:
+        """d G / dt of the present state per node [mol/(m^2 s)]."""
+        return (self.association * concentration * (self.sites - self.density) - self.dissociation * self.density)
+
+    def bound_amount(self, index) -> float:
+        return float(self.weights @ self.density) if index == self.species[0] else 0.0
+
+    def solution_state(self):
+        return self.last_gain.copy(), self.density.copy()
+
+    def restore_solution(self, state) -> None:
+        self.last_gain, self.density = state[0].copy(), state[1].copy()

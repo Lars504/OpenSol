@@ -1,7 +1,7 @@
 """Self-tests of species_transport for what the analytic examples (examples/fluid/species_*.json) do not reach: a
-uniform concentration in a pipe flow stays uniform (axisymmetric boxes, flow balance, whole-ring amounts), and a
-model with every term at once keeps its amounts, has the exact Jacobian and refuses wrong models. All constants are
-made up."""
+uniform concentration in a pipe flow stays uniform (axisymmetric boxes, flow balance, whole-ring amounts, steady
+binding), and a model with every term at once keeps its amounts, has the exact Jacobian and refuses wrong models. All
+constants are made up."""
 import math
 
 import numpy as np
@@ -25,6 +25,7 @@ def _spec(title, size, cell, settings, features, study, geometry=()):
 # ---- species_pipe_uniform: water of one concentration through a round pipe ----
 _RADIUS, _LENGTH, _PIPE_CELL = 1e-3, 2e-3, 1e-4      # m
 _SPEED = 0.02                                         # m/s on the axis
+_SITES = 1e-8                                         # mol/m^2 on the pipe wall
 _UNIFORM_TOLERANCE = 1e-10
 _FLOW_TOLERANCE = 0.01                                # O(h^2): (cell / radius)^2
 
@@ -33,6 +34,8 @@ def _pipe_runs():
     features = [FeatureSpec('salt', 'species', ['all'], {'diffusivity': 1e-9, 'initial_concentration': 2.0}),
                 FeatureSpec('flow', 'velocity', ['all'], {'u_x': 0.0, 'u_y': f'{_SPEED}*(1 - (x/{_RADIUS})**2)'}),
                 FeatureSpec('inlet', 'concentration', ['y_lo'], {'concentration': 2.0}),
+                FeatureSpec('wall', 'surface_binding', ['x_hi'], {'association_rate': 1.0, 'dissociation_rate': 0.5,
+                                                                  'site_density': _SITES}),
                 FeatureSpec('outlet', 'outflow', ['y_hi'], {})]
     return {'pipe': _spec('pipe', (_RADIUS, _LENGTH), _PIPE_CELL, {'geometry': 'axisymmetric'}, features,
                           StudySpec(type=STATIONARY_STUDY, settings={}))}
@@ -44,6 +47,10 @@ def _check_pipe(results_by_name):
     entering, leaving = (float(results.result(_SPECIES, name)['values'][-1]) for name in ('inlet', 'outlet'))
     checks.add_relative('inflow', entering, expected, _FLOW_TOLERANCE)
     checks.add_error('balance', abs(entering + leaving) / expected, _UNIFORM_TOLERANCE)
+    occupancy = 2.0 / (2.0 + 0.5)   # c / (c + k_off / k_on), on the wall 2 pi R L
+    checks.add_relative('occupancy', results.result(_SPECIES, 'wall')['values'][-1], occupancy, _UNIFORM_TOLERANCE)
+    checks.add_relative('bound amount', results.result(_SPECIES, 'wall')['bound_amount'][-1],
+                        occupancy * _SITES * 2.0 * math.pi * _RADIUS * _LENGTH, _UNIFORM_TOLERANCE)
     field = np.asarray(results.field('concentration_1', _SPECIES).values, dtype=np.float64)
     checks.add_error('uniform', float(np.nanmax(np.abs(field / 2.0 - 1.0))), 1e-6)   # float32 field
     return checks.result()
@@ -76,7 +83,10 @@ def _channel_features():
             FeatureSpec('outlet', 'outflow', ['x_hi'], {}),
             FeatureSpec('drip', 'flux', ['y_hi'], {'species': 3, 'inward_flux': 1e-5}),
             FeatureSpec('catalyst', 'surface_reaction', ['y_lo'], {'species': 1, 'product': 3, 'forward_rate': 2e-4,
-                                                                   'backward_rate': 5e-5})]
+                                                                   'backward_rate': 5e-5}),
+            FeatureSpec('receptor', 'surface_binding', ['y_lo'], {'species': 2, 'association_rate': 2.0,
+                                                                  'dissociation_rate': 0.1, 'site_density': 2e-4,
+                                                                  'initial_occupancy': 0.3})]
 
 
 def _channel_spec(features=None, settings=None, study=TIME_DEPENDENT_STUDY):
@@ -147,15 +157,16 @@ SPECIES_CASES = (
         name='species_pipe_uniform', label='Dissolved species: one concentration through a pipe',
         description=('Steady parabolic flow in a round pipe (axisymmetric) with a held concentration at the inlet: the '
                      'concentration is uniform, the inlet carries c x pi R^2 U / 2 (tolerance '
-                     f'{_FLOW_TOLERANCE:g}, the mesh) and the outlet the same amount (tolerance '
+                     f'{_FLOW_TOLERANCE:g}, the mesh) the outlet the same amount and the wall '
+                     'binds c / (c + K) of its sites (tolerance '
                      f'{_UNIFORM_TOLERANCE:g}).'),
         specs=_pipe_runs, check=_check_pipe),
     SelfTestCase(
         name='species_all_terms', label='Dissolved species: balance, Jacobian and refusals with every term',
         description=('Three species in a channel with flow, drift, a second-order, a saturating and a surface '
-                     'reaction, sources, fluxes, held and outflow surfaces, a few time steps: change of each amount '
-                     f'= inflow + production (tolerance {_BALANCE_TOLERANCE:g}), the Jacobian against central '
-                     f'differences (tolerance {_JACOBIAN_TOLERANCE:g}), a step repeated from a stored state, and the errors of five '
-                     'wrong models.'),
+                     'reaction, surface binding, sources, fluxes, held and outflow surfaces, a few time steps: change '
+                     f'of each amount (dissolved and bound) = inflow + production (tolerance {_BALANCE_TOLERANCE:g}), '
+                     f'the Jacobian against central differences (tolerance {_JACOBIAN_TOLERANCE:g}), a step repeated from '
+                     'a stored state, and the errors of five wrong models.'),
         specs=no_runs, check=_check_channel),
 )

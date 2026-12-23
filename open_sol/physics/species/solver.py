@@ -29,7 +29,7 @@ from ...fem.dofs import lagrange_dofs
 from ...fem.fixed_pattern import FixedPatternCsr
 from ...fem.renderer import FEMFieldRenderer
 from .renderer import CONCENTRATIONS, MAX_SPECIES, VELOCITIES, species_field_infos
-from .terms import BOUNDARY, STORAGE
+from .terms import BOUNDARY, STORAGE, SurfaceBinding
 from .transport import SpeciesDomain, fitted_coefficients
 
 VELOCITY_SLOT, POTENTIAL_SLOT = 'velocity', 'potential'
@@ -662,13 +662,19 @@ class SpeciesPhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """PhysicsType.scalar_outputs (definition._scalar_outputs)."""
-        if not self.n_solves:
+        if self.domains is None or not (self.transient or self.n_solves):
             return {}
-        values = {f'amount_{index + 1}': self.amount(index) for index in range(self.n_species)}
-        values.update(smallest_concentration=float(self.values.min()), largest_cell_peclet=self.cell_peclet,
-                      velocity_correction=self.velocity_correction)
+        values = {f'amount_{index + 1}': self.amount(index) for index in range(self.n_species)}   # also at the start
+        values['smallest_concentration'] = float(self.values.min())
+        if self.n_solves:
+            values.update(largest_cell_peclet=self.cell_peclet, velocity_correction=self.velocity_correction)
         for name, inflow in self.inflows.items():
             values.update({f'{name}_inflow_{index + 1}': value for index, value in inflow.items()})
+        for term in self.terms:
+            if isinstance(term, SurfaceBinding):
+                bound = term.bound_amount(term.species[0])
+                values[f'{term.name}_bound'] = bound * self.volume_factor
+                values[f'{term.name}_occupancy'] = bound / (float(term.weights.sum()) * term.sites)
         return values
 
     def conservation_records(self) -> list:

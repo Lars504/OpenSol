@@ -1,0 +1,179 @@
+{
+  "title": "Molecules binding to a sensor surface and coming off again (Langmuir kinetics, analytic)",
+  "description": "A solution with a dissolved molecule is injected over a surface with receptors, then washed away (`species_transport`): the share of occupied receptors rises to its equilibrium and decays, checked against the closed form.\n\n### Model\n- Liquid film of thickness `L` on a sensor surface (bottom). `injection` holds the concentration `c0` at the top of the film until `t_inj`, then 0.\n- `receptors`: surface binding with the rate constants `k_on` and `k_off`; one molecule per receptor, `G_max` receptors per area.\n- Diffusion through the thin film is about a thousand times faster than the binding (Damkoehler number `Da`), so the surface sees the injected concentration.\n- The rate constants are round numbers for illustration, not measured data.\n\n### Analytic\n- Binding: occupancy = c0 / (c0 + K_D) (1 - exp(-(k_on c0 + k_off) t)), with K_D = k_off / k_on.\n- Washing: decay with exp(-k_off (t - t_inj)).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `occupancy_peak` | occupied share at the end of the injection | 3e-3 (time step, `Da`) |\n| `occupancy_end` | occupied share at the end of the run | 5e-3 (time step, `Da`) |\n\n### Probes tab\n`receptors`: the curve biosensor users call a sensorgram, with the dashed `langmuir` curve on it.\n\n### Notes\nRaise `G_max` to 1e-7 mol/m^2: binding outruns diffusion, the curve rises more slowly and molecules that come off bind again on their way out, so the decay slows too.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "1*um",
+      "description": "thickness of the liquid film [m]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "L/10",
+      "description": "element size [m]"
+    },
+    {
+      "name": "W",
+      "expression": "2*dx_mesh",
+      "description": "width of the strip in the drawing [m]"
+    },
+    {
+      "name": "D",
+      "expression": "1e-10",
+      "description": "diffusivity of the molecule [m^2/s]"
+    },
+    {
+      "name": "c0",
+      "expression": 0.0001,
+      "description": "injected concentration [mol/m^3], 100 nmol/L"
+    },
+    {
+      "name": "k_on",
+      "expression": 1000.0,
+      "description": "association rate constant [m^3/(mol s)], 1e6 L/(mol s) (illustrative)"
+    },
+    {
+      "name": "k_off",
+      "expression": 0.01,
+      "description": "dissociation rate constant [1/s] (illustrative)"
+    },
+    {
+      "name": "G_max",
+      "expression": "1e-10",
+      "description": "receptors per area [mol/m^2] (illustrative)"
+    },
+    {
+      "name": "Da",
+      "expression": "k_on*G_max*L/D",
+      "description": "Damkoehler number: binding against diffusion"
+    },
+    {
+      "name": "t_inj",
+      "expression": 50.0,
+      "description": "length of the injection [s]"
+    },
+    {
+      "name": "t_end",
+      "expression": "3*t_inj",
+      "description": "study duration [s]"
+    },
+    {
+      "name": "dt_step",
+      "expression": "t_inj/500",
+      "description": "time step [s]"
+    },
+    {
+      "name": "theta_inj",
+      "expression": "c0/(c0 + k_off/k_on)*(1 - exp(-(k_on*c0 + k_off)*t_inj))",
+      "description": "occupied share at the end of the injection; derived"
+    }
+  ],
+  "domain": {
+    "size_x": "W",
+    "size_y": "L"
+  },
+  "geometry": [],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "species",
+      "type": "species_transport",
+      "settings": {
+        "time_step": "dt_step"
+      },
+      "features": [
+        {
+          "name": "molecule",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "diffusivity": "D"
+          },
+          "enabled": true
+        },
+        {
+          "name": "injection",
+          "type": "concentration",
+          "selection": [
+            "y_hi"
+          ],
+          "params": {
+            "concentration": "c0*where(t < t_inj, 1, 0)"
+          },
+          "enabled": true
+        },
+        {
+          "name": "receptors",
+          "type": "surface_binding",
+          "selection": [
+            "y_lo"
+          ],
+          "params": {
+            "association_rate": "k_on",
+            "dissociation_rate": "k_off",
+            "site_density": "G_max"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh",
+      "mesher": "builtin"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto"
+  },
+  "study": {
+    "type": "time_dependent",
+    "settings": {
+      "duration": "t_end",
+      "output_interval": "t_end/10"
+    },
+    "stored_fields": [
+      "species.concentration_1"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "occupancy_peak",
+      "expression": "values",
+      "selection": [],
+      "operation": "max",
+      "source": "species.receptors",
+      "reference": "theta_inj",
+      "tolerance": 0.005
+    },
+    {
+      "name": "occupancy_end",
+      "expression": "values",
+      "selection": [],
+      "operation": "last",
+      "source": "species.receptors",
+      "reference": "theta_inj*exp(-k_off*(t_end - t_inj))",
+      "tolerance": 0.01
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "langmuir",
+      "target": "species.receptors",
+      "expression": "where(t < t_inj, c0/(c0 + k_off/k_on)*(1 - exp(-(k_on*c0 + k_off)*t)), theta_inj*exp(-k_off*(t - t_inj)))"
+    }
+  ]
+}

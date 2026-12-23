@@ -19,16 +19,18 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                              feature_path)
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.roles import SolverRole
-from .records import AMOUNT, MEAN_CONCENTRATION, AmountRecord, InflowRecord, PointRecord
+from .records import (AMOUNT, BINDING_UNITS, MEAN_CONCENTRATION, OCCUPANCY, AmountRecord, BindingRecord,
+                      InflowRecord, PointRecord)
 from .renderer import ALL_FIELD_INFOS, MAX_SPECIES
 from .solver import POTENTIAL_SLOT, VELOCITY_SLOT, SpeciesPhysics
 from .terms import (BOUNDARY, FIRST_ORDER, KINETICS, PRODUCTION, SATURATING, SECOND_ORDER, ConstantTerm, Reaction,
-                    SurfaceReaction)
+                    SurfaceBinding, SurfaceReaction)
 
 TYPE_NAME = 'species_transport'
 SPECIES_FEATURE, CONCENTRATION_FEATURE, OUTFLOW_FEATURE = 'species', 'concentration', 'outflow'
 VELOCITY_FEATURE, POTENTIAL_FEATURE = 'velocity', 'electric_potential'
 REACTION_FEATURE, SURFACE_REACTION_FEATURE = 'reaction', 'surface_reaction'
+BINDING_FEATURE = 'surface_binding'
 _GRIDS = (TRIANGLE_MESH,)
 _LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                           setting_choices={'back_end': ('auto', 'scipy_splu', 'cudss') + HOST_DIRECT_DOUBLE_BACK_ENDS})
@@ -196,6 +198,13 @@ def _apply_surface_reaction(ctx, solver, feature_spec, values, selection):
     return solver.add_record(InflowRecord(feature_spec.name, term.species, _whole(solver)))
 
 
+def _apply_binding(ctx, solver, feature_spec, values, selection):
+    term = solver.add_term(SurfaceBinding(feature_spec.name, values['species'] - 1, values['association_rate'],
+                                          values['dissociation_rate'], values['site_density'],
+                                          values['initial_occupancy'], _facets(ctx, selection)))
+    return solver.add_record(BindingRecord(feature_spec.name, term, values['quantity'], _whole(solver)))
+
+
 # ---- records ----
 def _apply_probe(ctx, solver, feature_spec, values, selection):
     if len(selection.objects) != 1:
@@ -231,6 +240,14 @@ def _validate_surface_reaction(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, 'a backward rate needs a product: it is the rate at which the product turns '
                                            'back'))
     return issues
+
+
+def _validate_binding(vctx, physics_spec, feature_spec, values):
+    if vctx.study_type != TIME_DEPENDENT_STUDY and values['dissociation_rate'] == 0.0:
+        return [Issue('error', feature_path(physics_spec, feature_spec),
+                      'without dissociation the surface fills up completely: there is no other steady state. Give a '
+                      'dissociation_rate or use a time_dependent study')]
+    return []
 
 
 # ---- params ----
@@ -393,6 +410,41 @@ _FEATURES = (
                             f'function of t this gives a voltammogram, current = n F x the inflow. {_FLUX_RESULT}',
                 apply=_apply_surface_reaction, result=_record_result, validate=_validate_surface_reaction,
                 grids=_GRIDS),
+    FeatureType(BINDING_FEATURE, 'Surface binding', 'boundary_condition', 'boundary',
+                params=(_SPECIES_PARAM,
+                        Param('association_rate', 'float', None, label='Association rate constant',
+                              unit='m^3/(mol s)', min=0.0, min_exclusive=True,
+                              help='k_on of dG/dt = k_on c (G_max - G) - k_off G; 1 L/(mol s) = 1e-3 m^3/(mol s).',
+                              tip='How fast molecules bind to free sites. A value in L/(mol s) (1/(M s)) is divided by '
+                                  '1000.'),
+                        Param('dissociation_rate', 'float', None, label='Dissociation rate constant', unit='1/s',
+                              min=0.0, help='k_off [1/s]; the affinity (K_D) is k_off / k_on [mol/m^3].',
+                              tip='Share of the bound molecules that come off per second. 0: they never do.'),
+                        Param('site_density', 'float', None, label='Density of binding sites', unit='mol/m^2',
+                              min=0.0, min_exclusive=True,
+                              help='G_max [mol/m^2]; 1e12 sites per cm^2 = 1.66e-8 mol/m^2.',
+                              tip='How many molecules a full surface holds. 1e12 per square centimetre are 1.66e-8 '
+                                  'mol/m^2.'),
+                        Param('initial_occupancy', 'float', 0.0, label='Start occupancy', min=0.0, max=1.0,
+                              help='G / G_max at t = 0; no effect in a stationary study.',
+                              tip='Share of the sites that is taken at the start, 0 to 1.'),
+                        Param('quantity', 'choice', OCCUPANCY, label='Recorded quantity', choices=tuple(BINDING_UNITS),
+                              choice_labels=tuple(zip(BINDING_UNITS, (
+                                  'Occupied share of the sites', 'Bound molecules per area', 'Bound amount',
+                                  'Net binding rate per area', 'Concentration at the surface'))),
+                              help="The result's 'values': area means [1, mol/m^2, mol/(m^2 s), mol/m^3] or the whole "
+                                   'bound amount [mol; planar mol/m]; the others are extra keys.',
+                              tip='What the result curve of this surface shows.')),
+                result_kind='timeseries',
+                summary='Binds molecules to a limited number of sites on a surface, as the receptors of a biosensor '
+                        'do, and lets them go again.',
+                description='Langmuir kinetics dG/dt = k_on c (G_max - G) - k_off G at every surface node, solved '
+                            'together with the solution, which loses exactly what is bound (depletion and rebinding '
+                            'included). Steady state: G = G_max c / (c + k_off / k_on). One molecule per site, '
+                            'independent sites, no movement along the surface; two species do not compete for the '
+                            'sites (each binding feature has its own). Result: one sample at the start and per time '
+                            f"step, keys {', '.join(BINDING_UNITS)}, the chosen one as 'values'.",
+                apply=_apply_binding, result=_record_result, validate=_validate_binding, grids=_GRIDS),
     FeatureType('concentration_probe', 'Concentration probe', 'probe', 'point', object_kinds=('point',),
                 max_entities=1, params=(_SPECIES_PARAM,), result_kind='timeseries',
                 summary='Records the concentration of a species at a point.',
@@ -436,7 +488,9 @@ def _scalar_outputs(settings_values, physics_spec):
             + ('smallest_concentration', 'largest_cell_peclet', 'velocity_correction')
             + tuple(f'{feature.name}_inflow_{number}' for feature in physics_spec.features
                     if feature.enabled and feature.type in _FLUX_FEATURES
-                    for number in _feature_numbers(feature, settings_values['n_species'])))
+                    for number in _feature_numbers(feature, settings_values['n_species']))
+            + tuple(f'{feature.name}_{quantity}' for feature in physics_spec.features
+                    if feature.enabled and feature.type == BINDING_FEATURE for quantity in ('bound', 'occupancy')))
 
 
 # ---- validation (CPU only) ----
@@ -549,7 +603,7 @@ def _validate(vctx, physics_spec, settings_values):
     return issues
 
 
-_SURFACE_FEATURES = _FLUX_FEATURES
+_SURFACE_FEATURES = _FLUX_FEATURES + (BINDING_FEATURE,)
 
 
 # ---- estimates (counted from solver.py, uncalibrated) ----
@@ -568,8 +622,8 @@ def _system_size(settings_values, mesh) -> tuple:
 
 
 def _nonlinear(context) -> bool:
-    return any(feature.enabled and feature.type == REACTION_FEATURE
-               and feature.params.get('kinetics', FIRST_ORDER) != FIRST_ORDER
+    return any(feature.enabled and (feature.type == BINDING_FEATURE or feature.type == REACTION_FEATURE
+                                    and feature.params.get('kinetics', FIRST_ORDER) != FIRST_ORDER)
                for feature in context.physics_spec.features)
 
 
@@ -654,8 +708,8 @@ SPECIES_TRANSPORT = PhysicsType(
     default_instance_name='species',
     description=_DESCRIPTION,
     summary='Molecules and ions dissolved in a liquid or gas: how they spread, are carried by a flow, drift in an '
-            'electric potential and react. For biosensors, electrochemical cells and gas sensors. Works on triangle '
-            'meshes.',
+            'electric potential, react and bind to surfaces. For biosensors, electrochemical cells and gas '
+            'sensors. Works on triangle meshes.',
     group='fluid',
     settings=_SETTINGS,
     features=_FEATURES,
@@ -676,8 +730,9 @@ SPECIES_TRANSPORT = PhysicsType(
     scalar_outputs_help='amount_k: dissolved amount of species k (mol/m; axisymmetric mol of the whole ring); '
                         'smallest_concentration (mol/m^3); largest_cell_peclet: largest |u . edge| / D (1); '
                         'velocity_correction: share of the volume flow changed to conserve volume (1); '
-                        '<feature>_inflow_k: amount of species k entering through a boundary feature per time over '
-                        'the last step (mol/(m s); axisymmetric mol/s).',
+                        '<feature>_bound: amount held by a binding surface (same units), <feature>_occupancy: occupied '
+                        'share of its sites; <feature>_inflow_k: amount of species k entering through a boundary '
+                        'feature per time over the last step (mol/(m s); axisymmetric mol/s).',
     dimensions=(2,),
     spaces_2d=('planar', 'axisymmetric'),
     space_settings=AXISYMMETRIC_SPACE_SETTINGS,

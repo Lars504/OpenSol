@@ -1,0 +1,164 @@
+{
+  "title": "Binding limited by diffusion: how long a sensor waits for its molecules (analytic)",
+  "description": "A sensor surface binds a very dilute molecule from a liquid at rest (`species_transport`): after a short start the empty layer above the surface, not the receptors, sets the pace. The bound amount is checked against the closed form.\n\n### Model\n- Liquid of height `L` over a sensor surface at the bottom, concentration `c0` everywhere at the start.\n- `receptors` binds with the rate constant `k_on` and never lets go; only about one receptor in a thousand is taken at the end.\n- The rate constants are round numbers for illustration, not measured data.\n\n### Analytic\n- With nearly all receptors free the surface takes up `k_s` = k_on G_max times the concentration at the surface. With h = k_s / sqrt(D) the bound density is c0 k_s / h^2 (exp(h^2 t) erfc(h sqrt(t)) - 1 + 2 h sqrt(t / pi)).\n- Long after the start this becomes 2 c0 sqrt(D t / pi): only diffusion counts.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `bound` | bound density at the end [mol/m^2] | 5e-3 (time step, occupied receptors) |\n| `nothing_lost` | (dissolved + bound amount) / start amount | 1e-9 |\n\n### Probes tab\n`receptors`: bound density over time with the dashed `reaction_and_diffusion` curve and the faster `diffusion_only` limit.\n\n### Notes\nWaiting four times longer only doubles the signal: this is why biosensors use a flow.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "0.8*mm",
+      "description": "height of the liquid [m]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "L/160",
+      "description": "element size [m]"
+    },
+    {
+      "name": "W",
+      "expression": "2*dx_mesh",
+      "description": "width of the strip in the drawing [m]"
+    },
+    {
+      "name": "D",
+      "expression": "1e-10",
+      "description": "diffusivity of the molecule [m^2/s]"
+    },
+    {
+      "name": "c0",
+      "expression": "1e-6",
+      "description": "start concentration [mol/m^3], 1 nmol/L"
+    },
+    {
+      "name": "k_on",
+      "expression": 30.0,
+      "description": "association rate constant [m^3/(mol s)] (illustrative)"
+    },
+    {
+      "name": "G_max",
+      "expression": "1e-7",
+      "description": "receptors per area [mol/m^2] (illustrative)"
+    },
+    {
+      "name": "k_s",
+      "expression": "k_on*G_max",
+      "description": "uptake speed of the free surface [m/s]"
+    },
+    {
+      "name": "h_s",
+      "expression": "k_s/sqrt(D)",
+      "description": "uptake speed against diffusion [1/sqrt(s)]"
+    },
+    {
+      "name": "t_end",
+      "expression": 100.0,
+      "description": "study duration [s]"
+    },
+    {
+      "name": "dt_step",
+      "expression": "t_end/400",
+      "description": "time step [s]"
+    }
+  ],
+  "domain": {
+    "size_x": "W",
+    "size_y": "L"
+  },
+  "geometry": [],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "species",
+      "type": "species_transport",
+      "settings": {
+        "time_step": "dt_step"
+      },
+      "features": [
+        {
+          "name": "molecule",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "diffusivity": "D",
+            "initial_concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "receptors",
+          "type": "surface_binding",
+          "selection": [
+            "y_lo"
+          ],
+          "params": {
+            "association_rate": "k_on",
+            "dissociation_rate": 0.0,
+            "site_density": "G_max",
+            "quantity": "bound_density"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh",
+      "mesher": "builtin"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto"
+  },
+  "study": {
+    "type": "time_dependent",
+    "settings": {
+      "duration": "t_end",
+      "output_interval": "t_end/10"
+    },
+    "stored_fields": [
+      "species.concentration_1"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "bound",
+      "expression": "values",
+      "selection": [],
+      "operation": "last",
+      "source": "species.receptors",
+      "reference": "c0*k_s/h_s**2*(exp(h_s**2*t_end)*(1 - erf(h_s*sqrt(t_end))) - 1 + 2*h_s*sqrt(t_end/pi))",
+      "tolerance": 0.01
+    },
+    {
+      "name": "nothing_lost",
+      "expression": "(species_amount_1 + species_receptors_bound)/(c0*L*W)",
+      "selection": [],
+      "operation": "expression",
+      "reference": "1",
+      "tolerance": 1e-08
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "reaction_and_diffusion",
+      "target": "species.receptors",
+      "expression": "c0*k_s/h_s**2*(exp(h_s**2*t)*(1 - erf(h_s*sqrt(t))) - 1 + 2*h_s*sqrt(t/pi))"
+    },
+    {
+      "name": "diffusion_only",
+      "target": "species.receptors",
+      "expression": "2*c0*sqrt(D*t/pi)"
+    }
+  ]
+}

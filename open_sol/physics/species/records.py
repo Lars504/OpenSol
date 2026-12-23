@@ -1,10 +1,16 @@
-"""Time records of species_transport: SpeciesRecord (named columns, one row per sample), a point, the amount in bodies
-and the amounts per time that pass a boundary feature. Host numpy; the solver samples them after every solve."""
+"""Time records of species_transport: SpeciesRecord (named columns, one row per sample), a point, the amount in bodies,
+the amounts per time that pass a boundary feature and what a surface has bound. Host numpy; the solver samples them
+after every solve."""
 import numpy as np
 
 from .renderer import CONCENTRATION_UNIT, CONCENTRATIONS
 
 AMOUNT, MEAN_CONCENTRATION = 'amount', 'mean_concentration'
+OCCUPANCY, BOUND_DENSITY, BOUND_AMOUNT = 'occupancy', 'bound_density', 'bound_amount'
+BINDING_RATE, SURFACE_CONCENTRATION = 'binding_rate', 'surface_concentration'
+# column of a BindingRecord -> unit (planar; bound_amount of a whole ring: mol)
+BINDING_UNITS = {OCCUPANCY: '1', BOUND_DENSITY: 'mol/m^2', BOUND_AMOUNT: 'mol/m', BINDING_RATE: 'mol/(m^2 s)',
+                 SURFACE_CONCENTRATION: CONCENTRATION_UNIT}
 
 
 class SpeciesRecord:
@@ -92,3 +98,24 @@ class InflowRecord(SpeciesRecord):
     def row(self, solver):
         inflow = solver.inflows.get(self.name)
         return None if inflow is None else tuple(inflow.get(index, 0.0) for index in self.species)
+
+
+class BindingRecord(SpeciesRecord):
+    """Area means over a surface_binding feature (and its bound amount); `quantity` is the 'values' column."""
+
+    def __init__(self, name, term, quantity, whole):
+        super().__init__(name)
+        self.term = term
+        self.names = (quantity,) + tuple(column for column in BINDING_UNITS if column != quantity)
+        self.unit = 'mol' if whole and quantity == BOUND_AMOUNT else BINDING_UNITS[quantity]
+
+    def row(self, solver) -> tuple:
+        term = self.term
+        concentration = solver.values[term.unknowns[:, 0]]
+        area = float(term.weights.sum())
+        density = float(term.weights @ term.density) / area
+        values = {OCCUPANCY: density / term.sites, BOUND_DENSITY: density,
+                  BOUND_AMOUNT: density * area * solver.volume_factor,
+                  BINDING_RATE: float(term.weights @ term.net_rate(concentration)) / area,
+                  SURFACE_CONCENTRATION: float(term.weights @ concentration) / area}
+        return tuple(values[column] for column in self.names)
