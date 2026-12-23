@@ -20,6 +20,7 @@ from .carrier_models import (BAND_EDGES, CAUGHEY_THOMAS, CHYNOWETH, DOPING_MOBIL
                              VAN_OVERSTRAETEN, CarrierModels, CarrierStatistics, band_parameters, doping_mobility,
                              impact_coefficients, ionization_rate, saturation_factor, trap_tunneling_factor,
                              trap_tunneling_field, tunneling_field_factor)
+from .light_emission import PhotonBorder
 from .nonlocal_tunneling import NonlocalBandToBand, SchottkyBarriers
 from .thermal_models import (REFERENCE_TEMPERATURE, check_law_values, mobility_ratio, reciprocal_log_mean,
                              scaled_band_values)
@@ -210,6 +211,9 @@ class DriftDiffusionCore:
         # circuit_drive.CircuitDrive: the voltages of its contacts / gates come from an external circuit (_ramp); None:
         # every terminal has its applied voltage
         self.circuit_drive = None
+        # light_emission.LightEmission of the active region: recombination of its sites and, for a laser, the photon
+        # balance as a bordered row of _newton (its photons go with the last accepted state); None: no light
+        self.light = None
         # schottky_contact: contact index -> (barrier height [eV], A*_n, A*_p, image force (0 / 1), tunnelling mass m* /
         # m_0 (nan: none), tunnelling length [m]) (set_schottky); their held cells, the per-carrier thermionic base
         # coefficients (heterointerface faces first, then the Schottky faces from _schottky_offset), the lagged factor
@@ -361,6 +365,10 @@ class DriftDiffusionCore:
         self.pinned[self.contact_cells, :] = True
         self.pinned[self.gate_cells, 0] = True
         self.pinned[~self.semiconductor, 1:] = True
+        if self.light is not None:
+            if not self.supports_light_emission:
+                raise ValueError(f'{self.label()}: light_emission works on tensor meshes only')
+            self.light.prepare(self)
         self._inputs_ready = True
 
     def _qr_grid(self, components):
@@ -373,8 +381,14 @@ class DriftDiffusionCore:
         """Converge the state for the current inputs (_solve_state); with lagged terms (surface_mobility first, then the
         Schottky image-force / thermionic-field factors and the non-local band-to-band sources) re-solve with the terms
         of each converged state until every term settles (_lagged_terms: its change over its tolerance < 1; RuntimeError
-        after _SURFACE_MOBILITY_RESOLVES re-solves)."""
+        after _SURFACE_MOBILITY_RESOLVES re-solves). A state outside the gain tables of `light` is refused."""
         self._solve_state()
+        self._settle_lagged_terms()
+        if self.light is not None:
+            self.light.check_density(self, self._state)
+
+    def _settle_lagged_terms(self) -> None:
+        """The re-solves of solve() with lagged terms (nothing without any)."""
         terms = self._lagged_terms()
         if not terms:
             return
@@ -428,6 +442,8 @@ class DriftDiffusionCore:
         end_generation = self.generation
         if self._converged is not None:
             start_state = self._scaled_state(self._converged['psi'], self._converged['n'], self._converged['p'])
+            if self.light is not None:
+                self.light.start(self, start_state, self._converged.get('photons'))
             try:
                 state, end = self._ramp(start_state, self._converged['voltages'], self._converged['generation'],
                                         end_voltages, end_generation)
@@ -448,10 +464,14 @@ class DriftDiffusionCore:
             state = self._equilibrium_state()
         finally:
             self.release_kept_factors(self.n_cells)   # the Poisson factor serves the cold start only
+        if self.light is not None:
+            self.light.start(self, state)
         try:
             state, end = self._ramp(state, start_voltages, np.zeros_like(end_generation), end_voltages,
                                     end_generation)
         except ContinuationFailed as exc:
+            if self.light is not None and self._converged is not None:   # the photons of the state that is kept
+                self.light.photons = float(self._converged.get('photons', 0.0))
             raise RuntimeError(f'{self.label()}: Newton did not converge ({exc}); try a smaller max_bias_step, a '
                                f'larger max_iterations (Newton iteration limit), a finer mesh near junctions or a smaller generation '
                                f'rate') from None
@@ -463,6 +483,8 @@ class DriftDiffusionCore:
         drive = self.circuit_drive
         if drive is None:
             return (self._continue(state, start_voltages, start_generation, end_voltages, end_generation), end_voltages)
+        if self.light is not None:   # the drive ramps voltages and generation only: first the light of an amplifier
+            state = self._continue(state, start_voltages, start_generation, start_voltages, start_generation)
         state, voltages = drive.solve_operating_point(state, start_voltages, start_generation, end_voltages,
                                                       end_generation)
         drive.publish(voltages)
@@ -473,10 +495,12 @@ class DriftDiffusionCore:
         self._state = state
         self._converged = {'psi': state[:, 0] * self.vt, 'n': state[:, 1] * self.scale, 'p': state[:, 2] * self.scale,
                            'voltages': voltages.copy(), 'generation': generation.copy()}
+        if self.light is not None:
+            self._converged['photons'] = np.array(self.light.photons)
 
     def converged_state(self):
         """Copy of the last converged state {'psi', 'n', 'p', 'generation'} (per site, physical) + 'voltages' (contacts
-        then gates), or None before a solve."""
+        then gates) + 'photons' (per metre of the mode; with `light` only), or None before a solve."""
         return None if self._converged is None else {key: value.copy() for key, value in self._converged.items()}
 
     def seed_converged_state(self, converged) -> bool:
@@ -488,6 +512,8 @@ class DriftDiffusionCore:
         if not converged or any(np.shape(converged.get(key)) != shape for key, shape in shapes.items()):
             return False
         self._converged = {key: np.array(converged[key], dtype=np.float64) for key in shapes}
+        if self.light is not None and 'photons' in converged:
+            self._converged['photons'] = np.array(converged['photons'], dtype=np.float64)
         return True
 
     def forget_converged_state(self) -> None:
@@ -535,8 +561,9 @@ class DriftDiffusionCore:
         return stream
 
     def _continue(self, state, start_voltages, start_generation, end_voltages, end_generation):
-        """Newton along voltages / generation = start + s (end - start), s from 0 (state converged there) to 1; the
-        step is at most max_bias_step in every applied voltage, halved on failure (ContinuationFailed below 1/64).
+        """Newton along voltages / generation (and an amplifier's light) = start + s (end - start), s from 0 (state
+        converged there) to 1; the step is at most max_bias_step in every applied voltage, halved on failure
+        (ContinuationFailed below 1/64).
         From the second converged step Newton starts from the secant prediction of the last two (the bias change
         would otherwise reach the interior only through log-damped updates: ~10 iterations per V); a prediction that
         does not converge falls back to the last converged state and ends the predictions of this ramp."""
@@ -550,6 +577,8 @@ class DriftDiffusionCore:
             voltages = start_voltages + trial * (end_voltages - start_voltages)
             generation = (start_generation + trial * (end_generation - start_generation)) / self.scale
             targets = self._targets(voltages)
+            if self.light is not None:
+                self.light.follow(trial)
             converged = False
             if predict and earlier is not None:
                 converged, candidate = self._newton(
@@ -662,11 +691,32 @@ class DriftDiffusionCore:
         return values
 
     def _newton(self, state, targets, generation, max_iterations=None):
+        """(converged, state) of _newton_iterations; without convergence the photons of `light` are again those of the
+        last accepted state."""
+        light = self.light
+        photons = None if light is None else light.photons
+        converged, state = self._newton_iterations(state, targets, generation, max_iterations)
+        if light is not None and not converged:
+            light.photons = photons
+        return converged, state
+
+    def _photon_border(self, values, chord, column, row, diagonal):
+        """(light_emission.PhotonBorder, chord) of the photon row (row, column b, diagonal) beside the Jacobian `values`
+        whose factor is `chord` (None or gone: factorised again)."""
+        response = None if chord is None else self._chord_solve(chord, column)
+        if response is None:
+            response, chord = self._linear_solve(values, self.newton_layout, self.pinned.ravel(), column, COMPONENTS)
+        return PhotonBorder(row, np.asarray(response, dtype=np.float64).ravel(), diagonal), chord
+
+    def _newton_iterations(self, state, targets, generation, max_iterations=None):
         """(converged, state) of Newton on the coupled system from `state`: log-damped potential updates, carrier
         updates n exp(dn / n) when negative (floored); converged when max |du| and max |dn| / (n + n_i) (p likewise)
         over the free unknowns are <= tolerance (n_i: carrier_error_floor, below it for a minority carrier); a non-finite
         system or update is not converged. Chord steps (the last factor, no Jacobian) once an update is <= _CHORD_START.
+        A laser's photons are one more unknown (bordered row, light_emission header; |ds| / s joins the error).
         max_iterations: None = max_newton_iterations."""
+        laser = self.light if self.light is not None and self.light.solved else None
+        border, sigma = None, 0.0
         pinned = self.pinned
         error_floor = self.carrier_error_floor
         state = state.copy()
@@ -683,6 +733,8 @@ class DriftDiffusionCore:
                 residual[pinned] = 0.0
                 delta = self._chord_solve(chord, -residual.ravel())
                 chord_step = delta is not None
+                if chord_step and laser is not None:
+                    delta, sigma = border.correct(delta.ravel(), laser.photon_residual(state))
             if delta is None:
                 chord = None   # dropped before the next factorisation: one SuperLU factor alive at a time
                 residual, values = self._coupled_system(state, generation)
@@ -691,10 +743,14 @@ class DriftDiffusionCore:
                 residual[pinned] = 0.0
                 delta, chord = self._linear_solve(values, self.newton_layout, pinned.ravel(), -residual.ravel(),
                                                   COMPONENTS)
+                if laser is not None:
+                    photon_residual, row, column, diagonal = laser.photon_system(state)
+                    border, chord = self._photon_border(values, chord, column, row, diagonal)
+                    delta, sigma = border.correct(np.asarray(delta).ravel(), photon_residual)
             self.newton_iterations += 1
             self.chord_steps += int(chord_step)
             delta = delta.reshape(self.n_cells, COMPONENTS)
-            if not np.all(np.isfinite(delta)):
+            if not (np.all(np.isfinite(delta)) and math.isfinite(sigma)):
                 if chord_step:
                     chord = None
                     continue
@@ -705,6 +761,8 @@ class DriftDiffusionCore:
             reference = carriers + error_floor
             error = max(float(np.max(np.abs(delta[:, 0]))),
                         float(np.max(np.abs(delta[:, 1:]) / np.where(reference > 0.0, reference, 1.0))))
+            if laser is not None:
+                error = max(error, abs(sigma))
             if log is not None:
                 log.add(stream, iteration, error)
             if chord_step:
@@ -724,6 +782,8 @@ class DriftDiffusionCore:
             state[:, 0] += _log_damped(delta[:, 0])
             state[:, 1:] = carriers_updated
             state[pinned] = targets[pinned]
+            if laser is not None:
+                laser.advance(sigma)
             last_error = error
             if error <= self.tolerance:
                 return True, state
@@ -1116,6 +1176,7 @@ class DriftDiffusionCore:
     # thermionic emission replaces the face term between two cell-centred materials (tensor meshes); the box method's
     # nodes sit on the interface (one node, mixed material: no face across it)
     supports_interface_emission = False
+    supports_light_emission = False   # active region and mode profile are given per cell (tensor meshes)
 
     def set_thermionic_emission(self, mask, richardson_n, richardson_p):
         """A thermionic_emission feature on the mask (per cell; a later feature takes shared cells): Richardson
@@ -1702,7 +1763,8 @@ class DriftDiffusionCore:
         """(R / C_s, dR/dn, dR/dp) of SRH (mid-gap trap) + radiative + Auger recombination, R = (n p - n_i^2 gamma_n
         gamma_p) (1 / (tau_p (n + n_i) + tau_n (p + n_i)) + B + C_n n + C_p p) (gamma: the Fermi-Dirac degeneracy
         factors of `terms`, 1 for Boltzmann: zero at equilibrium); scaled n, p in, times weight (default
-        charge_fraction: per control volume). Physical float64 products (C ~1e-43 m^6/s stays normal)."""
+        charge_fraction: per control volume). Physical float64 products (C ~1e-43 m^6/s stays normal). `light` adds the
+        spontaneous (instead of B) and stimulated emission of its active region."""
         scale = self.scale
         electrons, holes, n_i = n * scale, p * scale, self.n_intrinsic
         degeneracy = None if terms is None else terms.degeneracy_product()
@@ -1722,6 +1784,9 @@ class DriftDiffusionCore:
                           + excess * self.auger_n)
         dr_dp = weight * (dexcess_dp * rate - excess * self.lifetime_n / (denominator * denominator)
                           + excess * self.auger_p)
+        if self.light is not None:
+            self.light.add_recombination(electrons, holes, excess, (dexcess_dn, dexcess_dp), recombination, dr_dn,
+                                         dr_dp, weight)
         return recombination / scale, dr_dn, dr_dp
 
     def _site_graph(self):
@@ -1889,9 +1954,10 @@ class DriftDiffusionCore:
         per face q (T_n (phi_n,hi - phi_n,lo) + T_p (phi_p,lo - phi_p,hi)) (T: the particle face terms lo -> hi, the
         currents of the continuity rows), half to each site, plus each row's volume term. The sum over the sites is the
         terminal power sum(I V) exactly (summation by parts with the continuity rows). radiative_escape: fraction of
-        the net radiative recombination that leaves as light, q (phi_p - phi_n) per pair. peltier: minus the divergence
-        of Pi_n J_n + Pi_p J_p, Pi_n,p = -+(k T / q)(5/2 - eta) (carrier_models header; face means): it moves heat
-        between the sites, its sum is 0; needs absolute_bands or a local temperature."""
+        the net radiative recombination that leaves as light, q (phi_p - phi_n) per pair; the region of `light` has
+        its own balance instead (light_emission.LightEmission.light_leaving: h nu per photon). peltier: minus the
+        divergence of Pi_n J_n + Pi_p J_p, Pi_n,p = -+(k T / q)(5/2 - eta) (carrier_models header; face means): moves
+        heat between the sites, its sum is 0; needs absolute_bands or a local temperature."""
         state = self._require_state()
         u, scale = state[:, 0], self.scale
         terms = self.statistics.terms(state[:, 1], state[:, 2])
@@ -1911,6 +1977,10 @@ class DriftDiffusionCore:
         if self._lagged_sources is not None:   # non-local tunnelling: electrons and holes appear at different sites
             heat += scale * (phi_n * self._lagged_sources[:, 0] - phi_p * self._lagged_sources[:, 1])
         light = 0.0
+        if self.light is not None:   # the photon energy of the active region that leaves (radiative is 0 there)
+            leaving = self.light.light_leaving(self, state, carrier_terms)
+            heat -= leaving
+            light = ELEMENTARY_CHARGE * float(np.sum(leaving))
         if radiative_escape > 0.0:
             degeneracy = terms.degeneracy_product()
             equilibrium = self.n_intrinsic ** 2 * (1.0 if degeneracy is None else degeneracy)
@@ -1918,7 +1988,7 @@ class DriftDiffusionCore:
                 state[:, 1] * state[:, 2] * scale * scale - equilibrium)
             escaping = radiative_escape * pairs * split
             heat -= escaping
-            light = ELEMENTARY_CHARGE * float(np.sum(escaping))
+            light += ELEMENTARY_CHARGE * float(np.sum(escaping))
         if peltier:
             if not (self.site_temperature is not None or self.absolute_bands or self.models.needs_densities_of_states):
                 raise ValueError(f'{self.label()}: the Peltier heat needs the densities of states (absolute_bands)')
@@ -1998,6 +2068,7 @@ class DriftDiffusionSystem(DriftDiffusionCore):
     # edge-based field-driven terms are exact for fields / currents along a grid axis
     supports_field_generation = True
     supports_interface_emission = True   # a material interface lies on cell faces (3D: inherited)
+    supports_light_emission = True
 
     def __init__(self, dx_window, dy_window, label, tolerance=1e-8, max_newton_iterations=50, max_bias_step=0.1,
                  axisymmetric=False, linear_solver=None):

@@ -132,7 +132,7 @@ class CircuitDrive:
     def linearise(self, state, generation, rate=0.0, voltage_change=None, generation_change=None):
         """Linearisation at a scaled state (generation scaled per site; core.time_term as in the stage, rate = its c):
         one factorisation, one solve per port and one more for a prescribed change of the undriven voltages [V] /
-        generation (scaled)."""
+        generation (scaled), one for the photons of a laser."""
         core = self.core
         residual, values = core._coupled_system(state, generation)
         if not (np.all(np.isfinite(residual)) and np.all(np.isfinite(values))):
@@ -154,6 +154,12 @@ class CircuitDrive:
             if not np.all(np.isfinite(solution)):
                 raise ContinuationFailed('the device response at the circuit terminals is not finite')
             solutions.append(np.asarray(solution, dtype=np.float64).reshape(core.n_cells, COMPONENTS))
+        light = core.light
+        if light is not None and light.solved:   # a laser: the photons answer to every column (light_emission header)
+            _, row, column, diagonal = light.photon_system(state)
+            border, _ = core._photon_border(values, chord, column, row, diagonal)
+            solutions = [border.correct(solution.ravel())[0].reshape(core.n_cells, COMPONENTS)
+                         for solution in solutions]
         self.rounds += 1
         ports = solutions[:self.ports.size]
         linear = Linearisation(np.stack([self._currents_of(values, change, rate) for change in ports], axis=1),

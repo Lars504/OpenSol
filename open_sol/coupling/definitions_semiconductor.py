@@ -229,14 +229,16 @@ SEMICONDUCTOR_HEAT_DISSIPATION = CouplingType(
         Param('radiative_escape', 'float', 0.0, label='Escaping light fraction', unit='1', min=0.0, max=1.0,
               help='Fraction of the net radiative recombination (setting radiative_coefficient) that leaves as light: '
                    'its free energy q (phi_p - phi_n) per pair is not heated (the photon energy may be slightly '
-                   'larger). 0: every pair ends as heat (reabsorption).',
+                   'larger). 0: every pair ends as heat (reabsorption). Not in the cells of a light_emission feature: '
+                   'the light of its own balance leaves there (extraction_efficiency, mode).',
               tip='Share of the light made by recombining carriers that leaves the device instead of heating it; 0 '
                   'turns all of it into heat.')),
     summary='Sends the heat of a semiconductor (current flow and recombination) to the heat physics. Together with '
             "'Lattice temperature (heat -> semiconductor)' it gives self-heating.",
     description='H = J_n . grad E_Fn / q + J_p . grad E_Fp / q + (R - G)(E_Fn - E_Fp) [W/m^3] of the last solve, E_F = '
                 '-q phi, formed from the discrete fluxes: its integral is sum(I V) of the contacts exactly (scalars '
-                'dissipated_power, terminal_power; a run warning when they differ). Light absorbed as generation: '
+                'dissipated_power, terminal_power; a run warning when they differ), minus the light a light_emission '
+                'feature sends out (photon energy per photon). Light absorbed as generation: '
                 'this holds the electrical part only, em_heat_joule adds the absorbed optical power. Gate and '
                 'displacement currents carry none (time_stepping quasi_static only). ' + HEAT_SOURCE_SUM_TEXT
                 + ' Self-heating = this + heat_semiconductor_temperature in a stationary study (lower relaxation when '

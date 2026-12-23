@@ -147,6 +147,19 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - AC drives: ac_voltage, generation (`generation_ac`: ac_factor x rate, ac_generation_factor x the coupled slot; +V dG
   on both free carrier rows) and the netlist's AC sources; `small_signal_admittance` takes the first alone,
   `small_signal_response` reports all together.
+- Light emission (`light_emission.LightEmission` as `core.light`; its `prepare` runs in every `set_inputs` and zeroes
+  `core.radiative` at its sites): its rates are part of `_recombination`, so currents, Jacobian, fields and heat hold
+  them, and every caller of `_newton` must leave `light.photons` with the state it accepts (`_newton` puts them back
+  when it fails; `_converged['photons']` for a warm start). A laser's photon balance is a bordered row, not an unknown
+  of `newton_layout`: whoever solves with J itself (`CircuitDrive.linearise`, `SmallSignalAnalysis`) corrects its
+  solutions with a `PhotonBorder`, or the light stands still in that response. It is a steady state:
+  `TransientIntegrator.restart` refuses a laser.
+- Light powers and rates of `LightEmission.report` are the whole device's (x length, x mirror images; also
+  `SmallSignalPoint.output_power`), contact currents stay per metre. `heat_power` subtracts photon energy x photons that
+  leave, so with light dissipated_power = terminal_power - light; `radiative_escape` acts outside the active cells.
+- The gain law reads N = sqrt(n p) of the bulk carriers: with Boltzmann statistics that is the quasi-Fermi separation
+  alone, and transparency lies at the photon energy only when the well material fits (`_check_transparency` warns,
+  `quantum_well.well_material` gives such a material).
 - Waveforms (contact / gate voltage, generation time_factor) are evaluated by the physics at every stage, not by
   BuildContext.follow_time (implicit stages need values at any t); the generation waveforms keep their rates on the
   host and rewrite generation_ext only when a factor changed. `site_generation` of the system maps a window /
@@ -219,3 +232,6 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - External circuit (`selftests_circuit.py`): 1D host systems and one tensor-mesh model (photodiode with its load); not
   covered: triangles, tetrahedra, mirror planes, schottky_contact, nonlinear netlist elements or transmission lines
   beside a device.
+- Light emission (`selftests_light_emission.py`): a 1D diode with Boltzmann statistics, whose uniform N makes current,
+  threshold and slope closed forms; not covered: mirror planes, axisymmetric and 3D LEDs, the frequency at which the
+  response of a laser falls, coupled heat, a mode_intensity expression.

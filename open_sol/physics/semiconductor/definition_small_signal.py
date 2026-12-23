@@ -18,6 +18,7 @@ from ...solvers.direct_estimates import factor_device_bytes, time_item_labels
 from ...solvers.solve_steps import direct_solve_steps, sweep_frequency_count
 from ...solvers.sparse_direct import expected_back_end
 from .definition_circuit import _netlist, circuit_ac_source, driven_terminals, generation_modulated, has_circuit
+from .definition_light_emission import light_output_name
 from .small_signal import bandwidth_3db
 
 SMALL_SIGNAL_FEATURE = 'small_signal_admittance'
@@ -125,16 +126,19 @@ def _response_result(session, solver, quantity, feature_spec, options):
 
 
 def _validate_response(vctx, physics_spec, feature_spec, values):
-    """The quantity is an enabled contact / gate or a node voltage / element current of the external circuit."""
+    """The quantity is an enabled contact / gate, a laser or LED, or a node voltage / element current of the external
+    circuit."""
     path = feature_path(physics_spec, feature_spec)
     issues = _study_issues(vctx, physics_spec, path, SMALL_SIGNAL_RESPONSE)
     quantity = str(values.get('quantity') or '').strip()
     terminals = _terminal_names(physics_spec)
-    if quantity in terminals:
+    light = light_output_name(physics_spec)
+    if quantity in terminals or (light is not None and quantity == light):
         return issues
     if not has_circuit(physics_spec):
-        return issues + [Issue('error', path, f'{quantity!r} is no enabled contact or gate of {physics_spec.name} '
-                                              f"({', '.join(sorted(terminals)) or 'none'}) and there is no "
+        return issues + [Issue('error', path, f'{quantity!r} is no enabled contact, gate, laser or LED of '
+                                              f"{physics_spec.name} (contacts and gates: "
+                                              f"{', '.join(sorted(terminals)) or 'none'}) and there is no "
                                               'external_circuit whose V(node) or I(element) it could be')]
     netlist = _netlist(physics_spec)
     if netlist is not None:
@@ -150,9 +154,9 @@ RESPONSE_FEATURE = FeatureType(
     params=(Param('quantity', 'str', 'V(out)', label='Quantity',
                   help='V(node), V(node1, node2) [V] or I(element) [A, from n+ through the element] of the '
                        'external_circuit netlist, or the name of a contact / gate: its current into the device [A/m; A '
-                       'when axisymmetric or 3D].',
+                       'when axisymmetric or 3D], or of a light_emission laser or LED: its light output [W].',
                   tip='What to report: a voltage or current of the external circuit, e.g. V(out) or I(Rload), or the '
-                      'name of a contact for its current.'),),
+                      'name of a contact for its current, or of a laser or LED for its light.'),),
     summary='Frequency response of a circuit voltage or a contact current to modulated light or an AC source, with its '
             '3 dB bandwidth: photodiode with its load, modulator with its driver. Needs a frequency response study.',
     description="frequency_response study. Result 'xy' versus frequency [Hz] of the complex amplitude H (exp(+j omega "

@@ -410,7 +410,8 @@ def _check_grid(_):
     amplitude = np.array([[[1.0, 0.0, 0.0]]])
     sectors = [{'power': np.array([[4.0]]), 'amplitude_re': sign * 2.0 * amplitude, 'amplitude_im': 0.0 * amplitude,
                 'radiated_power_up': np.array([up]), 'surface_power_per_cw': np.array([2.0 * up]),
-                'directivity': np.ones((1, 1, 1)), 'cone_power_per_cw': np.ones(1)} for sign, up in ((1, 3.0), (0, 1.0))]
+                'directivity': np.ones((1, 1, 1)), 'cone_power_per_cw': np.ones(1)}
+               for sign, up in ((1, 3.0), (0, 1.0))]
     sectors[1]['power'] = np.zeros((1, 1))
     combined = combine_sector_far_fields(sectors)
     checks.add('sector_powers', combined['radiated_power_up'][0] == 1.0 and combined['surface_power_per_cw'][0] == 2.0

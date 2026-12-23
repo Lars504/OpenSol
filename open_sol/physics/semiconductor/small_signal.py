@@ -14,6 +14,8 @@ AC voltages are the circuit's phasors."""
 # Generation: a modulation dG of the pair generation puts +V dG on both free carrier rows. Circuit: the solution is x =
 # x_0 + sum_k V_k x_k, x_0 for the prescribed drives (driven terminals at 0) and x_k for 1 V on driven terminal k, so
 # the device is I = I_0 + Y V at its driven terminals; the circuit linearised at the operating point closes it for V.
+# Laser (core.light): the photon row c x + (S / s + j omega / v_g) sigma = 0 borders it (sigma = ds / s, column b;
+# light_emission header), one more solve per frequency; solutions then carry sigma as one more entry behind the sites'.
 import math
 
 import numpy as np
@@ -21,6 +23,7 @@ import numpy as np
 from ...core.constants import ELEMENTARY_CHARGE
 from ...solvers.cudss_factor import release_factor
 from .drift_diffusion import COMPONENTS, _PinnedPattern
+from .light_emission import LED, PhotonBorder
 
 
 def bandwidth_3db(frequencies, values) -> float:
@@ -103,6 +106,16 @@ class SmallSignalAnalysis:
             self.port_rhs = [circuit_drive.held_change(unit[port]).ravel().astype(np.complex128)
                              for port in circuit_drive.ports]
         self.contact_ac, self.gate_ac = contact_ac, gate_ac
+        # light: the photon row of a laser at the DC state and the output power [W] per scaled change (amplifier: none)
+        light = core.light
+        self._photons = self._light_gradient = None
+        if light is not None and light.solved:
+            _, row, column, diagonal = light.photon_system(state)
+            self._photons = (row, column.astype(np.complex128), diagonal)
+            self._light_gradient = np.zeros(self.rhs.size + 1)
+            self._light_gradient[-1] = light.report(core, state)['output_power']   # dP / P = sigma
+        elif light is not None and light.mode == LED:
+            self._light_gradient = light.output_gradient(state, terms, core.n_intrinsic[light.sites] ** 2)
         self._factor = None
         self.factorizations = 0
 
@@ -128,11 +141,20 @@ class SmallSignalAnalysis:
                                                            previous=previous, defer_check=False)
         self.factorizations += 1
 
+        border = None
+
         def solve(rhs):
             solution = np.asarray(self._factor.solve_host(rhs / row_norm), dtype=np.complex128)
+            if border is not None:
+                solution, sigma = border.correct(solution)
+                solution = np.append(solution, sigma)
             if not np.all(np.isfinite(solution)):
                 raise ValueError(f'{core.label()}: the small-signal solve at {frequency:.6g} Hz is not finite')
             return solution
+
+        if self._photons is not None:
+            row, column, diagonal = self._photons
+            border = PhotonBorder(row, solve(column), diagonal + 1j * omega / core.light.group_velocity, guard=False)
 
         def currents_of(solution):
             return self._terminal_currents(omega, self._reactions(solution).reshape(core.n_cells, COMPONENTS))
@@ -147,7 +169,7 @@ class SmallSignalAnalysis:
             solution = solve(self.rhs)
             currents = currents_of(solution)
         else:
-            solution = np.zeros(self.rhs.size, dtype=np.complex128)
+            solution = np.zeros(ports[0].size, dtype=np.complex128)
             currents = np.zeros(responses.shape[0], dtype=np.complex128)
         circuit, voltages = drive.close_harmonic(omega, responses[drive.ports], currents[drive.ports])
         for voltage, port in zip(voltages, ports):
@@ -179,21 +201,25 @@ class SmallSignalAnalysis:
 
     def _point(self, frequency, solution, currents, circuit=None):
         core, contacts = self.core, len(self.core.contact_names)
-        solution = solution.reshape(core.n_cells, COMPONENTS)
+        output_power = None if self._light_gradient is None else complex(self._light_gradient @ solution)
+        solution = solution[:self.rhs.size].reshape(core.n_cells, COMPONENTS)
         currents = [complex(value) for value in currents]
         return SmallSignalPoint(float(frequency), currents[:contacts], currents[contacts:],
                                 psi=solution[:, 0] * core.vt, electrons=solution[:, 1] * core.scale,
-                                holes=solution[:, 2] * core.scale, circuit=circuit)
+                                holes=solution[:, 2] * core.scale, circuit=circuit, output_power=output_power)
 
 
 class SmallSignalPoint:
     """One solved frequency: complex terminal currents [A/m; A in (r, z)] per contact / gate (into the device, drawn
     half: the physics applies the mirror factor), the complex per-site amplitudes psi [V], electrons, holes
-    [1/m^3] and the circuit's phasors (core.circuit_mna.HarmonicResult; None without a circuit)."""
+    [1/m^3], the circuit's phasors (core.circuit_mna.HarmonicResult; None without a circuit) and the complex amplitude
+    [W] of the light output of a laser or LED (the whole device's; None without one)."""
 
-    def __init__(self, frequency, contact_currents, gate_currents, psi, electrons, holes, circuit=None):
+    def __init__(self, frequency, contact_currents, gate_currents, psi, electrons, holes, circuit=None,
+                 output_power=None):
         self.frequency = frequency
         self.contact_currents = contact_currents
         self.gate_currents = gate_currents
         self.psi, self.electrons, self.holes = psi, electrons, holes
         self.circuit = circuit
+        self.output_power = output_power

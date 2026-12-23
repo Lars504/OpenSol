@@ -11,6 +11,9 @@ and sources live in the module headers.
 - No Poisson equation, excitons, Coulomb enhancement, split-off band or loss: a laser model built on it adds its own
   Auger, defect recombination and carrier transport. What it takes from here: `gain_*`, `differential_*`, `log_fit`,
   `spontaneous_rate` / `radiative_coefficient`, `LinewidthEnhancement.alpha`, `confinement_factors`.
+- `device_table` (`gain_table`, `well_material`) feeds the drift_diffusion feature light_emission: plain rows and bulk
+  parameters, no import either way. The bulk layer matches the quasi-Fermi levels of the well at one density only, and
+  the edges it stands for are the lowest subbands, not the band edges of the well material.
 - `open_sol.laser.diode_from_gain_map` is that model: it reads GainMap's fields, `peak` and `log_fit` without importing
   this package, so renaming one is a change there too.
 
@@ -52,4 +55,5 @@ and sources live in the module headers.
 
 ## Self-tests
 - `quantum_well.selftests` holds `check_quantum_well_*(add)`; the SelfTestCases (quantum_well_bands / gain) live in
-  `model.selftests_analytic`. Tolerances and their reasons: constants at the top of `selftests.py`.
+  `model.selftests_analytic`; `check_quantum_well_device` runs from semiconductor_light_quantum_well, beside the
+  drift-diffusion layer that uses it. Tolerances and their reasons: constants at the top of `selftests.py`.

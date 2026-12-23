@@ -1,7 +1,7 @@
 """Quantum-well package: subbands and optical gain of a stack of semiconductor layers on host numpy / scipy (strained
 InGaAsP / InGaAs / InP data, effective-mass electrons, 4x4 Luttinger-Kohn holes, TE / TM gain and spontaneous emission
-spectra, their fits and the linewidth-enhancement factor); imports only core.constants, core.model_check and itself at
-module level (open_sol.materials inside functions).
+spectra, their fits, the linewidth-enhancement factor, tables and material for drift-diffusion devices); imports only
+core.constants, core.model_check and itself at module level (open_sol.materials inside functions).
 
 Scripting API (SI units; band energies, gaps and deformation potentials in eV as in the material library):
 
@@ -11,8 +11,11 @@ Scripting API (SI units; band energies, gaps and deformation potentials in eV as
     gains = model.gain_map(np.linspace(1.35e-6, 1.65e-6, 100), np.linspace(0.5e24, 4e24, 10))
     gains.gain_te, gains.differential_te, gains.spontaneous_rate, gains.log_fit('te')
     model.linewidth_enhancement(1.54e-6, 2e24).alpha
+    gain_rows, emission_rows = qw.gain_table(gains, 1.5e-6)    # tables of the drift_diffusion feature light_emission
+    qw.well_material(model, wavelength=1.5e-6).band_gap         # and the bulk material that stands for the well
 """
 from .bands import Bands, Layer, Stack, quantum_wells, solve_bands
+from .device_table import WellMaterial, gain_table, well_material
 from .gain import (POLARISATIONS, GainMap, GainModel, LinewidthEnhancement, LogGainFit, PeakGain,
                    confinement_factors, index_change)
 from .materials import OFFSET_RULES, Semiconductor, indium_phosphide, ingaasp, matched_ingaasp
@@ -21,5 +24,5 @@ __all__ = [
     'Semiconductor', 'ingaasp', 'matched_ingaasp', 'indium_phosphide', 'OFFSET_RULES',
     'Layer', 'Stack', 'quantum_wells', 'Bands', 'solve_bands',
     'GainModel', 'GainMap', 'PeakGain', 'LogGainFit', 'LinewidthEnhancement', 'POLARISATIONS', 'index_change',
-    'confinement_factors',
+    'confinement_factors', 'gain_table', 'well_material', 'WellMaterial',
 ]

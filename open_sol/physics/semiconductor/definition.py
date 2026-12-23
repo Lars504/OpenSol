@@ -40,6 +40,8 @@ from .definition_circuit import (AC_FACTOR_PARAM, CIRCUIT_ROUNDS_GUESS, CIRCUIT_
 from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
                                           TUNNELING_FEATURE)
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
+from .definition_light_emission import (LIGHT_FEATURE, has_laser, light_memory_items, light_method_step,
+                                        light_numpy_calls, light_scalar_names, photon_solves)
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
 from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
                                    lagged_tunneling, schottky_feature, tunneling_issues)
@@ -382,6 +384,7 @@ def _scalar_outputs(settings_values, physics_spec):
         names.append(f'{prefix}{feature.name}')
     if settings_values.get('temperature_laws') and not steps_in_time(settings_values):
         names.extend(THERMAL_SCALARS)
+    names.extend(light_scalar_names(physics_spec))
     return tuple(names)
 
 
@@ -392,8 +395,11 @@ _SCALAR_OUTPUTS_HELP = (
     "antisymmetric) the unfolded structure's: x 2 per mirror plane the contact's or gate's held cells reach. With "
     'temperature_laws (time_stepping quasi_static) also lattice_temperature_max (K, hottest semiconductor cell of the '
     'last solve), dissipated_power (W/m; W when axisymmetric or 3D: Joule + recombination heat, radiative included, '
-    'integrated over the semiconductor) and terminal_power (the sum of I V over the contacts): equal in steady state '
-    '(energy balance), x 2 per mirror plane. Example '
+    'integrated over the semiconductor; without the light a light_emission sends out) and terminal_power (the sum of I '
+    'V over the contacts): equal in steady state (energy balance; light makes up the difference), x 2 per mirror '
+    'plane. With a light_emission feature '
+    'light_power_<feature> (W, output over the device length; laser and LED), modal_gain_<feature> (1/m; laser and '
+    'amplifier) and quantum_efficiency_<feature> (q x emitted photons / injected current). Example '
     'derived value {"name": "I_anode", "expression": "semiconductor_current_anode"}; a sweep of a contact voltage '
     'gives the I-V curve (with reuse_build each point continues from the previous state).')
 
@@ -782,7 +788,8 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
     poisson_unknowns / _entries (cuDSS cold start), superlu_label / _bytes and factor_entries (host LU)."""
     host_items = [coo_item, inputs_item] + transient_memory_items(settings_values, context.spec.study.type, sites[0])
     circuit_items = circuit_memory_items(context.physics_spec, context.spec.study.type, sizes['unknowns'])
-    host_items += circuit_items
+    light_items = light_memory_items(context.physics_spec, sites[0])
+    host_items += circuit_items + light_items
     groups = {'run_items': [], 'transient_items': [], 'external_items': [], 'external_extra': 0}
     labels = {'poisson': [], 'factor': [], 'solve': [], 'assembled': [coo_item[0]], 'inputs': [inputs_item[0]]}
     # as the runtime resolves 'auto' (the run backend, the size: PARDISO on the cpu from its size rule)
@@ -818,6 +825,7 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
     host_items += small_signal['host_items']
     groups['external_items'] = groups['external_items'] + small_signal['external_items']
     labels['circuit'] = [label for label, _ in circuit_items]
+    labels['photons'] = [label for label, _ in light_items]
     labels['small_signal'] = {key: small_signal[key] for key in ('linearise', 'assemble', 'factor')}
     groups['external_extra'] = max(groups['external_extra'], small_signal['external_extra'])
     method = _newton_method(settings_values, context, sites, back_end, labels, priced)
@@ -879,7 +887,8 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                    f'{int(count):,} {where} is solved, starting from charge neutrality. Each Newton step factorises '
                    'its own, smaller matrix.',
                    role='linear', terms=('newton',),
-                   creates=tuple(labels['inputs']) + tuple(labels['poisson']),
+                   creates=(tuple(labels['inputs']) + tuple(labels['poisson'])
+                            + (() if has_laser(context.physics_spec) else tuple(labels['photons']))),
                    also_work=equilibrium_work,
                    equation=(r'-\nabla \cdot \left( \varepsilon \nabla \psi \right) = q \left( n_{i} '
                              r'\mathrm{e}^{-\psi / V_{T}} - n_{i} \mathrm{e}^{\psi / V_{T}} + N \right)'),
@@ -909,6 +918,7 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
         *((transient_method_step(settings_values),) if transient else ()),
         *((circuit_method_step(driven_terminals(context.physics_spec), labels['circuit']),)
           if labels['circuit'] else ()),
+        *((light_method_step(labels['photons']),) if has_laser(context.physics_spec) else ()),
         MethodStep('assemble', 'Turn the equations into one matrix (Scharfetter-Gummel)',
                    f'Poisson\'s equation and the electron and hole currents link the {COMPONENTS} unknowns of each of '
                    f'the {int(count):,} {where} to their neighbours: one matrix of {unknowns:,} rows, rebuilt at every '
@@ -1250,6 +1260,11 @@ def _time_estimate(settings_values, mesh, context):
                                               rounds * CHORD_STEPS_PER_STEP_GUESS)
         newton_counter = ()   # it does not count the response solves
         ramp_limit = max(rounds, 2 * ramp_limit)
+    re_solve_counts = (NEWTON_ITERATIONS_PER_STEP_GUESS, CHORD_STEPS_PER_STEP_GUESS)
+    if has_laser(context.physics_spec):   # one more solve on every factor (the photon row)
+        cold, cold_chord = photon_solves(cold, cold_chord)
+        re_solve_counts = photon_solves(*re_solve_counts)
+        newton_counter = ()
     host_values = _SOLVE_HOST_ARRAYS * cells
     if mesh.kind != TENSOR_MESH:   # nodal + element arrays (the memory estimate's)
         per_element = (_TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT if mesh.kind == TETRAHEDRON_MESH
@@ -1261,7 +1276,7 @@ def _time_estimate(settings_values, mesh, context):
     parts = [] if continued else [
         _newton_part(context, _EQUILIBRIUM_NEWTON, system, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
                      float(EQUILIBRIUM_CHORD_STEPS_GUESS), newton_limit, False, ())]
-    extra_calls = _model_numpy_calls(settings_values)
+    extra_calls = _model_numpy_calls(settings_values) + light_numpy_calls(context.physics_spec)
     if transient:   # time steps: definition_transient.transient_iterations per runner step (time_step)
         iterations, chord_steps, stage_steps = transient_iterations(settings_values)
         if ports:
@@ -1278,13 +1293,13 @@ def _time_estimate(settings_values, mesh, context):
         parts += [_newton_part(context, _NEWTON_RAMP, system, COMPONENTS, float(cold), float(cold_chord),
                                ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
                   _newton_part(context, _NEWTON_RE_SOLVE, system, COMPONENTS,
-                               float((1 + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS),
-                               float((1 + lagged) * CHORD_STEPS_PER_STEP_GUESS), (1 + lagged) * newton_limit, True,
+                               float((1 + lagged) * re_solve_counts[0]),
+                               float((1 + lagged) * re_solve_counts[1]), (1 + lagged) * newton_limit, True,
                                (), plans=False, extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),))]
     else:
-        iterations = cold + re_solves * (1 + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS
-        chord_steps = cold_chord + re_solves * (1 + lagged) * CHORD_STEPS_PER_STEP_GUESS
+        iterations = cold + re_solves * (1 + lagged) * re_solve_counts[0]
+        chord_steps = cold_chord + re_solves * (1 + lagged) * re_solve_counts[1]
         parts += [_newton_part(context, _NEWTON, system, COMPONENTS, float(iterations), float(chord_steps),
                                (ramp_limit + re_solves * (1 + lagged)) * newton_limit, False, newton_counter,
                                extra_calls=extra_calls),
@@ -1308,8 +1323,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
         return ('Charge and current balance in small cells around the triangle corners, with currents along every '
                 'triangle edge that stay accurate across steep density changes (linear elements; curved outlines '
                 'become straight segments between nodes). Every setting works here, and every feature except '
-                'trap-assisted tunnelling, thermionic emission, Schottky contacts and non-local tunnelling; the linear '
-                'solver must be the direct solver on the '
+                'trap-assisted tunnelling, thermionic emission, Schottky contacts, light emission and non-local '
+                'tunnelling; the linear solver must be the direct solver on the '
                 'CPU or cuDSS on the GPU.', [])
     if mesh_kind == TETRAHEDRON_MESH:
         return ('Charge and current balance in small cells around the tetrahedron corners (each cell bounded by the '
@@ -1318,9 +1333,9 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                 'mesher (cubes split into six tetrahedra) is always admissible; swept prisms need a Delaunay '
                 'footprint per material; a gmsh mesh may have obtuse elements, which give negative edge '
                 'coefficients (a run warning) or a refused node. Every setting works here, and every feature except '
-                'trap-assisted tunnelling, thermionic emission, Schottky contacts, non-local tunnelling and the '
-                'semiconductor probe; no EM couplings; permittivity anisotropic only on axis-aligned edges (a rough '
-                "approximation elsewhere, with model_check 'warning'); "
+                'trap-assisted tunnelling, thermionic emission, Schottky contacts, light emission, non-local '
+                'tunnelling and the semiconductor probe; no EM couplings; permittivity anisotropic only on '
+                "axis-aligned edges (a rough approximation elsewhere, with model_check 'warning'); "
                 'the linear solver must be the direct solver on the CPU or cuDSS on the GPU.',
                 [])
     return ('Charge and current balance in each rectangular cell, with face currents that stay accurate across steep '
@@ -1357,6 +1372,8 @@ _DESCRIPTION = (
     'DC solution, (J + j omega M) dx = b per frequency (J the Newton Jacobian, M the carrier storage; ionisation '
     'instantaneous, Poisson quasi-static) driven by the ac_voltage of a contact or gate, one complex LU per frequency '
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
+    'Light: light_emission makes selected layers an LED, an optical amplifier or a laser (spontaneous and stimulated '
+    'emission with a gain law or table, one guided mode, tensor meshes). '
     'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
     'meshes). LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
     'and high-field saturation along faces, Lombardi surface mobility with a lagged normal field (no d mu / d E_perp '
@@ -1396,9 +1413,10 @@ _DESCRIPTION = (
     'circumcentric (Voronoi) dual of each element (signed facet areas and node shares, x the element eps or '
     'mobility); a node with dual volume <= 0, or with a semiconductor share <= 0 at a semiconductor element, is '
     'refused, negative summed edge coefficients warn once; exact on the builtin Kuhn split (the tensor finite-volume '
-    'scheme), gmsh meshes may be obtuse; no trap-assisted tunnelling, thermionic emission, schottky_contact, '
-    'non-local tunnelling, transient_probe, EM couplings or run-time estimate (transient time stepping and '
-    'transient_current run, on the same Newton core); unequal eps_dc components only where every weighted edge is axis-aligned. Linear solver: host '
+    'scheme), gmsh meshes may be obtuse; no trap-assisted tunnelling, thermionic emission, light_emission, '
+    'schottky_contact, non-local tunnelling, transient_probe, EM couplings or run-time estimate (transient time '
+    'stepping and transient_current run, on the same Newton core); unequal eps_dc components only where every weighted '
+    'edge is axis-aligned. Linear solver: host '
     'SuperLU or cuDSS (cusolver_qr: '
     'tensor only); Automatic = cuDSS on the GPU backend with nvmath-python (a Jacobian cuDSS refuses switches the run '
     'to host SuperLU, with a warning), else host SuperLU; cudss_mixed falls back to double when float64 refinement '
@@ -1640,6 +1658,7 @@ def _features():
         CURRENT_FEATURE,
         schottky_feature(_contact_result, _AC_VOLTAGE_PARAM),
         NONLOCAL_TUNNELING_FEATURE,
+        LIGHT_FEATURE,
     ) + circuit_features()
 
 
@@ -1692,6 +1711,7 @@ def _selftest_cases():
     from .selftests_generation import GENERATION_SELFTEST_CASES
     from .selftests_interfaces import INTERFACE_SELFTEST_CASES
     from .selftests_library_materials import LIBRARY_MATERIAL_SELFTEST_CASES
+    from .selftests_light_emission import LIGHT_EMISSION_SELFTEST_CASES
     from .selftests_self_heating import SELF_HEATING_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
@@ -1703,7 +1723,7 @@ def _selftest_cases():
             + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
             + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES
             + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
-            + SELF_HEATING_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES)
+            + SELF_HEATING_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES + LIGHT_EMISSION_SELFTEST_CASES)
 
 
 def register(registry):

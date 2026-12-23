@@ -281,3 +281,38 @@ def check_quantum_well_gain(add):
     _add_raises(add, 'beyond_k_range', lambda: GainModel(solve_bands(
         stack, k_max=2e8, n_k=8), index).gain_map(1.2e-6, 1e22))
     _add_raises(add, 'line_too_wide', lambda: GainModel(model.bands, index, intraband_time=1e-14))
+
+
+def check_quantum_well_device(add):
+    """device_table: the bulk parameters of a well (F_1/2(0), the dilute limit of N_c and N_v, edges, the matched
+    quasi-Fermi separation) and the rows of a gain map, on the ideal well of check_quantum_well_gain."""
+    from .bands import HBAR2_2M, solve_bands
+    from .device_table import _fermi_half, gain_table, well_material
+    from .gain import GainModel
+    length = 10e-9
+    ideal = _material(gamma1=10.0, gamma2=0.0, gamma3=0.0, lattice_constant=_LATTICE / 0.99, a_c=0.0, a_v=0.0)
+    bands = solve_bands(_box(ideal, length), electron_subbands=1, hole_subbands=1)
+    model = GainModel(bands, 3.5, intraband_time=3e-13, gap_shift=-0.02)
+    _add_close(add, 'fermi_half_zero', _fermi_half(0.0), 0.7651470246, 1e-9)   # (1 - 1 / sqrt(2)) zeta(3/2)
+
+    # few carriers: N_c = m k T / (pi hbar^2 L), the 2D density of states per well thickness
+    dilute = well_material(model, density=1e19)
+    states = model.thermal / (2.0 * math.pi * HBAR2_2M) / length
+    _add_close(add, 'dilute_densities_of_states', (dilute.dos_conduction, dilute.dos_valence),
+               (0.05 * states, 0.1 * states), 1e-4)
+    _add_close(add, 'band_gap', dilute.band_gap, bands.transition_energies[0, 0] - 0.02, 1e-9)
+    add('no_barrier_no_steps', dilute.conduction_step is None and dilute.valence_step is None)
+
+    # matched at transparency: the separation is the photon energy, the gain there 0, the rows cross 0 there
+    photon = bands.transition_energies[0, 0] + 0.02
+    wavelength = 2.0 * math.pi * HBAR * C0 / ELEMENTARY_CHARGE / photon
+    matched = well_material(model, wavelength=wavelength)
+    _add_close(add, 'transparent_separation', matched.fermi_separation, photon, 1e-9)
+    densities = matched.density * np.array([0.5, 1.0, 2.0])
+    gains = model.gain_map(np.linspace(wavelength, 1.05 * wavelength, 3), densities)
+    rows, rates = gain_table(gains, wavelength)
+    add('gain_rows', bool(rows[0][1] < 0.0 < rows[2][1] and abs(rows[1][1]) < 1e-6 * rows[2][1]), value=rows)
+    _add_close(add, 'rate_rows', [rate for _, rate in rates], gains.spontaneous_rate, 1e-12)
+    _add_raises(add, 'outside_the_map', lambda: gain_table(gains, 2.0 * wavelength))
+    _add_raises(add, 'below_the_gap', lambda: well_material(model, wavelength=2.0 * wavelength))
+    _add_raises(add, 'wavelength_and_density', lambda: well_material(model, wavelength, 1e24))

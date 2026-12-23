@@ -9,7 +9,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.box_values import BoxValues
 from ...core.circuit import circuit_quantity
-from ...core.constants import DTYPE
+from ...core.constants import DTYPE, ELEMENTARY_CHARGE
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.fv_diffusion_3d import edge_extension_views_3d
 from ...core.gpu_memory import format_bytes
@@ -22,6 +22,7 @@ from .carrier_models import OPTIONAL_ARRAY_DEFAULTS, OPTIONAL_ARRAYS, CarrierMod
 from .circuit_drive import CircuitDrive
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .drift_diffusion_3d import DriftDiffusionSystem3D
+from .light_emission import AMPLIFIER, LED, LightEmission, mode_axis
 from .renderer import (SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer,
                        SemiconductorRenderer3D)
 from .small_signal import SmallSignalAnalysis
@@ -57,11 +58,20 @@ _BALANCE_TOLERANCE = 1e-2        # heat + light against sum(I V): relative, plus
 _BALANCE_ROUND_OFF = 1e-7        # this x the gross contact currents x the voltage span (near-equilibrium cancellation)
 CONTACT_CURRENT_PREFIX = 'current_'   # scalar current_<contact> [A/m; A when axisymmetric] (E5)
 GATE_CHARGE_PREFIX = 'charge_'        # scalar charge_<gate> [C/m; C when axisymmetric] (E5)
+# scalars <prefix><light_emission feature>: prefix -> key of light_report (light_scalar_prefixes: those of a mode)
+LIGHT_SCALARS = {'light_power_': 'output_power', 'modal_gain_': 'modal_gain',
+                 'quantum_efficiency_': 'internal_quantum_efficiency'}
 SOLVED_FIELDS = tuple(name for name in SEMICONDUCTOR_FIELD_INFOS if not name.startswith('generation'))
 SOLVED_FIELDS_3D = SOLVED_FIELDS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS)
 TIME_STEPPING_MODES = ('quasi_static', 'transient')
 PROBE_COMPONENTS = {'V': 'V', 'N': '1/m^3', 'P': '1/m^3'}   # transient_probe quantities (site values) and units
 _SMALLER_MODEL = 'coarsen the mesh or shrink the domain'
+
+
+def light_scalar_prefixes(mode) -> tuple:
+    """LIGHT_SCALARS prefixes a light_emission of `mode` reports: an LED has no mode gain, an amplifier no output."""
+    absent = {LED: 'modal_gain_', AMPLIFIER: 'light_power_'}.get(mode)
+    return tuple(prefix for prefix in LIGHT_SCALARS if prefix != absent)
 
 
 def _is_number(value) -> bool:
@@ -180,6 +190,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
         # frequency_response: modulation of the coupled generation slot [1] and of the features (window host float64)
         self.ac_generation_factor = _finite_float(ac_generation_factor, 'ac_generation_factor', '1')
         self._generation_ac = None
+        self.light_name = None        # the light_emission feature (its LightEmission: system.light)
+        self._light_profile = None    # its mode profile: ((centre, widths) or None, window intensity or None)
         self.axisymmetric = bool(axisymmetric)   # (r, z): x = r from the window's x_lo edge; Session ring-weights on it
         self.material_schema = dict(SEMICONDUCTOR_SCHEMA)
         self.temperature = float(temperature)
@@ -506,6 +518,89 @@ class DriftDiffusionPhysics(PhysicsSolver):
                              'tunnelling axis')
         self.system.set_nonlocal_tunneling(mask_window.ravel(), axis_index, reduced_mass, prefactor_scale, max_length)
         self._dirty = True
+
+    def set_light_emission(self, name, mask, mode, wavelength, *, gaussian=None, intensity=None, **options) -> str:
+        """The active region of the device (light_emission.LightEmission: mode, wavelength [m] and its keyword options;
+        one per physics) on the free semiconductor cells under mask; returns the name. Profile of the guided mode of an
+        amplifier or laser: gaussian ((x, y) centre, (w_x, w_y) e^-2 half-widths of the intensity [m]; a width None:
+        uniform along that axis over the window), intensity (scalar or full-grid array >= 0 in any unit, normalised over
+        the window and its mirror images), neither: uniform over the active region (needs the option confinement).
+        ValueError for a guided mode in an axisymmetric or 3D model: the light travels along z."""
+        label = f"drift_diffusion '{self.name}': light_emission '{name}'"
+        if not self.system.supports_light_emission:
+            raise ValueError(f'{label} works on tensor meshes only')
+        if self.system.light is not None:
+            raise ValueError(f'{label}: a device has one light_emission feature (several domains can be selected)')
+        active = self._host_window_mask(mask, 'light_emission').ravel()
+        light = LightEmission(label, mode, active, wavelength, **options)
+        volumes = self.current_unit == 'A'
+        if light.guided and volumes:
+            raise ValueError(f'{label}: a guided mode travels along z, normal to a planar 2D cross-section; an '
+                             "axisymmetric or 3D model takes mode 'led' only")
+        if gaussian is not None and intensity is not None:
+            raise ValueError(f'{label}: give a gaussian or an intensity profile, not both')
+        if volumes:   # cell volumes hold the whole device
+            light.depth = 1.0
+        if gaussian is not None:
+            centre, widths = gaussian
+            for axis, value, width in zip('xy', centre, widths):
+                if width is not None and not (math.isfinite(width) and width > 0.0 and value is not None
+                                              and math.isfinite(value)):
+                    raise ValueError(f'{label}: the mode needs a half-width > 0 m and a centre along {axis}, got '
+                                     f'{width}, {value}')
+        elif intensity is not None:
+            intensity = np.broadcast_to(self._host_window_values(intensity), self.window_shape).ravel().copy()
+            if not (np.all(np.isfinite(intensity)) and np.all(intensity >= 0.0) and np.any(intensity > 0.0)):
+                raise ValueError(f'{label}: the mode intensity must be finite and >= 0, and > 0 somewhere')
+        self.system.light = light
+        self.light_name = name
+        self._light_profile = (gaussian, intensity)
+        self._dirty = True
+        return name
+
+    def set_light_power(self, power) -> None:
+        """New guided power [W] of an amplifier (a reused sweep build); the next solve ramps to it."""
+        self.system.light.set_power(float(power))
+        self._dirty = True
+
+    def _prepare_light(self) -> None:
+        """Mirror images and mode profile of the light emission for the next set_inputs."""
+        light = self.system.light
+        if light is None:
+            return
+        faces = self.mirror_faces
+        light.multiplicity = touch_factor(faces, faces) if faces else 1.0
+        gaussian, intensity = self._light_profile
+        if gaussian is not None:
+            parts = []
+            for axis, centre, width, window, edges in zip('xy', *gaussian, self.window, self.domain.cell_edges()):
+                images = 2.0 ** sum(face[0] == axis for face in faces)
+                parts.append(mode_axis(np.asarray(edges, dtype=np.float64)[window.start:window.stop + 1], centre, width,
+                                       images))
+            light.intensity = np.multiply.outer(*parts).ravel()
+        elif intensity is not None:
+            light.intensity = intensity / (light.multiplicity * float(intensity @ self.system.cell_area))
+
+    def light_report(self) -> dict:
+        """LightEmission.report of the last solve (the whole device, mirror images included; powers and rates over its
+        length) + injected_current [A] (the sum of the currents that flow in through the contacts), voltage [V] (their
+        largest difference), internal_quantum_efficiency = q (spontaneous + stimulated rate) / injected current and
+        wall_plug_efficiency = output power / sum(I V), both 0 without a current."""
+        self._require_solve(self.light_name)
+        system, light = self.system, self.system.light
+        values = light.report(system, system._state)
+        currents = [sum(self.contact_currents(region)) for region in self.contacts]
+        gross = max((self.contact_current_gross(region) for region in self.contacts), default=0.0)
+        injected = sum(current for current in currents if current > 0.0)
+        flows = injected > _BALANCE_ROUND_OFF * gross   # else the round-off of the drift and diffusion parts
+        photons = ELEMENTARY_CHARGE * (values['spontaneous_rate'] + values['stimulated_rate'])
+        voltages = [self.contact_voltage(region) for region in self.contacts]
+        delivered = light.depth * sum(current * voltage for current, voltage in zip(currents, voltages))
+        output = values.get('output_power', 0.0)
+        values.update(injected_current=light.depth * injected, voltage=max(voltages) - min(voltages),
+                      internal_quantum_efficiency=photons / (light.depth * injected) if flows else 0.0,
+                      wall_plug_efficiency=output / delivered if flows and delivered > 0.0 else 0.0)
+        return values
 
     @property
     def runtime_warnings(self) -> list:
@@ -851,7 +946,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
         """(frequencies [Hz] ascending, complex amplitudes, unit, label) over small_signal_points of `quantity`: the
         current into the device through the contact or gate of that name [current_unit, x its mirror_factor], else a
         node voltage V(a) / V(a, b) [V] or element current I(R1) [A] of the external circuit (core.circuit.
-        circuit_quantity). ValueError before a frequency_response solve or for an unknown quantity."""
+        circuit_quantity), or the light output [W] of the laser or LED named light_name. ValueError before a
+        frequency_response solve or for an unknown quantity."""
         points = sorted(self.small_signal_points, key=lambda point: point.frequency)
         if not points:
             raise ValueError(f"drift_diffusion '{self.name}': no small-signal frequency was solved (a "
@@ -867,6 +963,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
                       for point in points]
             return (frequencies, np.array(values, dtype=np.complex128) * self.mirror_factor(member),
                     self.current_unit, f'current of {quantity}')
+        if self.light_name is not None and quantity == self.light_name:
+            if system.light.mode == AMPLIFIER:
+                raise ValueError(f"drift_diffusion '{self.name}': '{quantity}' is an amplifier at a fixed power: "
+                                 'only a laser or an LED has a light output response')
+            return (frequencies, np.array([point.output_power for point in points], dtype=np.complex128), 'W',
+                    f'light output of {quantity}')
         if self.circuit is None:
             raise ValueError(f"drift_diffusion '{self.name}': '{quantity}' is no contact or gate ({', '.join(names)}) "
                              'and there is no external_circuit')
@@ -989,7 +1091,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """current_<contact> (electron + hole, current_unit) and charge_<gate> (charge_unit) of the last solve, the
-        unfolded structure's under mirror planes (contact_currents / gate_charge); {} before one."""
+        unfolded structure's under mirror planes (contact_currents / gate_charge), the THERMAL_SCALARS with
+        temperature_laws and the LIGHT_SCALARS of a light_emission; {} before one."""
         if self.n_solves == 0:
             return {}
         if self.integrator is not None and self.integrator.record.times:   # transient: conduction + displacement
@@ -1006,6 +1109,10 @@ class DriftDiffusionPhysics(PhysicsSolver):
             factor = touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces else 1.0
             values.update(zip(THERMAL_SCALARS, (hottest, factor * float(np.sum(heat)),
                                                 factor * self.system.terminal_power()[0])))
+        if self.system.light is not None:
+            report = self.light_report()
+            values.update({f'{prefix}{self.light_name}': float(report[LIGHT_SCALARS[prefix]])
+                           for prefix in light_scalar_prefixes(self.system.light.mode)})
         return values
 
     # --- self-heating ---------------------------------------------------------------------------------------------
@@ -1120,6 +1227,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         generation = (to_host(self.fields['generation'][window]).astype(np.float64)
                       + to_host(self.fields['generation_ext'][window]).astype(np.float64))
         self.system.lattice_temperature = self._lattice_window(host_materials['n_intrinsic'])
+        self._prepare_light()
         self.system.set_inputs(host_materials, generation.ravel(), self.thermal_voltage)
         self._set_circuit_scale()
 
