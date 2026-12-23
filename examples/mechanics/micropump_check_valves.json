@@ -1,6 +1,6 @@
 {
   "title": "Micropump: diaphragm over a water chamber with two check valves (fluid-structure interaction, analytic)",
-  "description": "A round silicon diaphragm is pushed down and released again and again: it sucks water through an inlet valve into the chamber below it and presses it out through an outlet valve against a back pressure. Checked against the pumped volume per cycle in closed form.\n\n### Model\n- `plate` type: a clamped round diaphragm (radius `a`, thickness `t_plate`), with a `fluid_film` of water between it and the chamber floor `g_chamber` below it. Plate and water are solved together (fluid-structure interaction).\n- The actuator is a pressure `drive` on the diaphragm that swings between 0 and `p_drive` (a piezoelectric layer on the plate would do the same: see the layer features).\n- `inlet` and `outlet` are holes in the chamber floor (film openings) with one flow resistance and one check valve each; the outlet works against `p_back`.\n- time_dependent study, quasi_static: inertia of water and silicon is left out, which is fine at 20 Hz.\n\n### Analytic\n- The volume under a clamped round plate changes by C = pi a^6 / (192 D) per pascal, D the bending stiffness.\n- With slow driving the chamber sits at the inlet pressure 0 when the diaphragm is up and at `p_back` when it is down. So each cycle pumps C (p_drive - p_back), and nothing at all once the back pressure reaches `p_drive`.\n\n### Probes tab\n- `out_volume`: volume that entered through the outlet, so it falls in steps: one step per stroke.\n- `chamber_pressure`: water pressure at the outlet hole; it stays a little above `p_back` while water leaves and a little below 0 while it is sucked in.\n- `gap`: smallest remaining gap. The pump must never close it: contact is not modelled.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_cycle` | volume pumped in the second cycle [m^3] | 4 % (valve resistance and time step) |\n\n### Notes\nRaise `p_back` towards `p_drive` to see the pump stall, or raise `R_valve` or shorten `period` to see it lose stroke because the water cannot follow. The model has not been run yet: the agreement is an estimate.",
+  "description": "A round silicon diaphragm is pushed down and released again and again: it sucks water through an inlet valve into the chamber below it and presses it out through an outlet valve against a back pressure. Checked against the pumped volume per cycle in closed form.\n\n### Model\n- `plate` type: a clamped round diaphragm (radius `a`, thickness `t_plate`), with a `fluid_film` of water between it and the chamber floor `g_chamber` below it. Plate and water are solved together (fluid-structure interaction).\n- The actuator is a pressure `drive` on the diaphragm that swings between 0 and `p_drive` (a piezoelectric layer on the plate would do the same: see the layer features).\n- `inlet` and `outlet` are holes in the chamber floor (film openings) with one flow resistance and one check valve each; the outlet works against `p_back`.\n- time_dependent study, quasi_static: inertia of water and silicon is left out, which is fine at 10 Hz.\n\n### Analytic\n- The volume under a clamped round plate changes by C = pi a^6 / (192 D) per pascal, D the bending stiffness.\n- With slow driving the chamber sits at the inlet pressure 0 when the diaphragm is up and at `p_back` when it is down. So each cycle pumps C (p_drive - p_back), and nothing at all once the back pressure reaches `p_drive`.\n\n### Probes tab\n- `out_volume`: volume that entered through the outlet, so it falls in steps: one step per stroke.\n- `chamber_pressure`: water pressure at the outlet hole; it stays a little above `p_back` while water leaves and a little below 0 while it is sucked in.\n- `gap`: smallest remaining gap. The pump must never close it: contact is not modelled.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_cycle` | volume pumped in the second cycle [m^3] | 2.6 % (mostly the lag of the flow through the valves; 1.6 % with twice the `period`) |\n\n### Notes\nRaise `p_back` towards `p_drive` to see the pump stall, or raise `R_valve` or shorten `period` to see it lose stroke because the water cannot follow.",
   "version": 1,
   "parameters": [
     {
@@ -55,7 +55,7 @@
     },
     {
       "name": "period",
-      "expression": 0.05,
+      "expression": 0.1,
       "description": "duration of one pump cycle [s]"
     },
     {
@@ -65,7 +65,7 @@
     },
     {
       "name": "h_mesh",
-      "expression": "a/16",
+      "expression": "a/8",
       "description": "element size [m]"
     },
     {
@@ -139,7 +139,7 @@
       "settings": {
         "thickness": "t_plate",
         "time_integration": "quasi_static",
-        "time_step": "period/64"
+        "time_step": "period/32"
       },
       "features": [
         {

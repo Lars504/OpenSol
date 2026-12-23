@@ -1,9 +1,9 @@
 {
   "title": "Cantilever released from a sacrificial layer: curl by film stress (process steps)",
-  "description": "A coated beam is built on a sacrificial layer in four process steps and curls up when that layer is etched away: curvature after the release against laminate theory. Not run yet.\n\n### Model\n- Plane strain, P2 triangles of 0.5 um: a 1 um base held at `y_lo`, a 1 um sacrificial layer, a 2 um beam and a 0.5 um film, 60 um long, all held at `x_lo` (the anchor).\n- `process_step` features in the order of the list: `deposit_spacer`, `deposit_beam`, `deposit_film` (tensile film stress sigma_film = initial_stress of the film material), `release` (removes the spacer).\n- `shape` (`process_history`) fits a parabola through the underside of the beam after every step, over the middle 60 % of the length: the anchor and the free end reach about one beam thickness in.\n- Material values are round, illustrative numbers.\n\n### Analytic\nThe beam and the film are free of strain until the release (the film lands on an unstressed structure), so laminate theory of the two free layers holds:\n- E' = E / (1 - nu^2) (plane strain), neutral height z_n = sum E_i' t_i z_i / sum E_i' t_i, stiffness EI = sum E_i' (t_i^3 / 12 + t_i (z_i - z_n)^2).\n- Curvature = sigma_film t_film (z_film - z_n) / EI, > 0: the tip rises, away from the base.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `curvature_released` | curvature after the last step against the formula | ~1e-3 (estimate) |\n\n### Results\n- `shape`: before the beam exists its rows are empty (nan); while the spacer holds the beam the curvature is small.\n- `release`: largest displacement (the tip) and the stress left in each layer.\n- Change the order of the steps, or give the spacer or the beam a stress of its own: a film keeps the strain of the moment it was deposited, so the result depends on the order.",
+  "description": "A coated beam is built on a sacrificial layer in four process steps and curls up when that layer is etched away: curvature after the release against laminate theory.\n\n### Model\n- Plane strain, P2 triangles of 1 um: a 1 um base held at `y_lo`, a 1 um sacrificial layer, a 2 um beam and a 0.5 um film, 40 um long, all held at `x_lo` (the anchor).\n- `process_step` features in the order of the list: `deposit_spacer`, `deposit_beam`, `deposit_film` (tensile film stress sigma_film = initial_stress of the film material), `release` (removes the spacer).\n- `shape` (`process_history`) fits a parabola through the underside of the beam after every step, over the middle 60 % of the length: the anchor and the free end reach about one beam thickness in.\n- Material values are round, illustrative numbers.\n\n### Analytic\nThe beam and the film are free of strain until the release (the film lands on an unstressed structure), so laminate theory of the two free layers holds:\n- E' = E / (1 - nu^2) (plane strain), neutral height z_n = sum E_i' t_i z_i / sum E_i' t_i, stiffness EI = sum E_i' (t_i^3 / 12 + t_i (z_i - z_n)^2).\n- Curvature = sigma_film t_film (z_film - z_n) / EI, > 0: the tip rises, away from the base.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `curvature_released` | curvature after the last step against the formula | 1e-8: the middle of the beam bends exactly as the laminate |\n\n### Results\n- `shape`: before the beam exists its rows are empty (nan); while the spacer holds the beam the curvature is small.\n- `release`: largest displacement (the tip) and the stress left in each layer.\n- Change the order of the steps, or give the spacer or the beam a stress of its own: a film keeps the strain of the moment it was deposited, so the result depends on the order.",
   "version": 1,
   "parameters": [
-    {"name": "L_beam", "expression": "60*um", "description": "length of the beam [m]"},
+    {"name": "L_beam", "expression": "40*um", "description": "length of the beam [m]"},
     {"name": "t_base", "expression": "1*um", "description": "thickness of the base [m]"},
     {"name": "t_spacer", "expression": "1*um", "description": "thickness of the sacrificial layer [m]"},
     {"name": "t_beam", "expression": "2*um", "description": "thickness of the beam [m]"},
@@ -15,7 +15,7 @@
     {"name": "E_film", "expression": 250e9, "description": "Young's modulus of the film [Pa]"},
     {"name": "nu_film", "expression": 0.25, "description": "Poisson ratio of the film"},
     {"name": "sigma_film", "expression": 100e6, "description": "stress of the film right after its deposit, tension [Pa]"},
-    {"name": "h_mesh", "expression": "0.5*um", "description": "triangle size [m]"},
+    {"name": "h_mesh", "expression": "1*um", "description": "triangle size [m]"},
     {"name": "y_beam", "expression": "t_base + t_spacer", "description": "underside of the beam [m]"},
     {"name": "y_film", "expression": "y_beam + t_beam", "description": "underside of the film [m]"},
     {"name": "Ep_beam", "expression": "E_beam/(1 - nu_beam**2)", "description": "plane-strain modulus of the beam [Pa]"},
@@ -74,7 +74,7 @@
             "stored_fields": ["solid.u_abs", "solid.u_x", "solid.u_y", "solid.stress_xx", "solid.von_mises"]},
   "derived_values": [
     {"name": "curvature_released", "expression": "curvature", "selection": [], "operation": "last",
-     "source": "solid.shape", "reference": "curvature_ref", "tolerance": 5e-3}
+     "source": "solid.shape", "reference": "curvature_ref", "tolerance": 1e-05}
   ],
   "analytic_curves": []
 }

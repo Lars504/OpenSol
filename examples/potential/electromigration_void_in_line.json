@@ -1,6 +1,6 @@
 {
   "title": "Void growth in a metal line under current (electromigration, analytic)",
-  "description": "A closed metal line carries a strong current: the electrons drag atoms along, tension builds up where they enter the metal, a void opens there and grows to its final size. Checked against closed forms.\n\n### Model\n- `electromigration` on planar triangles (0.5 um), a straight line of length `L` with a uniform current density `j` and resistivity `rho_e` at a uniform temperature `T_line`; no other physics is needed.\n- The current flows to the right, so the electrons (and, with a positive effective charge number, the atoms) go to the left: the cathode end is on the right.\n- All surfaces are closed. `void` opens the right end once the tension there reaches `sigma_c`; from then on it is a free surface (stress 0) that gives atoms to the metal.\n- The material values are round numbers for illustration, not measured data; only the atomic volume follows from the density and molar mass of copper. Published diffusion data scatter widely.\n\n### Analytic\n- Stress gradient that balances the electron wind: F = e Z rho_e j / Omega.\n- Before the void opens the tension at the end grows with the square root of time, 2 F sqrt(kappa t / pi), with the stress diffusivity kappa = D B Omega / (kB T). It reaches `sigma_c` at t = pi sigma_c^2 / (4 F^2 kappa).\n- At the end nothing moves any more: the stress falls linearly from 0 at the void to -F L at the closed end, and the void length is F L^2 / (2 B). Such a line stops degrading: it is saved by the compression of its far end (Blech effect).\n\n### Probes tab\n- `metal`: largest stress in the line, with the dashed `square_root_law` up to the opening. After it the largest stress is the tension left inside the line, which fades to 0.\n- `void`: volume of the void per metre of depth.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `t_void` | time at which the void opens [s] | 3 % (about nine time steps) |\n| `void_length` | final length of the void [m] | 2e-3 (the rest of the relaxation) |\n| `closed_end` | final stress at the closed end [Pa] | 2e-3 |\n\n### Notes\nRaise `sigma_c` above F L / 2 and the void never opens: the line is short enough for this current. Divide `L` or `j` by four to see the same.",
+  "description": "A closed metal line carries a strong current: the electrons drag atoms along, tension builds up where they enter the metal, a void opens there and grows to its final size. Checked against closed forms.\n\n### Model\n- `electromigration` on planar triangles (1 um), a straight line of length `L` with a uniform current density `j` and resistivity `rho_e` at a uniform temperature `T_line`; no other physics is needed.\n- The current flows to the right, so the electrons (and, with a positive effective charge number, the atoms) go to the left: the cathode end is on the right.\n- All surfaces are closed. `void` opens the right end once the tension there reaches `sigma_c`; from then on it is a free surface (stress 0) that gives atoms to the metal.\n- The material values are round numbers for illustration, not measured data; only the atomic volume follows from the density and molar mass of copper. Published diffusion data scatter widely.\n\n### Analytic\n- Stress gradient that balances the electron wind: F = e Z rho_e j / Omega.\n- Before the void opens the tension at the end grows with the square root of time, 2 F sqrt(kappa t / pi), with the stress diffusivity kappa = D B Omega / (kB T). It reaches `sigma_c` at t = pi sigma_c^2 / (4 F^2 kappa).\n- At the end nothing moves any more: the stress falls linearly from 0 at the void to -F L at the closed end, and the void length is F L^2 / (2 B). Such a line stops degrading: it is saved by the compression of its far end (Blech effect).\n\n### Probes tab\n- `metal`: largest stress in the line, with the dashed `square_root_law` up to the opening. After it the largest stress is the tension left inside the line, which fades to 0.\n- `void`: volume of the void per metre of depth.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `t_void` | time at which the void opens [s] | 2e-3 (about nine time steps) |\n| `void_length` | final length of the void [m] | 6e-4 (the rest of the relaxation) |\n| `closed_end` | final stress at the closed end [Pa] | 5e-4 |\n\n### Notes\nRaise `sigma_c` above F L / 2 and the void never opens: the line is short enough for this current. Divide `L` or `j` by four to see the same.",
   "version": 1,
   "parameters": [
     {
@@ -153,7 +153,7 @@
       "name": "triangles",
       "kind": "triangles",
       "mode": "uniform",
-      "dx": "0.5*um"
+      "dx": "1*um"
     }
   ],
   "solvers": [],
@@ -178,7 +178,7 @@
       "selection": [],
       "operation": "expression",
       "reference": "t_open",
-      "tolerance": 0.03
+      "tolerance": 0.01
     },
     {
       "name": "void_length",

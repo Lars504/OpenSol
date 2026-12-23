@@ -1,6 +1,6 @@
 {
   "title": "Stage on two leaf springs, the stage as a rigid connector",
-  "description": "A stiff stage on two parallel leaf springs sways sideways. The stage is not drawn: a rigid connector joins the free ends of the springs and carries its mass and moment of inertia. Sway frequency against beam theory, over the length of the springs. Not run yet.\n\n### Model\n- Plane stress with a thickness, P2 triangles of 10 um: two leaves of `h_leaf` x `L_leaf` at the distance `d_leaf`, held at `y_lo`, void between them.\n- `rigid_connector` `stage` on `y_hi`: the ends of both leaves follow one rigid body, across the gap too. mass, mass_centre_y and inertia_z are those of a silicon block of `w_stage` x `h_stage` above the leaves (whole body, as the setting thickness is set).\n- Material values are round, illustrative numbers.\n\n### Analytic\nEach leaf is a beam clamped at the ground and guided at the stage, k = 2 x 12 E I / L^3; its own mass counts with 13 / 35 (kinetic energy of the static shape):\n- f = sqrt(k / (m_stage + 2 x 13/35 m_leaf)) / (2 pi). The leaves hardly stretch, so the stage hardly turns (left out, ~2e-3), as is the shear of the leaves (~1e-3).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `f_sway` | lowest frequency against beam theory | ~3e-3 (estimate) |\n\n### Results\n- `modes`: the frequencies; the second mode is a vibration of the leaves themselves, far above.\n- `stage`: displacement and rotation of the stage in the shown mode.\n- For the stiffness instead: stationary study, set force_x on the stage and read connector_u_x.",
+  "description": "A stiff stage on two parallel leaf springs sways sideways. The stage is not drawn: a rigid connector joins the free ends of the springs and carries its mass and moment of inertia. Sway frequency against beam theory, over the length of the springs.\n\n### Model\n- Plane stress with a thickness, P2 triangles of 20 um: two leaves of `h_leaf` x `L_leaf` at the distance `d_leaf`, held at `y_lo`, void between them.\n- `rigid_connector` `stage` on `y_hi`: the ends of both leaves follow one rigid body, across the gap too. mass, mass_centre_y and inertia_z are those of a silicon block of `w_stage` x `h_stage` above the leaves (whole body, as the setting thickness is set).\n- Material values are round, illustrative numbers.\n\n### Analytic\nEach leaf is a beam clamped at the ground and guided at the stage, k = 2 x 12 E I / L^3; its own mass counts with 13 / 35 (kinetic energy of the static shape):\n- f = sqrt(k / (m_stage + 2 x 13/35 m_leaf)) / (2 pi). The leaves hardly stretch, so the stage hardly turns (left out, ~2e-3), as is the shear of the leaves (~1e-3).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `f_sway` | lowest frequency against beam theory | 2e-3 (long leaves) to 4e-3 (short ones) |\n\n### Results\n- `modes`: the frequencies; the second mode is a vibration of the leaves themselves, far above.\n- `stage`: displacement and rotation of the stage in the shown mode.\n- For the stiffness instead: stationary study, set force_x on the stage and read connector_u_x.",
   "version": 1,
   "parameters": [
     {"name": "L_leaf", "expression": "1000*um", "description": "length of a leaf spring [m]"},
@@ -12,7 +12,7 @@
     {"name": "E_si", "expression": 169e9, "description": "Young's modulus along the leaves [Pa]"},
     {"name": "nu_si", "expression": 0.22, "description": "Poisson ratio"},
     {"name": "rho_si", "expression": 2330.0, "description": "density [kg/m^3]"},
-    {"name": "h_mesh", "expression": "10*um", "description": "triangle size [m]"},
+    {"name": "h_mesh", "expression": "20*um", "description": "triangle size [m]"},
     {"name": "m_stage", "expression": "rho_si*w_stage*h_stage*t_plate", "description": "mass of the stage [kg]"},
     {"name": "J_stage", "expression": "m_stage*(w_stage**2 + h_stage**2)/12", "description": "moment of inertia of the stage about its middle [kg m^2]"},
     {"name": "m_leaf", "expression": "rho_si*L_leaf*h_leaf*t_plate", "description": "mass of a leaf [kg]"},
@@ -53,7 +53,7 @@
             "sweep": {"parameter": "L_leaf", "values": [600e-6, 800e-6, 1000e-6]}},
   "derived_values": [
     {"name": "f_sway", "expression": "frequency", "selection": [], "operation": "min", "source": "solid.modes",
-     "reference": "f_ref", "tolerance": 1e-2}
+     "reference": "f_ref", "tolerance": 0.005}
   ],
   "analytic_curves": []
 }
