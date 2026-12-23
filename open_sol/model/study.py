@@ -2380,6 +2380,7 @@ def _selftest_cases():
     from .selftests_sampling import SAMPLING_SELFTEST_CASES   # StudySpec.parameter_study (samples, corners, yield)
     from .selftests_fab_layout import FAB_LAYOUT_SELFTEST_CASES   # fab exports: booleans, layouts, files
     from .selftests_layout_import import LAYOUT_IMPORT_SELFTEST_CASES   # fab imports: readers, model geometry
+    from .selftests_layout_rules import LAYOUT_RULES_SELFTEST_CASES   # design rules of a layout
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
     from .selftests_geometry_array import GEOMETRY_ARRAY_SELFTEST_CASES
     from .selftests_geometry_spline import GEOMETRY_SPLINE_SELFTEST_CASES
@@ -2409,7 +2410,8 @@ def _selftest_cases():
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
             *RUN_COMPARE_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
-            *LAYOUT_IMPORT_SELFTEST_CASES, *QUANTUM_NOISE_SELFTEST_CASES, *APP_SELFTEST_CASES,
+            *LAYOUT_IMPORT_SELFTEST_CASES, *LAYOUT_RULES_SELFTEST_CASES,
+            *QUANTUM_NOISE_SELFTEST_CASES, *APP_SELFTEST_CASES,
             *RCWA_SELFTEST_CASES)
 
 

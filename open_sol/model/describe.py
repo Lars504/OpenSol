@@ -18,6 +18,7 @@ from .analytic import (CURVE_FUNCTION_DESCRIPTIONS, CURVE_RESULT_KINDS, DERIVED_
                        MAX_FIT_DEGREE, PEAK_FIT_QUANTITIES)
 from .app_layout import LAYOUT_HELP
 from .geometry import GEOMETRY_KINDS
+from .layout_rules import RULES as LAYOUT_RULES
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
 from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, INTERFACE_OPERATIONS, INTERFACE_PROJECTIONS,
                      INTERFACE_VARIABLES, ISSUE_LEVELS, MESH_PARAMS, PARAM_KINDS,
@@ -1019,6 +1020,11 @@ _RESULTS_NOTES = (
         '(material, height, thickness, sidewall angle per layer: no --material, --stack, --sidewall, --slices); prints '
         'per layer its material, object count and file, then the notes; '
         'exit 1 when a file or an option does not fit (e.g. a plane layer without --stack in a 3D model).',
+        'check-layout FILE ... --rule RULE:LAYER[,OTHER]=MINIMUM ... [--rules RULES.json] [--slack M] [--unit M] '
+        '[--cell NAME] [--tolerance M] [--out FILE] [--json]: CPU-only design-rule check of layout files '
+        '(api.check_layout) -> <first file stem>_layout_check.json beside the file; prints each rule with its '
+        'violations (at most 10, the report has all) and the layers without a rule; exit 0 when every rule holds, 1 '
+        'when one is broken or cannot be checked (e.g. a layer without shapes).',
         'selftest [NAME ...] [--heavy | --all] [--out DIR] [--reset] [--json] [--list]: the built-in checks, then the '
         'registered analytic cases (the named ones, heavy or not; else the non-heavy ones, with --heavy only the '
         'heavy ones, with --all every one) -> selftest_report_light.json, selftest_report_heavy.json (--all: both) '
@@ -1600,6 +1606,17 @@ _RESULTS_NOTES = (
         'imported (text, open lines, unfilled shapes, strokes). out: the model is also saved there. ValueError for a file a reader cannot read correctly (e.g. '
         'an aperture macro, several GDS top cells without cell, a DXF or STL without unit) or an option that does '
         'not fit.',
+        'check_layout(layout, rules, unit=None, cell=None, tolerance=None, slack=None) -> {passed, n_violations, '
+        'slack, rules: [{rule, layer, other, minimum, unit, passed, n_violations, smallest}], violations: [{index, '
+        'rule, layer, other, minimum, measured, unit, kind, points, box}], unchecked_layers, notes}: CPU-only '
+        'design-rule check on the exact outlines of a layout: a file or list of files as for import_layout, a '
+        'gdsfactory / kfactory / klayout.db cell, or a Layout. rules: a list of {rule, layer, minimum, other '
+        '(separation, enclosure only)} or a JSON file with it, SI units. '
+        + '; '.join(f'{name} [{unit}]: {text}' for name, (_, unit, text) in LAYOUT_RULES.items()) + '. '
+        'One violation is one place: the smallest value there, the two points it lies between, the box around all of '
+        'it. slack [m]: a length passes down to minimum - slack (default 1e-12: equal passes; about 1.5 grid steps '
+        'also let slanted and curved outlines pass whose points were rounded to the grid). ValueError for a layer '
+        'without shapes. It does not replace the check with the rule deck of the foundry.',
         "read_process_stack(path) -> ProcessStack; write_process_stack(stack, path) -> path: a reusable process stack "
         "file for import_layout. JSON object {format: 'process_stack', version: 1, length_unit: 'm' | 'mm' | 'um' | "
         "'nm' (of every length), layers: [...], title, materials {name: {library, properties, dispersion}} (as in a "

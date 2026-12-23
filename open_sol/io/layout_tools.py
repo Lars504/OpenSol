@@ -25,15 +25,8 @@ def read_cell(cell, ports=None, port_type='optical', port_layer=None, top_cell=N
     LayoutPorts or {'name', 'position': (x, y) [m], 'direction' [deg], 'width' [m], 'layer'} dicts. port_layer: the
     layout layer ('1/0') the port guides are drawn on, in place of the ports' own (ports on a marker layer).
     top_cell: which top cell of a klayout Layout or GDS file. ValueError / TypeError for what cannot be read."""
-    source = cell
-    if isinstance(cell, Layout):
-        layout = cell
-    elif isinstance(cell, (str, os.PathLike)):
-        layout, _ = read_layout(cell, cell=top_cell)
-    else:
-        cell = _database_cell(cell, top_cell)
-        layout = cell_layout(cell)
-    own = getattr(source, 'ports', None)
+    layout = read_shapes(cell, top_cell)
+    own = getattr(cell, 'ports', None)
     chosen, absorbed = _chosen_ports(own, ports, port_type)
     if port_layer is not None:
         chosen, absorbed = (tuple(replace(port, layer=str(port_layer)) for port in group)
@@ -42,6 +35,15 @@ def read_cell(cell, ports=None, port_type='optical', port_layer=None, top_cell=N
 
 
 # ---- shapes ----
+def read_shapes(cell, top_cell=None) -> Layout:
+    """The Layout of a layout cell (what read_cell takes), its ports left aside."""
+    if isinstance(cell, Layout):
+        return cell
+    if isinstance(cell, (str, os.PathLike)):
+        return read_layout(cell, cell=top_cell)[0]
+    return cell_layout(_database_cell(cell, top_cell))
+
+
 def _database_cell(cell, top_cell):
     """The klayout.db Cell behind a cell object."""
     cell = getattr(cell, 'kdb_cell', cell)   # kfactory / gdsfactory wrap one

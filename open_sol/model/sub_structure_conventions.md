@@ -207,6 +207,13 @@ templates, describe. Current state, no changelog.
   holds because x positions on a slab line are snapped (`_snapped`); a new producer of trapezoids keeps the shared
   slab-line points (extrusion walls are subdivided at them: STL watertightness). Outer loops counter-clockwise, holes
   clockwise; writers of hole-free formats use `hole_free_polygons` (keyholes, bisection above max_points).
+- Design rules (`layout_rules.check_rules` of a Layout on `polygon_spacing`; api.check_layout, CLI `check-layout`):
+  expects the united rings of the readers (a hand-made Layout with overlapping loops goes through
+  `loops(boolean(...))` first), region on the left of every ring; the gap is the same search on the reversed rings.
+  "Narrow" is what `core.length_scale` measures on its raster (walls within 47 deg of parallel; corners and bends free),
+  but a bump or dent narrower than the limit counts however shallow it is, so outlines drawn as steps of a grid fail at
+  their flat tops. A new candidate chord belongs to one of the three families of the `polygon_spacing` header, which
+  make the shortest one certain. A rule that needs drawn vertices (grid snapping) does not fit: unions add crossings.
 - Layout imports (`layout_import.layout_model` of an io.fab_import Layout; api.import_layout, CLI `import-layout`):
   every layer becomes polygon objects (a hole: a difference of polygons, never a keyhole polygon, whose doubled
   bridge edges the meshers' PSLG would not take) and one material, appended after the model's materials (paint order:

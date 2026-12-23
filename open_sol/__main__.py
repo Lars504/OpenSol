@@ -1,22 +1,25 @@
 """Command line python -m open_sol describe | template | check | profile | run | app | show | circuit | selftest |
-mesh-study | export | import-layout; every command leaves a file (app --list only prints).
+mesh-study | export | import-layout | check-layout; every command leaves a file (app --list only prints).
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
 import argparse
 import json
 import os
 import re
 import sys
+import textwrap
 import time
 from pathlib import Path
 
 from . import __version__, api
 from .api.app import APP_RESULT_FILE
 from .api.common import apply_parameters, cells_text
+from .api.layout_check import read_rules
 from .api.photonic_circuits import RESULT_FILE, VARIATION_FILE, save_circuit_failure
 from .core import host_memory
 from .io.results_io import json_safe, load_summary, write_json
 from .model.describe import UnknownTopicError, reference_files
 from .model.expressions import error_message, evaluate_parameters
+from .model.layout_rules import RULES, rule_of_text, violation_text
 from .model.parameter_study import yield_text
 from .model.process_stack import UNLISTED_CHOICES
 from .model.schema import get_registry
@@ -24,6 +27,7 @@ from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, struc
 
 _MAX_ISSUE_LINES = 30
 _MAX_ERROR_LINES = 10
+_MAX_VIOLATION_LINES = 10   # per layout rule; the report file has all
 _OUTLINE_KEYS = ('title', 'description', 'parameters', 'domain', 'geometry', 'selections', 'materials', 'physics',
                  'couplings', 'meshes', 'solvers', 'solver_defaults', 'study', 'derived_values', 'analytic_curves',
                  'derived_curves', 'app')
@@ -298,6 +302,38 @@ def _build_parser():
     import_parser.add_argument('--title', default='Imported layout', help='title of a new model')
     import_parser.add_argument('--json', action='store_true', help='print the result (without the model) as JSON')
     import_parser.set_defaults(handler=_import_layout)
+
+    rules_parser = commands.add_parser(
+        'check-layout', formatter_class=argparse.RawDescriptionHelpFormatter,
+        help='design rules (width, gap, separation, enclosure, area, angle) of layout files -> '
+             '<file stem>_layout_check.json; exit 1 when a rule is broken',
+        description='Checks the exact outlines of .gds, .dxf, .svg or .gbr / .ger files. It does not replace the check '
+                    "with the foundry's own rule deck.\n\nRules (minimum in SI units):\n"
+                    + '\n'.join(textwrap.fill(f'{name} [{unit}]: {text}', 100, initial_indent='  ',
+                                              subsequent_indent='    ') for name, (_, unit, text) in RULES.items()))
+    rules_parser.add_argument('files', nargs='+', help='layout files (layers of the same name are merged)')
+    rules_parser.add_argument('--rule', action='append', default=[], metavar='RULE:LAYER[,OTHER]=MINIMUM',
+                              dest='layout_rules', type=_layout_rule,
+                              help='a rule (repeatable), e.g. --rule gap:1/0=2e-7 --rule enclosure:2/0,1/0=1e-7 (layer '
+                                   '2/0 inside 1/0)')
+    rules_parser.add_argument('--rules', metavar='FILE',
+                              help='JSON file with a list of rules {"rule", "layer", "minimum", "other"}, in addition '
+                                   'to --rule')
+    rules_parser.add_argument('--slack', type=float, metavar='M',
+                              help='a length passes down to its minimum less this [m] (default 1e-12: equal passes; '
+                                   'about 1.5 grid steps also let slanted and curved outlines pass whose points were '
+                                   'rounded to the grid)')
+    rules_parser.add_argument('--unit', type=float, metavar='M',
+                              help='length of one DXF / SVG file unit [m] (overrides the file; GDS and Gerber carry '
+                                   'theirs)')
+    rules_parser.add_argument('--cell', help='GDS top cell (default: the one cell no other references)')
+    rules_parser.add_argument('--tolerance', type=float, metavar='M',
+                              help='chord error of curves [m] (default as for import-layout)')
+    rules_parser.add_argument('--out', metavar='FILE',
+                              help='report to write (default <first file stem>_layout_check.json beside the first '
+                                   'file)')
+    rules_parser.add_argument('--json', action='store_true', help='print the report as JSON')
+    rules_parser.set_defaults(handler=_check_layout)
     return parser
 
 
@@ -356,6 +392,14 @@ def _layer_angle_pair(text):
     if not equals or not layer.strip() or angle is None:
         raise argparse.ArgumentTypeError(f'--sidewall takes LAYER=DEG (degrees from the vertical), got {text!r}')
     return layer.strip(), angle
+
+
+def _layout_rule(text):
+    """argparse type of --rule RULE:LAYER[,OTHER]=MINIMUM: a model.layout_rules.LayoutRule."""
+    try:
+        return rule_of_text(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _offset_values(text):
@@ -1274,6 +1318,44 @@ def _import_layout(args):
         print(f'note: {note}')
     print(f"model written to {result['file']}")
     return 0
+
+
+def _check_layout(args):
+    """check-layout: design rules of layout files; exit 1 when one is broken or cannot be checked."""
+    missing = [name for name in [*args.files, *([args.rules] if args.rules else [])] if not Path(name).is_file()]
+    if missing:
+        return _usage_error(f"no such file: {', '.join(missing)}")
+    if not args.layout_rules and not args.rules:
+        return _usage_error('give the rules to check: --rule (repeatable) or --rules FILE')
+    first = Path(args.files[0])
+    target = first.with_name(f'{first.stem}_layout_check.json') if args.out is None else Path(args.out)
+    try:
+        rules = args.layout_rules + (read_rules(args.rules) if args.rules else [])
+        result = api.check_layout(args.files, rules, unit=args.unit, cell=args.cell, tolerance=args.tolerance,
+                                  slack=args.slack)
+    except ValueError as exc:   # file, rule or option errors
+        print(f'open_sol check-layout: {error_message(exc)}', file=sys.stderr)
+        return 1
+    result = {'files': args.files, **result}
+    write_json(target, result)
+    if args.json:
+        _print_json(result)
+        return 0 if result['passed'] else 1
+    for index, (rule, record) in enumerate(zip(rules, result['rules'])):
+        broken = [entry for entry in result['violations'] if entry['index'] == index]
+        print(f"{rule.text} at least {rule.minimum:g} {rule.unit}: "
+              + ('ok' if record['passed'] else f'{len(broken)} violations'))
+        for entry in broken[:_MAX_VIOLATION_LINES]:
+            print(f'  {violation_text(entry)}')
+        if len(broken) > _MAX_VIOLATION_LINES:
+            print(f'  ... {len(broken) - _MAX_VIOLATION_LINES} more in the report')
+    if result['unchecked_layers']:
+        print(f"layers without a rule: {', '.join(result['unchecked_layers'])}")
+    for note in result['notes']:
+        print(f'note: {note}')
+    print(f"{'passed' if result['passed'] else 'not passed'}: {result['n_violations']} violations of {len(rules)} "
+          f'rules; report written to {target}')
+    return 0 if result['passed'] else 1
 
 
 def _print_json(data):

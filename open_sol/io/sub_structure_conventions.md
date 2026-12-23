@@ -48,6 +48,7 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   and `LayoutPort`s): only `klayout.db.Region` is imported (inside a function); everything else is used by the
   attributes the objects offer. Ports are read through kfactory's d... values, micrometres for a database-unit and a
   micrometre port alike. The path of a file goes through `read_layout`.
+  `read_shapes` gives the Layout alone (api.check_layout).
 - Fab imports (`fab_import.read_layout` -> a model.fab_layout Layout, metres): each reader returns per layer one
   region (`_region`: exact booleans, so overlaps and holes are resolved at read time) and appends a note for anything
   it skips; what it cannot read correctly (aperture macros, several GDS top cells without `cell` (top cells in `GDS_META_CELLS`, e.g. KLayout's `$$$CONTEXT_INFO$$$`, or

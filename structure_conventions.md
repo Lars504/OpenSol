@@ -23,7 +23,7 @@ open_sol/
 ├── __init__.py      # public scripting API; imports without cupy (core.backend stand-ins; nothing allocates at import)
 ├── api/             # headless (no Qt) entry points: describe, template / load / save, check, scene_figure, run,
 │                    # selftest, Results, RunError, run_app / app_page (__init__ re-exports them from app, check_report,
-│                    # run_pipeline, results, pages (export_html), selftest_runner, layout_cells and common)
+│                    # run_pipeline, results, pages (export_html), selftest_runner, layout_cells, layout_check and common)
 ├── __main__.py      # CLI over api: describe | template | check | run | app | show | selftest | mesh-study | profile;
 │                    # exit 0 ok / 1 model, run, selftest or doc-check failure / 2 usage
 ├── api_reference.md # describe() text for agents ('## Contents' of line ranges: read it in offset / limit slices);

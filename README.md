@@ -131,6 +131,7 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
 |---|---|
 | Build, check and run models without Python state; agents | CLI `python -m open_sol describe / check / run / show / selftest` |
 | The same from Python, results as arrays | `open_sol.api`: `template`, `load` / `save`, `check`, `run` -> `Results` (parameter sweeps: `examples/multiphysics/tfln_ring_thermo_optic.py`) |
+| Design rules of a layout file (width, gap, separation, enclosure, area, corner angle) | `open_sol.api`: `check_layout`; CLI `check-layout` |
 | S-parameters of a KLayout / gdsfactory cell | `open_sol.api`: `simulate_cell` (`layout_cell_model`: its model) |
 | Photonic circuits: spectrum, or data link with reflections | `open_sol.api`: `run_circuit`, `run_circuit_variation` (Monte Carlo, corners, yield), `check_circuit`, `photonic_component_catalogue`; CLI `circuit` |
 | Fast approximate model of a parameter study: yield, sensitivity, optimum | `open_sol.api`: `Results.surrogate`, `fit_surrogate`, `save_surrogate` / `load_surrogate` |
