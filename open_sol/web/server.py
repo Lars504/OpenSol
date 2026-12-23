@@ -21,7 +21,8 @@ Built-in protocol (the front end in static/ is written against it):
                          JOB_LOG_REPLAY_LINES of app.job_log (a reloaded page shows the running job's messages), never
                          again in a later log event of that connection.
                          Extensions add: mesh_store {mesh} (mesh_api), scene_field {key} (scene_api), run_status /
-                         status / alert (run_api), shutdown (windows_api).
+                         status / alert (run_api), shutdown (windows_api), circuit {revision} (circuit_api: read
+                         GET /api/circuit again).
                          Iteration log (worker_pump, read through iterations_api's GET /api/iterations): iterations
                          {run, version, current}, the worker's per-iteration solver values changed (at most every
                          WorkerJobs ITERATIONS_PERIOD_S while a job records; the last change at once when the worker
@@ -40,7 +41,8 @@ export_curves, field}; the canvas field's animation and movie export: animation_
 frame_image}, POST /api/animation and /api/animation/movie, GET /static/video.js (page_common.js's recorder as
 window.OSVideo; an exact route, so it wins over the '/static' prefix); File > Export layout… / Import layout…
 (fabrication files of the geometry, and geometry from them): layout_api, GET /api/layout/info, POST
-/api/layout/export, GET /api/layout/import_info, POST /api/layout/import_layers and /api/layout/import.
+/api/layout/export, GET /api/layout/import_info, POST /api/layout/import_layers and /api/layout/import; photonic
+circuits (a second kind of document beside the model, `/?view=circuit` alone in a tab): circuit_api, /api/circuit/*.
 
 Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imported at start-up and given
 `register(app)`; any failure, a missing module included, stops the start):
@@ -118,7 +120,7 @@ from .worker_pump import WorkerPump
 
 EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'animation_api', 'mesh_api', 'plot_export',
               'settings_api', 'model_view', 'flow_api', 'run_api', 'windows_api', 'iterations_api',
-              'compare_api', 'layout_api')
+              'compare_api', 'layout_api', 'circuit_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 SSE_WRITE_TIMEOUT_SECONDS = 60.0            # an SSE client not reading for this long is dropped

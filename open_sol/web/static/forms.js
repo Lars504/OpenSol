@@ -13,10 +13,15 @@
      /api/forms/edit {path, edit: 'field', args: {key, text|value}}; a refusal shows in red under the field (the text
      stays) and in the status bar.
    - Every text, rule, enabled flag and reason is the server's; Markdown arrives as server-made safe HTML
-     (field.html). Section and field options: web/forms_core.py docstring. */
+     (field.html). Section and field options: web/forms_core.py docstring.
+   - OS.forms.create({api, committed(reply, path)}) -> {render, flush, refresh, focusField(key)}: another form with its own
+     state over another server source (circuit.js: api '/api/circuit/form', the same three routes); committed runs
+     after every accepted edit. The model's form below is the instance with api '/api/forms'. */
 (function () {
   'use strict';
 
+/* one form: everything down to `return` is its state and functions (kept at the file's indentation) */
+function createForm(source) {
   const TEXT_KINDS = new Set(['number', 'expression', 'list', 'table', 'text', 'markdown']);
   const CHECK_DELAY_MS = 250;
 
@@ -205,7 +210,7 @@
 
   /* ---------------------------------------------------------------------------------------------- server calls */
   async function fetchDescription(path) {
-    const res = await fetch(`/api/forms/node?path=${encodeURIComponent(JSON.stringify(path))}`, { cache: 'no-store' });
+    const res = await fetch(`${source.api}/node?path=${encodeURIComponent(JSON.stringify(path))}`, { cache: 'no-store' });
     if (!res.ok) { const e = await readError(res); const err = new Error(e.message); err.traceback = e.traceback; throw err; }
     return res.text();
   }
@@ -222,7 +227,7 @@
     const name = field.label || field.text || field.key;
     let res;
     try {
-      res = await fetch('/api/forms/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      res = await fetch(`${source.api}/edit`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                              body: JSON.stringify({ path, edit: 'field', args: { key: field.key, ...payload } }) });
     } catch (e) { reportError(`Edit ${name} failed`, String(e)); return false; }
     const moved = pathKey(path) !== S.key;   // the form moved on meanwhile: a refusal still reaches the status bar
@@ -237,8 +242,7 @@
     try { reply = await res.json(); }
     catch (e) { reportError(`Edit ${name}: unreadable reply`, String(e)); return false; }
     if (reply.note) notify(reply.note, false);
-    const OS = window.OS;
-    if (OS && typeof OS.refresh === 'function') OS.refresh();
+    source.committed(reply, path);
     if (moved) return false;
     S.errors.delete(field.key);
     S.live.delete(field.key);
@@ -258,7 +262,7 @@
       const text = input.value;
       if (text === (S.committed.get(field.key) ?? '')) { S.live.delete(field.key); showFieldError(field.key); return; }
       let reply;
-      try { reply = await (os().post('/api/forms/check', { path, key: field.key, text })); }
+      try { reply = await (os().post(`${source.api}/check`, { path, key: field.key, text })); }
       catch (e) { if (pathKey(path) === S.key) reportError(`Check ${field.label || field.key} failed`, e.message, e.traceback); return; }
       if (pathKey(path) !== S.key || input.value !== text) return;   // moved on / typed further
       S.live.set(field.key, { issue: reply.issue || '', readback: reply.readback || '' });
@@ -340,7 +344,7 @@
     input.addEventListener('mouseenter', () => showFieldError(field.key));   // the tip follows the typed text and box width
     const parts = [swatch(field.swatch), input, h('span', { class: 'fs-readback', text: field.readback || '' })];
     if (field.suggestions && field.suggestions.length) {
-      const id = `fs-list-${field.key.replace(/[^\w-]/g, '_')}`;
+      const id = `fs-list-${`${source.api}-${field.key}`.replace(/[^\w-]/g, '_')}`;
       input.setAttribute('list', id);
       parts.push(h('datalist', { id }, field.suggestions.map((s) => h('option', { value: s.value, label: s.label }))));
     }
@@ -963,16 +967,29 @@
     while (S.pending.size) await Promise.allSettled([...S.pending]);
   }
 
+  /* the field `key` of the form shown (once its description is read) in view and focused, e.g. from a problem list */
+  async function focusField(key) {
+    await nextFetch();
+    const row = rowOf(key);
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    const input = row.querySelector('input:not([disabled]), select:not([disabled]), textarea:not([hidden]):not([disabled])');
+    if (input) input.focus();
+  }
+
+  return { render: formRenderer, flush: flushEdits, refresh: scheduleFetch, focusField, onState, onMeshStore, onIssues };
+}
+
   function install() {
-    const OS = os();
-    OS.formRenderer = formRenderer;
-    OS.flushEdits = flushEdits;
-    if (typeof OS.on === 'function') {
-      OS.on('state', onState);
-      OS.on('mesh_store', onMeshStore);   // Build mesh status (meshing, done, failed): no state.version change
-      OS.on('issues', onIssues);          // set_element_counts / set_memory_budget: no state.version change
-    }
-    OS.forms = { refresh: scheduleFetch };
+    const OS = window.OS;
+    if (!OS) throw new Error('forms.js: window.OS is missing (app.js must define it before forms.js runs)');
+    const model = createForm({ api: '/api/forms', committed: () => OS.refresh() });
+    OS.formRenderer = model.render;
+    OS.flushEdits = model.flush;
+    OS.on('state', model.onState);
+    OS.on('mesh_store', model.onMeshStore);   // Build mesh status (meshing, done, failed): no state.version change
+    OS.on('issues', model.onIssues);          // set_element_counts / set_memory_budget: no state.version change
+    OS.forms = { refresh: model.refresh, create: createForm };
   }
 
   if (window.OS) install();

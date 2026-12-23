@@ -4,8 +4,8 @@
    Self-contained: no external scripts, fonts or CDNs.
 
    PLUGIN CONTRACT (window.OS). index.html loads app.js first, then plot.js, forms.js, canvas.js, video.js (served:
-   viz/page_common.js's recorder), animation.js, mesh.js, results.js, iterations.js, flow.js, compare.js (each guarded: a missing file shows in the error banner), then calls OS.start() on
-   DOMContentLoaded.
+   viz/page_common.js's recorder), animation.js, mesh.js, results.js, iterations.js, flow.js, compare.js, circuit.js
+   (each guarded: a missing file shows in the error banner), then calls OS.start() on DOMContentLoaded.
    Plugins use only these members:
      OS.api(path)            -> Promise<json>         GET; rejects on HTTP errors (message + server traceback)
      OS.apiBinary(path)      -> Promise<ArrayBuffer>  GET of binary data (e.g. '/array/<id>')
@@ -48,6 +48,9 @@
                              = cancelled); start folder and the folder this process last used per kind ('model' |
                              'run' | 'export' | 'import')
      OS.colormap(name)       -> Promise<Uint8Array(768)> a matplotlib colormap table
+     OS.choose(title, text, buttons)  -> Promise<key>: a question (buttons [[key, label, primary]]; Esc answers the last)
+     OS.beforeQuit(fn)       fn() -> Promise<bool>, asked before Quit stops the server: false keeps it (a document of
+                             the plugin with unsaved changes); OS.leaving: the page is going (no unload question)
      OS.start()              called once by index.html
    Menus (gui.main_window._create_menus): File, Edit, Geometry, Study, View, Examples, Help, built when opened from
    the server's lists (templates, recent files, examples, windows, canvas tools). Shortcuts as Qt, except the keys a
@@ -711,8 +714,10 @@ async function duplicateWindow() {
 }
 
 /* ---- Quit: stop the job and the worker, then the server (closeEvent; Force quit while a solve finishes) ---- */
+const quitGuards = [];   // OS.beforeQuit: the plugins' own questions about unsaved work
 async function quit() {
   if (!await confirmDiscard()) return;
+  for (const guard of quitGuards) if (!await guard()) return;
   S.quitting = true;
   try { await postJSON('/api/shutdown', {}); }
   catch (e) { S.quitting = false; showError('Quit failed', e.message, e.traceback); return; }
@@ -1287,6 +1292,9 @@ function viewMenu() {
     // Compare runs (compare.js)
     item('Compare runs', () => showPanel('compare'), { enabled: panels.has('compare'),
       tip: 'Saved runs side by side: what differs, what each cost and what each gave' }),
+    // Photonic circuit (circuit.js): its own document beside the model
+    item('Photonic circuit', () => showPanel('circuit'), { enabled: panels.has('circuit'),
+      tip: 'Draw lasers, modulators, waveguides and receivers, and calculate a spectrum or a data link' }),
   ];
 }
 
@@ -2497,6 +2505,9 @@ const OS = window.OS = {
   showError: (message, traceback) => showError('Error', message, traceback),
   alert: alertDialog,   // OS.alert(title, text) -> Promise: a message box with OK (Qt QMessageBox.warning)
   modal: openModal,     // OS.modal(children, onCancel) -> {close, open}: a dialog of these nodes (edit_tools.js)
+  choose,               // OS.choose(title, text, buttons) -> Promise<key>
+  beforeQuit: (fn) => { quitGuards.push(fn); },
+  get leaving() { return S.quitting || S.reloading; },
   notice: (text, bad) => { notice(text, bad); logLine(bad ? 'warning' : 'info', text); },
   showPanel: (id) => {
     if (!panels.has(id)) throw new Error(`OS.showPanel: no panel '${id}'`);

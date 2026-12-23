@@ -513,6 +513,30 @@ there and in `static/` together.
   rules (display_grid, `app.store_array` ids read as `/array/<id>` bytes, OS.colormap, server tick texts). Class
   names in compare.js are `cmp-` prefixed: app.css styles bare `.group` etc. globally.
 
+## Photonic circuit (`circuit_api`, `circuit_document`, `circuit_drawing`, `circuit_forms`, `circuit_results`, `static/circuit.js`)
+
+- A second kind of document: one `CircuitDocument` per server process (undo, file state, checks), made at the first
+  request. It touches neither `app.document`, `app.doc_lock` nor the backend worker. `circuit` is replaced, never
+  changed in place, so checks and runs take it under `document.lock` and work outside. Every change broadcasts
+  `circuit`; the page then reads `GET /api/circuit` whole (one request at a time) and draws it anew.
+- `document.content` (all but places, title, description) decides whether a check or a result still holds: something
+  new in the file format that no result depends on is left out in `content_of`.
+- The browser holds no rule: box sizes, port places, tag places and snapping of new parts are `circuit_drawing`,
+  refusals and issue places Python. Component forms are generic from the catalogue: a new component type needs only a
+  line drawing in `GLYPHS` (circuit.js), and shows without one too.
+- The view's forms are a second instance of forms.js (`OS.forms.create`) over `/api/circuit/form/*`; its server side is
+  `forms_core.Form` with `circuit_forms._CircuitContent` in the document's place, which answers only what `Form` and
+  `FormContext` ask: a new demand there needs an answer here.
+- A run is one daemon thread on the CPU and cannot be interrupted; Stop drops its result, and the next run waits for its
+  end. Never say "cancelled" to the user before the thread has ended.
+- Signals reach the browser thinned (`circuit_results.thin`: smallest and largest value per stretch) and are asked for
+  again with the `window` zoomed into. Never send `result.to_dict()`: a long pattern holds millions of samples.
+- File names of a circuit are relative to its file; an unsaved circuit has no folder, so only whole paths are taken
+  then, and Save rewrites them (undo steps too).
+- circuit.js takes its keys in a capturing `keydown` listener while the view has the focus: the page's own shortcuts
+  mean the model. A new global shortcut of app.js that makes sense for a circuit goes into its `onKey` too.
+- Example circuits are package data `static/circuit_example_*.json`, offered in name order.
+
 ## Run status, Save run, windows, Quit, Export / Import layout (`run_api`, `windows_api`, `layout_api`)
 
 - Every text of the run status line (beside the menus), Progress tab, memory gauge, build / study log lines and status messages is

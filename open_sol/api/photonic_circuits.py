@@ -1,11 +1,15 @@
 """Photonic circuits from a script or a front end (open_sol.photonic_circuit): load_circuit / save_circuit,
 check_circuit, run_circuit, save_circuit_result, photonic_component_catalogue. A circuit is a CircuitSpec, a dict of the
-file format or a file path."""
+file format or a file path. The dataclasses of a circuit are importable from here for an editor (web.circuit_document).
+"""
 from pathlib import Path
 
 from ..io.results_io import write_json
 from ..photonic_circuit import CircuitError, document, run, validation
 from ..photonic_circuit.components import catalogue, port_dict
+from ..photonic_circuit.document import (CircuitSpec, ConnectionSpec, ExternalPortSpec,  # noqa: F401 (for editors: web)
+                                         InstanceSpec)
+from ..photonic_circuit.validation import issue_dict
 
 RESULT_FILE = 'circuit_result.json'
 
@@ -28,7 +32,7 @@ def check_circuit(circuit, analysis=None) -> dict:
     catalogue, those of a component with an unknown port list missing."""
     checked = validation.check_circuit(document.as_circuit(circuit), analysis)
     return {'ok': not checked.errors, 'analysis': checked.analysis,
-            'issues': [validation.issue_dict(issue) for issue in checked.issues],
+            'issues': [issue_dict(issue) for issue in checked.issues],
             'ports': {name: [port_dict(port) for port in ports.values()] for name, ports in checked.ports.items()},
             'parameters': checked.parameters}
 
@@ -63,7 +67,7 @@ def save_circuit_failure(error, analysis, out_dir):
     """Write circuit_result.json of a CircuitError: {'analysis', 'failed': true, 'issues'}. Returns its dict."""
     if not isinstance(error, CircuitError):
         raise TypeError(f'expected a CircuitError, got {type(error).__name__}')
-    record = {'analysis': analysis, 'failed': True, 'issues': [validation.issue_dict(issue) for issue in error.issues]}
+    record = {'analysis': analysis, 'failed': True, 'issues': [issue_dict(issue) for issue in error.issues]}
     write_json(Path(out_dir) / RESULT_FILE, record)
     return record
 

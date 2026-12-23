@@ -1,0 +1,60 @@
+{
+  "format": "open_sol.photonic_circuit",
+  "version": 1,
+  "title": "Ring filter with drop port",
+  "description": "A ring between two waveguides moves light of certain wavelengths from one to the other.\n\nCalculate the spectrum. Light from the input that fits the ring leaves at the drop port, all other light goes through. A larger coupling makes the dips wider. A longer ring brings them closer together.",
+  "parameters": [
+    {
+      "name": "coupling",
+      "expression": 0.05,
+      "description": "Power that crosses between ring and waveguide in one pass"
+    }
+  ],
+  "instances": [
+    {
+      "name": "ring_1",
+      "type": "ring_filter_add_drop",
+      "parameters": {
+        "coupling": "coupling",
+        "drop_coupling": "coupling"
+      },
+      "x": 200.0,
+      "y": 100.0
+    }
+  ],
+  "connections": [],
+  "external_ports": [
+    {
+      "name": "input",
+      "port": "ring_1.in",
+      "x": 150.0,
+      "y": 120.0
+    },
+    {
+      "name": "through",
+      "port": "ring_1.through",
+      "x": 370.0,
+      "y": 120.0
+    },
+    {
+      "name": "drop",
+      "port": "ring_1.drop",
+      "x": 150.0,
+      "y": 140.0
+    },
+    {
+      "name": "add",
+      "port": "ring_1.add",
+      "x": 370.0,
+      "y": 140.0
+    }
+  ],
+  "analysis": {
+    "type": "spectrum",
+    "common": {},
+    "spectrum": {
+      "points": 4001
+    },
+    "link": {}
+  }
+}

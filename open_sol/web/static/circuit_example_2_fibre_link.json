@@ -1,0 +1,100 @@
+{
+  "format": "open_sol.photonic_circuit",
+  "version": 1,
+  "title": "Data link over fibre",
+  "description": "A laser, a modulator driven by a bit pattern, 5 km of fibre and a receiver.\n\nCalculate the data link and look at the eye diagram and the bit error rate of the receiver. More loss closes the eye with noise. A longer fibre closes it by spreading the pulses.",
+  "parameters": [
+    {
+      "name": "extra_loss",
+      "expression": 9.0,
+      "description": "Loss of connectors and splitters in dB"
+    }
+  ],
+  "instances": [
+    {
+      "name": "laser_1",
+      "type": "laser",
+      "parameters": {
+        "power": 0.001,
+        "intensity_noise": -150.0
+      },
+      "x": 0.0,
+      "y": 120.0
+    },
+    {
+      "name": "pattern_1",
+      "type": "pattern",
+      "parameters": {
+        "low": -2.0,
+        "high": 2.0
+      },
+      "x": 0.0,
+      "y": 0.0
+    },
+    {
+      "name": "modulator_1",
+      "type": "mach_zehnder_modulator",
+      "parameters": {
+        "extinction_ratio": 25.0,
+        "loss_db": 3.0,
+        "bandwidth": 30000000000.0
+      },
+      "x": 210.0,
+      "y": 120.0
+    },
+    {
+      "name": "fibre_1",
+      "type": "fibre",
+      "parameters": {
+        "length": 5000.0
+      },
+      "x": 420.0,
+      "y": 120.0
+    },
+    {
+      "name": "attenuator_1",
+      "type": "attenuator",
+      "parameters": {
+        "attenuation": "extra_loss"
+      },
+      "x": 630.0,
+      "y": 120.0
+    },
+    {
+      "name": "receiver_1",
+      "type": "receiver",
+      "parameters": {},
+      "x": 840.0,
+      "y": 120.0
+    }
+  ],
+  "connections": [
+    {
+      "first": "laser_1.out",
+      "second": "modulator_1.in"
+    },
+    {
+      "first": "pattern_1.out",
+      "second": "modulator_1.drive"
+    },
+    {
+      "first": "modulator_1.out",
+      "second": "fibre_1.in"
+    },
+    {
+      "first": "fibre_1.out",
+      "second": "attenuator_1.in"
+    },
+    {
+      "first": "attenuator_1.out",
+      "second": "receiver_1.in"
+    }
+  ],
+  "external_ports": [],
+  "analysis": {
+    "type": "link",
+    "common": {},
+    "spectrum": {},
+    "link": {}
+  }
+}

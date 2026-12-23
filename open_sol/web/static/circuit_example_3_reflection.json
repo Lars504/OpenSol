@@ -1,0 +1,111 @@
+{
+  "format": "open_sol.photonic_circuit",
+  "version": 1,
+  "title": "Reflection back to the laser",
+  "description": "A ring modulator on a chip whose end face reflects 4 % of the light.\n\nCalculate the data link and show the power on the connections: part of the light runs back to the laser. Then put an isolator between laser and waveguide and compare.",
+  "parameters": [
+    {
+      "name": "facet",
+      "expression": 0.04,
+      "description": "Part of the power that the end face reflects"
+    }
+  ],
+  "instances": [
+    {
+      "name": "laser_1",
+      "type": "laser",
+      "parameters": {},
+      "x": 0.0,
+      "y": 120.0
+    },
+    {
+      "name": "waveguide_1",
+      "type": "waveguide",
+      "parameters": {
+        "length": 0.003
+      },
+      "x": 210.0,
+      "y": 120.0
+    },
+    {
+      "name": "pattern_1",
+      "type": "pattern",
+      "parameters": {
+        "low": -1.5,
+        "high": 1.5
+      },
+      "x": 210.0,
+      "y": 0.0
+    },
+    {
+      "name": "modulator_1",
+      "type": "ring_modulator",
+      "parameters": {
+        "resonance_wavelength": 1.55006e-06
+      },
+      "x": 420.0,
+      "y": 120.0
+    },
+    {
+      "name": "waveguide_2",
+      "type": "waveguide",
+      "parameters": {
+        "length": 0.003
+      },
+      "x": 630.0,
+      "y": 120.0
+    },
+    {
+      "name": "facet_1",
+      "type": "reflector",
+      "parameters": {
+        "reflectance": "facet"
+      },
+      "x": 840.0,
+      "y": 120.0
+    },
+    {
+      "name": "receiver_1",
+      "type": "receiver",
+      "parameters": {},
+      "x": 1050.0,
+      "y": 120.0
+    }
+  ],
+  "connections": [
+    {
+      "first": "laser_1.out",
+      "second": "waveguide_1.in"
+    },
+    {
+      "first": "waveguide_1.out",
+      "second": "modulator_1.in"
+    },
+    {
+      "first": "pattern_1.out",
+      "second": "modulator_1.drive"
+    },
+    {
+      "first": "modulator_1.out",
+      "second": "waveguide_2.in"
+    },
+    {
+      "first": "waveguide_2.out",
+      "second": "facet_1.in"
+    },
+    {
+      "first": "facet_1.out",
+      "second": "receiver_1.in"
+    }
+  ],
+  "external_ports": [],
+  "analysis": {
+    "type": "link",
+    "common": {},
+    "spectrum": {},
+    "link": {
+      "symbol_rate": 10000000000.0,
+      "samples_per_symbol": 32
+    }
+  }
+}

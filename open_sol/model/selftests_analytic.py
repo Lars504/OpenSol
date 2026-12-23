@@ -8,8 +8,9 @@ circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run
 the quantum wells (quantum_well_*, run from quantum_well.selftests), of the dispersive library materials
 (library_dispersive_materials, run from materials.selftests), of the laser package (laser_*, run from
 laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests and
-selftests_verilog_a), of the photonic circuits (photonic_circuit_*, run from photonic_circuit.selftests) and of the
-electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
+selftests_verilog_a), of the photonic circuits (photonic_circuit_*, run from photonic_circuit.selftests), of the
+circuit view of the web GUI (web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*,
+run from core.selftests_circuit)."""
 import copy
 import math
 
@@ -397,6 +398,17 @@ def _photonic_link_check(name, module='selftests'):
         import importlib
         checks = SubChecks()
         getattr(importlib.import_module(f'..photonic_link.{module}', __package__), name)(checks)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _web_check(name):
+    """Case check running web.selftests.<name> on a SubChecks."""
+    def check(results_by_name):
+        import importlib
+        checks = SubChecks()
+        getattr(importlib.import_module('..web.selftests', __package__), name)(checks)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -1136,6 +1148,24 @@ ANALYTIC_SELFTEST_CASES = (
                     'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_photonic_circuit_check('check_circuit_one_way'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='web_circuit_edits',
+        label='Web GUI: photonic circuit view, edits and files',
+        description='Requests of web.circuit_api without a browser (no model run): examples, placing, connecting, a '
+                    'refusal, undo, renaming, a problem at its field, relative file names on Save. error = number of '
+                    'failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_web_check('check_circuit_view_edits'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='web_circuit_results',
+        label='Web GUI: photonic circuit view, runs and results',
+        description='Requests of web.circuit_api without a browser (no model run): a ring spectrum and a fibre link '
+                    'run, thinned curves keep their extremes, numbers and every plot, outdated results, saved files. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_web_check('check_circuit_view_results'),
         max_wall_time=30.0),
     SelfTestCase(
         name='circuit_lle_steady',

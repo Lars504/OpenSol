@@ -81,7 +81,7 @@ open_sol/
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
 │                    # estimates) and its plain synchronous signals, Examples catalog, defaults; gui re-exports them
 ├── gui/             # PySide6 + pyqtgraph application (editor; --app: the app form, app_form)
-└── web/             # browser GUI: stdlib HTTP server + SSE, static/ front end; WIP
+└── web/             # browser GUI: stdlib HTTP server + SSE, static/ front end, photonic circuit editor; WIP
 ```
 
 Import rules live as data in `open_sol/model/import_contracts.py` (`CONTRACTS`, each with its rule text; the built-in
@@ -134,7 +134,7 @@ first bring the background physics (those without the study's hook) to a station
 `api.check` (CPU -> check.json), `api.run` (run_study on the calling thread -> Results + run directory),
 `api.selftest` / `api.selftest_examples` (-> selftest reports), `api.run_app` / `api.app_page` (a model's app: one
 run at input values -> app_result.json, or an HTML page over an input grid), `api.run_circuit` (a photonic circuit file,
-no model); the CLI wraps them; file formats in
+no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); file formats in
 `describe('results')`.
 
 ## 2. General gotchas

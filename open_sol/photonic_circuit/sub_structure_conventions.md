@@ -7,7 +7,10 @@ method of the link and what it leaves out are in the header of `link`, the model
 - `document` (dataclasses, JSON) <- `parts` (numerical models, built on circuit and photonic_link) <- `components`
   (catalogue: every type as data) <- `validation` (`check_circuit` -> `CheckedCircuit`) <- `spectrum`, `link`. Only
   `api` imports the package; front ends use `api.load_circuit`, `save_circuit`, `check_circuit`, `run_circuit`,
-  `photonic_component_catalogue` (contracts photonic_circuit_pure / _importers).
+  `photonic_component_catalogue`, an editor also the dataclasses and `issue_dict` from `api.photonic_circuits`
+  (contracts photonic_circuit_pure / _importers).
+- web's circuit view shows labels, tips, summaries, port sides and issue messages as they are here, and turns an issue
+  `path` into a place (`web.circuit_forms.issue_place`): a new kind of path needs a branch there.
 - A new component is one ComponentType in `components` and one builder in `parts`; nothing else lists types. Its texts
   are the GUI's texts: plain words, no jargon the label does not explain. `model.schema.Param` is the descriptor; a
   param that names an instance or a file is listed in `instance_params` / `file_params`.

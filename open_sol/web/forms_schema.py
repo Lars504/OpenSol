@@ -178,21 +178,15 @@ def _build_model(form):
     form.counts = [{'count': count, 'noun': noun} for count, noun in model_counts(spec)]
 
 
-def _build_parameters(form):
-    spec = form.spec
-    values, errors = form.document.parameters(), form.document.evaluation_errors()
-    units = form.document.parameter_units()
+def parameter_table(form, parameters, values, errors, units, apply_of, add, remove, title=''):
+    """The section of a parameter table (ParameterSpecs; the model's and a photonic circuit's): grid, Add, Remove
+    selected, hint. apply_of(name, column) -> apply(text) of a cell, column 'name' | 'expression' | 'description';
+    values, errors, units: {name: ...} of the evaluated ones; add(value) and remove(names) commit the buttons."""
     ctx = form.ctx
     rows = []
-    for parameter in spec.parameters:
+    for parameter in parameters:
         name = parameter.name
         value_shown, problem, base_unit_text = parameter_value_text(name, values, errors, units)
-
-        def cell_apply(column, name=name):
-            def apply(text):   # parameter_edit parses the cell text itself
-                edit_args = parameter_edit(form.registry, name, column, text)
-                return False if edit_args is None else form.mutate(*edit_args)
-            return apply
         name_cell = {'key': f'param.{name}.name', 'label': 'Name', 'kind': 'text', 'value': name, 'text': name,
                      'tip': PARAMETER_COLUMN_TIPS[0]}
         expression_cell = param_field(_PARAMETER_EXPRESSION, parameter.expression, ctx, f'param.{name}.expression')
@@ -209,24 +203,37 @@ def _build_parameters(form):
         for cell, column, param in ((name_cell, 'name', _PARAMETER_NAME),
                                     (expression_cell, 'expression', _PARAMETER_EXPRESSION),
                                     (value_cell, None, None), (description_cell, 'description', _PARAMETER_DESCRIPTION)):
-            form._register(cell, cell_apply(column) if column else None, param, (lambda text: text) if column else None,
-                           ctx)
+            form._register(cell, apply_of(name, column) if column else None, param,
+                           (lambda text: text) if column else None, ctx)
             cells.append(cell)
         rows.append({'id': name, 'cells': cells})
-    fields = form.section()
+    fields = form.section(title)
     form.add(fields, {'key': 'table', 'label': '', 'kind': 'grid', 'selectable': True, 'rows': rows,
                       'columns': [{'label': label, 'tip': tip, 'max_chars': max_chars} for label, tip, max_chars
                                   in zip(PARAMETER_COLUMNS, PARAMETER_COLUMN_TIPS, _PARAMETER_COLUMN_MAX_CHARS,
                                          strict=True)]})
-    form.button(fields, 'add', 'Add parameter', _op(form, form.document.add_parameter, 'Add parameter'))
+    form.button(fields, 'add', 'Add parameter', add)
 
-    def remove(names):
+    def remove_names(names):
         if not isinstance(names, list):
             raise ValueError('Remove parameters: expected a list of parameter names')
-        return form.mutate('parameters', remove_parameters_edit(names), 'Remove parameters')
-    form.button(fields, 'remove', 'Remove selected', remove, tip='Remove the parameters whose rows are ticked',
+        return remove(names)
+    form.button(fields, 'remove', 'Remove selected', remove_names, tip='Remove the parameters whose rows are ticked',
                 action='selection', grid='table', value=[])
     form.note(fields, 'hint', PARAMETERS_HINT, tip=expression_help_text())
+
+
+def _build_parameters(form):
+    document = form.document
+
+    def apply_of(name, column):
+        def apply(text):   # parameter_edit parses the cell text itself
+            edit_args = parameter_edit(form.registry, name, column, text)
+            return False if edit_args is None else form.mutate(*edit_args)
+        return apply
+    parameter_table(form, form.spec.parameters, document.parameters(), document.evaluation_errors(),
+                    document.parameter_units(), apply_of, _op(form, document.add_parameter, 'Add parameter'),
+                    lambda names: form.mutate('parameters', remove_parameters_edit(names), 'Remove parameters'))
 
 
 def _build_geometry(form):
