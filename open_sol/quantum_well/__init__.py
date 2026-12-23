@@ -1,7 +1,9 @@
 """Quantum-well package: subbands and optical gain of a stack of semiconductor layers on host numpy / scipy (strained
-InGaAsP / InGaAs / InP data, effective-mass electrons, 4x4 Luttinger-Kohn holes, TE / TM gain and spontaneous emission
-spectra, their fits, the linewidth-enhancement factor, tables and material for drift-diffusion devices); imports only
-core.constants, core.model_check and itself at module level (open_sol.materials inside functions).
+InGaAsP / InGaAs / InP and AlGaAs data, effective-mass electrons, 4x4 Luttinger-Kohn holes, TE / TM gain and
+spontaneous emission spectra, their fits, the linewidth-enhancement factor, tables and material for drift-diffusion
+devices); imports only core.constants, core.model_check and itself at module level (open_sol.materials inside
+functions). Model files use it through the drift_diffusion feature quantum_well (physics.semiconductor
+quantum_well_layer).
 
 Scripting API (SI units; band energies, gaps and deformation potentials in eV as in the material library):
 
@@ -18,10 +20,12 @@ from .bands import Bands, Layer, Stack, quantum_wells, solve_bands
 from .device_table import WellMaterial, gain_table, well_material
 from .gain import (POLARISATIONS, GainMap, GainModel, LinewidthEnhancement, LogGainFit, PeakGain,
                    confinement_factors, index_change)
-from .materials import OFFSET_RULES, Semiconductor, indium_phosphide, ingaasp, matched_ingaasp
+from .materials import (GAAS_LATTICE_CONSTANT, INP_LATTICE_CONSTANT, OFFSET_RULES, Semiconductor, algaas,
+                        indium_phosphide, ingaasp, matched_ingaasp)
 
 __all__ = [
-    'Semiconductor', 'ingaasp', 'matched_ingaasp', 'indium_phosphide', 'OFFSET_RULES',
+    'Semiconductor', 'ingaasp', 'matched_ingaasp', 'indium_phosphide', 'algaas', 'OFFSET_RULES',
+    'INP_LATTICE_CONSTANT', 'GAAS_LATTICE_CONSTANT',
     'Layer', 'Stack', 'quantum_wells', 'Bands', 'solve_bands',
     'GainModel', 'GainMap', 'PeakGain', 'LogGainFit', 'LinewidthEnhancement', 'POLARISATIONS', 'index_change',
     'confinement_factors', 'gain_table', 'well_material', 'WellMaterial',

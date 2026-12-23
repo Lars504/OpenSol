@@ -181,6 +181,13 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - The gain law reads N = sqrt(n p) of the bulk carriers: with Boltzmann statistics that is the quasi-Fermi separation
   alone, and transparency lies at the photon energy only when the well material fits (`_check_transparency` warns,
   `quantum_well.well_material` gives such a material).
+- Quantum wells (`quantum_well_layer.QuantumWellLayer` as `core.well`, equations in its header): `_set_bands` replaces
+  the band data of its cells after the temperature laws and binds the laws of `core.light`, so `well` and `light` are
+  set before `set_inputs`; `_check_wells` does the same once at `finalize`. A layer may be drawn thicker than its wells:
+  densities, gain and N_c, N_v of the cells are the share f times those of the wells. Reports say 'per volume of the
+  wells' where they divide by f; a new rate ~ n^m in these cells needs its own power of f. Tables are cached per
+  WellRecipe, doping and wavelength (module-level lru_cache): what they depend on must be in the key. They hold for one
+  lattice temperature: a coupled one is refused.
 - Density gradient (`density_gradient.DensityGradient` as `core.quantum`, setting quantum_correction; equations, signs
   and the convergence argument: its header). The quantum potentials lambda = Lambda / kT are unknowns of the Newton
   system, never of the state: `_state` stays (N, 3) and lambda(n) is recomputed from it. So a solve with J has
@@ -280,6 +287,9 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - Light emission (`selftests_light_emission.py`): a 1D diode with Boltzmann statistics, whose uniform N makes current,
   threshold and slope closed forms; not covered: mirror planes, axisymmetric and 3D LEDs, the frequency at which the
   response of a laser falls, coupled heat, a mode_intensity expression.
+- Quantum wells (`selftests_quantum_well.py`): tables, a 1D layer and one amplifier model; not covered: a laser or LED
+  model with the feature, several drawn wells in a device, mirror planes in a model run, 3D and axisymmetric meshes,
+  layer_data in a run, a temperature other than 300 K.
 - Light in 3D (`selftests_light_emission_3d.py`): that diode extruded along the light, and a layer pumped by a uniform
   generation with N-linear recombination (gain and saturation in closed form); not covered: a mode_intensity expression,
   mirror planes across the uniform light, light along x or y, a resonator solved in (r, z) or 3D, an external circuit

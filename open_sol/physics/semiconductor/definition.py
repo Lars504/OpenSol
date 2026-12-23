@@ -46,6 +46,7 @@ from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_light_emission import (LIGHT_FEATURE, LIGHT_PROFILE, light_memory_items, light_method_step,
                                         light_numpy_calls, light_scalar_names, photon_columns, photon_solves)
+from .definition_quantum_well import QUANTUM_WELL_FEATURE_TYPE, QUANTUM_WELL_FEATURES, well_scalar_names
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
 from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
                                    lagged_tunneling, schottky_feature, tunneling_issues)
@@ -390,6 +391,7 @@ def _scalar_outputs(settings_values, physics_spec):
     if settings_values.get('temperature_laws'):
         names.extend(THERMAL_SCALARS)
     names.extend(light_scalar_names(physics_spec))
+    names.extend(well_scalar_names(physics_spec))
     return tuple(names)
 
 
@@ -407,7 +409,8 @@ _SCALAR_OUTPUTS_HELP = (
     'light_power_<feature> (W, output over the device length; laser and LED, also an amplifier with travelling light), '
     'modal_gain_<feature> (1/m; laser and '
     'amplifier), quantum_efficiency_<feature> (q x emitted photons / injected current) and, with travelling light, '
-    'amplifier_gain_<feature> (output / input power). Example '
+    'amplifier_gain_<feature> (output / input power). With a quantum_well feature transition_energy_<feature> (eV), '
+    'transition_wavelength_<feature> (m) and transparency_density_<feature> (1/m^3 of the wells). Example '
     'derived value {"name": "I_anode", "expression": "semiconductor_current_anode"}; a sweep of a contact voltage '
     'gives the I-V curve (with reuse_build each point continues from the previous state).')
 
@@ -483,7 +486,7 @@ def lattice_temperature_couplings(vctx, physics_name) -> list:
 # material properties temperature_laws scales (an expression of the temperature would apply the law twice)
 _SCALED_PROPERTIES = ('n_intrinsic', 'mobility_n', 'mobility_p', 'dos_conduction', 'dos_valence', 'band_gap',
                       'electron_affinity')
-_UNIFORM_TEMPERATURE_FEATURES = (NONLOCAL_TUNNELING_FEATURE.name,)
+_UNIFORM_TEMPERATURE_FEATURES = (NONLOCAL_TUNNELING_FEATURE.name, QUANTUM_WELL_FEATURE_TYPE)
 
 
 def _temperature_issues(vctx, physics_spec, settings_values, path):
@@ -1430,7 +1433,8 @@ _DESCRIPTION = (
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
     'Light: light_emission makes selected layers an LED, an optical amplifier or a laser (spontaneous and stimulated '
     'emission with a gain law or table, one guided mode, tensor meshes; in 3D also with the light changing along the '
-    'device, in 3D and axisymmetric models a resonator laser). '
+    'device, in 3D and axisymmetric models a resonator laser); quantum_well gives such layers the subbands, gain and '
+    'emission of quantum wells computed from their composition and thickness. '
     'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
     'meshes). Quantum confinement: quantum_correction density_gradient adds quantum potentials to the band edges next '
     'to insulators and in thin layers (outputs Lambda_n, Lambda_p; tensor meshes; fully coupled, also in the '
@@ -1723,7 +1727,7 @@ def _features():
         NONLOCAL_TUNNELING_FEATURE,
         LIGHT_FEATURE,
         LIGHT_PROFILE,
-    ) + circuit_features()
+    ) + QUANTUM_WELL_FEATURES + circuit_features()
 
 
 _FIELD_INFOS = tuple(SEMICONDUCTOR_FIELD_INFOS.values())
@@ -1779,6 +1783,7 @@ def _selftest_cases():
     from .selftests_library_materials import LIBRARY_MATERIAL_SELFTEST_CASES
     from .selftests_light_emission import LIGHT_EMISSION_SELFTEST_CASES
     from .selftests_light_emission_3d import LIGHT_EMISSION_3D_SELFTEST_CASES
+    from .selftests_quantum_well import QUANTUM_WELL_SELFTEST_CASES
     from .selftests_self_heating import SELF_HEATING_SELFTEST_CASES
     from .selftests_self_heating_transient import MOVING_TEMPERATURE_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
@@ -1792,7 +1797,8 @@ def _selftest_cases():
             + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES
             + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
             + SELF_HEATING_SELFTEST_CASES + MOVING_TEMPERATURE_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES
-            + LIGHT_EMISSION_SELFTEST_CASES + LIGHT_EMISSION_3D_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES)
+            + LIGHT_EMISSION_SELFTEST_CASES + LIGHT_EMISSION_3D_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES
+            + QUANTUM_WELL_SELFTEST_CASES)
 
 
 def register(registry):

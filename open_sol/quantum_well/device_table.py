@@ -63,7 +63,8 @@ def gain_table(gain_map, wavelength, polarisation='te', doping=0.0):
 
 def well_material(model, wavelength=None, density=None):
     """WellMaterial of a GainModel, matched at the transparency density of a photon of the vacuum wavelength [m], or at
-    `density` (electrons per volume of the wells [1/m^3]); give one of them."""
+    `density` (electrons per volume of the wells [1/m^3], above the donors of a model with doping < 0); give one of
+    them."""
     if (wavelength is None) == (density is None):
         raise ValueError('give the wavelength or the density at which the quasi-Fermi levels are matched')
 
@@ -81,7 +82,9 @@ def well_material(model, wavelength=None, density=None):
             raise ValueError(f'a photon of {photon:.4g} eV lies below the lowest transition of the wells ({edge:.4g} '
                              'eV): '
                              'they do not absorb it, so they have no transparency density')
-        density = _transparency_density(lambda value: sum(levels(value)), photon)
+        # searched in the density of the minority carrier: donors hold more electrons than any small density
+        donors = max(-model.doping, 0.0)
+        density = donors + _transparency_density(lambda value: sum(levels(donors + value)), photon)
     electron_fermi, hole_fermi, shift = levels(density)
     thermal = model.thermal
     dos_conduction = density / _fermi_half((electron_fermi - electron_edge) / thermal)

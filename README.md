@@ -17,7 +17,9 @@ Thin films: `open_sol.thin_film` is a transfer-matrix solver of planar multilaye
 thick substrates as incoherent layers) for scripts: reflection, transmission and absorption per layer at any angle and
 polarisation, field profiles, ellipsometric psi / Delta and group delay, with library-material indices.
 Quantum wells: `open_sol.quantum_well` computes the subbands and the TE / TM gain, spontaneous emission and
-linewidth-enhancement factor of strained InGaAsP / InGaAs / InP wells from a layer stack, for scripts.
+linewidth-enhancement factor of strained InGaAsP / InGaAs / InP and InGaAs / AlGaAs wells from a layer stack, for
+scripts; the drift-diffusion feature `quantum_well` uses it in model files and the GUI (energy levels, gain spectrum,
+LEDs, amplifiers and lasers; `examples/semiconductor/quantum_well_laser.json`).
 Lasers: `open_sol.laser` turns such a gain map (or plain numbers) into a laser diode for scripts: light-current curve,
 modulation bandwidth, noise and linewidth, transients with chirp from rate equations, and a travelling-wave model of
 Fabry-Perot and distributed-feedback lasers and optical amplifiers.

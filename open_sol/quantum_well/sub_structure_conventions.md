@@ -4,16 +4,19 @@ Sub file of the root `structure_conventions.md` (read that first). Gotchas of th
 and sources live in the module headers.
 
 ## Layout and imports
-- `materials` (Semiconductor, InGaAsP interpolation) <- `bands` (Layer, Stack, solve_bands -> Bands) <- `gain`
-  (GainModel -> GainMap, LinewidthEnhancement). Plain-number package like thin_film / rcwa: no PhysicsType, study or GUI
-  node; the root `__init__` does not import it. Module level: core.constants, core.model_check and itself;
+- `materials` (Semiconductor, InGaAsP and AlGaAs interpolation) <- `bands` (Layer, Stack, solve_bands -> Bands) <- `gain`
+  (GainModel -> GainMap, LinewidthEnhancement). Plain-number package like thin_film / rcwa: no PhysicsType or study;
+  the root `__init__` does not import it. Model files reach it through one module, imported inside functions:
+  `physics.semiconductor.quantum_well_layer` (drift_diffusion feature quantum_well; import contract
+  `quantum_well_importers`). Module level: core.constants, core.model_check and itself;
   `open_sol.materials` and scipy inside functions.
 - No Poisson equation, excitons, Coulomb enhancement, split-off band or loss: a laser model built on it adds its own
   Auger, defect recombination and carrier transport. What it takes from here: `gain_*`, `differential_*`, `log_fit`,
   `spontaneous_rate` / `radiative_coefficient`, `LinewidthEnhancement.alpha`, `confinement_factors`.
 - `device_table` (`gain_table`, `well_material`) feeds the drift_diffusion feature light_emission: plain rows and bulk
-  parameters, no import either way. The bulk layer matches the quasi-Fermi levels of the well at one density only, and
-  the edges it stands for are the lowest subbands, not the band edges of the well material.
+  parameters; `quantum_well_layer` calls both, so a changed signature is a change there too. The bulk layer matches the
+  quasi-Fermi levels of the well at one density only, and the edges it stands for are the lowest subbands, not the band
+  edges of the well material.
 - `open_sol.laser.diode_from_gain_map` is that model: it reads GainMap's fields, `peak` and `log_fit` without importing
   this package, so renaming one is a change there too.
 
@@ -30,7 +33,8 @@ and sources live in the module headers.
   300 K the gaps agree within 10 meV (InP 1.353 here, 1.344 there; In(0.53)Ga(0.47)As 0.737 / 0.74). `matched_ingaasp`
   takes composition and gap from `materials.index_formulas`; `ingaasp` interpolates.
 - Default offsets: the library's 39 % conduction band share (one constant, `materials.ingaasp`), applied to unstrained
-  gaps, then strain. offsets='vurgaftman' is the paper's scale. All materials of a stack must use one rule. Overriding
+  gaps, then strain. offsets='vurgaftman' is the paper's scale. All materials of a stack must use one rule;
+  `algaas` is on the 'vurgaftman' scale. Overriding
   `band_gap` with dataclasses.replace moves the conduction edge only; `ingaasp(band_gap=...)` keeps the offset rule.
 - The gaps of the quaternary use the bilinear form with ternary bowing: the other common average over the four ternaries
   is 60 meV too high at the 1.3 um composition.

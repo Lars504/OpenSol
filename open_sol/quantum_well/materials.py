@@ -1,9 +1,9 @@
-"""Band parameters of the quantum-well package: the Semiconductor record with its strained band edges (Pikus-Bir) and
-In(1-x)Ga(x)As(y)P(1-y) at any composition from the binaries InP, GaP, InAs and GaAs.
+"""Band parameters of the quantum-well package: the Semiconductor record with its strained band edges (Pikus-Bir),
+In(1-x)Ga(x)As(y)P(1-y) at any composition from the binaries InP, GaP, InAs and GaAs, and Al(x)Ga(1-x)As.
 
 Data: I. Vurgaftman, J. R. Meyer and L. R. Ram-Mohan, "Band parameters for III-V compound semiconductors and their
 alloys", J. Appl. Phys. 89, 5815 (2001): gaps (Varshni), offsets, masses, Luttinger parameters, Kane energies,
-deformation potentials, elastic constants and the bowing of the four ternaries.
+deformation potentials, elastic constants and the bowing of the four ternaries and of AlGaAs.
 
 Quaternary: bilinear between the binaries minus the bowing of the four ternary edges,
     P(x, y) = (1-x)(1-y) P_InP + x(1-y) P_GaP + (1-x) y P_InAs + x y P_GaAs
@@ -175,3 +175,48 @@ def matched_ingaasp(gap_wavelength, temperature=_ROOM_TEMPERATURE, offsets='forr
     change = ingaasp(x, y, temperature).band_gap - ingaasp(x, y).band_gap
     return ingaasp(x, y, temperature, band_gap=ingaasp_gap(y) + change, offsets=offsets,
                    name=f'Q{float(gap_wavelength) * 1e6:.4g}')
+
+
+# ---- Al(x)Ga(1-x)As (Vurgaftman et al. 2001), on the scale of ingaasp(offsets='vurgaftman') ----
+_ALUMINIUM_ARSENIDE = {
+    'valence_edge': -1.33, 'electron_mass': 0.15, 'gamma1': 3.76, 'gamma2': 0.82, 'gamma3': 1.42, 'kane_energy': 21.1,
+    'lattice_constant': 5.6611e-10, 'a_c': -5.64, 'a_v': 2.47, 'b': -2.3, 'c11': 125.0e9, 'c12': 53.4e9}
+_ALUMINIUM_ARSENIDE_GAP = (3.099, 0.885e-3, 530.0)        # Varshni: gap at 0 K [eV], [eV/K], [K]
+GAAS_LATTICE_CONSTANT = _BINARIES['lattice_constant'][3]  # [m]: the substrate of AlGaAs and InGaAs / GaAs stacks
+
+
+def algaas(aluminium, temperature=_ROOM_TEMPERATURE, band_gap=None, name=None):
+    """Semiconductor of Al(x)Ga(1-x)As, x = aluminium, for wells and barriers of a stack on GaAs
+    (Stack(substrate_lattice=GAAS_LATTICE_CONSTANT)); combine it with ingaasp(..., offsets='vurgaftman') only, whose
+    energy scale it shares (algaas(0) is ingaasp(1, 1, offsets='vurgaftman')).
+
+    The gap is the direct (Gamma) one with the composition-dependent bowing -0.127 + 1.310 x eV; above x of about 0.45
+    the X valley lies lower and holds the electrons of the real alloy, which no band model here knows: refused. Masses
+    1 / (gamma1 -+ 2 gamma2) and the other data are linear in x. band_gap: a measured gap [eV] instead; the valence
+    edge stays."""
+    x, temperature = float(aluminium), float(temperature)
+    if not 0.0 <= x <= 0.45:
+        raise ValueError(f'algaas needs an aluminium fraction of 0-0.45 (above it the gap is indirect), got '
+                         f'{aluminium!r}')
+    gallium_arsenide = ingaasp(1.0, 1.0, temperature, offsets='vurgaftman')
+    aluminium_arsenide = _ALUMINIUM_ARSENIDE
+
+    def linear(key):
+        return (1.0 - x) * getattr(gallium_arsenide, key) + x * aluminium_arsenide[key]
+
+    def mass(sign):   # (001) hole mass 1 / (gamma1 -+ 2 gamma2)
+        return ((1.0 - x) / (gallium_arsenide.gamma1 + sign * 2.0 * gallium_arsenide.gamma2)
+                + x / (aluminium_arsenide['gamma1'] + sign * 2.0 * aluminium_arsenide['gamma2']))
+
+    if band_gap is None:
+        zero, alpha, beta = _ALUMINIUM_ARSENIDE_GAP
+        direct = zero - alpha * temperature ** 2 / (temperature + beta)
+        band_gap = ((1.0 - x) * gallium_arsenide.band_gap + x * direct - x * (1.0 - x) * (-0.127 + 1.310 * x))
+    heavy, light = mass(-1.0), mass(1.0)
+    gamma2 = 0.25 * (1.0 / light - 1.0 / heavy)
+    difference = ((1.0 - x) * (gallium_arsenide.gamma3 - gallium_arsenide.gamma2)
+                  + x * (aluminium_arsenide['gamma3'] - aluminium_arsenide['gamma2']))
+    return Semiconductor(
+        name=name or f'Al({x:.4g})Ga({1.0 - x:.4g})As', band_gap=float(band_gap), temperature=temperature,
+        gamma1=0.5 * (1.0 / light + 1.0 / heavy), gamma2=gamma2, gamma3=gamma2 + difference,
+        **{key: linear(key) for key in aluminium_arsenide if not key.startswith('gamma')})

@@ -281,9 +281,11 @@ CONTRACTS = (
              '(standard library only) and itself at module level (open_sol.materials inside functions: it imports '
              'physics.em)', importers=tree('quantum_well'), scope='module',
              only=('core.constants', 'core.model_check') + tree('quantum_well'), skip=SELFTEST_MODULES),
-    Contract('quantum_well_importers', 'open_sol.quantum_well is imported by no package module but selftests modules '
-             '(a model seam feeding it would become its one caller here)', importers=('*',), never=tree('quantum_well'),
-             skip=tree('quantum_well') + SELFTEST_MODULES),
+    Contract('quantum_well_importers', 'open_sol.quantum_well is imported by one package module, inside functions: '
+             'physics.semiconductor.quantum_well_layer (the wells of the drift_diffusion feature quantum_well), and by '
+             'selftests modules', importers=('*',), never=tree('quantum_well'),
+             skip=tree('quantum_well') + SELFTEST_MODULES,
+             allowed=(('physics.semiconductor.quantum_well_layer', 'quantum_well.*', 'function'),)),
     Contract('laser_pure', 'open_sol.laser (laser rate equations and travelling waves on plain numbers) imports only '
              'itself and core: a gain map of open_sol.quantum_well is handed to it as an object (its selftests module '
              'makes one)', importers=tree('laser'), only=tree('laser', 'core'), skip=SELFTEST_MODULES),

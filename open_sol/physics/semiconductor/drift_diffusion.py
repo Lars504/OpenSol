@@ -253,6 +253,9 @@ class DriftDiffusionCore:
         self.quantum_model = None
         self.quantum_masses = {}
         self.quantum = None
+        # quantum_well_layer.QuantumWellLayer: the band data of its cells and the laws of `light` there (None: no wells;
+        # set before set_inputs, tensor meshes)
+        self.well = None
         self.components = COMPONENTS   # unknowns per site of the coupled system
 
     def set_carrier_models(self, models) -> None:
@@ -273,7 +276,7 @@ class DriftDiffusionCore:
         """n_intrinsic and the band parameters per site (carrier_models.band_parameters of the site values {material
         array: float64 per site} under self.models; ValueError for a missing / invalid required array), after the
         temperature laws (thermal_models) at `temperature`, the local lattice temperature per site [K] (None: the
-        uniform reference_temperature)."""
+        uniform reference_temperature), and with the band data of the quantum wells (`well`) in their cells."""
         self.site_temperature = temperature
         self._material_edges = None
         if temperature is not None and self.thermionic_features and self.models.band_model == BAND_EDGES:
@@ -288,6 +291,8 @@ class DriftDiffusionCore:
         elif temperature is not None:
             raise ValueError(f'{self.label()}: a local lattice temperature needs temperature_laws (n_i, the band gap '
                              'and the mobilities would keep their 300 K values)')
+        if self.well is not None:
+            site_values = self.well.site_values(self, site_values, semiconductor)
         if temperature is None:
             self.bands = band_parameters(site_values, semiconductor, self.models, self.vt, self.label,
                                          absolute=self.absolute_bands)
@@ -310,7 +315,7 @@ class DriftDiffusionCore:
             raise ValueError(f'{self.label()}: the lattice temperature must be finite and > 0 K in every semiconductor '
                              'cell')
         for name, active in (('nonlocal_band_to_band_tunneling', self.nonlocal_tunneling_features),
-                             ('the density-gradient correction', self.quantum_model)):
+                             ('the density-gradient correction', self.quantum_model), ('quantum_well', self.well)):
             if active:
                 raise ValueError(f'{self.label()}: {name} takes one uniform temperature, no coupled lattice '
                                  'temperature')

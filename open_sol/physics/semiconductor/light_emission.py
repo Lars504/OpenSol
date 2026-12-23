@@ -86,6 +86,8 @@ class TabulatedGain:
     the last one its tangent in ln N (Newton iterates; a converged state there is refused: check_density).
     transparency_density: the largest density where g rises through 0, None without one in the table."""
 
+    remedy = 'extend the table'   # against a density beyond the last row (check_density)
+
     def __init__(self, densities, gains):
         from scipy.interpolate import PchipInterpolator
         densities, gains = _table(densities, gains, 'gain table')
@@ -115,6 +117,8 @@ class TabulatedGain:
 class TabulatedEmission:
     """Radiative coefficient B(N) = R(N) / N^2 [m^3/s] of a table of the spontaneous rate R [1/(m^3 s)]: monotone cubic
     of ln B in ln N, constant below the first density (R ~ N^2), its tangent above the last one."""
+
+    remedy = 'extend the table'
 
     def __init__(self, densities, rates):
         from scipy.interpolate import PchipInterpolator
@@ -474,7 +478,7 @@ class LightEmission:
             if law is not None and density > law.last_density * (1.0 + 1e-9):
                 core.model_check.refuse(
                     f'{self.label}: the density in the active region reaches {density:.4g} 1/m^3, beyond the last row '
-                    f'({law.last_density:.4g} 1/m^3) of the {name} table: extend the table',
+                    f'({law.last_density:.4g} 1/m^3) of the {name} table: {law.remedy}',
                     f'the {name} is extrapolated linearly in the logarithm of the density',
                     key=(self.label, name, 'table end'))
 

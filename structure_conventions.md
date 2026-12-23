@@ -69,7 +69,8 @@ open_sol/
 ├── rcwa/            # RCWA (Fourier modal method) of layered periodic stacks on plain numbers: diffraction orders,
 │                    # Jones matrices, fields; scripting API only; core (+ materials inside functions)
 ├── quantum_well/    # subbands, TE / TM gain, spontaneous emission and linewidth-enhancement factor of strained
-│                    # InGaAsP / InGaAs / InP quantum wells on plain numbers; core (+ materials inside functions)
+│                    # InGaAsP / InGaAs / InP and AlGaAs quantum wells on plain numbers; core (+ materials inside
+│                    # functions); in model files through the drift_diffusion feature quantum_well
 ├── laser/           # semiconductor lasers on plain numbers or a gain map: rate equations (light-current curve,
 │                    # modulation, noise, chirp) and a travelling-wave model (facets, gratings, amplifiers); core only
 ├── photonic_link/   # optical links in the time domain on plain arrays: bit patterns, modulators, S-parameter blocks,

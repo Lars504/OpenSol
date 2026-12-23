@@ -10,9 +10,11 @@ from ...model.definition_helpers import is_axisymmetric
 from ...model.expressions import is_identifier
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
 from .carrier_models import BOLTZMANN
+from .definition_quantum_well import QUANTUM_WELL_FEATURE_TYPE, has_quantum_well
 from .definition_transient import is_transient
 from .light_emission import (AMPLIFIER, LASER, LED, LIGHT_MODES, LinearGain, LogarithmicGain, TabulatedEmission,
                              TabulatedGain)
+from .quantum_well_layer import WellLaw
 from .solver import light_scalar_prefixes
 
 LIGHT_FEATURE_TYPE = 'light_emission'
@@ -21,7 +23,7 @@ _GUIDED = (('mode', (AMPLIFIER, LASER)),)
 _LASER = (('mode', (LASER,)),)
 _UNIFORM_LIGHT, _TRAVELLING = 'uniform', 'travelling'
 _GAUSSIAN, _UNIFORM, _EXPRESSION = 'gaussian', 'uniform', 'expression'
-_LOGARITHMIC, _LINEAR, _TABLE = 'logarithmic', 'linear', 'table'
+_LOGARITHMIC, _LINEAR, _TABLE, _WELLS = 'logarithmic', 'linear', 'table', 'quantum_well'
 _ARRAYS_PER_CELL = 8             # float64 window arrays: mask, profile, loss share, photon row, column, response
 _NUMPY_CALLS = 40                 # numpy calls of the light terms per coupled iteration (guess)
 _WAVE_NUMPY_CALLS = 100            # ... of light that travels along the device (guess)
@@ -47,6 +49,8 @@ def _gain_law(values):
         return LogarithmicGain(values['gain_slope'], values['transparency_density'])
     if values['gain_model'] == _LINEAR:
         return LinearGain(values['differential_gain'], values['transparency_density'])
+    if values['gain_model'] == _WELLS:
+        return WellLaw()   # its table: QuantumWellLayer.prepare
     if not values['gain_table']:
         raise ValueError("gain_model 'table' needs a gain_table")
     return TabulatedGain(*zip(*values['gain_table']))
@@ -164,6 +168,9 @@ def _validate(vctx, physics_spec, feature_spec, values):
               'domains, which share one gain law and one mode')
     if mode == LED:
         return issues
+    if values['gain_model'] == _WELLS and not has_quantum_well(physics_spec):
+        error(f"gain_model '{_WELLS}' takes the gain of a {QUANTUM_WELL_FEATURE_TYPE} feature on the same domains: "
+              'there is none')
     for text in _geometry_errors(vctx, physics_spec, settings, values):
         error(text)
     if values['mode_profile'] == _UNIFORM and values['confinement'] is None:
@@ -218,15 +225,18 @@ LIGHT_FEATURE = FeatureType(
               columns=(('density', '1/m^3'), ('rate', '1/(m^3 s)')), min=0.0,
               help='R_sp(N) at n = p = N, densities increasing (quantum_well.gain_table); R_sp(N) / N^2 then replaces '
                    'the material radiative_recombination in these cells: cubic in ln N, constant below the first '
-                   'row. Empty: the material coefficient B.',
+                   'row. Empty: the emission of the quantum_well feature on these cells, without one the material '
+                   'coefficient B.',
               tip='Radiative recombination rate versus carrier density, e.g. from a quantum-well calculation; empty '
-                  "uses the material's radiative coefficient."),
-        Param('gain_model', 'choice', _LOGARITHMIC, label='Gain law', choices=(_LOGARITHMIC, _LINEAR, _TABLE),
-              choice_labels=((_LOGARITHMIC, 'Logarithmic'), (_LINEAR, 'Linear'), (_TABLE, 'Table')), visible_if=_GUIDED,
+                  "uses the quantum wells of these domains, or the material's radiative coefficient."),
+        Param('gain_model', 'choice', _LOGARITHMIC, label='Gain law', choices=(_LOGARITHMIC, _LINEAR, _TABLE, _WELLS),
+              choice_labels=((_LOGARITHMIC, 'Logarithmic'), (_LINEAR, 'Linear'), (_TABLE, 'Table'),
+                             (_WELLS, 'From the quantum wells')), visible_if=_GUIDED,
               help='Material gain g(N) [1/m] of the mode in the selected cells, N = sqrt(n p): logarithmic g_0 ln(N / '
-                   'N_tr) (below N_tr its tangent g_0 (N / N_tr - 1)), linear a (N - N_tr), or a table.',
+                   'N_tr) (below N_tr its tangent g_0 (N / N_tr - 1)), linear a (N - N_tr), a table, or '
+                   "'quantum_well': calculated by the quantum_well feature whose selection holds these cells.",
               tip='How the gain of the active layer grows with the carrier density. Logarithmic suits quantum wells, '
-                  'linear thick layers.'),
+                  'linear thick layers; with a quantum-well feature the gain is calculated from its layers.'),
         Param('gain_slope', 'float', 1.5e5, label='Gain coefficient g0', unit='1/m', min=0.0, min_exclusive=True,
               visible_if=(('gain_model', (_LOGARITHMIC,)),),
               help='g_0 of g_0 ln(N / N_tr), per volume of the wells; also the absorption of the unpumped layer. The '
@@ -350,7 +360,8 @@ LIGHT_FEATURE = FeatureType(
     summary='Makes the selected layers of a diode emit light: an LED, an optical amplifier or a laser diode. Reports '
             'power, gain and efficiency; sweep a contact voltage or current for the light-current curve and threshold.',
     description='The selected semiconductor cells recombine radiatively: R_sp = B(N) (n p - n_i^2 gamma) (material B '
-                'or spontaneous_table; replacing the material term), and by stimulated emission into a guided mode, '
+                'or spontaneous_table, or that of a quantum_well feature; '
+                'replacing the material term), and by stimulated emission into a guided mode, '
                 'R_st = g(N) P phi(x, y) / (h nu), N = sqrt(n p), g < 0 absorbing; both in the carrier balance, its '
                 'exact Jacobian, field recombination, the contact currents and the heat. mode laser: the power obeys '
                 'G = integral of g phi = alpha_i + alpha_m - (spontaneous share), alpha_m = ln(1 / (R_1 R_2)) / (2 '
@@ -366,7 +377,8 @@ LIGHT_FEATURE = FeatureType(
                 'modal_gain_<name>, quantum_efficiency_<name>, amplifier_gain_<name>. Carriers of a well are the '
                 'bulk carriers of its material in the drift-diffusion: no subbands and no capture delay, so give '
                 'that material a band gap and densities of states with the quasi-Fermi separation of the well '
-                '(quantum_well.well_material). 3D: the light travels along light_axis, with one photon number of the '
+                '(the feature quantum_well does it, with gain and emission; scripts: '
+                'quantum_well.well_material). 3D: the light travels along light_axis, with one photon number of the '
                 "mode (longitudinal 'uniform') or, 'travelling', with a forward and a backward wave between the "
                 'facets (light_profile gives them along the device); a resonator laser (vertical cavity, disk) has a '
                 'quality_factor instead of mirrors, in 3D or axisymmetric models. In 2D light and carriers are the '

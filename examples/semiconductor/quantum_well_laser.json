@@ -1,0 +1,78 @@
+{
+  "title": "Quantum-well laser: from the layers to the light-current curve",
+  "description": "A quantum-well laser as one model file: its band structure, gain and light emission are calculated from the composition and thickness of the well, and the light-current curve follows from a voltage sweep.\n\n### Model\n- A strip through the layers of a 1.5 um laser, along `x`: p-InP cladding, undoped InGaAsP (gap at 1.1 um) guiding layer, one In(0.53)Ga(0.47)As well of `t_well` = 7 nm, guiding layer, n-InP cladding. Two 1 nm cells high (a 1D problem), so nothing spreads sideways.\n- `wells` (Quantum wells) solves the energy levels, the gain and the emission of the well and gives its cells their band data. It is told what is drawn beside the well: `barrier_gap_wavelength` = 1.1 um.\n- `light` (Light emission) is a laser of `L_cavity` = 1 mm with cleaved mirrors (0.32). Its gain law is **From the quantum wells**.\n- The guided mode is a Gaussian with an **assumed** half-width `w_mode`; take it from a mode solution of the real cross-section.\n- Results for a stripe `w_stripe` = 2 um wide: strip values times `w_stripe / Ly`.\n\n### Things to try\n- `t_well` (5 to 9 nm): the transition moves to longer wavelengths as the well gets thicker. The photon energy of the laser must not lie below the transition, so shorten `lambda0` for a thinner well, or set the light to **LED**.\n- `spectrum`: gain against wavelength at several densities. `gain_of_density`: gain at `lambda0` and the peak gain.\n- Several wells: draw them (or one thicker layer) and set `wells` to their number.\n\n### Data\nBand data: Vurgaftman et al., J. Appl. Phys. 89, 5815 (2001). Layer materials: the built-in library (Ioffe semiconductor database). Auger coefficient 7e-41 m^6/s of bulk In(0.53)Ga(0.47)As (Ioffe), split equally between both processes. **Assumed**: mode width, internal loss, dopings, layer thicknesses, carrier lifetime 1 us (the default) and an intraband time of 0.1 ps, which sets the height of the gain.\n\n### What to expect\nEstimated by hand before any run, not results: transition near 0.8 eV (1.55 um), laser action when the modal gain reaches the loss `loss_total` = 1640 1/m, near 0.9 V, at 0.2 to 1 kA/cm^2; above it the modal gain stays at that value and the power rises linearly with the current, at most `slope_limit` = 0.57 W/A.",
+  "version": 1,
+  "parameters": [
+    {"name": "V_a", "expression": 0.92, "description": "anode (p side) voltage, cathode at 0 V [V]; swept"},
+    {"name": "lambda0", "expression": "1.52*um", "description": "vacuum wavelength of the laser light [m]; photon energy 0.816 eV"},
+    {"name": "t_well", "expression": "7*nm", "description": "thickness of the quantum well [m]"},
+    {"name": "t_guide", "expression": "60*nm", "description": "thickness of the guiding layer on each side of the well [m]; assumed"},
+    {"name": "t_p", "expression": "1*um", "description": "drawn thickness of the p-InP cladding [m]"},
+    {"name": "t_n", "expression": "0.4*um", "description": "drawn thickness of the n-InP cladding [m]"},
+    {"name": "dx_cell", "expression": "1*nm", "description": "uniform cell size [m]"},
+    {"name": "Ly", "expression": "2*dx_cell", "description": "height of the strip [m]; two cells, a 1D problem"},
+    {"name": "x_guide", "expression": "t_p", "description": "start of the guiding layer [m]"},
+    {"name": "x_well", "expression": "x_guide + t_guide", "description": "start of the well [m]"},
+    {"name": "x_well_end", "expression": "x_well + t_well", "description": "end of the well [m]"},
+    {"name": "x_n", "expression": "x_well_end + t_guide", "description": "start of the n cladding [m]"},
+    {"name": "Lx", "expression": "x_n + t_n", "description": "length of the strip [m]"},
+    {"name": "w_contact", "expression": "10*nm", "description": "width of the contacts at the strip ends [m]"},
+    {"name": "N_A", "expression": 1e+24, "description": "acceptors in the p cladding [1/m^3]; assumed"},
+    {"name": "N_D", "expression": 1e+24, "description": "donors in the n cladding [1/m^3]; assumed"},
+    {"name": "w_mode", "expression": "0.3*um", "description": "half-width of the light across the layers at e^-2 of its peak [m]; assumed"},
+    {"name": "L_cavity", "expression": "1*mm", "description": "cavity length [m]"},
+    {"name": "w_stripe", "expression": "2*um", "description": "stripe width of the reported current and power [m]"},
+    {"name": "R_mirror", "expression": 0.32, "description": "power reflectivity of each cleaved facet"},
+    {"name": "loss_internal", "expression": 500.0, "description": "internal loss of the mode [1/m]; 5 1/cm, assumed"},
+    {"name": "loss_total", "expression": "loss_internal - log(R_mirror)/L_cavity", "description": "modal gain a running laser needs [1/m]; internal and mirror loss"},
+    {"name": "slope_limit", "expression": "1.23984e-6/lambda0*(1 - loss_internal/loss_total)", "description": "photon energy / charge times the share of the light that leaves by the mirrors [W/A]: the slope if every added electron gave a photon"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "p_cladding", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "x_guide", "y1": "Ly"}},
+    {"name": "p_guide", "kind": "rectangle", "params": {"x0": "x_guide", "y0": 0.0, "x1": "x_well", "y1": "Ly"}},
+    {"name": "well", "kind": "rectangle", "params": {"x0": "x_well", "y0": 0.0, "x1": "x_well_end", "y1": "Ly"}},
+    {"name": "n_guide", "kind": "rectangle", "params": {"x0": "x_well_end", "y0": 0.0, "x1": "x_n", "y1": "Ly"}},
+    {"name": "n_cladding", "kind": "rectangle", "params": {"x0": "x_n", "y0": 0.0, "x1": "Lx", "y1": "Ly"}},
+    {"name": "anode_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_contact", "y1": "Ly"}},
+    {"name": "cathode_pad", "kind": "rectangle", "params": {"x0": "Lx - w_contact", "y0": 0.0, "x1": "Lx", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "inp", "library": "indium_phosphide", "properties": {}, "dispersion": null, "selection": ["p_cladding", "n_cladding"]},
+    {"name": "guide", "library": "ingaasp_gap_1100nm", "properties": {}, "dispersion": null, "selection": ["p_guide", "n_guide"]},
+    {"name": "ingaas", "library": "in53_ga47_as", "properties": {}, "dispersion": null, "selection": ["well"]}
+  ],
+  "physics": [
+    {
+      "name": "semiconductor",
+      "type": "drift_diffusion",
+      "settings": {"statistics": "fermi_dirac", "band_model": "band_edges", "max_iterations": 100, "max_bias_step": 0.05},
+      "features": [
+        {"name": "p_doping", "type": "doping", "selection": ["p_cladding"], "params": {"acceptors": "N_A"}, "enabled": true},
+        {"name": "n_doping", "type": "doping", "selection": ["n_cladding"], "params": {"donors": "N_D"}, "enabled": true},
+        {"name": "anode", "type": "ohmic_contact", "selection": ["anode_pad"], "params": {"voltage": "V_a"}, "enabled": true},
+        {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode_pad"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "auger", "type": "auger_recombination", "selection": ["well"], "params": {"electron_coefficient": 3.5e-41, "hole_coefficient": 3.5e-41}, "enabled": true},
+        {"name": "wells", "type": "quantum_well", "selection": ["well"], "params": {"material_system": "ingaasp_inp", "well_gallium": 0.4672, "well_arsenic": 1.0, "barrier_gap_wavelength": "1.1*um", "thickness": "t_well", "wells": 1, "growth_axis": "x", "polarisation": "te"}, "enabled": true},
+        {"name": "light", "type": "light_emission", "selection": ["well"], "params": {"mode": "laser", "wavelength": "lambda0", "length": "L_cavity", "gain_model": "quantum_well", "internal_loss": "loss_internal", "reflectivity_left": "R_mirror", "reflectivity_right": "R_mirror", "mode_x": "x_well + t_well/2", "mode_y": "Ly/2", "mode_width_x": "w_mode"}, "enabled": true},
+        {"name": "spectrum", "type": "gain_spectrum", "selection": [], "params": {"quantity": "gain", "versus": "wavelength"}, "enabled": true},
+        {"name": "gain_of_density", "type": "gain_spectrum", "selection": [], "params": {"quantity": "gain", "versus": "density"}, "enabled": true},
+        {"name": "levels", "type": "well_subbands", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["semiconductor.V", "semiconductor.N", "semiconductor.P", "semiconductor.recombination"], "sweep": {"parameter": "V_a", "values": [0.7, 0.75, 0.8, 0.84, 0.86, 0.88, 0.9, 0.92, 0.94, 0.96, 0.98], "reuse_build": true}},
+  "derived_values": [
+    {"name": "current_mA", "expression": "1e3*semiconductor_current_anode*L_cavity*w_stripe/Ly", "selection": [], "operation": "expression"},
+    {"name": "current_density_A_cm2", "expression": "1e-4*semiconductor_current_anode/Ly", "selection": [], "operation": "expression"},
+    {"name": "power_mW", "expression": "1e3*semiconductor_light_power_light*w_stripe/Ly", "selection": [], "operation": "expression"},
+    {"name": "modal_gain", "expression": "semiconductor_modal_gain_light", "selection": [], "operation": "expression"},
+    {"name": "transition_nm", "expression": "1e9*semiconductor_transition_wavelength_wells", "selection": [], "operation": "expression"},
+    {"name": "transparency_density", "expression": "semiconductor_transparency_density_wells", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": []
+}

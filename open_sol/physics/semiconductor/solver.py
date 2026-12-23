@@ -23,6 +23,7 @@ from .circuit_drive import CircuitDrive
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .drift_diffusion_3d import DriftDiffusionSystem3D
 from .light_emission import AMPLIFIER, LASER, LED, LightEmission, mode_axis
+from .quantum_well_layer import QuantumWellLayer, WellLaw, spectra, subbands
 from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS,
                        SemiconductorRenderer, SemiconductorRenderer3D)
 from .small_signal import SmallSignalAnalysis
@@ -64,6 +65,9 @@ GATE_CHARGE_PREFIX = 'charge_'        # scalar charge_<gate> [C/m; C when axisym
 # scalars <prefix><light_emission feature>: prefix -> key of light_report (light_scalar_prefixes: those of a mode)
 LIGHT_SCALARS = {'light_power_': 'output_power', 'modal_gain_': 'modal_gain',
                  'quantum_efficiency_': 'internal_quantum_efficiency', 'amplifier_gain_': 'amplifier_gain'}
+# scalars <prefix><quantum_well feature>: prefix -> key of QuantumWellLayer.report
+WELL_SCALARS = {'transition_energy_': 'transition_energy', 'transition_wavelength_': 'transition_wavelength',
+                'transparency_density_': 'transparency_density'}
 SOLVED_FIELDS = tuple(name for name in SEMICONDUCTOR_FIELD_INFOS if not name.startswith('generation'))
 SOLVED_FIELDS_3D = SOLVED_FIELDS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS)
 TIME_STEPPING_MODES = ('quasi_static', 'transient')
@@ -221,6 +225,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.light_name = None        # the light_emission feature (its LightEmission: system.light)
         self._light_profile = None    # its mode profile: ((centre, widths) or None, window intensity or None)
         self._light_axis = 2          # axis its light travels along (3D)
+        self.well_name = None         # the quantum_well feature (its QuantumWellLayer: system.well)
         self.axisymmetric = bool(axisymmetric)   # (r, z): x = r from the window's x_lo edge; Session ring-weights on it
         self.material_schema = dict(SEMICONDUCTOR_SCHEMA)
         self.temperature = float(temperature)
@@ -324,6 +329,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])
         self._connect_circuit()
+        self._check_wells()
         self._finalized = True
         self._dirty = True
 
@@ -663,6 +669,75 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._light_profile = (gaussian, intensity)
         self._dirty = True
         return name
+
+    def set_quantum_well(self, name, mask, growth_axis, wells, recipe, barrier_affinity=None) -> str:
+        """The semiconductor cells under mask are `wells` equal quantum wells (quantum_well_layer.WellRecipe at this
+        temperature, mirror images counted) stacked along growth_axis 'x' / 'y' / 'z': their band data replace the
+        material's, a light_emission in them takes their emission and gain. barrier_affinity [eV]: None, that of the
+        cells beside them. One per physics; returns the name."""
+        label = f"drift_diffusion '{self.name}': quantum_well '{name}'"
+        if not self.system.supports_light_emission:
+            raise ValueError(f'{label} works on tensor meshes only')
+        if self.system.well is not None:
+            raise ValueError(f'{label}: a device has one quantum_well feature (several domains can be selected)')
+        axis = 'xyz'.find(growth_axis)
+        if not 0 <= axis < self.dimensions or (self.axisymmetric and axis == 0):
+            raise ValueError(f'{label}: growth_axis {growth_axis!r} is not an axis flat layers can be stacked along in '
+                             f"this {'axisymmetric' if self.axisymmetric else f'{self.dimensions}D'} model")
+        if not math.isclose(recipe.well.temperature, self.temperature, rel_tol=1e-9):
+            raise ValueError(f'{label}: the wells are described at {recipe.well.temperature:g} K, the device is at '
+                             f'{self.temperature:g} K')
+        self.system.well = QuantumWellLayer(label, self._host_window_mask(mask, 'quantum_well').ravel(), axis, wells,
+                                            recipe, barrier_affinity)
+        self.well_name = name
+        self._dirty = True
+        return name
+
+    def _place_wells(self) -> None:
+        """Mirror planes across the wells for the next preparation; ValueError for a light that asks for wells and has
+        none."""
+        well, light = self.system.well, self.system.light
+        if well is not None:
+            well.mirrors = tuple(f"{'xyz'[well.axis]}_{side}" in self.mirror_faces for side in ('lo', 'hi'))
+        elif light is not None and isinstance(light.gain, WellLaw):
+            raise ValueError(f"{light.label}: gain_model 'quantum_well' needs a quantum_well feature on the same "
+                             'domains')
+
+    def _check_wells(self) -> None:
+        """Subbands, tables and layer share at the build, so that wells the model cannot hold fail there and not after
+        other physics have run (a material that follows a state may have no values yet: then at the first solve)."""
+        self._place_wells()
+        if self.system.well is None:
+            return
+        materials = self._host_materials()
+        semiconductor = materials['n_intrinsic'] > 0.0
+        if all(name in materials and np.all(materials[name][semiconductor] > 0.0)
+               for name in ('band_gap', 'dos_conduction', 'dos_valence')) and self.lattice_temperature is None:
+            self.system.vt = self.thermal_voltage
+            self.system._set_bands(materials, semiconductor)
+
+    def well_report(self) -> dict:
+        """QuantumWellLayer.report and, after a solve, its solution (density and gain in the wells)."""
+        system = self.system
+        self._require_solve(self.well_name)
+        return {**system.well.report(), **system.well.solution(system, system._state)}
+
+    def well_subbands(self) -> dict:
+        """quantum_well_layer.subbands of the wells."""
+        return subbands(self._require_wells().recipe)
+
+    def well_spectra(self, injected, wavelengths=None, points=201):
+        """quantum_well.GainMap of the wells at their doping: injected densities [1/m^3] (per volume of the wells) and
+        a wavelength range (quantum_well_layer.spectra)."""
+        well = self._require_wells()
+        gains, _ = spectra(well.recipe, well.doping, tuple(float(value) for value in injected), wavelengths, points)
+        return gains
+
+    def _require_wells(self):
+        well = self.system.well
+        if well is None or well.tables is None:
+            raise ValueError(f"drift_diffusion '{self.name}': no quantum_well feature with prepared wells")
+        return well
 
     def set_light_power(self, power) -> None:
         """New guided power [W] of an amplifier (a reused sweep build); the next solve ramps to it."""
@@ -1291,7 +1366,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def scalars(self) -> dict:
         """current_<contact> (electron + hole, current_unit) and charge_<gate> (charge_unit) of the last solve, the
         unfolded structure's under mirror planes (contact_currents / gate_charge), the THERMAL_SCALARS with
-        temperature_laws and the LIGHT_SCALARS of a light_emission; {} before one."""
+        temperature_laws, the LIGHT_SCALARS of a light_emission and the WELL_SCALARS of a quantum_well; {} before
+        one."""
         if self.n_solves == 0:
             return {}
         if self.integrator is not None and self.integrator.record.times:   # transient: conduction + displacement
@@ -1312,6 +1388,9 @@ class DriftDiffusionPhysics(PhysicsSolver):
             report = self.light_report()
             values.update({f'{prefix}{self.light_name}': float(report[LIGHT_SCALARS[prefix]])
                            for prefix in light_scalar_prefixes(self.system.light.mode, self.system.light.travelling)})
+        if self.system.well is not None:
+            report = self.system.well.report()
+            values.update({f'{prefix}{self.well_name}': float(report[key]) for prefix, key in WELL_SCALARS.items()})
         return values
 
     # --- self-heating ---------------------------------------------------------------------------------------------
@@ -1450,15 +1529,20 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def _set_system_inputs(self) -> None:
         """system.set_inputs of the window materials and generation (the coupled slot + generation_ext)."""
         window = self.window
-        materials = self.domain.materials
-        host_materials = {name: to_host(getattr(materials, name)[window]).astype(np.float64).ravel()
-                          for name in self._material_names()}
+        host_materials = self._host_materials()
         # float32 window copies to the host, summed there in float64 (no device float64 temporaries beside a kept factor)
         generation = (to_host(self.fields['generation'][window]).astype(np.float64)
                       + to_host(self.fields['generation_ext'][window]).astype(np.float64))
         self._prepare_light()
+        self._place_wells()
         self._set_inputs_at_temperature(host_materials, generation.ravel())
         self._set_circuit_scale()
+
+    def _host_materials(self) -> dict:
+        """{material array: flat window float64} of the arrays the system reads."""
+        materials = self.domain.materials
+        return {name: to_host(getattr(materials, name)[self.window]).astype(np.float64).ravel()
+                for name in self._material_names()}
 
     def _set_inputs_at_temperature(self, host_materials, generation) -> None:
         """system.set_inputs at the coupled lattice temperature: the last one that arrived, in a running transient the

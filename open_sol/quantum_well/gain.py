@@ -392,6 +392,23 @@ class GainModel:
         return shifts
 
     # ---- spectra ----
+    def spectrum_range(self, densities):
+        """(shortest, longest) vacuum wavelength [m] that shows the gain spectra of the densities [1/m^3]: from four
+        line widths below the lowest transition to four k T above the largest quasi-Fermi separation (at least the same
+        above the lowest transition), inside what the k range reaches."""
+        densities = _positive(densities, 'densities', '1/m^3')
+        electron_level, hole_level = self.fermi_levels(densities)
+        shifts = self._shifts(densities)
+        low = self._lowest_transition + float(np.min(shifts)) - 4.0 * self.width
+        high = max(float(np.max(electron_level + hole_level + shifts)),
+                   self._lowest_transition + float(np.max(shifts))) + 4.0 * self.thermal
+        # the stencil of gain_map shifts densities by _DENSITY_STEP: a small distance from the end of the k range
+        high = min(high, self._highest_photon + float(np.min(shifts)) - self.width)
+        if not 0.0 < low < high:
+            raise ValueError(f'the bands up to k_max = {self.bands.k[-1]:.3g} 1/m hold no gain spectrum: raise k_max '
+                             'of solve_bands')
+        return _wavelength(high), _wavelength(low)
+
     def _spectra(self, energies, densities, shifts):
         """(gain TE, gain TM, r_sp) over (photon energy [eV], density) for gap shifts per density; levels too."""
         electron_level, hole_level = self.fermi_levels(densities)
