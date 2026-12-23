@@ -30,7 +30,9 @@ reactions)."""
 # |phi'| <= LINE_SEARCH_CURVATURE |phi'(0)| (at most LINE_SEARCH_BISECTIONS times); the next Newton step starts there.
 # The potential then falls at every step, so Newton cannot cycle: without it a frozen-bound friction solve cycled
 # between two states forever (a node slipping one way gets no tangential stiffness, the full step carries it past the
-# narrow stick band, eps_T x band = mu pbar, to slip the other way; |R| alone falls on one of the two steps).
+# narrow stick band, eps_T x band = mu pbar, to slip the other way; |R| alone falls on one of the two steps). A
+# pressure that follows the surface (pressure_load.py, run as a contact) has no potential where the rim of its surface
+# is free: the search then only bounds R . du along the step.
 # Reactions: the end-of-step residual at the held dofs (inertia and damping included).
 # Contacts follow the protocol of contact.py: rounds of Newton solves (Uzawa updates, frozen friction bounds) run while
 # any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
@@ -69,6 +71,7 @@ from .contact import ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
 from .interface_solids import NonlinearSurfaceTerms
 from .plate_shell_dynamics import checked_rayleigh, validated_check
+from .pressure_load import NonlinearPressureLoads
 from .safety import (SAFETY_FIELDS, UTILISATION, checked_fields, element_utilisation, point_stress_samples,
                      require_solution, shown_field)
 from .stress_measures import (PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, measure_field,
@@ -146,13 +149,14 @@ class _NotConverged(Exception):
     """A Newton loop of one increment failed (the caller halves the increment)."""
 
 
-class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
+class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, PhysicsSolver):
     """See the module docstring. Features: hold_edges (prescribed u_x / u_y as callables of t, None = free),
-    add_traction (nominal: per reference area, fixed direction), add_body_force (per reference volume), add_contact
-    (RigidPlaneContact), add_contact_pair (MortarContactPair), add_material_model (another law on some elements),
-    add_temperature_change, add_node_probe, add_average; reaction(region) of a SupportRegion. material_parameters: the
-    constants of the default law (constitutive.Parameters names, plain numbers); temperature_factors {factor name:
-    function of T [K]} multiply them (Law.factors), T = reference_temperature [K] + the temperature rise."""
+    add_traction (nominal: per reference area, fixed direction), add_pressure_load (normal to the deformed surface),
+    add_body_force (per reference volume), add_contact (RigidPlaneContact), add_contact_pair (MortarContactPair),
+    add_material_model (another law on some elements), add_temperature_change, add_node_probe, add_average;
+    reaction(region) of a SupportRegion. material_parameters: the constants of the default law
+    (constitutive.Parameters names, plain numbers); temperature_factors {factor name: function of T [K]} multiply them
+    (Law.factors), T = reference_temperature [K] + the temperature rise."""
 
     material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0,
                        'alpha_xx': 0.0, 'alpha_yy': 0.0, 'alpha_zz': 0.0}
@@ -365,6 +369,8 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
         counters = {'newton_iterations': self.n_newton_iterations, 'increments': self.n_increments,
                     'step_cuts': self.n_step_cuts, 'contact_rounds': self.n_contact_rounds,
                     'line_search_steps': self.n_line_search_steps}
+        if self.n_load_stiffness_solves:   # a pressure load with a free rim (pressure_load.py)
+            counters['load_stiffness_solves'] = self.n_load_stiffness_solves
         if self.linear_solver is None and self.system.runtime.n_factorizations:
             counters.update({f'fem_{name}': value for name, value in self.system.linear_solver.work_counters().items()
                              if name != 'back_end'})
@@ -523,6 +529,7 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
                                           extra_groups=self._contact_groups())
         self._assembler = assembler
         self._assign_materials(youngs, poisson)
+        self._check_pressure_loads()
         # curved obstacles and mortar pairs add geometric stiffness (p H_g, q H_s): an indefinite tangent, LDL^T
         system.linear_solver.positive_definite = not (self._maybe_indefinite()
                                                       or any(contact.curved for contact in self.contacts))
@@ -936,9 +943,11 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
             group_blocks = [entry for contact_tangent in contact_tangents for entry in contact_tangent()]
             for index, (members, contact_blocks) in enumerate(group_blocks):
                 assembler.add_blocks(data, index, weight * contact_blocks, members)
-            update = self.system.solve_tangent_reduced(assembler.pattern.reduced(data), -residual[free])
+            reduced = assembler.pattern.reduced(data)
+            update = self.system.solve_tangent_reduced(reduced, -residual[free])
             if not np.all(np.isfinite(update)):
                 raise _NotConverged('non-finite Newton update')
+            update = self._with_load_stiffness(update, reduced, -residual[free], weight, contacts)
             last_step = float(np.abs(update).max(initial=0.0))
             step = update
             descent = float(residual[free] @ update)   # phi'(0) = -du^T K du: < 0 for a positive definite tangent

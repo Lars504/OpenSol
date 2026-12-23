@@ -31,6 +31,7 @@ from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, L
                                        used_laws)
 from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
+from .definition_pressure_load import pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, SOURCE_SLOTS, TIME_INTEGRATIONS,
@@ -266,6 +267,7 @@ _FEATURES = (
                 description='Body force per reference volume on the selected elements (void elements drop it); '
                             'expressions of t evaluated at the end of each step. Several add.',
                 apply=_apply_body_force, grids=(TRIANGLE_MESH,)),
+    pressure_load_feature(TRIANGLE_MESH),
     *CONTACT_FEATURES,
     *material_features(TRIANGLE_MESH, FIELD_INFOS, ELEMENT_OUTPUTS),
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
@@ -490,9 +492,10 @@ NONLINEAR_SOLID = PhysicsType(
                 'fixed sparse pattern and recursive halving of failed increments; contact '
                 '(penalty or augmented Lagrangian, optional Coulomb friction) with rigid moving planes, discs and '
                 'bores (rigid_contact) and between bodies of the physics (contact_pair: mortar, bodies apart by a '
-                'void clearance); stationary: load_steps increments; time_dependent: quasi-static steps (history, '
-                'creep) or implicit dynamics with the consistent mass and Rayleigh damping (Newmark average '
-                'acceleration, generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, '
+                'void clearance); pressure that follows the deformed surface (pressure_load); stationary: load_steps '
+                'increments; time_dependent: quasi-static steps (history, creep) or implicit dynamics with the '
+                'consistent mass and Rayleigh damping (Newmark average acceleration, generalized-alpha). Outputs: '
+                'u (nodal), v (dynamics), Cauchy stress, von Mises, '
                 'principal stresses, pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) '
                 'otherwise; thermal part included), the equivalent plastic / creep / inelastic strain, the inelastic '
                 'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
@@ -500,7 +503,7 @@ NONLINEAR_SOLID = PhysicsType(
                 'temperature change per element; fatigue life '
                 '(cycle_fatigue, stress_fatigue, history_fatigue). A coupled time_dependent run uses '
                 'the temperature of the heat physics one step earlier (first order in the time step). Not here: plane '
-                'stress, self-contact, polygon obstacles, follower loads, anisotropic elasticity, a youngs_modulus of '
+                'stress, self-contact, polygon obstacles, anisotropic elasticity, a youngs_modulus of '
                 'the temperature and the heat of plastic work (solid_mechanics covers the linear small-strain '
                 'studies, its geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS,
@@ -529,10 +532,11 @@ def _selftest_cases():
     from .selftests_inelastic_laws import INELASTIC_LAW_CASES
     from .selftests_nonlinear_solid import NONLINEAR_SOLID_CASES
     from .selftests_nonlinear_thermal import NONLINEAR_THERMAL_CASES
+    from .selftests_pressure_load import PRESSURE_LOAD_CASES
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES
     from .selftests_viscoelastic_time import VISCOELASTIC_TIME_CASES
     return (NONLINEAR_SOLID_CASES + CONTACT_CASES + NONLINEAR_THERMAL_CASES + NONLINEAR_STRESS_MEASURE_CASES
-            + INELASTIC_LAW_CASES + FATIGUE_CASES + VISCOELASTIC_TIME_CASES)
+            + INELASTIC_LAW_CASES + FATIGUE_CASES + VISCOELASTIC_TIME_CASES + PRESSURE_LOAD_CASES)
 
 
 def register(registry):

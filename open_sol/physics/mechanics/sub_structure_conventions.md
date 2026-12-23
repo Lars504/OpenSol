@@ -955,14 +955,22 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - linear_elastic (2D and 3D) keeps K per pattern (`_elastic`, set by `_elastic_stiffness` in `_assemble` and at every
   pattern rebuild, before `_dynamic_matrices`): f_int = K u, tangent = K + contact blocks, and `_newton` returns no point
   values (`_commit` evaluates F and sigma once). Thermal strain stays on it: f_int = K u - f_th, f_th assembled once per
-  increment (`MaterialStep.thermal_force`), no part in the Jacobian. A term that changes the Jacobian (follower load,
-  E of T) must leave this path.
+  increment (`MaterialStep.thermal_force`), no part in the Jacobian. Surface terms add blocks to the pattern through
+  the contact protocol; a volume term that changes the Jacobian (E of T) must leave this path.
 - Newton (`_newton`): the force scale keeps the first residual of the solve (rigid motion before contact has a
   round-off external force), the solve also ends when the update falls below ROUND_OFF_STEP x the mesh extent (stiff
   penalty contact has a round-off residual floor above tolerance x scale: tolerance 1e-9 is the practical floor with
   contact), and a bisection line search on the potential's slope R . du (curvature condition LINE_SEARCH_CURVATURE,
   at most LINE_SEARCH_BISECTIONS points, not counted as iterations, work counter line_search_steps) breaks the
   two-cycles of frozen-bound friction and of a contact set flipping between iterations.
+- Pressure on the surface (`pressure_load.py`, feature pressure_load of both types, definition_pressure_load): runs on
+  the `contacts` list; `follows` = normal and area of the deformed surface. The factor path is symmetric, so tangent()
+  returns the symmetric part of the load stiffness and `_newton` completes the step for the rest by GMRES on the held
+  factor (`_with_load_stiffness`; it vanishes unless the rim of the loaded surface is free). Code that adds a second
+  linear solve between `solve_tangent_reduced` and that call breaks it. `follows` False (dead) adds no block and keeps
+  the 3D factor reuse, whose test reads `getattr(contact, 'follows', True)`; small-strain laws take only this form
+  (refused otherwise, override). Facet rules must stay exact for the polynomials, else closed surfaces lose their
+  balance and symmetry. solid_mechanics(_3d) with geometric_nonlinearity has no such load.
 - Estimates (2D and 3D `_counts`): unknowns, elements and points are the stiff materials' share of the mesh
   (`definition3d._solid_fraction`), since contact models surround the body with void; `_build_time_estimate` prices the
   assemblies of `_assemble` (2D: the linear K and the tangent pattern, 3D: the pattern only, K is deferred).
@@ -976,9 +984,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - 3D state, holds and outputs live on the FULL-mesh map (ElasticFEMSystem3D: no solid map); dofs of no solid element
   are neither free nor loaded (tractions keep only faces beside a solid element; a traction on none raises). The
   system subclass turns a failed tangent factorisation into a step cut and reuses the factor of the constant
-  linear-elastic Jacobian (no contact) while dt is unchanged (module header): a new state-dependent term in the
-  Jacobian of linear_elastic must disable that reuse. No mean dilatation / F-bar: P1 locks for J2, creep and nearly
-  incompressible hyperelasticity (validation warns). Curved (P2 geometry) meshes are refused.
+  linear-elastic Jacobian (no contact, no pressure that follows) while dt is unchanged (module header): a new
+  state-dependent term in the Jacobian of linear_elastic must disable that reuse. No mean dilatation / F-bar: P1
+  locks for J2, creep and nearly incompressible hyperelasticity (validation warns).
+  Curved (P2 geometry) meshes are refused.
 - 3D contact points are the face nodes with lumped area weights (P2: A / 12 corners, A / 4 edge nodes, not the
   consistent 0 / A / 3: inert corners would leave the front unconstrained); pressure_max is the recovered corner
   pressure, so the P2 corner / edge split never reads as an oscillation.

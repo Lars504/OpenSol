@@ -28,6 +28,7 @@ from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, l
                                        linear_elastic_only, material_features, used_laws)
 from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
+from .definition_pressure_load import pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
                                          SOURCE_SLOT_DOCS, _contact_features, _contact_rounds, _time_function,
@@ -179,6 +180,7 @@ _FEATURES = (
                 description='Body force per reference volume on the selected elements (void elements drop it); '
                             'expressions of t evaluated at the end of each step. Several add.',
                 apply=_apply_body_force, grids=(TETRAHEDRON_MESH,)),
+    pressure_load_feature(TETRAHEDRON_MESH),
     *CONTACT_FEATURES_3D,
     *material_features(TETRAHEDRON_MESH, FIELD_INFOS_3D, ELEMENT_OUTPUTS_3D),
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
@@ -445,7 +447,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'features, heat_solid_thermal_strain), total-Lagrangian Newton with the consistent tangent on one '
                 'fixed sparse pattern and recursive halving of failed increments; '
                 'contact of faces with rigid moving planes and between two bodies (mortar), penalty or augmented '
-                'Lagrangian, with Coulomb friction; '
+                'Lagrangian, with Coulomb friction; pressure that follows the deformed faces (pressure_load); '
                 'stationary: load_steps increments; time_dependent: quasi-static steps (history, creep) or implicit '
                 'dynamics with the consistent mass and Rayleigh damping (Newmark average acceleration, '
                 'generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, principal stresses, '
@@ -456,7 +458,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'temperature change per element. A coupled time_dependent run uses '
                 'the temperature of the heat physics one step earlier (first order in the time step). No mean '
                 'dilatation or mixed formulation: linear tetrahedra lock in plastic, creep and nearly incompressible '
-                'deformation (quadratic is the default). Not here: self-contact, adhesion, follower loads, '
+                'deformation (quadratic is the default). Not here: self-contact, adhesion, '
                 'anisotropic elasticity, a youngs_modulus of the temperature, the heat of plastic work and curved (P2 '
                 'geometry) elements (solid_mechanics_3d covers the linear small-strain studies, its '
                 'geometric_nonlinearity the elastic large-deflection statics).',
@@ -483,8 +485,10 @@ NONLINEAR_SOLID_3D = PhysicsType(
 def _selftest_cases():
     from .selftests_contact3d import CONTACT_3D_CASES
     from .selftests_nonlinear_solid3d import NONLINEAR_SOLID_3D_CASES
+    from .selftests_pressure_load import PRESSURE_LOAD_CASES_3D
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES_3D
-    return NONLINEAR_SOLID_3D_CASES + CONTACT_3D_CASES + NONLINEAR_STRESS_MEASURE_CASES_3D
+    return (NONLINEAR_SOLID_3D_CASES + CONTACT_3D_CASES + NONLINEAR_STRESS_MEASURE_CASES_3D
+            + PRESSURE_LOAD_CASES_3D)
 
 
 def register(registry):

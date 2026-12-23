@@ -11,8 +11,9 @@ are neither free nor loaded). Host numpy."""
 # elements beside the solid; a singular or failed tangent factorisation (ArithmeticError / RuntimeError of the
 # factor) becomes a Newton failure (step cut) by _SingularTangent, not an abort; the free-dof solve of a zero right-hand
 # side is 0 without a factorisation (the initial acceleration of a solid at rest). Factor reuse: linear_elastic
-# everywhere without contact, thermal strain included (a load), has a Jacobian fixed by the increment length alone (dt
-# dynamic; the load ramp stationary / quasi-static), so the system solves on its held factor (one back substitution)
+# everywhere without contact, thermal strain and dead pressure included (loads), has a Jacobian fixed by the increment
+# length alone (dt dynamic; the load ramp stationary / quasi-static), so the system solves on its held factor (one back
+# substitution)
 # while the key (static or dt within REUSE_RTOL) equals the one of its last factorisation and the factor is still held
 # (_tangent_held: any K_ff solve, mass solve or release clears it). No mean dilatation / F-bar: P1 locks for J2, creep
 # and nearly incompressible hyperelastic models (definition warnings); P2 is the default. Contact pairs join dofs of
@@ -118,8 +119,9 @@ class _NonlinearSystem3D(ElasticFEMSystem3D):
 
 class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     """See the module docstring. Features: hold_faces (prescribed u_x / u_y / u_z as callables of t, None = free),
-    add_traction (nominal, per reference area, fixed direction, on mesh faces), add_body_force (per reference volume),
-    add_contact (RigidPlaneContact3D on mesh faces), add_contact_pair (MortarContactPair3D), add_probe_at and the 2D
+    add_traction (nominal, per reference area, fixed direction, on mesh faces), add_pressure_load (normal to the
+    deformed faces), add_body_force (per reference volume), add_contact (RigidPlaneContact3D on mesh faces),
+    add_contact_pair (MortarContactPair3D), add_probe_at and the 2D
     add_material_model, add_temperature_change, add_average; reaction(region) of a SupportRegion [N].
     material_parameters, temperature_factors, reference_temperature: as in 2D."""
 
@@ -288,6 +290,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
                                             coupling_groups=system.interface_split is not None or self._has_pairs)
         self._assembler = assembler
         self._assign_materials(youngs, poisson)
+        self._check_pressure_loads()
         system.linear_solver.positive_definite = not (self._maybe_indefinite()   # a softening interface: LDL^T
                                                       or any(getattr(contact, 'curved', False)
                                                              for contact in self.contacts))
@@ -347,7 +350,8 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         """NonlinearSolidPhysics._newton with the factor-reuse key set (module header) and a failed tangent
         factorisation as _NotConverged."""
         system = self.system
-        constant = self._elastic is not None and not self.contacts   # a thermal strain is a load, not a stiffness
+        # a thermal strain and a pressure on the undeformed surface (follows False) are loads, not stiffnesses
+        constant = self._elastic is not None and not any(getattr(contact, 'follows', True) for contact in self.contacts)
         system.reuse_key = None if not constant else (0.0 if dynamic is None else self._step_length)
         try:
             return super()._newton(displacement, t, external, material, dynamic, motion_scale)
