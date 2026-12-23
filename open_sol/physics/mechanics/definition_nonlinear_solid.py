@@ -24,9 +24,8 @@ from .definition_common import (DENSITY_PARAM, background_context, material_issu
 from .definition_contact import CONTACT_FEATURES
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
-from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, LAW_SETTINGS, law_constants,
-                                       law_issues, linear_elastic_only, material_features, temperature_factors,
-                                       used_laws)
+from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, LAW_SETTINGS, law_assignment,
+                                       law_issues, linear_elastic_only, material_features, used_laws)
 from .definition_methods import linear_back_end
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
@@ -53,10 +52,10 @@ _PAIR_ROW_GUESS = 4                   # slave nodes of a contact pair ~ this x s
 _PAIR_ROW_WIDTH = (22, 40)            # distinct dofs W of a pair's node rows, P1 / P2 (7 candidate masters; guess)
 
 # 'linear' role: sparse_direct Cholesky of every Newton tangent (symmetric: consistent tangents of associative J2, the
-# creep return, hyperelastic potentials and the contact blocks, friction symmetrised; with a circle obstacle or a
-# contact pair, or an overridden negative constant, the tangent is indefinite and the runtime factorises LDL^T);
-# double on the gpu ('auto' = cudss: a Newton loop wants the exact tangent, unlike solid_mechanics' cudss_mixed static
-# solves); host SuperLU on the cpu
+# creep and Anand returns, the symmetrised one of Armstrong-Frederick hardening (inelastic_laws), hyperelastic
+# potentials and the contact blocks, friction symmetrised; with a circle obstacle or a contact pair, or an overridden
+# negative constant, the tangent is indefinite and the runtime factorises LDL^T); double on the gpu ('auto' = cudss: a
+# Newton loop wants the exact tangent, unlike solid_mechanics' cudss_mixed static solves); host SuperLU on the cpu
 NONLINEAR_SOLID_LINEAR_ROLE = SolverRole('spd', 'sparse_direct', precisions=('double',),
                                          setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                          auto_back_ends={TRIANGLE_MESH: 'cudss'}, direct_components=2)
@@ -318,8 +317,9 @@ def _create(ctx, physics_spec, values):
     """NonlinearSolidPhysics with the build's 'linear' sparse_direct runtime; stepping in a time_dependent study (a
     background physics of StudySpec.solved_physics solves stationary)."""
     stepping = solid_study(ctx.spec, physics_spec.name) == TIME_DEPENDENT_STUDY
+    model, constants, factors = law_assignment(values, ctx.parameters)
     return NonlinearSolidPhysics(
-        ctx.domain, material_model=values['material_model'], material_parameters=law_constants(values),
+        ctx.domain, material_model=model, material_parameters=constants,
         geometry=values['geometry'], discretization=values['discretization'], stepping=stepping,
         time_integration=values['time_integration'], time_step=values['time_step'],
         rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
@@ -328,7 +328,7 @@ def _create(ctx, physics_spec, values):
         contact_iterations=values['contact_iterations'], contact_tolerance=values['contact_tolerance'],
         linear_solver=ctx.solvers(physics_spec.name).get('linear'),
         reference_temperature=values['reference_temperature'],
-        temperature_factors=temperature_factors(values, ctx.parameters))
+        temperature_factors=factors)
 
 
 # ---- estimates ----
@@ -469,9 +469,11 @@ NONLINEAR_SOLID = PhysicsType(
     description='2D nonlinear solid (plane strain or axisymmetric (r, z)) on triangles, P1 / P2: a material law per '
                 'domain (setting material_model for all, feature material_model for some: linear elastic, '
                 'neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo '
-                'creep), thermal strain alpha dT and temperature factors of the yield stress, hardening and creep '
-                'rate (temperature_change features, heat_solid_thermal_strain), total-Lagrangian Newton with the '
-                'consistent tangent on one fixed sparse pattern and recursive halving of failed increments; contact '
+                'creep, Anand viscoplasticity, Chaboche plasticity (Voce and Armstrong-Frederick hardening), or '
+                'published constants of a solder), thermal strain alpha dT and temperature factors of the yield '
+                'stress, hardening and creep rate (temperature_change features, heat_solid_thermal_strain), '
+                'total-Lagrangian Newton with the consistent tangent on one fixed sparse pattern and recursive '
+                'halving of failed increments; contact '
                 '(penalty or augmented Lagrangian, optional Coulomb friction) with rigid moving planes, discs and '
                 'bores (rigid_contact) and between bodies of the physics (contact_pair: mortar, bodies apart by a '
                 'void clearance); stationary: load_steps increments; time_dependent: quasi-static steps (history, '
@@ -507,10 +509,12 @@ NONLINEAR_SOLID = PhysicsType(
 
 def _selftest_cases():
     from .selftests_contact import CONTACT_CASES
+    from .selftests_inelastic_laws import INELASTIC_LAW_CASES
     from .selftests_nonlinear_solid import NONLINEAR_SOLID_CASES
     from .selftests_nonlinear_thermal import NONLINEAR_THERMAL_CASES
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES
-    return NONLINEAR_SOLID_CASES + CONTACT_CASES + NONLINEAR_THERMAL_CASES + NONLINEAR_STRESS_MEASURE_CASES
+    return (NONLINEAR_SOLID_CASES + CONTACT_CASES + NONLINEAR_THERMAL_CASES + NONLINEAR_STRESS_MEASURE_CASES
+            + INELASTIC_LAW_CASES)
 
 
 def register(registry):

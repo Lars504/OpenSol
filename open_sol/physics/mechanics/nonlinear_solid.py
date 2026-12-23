@@ -1,7 +1,8 @@
 """Nonlinear 2D solid on triangle meshes (type nonlinear_solid, definition_nonlinear_solid.py): vector Lagrange P1 / P2,
 planar plane strain or axisymmetric (r, z), a material law per element group (constitutive.py: linear elastic,
-compressible neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic + kinematic hardening, Norton / Garofalo creep;
-material_points.py: the groups, thermal strain, temperature-dependent constants), total-Lagrangian Newton on one fixed
+compressible neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic + kinematic hardening, Norton / Garofalo creep,
+Anand viscoplasticity, Chaboche plasticity; material_points.py: the groups, thermal strain, temperature-dependent
+constants), total-Lagrangian Newton on one fixed
 tangent pattern (fem.finite_strain) with recursive step halving, contact with rigid planes and circles (contact.py) and
 between deformable boundaries (contact_pair.py, mortar), with Coulomb friction, and time integration: quasi-static
 (history and creep advance with t) or implicit dynamics with the consistent mass and Rayleigh damping by Newmark
@@ -283,15 +284,17 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._loads_dirty = self._loads_dirty or changed
 
     def check_stress_free_temperature(self, temperature, source) -> None:
-        """ValueError when temperature factors are read and the source of temperature_rise counts dT from another
-        temperature [K] than reference_temperature: the laws would see a shifted T."""
-        factors = [self._default_material[2]] + [entry[4] for entry in self._materials]
-        if not any(function is not None for entry in factors for function in entry.values()):
+        """ValueError when a law reads the temperature (its factors, Law.reads_temperature) and the source of
+        temperature_rise counts dT from another temperature [K] than reference_temperature: the laws would see a
+        shifted T."""
+        laws = [self._default_material] + [entry[2:] for entry in self._materials]   # (model, constants, factors)
+        if not any(constitutive.LAWS[model].reads_temperature
+                   or any(function is not None for function in factors.values()) for model, _, factors in laws):
             return
         if not math.isclose(float(temperature), self.reference_temperature, rel_tol=1e-9, abs_tol=0.0):
-            raise ValueError(f"{self._label()}: its temperature factors take T = reference_temperature + dT with "
-                             f"reference_temperature = {self.reference_temperature:g} K, but {source} gives dT above "
-                             f'{float(temperature):g} K; set both to the stress-free temperature')
+            raise ValueError(f"{self._label()}: its temperature-dependent laws take T = reference_temperature + dT "
+                             f'with reference_temperature = {self.reference_temperature:g} K, but {source} gives dT '
+                             f'above {float(temperature):g} K; set both to the stress-free temperature')
 
     def dt_limit(self) -> float:
         return self.time_step if self.stepping else math.inf

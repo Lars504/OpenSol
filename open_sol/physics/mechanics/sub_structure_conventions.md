@@ -724,23 +724,37 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
   ~1 % against alpha).
 
-## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `material_points.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, definition_nonlinear_solid.py, definition_material_laws.py, definition_contact.py)
+## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `material_points.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, `inelastic_laws.py`, `inelastic_data.py`, definition_nonlinear_solid.py, definition_material_laws.py, definition_contact.py)
 - Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes; 3D is
   the type nonlinear_solid_3d, last bullets):
   a material law per domain (`constitutive.LAWS`): the physics settings give the law of every element no
   `material_model` feature names (the last feature wins); the constants are Params of settings and feature
-  (definition_material_laws), E / nu / rho / alpha material properties. Plasticity and creep are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are
-  total Lagrangian. Equations, sign conventions and the generalised-alpha residual: module headers.
+  (definition_material_laws), E / nu / rho / alpha material properties. Plasticity, creep and anand are small strain
+  (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are total Lagrangian. Equations, sign conventions and
+  the generalised-alpha residual: module headers.
 - Material models take reduced F rows (fem sub file "Total-Lagrangian kernels") and return (P, A, trial history,
   Cauchy); history is committed only by `_commit`, so a failed or cut increment never touches it. A new model returns
   a symmetric A (the 'linear' factor is the symmetric one) or the factorisation must change; it raises
   FloatingPointError on a local failure (Newton turns it into a step cut), never returns NaN.
 - A new law = one `constitutive.Law` entry (respond, constants, history layout, equivalent strain, finite, factors,
-  check) + its Params in `definition_material_laws` (LAW_CONSTANT_PARAMS with visible_if, choice label, `law_constants`,
+  check) + its Params in `definition_material_laws` (LAW_CONSTANT_PARAMS with visible_if, choice label,
   the help's formula). `respond(F rows, Parameters, history, LawStep)`: LawStep has dt and the point temperatures [K] at
   the start and end of the step; a new constant is a field of `Parameters`; every inelastic law keeps
   `inelastic_work` [J/m^3] in its history (the solid_average feature reads it). A law without E / nu sets
-  elastic_constants False. Nothing in the solver, the assembler or the features names a law.
+  elastic_constants False; one that needs T itself (anand) sets reads_temperature, so the reference-temperature checks
+  judge it like a law with a factor. Nothing in the solver, the assembler or the features names a law; use the tuples
+  CREEP / RATE_DEPENDENT / INELASTIC, not lists of names.
+- `inelastic_laws.py` holds the point equations of anand and chaboche_plasticity (derivation, tangents and their proofs
+  in its header) and `falling_root`, the bracketed Newton for a new scalar return. Laws that flow along the trial
+  deviator (creep, anand) only supply d(q_trial) and its slope to `constitutive._radial_flow`. The Armstrong-Frederick
+  tangent is unsymmetric; its symmetric part is returned (positive definite for constants >= 0), so Newton converges
+  linearly where the loading direction turns: compare it with symmetrised differences, never raw ones. The kept state is
+  the back STRAIN (X_i = 2/3 C_i a_i), so that C_i(T) needs no rate term.
+- Published constants: `inelastic_data.INELASTIC_DATA`, chosen by material_model 'library' + library_law. Read a law
+  through `resolved_law` / `law_assignment`, never `values['material_model']`: 'library' is no constitutive.LAWS name.
+  A record holds only published numbers, their reference and what is not known about the fit; its numbers
+  show in the help and in a validation info. An Arrhenius rate A exp(-Q / (R T)) is creep_coefficient A with the
+  creep_rate_factor exp(-Q_R / T): no second form.
 - `MaterialPoints` dispatches by group (points of one law with one set of constants); history = a tuple of one dict per
   group. One group runs without gather / scatter; keep it so. `linear_elastic` there means EVERY group (the kept-K path).
 - Temperature: `TemperatureInput` = temperature_change features (delta_T x factor(t)) + the coupled slot temperature_rise,

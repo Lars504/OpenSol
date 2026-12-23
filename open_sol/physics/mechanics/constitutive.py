@@ -9,10 +9,14 @@ Models: linear_elastic (small strain, P = sigma(eps)), neo_hookean (compressible
 F^-T), mooney_rivlin (decoupled, W = C10 (I1b - 3) + C01 (I2b - 3) + kappa / 2 (J - 1)^2), j2_plasticity (small
 strain, von Mises with linear isotropic and kinematic hardening: radial return, consistent tangent), norton_creep /
 garofalo_creep (small strain, deviatoric creep rate A q^n / A sinh(q / sigma_ref)^n: backward Euler, consistent
-tangent). Small-strain models are geometrically linear (eps = sym grad u, P := sigma); the hyperelastic ones are total
-Lagrangian at any strain, their tangent by complex-step differentiation of the analytic P(F) (one complex evaluation
-per component: exact to round-off). LAWS holds one Law per model (its constants, history arrays, response function);
-material_points.py assigns laws to points and adds thermal strain and temperature-dependent constants."""
+tangent), anand (small strain, viscoplastic flow with an evolving deformation resistance and a rate that follows the
+absolute temperature: backward Euler, consistent tangent), chaboche_plasticity (small strain, von Mises with linear +
+Voce isotropic hardening and up to three Armstrong-Frederick back stresses: backward Euler, symmetrised tangent); the
+equations of the last two: inelastic_laws.py. Small-strain models are geometrically linear (eps = sym grad u, P :=
+sigma); the hyperelastic ones are total Lagrangian at any strain, their tangent by complex-step differentiation of the
+analytic P(F) (one complex evaluation per component: exact to round-off). LAWS holds one Law per model (its constants,
+history arrays, response function); material_points.py assigns laws to points and adds thermal strain and
+temperature-dependent constants."""
 # Small-strain kinematics: eps = sym(F - I) with eps_zz = F_zz - 1 (0 in plane strain, u_r / R hoop), eps_xz = eps_yz
 # = 0, so sigma is the 3D state (plane strain sigma_zz from the model). Tangents C_iJkL at the five index pairs (C has
 # minor symmetry, so dP / dH = C). J2 (Simo-Hughes box 3.1): xi = s_trial - beta, f = |xi| - sqrt(2/3) (sigma_y + H_i
@@ -20,7 +24,9 @@ material_points.py assigns laws to points and adds thermal strain and temperatur
 # dgamma / |xi|, theta_bar = 1 / (1 + (H_i + H_k) / (3 G)) - (1 - theta). Creep: q_trial = sqrt(3/2) |s_trial|, the
 # equivalent creep increment d solves d = dt f(q_trial - 3 G d) (scalar Newton from 0: r is concave and increasing, so
 # the iterates rise monotonically to the root); s = (q / q_trial) s_trial; C = K 1 (x) 1 + 2 G theta I_dev + 2 G 3 G
-# (d / q_trial - c) n (x) n, theta = q / q_trial, c = dt f' / (1 + 3 G dt f').
+# (d / q_trial - c) n (x) n, theta = q / q_trial, c = dd / dq_trial = dt f' / (1 + 3 G dt f'); Anand shares all of it
+# with its own d and c (_radial_flow). A trial stress many times the stress scale of the law (the iterations of a long
+# step, constants of real solders) is beyond that Newton iteration: inelastic_laws.creep_increments solves it in ln d.
 # Inelastic work per volume (history inelastic_work, int sigma : d eps_in): J2 adds (sigma_y + H_i (alpha + d alpha /
 # 2)) d alpha + (beta_0 + beta_1) / 2 : d eps_p, exact along a radial path whatever elastic part the step starts with
 # (with kinematic hardening it is the plastic work, stored part included, not the heat); creep adds q d, the stress at
@@ -138,8 +144,7 @@ def _elastic_tangent(bulk, shear, count, layout) -> np.ndarray:
 
 class Parameters:
     """Per-point material parameters (arrays (N,) or numbers): youngs_modulus, poisson_ratio and the model's own
-    (yield_stress, isotropic_hardening, kinematic_hardening; c10, c01, bulk_modulus; creep_coefficient,
-    creep_exponent, creep_reference_stress); varying: names of the constants whose values follow the temperature."""
+    (Law.constants); varying: names of the constants whose values follow the temperature."""
 
     varying = frozenset()
 
@@ -150,7 +155,8 @@ class Parameters:
 @dataclass(frozen=True)
 class LawStep:
     """One increment as a law sees it at its points: its length [s] (0: no creep, the elastic response) and the
-    absolute temperature [K] at its start and end ((N,) arrays or numbers; None: unknown, no law may read it)."""
+    absolute temperature [K] at its start and end ((N,) arrays or numbers; None: unknown, a law that reads it
+    raises)."""
     time_step: float = 0.0
     temperature_start: object = None
     temperature_end: object = None
@@ -163,7 +169,8 @@ class Law:
     name, shape per point), ...), all 0 at rest; equivalent: the history array of its accumulated equivalent inelastic
     strain ('' = none); finite: total Lagrangian at any strain (else small strain); factors: {constant: name of the
     temperature factor that may multiply it}; check(constants, refuse): ValueError for constants out of range,
-    refuse(message, consequence) for those that can still be computed; elastic_constants: E and nu give its stress."""
+    refuse(message, consequence) for those that can still be computed; elastic_constants: E and nu give its stress;
+    reads_temperature: needs LawStep.temperature_end whatever its factors."""
     respond: Callable
     constants: tuple = ()
     history: tuple = ()
@@ -172,11 +179,13 @@ class Law:
     factors: MappingProxyType = field(default_factory=lambda: MappingProxyType({}))
     check: Callable | None = None
     elastic_constants: bool = True
+    reads_temperature: bool = False
 
 
 def initial_history(model, count) -> dict:
-    """Committed history of `count` points at rest (Law.history: plastic / creep strain (N, 3, 3), equivalent plastic /
-    creep strain (N,), back stress (N, 3, 3), inelastic work [J/m^3] (N,); only what the model keeps)."""
+    """Committed history of `count` points at rest (Law.history: inelastic strain (N, 3, 3), its accumulated equivalent
+    (N,), back stress or back strains (N, 3, 3), Anand's s - s0 [Pa] (N,), inelastic work [J/m^3] (N,); only what the
+    model keeps)."""
     return {name: np.zeros((count,) + shape) for name, shape in LAWS[model].history}
 
 
@@ -235,6 +244,49 @@ def _creep_law(model, deformation, parameters, history, step) -> tuple:
                          step.time_step, layout)
 
 
+def _anand_law(deformation, parameters, history, step) -> tuple:
+    from .inelastic_laws import anand_increments
+    layout = _layout(deformation)
+    strain = small_strain(deformation)
+    if step.time_step > 0.0 and step.temperature_end is None:
+        raise ValueError('anand needs the temperature of the points (LawStep.temperature_end)')
+    resistance = parameters.anand_s0 + history['resistance_change']
+    updated = resistance.copy()
+
+    def increments(q_trial, shear, active):
+        temperature = _restricted(step.temperature_end, active, len(strain))
+        increment, slope, updated[active] = anand_increments(q_trial, shear, resistance[active], parameters,
+                                                             temperature, step.time_step)
+        return increment, slope
+    first, tangent, trial, stress = _radial_flow(strain, *_small_strain_moduli(parameters), history, step.time_step,
+                                                 layout, 'viscoplastic_strain', increments)
+    trial['resistance_change'] = updated - parameters.anand_s0
+    return first, tangent, trial, stress
+
+
+def _chaboche_law(deformation, parameters, history, step) -> tuple:
+    from .inelastic_laws import chaboche_return
+    layout = _layout(deformation)
+    strain = small_strain(deformation)
+    count = len(strain)
+    bulk, shear = (np.broadcast_to(value, count) for value in _small_strain_moduli(parameters))
+    volumetric = np.trace(strain, axis1=1, axis2=2)   # the plastic strain is a deviator
+    deviator, trial, data = chaboche_return(
+        2.0 * shear[:, None, None] * _deviator(strain - history['plastic_strain']), shear, parameters, history)
+    stress = (bulk * volumetric)[:, None, None] * np.eye(3) + deviator
+    tangent = _elastic_tangent(bulk, shear, count, layout)
+    if data is not None:
+        rows, theta, normal_factor, coupling, normal, turned = data
+        double = 2.0 * shear[rows]
+        normal, turned = _pairs(normal, layout), _pairs(turned, layout)
+        mixed = turned[:, :, None] * normal[:, None, :]
+        tangent[rows] = (bulk[rows][:, None, None] * layout.one_one
+                         + (double * theta)[:, None, None] * layout.deviatoric
+                         + (double * normal_factor)[:, None, None] * normal[:, :, None] * normal[:, None, :]
+                         - (0.5 * double * coupling)[:, None, None] * (mixed + np.swapaxes(mixed, 1, 2)))
+    return _pairs(stress, layout), tangent, trial, stress
+
+
 def _check_mooney(constants, refuse) -> None:
     if not (constants['c10'] + constants['c01'] > 0.0 and constants['bulk_modulus'] > 0.0):
         raise ValueError('mooney_rivlin needs c10 + c01 > 0 and bulk_modulus > 0')
@@ -255,6 +307,25 @@ def _check_creep(constants, refuse) -> None:
                          'infinite slope at zero stress and the backward-Euler return does not converge)')
     if 'creep_reference_stress' in constants and not constants['creep_reference_stress'] > 0.0:
         raise ValueError('garofalo_creep needs creep_reference_stress > 0')
+
+
+def _check_anand(constants, refuse) -> None:
+    positive = ('anand_s0', 'anand_rate', 'anand_xi', 'anand_m', 'anand_s_hat')
+    if not (all(constants[name] > 0.0 for name in positive) and constants['anand_a'] >= 1.0
+            and min(constants['anand_q_over_r'], constants['anand_h0'], constants['anand_n']) >= 0.0):
+        raise ValueError(f"anand needs {', '.join(positive)} > 0, anand_q_over_r, anand_h0, anand_n >= 0 and anand_a "
+                         '>= 1 (below 1 the resistance reaches its saturation with an infinite slope, where the '
+                         'implicit update has no tangent)')
+
+
+def _check_chaboche(constants, refuse) -> None:
+    if not (constants['yield_stress'] > 0.0 and constants['yield_stress'] + constants['voce_stress'] > 0.0):
+        raise ValueError('chaboche_plasticity needs yield_stress > 0 and yield_stress + voce_stress > 0')
+    names = [name for name in _CHABOCHE if name == 'voce_rate' or name.startswith('kinematic_')]
+    if min(constants[name] for name in names) < 0.0:
+        raise ValueError(f"chaboche_plasticity needs {', '.join(names)} >= 0")
+    if constants['isotropic_hardening'] < 0.0:
+        refuse('chaboche_plasticity needs isotropic_hardening >= 0', SOFTENING_CONSEQUENCE)
 
 
 def linear_elastic_stress(deformation, parameters) -> np.ndarray:
@@ -534,11 +605,43 @@ def creep_rate(model, stress, parameters) -> tuple:
 
 def _creep_return(model, strain, bulk, shear, parameters, history, time_step, layout) -> tuple:
     count = len(strain)
+
+    def increments(q_trial, g, active):
+        params = Parameters(**{name: _restricted(getattr(parameters, name, None), active, count)
+                               for name in ('creep_coefficient', 'creep_exponent', 'creep_reference_stress')})
+        step = np.zeros(q_trial.size)
+        limit = q_trial / (3.0 * g)
+        converged = False
+        with np.errstate(over='ignore', invalid='ignore'):
+            for _ in range(CREEP_MAX_ITERATIONS):
+                rate, slope = creep_rate(model, q_trial - 3.0 * g * step, params)
+                residual = step - time_step * rate
+                derivative = 1.0 + 3.0 * g * time_step * slope
+                change = -residual / derivative
+                if not np.all(np.isfinite(change)):   # the rate at the trial stress overflows
+                    break
+                step = np.minimum(step + change, limit)
+                if np.all(np.abs(change) <= CREEP_TOLERANCE * np.maximum(step, 1e-300) + 1e-300):
+                    converged = True
+                    break
+        if converged:
+            _, slope = creep_rate(model, q_trial - 3.0 * g * step, params)
+            return step, time_step * slope / (1.0 + 3.0 * g * time_step * slope)
+        from .inelastic_laws import creep_increments
+        step, slope = creep_increments(model, q_trial, g, params, time_step)
+        return step, slope / (1.0 + 3.0 * g * slope)
+    return _radial_flow(strain, bulk, shear, history, time_step, layout, 'creep_strain', increments)
+
+
+def _radial_flow(strain, bulk, shear, history, time_step, layout, strain_name, increments) -> tuple:
+    """(P pairs, A, trial history, Cauchy) of a deviatoric flow along the trial deviator (header): increments(q_trial,
+    G, active) -> (d, dd / dq_trial) at the points `active` (bool mask) with a trial stress, in a step of time_step > 0;
+    strain_name, equivalent_<strain_name> and inelastic_work are the history arrays."""
+    count = len(strain)
     bulk = np.broadcast_to(np.asarray(bulk, dtype=np.float64), count)
     shear = np.broadcast_to(np.asarray(shear, dtype=np.float64), count)
-    creep = history['creep_strain']
-    equivalent = history['equivalent_creep_strain']
-    elastic = strain - creep
+    flowed = history[strain_name]
+    elastic = strain - flowed
     volumetric = np.trace(elastic, axis1=1, axis2=2)
     trial_deviator = 2.0 * shear[:, None, None] * _deviator(elastic)
     trial_norm = _norm(trial_deviator)
@@ -547,28 +650,7 @@ def _creep_return(model, strain, bulk, shear, parameters, history, time_step, la
     slope_term = np.zeros(count)
     active = (trial_stress > 0.0) & (time_step > 0.0)
     if np.any(active):
-        q_trial = trial_stress[active]
-        g = shear[active]
-        params = Parameters(**{name: _restricted(getattr(parameters, name, None), active, count)
-                               for name in ('creep_coefficient', 'creep_exponent', 'creep_reference_stress')})
-        step = np.zeros(q_trial.size)
-        limit = q_trial / (3.0 * g)
-        converged = False
-        for _ in range(CREEP_MAX_ITERATIONS):
-            rate, slope = creep_rate(model, q_trial - 3.0 * g * step, params)
-            residual = step - time_step * rate
-            derivative = 1.0 + 3.0 * g * time_step * slope
-            change = -residual / derivative
-            step = np.minimum(step + change, limit)
-            if np.all(np.abs(change) <= CREEP_TOLERANCE * np.maximum(step, 1e-300) + 1e-300):
-                converged = True
-                break
-        if not converged:
-            raise FloatingPointError(f'{model}: the backward-Euler creep increment did not converge in '
-                                     f'{CREEP_MAX_ITERATIONS} iterations (time step too large for the creep rate)')
-        _, slope = creep_rate(model, q_trial - 3.0 * g * step, params)
-        increment[active] = step
-        slope_term[active] = time_step * slope / (1.0 + 3.0 * g * time_step * slope)
+        increment[active], slope_term[active] = increments(trial_stress[active], shear[active], active)
     safe_norm = np.where(trial_norm > 0.0, trial_norm, 1.0)
     direction = trial_deviator / safe_norm[:, None, None]
     safe_stress = np.where(trial_stress > 0.0, trial_stress, 1.0)
@@ -576,8 +658,8 @@ def _creep_return(model, strain, bulk, shear, parameters, history, time_step, la
     deviator = theta[:, None, None] * trial_deviator
     stress = bulk[:, None, None] * volumetric[:, None, None] * np.eye(3) + deviator
     flow = 1.5 * trial_deviator / safe_stress[:, None, None]   # 3/2 s / q
-    trial = {'creep_strain': creep + increment[:, None, None] * flow,
-             'equivalent_creep_strain': equivalent + increment,
+    trial = {strain_name: flowed + increment[:, None, None] * flow,
+             f'equivalent_{strain_name}': history[f'equivalent_{strain_name}'] + increment,
              'inelastic_work': history['inelastic_work'] + (trial_stress - 3.0 * shear * increment) * increment}
     extra = np.where(active, 3.0 * shear * (increment / safe_stress - slope_term), 0.0)
     direction_pairs = _pairs(direction, layout)
@@ -601,6 +683,10 @@ def von_mises(stress) -> np.ndarray:
 # ---- the laws by name (setting material_model) ----
 _CREEP_HISTORY = (('creep_strain', (3, 3)), ('equivalent_creep_strain', ()), ('inelastic_work', ()))
 _CREEP_FACTORS = MappingProxyType({'creep_coefficient': 'creep_rate_factor'})
+_ANAND = ('anand_s0', 'anand_q_over_r', 'anand_rate', 'anand_xi', 'anand_m', 'anand_h0', 'anand_s_hat', 'anand_n',
+          'anand_a')
+_CHABOCHE = ('yield_stress', 'isotropic_hardening', 'voce_stress', 'voce_rate',
+             *(f'kinematic_{kind}_{index}' for index in (1, 2, 3) for kind in ('modulus', 'recovery')))
 LAWS = MappingProxyType({
     'linear_elastic': Law(_linear_elastic_law),
     'neo_hookean': Law(partial(_hyperelastic_law, _neo_hookean, _neo_hookean_3d), finite=True),
@@ -621,8 +707,24 @@ LAWS = MappingProxyType({
         partial(_creep_law, 'garofalo_creep'),
         constants=('creep_coefficient', 'creep_exponent', 'creep_reference_stress'), history=_CREEP_HISTORY,
         equivalent='equivalent_creep_strain', factors=_CREEP_FACTORS, check=_check_creep),
+    'anand': Law(
+        _anand_law, constants=_ANAND,
+        history=(('viscoplastic_strain', (3, 3)), ('equivalent_viscoplastic_strain', ()), ('resistance_change', ()),
+                 ('inelastic_work', ())),
+        equivalent='equivalent_viscoplastic_strain', check=_check_anand, reads_temperature=True),
+    'chaboche_plasticity': Law(
+        _chaboche_law, constants=_CHABOCHE,
+        history=(('plastic_strain', (3, 3)), ('equivalent_plastic_strain', ()),
+                 *((f'back_strain_{index}', (3, 3)) for index in (1, 2, 3)), ('inelastic_work', ())),
+        equivalent='equivalent_plastic_strain', check=_check_chaboche,
+        factors=MappingProxyType({'yield_stress': 'yield_stress_factor',
+                                  **dict.fromkeys(('isotropic_hardening', 'voce_stress', 'kinematic_modulus_1',
+                                                   'kinematic_modulus_2', 'kinematic_modulus_3'),
+                                                  'hardening_factor')})),
 })
 MODELS = tuple(LAWS)
 HYPERELASTIC = tuple(name for name, law in LAWS.items() if law.finite)
 CREEP = ('norton_creep', 'garofalo_creep')
+RATE_DEPENDENT = CREEP + ('anand',)   # flow only while time passes
+INELASTIC = tuple(name for name, law in LAWS.items() if law.equivalent)
 SMALL_STRAIN = tuple(name for name, law in LAWS.items() if not law.finite)

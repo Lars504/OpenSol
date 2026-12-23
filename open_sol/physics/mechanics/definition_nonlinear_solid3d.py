@@ -15,15 +15,15 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, cg_solver_i
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-from .constitutive import CREEP, FULL
+from .constitutive import FULL, INELASTIC
 from .contact import CONTACT_METHODS
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE, _solid_fraction
 from .definition_common import (background_context, material_issues, plain_value, solid_study, support_result,
                                 union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
-from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, law_constants, law_issues,
-                                       linear_elastic_only, material_features, temperature_factors, used_laws)
+from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, law_assignment, law_issues,
+                                       linear_elastic_only, material_features, used_laws)
 from .definition_methods import linear_back_end
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
@@ -258,7 +258,7 @@ def _locking_issues(vctx, path, model, order, values) -> list:
                                        'near incompressibility: no mean dilatation here); use quadratic')]
     if order == 1:
         return []
-    if model in ('j2_plasticity',) + CREEP:
+    if model in INELASTIC:
         return [Issue('info', path, f'{model} on quadratic tetrahedra: fully developed isochoric flow can still lock '
                                     'mildly (stresses too high); refine where the flow localises')]
     if model == 'mooney_rivlin':
@@ -329,8 +329,9 @@ def _create(ctx, physics_spec, values):
     """NonlinearSolid3DPhysics with the build's 'linear' sparse_direct runtime; stepping in a time_dependent study (a
     background physics of StudySpec.solved_physics solves stationary)."""
     stepping = solid_study(ctx.spec, physics_spec.name) == TIME_DEPENDENT_STUDY
+    model, constants, factors = law_assignment(values, ctx.parameters)
     return NonlinearSolid3DPhysics(
-        ctx.domain, material_model=values['material_model'], material_parameters=law_constants(values),
+        ctx.domain, material_model=model, material_parameters=constants,
         discretization=values['discretization'], stepping=stepping, time_integration=values['time_integration'],
         time_step=values['time_step'], rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
         rayleigh_beta=values['rayleigh_beta'], load_steps=values['load_steps'], tolerance=values['tolerance'],
@@ -338,7 +339,7 @@ def _create(ctx, physics_spec, values):
         contact_iterations=values['contact_iterations'], contact_tolerance=values['contact_tolerance'],
         linear_solver=ctx.solvers(physics_spec.name).get('linear'),
         reference_temperature=values['reference_temperature'],
-        temperature_factors=temperature_factors(values, ctx.parameters))
+        temperature_factors=factors)
 
 
 # ---- estimates ----
@@ -459,10 +460,12 @@ NONLINEAR_SOLID_3D = PhysicsType(
             'inertia of a 3D solid on a tetrahedron mesh.',
     description='3D nonlinear solid on tetrahedra, P1 / P2 (straight elements): a material law per domain (setting '
                 'material_model for all, feature material_model for some: linear elastic, neo-Hookean, Mooney-Rivlin, '
-                'J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo creep) on the full '
-                'deformation gradient, thermal strain alpha dT and temperature factors of the yield stress, hardening '
-                'and creep rate (temperature_change features, heat_solid_thermal_strain), total-Lagrangian Newton '
-                'with the consistent tangent on one fixed sparse pattern and recursive halving of failed increments; '
+                'J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo creep, Anand viscoplasticity, '
+                'Chaboche plasticity (Voce and Armstrong-Frederick hardening), or published constants of a solder) on '
+                'the full deformation gradient, thermal strain alpha dT and temperature factors of the yield stress, '
+                'hardening and creep rate (temperature_change features, heat_solid_thermal_strain), total-Lagrangian '
+                'Newton with the consistent tangent on one fixed sparse pattern and recursive halving of failed '
+                'increments; '
                 'frictionless contact of faces with rigid moving planes (penalty or augmented Lagrangian); '
                 'stationary: load_steps increments; time_dependent: quasi-static steps (history, creep) or implicit '
                 'dynamics with the consistent mass and Rayleigh damping (Newmark average acceleration, '
